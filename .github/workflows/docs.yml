@@ -64,10 +64,13 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${{ github.event_name }}" = "pull_request" ]; then
+            # actions/checkout leaves a depth-1 clone of the PR's merge
+            # commit (HEAD); the PR head commit is not in it, so it cannot
+            # be diffed. Fetch the base and diff it against the merge
+            # commit, whose tree is the base plus this PR's changes.
             BASE="${{ github.event.pull_request.base.sha }}"
-            HEAD="${{ github.event.pull_request.head.sha }}"
             git fetch --no-tags --depth=50 origin "$BASE" || true
-            FILES=$(git diff --name-only --diff-filter=AM "$BASE" "$HEAD" -- '*.md' | tr '\n' ' ')
+            FILES=$(git diff --name-only --diff-filter=AM "$BASE" HEAD -- '*.md' | tr '\n' ' ')
           else
             FILES=$(git ls-files 'docs/*.md' 'docs/**/*.md' 'README.md' | tr '\n' ' ')
           fi
