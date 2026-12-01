@@ -261,7 +261,7 @@ fn trailing_xml_whitespace(raw: &[u8]) -> usize {
 }
 
 /// Decodes raw bytes of the document as UTF-8.
-fn decode(raw: &[u8]) -> Result<&str, quick_xml::Error> {
+pub(crate) fn decode(raw: &[u8]) -> Result<&str, quick_xml::Error> {
     Ok(std::str::from_utf8(raw).map_err(EncodingError::from)?)
 }
 
