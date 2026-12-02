@@ -43,6 +43,7 @@
 //! these positions only is read the same way.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
@@ -2100,4 +2101,57 @@ fn an_attribute_value_belongs_to_the_attribute_it_is_a_child_of() {
             unchanged(),
         ),
     ]);
+}
+
+// ── Time ─────────────────────────────────────────────────────────────────────
+
+/// `count` namespace declarations, each for a prefix of its own.
+fn declarations(count: usize) -> String {
+    (0..count)
+        .map(|n| format!(r#" xmlns:p{n}="urn:example:other""#))
+        .collect()
+}
+
+/// The shorter of two readings of `document`, which reads as [`plain`].
+fn reading_time(document: &str) -> Duration {
+    let mut shortest = Duration::MAX;
+    for _ in 0..2 {
+        let start = Instant::now();
+        let read = Response::from_xml(document.as_bytes());
+        shortest = shortest.min(start.elapsed());
+        assert_eq!(read.ok(), Some(plain_response()));
+    }
+    shortest
+}
+
+#[test]
+fn the_declarations_in_scope_do_not_multiply_the_time_to_read_a_document() {
+    // Two documents of the same size and with the same elements: 24,000
+    // namespace declarations and 100,000 elements that are skipped. In
+    // the first the declarations are on an element of their own, so they
+    // are in scope of nothing else. In the second they are on the root
+    // element, in scope of every element of the document. Reading a
+    // document takes time in proportion to its size, so the second may
+    // take a few times as long as the first, but not its number of
+    // declarations times as long.
+    let declarations = declarations(24_000);
+    let skipped = "<e/>".repeat(100_000);
+    let out_of_scope = doc(&[
+        ("AfterIssuer", &format!("<e{declarations}/>")),
+        ("AfterAssertion", &skipped),
+    ]);
+    let in_scope = doc(&[
+        (
+            "ResponseAttributes",
+            &format!("{}{declarations}", default_part("ResponseAttributes")),
+        ),
+        ("AfterIssuer", "<e/>"),
+        ("AfterAssertion", &skipped),
+    ]);
+    let baseline = reading_time(&out_of_scope);
+    let measured = reading_time(&in_scope);
+    assert!(
+        measured < baseline * 20 + Duration::from_millis(200),
+        "declarations out of scope: {baseline:?}, in scope: {measured:?}"
+    );
 }
