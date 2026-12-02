@@ -60,6 +60,8 @@
 //! A document that ends inside an element ends the walk there, like
 //! [`ElementText::read`] ends a value.
 
+use std::collections::HashMap;
+
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::{Prefix, PrefixDeclaration, QName};
 use quick_xml::reader::Reader;
@@ -251,11 +253,14 @@ fn readable_attributes(start: &BytesStart<'_>) -> Result<(), String> {
 /// The namespace declarations in scope.
 #[derive(Default)]
 struct Namespaces {
-    /// Prefix and namespace name of every declaration on an open
-    /// element, outermost first. The default namespace has the empty
-    /// prefix.
-    bindings: Vec<(Vec<u8>, String)>,
-    /// For every open element, the length of `bindings` in front of its
+    /// For every prefix declared on an open element, the namespace names
+    /// of its declarations, outermost first. The default namespace has
+    /// the empty prefix.
+    bound: HashMap<Vec<u8>, Vec<String>>,
+    /// The prefix of every declaration on an open element, outermost
+    /// first.
+    declared: Vec<Vec<u8>>,
+    /// For every open element, the length of `declared` in front of its
     /// start tag.
     marks: Vec<usize>,
 }
@@ -264,7 +269,7 @@ impl Namespaces {
     /// Opens the scope of the element with the start tag `start` and
     /// resolves the names on that tag.
     fn open(&mut self, start: &BytesStart<'_>) -> Result<Element, String> {
-        self.marks.push(self.bindings.len());
+        self.marks.push(self.declared.len());
         let mut attributes = Vec::new();
         let mut with_prefix = Vec::new();
         for attribute in tag_attributes(start) {
@@ -274,7 +279,7 @@ impl Namespaces {
                 .into_owned();
             let key = attribute.key;
             match key.as_namespace_binding() {
-                Some(PrefixDeclaration::Default) => self.bindings.push((Vec::new(), value)),
+                Some(PrefixDeclaration::Default) => self.bind(Vec::new(), value),
                 Some(PrefixDeclaration::Named(prefix)) => self.declare(prefix, value)?,
                 None if key.prefix().is_some() => with_prefix.push(key),
                 None => attributes.push((key.as_ref().to_vec(), value)),
@@ -300,8 +305,21 @@ impl Namespaces {
     /// Closes the scope of the innermost open element.
     fn close(&mut self) {
         if let Some(len) = self.marks.pop() {
-            self.bindings.truncate(len);
+            for prefix in self.declared.drain(len..) {
+                if let Some(names) = self.bound.get_mut(&prefix) {
+                    names.pop();
+                    if names.is_empty() {
+                        self.bound.remove(&prefix);
+                    }
+                }
+            }
         }
+    }
+
+    /// Puts a declaration in scope.
+    fn bind(&mut self, prefix: Vec<u8>, name: String) {
+        self.bound.entry(prefix.clone()).or_default().push(name);
+        self.declared.push(prefix);
     }
 
     /// Adds the declaration `xmlns:prefix="name"`.
@@ -317,21 +335,16 @@ impl Namespaces {
                 String::from_utf8_lossy(prefix)
             ));
         }
-        self.bindings.push((prefix.to_vec(), name));
+        self.bind(prefix.to_vec(), name);
         Ok(())
     }
 
     /// The namespace name `prefix` is bound to; for the empty prefix,
     /// the default namespace.
     fn lookup(&self, prefix: &[u8]) -> Option<&str> {
-        let innermost = self
-            .bindings
-            .iter()
-            .rev()
-            .find(|(declared, _)| declared == prefix);
-        match innermost {
+        match self.bound.get(prefix).and_then(|names| names.last()) {
             // An empty namespace name takes the binding away.
-            Some((_, name)) => (!name.is_empty()).then_some(name.as_str()),
+            Some(name) => (!name.is_empty()).then_some(name.as_str()),
             None => (prefix == b"xml").then_some(XML_NAMESPACE),
         }
     }
