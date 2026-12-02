@@ -13,13 +13,10 @@ use std::io::Cursor;
 
 use chrono::{DateTime, Utc};
 use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
-use quick_xml::reader::Reader;
 use quick_xml::writer::Writer;
 use uuid::Uuid;
 
-use super::xml_text::{
-    DOCTYPE_NOT_ALLOWED, ElementText, TextRun, attr_value, tag_attributes, unescape_text,
-};
+use super::xml_elements::{Element, ElementWalk, Step};
 use super::{NameIdFormat, SamlError, SamlSubject, ns};
 
 /// The two `<samlp:StatusCode>` values cave-auth ever emits. Real
@@ -330,188 +327,154 @@ fn write_assertion<W: std::io::Write>(w: &mut Writer<W>, a: &Assertion) -> Resul
 }
 
 // ── Parser ───────────────────────────────────────────────────────────────────
+//
+// Every value is read at the one position the SAML 2.0 schemas give it,
+// counted from the root element:
+//
+//   Response                      @ID @IssueInstant @Destination @InResponseTo
+//     Issuer                      text
+//     Status
+//       StatusCode                @Value
+//     Assertion                   @ID @IssueInstant
+//       Issuer                    text
+//       Subject
+//         NameID                  @Format, text
+//       Conditions                @NotBefore @NotOnOrAfter
+//         AudienceRestriction
+//           Audience              text
+//       AuthnStatement            @SessionIndex
+//       AttributeStatement
+//         Attribute               @Name
+//           AttributeValue        text
+//
+// `Response`, `Status` and `StatusCode` are elements of the protocol
+// namespace, the others of the assertion namespace, whatever prefixes
+// the document uses. The attributes are the ones without a prefix. Any
+// other element is skipped with everything in it: `Extensions`,
+// `Advice`, `Signature`, a `StatusCode` inside the `StatusCode`, an
+// element of another namespace, one of the elements above at another
+// place.
+//
+// The schemas allow `Issuer`, `Status`, `StatusCode`, `Subject`,
+// `NameID` and `Conditions` once at their position; a second one is a
+// parse error. A `Response` holds one `Assertion`: a second one is a
+// parse error, and so is an `EncryptedAssertion`, which cannot be read.
+// `AudienceRestriction`, `Audience`, `AuthnStatement`,
+// `AttributeStatement`, `Attribute` and `AttributeValue` may repeat.
+// The order of the children of an element is not checked.
+//
+// The `Assertion` is returned if it has an `ID`. Without one,
+// `Response::assertion` is `None` and no other part of the `Assertion`
+// is required.
+
+/// Error text for a document whose root element is not
+/// `<samlp:Response>`.
+const ROOT_NOT_RESPONSE: &str = "the root element is not a SAML 2.0 Response";
+
+/// Error text for an element behind the root element.
+const ELEMENT_AFTER_ROOT: &str = "an element after the root element is not allowed";
+
+/// Error text for `<saml:EncryptedAssertion>`. It is not decrypted, so
+/// a Response that carries one cannot be returned as it is.
+const ENCRYPTED_ASSERTION: &str = "an EncryptedAssertion element is not supported";
+
+/// The elements the reader knows, by namespace name and local name.
+#[derive(Clone, Copy)]
+enum Known {
+    Response,
+    Status,
+    StatusCode,
+    Assertion,
+    EncryptedAssertion,
+    Issuer,
+    Subject,
+    NameId,
+    Conditions,
+    AudienceRestriction,
+    Audience,
+    AuthnStatement,
+    AttributeStatement,
+    Attribute,
+    AttributeValue,
+}
+
+impl Known {
+    fn of(element: &Element) -> Option<Self> {
+        let known = match element.name() {
+            (Some(ns::SAML_PROTOCOL), b"Response") => Self::Response,
+            (Some(ns::SAML_PROTOCOL), b"Status") => Self::Status,
+            (Some(ns::SAML_PROTOCOL), b"StatusCode") => Self::StatusCode,
+            (Some(ns::SAML_ASSERTION), b"Assertion") => Self::Assertion,
+            (Some(ns::SAML_ASSERTION), b"EncryptedAssertion") => Self::EncryptedAssertion,
+            (Some(ns::SAML_ASSERTION), b"Issuer") => Self::Issuer,
+            (Some(ns::SAML_ASSERTION), b"Subject") => Self::Subject,
+            (Some(ns::SAML_ASSERTION), b"NameID") => Self::NameId,
+            (Some(ns::SAML_ASSERTION), b"Conditions") => Self::Conditions,
+            (Some(ns::SAML_ASSERTION), b"AudienceRestriction") => Self::AudienceRestriction,
+            (Some(ns::SAML_ASSERTION), b"Audience") => Self::Audience,
+            (Some(ns::SAML_ASSERTION), b"AuthnStatement") => Self::AuthnStatement,
+            (Some(ns::SAML_ASSERTION), b"AttributeStatement") => Self::AttributeStatement,
+            (Some(ns::SAML_ASSERTION), b"Attribute") => Self::Attribute,
+            (Some(ns::SAML_ASSERTION), b"AttributeValue") => Self::AttributeValue,
+            _ => return None,
+        };
+        Some(known)
+    }
+}
+
+/// An element the reader is in: one whose child elements it reads.
+#[derive(Clone, Copy)]
+enum In {
+    Response,
+    Status,
+    Assertion,
+    Subject,
+    Conditions,
+    AudienceRestriction,
+    AttributeStatement,
+    Attribute,
+}
+
+/// The values of a document as it has them at their positions, before
+/// any of them is checked or converted.
+struct Found {
+    response_id: Option<String>,
+    response_issue: Option<String>,
+    response_dest: Option<String>,
+    response_in_response_to: Option<String>,
+    response_issuer: Option<String>,
+    status: StatusCode,
+    assertion_id: Option<String>,
+    assertion_issue: Option<String>,
+    assertion_issuer: Option<String>,
+    subject_name_id: Option<String>,
+    subject_format: NameIdFormat,
+    not_before: Option<String>,
+    not_on_or_after: Option<String>,
+    audiences: Vec<String>,
+    attributes: BTreeMap<String, Vec<String>>,
+    session_index: Option<String>,
+}
 
 fn parse_response(bytes: &[u8]) -> Result<Response, SamlError> {
-    let mut reader = Reader::from_reader(bytes);
-    let mut text = TextRun::for_reader(reader.config_mut(), true);
-    let mut element_text = ElementText::for_reader(reader.config_mut());
-
-    let mut response_id = None;
-    let mut response_issue = None;
-    let mut response_dest = None;
-    let mut response_in_response_to = None;
-    let mut response_issuer = None;
-    let mut status = StatusCode::Responder;
-
-    let mut assertion_id = None;
-    let mut assertion_issue = None;
-    let mut assertion_issuer = None;
-    let mut subject_name_id = None;
-    let mut subject_format = NameIdFormat::Unspecified;
-    let mut not_before = None;
-    let mut not_on_or_after = None;
-    let mut audiences: Vec<String> = Vec::new();
-    let mut attributes: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut session_index: Option<String> = None;
-
-    let mut in_assertion = false;
-    let mut current_attr: Option<String> = None;
-
-    let mut buf = Vec::new();
-    loop {
-        let event = reader.read_event_into(&mut buf);
-        if event.as_ref().is_ok_and(|ev| text.absorb(ev)) {
-            buf.clear();
-            continue;
-        }
-        // The values are read by `element_text` below. Text anywhere
-        // else is not used, but a malformed reference in it is an error.
-        if let Some(raw) = text.take() {
-            unescape_text(&raw).map_err(|err| SamlError::Parse(err.to_string()))?;
-        }
-        // An empty-element tag has no content to read.
-        let has_content = matches!(event, Ok(Event::Start(_)));
-        match event {
-            Err(e) => return Err(SamlError::Parse(format!("xml: {e}"))),
-            Ok(Event::DocType(_)) => {
-                return Err(SamlError::Parse(format!("xml: {DOCTYPE_NOT_ALLOWED}")));
-            }
-            Ok(Event::Eof) => break,
-            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
-                let name = local_name(e.name().as_ref());
-                match name.as_str() {
-                    "Response" => {
-                        for a in tag_attributes(e) {
-                            let a = a.map_err(SamlError::Parse)?;
-                            let key = local_name(a.key.as_ref());
-                            let val = attr_value(&a)
-                                .map_err(|err| SamlError::Parse(err.to_string()))?
-                                .into_owned();
-                            match key.as_str() {
-                                "ID" => response_id = Some(val),
-                                "IssueInstant" => response_issue = Some(val),
-                                "Destination" => response_dest = Some(val),
-                                "InResponseTo" => response_in_response_to = Some(val),
-                                _ => {}
-                            }
-                        }
-                    }
-                    "Issuer" if has_content => {
-                        let value = element_text.read(&mut reader).map_err(SamlError::Parse)?;
-                        if let Some(txt) = value {
-                            if in_assertion {
-                                assertion_issuer = Some(txt);
-                            } else {
-                                response_issuer = Some(txt);
-                            }
-                        }
-                    }
-                    "StatusCode" => {
-                        for a in tag_attributes(e) {
-                            let a = a.map_err(SamlError::Parse)?;
-                            if local_name(a.key.as_ref()) == "Value" {
-                                let val = attr_value(&a)
-                                    .map_err(|err| SamlError::Parse(err.to_string()))?;
-                                status =
-                                    StatusCode::from_urn(&val).unwrap_or(StatusCode::Responder);
-                            }
-                        }
-                    }
-                    "Assertion" => {
-                        in_assertion = true;
-                        for a in tag_attributes(e) {
-                            let a = a.map_err(SamlError::Parse)?;
-                            let key = local_name(a.key.as_ref());
-                            let val = attr_value(&a)
-                                .map_err(|err| SamlError::Parse(err.to_string()))?
-                                .into_owned();
-                            match key.as_str() {
-                                "ID" => assertion_id = Some(val),
-                                "IssueInstant" => assertion_issue = Some(val),
-                                _ => {}
-                            }
-                        }
-                    }
-                    "NameID" => {
-                        for a in tag_attributes(e) {
-                            let a = a.map_err(SamlError::Parse)?;
-                            if local_name(a.key.as_ref()) == "Format" {
-                                let val = attr_value(&a)
-                                    .map_err(|err| SamlError::Parse(err.to_string()))?;
-                                subject_format = NameIdFormat::from_urn(&val)
-                                    .unwrap_or(NameIdFormat::Unspecified);
-                            }
-                        }
-                        if has_content {
-                            let value = element_text.read(&mut reader).map_err(SamlError::Parse)?;
-                            if let Some(txt) = value {
-                                subject_name_id = Some(txt);
-                            }
-                        }
-                    }
-                    "Conditions" => {
-                        for a in tag_attributes(e) {
-                            let a = a.map_err(SamlError::Parse)?;
-                            let key = local_name(a.key.as_ref());
-                            let val = attr_value(&a)
-                                .map_err(|err| SamlError::Parse(err.to_string()))?
-                                .into_owned();
-                            match key.as_str() {
-                                "NotBefore" => not_before = Some(val),
-                                "NotOnOrAfter" => not_on_or_after = Some(val),
-                                _ => {}
-                            }
-                        }
-                    }
-                    "Audience" if has_content => {
-                        let value = element_text.read(&mut reader).map_err(SamlError::Parse)?;
-                        if let Some(txt) = value {
-                            audiences.push(txt);
-                        }
-                    }
-                    "AuthnStatement" => {
-                        for a in tag_attributes(e) {
-                            let a = a.map_err(SamlError::Parse)?;
-                            if local_name(a.key.as_ref()) == "SessionIndex" {
-                                let val = attr_value(&a)
-                                    .map_err(|err| SamlError::Parse(err.to_string()))?
-                                    .into_owned();
-                                session_index = Some(val);
-                            }
-                        }
-                    }
-                    "Attribute" => {
-                        for a in tag_attributes(e) {
-                            let a = a.map_err(SamlError::Parse)?;
-                            if local_name(a.key.as_ref()) == "Name" {
-                                let val = attr_value(&a)
-                                    .map_err(|err| SamlError::Parse(err.to_string()))?
-                                    .into_owned();
-                                current_attr = Some(val);
-                            }
-                        }
-                    }
-                    "AttributeValue" if has_content => {
-                        let value = element_text.read(&mut reader).map_err(SamlError::Parse)?;
-                        if let (Some(txt), Some(name)) = (value, &current_attr) {
-                            attributes.entry(name.clone()).or_default().push(txt);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Ok(Event::End(ref e)) => {
-                let name = local_name(e.name().as_ref());
-                match name.as_str() {
-                    "Assertion" => in_assertion = false,
-                    "Attribute" => current_attr = None,
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-        buf.clear();
-    }
+    let Found {
+        response_id,
+        response_issue,
+        response_dest,
+        response_in_response_to,
+        response_issuer,
+        status,
+        assertion_id,
+        assertion_issue,
+        assertion_issuer,
+        subject_name_id,
+        subject_format,
+        not_before,
+        not_on_or_after,
+        audiences,
+        attributes,
+        session_index,
+    } = find_values(bytes).map_err(SamlError::Parse)?;
 
     let response_id = response_id.ok_or_else(|| SamlError::MissingField("Response/ID".into()))?;
     let response_issue =
@@ -569,12 +532,160 @@ fn parse_response(bytes: &[u8]) -> Result<Response, SamlError> {
     })
 }
 
-fn local_name(name: &[u8]) -> String {
-    let s = std::str::from_utf8(name).unwrap_or("");
-    match s.rfind(':') {
-        Some(i) => s[i + 1..].to_string(),
-        None => s.to_string(),
+/// Walks the document and takes every value from its position. The
+/// error is the text of the parse error.
+fn find_values(bytes: &[u8]) -> Result<Found, String> {
+    let mut found = Found {
+        response_id: None,
+        response_issue: None,
+        response_dest: None,
+        response_in_response_to: None,
+        response_issuer: None,
+        status: StatusCode::Responder,
+        assertion_id: None,
+        assertion_issue: None,
+        assertion_issuer: None,
+        subject_name_id: None,
+        subject_format: NameIdFormat::Unspecified,
+        not_before: None,
+        not_on_or_after: None,
+        audiences: Vec::new(),
+        attributes: BTreeMap::new(),
+        session_index: None,
+    };
+
+    let mut walk = ElementWalk::new(bytes);
+    // The elements the reader is in, from the root down.
+    let mut path: Vec<In> = Vec::new();
+    let mut root_seen = false;
+    // The positions that hold one element and have their element.
+    let mut seen: Vec<&'static str> = Vec::new();
+    // `Name` of the Attribute the reader is in.
+    let mut current_attr: Option<String> = None;
+
+    loop {
+        let element = match walk.step()? {
+            Step::End => break,
+            Step::Close => {
+                if let Some(In::Attribute) = path.pop() {
+                    current_attr = None;
+                }
+                continue;
+            }
+            Step::Open(element) => element,
+        };
+        let attribute = |name: &str| element.attribute(name).map(str::to_owned);
+
+        // Every arm enters the element (`path.push`), reads it as a
+        // text value (`walk.text`) or skips it (`walk.skip`).
+        match (path.last().copied(), Known::of(&element)) {
+            (None, Some(Known::Response)) if !root_seen => {
+                root_seen = true;
+                found.response_id = attribute("ID");
+                found.response_issue = attribute("IssueInstant");
+                found.response_dest = attribute("Destination");
+                found.response_in_response_to = attribute("InResponseTo");
+                path.push(In::Response);
+            }
+            (None, _) => {
+                let problem = if root_seen {
+                    ELEMENT_AFTER_ROOT
+                } else {
+                    ROOT_NOT_RESPONSE
+                };
+                return Err(format!("xml: {problem}"));
+            }
+
+            (Some(In::Response), Some(Known::Issuer)) => {
+                once(&mut seen, "Response/Issuer")?;
+                found.response_issuer = walk.text()?;
+            }
+            (Some(In::Response), Some(Known::Status)) => {
+                once(&mut seen, "Response/Status")?;
+                path.push(In::Status);
+            }
+            (Some(In::Status), Some(Known::StatusCode)) => {
+                once(&mut seen, "Status/StatusCode")?;
+                if let Some(value) = element.attribute("Value") {
+                    found.status = StatusCode::from_urn(value).unwrap_or(StatusCode::Responder);
+                }
+                // A StatusCode in this one is a second-level status.
+                walk.skip()?;
+            }
+            (Some(In::Response), Some(Known::Assertion)) => {
+                once(&mut seen, "Response/Assertion")?;
+                found.assertion_id = attribute("ID");
+                found.assertion_issue = attribute("IssueInstant");
+                path.push(In::Assertion);
+            }
+            (Some(In::Response), Some(Known::EncryptedAssertion)) => {
+                return Err(format!("xml: {ENCRYPTED_ASSERTION}"));
+            }
+
+            (Some(In::Assertion), Some(Known::Issuer)) => {
+                once(&mut seen, "Assertion/Issuer")?;
+                found.assertion_issuer = walk.text()?;
+            }
+            (Some(In::Assertion), Some(Known::Subject)) => {
+                once(&mut seen, "Assertion/Subject")?;
+                path.push(In::Subject);
+            }
+            (Some(In::Subject), Some(Known::NameId)) => {
+                once(&mut seen, "Subject/NameID")?;
+                if let Some(format) = element.attribute("Format") {
+                    found.subject_format =
+                        NameIdFormat::from_urn(format).unwrap_or(NameIdFormat::Unspecified);
+                }
+                found.subject_name_id = walk.text()?;
+            }
+            (Some(In::Assertion), Some(Known::Conditions)) => {
+                once(&mut seen, "Assertion/Conditions")?;
+                found.not_before = attribute("NotBefore");
+                found.not_on_or_after = attribute("NotOnOrAfter");
+                path.push(In::Conditions);
+            }
+            (Some(In::Conditions), Some(Known::AudienceRestriction)) => {
+                path.push(In::AudienceRestriction);
+            }
+            (Some(In::AudienceRestriction), Some(Known::Audience)) => {
+                if let Some(text) = walk.text()? {
+                    found.audiences.push(text);
+                }
+            }
+            (Some(In::Assertion), Some(Known::AuthnStatement)) => {
+                if let Some(index) = attribute("SessionIndex") {
+                    found.session_index = Some(index);
+                }
+                walk.skip()?;
+            }
+            (Some(In::Assertion), Some(Known::AttributeStatement)) => {
+                path.push(In::AttributeStatement);
+            }
+            (Some(In::AttributeStatement), Some(Known::Attribute)) => {
+                current_attr = attribute("Name");
+                path.push(In::Attribute);
+            }
+            (Some(In::Attribute), Some(Known::AttributeValue)) => {
+                let value = walk.text()?;
+                if let (Some(text), Some(name)) = (value, &current_attr) {
+                    found.attributes.entry(name.clone()).or_default().push(text);
+                }
+            }
+
+            _ => walk.skip()?,
+        }
     }
+
+    Ok(found)
+}
+
+/// Notes the element at `position`, where the schema allows one.
+fn once(seen: &mut Vec<&'static str>, position: &'static str) -> Result<(), String> {
+    if seen.contains(&position) {
+        return Err(format!("xml: more than one {position} element"));
+    }
+    seen.push(position);
+    Ok(())
 }
 
 fn io_err(e: std::io::Error) -> SamlError {

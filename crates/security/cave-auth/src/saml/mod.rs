@@ -42,8 +42,9 @@
 //!   still needs a c14n implementation; the framework is in
 //!   place but the canonicalization step is intentionally
 //!   pluggable.
-//! * Encrypted Assertions (`<saml:EncryptedAssertion>`) are
-//!   parsed-but-not-decrypted. Decryption requires XML-Enc
+//! * Encrypted Assertions (`<saml:EncryptedAssertion>`) are not
+//!   decrypted: [`response::Response::from_xml`] refuses a Response
+//!   that carries one with a parse error. Decryption requires XML-Enc
 //!   key-transport which is its own RFC. Tracked, not landed.
 //! * Artifact Resolution binding (back-channel) is out of scope —
 //!   the two front-channel bindings (Redirect + POST) cover
@@ -63,6 +64,7 @@ pub mod signing_ecdsa;
 pub mod assertion;
 pub mod bindings;
 pub mod name_id;
+pub(crate) mod xml_elements;
 pub(crate) mod xml_text;
 
 #[cfg(test)]
