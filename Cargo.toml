@@ -1,6 +1,22 @@
 [workspace]
 resolver = "2"
-members = ["crates/*/*"]
+# One entry per area directory. Do not collapse these into `crates/*/*`:
+# Dependabot cannot expand a glob that spans two directory levels and then
+# fails every cargo update with `dependency_file_not_resolvable`.
+# `scripts/check-workspace-members.py` (CI job "Workspace members") checks
+# that the entries stay in this form and that no crate is left out.
+members = [
+    "crates/ai/*",
+    "crates/compute/*",
+    "crates/core/*",
+    "crates/data/*",
+    "crates/networking/*",
+    "crates/observability/*",
+    "crates/ops/*",
+    "crates/orchestration/*",
+    "crates/registry/*",
+    "crates/security/*",
+]
 
 [workspace.package]
 version = "0.1.0"
