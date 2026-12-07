@@ -437,4 +437,189 @@ mod tests {
         assert_eq!(v["authenticated"], serde_json::Value::Bool(true));
         assert_eq!(v["email"], "admin@platform.cave");
     }
+
+    // ── Stored session tokens ────────────────────────────────────────────────
+    //
+    // Test-only: the secret was generated for these tests and is used nowhere
+    // else. The tokens were produced once, with `jsonwebtoken` 9.3.1, and are
+    // never regenerated, so each test below states what `whoami` does with one
+    // fixed input. `exp` 4102444800 is 2100-01-01T00:00:00Z and 1000000000 is
+    // 2001-09-09T01:46:40Z.
+
+    const STORED_SECRET: &str = "cave-portal-fixture-hs256-secret-test-only";
+
+    // header: {"typ":"JWT","alg":"HS256"}
+    // claims: {"email":"fixture-admin@example.com","exp":4102444800,"roles":["platform_admin"],"sub":"fixture-admin@example.com"}
+    const STORED: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJlbWFpbCI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20iLCJleHAiOjQxMDI0NDQ4MDAsInJvbGVzIjpbInBsYXRmb3JtX2FkbWluIl0sInN1YiI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20ifQ.A-L0MrPISYNbaAiJ6kSAqjwP-2JvFDwnS8YuOfjMtVw";
+
+    // The claims of `STORED`, signed with a different secret.
+    const STORED_OTHER_SECRET: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJlbWFpbCI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20iLCJleHAiOjQxMDI0NDQ4MDAsInJvbGVzIjpbInBsYXRmb3JtX2FkbWluIl0sInN1YiI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20ifQ.NI1YuXJdb_hBI52X9TPWInJIjgFrgeGAVSYkzmHhZSY";
+
+    // The claims of `STORED`, signed with HS384 and `STORED_SECRET`.
+    const STORED_HS384: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzM4NCJ9.eyJlbWFpbCI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20iLCJleHAiOjQxMDI0NDQ4MDAsInJvbGVzIjpbInBsYXRmb3JtX2FkbWluIl0sInN1YiI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20ifQ.euIBHeiddroZJLoL-DaCIDUCLUnLXAxtpuaq2rqnvPLWZDDTB_iawwHPlydWVmpk";
+
+    // The claims of `STORED` under the header {"typ":"JWT","alg":"none"}, with an
+    // empty signature part.
+    const STORED_ALG_NONE: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJub25lIn0.eyJlbWFpbCI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20iLCJleHAiOjQxMDI0NDQ4MDAsInJvbGVzIjpbInBsYXRmb3JtX2FkbWluIl0sInN1YiI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20ifQ.";
+
+    // Header and signature of `STORED` around claims with another `sub`.
+    const STORED_CLAIMS_CHANGED: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJlbWFpbCI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20iLCJleHAiOjQxMDI0NDQ4MDAsInJvbGVzIjpbInBsYXRmb3JtX2FkbWluIl0sInN1YiI6InNvbWVvbmUtZWxzZSJ9.A-L0MrPISYNbaAiJ6kSAqjwP-2JvFDwnS8YuOfjMtVw";
+
+    // From here on signed with `STORED_SECRET`: `STORED` with `exp` 1000000000,
+    // without `exp`, with "aud":"someone-else" and with "aud":[].
+    const STORED_EXPIRED: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJlbWFpbCI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20iLCJleHAiOjEwMDAwMDAwMDAsInJvbGVzIjpbInBsYXRmb3JtX2FkbWluIl0sInN1YiI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20ifQ.WQKDc7cYbu6jBI6wLcOhxv8iRrLb-TPyo-GYVbHsETo";
+
+    const STORED_NO_EXP: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJlbWFpbCI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20iLCJyb2xlcyI6WyJwbGF0Zm9ybV9hZG1pbiJdLCJzdWIiOiJmaXh0dXJlLWFkbWluQGV4YW1wbGUuY29tIn0.5gmFlsOELWddS3CmEiPQXVpVQ7tuHVyWk_SXweiSEZo";
+
+    const STORED_AUD_TEXT: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJzb21lb25lLWVsc2UiLCJlbWFpbCI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20iLCJleHAiOjQxMDI0NDQ4MDAsInJvbGVzIjpbInBsYXRmb3JtX2FkbWluIl0sInN1YiI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20ifQ.hEaV7XnSDlXRf6u2zbvkRuLJ6eZOb_7KnLYGM_f7C0o";
+
+    const STORED_AUD_EMPTY_LIST: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhdWQiOltdLCJlbWFpbCI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20iLCJleHAiOjQxMDI0NDQ4MDAsInJvbGVzIjpbInBsYXRmb3JtX2FkbWluIl0sInN1YiI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20ifQ.JuKHs3a5YuefBa8xgPjjloK6Wo2pdjV0DAANPRdN6vY";
+
+    // The claims of `STORED` under the headers {"typ":"JWT","alg":"HS256","ver":1}
+    // and {"typ":"JWT","alg":"HS256","ver":"1"}.
+    const STORED_HEADER_EXTRA_NUMBER: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiIsInZlciI6MX0.eyJlbWFpbCI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20iLCJleHAiOjQxMDI0NDQ4MDAsInJvbGVzIjpbInBsYXRmb3JtX2FkbWluIl0sInN1YiI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20ifQ.aF4ZxrY1QH7C1tKfPB25B26_gzZQJZvtS1xIzxPfkWE";
+
+    const STORED_HEADER_EXTRA_TEXT: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiIsInZlciI6IjEifQ.eyJlbWFpbCI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20iLCJleHAiOjQxMDI0NDQ4MDAsInJvbGVzIjpbInBsYXRmb3JtX2FkbWluIl0sInN1YiI6ImZpeHR1cmUtYWRtaW5AZXhhbXBsZS5jb20ifQ.Giv-uVOn_oldz4bMdpBQAiW558wOUCr-Cgi9BCSiJIo";
+
+    /// Runs `test` to completion with the secret of the stored tokens in
+    /// the environment. The module's env lock is taken on the calling
+    /// thread and held until `test` has finished.
+    fn with_stored_env<F: std::future::Future>(test: F) -> F::Output {
+        let _g = env_lock();
+        // SAFETY: env_lock() is held until this function returns, so no
+        // other test in this module reads or writes the two variables
+        // concurrently.
+        unsafe {
+            std::env::set_var("CAVE_JWT_SECRET", STORED_SECRET);
+            std::env::set_var("CAVE_DEV_MODE", "true");
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime for one test")
+            .block_on(test)
+    }
+
+    /// The answer of `GET /api/auth/whoami` to a request that carries
+    /// `token` in the session cookie.
+    async fn whoami_with_session(token: &str) -> serde_json::Value {
+        let resp = router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/auth/whoami")
+                    .header(header::COOKIE, format!("cave_session={token}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[test]
+    fn whoami_reads_a_stored_session_token() {
+        with_stored_env(async {
+            assert_eq!(
+                whoami_with_session(STORED).await,
+                json!({
+                    "authenticated": true,
+                    "sub": "fixture-admin@example.com",
+                    "email": "fixture-admin@example.com",
+                    "roles": ["platform_admin"],
+                    "exp": 4_102_444_800_i64,
+                })
+            );
+        });
+    }
+
+    #[test]
+    fn whoami_reads_the_token_that_login_issues() {
+        with_stored_env(async {
+            let user = &DEV_USERS[0];
+            let form = format!(
+                "username={}&password={}",
+                user.username.replace('@', "%40"),
+                user.password
+            );
+            let before = Utc::now().timestamp();
+            let resp = router()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri("/api/auth/login")
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .body(axum::body::Body::from(form))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+            let cookie = resp
+                .headers()
+                .get(header::SET_COOKIE)
+                .expect("Set-Cookie header missing")
+                .to_str()
+                .unwrap();
+            let token = cookie
+                .trim_start_matches("cave_session=")
+                .split(';')
+                .next()
+                .unwrap();
+            // `{"typ":"JWT","alg":"HS256"}`, as in every stored token.
+            assert_eq!(
+                token.split('.').next(),
+                Some("eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9")
+            );
+
+            let v = whoami_with_session(token).await;
+            assert_eq!(v["authenticated"], json!(true));
+            assert_eq!(v["sub"], json!(user.email));
+            assert_eq!(v["email"], json!(user.email));
+            assert_eq!(v["roles"], json!(user.roles));
+            let exp = v["exp"].as_i64().expect("exp is an integer");
+            let ttl = SESSION_TTL_SECS;
+            assert!((before + ttl..=before + ttl + 5).contains(&exp), "{exp}");
+        });
+    }
+
+    #[test]
+    fn whoami_is_unauthenticated_for_tokens_it_does_not_accept() {
+        with_stored_env(async {
+            let refused = [
+                STORED_OTHER_SECRET,
+                STORED_CLAIMS_CHANGED,
+                STORED_HS384,
+                STORED_ALG_NONE,
+                STORED_EXPIRED,
+                STORED_NO_EXP,
+                // No audience is configured, so a token that is addressed
+                // to one is not for the portal.
+                STORED_AUD_TEXT,
+                STORED_AUD_EMPTY_LIST,
+                "not-a-token",
+            ];
+            for token in refused {
+                assert_eq!(
+                    whoami_with_session(token).await,
+                    json!({ "authenticated": false }),
+                    "{token}"
+                );
+            }
+        });
+    }
+
+    /// Header parameters the portal does not use are ignored, whatever
+    /// their JSON type.
+    #[test]
+    fn whoami_ignores_unknown_header_parameters() {
+        with_stored_env(async {
+            for token in [STORED_HEADER_EXTRA_TEXT, STORED_HEADER_EXTRA_NUMBER] {
+                let v = whoami_with_session(token).await;
+                assert_eq!(v["authenticated"], json!(true), "{token}");
+                assert_eq!(v["sub"], json!("fixture-admin@example.com"));
+            }
+        });
+    }
 }

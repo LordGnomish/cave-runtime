@@ -1207,4 +1207,67 @@ mod tests {
         assert_eq!(b1["active"], true);
         assert_eq!(b2["active"], true);
     }
+
+    // ─── Token text for fixed claims ─────────────────────────────────────────
+    //
+    // HS256 is deterministic: the same claims signed with the same secret
+    // give the same token, character for character. The two texts below
+    // were produced with `jsonwebtoken` 9.3.1; `iat` is
+    // 2026-01-01T00:00:00Z and `exp` is 2100-01-01T00:00:00Z.
+
+    const FIXED_SUB: &str = "0b0e7a5c-4c1d-4a7e-9d43-5f6f3a0f2b11";
+    const FIXED_SESSION: &str = "3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b";
+    const FIXED_IAT: i64 = 1_767_225_600;
+    const FIXED_EXP: i64 = 4_102_444_800;
+
+    #[test]
+    fn signed_access_token_is_the_same_text_for_the_same_claims() {
+        let claims = AccessTokenClaims {
+            sub: FIXED_SUB.to_string(),
+            iss: KeycloakTokenService::issuer("myrealm"),
+            aud: "account".to_string(),
+            exp: FIXED_EXP,
+            iat: FIXED_IAT,
+            email: Some("fixture-user@example.com".to_string()),
+            preferred_username: "fixture-user".to_string(),
+            typ: "Bearer".to_string(),
+            client_id: Some("fixture-client".to_string()),
+            scope: "openid profile email".to_string(),
+            session_state: FIXED_SESSION.to_string(),
+        };
+        let token = KeycloakTokenService::sign_access_token(&claims).unwrap();
+        assert_eq!(
+            token,
+            "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIwYjBlN2E1Yy00YzFkLTRhN2UtOWQ0My01ZjZmM2EwZjJiMTEiLCJpc3MiOiJodHRwOi8vbG9jYWxob3N0OjgwODAvcmVhbG1zL215cmVhbG0iLCJhdWQiOiJhY2NvdW50IiwiZXhwIjo0MTAyNDQ0ODAwLCJpYXQiOjE3NjcyMjU2MDAsImVtYWlsIjoiZml4dHVyZS11c2VyQGV4YW1wbGUuY29tIiwicHJlZmVycmVkX3VzZXJuYW1lIjoiZml4dHVyZS11c2VyIiwidHlwIjoiQmVhcmVyIiwiY2xpZW50X2lkIjoiZml4dHVyZS1jbGllbnQiLCJzY29wZSI6Im9wZW5pZCBwcm9maWxlIGVtYWlsIiwic2Vzc2lvbl9zdGF0ZSI6IjNmMWEyYjRjLTVkNmUtNGY3MC04YTliLTBjMWQyZTNmNGE1YiJ9.Sabf5H8EJIjX3Zl5cOsWk4z_55c490JEUTmqYh67dvY"
+        );
+
+        let read = KeycloakTokenService::decode_access_token(&token).expect("reads back");
+        assert_eq!(read.sub, FIXED_SUB);
+        assert_eq!(read.exp, FIXED_EXP);
+        assert_eq!(read.session_state, FIXED_SESSION);
+    }
+
+    #[test]
+    fn signed_refresh_token_is_the_same_text_for_the_same_claims() {
+        let claims = RefreshTokenClaims {
+            sub: FIXED_SUB.to_string(),
+            iss: KeycloakTokenService::issuer("myrealm"),
+            exp: FIXED_EXP,
+            iat: FIXED_IAT,
+            typ: "Refresh".to_string(),
+            session_state: FIXED_SESSION.to_string(),
+            scope: "openid profile email".to_string(),
+        };
+        let token = KeycloakTokenService::sign_refresh_token(&claims).unwrap();
+        assert_eq!(
+            token,
+            "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIwYjBlN2E1Yy00YzFkLTRhN2UtOWQ0My01ZjZmM2EwZjJiMTEiLCJpc3MiOiJodHRwOi8vbG9jYWxob3N0OjgwODAvcmVhbG1zL215cmVhbG0iLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTc2NzIyNTYwMCwidHlwIjoiUmVmcmVzaCIsInNlc3Npb25fc3RhdGUiOiIzZjFhMmI0Yy01ZDZlLTRmNzAtOGE5Yi0wYzFkMmUzZjRhNWIiLCJzY29wZSI6Im9wZW5pZCBwcm9maWxlIGVtYWlsIn0.fgVNQhCf1jPrA0ko95dxC1H3KTLiQKtu5RTTTnA1bx4"
+        );
+
+        let read = KeycloakTokenService::decode_refresh_token_raw(&token).expect("reads back");
+        assert_eq!(read.sub, FIXED_SUB);
+        assert_eq!(read.exp, FIXED_EXP);
+        assert_eq!(read.typ, "Refresh");
+        assert_eq!(read.session_state, FIXED_SESSION);
+    }
 }
