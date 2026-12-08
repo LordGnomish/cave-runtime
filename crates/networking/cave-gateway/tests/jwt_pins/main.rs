@@ -92,6 +92,24 @@ fn hs256_requires_a_numeric_exp() {
     }
 }
 
+/// `exp`, `nbf`, `sub`, `iss` and `aud` are the registered claims the
+/// functions read. A token in which one of them occurs twice, or in which
+/// `exp`, `nbf` or `sub` holds a list or an object, is refused.
+#[test]
+fn hs256_refuses_registered_claims_it_cannot_read() {
+    let refused = [
+        fixtures::HS256_EXP_LIST,
+        fixtures::HS256_NBF_OBJECT,
+        fixtures::HS256_SUB_LIST,
+        fixtures::HS256_EXP_TWICE,
+        fixtures::HS256_ISS_TWICE,
+    ];
+    for token in refused {
+        assert!(!verify_jwt_hs256(token, HS256_SECRET, true), "{token}");
+        assert!(!verify_jwt_hs256(token, HS256_SECRET, false), "{token}");
+    }
+}
+
 /// The functions take no audience, so a token that is addressed to one is
 /// not for them.
 #[test]
@@ -350,6 +368,23 @@ async fn access_phase_leaves_signature_and_exp_to_the_credential_check() {
             access_phase(token, json!({})).await,
             "continue iss=fixture-key alg=HS256"
         );
+    }
+}
+
+/// The access phase reads the registered claims the way the three functions
+/// above do, and answers 401 to the tokens in which they cannot be read
+/// (`hs256_refuses_registered_claims_it_cannot_read`).
+#[tokio::test]
+async fn access_phase_halts_on_registered_claims_it_cannot_read() {
+    let halted = [
+        fixtures::HS256_EXP_LIST,
+        fixtures::HS256_NBF_OBJECT,
+        fixtures::HS256_SUB_LIST,
+        fixtures::HS256_EXP_TWICE,
+        fixtures::HS256_ISS_TWICE,
+    ];
+    for token in halted {
+        assert_eq!(access_phase(token, json!({})).await, "halt 401 Invalid JWT");
     }
 }
 

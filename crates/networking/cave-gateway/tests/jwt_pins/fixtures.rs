@@ -102,6 +102,28 @@ pub const HS256_HEADER_EXTRA_NUMBER: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiI
 // The same claims under the header {"typ":"JWT","alg":"HS256","ver":"1"}.
 pub const HS256_HEADER_EXTRA_TEXT: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiIsInZlciI6IjEifQ.eyJleHAiOjQxMDI0NDQ4MDAsImlzcyI6ImZpeHR1cmUta2V5Iiwic3ViIjoiZml4dHVyZS1jb25zdW1lciJ9.8Ciojs6PkHl4v-HY9VaU01RFkqhtj6_8JJbqplFx134";
 
+// A registered claim that holds a list or an object.
+// header: {"typ":"JWT","alg":"HS256"}
+// claims: {"exp":[4102444800],"iss":"fixture-key","sub":"fixture-consumer"}
+pub const HS256_EXP_LIST: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJleHAiOls0MTAyNDQ0ODAwXSwiaXNzIjoiZml4dHVyZS1rZXkiLCJzdWIiOiJmaXh0dXJlLWNvbnN1bWVyIn0.j_fX23L8WRmZgrFkWZUPVlQLZ6WQmJLJR5zmMXxlqIc";
+
+// header: {"typ":"JWT","alg":"HS256"}
+// claims: {"exp":4102444800,"iss":"fixture-key","nbf":{"v":1},"sub":"fixture-consumer"}
+pub const HS256_NBF_OBJECT: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJleHAiOjQxMDI0NDQ4MDAsImlzcyI6ImZpeHR1cmUta2V5IiwibmJmIjp7InYiOjF9LCJzdWIiOiJmaXh0dXJlLWNvbnN1bWVyIn0.s-r4r8dZWEcKeMWSU4GQg4jvnzX1B4SU_ECENTo4pSc";
+
+// header: {"typ":"JWT","alg":"HS256"}
+// claims: {"exp":4102444800,"iss":"fixture-key","sub":["a"]}
+pub const HS256_SUB_LIST: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJleHAiOjQxMDI0NDQ4MDAsImlzcyI6ImZpeHR1cmUta2V5Iiwic3ViIjpbImEiXX0.yjAH9dSN_SmKyEzuBOI7Brkex53oCzqCmYJscsJfxSs";
+
+// A registered claim that occurs twice.
+// header: {"typ":"JWT","alg":"HS256"}
+// claims: {"exp":4102444800,"iss":"fixture-key","sub":"fixture-consumer","exp":4102444800}
+pub const HS256_EXP_TWICE: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJleHAiOjQxMDI0NDQ4MDAsImlzcyI6ImZpeHR1cmUta2V5Iiwic3ViIjoiZml4dHVyZS1jb25zdW1lciIsImV4cCI6NDEwMjQ0NDgwMH0.NZSNkBXUwsDGJLy55rATTw53f6uq30yxLqiSuiMSiH8";
+
+// header: {"typ":"JWT","alg":"HS256"}
+// claims: {"exp":4102444800,"iss":"fixture-key","sub":"fixture-consumer","iss":"second-key"}
+pub const HS256_ISS_TWICE: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJleHAiOjQxMDI0NDQ4MDAsImlzcyI6ImZpeHR1cmUta2V5Iiwic3ViIjoiZml4dHVyZS1jb25zdW1lciIsImlzcyI6InNlY29uZC1rZXkifQ.TNnTPXAtfnGNndXPEe7OqkkiF0dP7-nSQWZ0UZrxls4";
+
 // ── RSA ──────────────────────────────────────────────────────────────────────
 
 // Public half of test key A (2048 bits), as SubjectPublicKeyInfo.
