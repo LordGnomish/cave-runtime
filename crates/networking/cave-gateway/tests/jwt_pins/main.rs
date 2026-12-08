@@ -13,6 +13,8 @@
 
 use std::collections::HashMap;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use cave_gateway::plugins::jwt::{JwtPlugin, verify_jwt_es256, verify_jwt_hs256, verify_jwt_rs256};
 use cave_gateway::plugins::{GatewayPlugin, PluginCtx, PluginResult};
@@ -361,7 +363,6 @@ async fn access_phase_leaves_signature_and_exp_to_the_credential_check() {
         fixtures::HS256_SIGNATURE_NOT_BASE64,
         fixtures::HS256_EXPIRED,
         fixtures::HS256_NO_EXP,
-        fixtures::HS256_EXP_TEXT,
     ];
     for token in cases {
         assert_eq!(
@@ -371,57 +372,38 @@ async fn access_phase_leaves_signature_and_exp_to_the_credential_check() {
     }
 }
 
-/// Of the registered claims the access phase looks at `aud` and at the key
-/// claim. The tokens whose other registered claims the three functions
-/// above cannot read (`hs256_refuses_registered_claims_it_cannot_read`) pass
-/// it and are left to the credential check. Of a key claim that occurs
-/// twice, the second value is the one it stores.
+/// The access phase answers 401 to the tokens whose registered claims the
+/// three functions above cannot read
+/// (`hs256_refuses_registered_claims_it_cannot_read`): a registered claim
+/// that holds a list or an object, and one that occurs twice.
 #[tokio::test]
-async fn access_phase_leaves_the_other_registered_claims_to_the_credential_check() {
-    let cases = [
-        (
-            fixtures::HS256_EXP_LIST,
-            "continue iss=fixture-key alg=HS256",
-        ),
-        (
-            fixtures::HS256_NBF_OBJECT,
-            "continue iss=fixture-key alg=HS256",
-        ),
-        (
-            fixtures::HS256_SUB_LIST,
-            "continue iss=fixture-key alg=HS256",
-        ),
-        (
-            fixtures::HS256_EXP_TWICE,
-            "continue iss=fixture-key alg=HS256",
-        ),
-        (
-            fixtures::HS256_ISS_TWICE,
-            "continue iss=second-key alg=HS256",
-        ),
+async fn access_phase_halts_on_registered_claims_it_cannot_read() {
+    let halted = [
+        fixtures::HS256_EXP_LIST,
+        fixtures::HS256_NBF_OBJECT,
+        fixtures::HS256_SUB_LIST,
+        fixtures::HS256_EXP_TWICE,
+        fixtures::HS256_ISS_TWICE,
     ];
-    for (token, expected) in cases {
-        assert_eq!(access_phase(token, json!({})).await, expected);
+    for token in halted {
+        assert_eq!(access_phase(token, json!({})).await, "halt 401 Invalid JWT");
     }
 }
 
-/// A token that is addressed to an audience is answered with 401; an `aud`
-/// that is neither text nor a list of text is not read as an audience.
+/// A token with an `aud` claim is answered with 401, whatever the claim
+/// holds: the plugin has no audience of its own to compare it with.
 #[tokio::test]
 async fn access_phase_halts_on_a_token_that_carries_an_audience() {
     let halted = [
         fixtures::HS256_AUD_TEXT,
         fixtures::HS256_AUD_LIST,
         fixtures::HS256_AUD_EMPTY_LIST,
+        fixtures::HS256_AUD_NUMBER,
         fixtures::RS256_AUD_TEXT,
     ];
     for token in halted {
         assert_eq!(access_phase(token, json!({})).await, "halt 401 Invalid JWT");
     }
-    assert_eq!(
-        access_phase(fixtures::HS256_AUD_NUMBER, json!({})).await,
-        "continue iss=fixture-key alg=HS256"
-    );
 }
 
 #[tokio::test]
@@ -466,5 +448,205 @@ async fn access_phase_unknown_header_parameters_have_to_be_text() {
     assert_eq!(
         access_phase(fixtures::HS256_HEADER_EXTRA_NUMBER, json!({})).await,
         "halt 401 Bad token; invalid JWT"
+    );
+}
+
+// ── JwtPlugin: access phase, shape of the registered claims ──────────────────
+//
+// Before it looks up the key claim, the access phase requires of the claims
+// object what RFC 7519 says about the registered claims the plugin knows:
+// `exp` and `nbf` are numbers (NumericDate, sections 4.1.4 and 4.1.5), `iss`
+// and `sub` are text (StringOrURI, sections 4.1.1 and 4.1.2), and none of
+// these names occurs twice (section 4: claim names are unique). The plugin
+// has no audience of its own, so a claims object with an `aud` member
+// (section 4.1.3) is answered the same way, whatever the member holds and
+// however often it occurs. The answer is 401 "Invalid JWT", the one for
+// claims that are not a JSON object.
+//
+// What the values are (whether `exp` has passed, whose `iss` it is) is left
+// to the credential check, and members other than these five are not looked
+// at here.
+
+/// A token made of the header `{"typ":"JWT","alg":"HS256"}`, the given
+/// claims text and a signature part that no key produced. The access phase
+/// reads the header and the claims only, so the claims of these cases are
+/// written out in the test instead of being stored as a signed token.
+fn token_with_claims(claims: &str) -> String {
+    let part = |text: &str| URL_SAFE_NO_PAD.encode(text);
+    format!(
+        "{}.{}.{}",
+        part(r#"{"typ":"JWT","alg":"HS256"}"#),
+        part(claims),
+        part("not a signature")
+    )
+}
+
+#[tokio::test]
+async fn access_phase_halts_on_an_aud_member_of_any_shape() {
+    let shapes = [
+        r#""api.example.com""#,
+        r#""""#,
+        r#"["api.example.com"]"#,
+        r#"["api.example.com","other.example.com"]"#,
+        "[]",
+        "5",
+        "null",
+        "true",
+        "{}",
+        r#"{"name":"api.example.com"}"#,
+        r#"["api.example.com",5]"#,
+        r#"[["api.example.com"]]"#,
+    ];
+    for aud in shapes {
+        let token = token_with_claims(&format!(
+            r#"{{"aud":{aud},"exp":4102444800,"iss":"fixture-key","sub":"fixture-consumer"}}"#
+        ));
+        // The same answer whichever claim is the key claim.
+        for config in [json!({}), json!({"key_claim_name": "sub"})] {
+            assert_eq!(
+                access_phase(&token, config).await,
+                "halt 401 Invalid JWT",
+                "aud: {aud}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn access_phase_halts_on_exp_or_nbf_that_is_not_a_number() {
+    assert_eq!(
+        access_phase(fixtures::HS256_EXP_TEXT, json!({})).await,
+        "halt 401 Invalid JWT"
+    );
+    let shapes = [
+        r#""4102444800""#,
+        r#""""#,
+        "null",
+        "true",
+        "[]",
+        "[4102444800]",
+        "{}",
+        r#"{"value":4102444800}"#,
+    ];
+    for claim in ["exp", "nbf"] {
+        for value in shapes {
+            let token = token_with_claims(&format!(
+                r#"{{"iss":"fixture-key","sub":"fixture-consumer","{claim}":{value}}}"#
+            ));
+            assert_eq!(
+                access_phase(&token, json!({})).await,
+                "halt 401 Invalid JWT",
+                "{claim}: {value}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn access_phase_halts_on_iss_or_sub_that_is_not_text() {
+    let shapes = [
+        "5",
+        "null",
+        "true",
+        "[]",
+        r#"["fixture-key"]"#,
+        "{}",
+        r#"{"name":"fixture-key"}"#,
+    ];
+    for value in shapes {
+        // `iss` is the key claim unless the configuration names another
+        // one. Either way the answer is the one for claims that cannot be
+        // read, not the one for a missing key claim.
+        let token = token_with_claims(&format!(
+            r#"{{"exp":4102444800,"iss":{value},"sub":"fixture-consumer","tenant":"tenant-a"}}"#
+        ));
+        for config in [json!({}), json!({"key_claim_name": "tenant"})] {
+            assert_eq!(
+                access_phase(&token, config).await,
+                "halt 401 Invalid JWT",
+                "iss: {value}"
+            );
+        }
+        let token = token_with_claims(&format!(
+            r#"{{"exp":4102444800,"iss":"fixture-key","sub":{value}}}"#
+        ));
+        for config in [json!({}), json!({"key_claim_name": "sub"})] {
+            assert_eq!(
+                access_phase(&token, config).await,
+                "halt 401 Invalid JWT",
+                "sub: {value}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn access_phase_halts_on_a_registered_claim_that_occurs_twice() {
+    let claims = [
+        // The same value twice.
+        r#"{"exp":4102444800,"exp":4102444800,"iss":"fixture-key","sub":"fixture-consumer"}"#,
+        r#"{"exp":4102444800,"iss":"fixture-key","nbf":0,"nbf":0,"sub":"fixture-consumer"}"#,
+        r#"{"exp":4102444800,"iss":"fixture-key","iss":"fixture-key","sub":"fixture-consumer"}"#,
+        r#"{"exp":4102444800,"iss":"fixture-key","sub":"fixture-consumer","sub":"fixture-consumer"}"#,
+        r#"{"aud":"api.example.com","aud":"api.example.com","exp":4102444800,"iss":"fixture-key"}"#,
+        // Two different values, in either order.
+        r#"{"exp":1000000000,"iss":"fixture-key","sub":"fixture-consumer","exp":4102444800}"#,
+        r#"{"exp":4102444800,"iss":"fixture-key","sub":"fixture-consumer","exp":1000000000}"#,
+        r#"{"exp":4102444800,"iss":"fixture-key","nbf":0,"sub":"fixture-consumer","nbf":4102444800}"#,
+        r#"{"iss":"first-key","exp":4102444800,"sub":"fixture-consumer","iss":"second-key"}"#,
+        r#"{"exp":4102444800,"iss":"fixture-key","sub":"first-consumer","sub":"second-consumer"}"#,
+        r#"{"aud":5,"exp":4102444800,"iss":"fixture-key","aud":null}"#,
+    ];
+    for text in claims {
+        let token = token_with_claims(text);
+        for config in [json!({}), json!({"key_claim_name": "sub"})] {
+            assert_eq!(
+                access_phase(&token, config).await,
+                "halt 401 Invalid JWT",
+                "{text}"
+            );
+        }
+    }
+}
+
+/// Registered claims of the expected shape pass, whatever their values:
+/// an `exp` that is an integer or a fractional number, in the future or
+/// not, with or without `nbf` and `sub`.
+#[tokio::test]
+async fn access_phase_continues_with_registered_claims_of_the_expected_shape() {
+    let claims = [
+        r#"{"iss":"fixture-key"}"#,
+        r#"{"exp":4102444800,"iss":"fixture-key","sub":"fixture-consumer"}"#,
+        r#"{"exp":4102444800,"iss":"fixture-key","nbf":0,"sub":"fixture-consumer"}"#,
+        r#"{"exp":4102444800.5,"iss":"fixture-key","nbf":1767225600.25,"sub":"fixture-consumer"}"#,
+        r#"{"exp":4.1024448e9,"iss":"fixture-key","sub":""}"#,
+        r#"{"exp":1000000000,"iss":"fixture-key","nbf":4102444800,"sub":"fixture-consumer"}"#,
+        r#"{"exp":0,"iss":"fixture-key","nbf":-1,"sub":"fixture-consumer"}"#,
+        // `iat` and `jti` are not among the claims this read looks at.
+        r#"{"exp":4102444800,"iat":"2026-01-01","iss":"fixture-key","jti":7}"#,
+    ];
+    for text in claims {
+        assert_eq!(
+            access_phase(&token_with_claims(text), json!({})).await,
+            "continue iss=fixture-key alg=HS256",
+            "{text}"
+        );
+    }
+}
+
+/// A member that is not one of the five may occur more than once; the
+/// last value is the one that counts.
+#[tokio::test]
+async fn access_phase_keeps_the_last_value_of_a_repeated_member_that_is_not_registered() {
+    let token = token_with_claims(
+        r#"{"exp":4102444800,"iss":"fixture-key","tenant":"first-tenant","tenant":"second-tenant"}"#,
+    );
+    assert_eq!(
+        access_phase(&token, json!({})).await,
+        "continue iss=fixture-key alg=HS256"
+    );
+    assert_eq!(
+        access_phase(&token, json!({"key_claim_name": "tenant"})).await,
+        "continue iss=second-tenant alg=HS256"
     );
 }
