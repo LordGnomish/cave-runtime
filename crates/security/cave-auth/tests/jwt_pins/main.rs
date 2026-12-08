@@ -11,8 +11,10 @@
 //!   with the keys of its JWKS document by `middleware` and by
 //!   `auth_middleware`.
 //!
-//! The tokens in `fixtures.rs` were signed once and are never regenerated,
-//! so each test states what the crate does with one fixed input: which
+//! The tokens in `fixtures.rs` are fixed texts: signed once and never
+//! regenerated, or, for the realm tokens under the signing secret of
+//! `keycloak::token_endpoint`, put together to the same text every time.
+//! So each test states what the crate does with one fixed input: which
 //! tokens it accepts and with which claims, which it refuses, and how the
 //! refusal is answered. A change in any of these, for example after an
 //! update of the `jsonwebtoken` dependency, shows up as a failing test.

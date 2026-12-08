@@ -1,15 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! Literal tokens and public key material for the tests in this directory.
+//! Tokens and public key material for the tests in this directory.
 //!
 //! Everything here is test-only. The session secret and the key pairs were
 //! generated for these tests and are used nowhere else; the private halves
-//! of the key pairs were discarded after the tokens were signed. The realm
-//! tokens are signed with the signing secret that `keycloak::token_endpoint`
-//! has in its source. The tokens were produced once, with `jsonwebtoken`
-//! 9.3.1, and are never regenerated. Times are fixed: `exp` 4102444800 is
-//! 2100-01-01T00:00:00Z, `iat` 1767225600 is 2026-01-01T00:00:00Z and
-//! 1000000000 is 2001-09-09T01:46:40Z.
+//! of the key pairs were discarded after the tokens were signed. The stored
+//! tokens were produced once, with `jsonwebtoken` 9.3.1, and are never
+//! regenerated.
+//!
+//! The realm tokens under the signing secret that `keycloak::token_endpoint`
+//! has in its source are not stored. The functions of the realm section put
+//! them together when a test asks for them, always to the same text, which
+//! is the text `jsonwebtoken` 9.3.1 produced for these claims.
+//!
+//! Times are fixed: `exp` 4102444800 is 2100-01-01T00:00:00Z, `iat`
+//! 1767225600 is 2026-01-01T00:00:00Z and 1000000000 is
+//! 2001-09-09T01:46:40Z.
+
+use std::sync::OnceLock;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, Mac};
+use sha2::{Sha256, Sha384};
 
 // ── Session tokens: HS256, read by `jwt_middleware` ──────────────────────────
 
@@ -86,49 +99,222 @@ pub const SESSION_HEADER_EXTRA_NUMBER: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1N
 pub const SESSION_HEADER_EXTRA_TEXT: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiIsInZlciI6IjEifQ.eyJlbWFpbCI6ImZpeHR1cmUtdXNlckBleGFtcGxlLmNvbSIsImV4cCI6NDEwMjQ0NDgwMCwicm9sZXMiOlsicGxhdGZvcm1fYWRtaW4iLCJkZXYiXSwic3ViIjoiZml4dHVyZS11c2VyIn0.wMhRedI8crFch603mp8tbkzlAWP9bSc2EjA5Ue5khSM";
 
 // ── Realm tokens: HS256, issued and read by `keycloak::token_endpoint` ────────
+//
+// The module signs with a secret that it has in its source. No token under
+// that secret is stored here: the ones the tests need are put together
+// when a test asks for them, from the header and the claims as literal
+// JSON text (exactly as `jsonwebtoken` 9.3.1 wrote them when these tokens
+// were first produced, member order included) and an HMAC that the `hmac`
+// crate computes. Each text is the same, character for character, as the
+// stored token it replaces. The three realm tokens that are still stored
+// carry no signature under that secret.
+
+const HS256_JSON: &str = r#"{"typ":"JWT","alg":"HS256"}"#;
+const HS384_JSON: &str = r#"{"typ":"JWT","alg":"HS384"}"#;
+const HS256_VER_JSON: &str = r#"{"typ":"JWT","alg":"HS256","ver":1}"#;
+
+const REALM_ACCESS_CLAIMS: &str = concat!(
+    r#"{"aud":"account","client_id":"fixture-client","#,
+    r#""email":"fixture-user@example.com","exp":4102444800,"iat":1767225600,"#,
+    r#""iss":"http://localhost:8080/realms/myrealm","#,
+    r#""preferred_username":"fixture-user","scope":"openid profile email","#,
+    r#""session_state":"3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b","#,
+    r#""sub":"0b0e7a5c-4c1d-4a7e-9d43-5f6f3a0f2b11","typ":"Bearer"}"#,
+);
+
+const REALM_ACCESS_CLAIMS_CHANGED_CLAIMS: &str = concat!(
+    r#"{"aud":"account","client_id":"fixture-client","#,
+    r#""email":"fixture-user@example.com","exp":4102444800,"iat":1767225600,"#,
+    r#""iss":"http://localhost:8080/realms/myrealm","#,
+    r#""preferred_username":"fixture-user","scope":"openid profile email","#,
+    r#""session_state":"3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b","#,
+    r#""sub":"someone-else","typ":"Bearer"}"#,
+);
+
+const REALM_ACCESS_EXPIRED_CLAIMS: &str = concat!(
+    r#"{"aud":"account","client_id":"fixture-client","#,
+    r#""email":"fixture-user@example.com","exp":1000000000,"iat":1767225600,"#,
+    r#""iss":"http://localhost:8080/realms/myrealm","#,
+    r#""preferred_username":"fixture-user","scope":"openid profile email","#,
+    r#""session_state":"3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b","#,
+    r#""sub":"0b0e7a5c-4c1d-4a7e-9d43-5f6f3a0f2b11","typ":"Bearer"}"#,
+);
+
+const REALM_ACCESS_OTHER_AUDIENCE_CLAIMS: &str = concat!(
+    r#"{"aud":"someone-else","client_id":"fixture-client","#,
+    r#""email":"fixture-user@example.com","exp":4102444800,"iat":1767225600,"#,
+    r#""iss":"http://localhost:8080/realms/myrealm","#,
+    r#""preferred_username":"fixture-user","scope":"openid profile email","#,
+    r#""session_state":"3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b","#,
+    r#""sub":"0b0e7a5c-4c1d-4a7e-9d43-5f6f3a0f2b11","typ":"Bearer"}"#,
+);
+
+const REALM_ACCESS_OTHER_ISSUER_CLAIMS: &str = concat!(
+    r#"{"aud":"account","client_id":"fixture-client","#,
+    r#""email":"fixture-user@example.com","exp":4102444800,"iat":1767225600,"#,
+    r#""iss":"https://other-issuer.example.net","#,
+    r#""preferred_username":"fixture-user","scope":"openid profile email","#,
+    r#""session_state":"3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b","#,
+    r#""sub":"0b0e7a5c-4c1d-4a7e-9d43-5f6f3a0f2b11","typ":"Bearer"}"#,
+);
+
+const REALM_REFRESH_CLAIMS: &str = concat!(
+    r#"{"exp":4102444800,"iat":1767225600,"#,
+    r#""iss":"http://localhost:8080/realms/myrealm","#,
+    r#""scope":"openid profile email","#,
+    r#""session_state":"3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b","#,
+    r#""sub":"0b0e7a5c-4c1d-4a7e-9d43-5f6f3a0f2b11","typ":"Refresh"}"#,
+);
+
+const REALM_REFRESH_EXPIRED_CLAIMS: &str = concat!(
+    r#"{"exp":1000000000,"iat":1767225600,"#,
+    r#""iss":"http://localhost:8080/realms/myrealm","#,
+    r#""scope":"openid profile email","#,
+    r#""session_state":"3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b","#,
+    r#""sub":"0b0e7a5c-4c1d-4a7e-9d43-5f6f3a0f2b11","typ":"Refresh"}"#,
+);
+
+/// The signing secret of `keycloak::token_endpoint`. The constant is
+/// private to that module and is not written out a second time here: it is
+/// taken from the module's source text, which `include_str!` makes part of
+/// this test binary.
+fn realm_secret() -> &'static [u8] {
+    const SOURCE: &str = include_str!("../../src/keycloak/token_endpoint.rs");
+    let literal = SOURCE
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("const SIGNING_SECRET: &[u8] = b\"")?
+                .strip_suffix("\";")
+        })
+        .expect("the module declares its signing secret on one line");
+    assert!(
+        !literal.contains('\\'),
+        "the secret is written without escapes"
+    );
+    literal.as_bytes()
+}
+
+/// `header` and `claims` in base64url, joined by a dot: the part of a token
+/// that is signed.
+fn message(header: &str, claims: &str) -> String {
+    format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header),
+        URL_SAFE_NO_PAD.encode(claims)
+    )
+}
+
+/// The token with this header and these claims whose signature part is
+/// their HMAC-SHA256 under the realm secret.
+fn realm_hs256(header: &str, claims: &str) -> String {
+    let message = message(header, claims);
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(realm_secret()).expect("HMAC takes a key of any length");
+    mac.update(message.as_bytes());
+    let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+    format!("{message}.{signature}")
+}
+
+/// The same with HMAC-SHA384.
+fn realm_hs384(header: &str, claims: &str) -> String {
+    let message = message(header, claims);
+    let mut mac =
+        Hmac::<Sha384>::new_from_slice(realm_secret()).expect("HMAC takes a key of any length");
+    mac.update(message.as_bytes());
+    let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+    format!("{message}.{signature}")
+}
+
+/// Puts a token together on first use and hands out the same text from
+/// then on.
+fn once(cell: &'static OnceLock<String>, build: impl FnOnce() -> String) -> &'static str {
+    cell.get_or_init(build)
+}
 
 // header: {"typ":"JWT","alg":"HS256"}
-// claims: {"aud":"account","client_id":"fixture-client","email":"fixture-user@example.com","exp":4102444800,"iat":1767225600,"iss":"http://localhost:8080/realms/myrealm","preferred_username":"fixture-user","scope":"openid profile email","session_state":"3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b","sub":"0b0e7a5c-4c1d-4a7e-9d43-5f6f3a0f2b11","typ":"Bearer"}
-pub const REALM_ACCESS: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJhY2NvdW50IiwiY2xpZW50X2lkIjoiZml4dHVyZS1jbGllbnQiLCJlbWFpbCI6ImZpeHR1cmUtdXNlckBleGFtcGxlLmNvbSIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzY3MjI1NjAwLCJpc3MiOiJodHRwOi8vbG9jYWxob3N0OjgwODAvcmVhbG1zL215cmVhbG0iLCJwcmVmZXJyZWRfdXNlcm5hbWUiOiJmaXh0dXJlLXVzZXIiLCJzY29wZSI6Im9wZW5pZCBwcm9maWxlIGVtYWlsIiwic2Vzc2lvbl9zdGF0ZSI6IjNmMWEyYjRjLTVkNmUtNGY3MC04YTliLTBjMWQyZTNmNGE1YiIsInN1YiI6IjBiMGU3YTVjLTRjMWQtNGE3ZS05ZDQzLTVmNmYzYTBmMmIxMSIsInR5cCI6IkJlYXJlciJ9.lyt6Pur4lgi8OFnjMarSa8GssP41btyyCoa89T-1_jA";
+// claims: `REALM_ACCESS_CLAIMS`
+pub fn realm_access() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    once(&TOKEN, || realm_hs256(HS256_JSON, REALM_ACCESS_CLAIMS))
+}
 
-// The claims of `REALM_ACCESS`, signed with a different secret.
+// The claims of `realm_access`, signed with a different secret.
 pub const REALM_ACCESS_OTHER_SECRET: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJhY2NvdW50IiwiY2xpZW50X2lkIjoiZml4dHVyZS1jbGllbnQiLCJlbWFpbCI6ImZpeHR1cmUtdXNlckBleGFtcGxlLmNvbSIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzY3MjI1NjAwLCJpc3MiOiJodHRwOi8vbG9jYWxob3N0OjgwODAvcmVhbG1zL215cmVhbG0iLCJwcmVmZXJyZWRfdXNlcm5hbWUiOiJmaXh0dXJlLXVzZXIiLCJzY29wZSI6Im9wZW5pZCBwcm9maWxlIGVtYWlsIiwic2Vzc2lvbl9zdGF0ZSI6IjNmMWEyYjRjLTVkNmUtNGY3MC04YTliLTBjMWQyZTNmNGE1YiIsInN1YiI6IjBiMGU3YTVjLTRjMWQtNGE3ZS05ZDQzLTVmNmYzYTBmMmIxMSIsInR5cCI6IkJlYXJlciJ9.wKzTkAiY1ScnenboEHqxC5JO7s9ZQ9XeUkuYo6xhDhw";
 
-// The claims of `REALM_ACCESS`, signed with HS384 and the realm secret.
-pub const REALM_ACCESS_HS384: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzM4NCJ9.eyJhdWQiOiJhY2NvdW50IiwiY2xpZW50X2lkIjoiZml4dHVyZS1jbGllbnQiLCJlbWFpbCI6ImZpeHR1cmUtdXNlckBleGFtcGxlLmNvbSIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzY3MjI1NjAwLCJpc3MiOiJodHRwOi8vbG9jYWxob3N0OjgwODAvcmVhbG1zL215cmVhbG0iLCJwcmVmZXJyZWRfdXNlcm5hbWUiOiJmaXh0dXJlLXVzZXIiLCJzY29wZSI6Im9wZW5pZCBwcm9maWxlIGVtYWlsIiwic2Vzc2lvbl9zdGF0ZSI6IjNmMWEyYjRjLTVkNmUtNGY3MC04YTliLTBjMWQyZTNmNGE1YiIsInN1YiI6IjBiMGU3YTVjLTRjMWQtNGE3ZS05ZDQzLTVmNmYzYTBmMmIxMSIsInR5cCI6IkJlYXJlciJ9.m5200uCPYg9A_hl5iWWJYZVgxgL2zxAo88lHWuNJ4rBf-WkDcIzSGykKvP6Z0plG";
+// The claims of `realm_access`, signed with HS384 and the realm secret.
+pub fn realm_access_hs384() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    once(&TOKEN, || realm_hs384(HS384_JSON, REALM_ACCESS_CLAIMS))
+}
 
-// The claims of `REALM_ACCESS` under the header {"typ":"JWT","alg":"none"}, with
+// The claims of `realm_access` under the header {"typ":"JWT","alg":"none"}, with
 // an empty signature part.
 pub const REALM_ACCESS_ALG_NONE: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJub25lIn0.eyJhdWQiOiJhY2NvdW50IiwiY2xpZW50X2lkIjoiZml4dHVyZS1jbGllbnQiLCJlbWFpbCI6ImZpeHR1cmUtdXNlckBleGFtcGxlLmNvbSIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzY3MjI1NjAwLCJpc3MiOiJodHRwOi8vbG9jYWxob3N0OjgwODAvcmVhbG1zL215cmVhbG0iLCJwcmVmZXJyZWRfdXNlcm5hbWUiOiJmaXh0dXJlLXVzZXIiLCJzY29wZSI6Im9wZW5pZCBwcm9maWxlIGVtYWlsIiwic2Vzc2lvbl9zdGF0ZSI6IjNmMWEyYjRjLTVkNmUtNGY3MC04YTliLTBjMWQyZTNmNGE1YiIsInN1YiI6IjBiMGU3YTVjLTRjMWQtNGE3ZS05ZDQzLTVmNmYzYTBmMmIxMSIsInR5cCI6IkJlYXJlciJ9.";
 
-// Header and signature of `REALM_ACCESS` around claims with another `sub`.
-pub const REALM_ACCESS_CLAIMS_CHANGED: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJhY2NvdW50IiwiY2xpZW50X2lkIjoiZml4dHVyZS1jbGllbnQiLCJlbWFpbCI6ImZpeHR1cmUtdXNlckBleGFtcGxlLmNvbSIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzY3MjI1NjAwLCJpc3MiOiJodHRwOi8vbG9jYWxob3N0OjgwODAvcmVhbG1zL215cmVhbG0iLCJwcmVmZXJyZWRfdXNlcm5hbWUiOiJmaXh0dXJlLXVzZXIiLCJzY29wZSI6Im9wZW5pZCBwcm9maWxlIGVtYWlsIiwic2Vzc2lvbl9zdGF0ZSI6IjNmMWEyYjRjLTVkNmUtNGY3MC04YTliLTBjMWQyZTNmNGE1YiIsInN1YiI6InNvbWVvbmUtZWxzZSIsInR5cCI6IkJlYXJlciJ9.lyt6Pur4lgi8OFnjMarSa8GssP41btyyCoa89T-1_jA";
+// Header and signature of `realm_access` around claims with another `sub`.
+pub fn realm_access_claims_changed() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    once(&TOKEN, || {
+        let signature = realm_access().rsplit('.').next().expect("a signature part");
+        let message = message(HS256_JSON, REALM_ACCESS_CLAIMS_CHANGED_CLAIMS);
+        format!("{message}.{signature}")
+    })
+}
 
 // From here on every realm token is signed with the realm secret.
-// `REALM_ACCESS` with `exp` 1000000000.
-pub const REALM_ACCESS_EXPIRED: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJhY2NvdW50IiwiY2xpZW50X2lkIjoiZml4dHVyZS1jbGllbnQiLCJlbWFpbCI6ImZpeHR1cmUtdXNlckBleGFtcGxlLmNvbSIsImV4cCI6MTAwMDAwMDAwMCwiaWF0IjoxNzY3MjI1NjAwLCJpc3MiOiJodHRwOi8vbG9jYWxob3N0OjgwODAvcmVhbG1zL215cmVhbG0iLCJwcmVmZXJyZWRfdXNlcm5hbWUiOiJmaXh0dXJlLXVzZXIiLCJzY29wZSI6Im9wZW5pZCBwcm9maWxlIGVtYWlsIiwic2Vzc2lvbl9zdGF0ZSI6IjNmMWEyYjRjLTVkNmUtNGY3MC04YTliLTBjMWQyZTNmNGE1YiIsInN1YiI6IjBiMGU3YTVjLTRjMWQtNGE3ZS05ZDQzLTVmNmYzYTBmMmIxMSIsInR5cCI6IkJlYXJlciJ9.1qPnjl9DpbvXnLEJbpVkA7B22ppTjvQXdfZCTpbH-xY";
+// `realm_access` with `exp` 1000000000.
+pub fn realm_access_expired() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    once(&TOKEN, || {
+        realm_hs256(HS256_JSON, REALM_ACCESS_EXPIRED_CLAIMS)
+    })
+}
 
-// `REALM_ACCESS` with "aud":"someone-else".
-pub const REALM_ACCESS_OTHER_AUDIENCE: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJzb21lb25lLWVsc2UiLCJjbGllbnRfaWQiOiJmaXh0dXJlLWNsaWVudCIsImVtYWlsIjoiZml4dHVyZS11c2VyQGV4YW1wbGUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwLCJpYXQiOjE3NjcyMjU2MDAsImlzcyI6Imh0dHA6Ly9sb2NhbGhvc3Q6ODA4MC9yZWFsbXMvbXlyZWFsbSIsInByZWZlcnJlZF91c2VybmFtZSI6ImZpeHR1cmUtdXNlciIsInNjb3BlIjoib3BlbmlkIHByb2ZpbGUgZW1haWwiLCJzZXNzaW9uX3N0YXRlIjoiM2YxYTJiNGMtNWQ2ZS00ZjcwLThhOWItMGMxZDJlM2Y0YTViIiwic3ViIjoiMGIwZTdhNWMtNGMxZC00YTdlLTlkNDMtNWY2ZjNhMGYyYjExIiwidHlwIjoiQmVhcmVyIn0.5bBjBBGUmtVHdv9cBJ8ZHYsXf71tj8hCs0WLkOAl6oU";
+// `realm_access` with "aud":"someone-else".
+pub fn realm_access_other_audience() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    once(&TOKEN, || {
+        realm_hs256(HS256_JSON, REALM_ACCESS_OTHER_AUDIENCE_CLAIMS)
+    })
+}
 
-// `REALM_ACCESS` with "iss":"https://other-issuer.example.net".
-pub const REALM_ACCESS_OTHER_ISSUER: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJhY2NvdW50IiwiY2xpZW50X2lkIjoiZml4dHVyZS1jbGllbnQiLCJlbWFpbCI6ImZpeHR1cmUtdXNlckBleGFtcGxlLmNvbSIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzY3MjI1NjAwLCJpc3MiOiJodHRwczovL290aGVyLWlzc3Vlci5leGFtcGxlLm5ldCIsInByZWZlcnJlZF91c2VybmFtZSI6ImZpeHR1cmUtdXNlciIsInNjb3BlIjoib3BlbmlkIHByb2ZpbGUgZW1haWwiLCJzZXNzaW9uX3N0YXRlIjoiM2YxYTJiNGMtNWQ2ZS00ZjcwLThhOWItMGMxZDJlM2Y0YTViIiwic3ViIjoiMGIwZTdhNWMtNGMxZC00YTdlLTlkNDMtNWY2ZjNhMGYyYjExIiwidHlwIjoiQmVhcmVyIn0.7pPvkTG91Mhy85Sxdx92wF3EfUFYTcA5Dh3tsR0XTJM";
+// `realm_access` with "iss":"https://other-issuer.example.net".
+pub fn realm_access_other_issuer() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    once(&TOKEN, || {
+        realm_hs256(HS256_JSON, REALM_ACCESS_OTHER_ISSUER_CLAIMS)
+    })
+}
 
-// The claims of `REALM_ACCESS` under the header {"typ":"JWT","alg":"HS256","ver":1}.
-pub const REALM_ACCESS_HEADER_EXTRA_NUMBER: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiIsInZlciI6MX0.eyJhdWQiOiJhY2NvdW50IiwiY2xpZW50X2lkIjoiZml4dHVyZS1jbGllbnQiLCJlbWFpbCI6ImZpeHR1cmUtdXNlckBleGFtcGxlLmNvbSIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzY3MjI1NjAwLCJpc3MiOiJodHRwOi8vbG9jYWxob3N0OjgwODAvcmVhbG1zL215cmVhbG0iLCJwcmVmZXJyZWRfdXNlcm5hbWUiOiJmaXh0dXJlLXVzZXIiLCJzY29wZSI6Im9wZW5pZCBwcm9maWxlIGVtYWlsIiwic2Vzc2lvbl9zdGF0ZSI6IjNmMWEyYjRjLTVkNmUtNGY3MC04YTliLTBjMWQyZTNmNGE1YiIsInN1YiI6IjBiMGU3YTVjLTRjMWQtNGE3ZS05ZDQzLTVmNmYzYTBmMmIxMSIsInR5cCI6IkJlYXJlciJ9.N54qLYanrKjKia8vRuZIPKkCHg0gEzoYWmVupg_eFnw";
+// The claims of `realm_access` under the header {"typ":"JWT","alg":"HS256","ver":1}.
+pub fn realm_access_header_extra_number() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    once(&TOKEN, || realm_hs256(HS256_VER_JSON, REALM_ACCESS_CLAIMS))
+}
 
 // header: {"typ":"JWT","alg":"HS256"}
-// claims: {"exp":4102444800,"iat":1767225600,"iss":"http://localhost:8080/realms/myrealm","scope":"openid profile email","session_state":"3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b","sub":"0b0e7a5c-4c1d-4a7e-9d43-5f6f3a0f2b11","typ":"Refresh"}
-pub const REALM_REFRESH: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTc2NzIyNTYwMCwiaXNzIjoiaHR0cDovL2xvY2FsaG9zdDo4MDgwL3JlYWxtcy9teXJlYWxtIiwic2NvcGUiOiJvcGVuaWQgcHJvZmlsZSBlbWFpbCIsInNlc3Npb25fc3RhdGUiOiIzZjFhMmI0Yy01ZDZlLTRmNzAtOGE5Yi0wYzFkMmUzZjRhNWIiLCJzdWIiOiIwYjBlN2E1Yy00YzFkLTRhN2UtOWQ0My01ZjZmM2EwZjJiMTEiLCJ0eXAiOiJSZWZyZXNoIn0.30mjM3F8yCMawKtuyTYqajuK3rGgG5HpGStEZjj06Yc";
+// claims: `REALM_REFRESH_CLAIMS`
+pub fn realm_refresh() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    once(&TOKEN, || realm_hs256(HS256_JSON, REALM_REFRESH_CLAIMS))
+}
 
-// The claims of `REALM_REFRESH`, signed with a different secret.
+// The claims of `realm_refresh`, signed with a different secret.
 pub const REALM_REFRESH_OTHER_SECRET: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTc2NzIyNTYwMCwiaXNzIjoiaHR0cDovL2xvY2FsaG9zdDo4MDgwL3JlYWxtcy9teXJlYWxtIiwic2NvcGUiOiJvcGVuaWQgcHJvZmlsZSBlbWFpbCIsInNlc3Npb25fc3RhdGUiOiIzZjFhMmI0Yy01ZDZlLTRmNzAtOGE5Yi0wYzFkMmUzZjRhNWIiLCJzdWIiOiIwYjBlN2E1Yy00YzFkLTRhN2UtOWQ0My01ZjZmM2EwZjJiMTEiLCJ0eXAiOiJSZWZyZXNoIn0.IDSwRCBc8sl-BF-1AOK-_Ph8cJeDIoXCqVM9L_ZtxiQ";
 
-// `REALM_REFRESH` with `exp` 1000000000.
-pub const REALM_REFRESH_EXPIRED: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJleHAiOjEwMDAwMDAwMDAsImlhdCI6MTc2NzIyNTYwMCwiaXNzIjoiaHR0cDovL2xvY2FsaG9zdDo4MDgwL3JlYWxtcy9teXJlYWxtIiwic2NvcGUiOiJvcGVuaWQgcHJvZmlsZSBlbWFpbCIsInNlc3Npb25fc3RhdGUiOiIzZjFhMmI0Yy01ZDZlLTRmNzAtOGE5Yi0wYzFkMmUzZjRhNWIiLCJzdWIiOiIwYjBlN2E1Yy00YzFkLTRhN2UtOWQ0My01ZjZmM2EwZjJiMTEiLCJ0eXAiOiJSZWZyZXNoIn0.MIuxpwGuEedpOtdmqxLyVibmssM53Xk5l08ZxHQ1df0";
+// `realm_refresh` with `exp` 1000000000.
+pub fn realm_refresh_expired() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    once(&TOKEN, || {
+        realm_hs256(HS256_JSON, REALM_REFRESH_EXPIRED_CLAIMS)
+    })
+}
 
-// The claims of `REALM_REFRESH` under the header {"typ":"JWT","alg":"HS256","ver":1}.
-pub const REALM_REFRESH_HEADER_EXTRA_NUMBER: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiIsInZlciI6MX0.eyJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTc2NzIyNTYwMCwiaXNzIjoiaHR0cDovL2xvY2FsaG9zdDo4MDgwL3JlYWxtcy9teXJlYWxtIiwic2NvcGUiOiJvcGVuaWQgcHJvZmlsZSBlbWFpbCIsInNlc3Npb25fc3RhdGUiOiIzZjFhMmI0Yy01ZDZlLTRmNzAtOGE5Yi0wYzFkMmUzZjRhNWIiLCJzdWIiOiIwYjBlN2E1Yy00YzFkLTRhN2UtOWQ0My01ZjZmM2EwZjJiMTEiLCJ0eXAiOiJSZWZyZXNoIn0.AMcmnhN1q0u84n4CgDgMba3kReUztUddK8VDlMJBlnc";
+// The claims of `realm_refresh` under the header {"typ":"JWT","alg":"HS256","ver":1}.
+pub fn realm_refresh_header_extra_number() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    once(&TOKEN, || realm_hs256(HS256_VER_JSON, REALM_REFRESH_CLAIMS))
+}
 
 // ── Provider tokens: RS256, verified with keys from a JWKS document ───────────
 

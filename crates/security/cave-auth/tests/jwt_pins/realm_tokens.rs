@@ -6,8 +6,12 @@
 //! `introspect` and the userinfo route add the comparison with the realm
 //! of the request. `refresh_grant` answers `invalid_refresh_token` for a
 //! token it does not accept and `session_not_found` for one it accepts but
-//! whose session it does not hold, which is the case for every stored
-//! refresh token.
+//! whose session it does not hold, which is the case for every refresh
+//! token of the fixtures.
+//!
+//! The tokens under the module's signing secret (`fixtures::realm_access()`
+//! and the other `realm_*` functions) are not stored: the fixtures put them
+//! together, always to the same text.
 
 use axum::http::StatusCode;
 use cave_auth::keycloak::client::{ClientStore, CreateClientRequest};
@@ -80,7 +84,7 @@ async fn service() -> KeycloakTokenService {
 
 #[test]
 fn stored_access_token_is_read_with_its_claims() {
-    let claims = KeycloakTokenService::decode_access_token(fixtures::REALM_ACCESS)
+    let claims = KeycloakTokenService::decode_access_token(fixtures::realm_access())
         .expect("the stored access token is read");
     assert_eq!(claims.sub, "0b0e7a5c-4c1d-4a7e-9d43-5f6f3a0f2b11");
     assert_eq!(claims.iss, REALM_ISSUER);
@@ -98,7 +102,7 @@ fn stored_access_token_is_read_with_its_claims() {
 #[tokio::test]
 async fn stored_access_token_is_active_in_its_realm() {
     let service = service().await;
-    let answer = service.introspect(REALM, fixtures::REALM_ACCESS).await;
+    let answer = service.introspect(REALM, fixtures::realm_access()).await;
     assert!(answer.active);
     assert_eq!(
         answer.sub.as_deref(),
@@ -111,7 +115,7 @@ async fn stored_access_token_is_active_in_its_realm() {
 
     let (status, body) = send(
         token_endpoint::router(service),
-        bearer(USERINFO, fixtures::REALM_ACCESS),
+        bearer(USERINFO, fixtures::realm_access()),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -130,13 +134,13 @@ async fn stored_access_token_is_active_in_its_realm() {
 async fn access_tokens_that_are_not_read() {
     let refused = [
         fixtures::REALM_ACCESS_OTHER_SECRET,
-        fixtures::REALM_ACCESS_CLAIMS_CHANGED,
-        fixtures::REALM_ACCESS_HS384,
+        fixtures::realm_access_claims_changed(),
+        fixtures::realm_access_hs384(),
         fixtures::REALM_ACCESS_ALG_NONE,
-        fixtures::REALM_ACCESS_EXPIRED,
-        fixtures::REALM_ACCESS_OTHER_AUDIENCE,
+        fixtures::realm_access_expired(),
+        fixtures::realm_access_other_audience(),
         // A refresh token has no `aud` and is not an access token.
-        fixtures::REALM_REFRESH,
+        fixtures::realm_refresh(),
         fixtures::SESSION,
         "not-a-token",
     ];
@@ -166,17 +170,17 @@ async fn access_tokens_that_are_not_read() {
 /// realm of the request.
 #[tokio::test]
 async fn access_token_of_another_issuer_is_read_but_not_active() {
-    let claims = KeycloakTokenService::decode_access_token(fixtures::REALM_ACCESS_OTHER_ISSUER)
+    let claims = KeycloakTokenService::decode_access_token(fixtures::realm_access_other_issuer())
         .expect("signature, audience and exp are those of an access token");
     assert_eq!(claims.iss, "https://other-issuer.example.net");
 
     let service = service().await;
     let answer = service
-        .introspect(REALM, fixtures::REALM_ACCESS_OTHER_ISSUER)
+        .introspect(REALM, fixtures::realm_access_other_issuer())
         .await;
     assert!(!answer.active);
     let answer = service
-        .introspect("otherrealm", fixtures::REALM_ACCESS)
+        .introspect("otherrealm", fixtures::realm_access())
         .await;
     assert!(!answer.active);
 }
@@ -186,7 +190,7 @@ async fn stored_refresh_token_is_accepted_up_to_the_session_lookup() {
     let service = service().await;
     assert_eq!(
         service
-            .refresh_grant(REALM, fixtures::REALM_REFRESH)
+            .refresh_grant(REALM, fixtures::realm_refresh())
             .await
             .expect_err("the session of the stored token is not in this service"),
         "session_not_found"
@@ -197,9 +201,9 @@ async fn stored_refresh_token_is_accepted_up_to_the_session_lookup() {
 async fn refresh_tokens_that_are_not_accepted() {
     let refused = [
         fixtures::REALM_REFRESH_OTHER_SECRET,
-        fixtures::REALM_REFRESH_EXPIRED,
+        fixtures::realm_refresh_expired(),
         // An access token carries an audience and is not a refresh token.
-        fixtures::REALM_ACCESS,
+        fixtures::realm_access(),
         "not-a-token",
     ];
     let service = service().await;
@@ -263,14 +267,14 @@ async fn issued_tokens_are_read_back_and_refreshed() {
 #[tokio::test]
 async fn tokens_with_a_numeric_header_parameter_are_not_read() {
     assert!(
-        KeycloakTokenService::decode_access_token(fixtures::REALM_ACCESS_HEADER_EXTRA_NUMBER)
+        KeycloakTokenService::decode_access_token(fixtures::realm_access_header_extra_number())
             .is_none()
     );
 
     let service = service().await;
     assert_eq!(
         service
-            .refresh_grant(REALM, fixtures::REALM_REFRESH_HEADER_EXTRA_NUMBER)
+            .refresh_grant(REALM, fixtures::realm_refresh_header_extra_number())
             .await
             .expect_err("not a refresh token this service reads"),
         "invalid_refresh_token"
