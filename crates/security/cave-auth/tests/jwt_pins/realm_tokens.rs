@@ -258,21 +258,21 @@ async fn issued_tokens_are_read_back_and_refreshed() {
     );
 }
 
-/// Header parameters the service does not use are ignored, whatever their
-/// JSON type.
+/// A header parameter outside RFC 7515 whose value is not text keeps the
+/// header from being read, for access and for refresh tokens.
 #[tokio::test]
-async fn unknown_header_parameters_are_ignored() {
-    let claims =
+async fn tokens_with_a_numeric_header_parameter_are_not_read() {
+    assert!(
         KeycloakTokenService::decode_access_token(fixtures::REALM_ACCESS_HEADER_EXTRA_NUMBER)
-            .expect("a numeric parameter is ignored");
-    assert_eq!(claims.preferred_username, "fixture-user");
+            .is_none()
+    );
 
     let service = service().await;
     assert_eq!(
         service
             .refresh_grant(REALM, fixtures::REALM_REFRESH_HEADER_EXTRA_NUMBER)
             .await
-            .expect_err("the session of the stored token is not in this service"),
-        "session_not_found"
+            .expect_err("not a refresh token this service reads"),
+        "invalid_refresh_token"
     );
 }

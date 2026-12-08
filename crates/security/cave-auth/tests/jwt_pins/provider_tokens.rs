@@ -21,6 +21,7 @@ use cave_auth::auth_middleware::{AuthCtx, AuthLayer, AuthLayerConfig};
 use cave_auth::jwks::JwksCache;
 use cave_auth::middleware::{CaveAuthLayer, auth_middleware};
 use cave_core::types::CaveIdentity;
+use jsonwebtoken::jwk::KeyAlgorithm;
 use serde_json::{Value, json};
 
 use crate::{FAR_FUTURE, bearer, fixtures, send};
@@ -249,29 +250,32 @@ async fn document_that_cannot_be_fetched_is_a_server_side_answer() {
     assert_eq!(body, expected);
 }
 
-/// A document is usable only if every key in it names an algorithm the
-/// cache knows; one key with another `alg` makes the whole document
-/// unreadable.
+/// A key whose `alg` the cache does not know is kept, marked as such, and
+/// the document is read; the other keys verify tokens as in any other
+/// document.
 #[tokio::test]
-async fn document_with_a_key_of_an_unknown_algorithm_is_not_read() {
+async fn key_of_an_unknown_algorithm_does_not_keep_the_document_from_being_read() {
     let jwks = document(vec![
         json!({"kty": "RSA", "kid": "enc", "use": "enc", "alg": "RSA-OAEP-384", "n": fixtures::RSA_B_N, "e": "AQAB"}),
         key_a(),
     ]);
 
-    let error = JwksCache::new(serve(jwks.clone()).await)
+    let keys = JwksCache::new(serve(jwks.clone()).await)
         .get_keys()
         .await
-        .expect_err("the document is not read");
-    assert!(error.starts_with("JWKS parse failed: "), "{error}");
+        .expect("the document is read")
+        .keys;
+    let kids: Vec<_> = keys
+        .iter()
+        .map(|key| key.common.key_id.as_deref())
+        .collect();
+    assert_eq!(kids, [Some("enc"), Some("fixture-rsa-a")]);
+    assert_eq!(
+        keys[0].common.key_algorithm,
+        Some(KeyAlgorithm::UNKNOWN_ALGORITHM)
+    );
 
-    let expected = json!({ "error": "Authentication service unavailable" });
-    let (status, body) = through_function(serve(jwks.clone()).await, fixtures::PROVIDER).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body, expected);
-    let (status, body) = through_tower_layer(serve(jwks).await, fixtures::PROVIDER).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body, expected);
+    assert_accepted(jwks, fixtures::PROVIDER).await;
 }
 
 #[tokio::test]
@@ -294,11 +298,11 @@ async fn cache_returns_the_keys_of_the_document() {
     assert_eq!(cache.refresh().await.expect("a second fetch").keys, keys);
 }
 
-/// Header parameters the layers do not use are ignored, whatever their JSON
-/// type.
+/// A header parameter outside RFC 7515 whose value is not text keeps the
+/// header from being read.
 #[tokio::test]
-async fn unknown_header_parameters_are_ignored() {
-    assert_accepted(
+async fn token_with_a_numeric_header_parameter_is_refused() {
+    assert_refused(
         document(vec![key_a()]),
         fixtures::PROVIDER_HEADER_EXTRA_NUMBER,
     )

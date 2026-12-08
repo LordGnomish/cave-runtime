@@ -124,16 +124,16 @@ fn hs256_refuses_a_token_that_carries_an_audience() {
     }
 }
 
-/// Header parameters the functions do not use are ignored, whatever their
-/// JSON type.
+/// A header parameter outside RFC 7515 is accepted when its value is text.
+/// With a value of any other JSON type the header is not read.
 #[test]
-fn hs256_ignores_unknown_header_parameters() {
+fn hs256_unknown_header_parameters_have_to_be_text() {
     assert!(verify_jwt_hs256(
         fixtures::HS256_HEADER_EXTRA_TEXT,
         HS256_SECRET,
         true
     ));
-    assert!(verify_jwt_hs256(
+    assert!(!verify_jwt_hs256(
         fixtures::HS256_HEADER_EXTRA_NUMBER,
         HS256_SECRET,
         true
@@ -371,20 +371,37 @@ async fn access_phase_leaves_signature_and_exp_to_the_credential_check() {
     }
 }
 
-/// The access phase reads the registered claims the way the three functions
-/// above do, and answers 401 to the tokens in which they cannot be read
-/// (`hs256_refuses_registered_claims_it_cannot_read`).
+/// Of the registered claims the access phase looks at `aud` and at the key
+/// claim. The tokens whose other registered claims the three functions
+/// above cannot read (`hs256_refuses_registered_claims_it_cannot_read`) pass
+/// it and are left to the credential check. Of a key claim that occurs
+/// twice, the second value is the one it stores.
 #[tokio::test]
-async fn access_phase_halts_on_registered_claims_it_cannot_read() {
-    let halted = [
-        fixtures::HS256_EXP_LIST,
-        fixtures::HS256_NBF_OBJECT,
-        fixtures::HS256_SUB_LIST,
-        fixtures::HS256_EXP_TWICE,
-        fixtures::HS256_ISS_TWICE,
+async fn access_phase_leaves_the_other_registered_claims_to_the_credential_check() {
+    let cases = [
+        (
+            fixtures::HS256_EXP_LIST,
+            "continue iss=fixture-key alg=HS256",
+        ),
+        (
+            fixtures::HS256_NBF_OBJECT,
+            "continue iss=fixture-key alg=HS256",
+        ),
+        (
+            fixtures::HS256_SUB_LIST,
+            "continue iss=fixture-key alg=HS256",
+        ),
+        (
+            fixtures::HS256_EXP_TWICE,
+            "continue iss=fixture-key alg=HS256",
+        ),
+        (
+            fixtures::HS256_ISS_TWICE,
+            "continue iss=second-key alg=HS256",
+        ),
     ];
-    for token in halted {
-        assert_eq!(access_phase(token, json!({})).await, "halt 401 Invalid JWT");
+    for (token, expected) in cases {
+        assert_eq!(access_phase(token, json!({})).await, expected);
     }
 }
 
@@ -426,32 +443,28 @@ async fn access_phase_halts_on_a_header_it_cannot_read() {
 
 #[tokio::test]
 async fn access_phase_halts_on_claims_it_cannot_read() {
+    // Claims are a JSON object; text and lists of any length are not.
     let halted = [
         fixtures::HS256_CLAIMS_NOT_JSON,
         fixtures::HS256_CLAIMS_TEXT,
         fixtures::HS256_CLAIMS_LIST_OF_THREE,
+        fixtures::HS256_CLAIMS_LIST_OF_FIVE,
     ];
     for token in halted {
         assert_eq!(access_phase(token, json!({})).await, "halt 401 Invalid JWT");
     }
-    // A list of five values is read position by position as the five
-    // registered claims; it has no claim by the name of the key claim.
-    assert_eq!(
-        access_phase(fixtures::HS256_CLAIMS_LIST_OF_FIVE, json!({})).await,
-        "halt 401 Invalid JWT: missing key claim"
-    );
 }
 
-/// Header parameters the plugin does not use are ignored, whatever their
-/// JSON type.
+/// A header parameter outside RFC 7515 is accepted when its value is text.
+/// With a value of any other JSON type the header is not read.
 #[tokio::test]
-async fn access_phase_ignores_unknown_header_parameters() {
+async fn access_phase_unknown_header_parameters_have_to_be_text() {
     assert_eq!(
         access_phase(fixtures::HS256_HEADER_EXTRA_TEXT, json!({})).await,
         "continue iss=fixture-key alg=HS256"
     );
     assert_eq!(
         access_phase(fixtures::HS256_HEADER_EXTRA_NUMBER, json!({})).await,
-        "continue iss=fixture-key alg=HS256"
+        "halt 401 Bad token; invalid JWT"
     );
 }

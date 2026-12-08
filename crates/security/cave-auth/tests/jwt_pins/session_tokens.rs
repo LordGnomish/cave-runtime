@@ -178,28 +178,31 @@ async fn text_that_is_not_a_token_is_refused() {
     assert!(reason.starts_with("JSON error: "), "{reason}");
 }
 
-/// A signature part that is not the base64url text of the expected
-/// signature is a signature mismatch like any other.
+/// The signature part is decoded before it is compared: text that is not
+/// base64url is reported as that, not as a signature mismatch.
 #[tokio::test]
 async fn signature_part_that_is_not_base64url_is_refused() {
-    assert_eq!(
-        refusal(fixtures::SESSION_SIGNATURE_NOT_BASE64).await,
-        "InvalidSignature"
-    );
+    let reason = refusal(fixtures::SESSION_SIGNATURE_NOT_BASE64).await;
+    assert!(reason.starts_with("Base64 error: "), "{reason}");
 }
 
-/// Header parameters the middleware does not use are ignored, whatever
-/// their JSON type.
+/// A header parameter outside RFC 7515 is accepted when its value is text.
+/// With a value of any other JSON type the header is not read.
 #[tokio::test]
-async fn unknown_header_parameters_are_ignored() {
-    for token in [
-        fixtures::SESSION_HEADER_EXTRA_TEXT,
-        fixtures::SESSION_HEADER_EXTRA_NUMBER,
-    ] {
-        let (status, body) = send(app(), bearer("/api/auth/me", token)).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body, stored_claims());
-    }
+async fn unknown_header_parameters_have_to_be_text() {
+    let (status, body) = send(
+        app(),
+        bearer("/api/auth/me", fixtures::SESSION_HEADER_EXTRA_TEXT),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, stored_claims());
+
+    let reason = refusal(fixtures::SESSION_HEADER_EXTRA_NUMBER).await;
+    assert!(
+        reason.starts_with("JSON error: invalid type: integer `1`, expected a string"),
+        "{reason}"
+    );
 }
 
 #[tokio::test]

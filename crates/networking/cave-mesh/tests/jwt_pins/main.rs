@@ -176,27 +176,33 @@ fn signed_claims_that_cannot_be_read_are_refused() {
     assert!(message.starts_with("JSON error: "), "{message}");
 }
 
-/// A signature part that is not the base64url text of the expected
-/// signature is a signature mismatch like any other.
+/// The signature part is decoded before it is compared: text that is not
+/// base64url is reported as that, not as a signature mismatch.
 #[test]
 fn signature_part_that_is_not_base64url_is_refused() {
-    assert_eq!(refusal(fixtures::SIGNATURE_NOT_BASE64), "InvalidSignature");
-    assert_eq!(refusal(fixtures::SIGNATURE_SHORTENED), "InvalidSignature");
-    assert_eq!(refusal(fixtures::TRAILING_NEWLINE), "InvalidSignature");
+    for token in [
+        fixtures::SIGNATURE_NOT_BASE64,
+        fixtures::SIGNATURE_SHORTENED,
+        fixtures::TRAILING_NEWLINE,
+    ] {
+        let message = refusal(token);
+        assert!(message.starts_with("Base64 error: "), "{message}");
+    }
 }
 
-/// Header parameters the engine does not use are ignored, whatever their
-/// JSON type.
+/// A header parameter outside RFC 7515 is accepted when its value is text.
+/// With a value of any other JSON type the header is not read.
 #[test]
-fn unknown_header_parameters_are_ignored() {
+fn unknown_header_parameters_have_to_be_text() {
     let claims = engine()
         .validate_jwt(fixtures::HEADER_EXTRA_TEXT)
-        .expect("a text parameter is ignored");
+        .expect("a text parameter is accepted");
     assert_eq!(claims["sub"], json!(SUBJECT));
-    let claims = engine()
-        .validate_jwt(fixtures::HEADER_EXTRA_NUMBER)
-        .expect("a numeric parameter is ignored");
-    assert_eq!(claims["sub"], json!(SUBJECT));
+    let message = refusal(fixtures::HEADER_EXTRA_NUMBER);
+    assert!(
+        message.starts_with("JSON error: invalid type: integer `1`, expected a string"),
+        "{message}"
+    );
 }
 
 /// `exp` is evaluated when the token has one; the engine does not require

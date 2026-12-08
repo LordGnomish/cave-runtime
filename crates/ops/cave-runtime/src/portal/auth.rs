@@ -610,16 +610,19 @@ mod tests {
         });
     }
 
-    /// Header parameters the portal does not use are ignored, whatever
-    /// their JSON type.
+    /// A header parameter outside RFC 7515 is accepted when its value is
+    /// text. With a value of any other JSON type the header is not read.
     #[test]
-    fn whoami_ignores_unknown_header_parameters() {
+    fn whoami_unknown_header_parameters_have_to_be_text() {
         with_stored_env(async {
-            for token in [STORED_HEADER_EXTRA_TEXT, STORED_HEADER_EXTRA_NUMBER] {
-                let v = whoami_with_session(token).await;
-                assert_eq!(v["authenticated"], json!(true), "{token}");
-                assert_eq!(v["sub"], json!("fixture-admin@example.com"));
-            }
+            let v = whoami_with_session(STORED_HEADER_EXTRA_TEXT).await;
+            assert_eq!(v["authenticated"], json!(true));
+            assert_eq!(v["sub"], json!("fixture-admin@example.com"));
+
+            assert_eq!(
+                whoami_with_session(STORED_HEADER_EXTRA_NUMBER).await,
+                json!({ "authenticated": false })
+            );
         });
     }
 }

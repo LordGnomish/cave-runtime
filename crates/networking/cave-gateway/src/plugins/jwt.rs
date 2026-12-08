@@ -16,6 +16,7 @@ use super::{GatewayPlugin, PluginCtx, PluginResult};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
+use jsonwebtoken::dangerous::insecure_decode;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -123,16 +124,16 @@ impl GatewayPlugin for JwtPlugin {
         // The gateway handler will fetch the JwtCredential and re-verify.
         let key_claim = config["key_claim_name"].as_str().unwrap_or("iss");
 
-        // Perform a decode WITHOUT signature verification to read claims
-        let mut no_verify = Validation::new(header.alg);
-        no_verify.insecure_disable_signature_validation();
-        no_verify.required_spec_claims = std::collections::HashSet::new();
-        no_verify.validate_exp = false;
-
-        let unverified = decode::<Value>(&token, &DecodingKey::from_secret(b""), &no_verify);
+        // Perform a decode WITHOUT signature verification to read claims.
+        // `insecure_decode` checks nothing at all, so the checks below keep
+        // the answer "Invalid JWT" for claims that are not a JSON object
+        // and for a token that names an audience. The other registered
+        // claims are not looked at here; their shape is left to
+        // `verify_jwt_*`.
+        let unverified = insecure_decode::<Value>(&token);
 
         match unverified {
-            Ok(data) => {
+            Ok(data) if data.claims.is_object() && !names_an_audience(&data.claims) => {
                 if let Some(iss) = data.claims.get(key_claim).and_then(|v| v.as_str()) {
                     ctx.ctx
                         .insert("jwt_token".to_string(), Value::String(token));
@@ -155,7 +156,7 @@ impl GatewayPlugin for JwtPlugin {
                     )
                 }
             }
-            Err(_) => PluginResult::Halt(
+            _ => PluginResult::Halt(
                 (
                     StatusCode::UNAUTHORIZED,
                     axum::Json(serde_json::json!({"message": "Invalid JWT"})),
@@ -163,6 +164,17 @@ impl GatewayPlugin for JwtPlugin {
                     .into_response(),
             ),
         }
+    }
+}
+
+/// Whether the claims carry an `aud` that reads as an audience: text, or a
+/// list (of any length) of text. The plugin has no audience of its own to
+/// compare it with.
+fn names_an_audience(claims: &Value) -> bool {
+    match claims.get("aud") {
+        Some(Value::String(_)) => true,
+        Some(Value::Array(items)) => items.iter().all(Value::is_string),
+        _ => false,
     }
 }
 
