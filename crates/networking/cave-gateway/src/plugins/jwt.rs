@@ -18,7 +18,9 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use jsonwebtoken::dangerous::insecure_decode;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
-use serde_json::Value;
+use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
+use serde_json::{Map, Value};
+use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct JwtPlugin;
@@ -125,16 +127,14 @@ impl GatewayPlugin for JwtPlugin {
         let key_claim = config["key_claim_name"].as_str().unwrap_or("iss");
 
         // Perform a decode WITHOUT signature verification to read claims.
-        // `insecure_decode` checks nothing at all, so the checks below keep
-        // the answer "Invalid JWT" for claims that are not a JSON object
-        // and for a token that names an audience. The other registered
-        // claims are not looked at here; their shape is left to
-        // `verify_jwt_*`.
-        let unverified = insecure_decode::<Value>(&token);
+        // `insecure_decode` checks nothing at all; what this read requires
+        // of the claims is in `UnverifiedClaims`, and claims that do not
+        // deserialize into it get the answer "Invalid JWT".
+        let unverified = insecure_decode::<UnverifiedClaims>(&token);
 
         match unverified {
-            Ok(data) if data.claims.is_object() && !names_an_audience(&data.claims) => {
-                if let Some(iss) = data.claims.get(key_claim).and_then(|v| v.as_str()) {
+            Ok(data) => {
+                if let Some(iss) = data.claims.0.get(key_claim).and_then(|v| v.as_str()) {
                     ctx.ctx
                         .insert("jwt_token".to_string(), Value::String(token));
                     ctx.ctx
@@ -156,7 +156,7 @@ impl GatewayPlugin for JwtPlugin {
                     )
                 }
             }
-            _ => PluginResult::Halt(
+            Err(_) => PluginResult::Halt(
                 (
                     StatusCode::UNAUTHORIZED,
                     axum::Json(serde_json::json!({"message": "Invalid JWT"})),
@@ -167,14 +167,66 @@ impl GatewayPlugin for JwtPlugin {
     }
 }
 
-/// Whether the claims carry an `aud` that reads as an audience: text, or a
-/// list (of any length) of text. The plugin has no audience of its own to
-/// compare it with.
-fn names_an_audience(claims: &Value) -> bool {
-    match claims.get("aud") {
-        Some(Value::String(_)) => true,
-        Some(Value::Array(items)) => items.iter().all(Value::is_string),
-        _ => false,
+/// The claims of a token as the access phase reads them, before any
+/// signature is verified: a JSON object in which
+///
+/// * `exp` and `nbf`, when present, are JSON numbers (NumericDate, RFC 7519
+///   sections 4.1.4 and 4.1.5),
+/// * `iss` and `sub`, when present, are text (StringOrURI, sections 4.1.1
+///   and 4.1.2),
+/// * there is no `aud` member, whatever it holds (section 4.1.3; the plugin
+///   has no audience of its own to compare it with), and
+/// * none of these five names occurs more than once (section 4: claim
+///   names are unique).
+///
+/// Anything else does not deserialize. A member that is not one of the
+/// five may repeat, and its last value is kept. Values are not judged:
+/// whether `exp` has passed is left to `verify_jwt_*`.
+///
+/// This is deliberately stricter than the read through `decode` that
+/// `jsonwebtoken` 9 allowed here, and never more lenient. That read also
+/// passed `exp` or `nbf` holding text, a boolean, null, or an empty list or
+/// object; `sub` holding a number, a boolean or null; `iss` holding
+/// anything; and an `aud` that was neither text nor a list of text.
+struct UnverifiedClaims(Map<String, Value>);
+
+impl<'de> Deserialize<'de> for UnverifiedClaims {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ClaimsVisitor;
+
+        impl<'de> Visitor<'de> for ClaimsVisitor {
+            type Value = UnverifiedClaims;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object of claims")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut claims = Map::new();
+                while let Some((name, value)) = map.next_entry::<String, Value>()? {
+                    let (registered, expected_shape) = match name.as_str() {
+                        "exp" | "nbf" => (true, value.is_number()),
+                        "iss" | "sub" => (true, value.is_string()),
+                        "aud" => (true, false),
+                        _ => (false, true),
+                    };
+                    if !expected_shape {
+                        return Err(de::Error::custom(format_args!(
+                            "claim `{name}` does not have the shape this read expects"
+                        )));
+                    }
+                    if registered && claims.contains_key(&name) {
+                        return Err(de::Error::custom(format_args!(
+                            "claim `{name}` occurs more than once"
+                        )));
+                    }
+                    claims.insert(name, value);
+                }
+                Ok(UnverifiedClaims(claims))
+            }
+        }
+
+        deserializer.deserialize_map(ClaimsVisitor)
     }
 }
 
