@@ -1207,4 +1207,136 @@ mod tests {
         assert_eq!(b1["active"], true);
         assert_eq!(b2["active"], true);
     }
+
+    // ─── Token text for fixed claims ─────────────────────────────────────────
+    //
+    // HS256 is deterministic: the same claims signed with the same secret
+    // give the same token, character for character. The expected text is
+    // put together here, in the test: the header and the claims as
+    // `jsonwebtoken` 9.3.1 wrote them (member order included), each in
+    // base64url, and the HMAC-SHA256 of those two parts, computed with the
+    // `hmac` crate. It does not depend on `jsonwebtoken`, and no signed
+    // token is stored in this file. `iat` is 2026-01-01T00:00:00Z and `exp`
+    // is 2100-01-01T00:00:00Z.
+
+    const FIXED_SUB: &str = "0b0e7a5c-4c1d-4a7e-9d43-5f6f3a0f2b11";
+    const FIXED_SESSION: &str = "3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b";
+    const FIXED_IAT: i64 = 1_767_225_600;
+    const FIXED_EXP: i64 = 4_102_444_800;
+
+    /// The header of every token this module signs.
+    const HS256_HEADER: &str = r#"{"typ":"JWT","alg":"HS256"}"#;
+
+    /// `header` and `claims` as the first two parts of a token, followed by
+    /// the HMAC-SHA256 of these two parts under `SIGNING_SECRET`.
+    fn expected_token(header: &str, claims: &str) -> String {
+        use base64::Engine;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+
+        let message = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header),
+            URL_SAFE_NO_PAD.encode(claims)
+        );
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(SIGNING_SECRET).expect("HMAC takes a key of any length");
+        mac.update(message.as_bytes());
+        let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+        // 32 bytes of HMAC-SHA256 are 43 characters of base64url.
+        assert_eq!(signature.len(), 43);
+        format!("{message}.{signature}")
+    }
+
+    /// `token` with the first character of its signature part replaced by
+    /// another one.
+    fn with_another_signature(token: &str) -> String {
+        let (message, signature) = token.rsplit_once('.').expect("a token has three parts");
+        let first = if signature.starts_with('A') { 'B' } else { 'A' };
+        format!("{message}.{first}{}", &signature[1..])
+    }
+
+    #[test]
+    fn signed_access_token_is_the_same_text_for_the_same_claims() {
+        let claims = AccessTokenClaims {
+            sub: FIXED_SUB.to_string(),
+            iss: KeycloakTokenService::issuer("myrealm"),
+            aud: "account".to_string(),
+            exp: FIXED_EXP,
+            iat: FIXED_IAT,
+            email: Some("fixture-user@example.com".to_string()),
+            preferred_username: "fixture-user".to_string(),
+            typ: "Bearer".to_string(),
+            client_id: Some("fixture-client".to_string()),
+            scope: "openid profile email".to_string(),
+            session_state: FIXED_SESSION.to_string(),
+        };
+        let expected = expected_token(
+            HS256_HEADER,
+            concat!(
+                r#"{"sub":"0b0e7a5c-4c1d-4a7e-9d43-5f6f3a0f2b11","#,
+                r#""iss":"http://localhost:8080/realms/myrealm","#,
+                r#""aud":"account","exp":4102444800,"iat":1767225600,"#,
+                r#""email":"fixture-user@example.com","#,
+                r#""preferred_username":"fixture-user","typ":"Bearer","#,
+                r#""client_id":"fixture-client","scope":"openid profile email","#,
+                r#""session_state":"3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b"}"#,
+            ),
+        );
+
+        // What the module signs is this text, character for character.
+        let token = KeycloakTokenService::sign_access_token(&claims).unwrap();
+        assert_eq!(token, expected);
+
+        // And it accepts this text, put together without `jsonwebtoken`.
+        let read = KeycloakTokenService::decode_access_token(&expected).expect("reads back");
+        assert_eq!(read.sub, FIXED_SUB);
+        assert_eq!(read.exp, FIXED_EXP);
+        assert_eq!(read.session_state, FIXED_SESSION);
+
+        // The same two parts under another signature part are not accepted.
+        let other = with_another_signature(&expected);
+        assert_ne!(other, expected);
+        assert!(KeycloakTokenService::decode_access_token(&other).is_none());
+    }
+
+    #[test]
+    fn signed_refresh_token_is_the_same_text_for_the_same_claims() {
+        let claims = RefreshTokenClaims {
+            sub: FIXED_SUB.to_string(),
+            iss: KeycloakTokenService::issuer("myrealm"),
+            exp: FIXED_EXP,
+            iat: FIXED_IAT,
+            typ: "Refresh".to_string(),
+            session_state: FIXED_SESSION.to_string(),
+            scope: "openid profile email".to_string(),
+        };
+        let expected = expected_token(
+            HS256_HEADER,
+            concat!(
+                r#"{"sub":"0b0e7a5c-4c1d-4a7e-9d43-5f6f3a0f2b11","#,
+                r#""iss":"http://localhost:8080/realms/myrealm","#,
+                r#""exp":4102444800,"iat":1767225600,"typ":"Refresh","#,
+                r#""session_state":"3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b","#,
+                r#""scope":"openid profile email"}"#,
+            ),
+        );
+
+        // What the module signs is this text, character for character.
+        let token = KeycloakTokenService::sign_refresh_token(&claims).unwrap();
+        assert_eq!(token, expected);
+
+        // And it accepts this text, put together without `jsonwebtoken`.
+        let read = KeycloakTokenService::decode_refresh_token_raw(&expected).expect("reads back");
+        assert_eq!(read.sub, FIXED_SUB);
+        assert_eq!(read.exp, FIXED_EXP);
+        assert_eq!(read.typ, "Refresh");
+        assert_eq!(read.session_state, FIXED_SESSION);
+
+        // The same two parts under another signature part are not accepted.
+        let other = with_another_signature(&expected);
+        assert_ne!(other, expected);
+        assert!(KeycloakTokenService::decode_refresh_token_raw(&other).is_none());
+    }
 }
