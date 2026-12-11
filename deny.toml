@@ -98,11 +98,6 @@ ignore = [
     # Buf::new()/default() NULL deref soundness. Transitive only; our
     # call sites never deref a freshly-constructed empty Buf.
     "RUSTSEC-2026-0008",
-    # hickory-proto 0.24.4 — O(n²) name compression CPU exhaustion.
-    # Upgrade to 0.26.1 requires breaking-change refactor across cave-dns;
-    # tracked for next major bump. Mitigation: cave-dns runs behind
-    # network ACLs in production, not exposed to untrusted senders.
-    "RUSTSEC-2026-0119",
 ]
 
 [sources]

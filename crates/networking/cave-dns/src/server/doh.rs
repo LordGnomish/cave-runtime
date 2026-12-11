@@ -122,7 +122,7 @@ async fn process_doh_query(
     plugins: &PluginChain,
 ) -> DnsResult<Bytes> {
     let request = parse_message(buf)?;
-    debug!(id = request.id(), "DoH query");
+    debug!(id = request.id, "DoH query");
 
     let mut ctx = QueryContext::new(request, client_addr, Protocol::Doh);
     if let Err(e) = plugins.execute(&mut ctx).await {
@@ -136,6 +136,6 @@ async fn process_doh_query(
 fn min_ttl_from_response(buf: &[u8]) -> u32 {
     parse_message(buf)
         .ok()
-        .and_then(|msg| msg.answers().iter().map(|r| r.ttl()).min())
+        .and_then(|msg| msg.answers.iter().map(|r| r.ttl).min())
         .unwrap_or(0)
 }

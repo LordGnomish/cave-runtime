@@ -79,10 +79,14 @@ async fn management_api_error_text() {
         answered,
         [
             "error: label bytes exceed 63: 64",
-            "error: name label data exceed 255: 256",
+            // Changed with hickory-proto 0.26 ("... 255: 256" before): the
+            // number is the length of the name on the wire.
+            "error: name label data exceed 255: 257",
             "error: unrecognized char:  ",
             "error: unknown type: BOGUS",
-            "error: unknown type: CERT",
+            // Changed with hickory-proto 0.26 ("unknown type: CERT" before):
+            // CERT is a type the library knows now; the API does not take it.
+            "error: unsupported record type for API: CERT",
             "error: unsupported record type for API: SRV",
             "error: invalid A rdata 'x': invalid IPv4 address syntax",
             cname_error.as_str(),
@@ -99,19 +103,25 @@ async fn management_api_limits() {
         api_create("example.com", &long_name(61), "A", "192.0.2.1").await,
         "201"
     );
-    // 256 octets on the wire.
+    // 256 octets on the wire. Changed with hickory-proto 0.26 (created
+    // before, although such a name can never be written into a message).
     assert_eq!(
         api_create("example.com", &long_name(62), "A", "192.0.2.1").await,
-        "201"
+        "error: name label data exceed 255: 256"
     );
     // A TXT string of 255 octets, and one of 256.
     assert_eq!(
         api_create("example.com", "txt.example.com", "TXT", &"x".repeat(255)).await,
         "201"
     );
+    // Changed with hickory-proto 0.26 (created before, after which no
+    // response holding the record could be written).
     assert_eq!(
         api_create("example.com", "txt.example.com", "TXT", &"x".repeat(256)).await,
-        "201"
+        format!(
+            "error: invalid TXT rdata '{}': character-string in TXT record must not exceed 255 octets",
+            "x".repeat(256)
+        )
     );
 }
 
@@ -154,7 +164,7 @@ async fn crate_error_variants_and_text() {
     );
     assert_eq!(
         text(parse_fqdn(&long_name(63))),
-        "Parse error: name label data exceed 255: 256"
+        "Parse error: name label data exceed 255: 257"
     );
 
     let origin = parse_fqdn("example.com").unwrap();
@@ -194,9 +204,11 @@ fn txt_string_length_limit() {
         txt_answer(255).map(|b| b.len()).map_err(|e| e.to_string()),
         Ok(12 + 17 + 10 + 256)
     );
-    // 256 octets do not: the record is built, and writing the response fails.
+    // 256 octets do not. Changed with hickory-proto 0.26: the record is
+    // refused when it is built (before, it was built and writing the response
+    // failed with "DNS protocol error: char data length exceeds 255: 256").
     assert_eq!(
         txt_answer(256).map(|b| b.len()).map_err(|e| e.to_string()),
-        Err("DNS protocol error: char data length exceeds 255: 256".to_string())
+        Err("Parse error: character-string in TXT record must not exceed 255 octets".to_string())
     );
 }

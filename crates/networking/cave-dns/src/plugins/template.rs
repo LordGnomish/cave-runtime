@@ -76,7 +76,7 @@ impl Plugin for TemplatePlugin {
     }
 
     async fn handle<'a>(&'a self, ctx: &mut QueryContext, next: Next<'a>) -> DnsResult<()> {
-        let q = match ctx.request.queries().first() {
+        let q = match ctx.request.queries.first() {
             Some(q) => q.clone(),
             None => return next.run(ctx).await,
         };
@@ -97,20 +97,23 @@ impl Plugin for TemplatePlugin {
 
                 // Set RCODE
                 let rcode = str_to_rcode(&tmpl.rule.rcode);
-                ctx.response.set_response_code(rcode);
+                ctx.response.metadata.response_code = rcode;
 
                 // Build answer records from template strings
                 for ans_tmpl in &tmpl.rule.answer {
                     let rdata_str = Self::substitute(ans_tmpl, &qname, &caps);
                     // Best-effort: parse as TXT
-                    let mut r = Record::new();
-                    r.set_name(q.name().clone());
-                    r.set_ttl(300);
-                    r.set_record_type(RecordType::TXT);
-                    r.set_dns_class(DNSClass::IN);
-                    r.set_data(Some(RData::TXT(hickory_proto::rr::rdata::TXT::new(vec![
-                        rdata_str,
-                    ]))));
+                    let mut r = Record::from_rdata(
+                        q.name().clone(),
+                        300,
+                        RData::TXT(
+                            hickory_proto::rr::rdata::TXT::try_new(std::iter::once(
+                                rdata_str.into_bytes(),
+                            ))
+                            .map_err(|e| DnsError::Plugin(e.to_string()))?,
+                        ),
+                    );
+                    r.dns_class = DNSClass::IN;
                     ctx.response.add_answer(r);
                 }
 

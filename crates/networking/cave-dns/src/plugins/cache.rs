@@ -54,7 +54,7 @@ impl CachePlugin {
     }
 
     fn cache_key(ctx: &QueryContext) -> Option<CacheKey> {
-        let q = ctx.request.queries().first()?;
+        let q = ctx.request.queries.first()?;
         Some((q.name().clone(), q.query_type(), q.query_class()))
     }
 
@@ -138,15 +138,15 @@ impl Plugin for CachePlugin {
                 .records
                 .into_iter()
                 .map(|mut r| {
-                    r.set_ttl(remaining);
+                    r.ttl = remaining;
                     r
                 })
                 .collect();
 
             if entry.negative {
-                ctx.response.set_response_code(ResponseCode::NXDomain);
+                ctx.response.metadata.response_code = ResponseCode::NXDomain;
                 for r in records {
-                    ctx.response.add_name_server(r);
+                    ctx.response.add_authority(r);
                 }
             } else {
                 for r in records {
@@ -159,20 +159,20 @@ impl Plugin for CachePlugin {
         // Cache miss — call next plugin then store response
         next.run(ctx).await?;
 
-        let rcode = ctx.response.response_code();
-        let answers = ctx.response.answers().to_vec();
+        let rcode = ctx.response.response_code;
+        let answers = ctx.response.answers.to_vec();
 
         if rcode == ResponseCode::NXDomain {
             let ttl = ctx
                 .response
-                .name_servers()
+                .authorities
                 .iter()
                 .find(|r| r.record_type() == RecordType::SOA)
-                .map(|r| r.ttl())
+                .map(|r| r.ttl)
                 .unwrap_or(self.config.neg_ttl);
-            self.put(key, ctx.response.name_servers().to_vec(), ttl, true);
+            self.put(key, ctx.response.authorities.to_vec(), ttl, true);
         } else if rcode == ResponseCode::NoError && !answers.is_empty() {
-            let min_ttl = answers.iter().map(|r| r.ttl()).min().unwrap_or(0);
+            let min_ttl = answers.iter().map(|r| r.ttl).min().unwrap_or(0);
             self.put(key, answers, min_ttl, false);
         }
 
@@ -188,12 +188,12 @@ mod tests {
     use std::net::Ipv4Addr;
 
     fn make_a_record(name: &str, ttl: u32, addr: Ipv4Addr) -> Record {
-        let mut r = Record::new();
-        r.set_name(name.parse().unwrap());
-        r.set_ttl(ttl);
-        r.set_record_type(RecordType::A);
-        r.set_dns_class(DNSClass::IN);
-        r.set_data(Some(hickory_proto::rr::RData::A(A(addr))));
+        let mut r = Record::from_rdata(
+            name.parse().unwrap(),
+            ttl,
+            hickory_proto::rr::RData::A(A(addr)),
+        );
+        r.dns_class = DNSClass::IN;
         r
     }
 

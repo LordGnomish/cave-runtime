@@ -38,15 +38,15 @@ impl Zone {
 
     /// Zone serial from SOA MINIMUM field.
     pub fn serial(&self) -> u32 {
-        match self.soa.data() {
-            Some(RData::SOA(soa)) => soa.serial(),
+        match &self.soa.data {
+            RData::SOA(soa) => soa.serial,
             _ => 0,
         }
     }
 
     /// Add or replace a resource record.
     pub fn add_record(&mut self, record: Record) {
-        let key = (record.name().clone(), record.record_type());
+        let key = (record.name.clone(), record.record_type());
         self.records.entry(key).or_default().push(record);
     }
 
@@ -55,7 +55,7 @@ impl Zone {
         let key = (name.clone(), rtype);
         if let Some(rdata_filter) = rdata {
             if let Some(vec) = self.records.get_mut(&key) {
-                vec.retain(|r| r.data() != Some(rdata_filter));
+                vec.retain(|r| r.data != *rdata_filter);
                 if vec.is_empty() {
                     self.records.remove(&key);
                 }
@@ -116,7 +116,7 @@ impl Zone {
             let synthesized = wildcard_records
                 .into_iter()
                 .map(|mut r| {
-                    r.set_name(name.clone());
+                    r.name = name.clone();
                     r
                 })
                 .collect();
@@ -184,23 +184,23 @@ impl Zone {
 
     /// Increment the SOA serial and update internal SOA record.
     pub fn bump_serial(&mut self) {
-        if let Some(RData::SOA(soa)) = self.soa.data().cloned() {
-            let new_serial = soa.serial().wrapping_add(1);
+        if let RData::SOA(soa) = self.soa.data.clone() {
+            let new_serial = soa.serial.wrapping_add(1);
             let new_soa = hickory_proto::rr::rdata::SOA::new(
-                soa.mname().clone(),
-                soa.rname().clone(),
+                soa.mname.clone(),
+                soa.rname.clone(),
                 new_serial,
-                soa.refresh(),
-                soa.retry(),
-                soa.expire(),
-                soa.minimum(),
+                soa.refresh,
+                soa.retry,
+                soa.expire,
+                soa.minimum,
             );
-            self.soa.set_data(Some(RData::SOA(new_soa.clone())));
+            self.soa.data = RData::SOA(new_soa.clone());
             // Update stored SOA
             let key = (self.origin.clone(), RecordType::SOA);
             if let Some(v) = self.records.get_mut(&key) {
                 for r in v.iter_mut() {
-                    r.set_data(Some(RData::SOA(new_soa.clone())));
+                    r.data = RData::SOA(new_soa.clone());
                 }
             }
         }
@@ -219,12 +219,8 @@ impl Default for Zone {
             604800,
             300,
         );
-        let mut soa = Record::new();
-        soa.set_name(origin.clone());
-        soa.set_ttl(300);
-        soa.set_record_type(RecordType::SOA);
-        soa.set_dns_class(DNSClass::IN);
-        soa.set_data(Some(RData::SOA(soa_data)));
+        let mut soa = Record::from_rdata(origin.clone(), 300, RData::SOA(soa_data));
+        soa.dns_class = DNSClass::IN;
         Zone::new(origin, soa, ZoneType::Primary)
     }
 }
@@ -240,12 +236,8 @@ mod tests {
     }
 
     fn a_record(name: &str, addr: Ipv4Addr) -> Record {
-        let mut r = Record::new();
-        r.set_name(name.parse().unwrap());
-        r.set_ttl(300);
-        r.set_record_type(RecordType::A);
-        r.set_dns_class(DNSClass::IN);
-        r.set_data(Some(RData::A(A(addr))));
+        let mut r = Record::from_rdata(name.parse().unwrap(), 300, RData::A(A(addr)));
+        r.dns_class = DNSClass::IN;
         r
     }
 
@@ -257,7 +249,7 @@ mod tests {
 
         let found = zone.lookup(&"www.example.com.".parse().unwrap(), RecordType::A);
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].name(), rec.name());
+        assert_eq!(found[0].name, rec.name);
     }
 
     #[test]
@@ -299,8 +291,8 @@ mod tests {
         assert!(result.was_wildcard);
         // Synthesised record name should be the query name
         assert_eq!(
-            result.records[0].name(),
-            &"anything.example.com.".parse::<Name>().unwrap()
+            result.records[0].name,
+            "anything.example.com.".parse::<Name>().unwrap()
         );
     }
 }

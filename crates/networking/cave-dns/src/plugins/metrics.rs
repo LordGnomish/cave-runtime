@@ -103,11 +103,11 @@ impl Plugin for MetricsPlugin {
     async fn handle<'a>(&'a self, ctx: &mut QueryContext, next: Next<'a>) -> DnsResult<()> {
         next.run(ctx).await?;
 
-        let q = ctx.request.queries().first();
+        let q = ctx.request.queries.first();
         let labels = QueryLabels {
             proto: format!("{:?}", ctx.proto).to_lowercase(),
             qtype: q.map(|q| q.query_type().to_string()).unwrap_or_default(),
-            rcode: format!("{:?}", ctx.response.response_code()),
+            rcode: format!("{:?}", ctx.response.response_code),
         };
 
         self.requests_total.get_or_create(&labels).inc();

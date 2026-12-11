@@ -98,7 +98,7 @@ impl Plugin for TracePlugin {
     }
 
     async fn handle<'a>(&'a self, ctx: &mut QueryContext, next: Next<'a>) -> DnsResult<()> {
-        let request_id = ctx.request.id() as u32;
+        let request_id = ctx.request.id as u32;
         let sample = self.should_sample(request_id);
         let outcome = next.run(ctx).await;
         if sample {
@@ -108,7 +108,7 @@ impl Plugin for TracePlugin {
                     target: "cave_dns::trace",
                     service = %self.config.service_name,
                     request_id = request_id,
-                    rcode = ?ctx.response.response_code(),
+                    rcode = ?ctx.response.response_code,
                     latency_ms = ctx.elapsed_ms(),
                     "dns.query.span"
                 );

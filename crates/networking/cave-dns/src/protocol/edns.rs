@@ -27,11 +27,11 @@ pub struct ClientSubnet {
 impl EdnsOptions {
     /// Extract EDNS options from a DNS request message.
     pub fn from_message(msg: &Message) -> Self {
-        match msg.extensions() {
+        match &msg.edns {
             None => Self::default(),
             Some(edns) => Self {
                 udp_payload_size: edns.max_payload(),
-                dnssec_ok: edns.dnssec_ok(),
+                dnssec_ok: edns.flags().dnssec_ok,
                 nsid: false,         // would parse OPT options in depth
                 client_subnet: None, // would parse option code 8
             },

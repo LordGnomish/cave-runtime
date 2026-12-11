@@ -61,8 +61,8 @@ pub async fn create_zone(
     let name = req
         .name
         .parse()
-        .map_err(|e: hickory_proto::error::ProtoError| ApiError {
-            error: e.to_string(),
+        .map_err(|e: hickory_proto::ProtoError| ApiError {
+            error: crate::error::proto_error_text(&e),
         })?;
     let zone_arc = state.zones.get_zone(&name).ok_or_else(|| ApiError {
         error: "zone created but not found".into(),
@@ -85,8 +85,8 @@ pub async fn get_zone(
 ) -> Result<Json<ApiOk<ZoneDto>>, ApiError> {
     let name = fqdn(&zone_name)
         .parse()
-        .map_err(|e: hickory_proto::error::ProtoError| ApiError {
-            error: e.to_string(),
+        .map_err(|e: hickory_proto::ProtoError| ApiError {
+            error: crate::error::proto_error_text(&e),
         })?;
     let zone_arc = state.zones.get_zone(&name).ok_or_else(|| ApiError {
         error: format!("zone {zone_name} not found"),
@@ -109,8 +109,8 @@ pub async fn delete_zone(
 ) -> Result<StatusCode, ApiError> {
     let name = fqdn(&zone_name)
         .parse()
-        .map_err(|e: hickory_proto::error::ProtoError| ApiError {
-            error: e.to_string(),
+        .map_err(|e: hickory_proto::ProtoError| ApiError {
+            error: crate::error::proto_error_text(&e),
         })?;
     state
         .zones
@@ -128,8 +128,8 @@ pub async fn export_zone(
 ) -> Result<String, ApiError> {
     let name = fqdn(&zone_name)
         .parse()
-        .map_err(|e: hickory_proto::error::ProtoError| ApiError {
-            error: e.to_string(),
+        .map_err(|e: hickory_proto::ProtoError| ApiError {
+            error: crate::error::proto_error_text(&e),
         })?;
     let zone_arc = state.zones.get_zone(&name).ok_or_else(|| ApiError {
         error: format!("zone {zone_name} not found"),

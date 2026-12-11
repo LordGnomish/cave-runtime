@@ -7,7 +7,7 @@ use tracing::debug;
 
 use crate::{
     config::ChaosConfig,
-    error::DnsResult,
+    error::{DnsError, DnsResult},
     plugins::{Next, Plugin, QueryContext},
 };
 
@@ -20,20 +20,17 @@ impl ChaosPlugin {
         Self { config }
     }
 
-    fn txt_reply(ctx: &mut QueryContext, text: &str) {
-        let q = match ctx.request.queries().first() {
+    fn txt_reply(ctx: &mut QueryContext, text: &str) -> DnsResult<()> {
+        let q = match ctx.request.queries.first() {
             Some(q) => q.clone(),
-            None => return,
+            None => return Ok(()),
         };
-        let mut r = Record::new();
-        r.set_name(q.name().clone());
-        r.set_ttl(0);
-        r.set_record_type(RecordType::TXT);
-        r.set_dns_class(DNSClass::CH);
-        r.set_data(Some(RData::TXT(hickory_proto::rr::rdata::TXT::new(vec![
-            text.to_string(),
-        ]))));
+        let txt = hickory_proto::rr::rdata::TXT::try_new(std::iter::once(text.as_bytes()))
+            .map_err(|e| DnsError::Plugin(e.to_string()))?;
+        let mut r = Record::from_rdata(q.name().clone(), 0, RData::TXT(txt));
+        r.dns_class = DNSClass::CH;
         ctx.response.add_answer(r);
+        Ok(())
     }
 }
 
@@ -44,7 +41,7 @@ impl Plugin for ChaosPlugin {
     }
 
     async fn handle<'a>(&'a self, ctx: &mut QueryContext, next: Next<'a>) -> DnsResult<()> {
-        let q = match ctx.request.queries().first() {
+        let q = match ctx.request.queries.first() {
             Some(q) => q.clone(),
             None => return next.run(ctx).await,
         };
@@ -58,14 +55,8 @@ impl Plugin for ChaosPlugin {
         debug!(name = %name, "chaos query");
 
         match name.trim_end_matches('.') {
-            "version.bind" | "version.server" => {
-                Self::txt_reply(ctx, &self.config.version);
-                Ok(())
-            }
-            "hostname.bind" | "id.server" => {
-                Self::txt_reply(ctx, &self.config.hostname);
-                Ok(())
-            }
+            "version.bind" | "version.server" => Self::txt_reply(ctx, &self.config.version),
+            "hostname.bind" | "id.server" => Self::txt_reply(ctx, &self.config.hostname),
             _ => next.run(ctx).await,
         }
     }

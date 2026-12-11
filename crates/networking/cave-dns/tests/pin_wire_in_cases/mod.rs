@@ -271,6 +271,8 @@ pub fn cases() -> Vec<Case> {
             cat(&[header(20, 4 << 11, [1, 0, 0, 0]), question(&www, 6, 1)]),
             Expect::Same,
         ),
+        // Changed with hickory-proto 0.26 (accepted before): a record without
+        // RDATA is only taken in an UPDATE message.
         case(
             "A record with RDLENGTH 0 in a response",
             cat(&[
@@ -278,12 +280,14 @@ pub fn cases() -> Vec<Case> {
                 q_www.clone(),
                 rr(&me, 1, 1, 300, &[]),
             ]),
-            Expect::Same,
+            Expect::Refused,
         ),
+        // Changed with hickory-proto 0.26 (written back in lower case before):
+        // the target keeps the case it arrived in, like every other name.
         case(
-            "SRV target in mixed case is written back in lower case",
+            "SRV target in mixed case keeps its case",
             srv(name(&["Sip", "Example", "COM"])),
-            Expect::Bytes(srv(name(&["sip", "example", "com"]))),
+            Expect::Same,
         ),
         case(
             "UPDATE prerequisite with RDLENGTH 0",
@@ -294,10 +298,12 @@ pub fn cases() -> Vec<Case> {
             ]),
             Expect::Same,
         ),
+        // Changed with hickory-proto 0.26 (accepted before): RFC 6891 section
+        // 6.1.1 places the OPT record in the additional section only.
         case(
             "OPT record in the answer section",
             cat(&[header(24, QR, [1, 1, 0, 0]), q_www.clone(), opt(1232, 0)]),
-            Expect::Same,
+            Expect::Refused,
         ),
         case(
             "two OPT records",

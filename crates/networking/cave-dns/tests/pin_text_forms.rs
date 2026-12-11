@@ -405,12 +405,13 @@ fn log_fields_text() {
             "rcode=NXDomain"
         ]
     );
-    // Type 37 has no mnemonic in the library in use.
+    // Changed with hickory-proto 0.26 ("Unknown" before): the library knows
+    // type 37 as CERT (and 39 as DNAME, 53 as SMIMEA).
     assert_eq!(
         logged_fields(&query_image(37, 1)),
         [
             "name=MiXed.example.org.",
-            "type=Unknown",
+            "type=CERT",
             "class=IN",
             "proto=udp",
             "rcode=NXDomain"

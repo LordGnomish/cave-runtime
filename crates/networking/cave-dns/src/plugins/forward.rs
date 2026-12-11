@@ -10,10 +10,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use hickory_proto::op::ResponseCode;
-use hickory_resolver::{
-    TokioAsyncResolver,
-    config::{NameServerConfig, Protocol as RProto, ResolverConfig, ResolverOpts},
-};
 use tracing::{debug, warn};
 
 use crate::{
