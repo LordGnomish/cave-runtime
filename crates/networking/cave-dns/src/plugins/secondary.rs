@@ -108,7 +108,7 @@ impl Plugin for SecondaryPlugin {
     }
 
     async fn handle<'a>(&'a self, ctx: &mut QueryContext, next: Next<'a>) -> DnsResult<()> {
-        let q = match ctx.request.queries().first() {
+        let q = match ctx.request.queries.first() {
             Some(q) => q.clone(),
             None => return next.run(ctx).await,
         };
@@ -116,7 +116,7 @@ impl Plugin for SecondaryPlugin {
         let mgr = self.zones.load();
         if let Some(result) = mgr.lookup(q.name(), q.query_type()).await {
             if !result.records.is_empty() {
-                ctx.response.set_authoritative(true);
+                ctx.response.metadata.authoritative = true;
                 for r in result.records {
                     ctx.response.add_answer(r);
                 }

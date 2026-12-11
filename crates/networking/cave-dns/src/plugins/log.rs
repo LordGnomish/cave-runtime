@@ -29,11 +29,11 @@ impl Plugin for LogPlugin {
     async fn handle<'a>(&'a self, ctx: &mut QueryContext, next: Next<'a>) -> DnsResult<()> {
         next.run(ctx).await?;
 
-        let q = ctx.request.queries().first();
+        let q = ctx.request.queries.first();
         let qname = q.map(|q| q.name().to_string()).unwrap_or_default();
         let qtype = q.map(|q| q.query_type().to_string()).unwrap_or_default();
         let qclass = q.map(|q| q.query_class().to_string()).unwrap_or_default();
-        let rcode = ctx.response.response_code();
+        let rcode = ctx.response.response_code;
         let latency_ms = ctx.elapsed_ms();
         let client = ctx.client_addr;
         let proto = format!("{:?}", ctx.proto).to_lowercase();

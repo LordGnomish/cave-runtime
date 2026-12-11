@@ -30,11 +30,11 @@ impl Plugin for ErrorsPlugin {
     async fn handle<'a>(&'a self, ctx: &mut QueryContext, next: Next<'a>) -> DnsResult<()> {
         next.run(ctx).await?;
 
-        let rcode = ctx.response.response_code();
+        let rcode = ctx.response.response_code;
         if rcode == ResponseCode::ServFail || rcode == ResponseCode::FormErr {
             let qname = ctx
                 .request
-                .queries()
+                .queries
                 .first()
                 .map(|q| q.name().to_string())
                 .unwrap_or_default();

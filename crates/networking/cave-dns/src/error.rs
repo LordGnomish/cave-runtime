@@ -61,9 +61,19 @@ pub enum DnsError {
     Serialise(String),
 }
 
-impl From<hickory_proto::error::ProtoError> for DnsError {
-    fn from(e: hickory_proto::error::ProtoError) -> Self {
-        DnsError::Protocol(e.to_string())
+impl From<hickory_proto::ProtoError> for DnsError {
+    fn from(e: hickory_proto::ProtoError) -> Self {
+        DnsError::Protocol(proto_error_text(&e))
+    }
+}
+
+/// Text of a library error as the crate has always shown it: a decoding
+/// error (a label that is too long, for one) without the library's
+/// `decoding error: ` prefix.
+pub(crate) fn proto_error_text(e: &hickory_proto::ProtoError) -> String {
+    match e {
+        hickory_proto::ProtoError::Decode(inner) => inner.to_string(),
+        other => other.to_string(),
     }
 }
 

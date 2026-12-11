@@ -23,9 +23,9 @@ k8s-openapi  = { workspace = true }
 prometheus-client = { workspace = true }
 regex        = { workspace = true }
 
-# DNS protocol — hickory-dns (formerly trust-dns)
-hickory-proto    = { version = "0.24", features = ["dnssec-ring"] }
-hickory-resolver = { version = "0.24", features = ["tokio-runtime", "dnssec-ring"] }
+# DNS protocol — hickory-dns (formerly trust-dns): message and record
+# encoding/decoding only. `dnssec-ring` keeps DNSSEC record data typed.
+hickory-proto = { version = "0.26.4", features = ["dnssec-ring"] }
 
 # Async trait objects
 async-trait = "0.1"

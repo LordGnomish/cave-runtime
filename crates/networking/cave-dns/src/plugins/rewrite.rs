@@ -93,7 +93,7 @@ impl Plugin for RewritePlugin {
     }
 
     async fn handle<'a>(&'a self, ctx: &mut QueryContext, next: Next<'a>) -> DnsResult<()> {
-        let q = match ctx.request.queries().first() {
+        let q = match ctx.request.queries.first() {
             Some(q) => q.clone(),
             None => return next.run(ctx).await,
         };
@@ -110,7 +110,7 @@ impl Plugin for RewritePlugin {
                             // Modify the request's query section
                             let mut new_q = q.clone();
                             new_q.set_name(new_n);
-                            ctx.request.take_queries();
+                            ctx.request.queries.clear();
                             ctx.request.add_query(new_q);
                         }
                     }
@@ -118,7 +118,7 @@ impl Plugin for RewritePlugin {
                         if let Ok(new_type) = new_name.parse::<RecordType>() {
                             let mut new_q = q.clone();
                             new_q.set_query_type(new_type);
-                            ctx.request.take_queries();
+                            ctx.request.queries.clear();
                             ctx.request.add_query(new_q);
                         }
                     }

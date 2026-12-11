@@ -23,7 +23,4 @@ ignore = [
     "RUSTSEC-2026-0002",
     # git2 0.19.0 — Buf::new()/default() NULL deref soundness; transitive.
     "RUSTSEC-2026-0008",
-    # hickory-proto 0.24.4 — O(n²) name compression CPU exhaustion.
-    # cave-dns runs behind network ACLs; tracked for next major bump.
-    "RUSTSEC-2026-0119",
 ]

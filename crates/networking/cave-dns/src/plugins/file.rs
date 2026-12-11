@@ -68,9 +68,9 @@ async fn load_zone_into_manager(mgr: &mut ZoneManager, path: &Path) -> DnsResult
                 .unwrap_or_else(|| "unknown.".into())
         });
 
-    let origin = origin_str
-        .parse()
-        .map_err(|e: hickory_proto::error::ProtoError| DnsError::Parse(e.to_string()))?;
+    let origin = origin_str.parse().map_err(|e: hickory_proto::ProtoError| {
+        DnsError::Parse(crate::error::proto_error_text(&e))
+    })?;
 
     let zone = crate::zone::file::load_zone_file(path, &origin)?;
     mgr.add_zone(zone).await
@@ -90,7 +90,7 @@ impl Plugin for FilePlugin {
     }
 
     async fn handle<'a>(&'a self, ctx: &mut QueryContext, next: Next<'a>) -> DnsResult<()> {
-        let q = match ctx.request.queries().first() {
+        let q = match ctx.request.queries.first() {
             Some(q) => q.clone(),
             None => return next.run(ctx).await,
         };
@@ -98,7 +98,7 @@ impl Plugin for FilePlugin {
         let mgr = self.zones.load();
         if let Some(result) = mgr.lookup(q.name(), q.query_type()).await {
             if !result.records.is_empty() {
-                ctx.response.set_authoritative(result.authoritative);
+                ctx.response.metadata.authoritative = result.authoritative;
                 for r in result.records {
                     ctx.response.add_answer(r);
                 }
@@ -106,8 +106,8 @@ impl Plugin for FilePlugin {
             }
             if result.authoritative {
                 // Authoritative NXDOMAIN — don't forward
-                ctx.response.set_response_code(ResponseCode::NXDomain);
-                ctx.response.set_authoritative(true);
+                ctx.response.metadata.response_code = ResponseCode::NXDomain;
+                ctx.response.metadata.authoritative = true;
                 return Ok(());
             }
         }

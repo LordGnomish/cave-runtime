@@ -108,7 +108,7 @@ impl Plugin for AutoPlugin {
     }
 
     async fn handle<'a>(&'a self, ctx: &mut QueryContext, next: Next<'a>) -> DnsResult<()> {
-        let q = match ctx.request.queries().first() {
+        let q = match ctx.request.queries.first() {
             Some(q) => q.clone(),
             None => return next.run(ctx).await,
         };
@@ -116,15 +116,15 @@ impl Plugin for AutoPlugin {
         let mgr = self.zones.load();
         if let Some(result) = mgr.lookup(q.name(), q.query_type()).await {
             if !result.records.is_empty() {
-                ctx.response.set_authoritative(result.authoritative);
+                ctx.response.metadata.authoritative = result.authoritative;
                 for r in result.records {
                     ctx.response.add_answer(r);
                 }
                 return Ok(());
             }
             if result.authoritative {
-                ctx.response.set_response_code(ResponseCode::NXDomain);
-                ctx.response.set_authoritative(true);
+                ctx.response.metadata.response_code = ResponseCode::NXDomain;
+                ctx.response.metadata.authoritative = true;
                 return Ok(());
             }
         }

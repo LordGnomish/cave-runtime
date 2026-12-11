@@ -119,21 +119,21 @@ impl HostsPlugin {
             .iter()
             .filter_map(|addr| match (qtype, addr) {
                 (RecordType::A, IpAddr::V4(v4)) | (RecordType::ANY, IpAddr::V4(v4)) => {
-                    let mut r = Record::new();
-                    r.set_name(name.clone());
-                    r.set_ttl(ttl);
-                    r.set_record_type(RecordType::A);
-                    r.set_dns_class(DNSClass::IN);
-                    r.set_data(Some(RData::A(hickory_proto::rr::rdata::A(*v4))));
+                    let mut r = Record::from_rdata(
+                        name.clone(),
+                        ttl,
+                        RData::A(hickory_proto::rr::rdata::A(*v4)),
+                    );
+                    r.dns_class = DNSClass::IN;
                     Some(r)
                 }
                 (RecordType::AAAA, IpAddr::V6(v6)) | (RecordType::ANY, IpAddr::V6(v6)) => {
-                    let mut r = Record::new();
-                    r.set_name(name.clone());
-                    r.set_ttl(ttl);
-                    r.set_record_type(RecordType::AAAA);
-                    r.set_dns_class(DNSClass::IN);
-                    r.set_data(Some(RData::AAAA(hickory_proto::rr::rdata::AAAA(*v6))));
+                    let mut r = Record::from_rdata(
+                        name.clone(),
+                        ttl,
+                        RData::AAAA(hickory_proto::rr::rdata::AAAA(*v6)),
+                    );
+                    r.dns_class = DNSClass::IN;
                     Some(r)
                 }
                 _ => None,
@@ -155,7 +155,7 @@ impl Plugin for HostsPlugin {
     }
 
     async fn handle<'a>(&'a self, ctx: &mut QueryContext, next: Next<'a>) -> DnsResult<()> {
-        let q = match ctx.request.queries().first() {
+        let q = match ctx.request.queries.first() {
             Some(q) => q.clone(),
             None => return next.run(ctx).await,
         };
@@ -164,7 +164,7 @@ impl Plugin for HostsPlugin {
         let records = Self::build_records(&data, q.name(), q.query_type(), self.config.ttl);
 
         if !records.is_empty() {
-            ctx.response.set_authoritative(false);
+            ctx.response.metadata.authoritative = false;
             for r in records {
                 ctx.response.add_answer(r);
             }

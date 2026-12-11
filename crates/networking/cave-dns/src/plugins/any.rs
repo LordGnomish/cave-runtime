@@ -33,7 +33,7 @@ impl Plugin for AnyPlugin {
     async fn handle<'a>(&'a self, ctx: &mut QueryContext, next: Next<'a>) -> DnsResult<()> {
         let is_any = ctx
             .request
-            .queries()
+            .queries
             .first()
             .map(|q| q.query_type() == RecordType::ANY)
             .unwrap_or(false);
@@ -52,16 +52,16 @@ impl Plugin for AnyPlugin {
 
             AnyResponse::Minimal => {
                 // RFC 8482: return HINFO "RFC8482" ""
-                let q = ctx.request.queries().first().cloned().unwrap();
-                let mut r = Record::new();
-                r.set_name(q.name().clone());
-                r.set_ttl(3600);
-                r.set_record_type(RecordType::HINFO);
-                r.set_dns_class(DNSClass::IN);
-                r.set_data(Some(RData::HINFO(hickory_proto::rr::rdata::HINFO::new(
-                    "RFC8482".to_string(),
-                    String::new(),
-                ))));
+                let q = ctx.request.queries.first().cloned().unwrap();
+                let mut r = Record::from_rdata(
+                    q.name().clone(),
+                    3600,
+                    RData::HINFO(hickory_proto::rr::rdata::HINFO::new(
+                        "RFC8482".to_string(),
+                        String::new(),
+                    )),
+                );
+                r.dns_class = DNSClass::IN;
                 ctx.response.add_answer(r);
                 Ok(())
             }

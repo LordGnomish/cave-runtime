@@ -69,9 +69,9 @@ impl DnssecConfig {
 /// Check whether the message's DNSSEC OK bit requests DNSSEC records.
 #[inline]
 pub fn dnssec_requested(msg: &hickory_proto::op::Message) -> bool {
-    msg.extensions()
+    msg.edns
         .as_ref()
-        .map(|e| e.dnssec_ok())
+        .map(|e| e.flags().dnssec_ok)
         .unwrap_or(false)
 }
 
@@ -83,12 +83,12 @@ mod tests {
     use std::net::Ipv4Addr;
 
     fn dummy_a_record() -> Record {
-        let mut r = Record::new();
-        r.set_name("example.com.".parse::<Name>().unwrap());
-        r.set_ttl(300);
-        r.set_record_type(RecordType::A);
-        r.set_dns_class(DNSClass::IN);
-        r.set_data(Some(RData::A(A(Ipv4Addr::new(1, 2, 3, 4)))));
+        let mut r = Record::from_rdata(
+            "example.com.".parse::<Name>().unwrap(),
+            300,
+            RData::A(A(Ipv4Addr::new(1, 2, 3, 4))),
+        );
+        r.dns_class = DNSClass::IN;
         r
     }
 

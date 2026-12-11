@@ -33,11 +33,14 @@ pub struct RecordFilter {
 fn record_to_dto(r: &Record) -> RecordDto {
     RecordDto {
         id: Uuid::new_v4().to_string(),
-        name: r.name().to_string(),
-        ttl: r.ttl(),
-        class: r.dns_class().to_string(),
+        name: r.name.to_string(),
+        ttl: r.ttl,
+        class: r.dns_class.to_string(),
         record_type: r.record_type().to_string(),
-        rdata: r.data().map(|d| d.to_string()).unwrap_or_default(),
+        rdata: match &r.data {
+            RData::Update0(_) => String::new(),
+            data => data.to_string(),
+        },
     }
 }
 
@@ -57,8 +60,8 @@ pub async fn list_records(
 ) -> Result<Json<ApiOk<Vec<RecordDto>>>, ApiError> {
     let name = fqdn(&zone_name)
         .parse()
-        .map_err(|e: hickory_proto::error::ProtoError| ApiError {
-            error: e.to_string(),
+        .map_err(|e: hickory_proto::ProtoError| ApiError {
+            error: crate::error::proto_error_text(&e),
         })?;
     let zone_arc = state.zones.get_zone(&name).ok_or_else(|| ApiError {
         error: format!("zone {zone_name} not found"),
@@ -71,10 +74,10 @@ pub async fn list_records(
         let filter_n: hickory_proto::rr::Name =
             fqdn(name_filter)
                 .parse()
-                .map_err(|e: hickory_proto::error::ProtoError| ApiError {
-                    error: e.to_string(),
+                .map_err(|e: hickory_proto::ProtoError| ApiError {
+                    error: crate::error::proto_error_text(&e),
                 })?;
-        records.retain(|r| r.name() == &filter_n);
+        records.retain(|r| r.name == filter_n);
     }
     if let Some(type_filter) = &filter.r#type {
         let rtype: RecordType = type_filter.parse().map_err(|_| ApiError {
@@ -97,8 +100,8 @@ pub async fn create_record(
     let zone_n: hickory_proto::rr::Name =
         fqdn(&zone_name)
             .parse()
-            .map_err(|e: hickory_proto::error::ProtoError| ApiError {
-                error: e.to_string(),
+            .map_err(|e: hickory_proto::ProtoError| ApiError {
+                error: crate::error::proto_error_text(&e),
             })?;
     let zone_arc = state.zones.get_zone(&zone_n).ok_or_else(|| ApiError {
         error: format!("zone {zone_name} not found"),
@@ -110,18 +113,14 @@ pub async fn create_record(
     let rname: hickory_proto::rr::Name =
         fqdn(&req.name)
             .parse()
-            .map_err(|e: hickory_proto::error::ProtoError| ApiError {
-                error: e.to_string(),
+            .map_err(|e: hickory_proto::ProtoError| ApiError {
+                error: crate::error::proto_error_text(&e),
             })?;
 
     let rdata = parse_rdata(rtype, &req.rdata)?;
 
-    let mut r = Record::new();
-    r.set_name(rname);
-    r.set_ttl(req.ttl);
-    r.set_record_type(rtype);
-    r.set_dns_class(DNSClass::IN);
-    r.set_data(Some(rdata));
+    let mut r = Record::from_rdata(rname, req.ttl, rdata);
+    r.dns_class = DNSClass::IN;
 
     let dto = record_to_dto(&r);
 
@@ -140,8 +139,8 @@ pub async fn delete_record(
     let zone_n: hickory_proto::rr::Name =
         fqdn(&zone_name)
             .parse()
-            .map_err(|e: hickory_proto::error::ProtoError| ApiError {
-                error: e.to_string(),
+            .map_err(|e: hickory_proto::ProtoError| ApiError {
+                error: crate::error::proto_error_text(&e),
             })?;
     let zone_arc = state.zones.get_zone(&zone_n).ok_or_else(|| ApiError {
         error: format!("zone {zone_name} not found"),
@@ -153,8 +152,8 @@ pub async fn delete_record(
     let rname: hickory_proto::rr::Name =
         fqdn(&record_name)
             .parse()
-            .map_err(|e: hickory_proto::error::ProtoError| ApiError {
-                error: e.to_string(),
+            .map_err(|e: hickory_proto::ProtoError| ApiError {
+                error: crate::error::proto_error_text(&e),
             })?;
 
     let mut zone = zone_arc.write().await;
@@ -171,8 +170,8 @@ pub async fn batch_records(
     let zone_n: hickory_proto::rr::Name =
         fqdn(&zone_name)
             .parse()
-            .map_err(|e: hickory_proto::error::ProtoError| ApiError {
-                error: e.to_string(),
+            .map_err(|e: hickory_proto::ProtoError| ApiError {
+                error: crate::error::proto_error_text(&e),
             })?;
     let zone_arc = state.zones.get_zone(&zone_n).ok_or_else(|| ApiError {
         error: format!("zone {zone_name} not found"),
@@ -187,16 +186,12 @@ pub async fn batch_records(
         let rname: hickory_proto::rr::Name =
             fqdn(&cr.name)
                 .parse()
-                .map_err(|e: hickory_proto::error::ProtoError| ApiError {
-                    error: e.to_string(),
+                .map_err(|e: hickory_proto::ProtoError| ApiError {
+                    error: crate::error::proto_error_text(&e),
                 })?;
         let rdata = parse_rdata(rtype, &cr.rdata)?;
-        let mut r = Record::new();
-        r.set_name(rname);
-        r.set_ttl(cr.ttl);
-        r.set_record_type(rtype);
-        r.set_dns_class(DNSClass::IN);
-        r.set_data(Some(rdata));
+        let mut r = Record::from_rdata(rname, cr.ttl, rdata);
+        r.dns_class = DNSClass::IN;
         zone.add_record(r);
     }
 
@@ -225,7 +220,7 @@ fn parse_rdata(rtype: RecordType, value: &str) -> Result<RData, ApiError> {
         RecordType::CNAME | RecordType::NS | RecordType::PTR => {
             let name: hickory_proto::rr::Name = fqdn(value)
                 .parse()
-                .map_err(|e: hickory_proto::error::ProtoError| err(&e.to_string()))?;
+                .map_err(|e: hickory_proto::ProtoError| err(&crate::error::proto_error_text(&e)))?;
             Ok(match rtype {
                 RecordType::CNAME => RData::CNAME(hickory_proto::rr::rdata::CNAME(name)),
                 RecordType::NS => RData::NS(hickory_proto::rr::rdata::NS(name)),
@@ -233,9 +228,11 @@ fn parse_rdata(rtype: RecordType, value: &str) -> Result<RData, ApiError> {
                 _ => unreachable!(),
             })
         }
-        RecordType::TXT => Ok(RData::TXT(hickory_proto::rr::rdata::TXT::new(vec![
-            value.to_string(),
-        ]))),
+        RecordType::TXT => {
+            hickory_proto::rr::rdata::TXT::try_new(std::iter::once(value.as_bytes()))
+                .map(RData::TXT)
+                .map_err(|e| err(&e.to_string()))
+        }
         RecordType::MX => {
             let mut parts = value.splitn(2, ' ');
             let pref: u16 = parts
@@ -246,7 +243,7 @@ fn parse_rdata(rtype: RecordType, value: &str) -> Result<RData, ApiError> {
                 .next()
                 .ok_or_else(|| err("missing exchange"))?
                 .parse()
-                .map_err(|e: hickory_proto::error::ProtoError| err(&e.to_string()))?;
+                .map_err(|e: hickory_proto::ProtoError| err(&crate::error::proto_error_text(&e)))?;
             Ok(RData::MX(hickory_proto::rr::rdata::MX::new(pref, exchange)))
         }
         _ => Err(ApiError {

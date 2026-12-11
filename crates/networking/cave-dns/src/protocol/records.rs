@@ -13,13 +13,8 @@ use crate::error::{DnsError, DnsResult};
 
 /// Build a record with arbitrary RData.
 pub fn build_record(name: Name, ttl: u32, class: DNSClass, rdata: RData) -> Record {
-    let rtype = rdata.record_type();
-    let mut r = Record::new();
-    r.set_name(name);
-    r.set_ttl(ttl);
-    r.set_dns_class(class);
-    r.set_record_type(rtype);
-    r.set_data(Some(rdata));
+    let mut r = Record::from_rdata(name, ttl, rdata);
+    r.dns_class = class;
     r
 }
 
@@ -37,7 +32,7 @@ pub fn parse_fqdn(s: &str) -> DnsResult<Name> {
         format!("{s}.")
     };
     fqdn.parse::<Name>()
-        .map_err(|e| DnsError::Parse(e.to_string()))
+        .map_err(|e| DnsError::Parse(crate::error::proto_error_text(&e)))
 }
 
 /// Clone records and reduce TTL by `elapsed_secs`, clamping to 0.
@@ -46,7 +41,7 @@ pub fn decrement_ttl(records: &[Record], elapsed_secs: u32) -> Vec<Record> {
         .iter()
         .map(|r| {
             let mut cloned = r.clone();
-            cloned.set_ttl(r.ttl().saturating_sub(elapsed_secs));
+            cloned.ttl = r.ttl.saturating_sub(elapsed_secs);
             cloned
         })
         .collect()
@@ -72,10 +67,10 @@ mod tests {
         let name: Name = "example.com.".parse().unwrap();
         let rec = build_record(name, 10, DNSClass::IN, RData::A(A(addr)));
         let decremented = decrement_ttl(&[rec], 5);
-        assert_eq!(decremented[0].ttl(), 5);
+        assert_eq!(decremented[0].ttl, 5);
 
         let zeroed = decrement_ttl(&decremented, 100);
-        assert_eq!(zeroed[0].ttl(), 0);
+        assert_eq!(zeroed[0].ttl, 0);
     }
 
     #[test]

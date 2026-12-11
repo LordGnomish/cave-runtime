@@ -24,11 +24,9 @@ pub async fn send_axfr(zone: &Zone, stream: &mut TcpStream) -> DnsResult<()> {
     info!(zone = %zone.origin, records = records.len(), "sending AXFR");
 
     for record in &records {
-        let mut msg = Message::new();
-        msg.set_message_type(MessageType::Response);
-        msg.set_op_code(OpCode::Query);
-        msg.set_response_code(ResponseCode::NoError);
-        msg.set_authoritative(true);
+        let mut msg = Message::new(0, MessageType::Response, OpCode::Query);
+        msg.metadata.response_code = ResponseCode::NoError;
+        msg.metadata.authoritative = true;
         msg.add_answer(record.clone());
 
         let bytes = encode_message(&msg)?;
@@ -65,7 +63,7 @@ pub async fn receive_axfr(stream: &mut TcpStream, origin: &Name) -> DnsResult<Zo
 
         let msg = parse_message(&buf)?;
 
-        for record in msg.answers() {
+        for record in &msg.answers {
             if record.record_type() == RecordType::SOA {
                 if first_soa {
                     // Begin zone
@@ -96,10 +94,8 @@ pub async fn check_serial(zone: &Zone, master: SocketAddr) -> DnsResult<Option<u
         .map_err(|e| DnsError::Transfer(format!("connecting to master {master}: {e}")))?;
 
     // Send SOA query
-    let mut query = Message::new();
-    query.set_message_type(MessageType::Query);
-    query.set_op_code(OpCode::Query);
-    query.set_recursion_desired(false);
+    let mut query = Message::new(0, MessageType::Query, OpCode::Query);
+    query.metadata.recursion_desired = false;
     let mut q = Query::new();
     q.set_name(zone.origin.clone());
     q.set_query_type(RecordType::SOA);
@@ -119,10 +115,10 @@ pub async fn check_serial(zone: &Zone, master: SocketAddr) -> DnsResult<Option<u
     stream.read_exact(&mut buf).await?;
 
     let resp = parse_message(&buf)?;
-    for record in resp.answers() {
+    for record in &resp.answers {
         if record.record_type() == RecordType::SOA {
-            if let Some(hickory_proto::rr::RData::SOA(soa)) = record.data() {
-                let master_serial = soa.serial();
+            if let hickory_proto::rr::RData::SOA(soa) = &record.data {
+                let master_serial = soa.serial;
                 if master_serial != zone.serial() {
                     return Ok(Some(master_serial));
                 }

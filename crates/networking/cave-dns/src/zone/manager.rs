@@ -32,7 +32,9 @@ impl ZoneManager {
         let origin: Name = config
             .name
             .parse()
-            .map_err(|e: hickory_proto::error::ProtoError| DnsError::Parse(e.to_string()))?;
+            .map_err(|e: hickory_proto::ProtoError| {
+                DnsError::Parse(crate::error::proto_error_text(&e))
+            })?;
 
         let zone = if let Some(path) = &config.file {
             super::file::load_zone_file(std::path::Path::new(path), &origin)?

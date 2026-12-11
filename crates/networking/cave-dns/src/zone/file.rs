@@ -47,9 +47,9 @@ pub fn parse_zone_content(content: &str, origin: &Name) -> DnsResult<Zone> {
         // $ORIGIN directive
         if let Some(rest) = line.strip_prefix("$ORIGIN") {
             let name_str = rest.trim();
-            current_origin = name_str
-                .parse()
-                .map_err(|e: hickory_proto::error::ProtoError| DnsError::Parse(e.to_string()))?;
+            current_origin = name_str.parse().map_err(|e: hickory_proto::ProtoError| {
+                DnsError::Parse(crate::error::proto_error_text(&e))
+            })?;
             continue;
         }
 
@@ -103,12 +103,15 @@ fn parse_rr_line(line: &str, origin: &Name, default_ttl: u32) -> DnsResult<Recor
         if s == "@" {
             origin.clone()
         } else if s.ends_with('.') {
-            s.parse()
-                .map_err(|e: hickory_proto::error::ProtoError| DnsError::Parse(e.to_string()))?
+            s.parse().map_err(|e: hickory_proto::ProtoError| {
+                DnsError::Parse(crate::error::proto_error_text(&e))
+            })?
         } else {
             format!("{s}.{origin}")
                 .parse()
-                .map_err(|e: hickory_proto::error::ProtoError| DnsError::Parse(e.to_string()))?
+                .map_err(|e: hickory_proto::ProtoError| {
+                    DnsError::Parse(crate::error::proto_error_text(&e))
+                })?
         }
     };
 
@@ -142,12 +145,8 @@ fn parse_rr_line(line: &str, origin: &Name, default_ttl: u32) -> DnsResult<Recor
     let rdata_str = parts[idx..].join(" ");
     let rdata = parse_rdata(rtype, &rdata_str, origin)?;
 
-    let mut r = Record::new();
-    r.set_name(name);
-    r.set_ttl(ttl);
-    r.set_record_type(rtype);
-    r.set_dns_class(class);
-    r.set_data(Some(rdata));
+    let mut r = Record::from_rdata(name, ttl, rdata);
+    r.dns_class = class;
     Ok(r)
 }
 
@@ -190,7 +189,9 @@ fn parse_rdata(rtype: RecordType, s: &str, origin: &Name) -> DnsResult<RData> {
         RecordType::TXT => {
             // Strip surrounding quotes if present
             let text = s.trim_matches('"').to_string();
-            Ok(RData::TXT(hickory_proto::rr::rdata::TXT::new(vec![text])))
+            hickory_proto::rr::rdata::TXT::try_new(std::iter::once(text.into_bytes()))
+                .map(RData::TXT)
+                .map_err(|e| DnsError::Parse(e.to_string()))
         }
         RecordType::SOA => {
             // mname rname serial refresh retry expire minimum
@@ -251,12 +252,15 @@ fn resolve_name(s: &str, origin: &Name) -> DnsResult<Name> {
     if s == "@" {
         Ok(origin.clone())
     } else if s.ends_with('.') {
-        s.parse()
-            .map_err(|e: hickory_proto::error::ProtoError| DnsError::Parse(e.to_string()))
+        s.parse().map_err(|e: hickory_proto::ProtoError| {
+            DnsError::Parse(crate::error::proto_error_text(&e))
+        })
     } else {
         format!("{s}.{origin}")
             .parse()
-            .map_err(|e: hickory_proto::error::ProtoError| DnsError::Parse(e.to_string()))
+            .map_err(|e: hickory_proto::ProtoError| {
+                DnsError::Parse(crate::error::proto_error_text(&e))
+            })
     }
 }
 
@@ -288,11 +292,14 @@ pub fn save_zone_file(zone: &Zone, path: &Path) -> DnsResult<()> {
 fn record_to_zone_format(r: &Record) -> String {
     format!(
         "{} {} {} {} {}",
-        r.name(),
-        r.ttl(),
-        r.dns_class(),
+        r.name,
+        r.ttl,
+        r.dns_class,
         r.record_type(),
-        r.data().map(|d| d.to_string()).unwrap_or_default()
+        match &r.data {
+            RData::Update0(_) => String::new(),
+            data => data.to_string(),
+        }
     )
 }
 
@@ -311,12 +318,8 @@ pub fn make_default_soa(origin: &Name) -> Record {
         604800,
         300,
     );
-    let mut r = Record::new();
-    r.set_name(origin.clone());
-    r.set_ttl(300);
-    r.set_record_type(RecordType::SOA);
-    r.set_dns_class(DNSClass::IN);
-    r.set_data(Some(RData::SOA(soa_data)));
+    let mut r = Record::from_rdata(origin.clone(), 300, RData::SOA(soa_data));
+    r.dns_class = DNSClass::IN;
     r
 }
 
@@ -329,7 +332,7 @@ mod tests {
         let origin: Name = "example.com.".parse().unwrap();
         let soa = make_default_soa(&origin);
         assert_eq!(soa.record_type(), RecordType::SOA);
-        assert_eq!(soa.name(), &origin);
+        assert_eq!(soa.name, origin);
     }
 
     #[test]

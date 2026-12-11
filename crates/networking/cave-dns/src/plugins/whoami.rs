@@ -33,7 +33,7 @@ impl Plugin for WhoamiPlugin {
     }
 
     async fn handle<'a>(&'a self, ctx: &mut QueryContext, next: Next<'a>) -> DnsResult<()> {
-        let q = match ctx.request.queries().first() {
+        let q = match ctx.request.queries.first() {
             Some(q) => q.clone(),
             None => return next.run(ctx).await,
         };
@@ -51,12 +51,8 @@ impl Plugin for WhoamiPlugin {
 
         // Only respond when query type matches what we can return
         if q.query_type() == rtype || q.query_type() == RecordType::ANY {
-            let mut r = Record::new();
-            r.set_name(q.name().clone());
-            r.set_ttl(0); // whoami is non-cacheable
-            r.set_record_type(rtype);
-            r.set_dns_class(DNSClass::IN);
-            r.set_data(Some(rdata));
+            let mut r = Record::from_rdata(q.name().clone(), 0, rdata); // whoami is non-cacheable
+            r.dns_class = DNSClass::IN;
             ctx.response.add_answer(r);
             return Ok(());
         }

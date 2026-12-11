@@ -66,7 +66,7 @@ impl AclPlugin {
 
     fn evaluate(&self, ctx: &QueryContext) -> AclAction {
         let client_ip = ctx.client_addr.ip();
-        let q = ctx.request.queries().first();
+        let q = ctx.request.queries.first();
         let qname = q.map(|q| q.name().to_string()).unwrap_or_default();
         let qtype = q.map(|q| q.query_type().to_string()).unwrap_or_default();
 
@@ -125,10 +125,7 @@ mod tests {
 
     fn make_ctx(client: &str) -> QueryContext {
         let addr: SocketAddr = client.parse().unwrap();
-        let mut msg = Message::new();
-        msg.set_id(1);
-        msg.set_message_type(MessageType::Query);
-        msg.set_op_code(OpCode::Query);
+        let mut msg = Message::new(1, MessageType::Query, OpCode::Query);
         let mut q = Query::new();
         q.set_name("example.com.".parse::<Name>().unwrap());
         q.set_query_type(RecordType::A);

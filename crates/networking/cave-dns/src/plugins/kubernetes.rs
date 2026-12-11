@@ -88,12 +88,12 @@ impl KubernetesPlugin {
                             Ok(n) => n,
                             Err(_) => continue,
                         };
-                        let mut r = Record::new();
-                        r.set_name(fqdn.clone());
-                        r.set_ttl(self.config.ttl);
-                        r.set_record_type(RecordType::CNAME);
-                        r.set_dns_class(DNSClass::IN);
-                        r.set_data(Some(RData::CNAME(hickory_proto::rr::rdata::CNAME(target))));
+                        let mut r = Record::from_rdata(
+                            fqdn.clone(),
+                            self.config.ttl,
+                            RData::CNAME(hickory_proto::rr::rdata::CNAME(target)),
+                        );
+                        r.dns_class = DNSClass::IN;
                         store
                             .entry((fqdn.clone(), RecordType::CNAME))
                             .or_default()
@@ -115,12 +115,8 @@ impl KubernetesPlugin {
                             } else {
                                 RecordType::AAAA
                             };
-                            let mut r = Record::new();
-                            r.set_name(fqdn.clone());
-                            r.set_ttl(self.config.ttl);
-                            r.set_record_type(rtype);
-                            r.set_dns_class(DNSClass::IN);
-                            r.set_data(Some(rdata));
+                            let mut r = Record::from_rdata(fqdn.clone(), self.config.ttl, rdata);
+                            r.dns_class = DNSClass::IN;
                             store.entry((fqdn.clone(), rtype)).or_default().push(r);
                         }
                     }
@@ -142,12 +138,9 @@ impl KubernetesPlugin {
                                             RecordType::AAAA,
                                         ),
                                     };
-                                    let mut r = Record::new();
-                                    r.set_name(fqdn.clone());
-                                    r.set_ttl(self.config.ttl);
-                                    r.set_record_type(rtype);
-                                    r.set_dns_class(DNSClass::IN);
-                                    r.set_data(Some(rdata));
+                                    let mut r =
+                                        Record::from_rdata(fqdn.clone(), self.config.ttl, rdata);
+                                    r.dns_class = DNSClass::IN;
                                     store.entry((fqdn.clone(), rtype)).or_default().push(r);
                                 }
                             }
@@ -175,7 +168,7 @@ impl Plugin for KubernetesPlugin {
     }
 
     async fn handle<'a>(&'a self, ctx: &mut QueryContext, next: Next<'a>) -> DnsResult<()> {
-        let q = match ctx.request.queries().first() {
+        let q = match ctx.request.queries.first() {
             Some(q) => q.clone(),
             None => return next.run(ctx).await,
         };

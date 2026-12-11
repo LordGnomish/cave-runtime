@@ -33,12 +33,8 @@ use std::sync::Arc;
 
 fn a_rec(name: &str, addr: Ipv4Addr) -> Record {
     let n = Name::from_str(name).unwrap();
-    let mut r = Record::new();
-    r.set_name(n);
-    r.set_ttl(300);
-    r.set_record_type(RecordType::A);
-    r.set_dns_class(DNSClass::IN);
-    r.set_data(Some(RData::A(HA(addr))));
+    let mut r = Record::from_rdata(n, 300, RData::A(HA(addr)));
+    r.dns_class = DNSClass::IN;
     r
 }
 
@@ -47,18 +43,17 @@ fn a_rec(name: &str, addr: Ipv4Addr) -> Record {
 #[test]
 fn truncate_to_udp_sets_tc_and_clears_oversized() {
     // 40 A-records easily exceed a 64-byte UDP budget once encoded.
-    let mut msg = Message::new();
-    msg.set_id(7);
+    let mut msg = Message::new(7, MessageType::Query, OpCode::Query);
     for i in 0..40u8 {
         msg.add_answer(a_rec("host.example.com.", Ipv4Addr::new(10, 0, 0, i)));
     }
-    assert_eq!(msg.answers().len(), 40);
+    assert_eq!(msg.answers.len(), 40);
 
     truncate_to_udp(&mut msg, 64);
 
-    assert!(msg.truncated(), "TC bit must be set when over budget");
+    assert!(msg.truncation, "TC bit must be set when over budget");
     assert!(
-        msg.answers().is_empty(),
+        msg.answers.is_empty(),
         "answers must be cleared on truncation"
     );
 }
@@ -66,14 +61,13 @@ fn truncate_to_udp_sets_tc_and_clears_oversized() {
 #[test]
 fn truncate_to_udp_leaves_small_message_untouched() {
     // A single answer is well under a 512-byte budget: no TC, no clearing.
-    let mut msg = Message::new();
-    msg.set_id(7);
+    let mut msg = Message::new(7, MessageType::Query, OpCode::Query);
     msg.add_answer(a_rec("host.example.com.", Ipv4Addr::new(1, 2, 3, 4)));
 
     truncate_to_udp(&mut msg, 512);
 
-    assert!(!msg.truncated(), "TC must stay clear when under budget");
-    assert_eq!(msg.answers().len(), 1, "answers must be preserved");
+    assert!(!msg.truncation, "TC must stay clear when under budget");
+    assert_eq!(msg.answers.len(), 1, "answers must be preserved");
 }
 
 // ── protocol::message::edns_payload_size + dnssec_ok ─────────────────────────
@@ -81,11 +75,11 @@ fn truncate_to_udp_leaves_small_message_untouched() {
 #[test]
 fn edns_payload_size_defaults_512_else_advertised() {
     // No OPT pseudo-record → default 512.
-    let plain = Message::new();
+    let plain = Message::new(0, MessageType::Query, OpCode::Query);
     assert_eq!(edns_payload_size(&plain), 512);
 
     // OPT advertising 4096 → that exact value is returned.
-    let mut with_opt = Message::new();
+    let mut with_opt = Message::new(0, MessageType::Query, OpCode::Query);
     let mut edns = Edns::new();
     edns.set_max_payload(4096);
     with_opt.set_edns(edns);
@@ -95,11 +89,11 @@ fn edns_payload_size_defaults_512_else_advertised() {
 #[test]
 fn dnssec_ok_reflects_do_bit() {
     // No OPT → DO is false.
-    let plain = Message::new();
+    let plain = Message::new(0, MessageType::Query, OpCode::Query);
     assert!(!dnssec_ok(&plain));
 
     // OPT with DO set → true.
-    let mut with_do = Message::new();
+    let mut with_do = Message::new(0, MessageType::Query, OpCode::Query);
     let mut edns = Edns::new();
     edns.set_dnssec_ok(true);
     with_do.set_edns(edns);
@@ -110,11 +104,8 @@ fn dnssec_ok_reflects_do_bit() {
 
 #[test]
 fn make_error_response_mirrors_query_and_carries_rcode() {
-    let mut query = Message::new();
-    query.set_id(0xBEEF);
-    query.set_message_type(MessageType::Query);
-    query.set_op_code(OpCode::Query);
-    query.set_recursion_desired(true);
+    let mut query = Message::new(0xBEEF, MessageType::Query, OpCode::Query);
+    query.metadata.recursion_desired = true;
     let mut q = Query::new();
     q.set_name(Name::from_str("fail.example.com.").unwrap());
     q.set_query_type(RecordType::A);
@@ -123,16 +114,16 @@ fn make_error_response_mirrors_query_and_carries_rcode() {
 
     let resp = make_error_response(&query, ResponseCode::ServFail);
 
-    assert_eq!(resp.id(), 0xBEEF, "id mirrored from query");
-    assert_eq!(resp.message_type(), MessageType::Response);
-    assert_eq!(resp.queries().len(), 1, "query section copied");
+    assert_eq!(resp.id, 0xBEEF, "id mirrored from query");
+    assert_eq!(resp.message_type, MessageType::Response);
+    assert_eq!(resp.queries.len(), 1, "query section copied");
     assert_eq!(
-        resp.queries()[0].name(),
+        resp.queries[0].name(),
         &Name::from_str("fail.example.com.").unwrap()
     );
-    assert_eq!(resp.response_code(), ResponseCode::ServFail);
+    assert_eq!(resp.response_code, ResponseCode::ServFail);
     // make_response (the base) sets recursion_available(true).
-    assert!(resp.recursion_available());
+    assert!(resp.recursion_available);
 }
 
 // ── protocol::message::make_query ────────────────────────────────────────────
@@ -141,11 +132,11 @@ fn make_error_response_mirrors_query_and_carries_rcode() {
 fn make_query_builds_recursive_in_query() {
     let msg = make_query("probe.example.com.", RecordType::AAAA).unwrap();
 
-    assert_eq!(msg.message_type(), MessageType::Query);
-    assert_eq!(msg.op_code(), OpCode::Query);
-    assert!(msg.recursion_desired(), "RD bit must be set");
-    assert_eq!(msg.queries().len(), 1);
-    let q = &msg.queries()[0];
+    assert_eq!(msg.message_type, MessageType::Query);
+    assert_eq!(msg.op_code, OpCode::Query);
+    assert!(msg.recursion_desired, "RD bit must be set");
+    assert_eq!(msg.queries.len(), 1);
+    let q = &msg.queries[0];
     assert_eq!(q.name(), &Name::from_str("probe.example.com.").unwrap());
     assert_eq!(q.query_type(), RecordType::AAAA);
     assert_eq!(q.query_class(), DNSClass::IN);
@@ -158,10 +149,10 @@ fn aaaa_and_txt_records_build_with_expected_rdata() {
     let v6 = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
     let aaaa = aaaa_record("v6.example.com.", 600, v6).unwrap();
     assert_eq!(aaaa.record_type(), RecordType::AAAA);
-    assert_eq!(aaaa.ttl(), 600);
-    assert_eq!(aaaa.dns_class(), DNSClass::IN);
-    match aaaa.data() {
-        Some(RData::AAAA(HAAAA(addr))) => assert_eq!(*addr, v6),
+    assert_eq!(aaaa.ttl, 600);
+    assert_eq!(aaaa.dns_class, DNSClass::IN);
+    match &aaaa.data {
+        RData::AAAA(HAAAA(addr)) => assert_eq!(*addr, v6),
         other => panic!("expected AAAA rdata, got {other:?}"),
     }
 
@@ -172,11 +163,11 @@ fn aaaa_and_txt_records_build_with_expected_rdata() {
     )
     .unwrap();
     assert_eq!(txt.record_type(), RecordType::TXT);
-    assert_eq!(txt.ttl(), 120);
-    assert_eq!(txt.dns_class(), DNSClass::IN);
-    match txt.data() {
-        Some(RData::TXT(t)) => {
-            let chunks = t.txt_data();
+    assert_eq!(txt.ttl, 120);
+    assert_eq!(txt.dns_class, DNSClass::IN);
+    match &txt.data {
+        RData::TXT(t) => {
+            let chunks = &t.txt_data;
             assert_eq!(chunks.len(), 2);
             assert_eq!(&*chunks[0], b"hello");
             assert_eq!(&*chunks[1], b"world");
@@ -251,9 +242,9 @@ fn build_record_derives_type_from_rdata() {
         RData::AAAA(HAAAA(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1))),
     );
     assert_eq!(rec.record_type(), RecordType::AAAA);
-    assert_eq!(rec.ttl(), 99);
-    assert_eq!(rec.dns_class(), DNSClass::IN);
-    assert_eq!(rec.name(), &name);
+    assert_eq!(rec.ttl, 99);
+    assert_eq!(rec.dns_class, DNSClass::IN);
+    assert_eq!(rec.name, name);
 }
 
 // ── protocol::edns::EdnsOptions ──────────────────────────────────────────────
@@ -262,14 +253,14 @@ fn build_record_derives_type_from_rdata() {
 fn edns_options_from_message_and_effective_size() {
     // No OPT → struct defaults (udp_payload_size 0, dnssec_ok false), but the
     // effective size clamps up to the 512 floor.
-    let plain = Message::new();
+    let plain = Message::new(0, MessageType::Query, OpCode::Query);
     let opts = EdnsOptions::from_message(&plain);
     assert_eq!(opts.udp_payload_size, 0);
     assert!(!opts.dnssec_ok);
     assert_eq!(opts.effective_udp_size(), 512, "sub-512 clamps to 512");
 
     // OPT advertising 1232 with DO set → populated and passed through.
-    let mut with_opt = Message::new();
+    let mut with_opt = Message::new(0, MessageType::Query, OpCode::Query);
     let mut edns = Edns::new();
     edns.set_max_payload(1232);
     edns.set_dnssec_ok(true);
@@ -316,10 +307,10 @@ async fn loadbalance_round_robin_rotates_by_one_per_query() {
         chain.execute(&mut ctx).await.unwrap();
         let order: Vec<Ipv4Addr> = ctx
             .response
-            .answers()
+            .answers
             .iter()
-            .filter_map(|r| match r.data() {
-                Some(RData::A(HA(ip))) => Some(*ip),
+            .filter_map(|r| match &r.data {
+                RData::A(HA(ip)) => Some(*ip),
                 _ => None,
             })
             .collect();

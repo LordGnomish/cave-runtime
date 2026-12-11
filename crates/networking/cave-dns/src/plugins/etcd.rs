@@ -103,24 +103,20 @@ impl EtcdPlugin {
                         RecordType::AAAA,
                     ),
                 };
-                let mut r = Record::new();
-                r.set_name(name.clone());
-                r.set_ttl(ttl);
-                r.set_record_type(rtype);
-                r.set_dns_class(DNSClass::IN);
-                r.set_data(Some(rdata));
+                let mut r = Record::from_rdata(name.clone(), ttl, rdata);
+                r.dns_class = DNSClass::IN;
                 store.entry((name, rtype)).or_default().push(r);
             } else if let Some(host) = &etcd_rec.host {
                 let target: Name = match format!("{host}.").parse() {
                     Ok(n) => n,
                     Err(_) => continue,
                 };
-                let mut r = Record::new();
-                r.set_name(name.clone());
-                r.set_ttl(ttl);
-                r.set_record_type(RecordType::CNAME);
-                r.set_dns_class(DNSClass::IN);
-                r.set_data(Some(RData::CNAME(hickory_proto::rr::rdata::CNAME(target))));
+                let mut r = Record::from_rdata(
+                    name.clone(),
+                    ttl,
+                    RData::CNAME(hickory_proto::rr::rdata::CNAME(target)),
+                );
+                r.dns_class = DNSClass::IN;
                 store.entry((name, RecordType::CNAME)).or_default().push(r);
             }
         }
@@ -148,7 +144,7 @@ impl Plugin for EtcdPlugin {
     }
 
     async fn handle<'a>(&'a self, ctx: &mut QueryContext, next: Next<'a>) -> DnsResult<()> {
-        let q = match ctx.request.queries().first() {
+        let q = match ctx.request.queries.first() {
             Some(q) => q.clone(),
             None => return next.run(ctx).await,
         };
