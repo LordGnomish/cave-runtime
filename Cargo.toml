@@ -89,7 +89,7 @@ async-trait = "0.1"
 testcontainers = "0.23"
 testcontainers-modules = { version = "0.11", features = ["postgres"] }
 # Markdown rendering
-pulldown-cmark = "0.12"
+pulldown-cmark = "0.13"
 # Encoding
 base64 = "0.22"
 # Random number generation
