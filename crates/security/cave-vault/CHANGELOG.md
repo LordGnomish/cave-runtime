@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The `rsa` dependency is gone from the manifest; no code of the crate
+  used it.
+
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

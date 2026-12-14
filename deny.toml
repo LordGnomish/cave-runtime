@@ -70,11 +70,6 @@ yanked = "warn"
 # Each ignored advisory MUST carry a rationale comment. Reviewed
 # 2026-05-25 during sec-audit ray. Reassess at next quarterly bump.
 ignore = [
-    # rsa 0.9.10 — Marvin Attack timing sidechannel. No safe upgrade
-    # available; transitive via sqlx/oauth2/jwt across the ecosystem.
-    # We don't expose private-key crypto over untrusted timing channels
-    # in any cave-* crate; ring/sigstore-rs handle production signing.
-    "RUSTSEC-2023-0071",
     # instant — unmaintained, transitive via parking_lot_core/older deps.
     # Upstream migration path is web-time; no direct cave-* usage.
     "RUSTSEC-2024-0384",

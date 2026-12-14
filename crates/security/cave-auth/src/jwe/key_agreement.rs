@@ -12,7 +12,11 @@
 
 use aes_gcm::aead::OsRng;
 use rsa::pkcs1v15::SigningKey; // not used here but proves the crate compiles for our deps
-use rsa::{Oaep, RsaPrivateKey, RsaPublicKey};
+// The names `RsaPrivateKey` and `RsaPublicKey` of rsa 0.9 are kept here:
+// `PublicKey` is the P-256 key of the ECDH-ES half of this file.
+use rsa::{PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
+// SHA-1 of the `digest` 0.11 generation, the one `rsa` 0.10 is built on.
+use sha1::Sha1;
 use sha2::Sha256;
 use thiserror::Error;
 
@@ -46,13 +50,13 @@ impl Eq for KeyAgreementError {}
 // ── RSA-OAEP ─────────────────────────────────────────────────────────────────
 //
 // RFC 7518 §4.3 prescribes RSAES-OAEP-MGF1 with SHA-1 (default OAEP params).
-// `rsa = "0.9"` exposes `Oaep` with explicit hash params.
+// `rsa = "0.10"` takes the hash as a type parameter, uses it for the label
+// hash and for MGF1, and draws from the operating system RNG: for the OAEP
+// seed in `oaep_encrypt`, for blinding in `oaep_decrypt`.
 
 pub fn wrap_rsa_oaep(pub_key: &RsaPublicKey, cek: &[u8]) -> Result<WrappedKey, KeyAgreementError> {
-    let mut rng = OsRng;
-    let padding = Oaep::new::<sha1::Sha1>();
     let encrypted = pub_key
-        .encrypt(&mut rng, padding, cek)
+        .oaep_encrypt::<Sha1>(cek)
         .map_err(|e| KeyAgreementError::Rsa(e.to_string()))?;
     Ok(WrappedKey {
         encrypted_key: encrypted,
@@ -64,9 +68,8 @@ pub fn unwrap_rsa_oaep(
     priv_key: &RsaPrivateKey,
     encrypted_key: &[u8],
 ) -> Result<Vec<u8>, KeyAgreementError> {
-    let padding = Oaep::new::<sha1::Sha1>();
     priv_key
-        .decrypt(padding, encrypted_key)
+        .oaep_decrypt::<Sha1>(encrypted_key)
         .map_err(|e| KeyAgreementError::Rsa(e.to_string()))
 }
 
@@ -262,18 +265,16 @@ const _: fn() = || {
     // Quiet the "unused import" lint for SigningKey (it's only here to ensure
     // the rsa crate compiles with our feature flags; we don't sign in this
     // module).
-    let _ = std::any::type_name::<SigningKey<Sha256>>();
+    let _ = std::any::type_name::<SigningKey<rsa::sha2::Sha256>>();
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::rngs::OsRng as RandOsRng;
 
     #[test]
     fn rsa_oaep_round_trip() {
-        let mut rng = RandOsRng;
-        let priv_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let priv_key = RsaPrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
         let pub_key = RsaPublicKey::from(&priv_key);
         let cek = [42u8; 32];
         let wrapped = wrap_rsa_oaep(&pub_key, &cek).unwrap();

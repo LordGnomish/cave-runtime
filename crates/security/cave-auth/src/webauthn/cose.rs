@@ -181,22 +181,47 @@ fn verify_eddsa(x: &[u8; 32], data: &[u8], sig: &[u8]) -> Result<(), WebAuthnErr
         .map_err(|e| WebAuthnError::Signature(format!("EdDSA verify: {e}")))
 }
 
-fn verify_rs256(n: &[u8], e: &[u8], data: &[u8], sig: &[u8]) -> Result<(), WebAuthnError> {
-    use rsa::BigUint;
-    use rsa::RsaPublicKey;
-    use rsa::pkcs1v15::{Signature, VerifyingKey};
-    use rsa::signature::Verifier;
-    use sha2::Sha256;
+/// The longest RSA modulus [`verify`] takes, in bits.
+const RS256_MAX_MODULUS_BITS: usize = 4096;
 
-    let n_bn = BigUint::from_bytes_be(n);
-    let e_bn = BigUint::from_bytes_be(e);
-    let pk = RsaPublicKey::new(n_bn, e_bn)
-        .map_err(|e| WebAuthnError::Signature(format!("RS256 pk: {e}")))?;
+/// A big-endian number of a COSE_Key as the `rsa` crate takes it. Zero
+/// octets in front do not count: the precision of the number follows from
+/// the octets after them.
+fn rsa_uint(big_endian: &[u8]) -> rsa::BoxedUint {
+    let zeros = big_endian.iter().take_while(|octet| **octet == 0).count();
+    match &big_endian[zeros..] {
+        [] => rsa::BoxedUint::zero(),
+        digits => rsa::BoxedUint::from_be_slice_vartime(digits),
+    }
+}
+
+fn verify_rs256(n: &[u8], e: &[u8], data: &[u8], sig: &[u8]) -> Result<(), WebAuthnError> {
+    use rsa::PublicKey;
+    use rsa::pkcs1v15::{Signature, VerifyingKey};
+    // SHA-256 of the `digest` 0.11 generation, the one `rsa` 0.10 is built on.
+    use rsa::sha2::Sha256;
+    use rsa::signature::Verifier;
+
+    // A modulus of 1024 to 4096 bits. The lower bound is the one of the
+    // `rsa` crate. The upper bound is stated here because the crate's own
+    // default is 8192 bits.
+    let pk = PublicKey::new_with_size_limits(
+        rsa_uint(n),
+        rsa_uint(e),
+        PublicKey::MIN_SIZE..=RS256_MAX_MODULUS_BITS,
+    )
+    .map_err(|e| WebAuthnError::Signature(format!("RS256 pk: {e}")))?;
     let vk: VerifyingKey<Sha256> = VerifyingKey::new(pk);
     let sig = Signature::try_from(sig)
         .map_err(|e| WebAuthnError::Signature(format!("RS256 sig: {e}")))?;
-    vk.verify(data, &sig)
-        .map_err(|e| WebAuthnError::Signature(format!("RS256 verify: {e}")))
+    vk.verify(data, &sig).map_err(|e| {
+        // `signature` 3 prints its own text only; the reason is its source.
+        use std::error::Error as _;
+        WebAuthnError::Signature(match e.source() {
+            Some(reason) => format!("RS256 verify: {e}: {reason}"),
+            None => format!("RS256 verify: {e}"),
+        })
+    })
 }
 
 #[cfg(test)]
@@ -276,23 +301,22 @@ mod tests {
 
     #[test]
     fn rs256_sign_then_verify_succeeds() {
-        use rsa::RsaPrivateKey;
+        use rsa::PrivateKey;
         use rsa::pkcs1v15::SigningKey;
+        use rsa::sha2::Sha256;
         use rsa::signature::SignatureEncoding as _;
         use rsa::signature::Signer as _;
-        use sha2::Sha256;
-        let mut rng = OsRng;
-        // 2048 RSA keygen is slow — use 1024 only for tests. The verify path
-        // doesn't care about key size, but the BigUint round-trip does.
-        let sk_inner = RsaPrivateKey::new(&mut rng, 1024).expect("rsa keygen");
+        // 2048 RSA keygen is slow — use 1024 only for tests: the shortest
+        // modulus the verify path takes.
+        let sk_inner = PrivateKey::new(&mut getrandom::SysRng, 1024).expect("rsa keygen");
         let pk = sk_inner.to_public_key();
         let sk: SigningKey<Sha256> = SigningKey::new(sk_inner);
         let msg = b"hello rs256 webauthn";
         let sig = sk.sign(msg);
         use rsa::traits::PublicKeyParts;
         let key = CoseKey::Rs256 {
-            n: pk.n().to_bytes_be(),
-            e: pk.e().to_bytes_be(),
+            n: pk.n_bytes().into_vec(),
+            e: pk.e_bytes().into_vec(),
         };
         verify(&key, msg, &sig.to_bytes()).unwrap();
     }
