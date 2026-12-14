@@ -21,7 +21,11 @@ use crate::{ACCEPTED, Case, assert_cases, bytes, verdict};
 
 /// The key is usable, the signature is not the one of message and key.
 const NOT_VALID: &str = r#"Signature("RS256 verify: signature error: verification error")"#;
-/// The modulus is zero, even, or not above the public exponent.
+/// The signature has more than 1024 octets.
+const TOO_LONG_TO_READ: &str = r#"Signature("RS256 sig: signature error")"#;
+/// The modulus has fewer than 1024 bits.
+const MODULUS_TOO_SMALL: &str = r#"Signature("RS256 pk: modulus too small")"#;
+/// The modulus is even, or not above the public exponent.
 const INVALID_MODULUS: &str = r#"Signature("RS256 pk: invalid modulus")"#;
 /// The modulus has more than 4096 bits.
 const MODULUS_TOO_LARGE: &str = r#"Signature("RS256 pk: modulus too large")"#;
@@ -102,7 +106,7 @@ fn a_refusal_is_a_signature_error_with_this_text() {
     );
     let error = cose::verify(&rs256(&[], &bytes(E_65537)), &message(), &signature())
         .expect_err("the key has no modulus");
-    assert_eq!(error.to_string(), "signature: RS256 pk: invalid modulus");
+    assert_eq!(error.to_string(), "signature: RS256 pk: modulus too small");
 }
 
 #[test]
@@ -125,7 +129,7 @@ fn an_rs256_key_keeps_its_octets_through_cbor() {
     let encoded = cose::encode(&rs256(&[], &[])).expect("encode");
     let parsed = cose::parse(&encoded).expect("parse");
     assert!(matches!(&parsed, CoseKey::Rs256 { n, e } if n.is_empty() && e.is_empty()));
-    assert_eq!(verify(&parsed, &message(), &signature()), INVALID_MODULUS);
+    assert_eq!(verify(&parsed, &message(), &signature()), MODULUS_TOO_SMALL);
 }
 
 #[test]
@@ -251,12 +255,12 @@ fn a_signature_of_another_length_is_refused() {
         Case {
             tried: "1025 octets",
             ended: verify(&key, &message, &prefixed(&[0u8; 769], &signature)),
-            expected: NOT_VALID,
+            expected: TOO_LONG_TO_READ,
         },
         Case {
             tried: "65536 octets",
             ended: verify(&key, &message, &prefixed(&[0u8; 65280], &signature)),
-            expected: NOT_VALID,
+            expected: TOO_LONG_TO_READ,
         },
     ]);
 }
@@ -346,7 +350,7 @@ fn a_short_modulus() {
                 &message,
                 &bytes(SHORT_512_SIGNATURE),
             ),
-            expected: ACCEPTED,
+            expected: MODULUS_TOO_SMALL,
         },
         Case {
             tried: "1023 bits, with the signature under that key",
@@ -355,7 +359,7 @@ fn a_short_modulus() {
                 &message,
                 &bytes(SHORT_1023_SIGNATURE),
             ),
-            expected: ACCEPTED,
+            expected: MODULUS_TOO_SMALL,
         },
         Case {
             tried: "1024 bits, with the signature under that key",
@@ -369,17 +373,17 @@ fn a_short_modulus() {
         Case {
             tried: "512 bits, with the signature of the RFC",
             ended: verify(&rs256(&bytes(SHORT_512_N), &e), &message, &signature()),
-            expected: NOT_VALID,
+            expected: MODULUS_TOO_SMALL,
         },
         Case {
             tried: "the modulus 65539, three octets",
             ended: verify(&rs256(&[0x01, 0x00, 0x03], &e), &message, &signature()),
-            expected: NOT_VALID,
+            expected: MODULUS_TOO_SMALL,
         },
         Case {
             tried: "the modulus 65539, with a signature of three octets",
             ended: verify(&rs256(&[0x01, 0x00, 0x03], &e), &message, &[0, 0, 2]),
-            expected: NOT_VALID,
+            expected: MODULUS_TOO_SMALL,
         },
     ]);
 }
@@ -394,22 +398,22 @@ fn a_modulus_that_is_not_one_is_refused() {
         Case {
             tried: "no modulus octets",
             ended: verify(&rs256(&[], &e), &message, &signature),
-            expected: INVALID_MODULUS,
+            expected: MODULUS_TOO_SMALL,
         },
         Case {
             tried: "the modulus zero in one octet",
             ended: verify(&rs256(&[0], &e), &message, &signature),
-            expected: INVALID_MODULUS,
+            expected: MODULUS_TOO_SMALL,
         },
         Case {
             tried: "the modulus zero in 256 octets",
             ended: verify(&rs256(&[0u8; 256], &e), &message, &signature),
-            expected: INVALID_MODULUS,
+            expected: MODULUS_TOO_SMALL,
         },
         Case {
             tried: "the modulus one",
             ended: verify(&rs256(&[1], &e), &message, &signature),
-            expected: INVALID_MODULUS,
+            expected: MODULUS_TOO_SMALL,
         },
         Case {
             tried: "the modulus of the RFC with its lowest bit cleared, an even number",
@@ -419,7 +423,7 @@ fn a_modulus_that_is_not_one_is_refused() {
         Case {
             tried: "a modulus equal to the public exponent",
             ended: verify(&rs256(&e, &e), &message, &signature),
-            expected: INVALID_MODULUS,
+            expected: MODULUS_TOO_SMALL,
         },
     ]);
 }
@@ -476,12 +480,12 @@ fn a_public_exponent_that_is_not_one_is_refused() {
                 &message,
                 &signature,
             ),
-            expected: EXPONENT_TOO_LARGE,
+            expected: INVALID_EXPONENT,
         },
         Case {
             tried: "an exponent equal to the modulus",
             ended: verify(&rs256(&n, &n), &message, &signature),
-            expected: EXPONENT_TOO_LARGE,
+            expected: INVALID_MODULUS,
         },
     ]);
 }

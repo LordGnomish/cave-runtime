@@ -43,12 +43,12 @@ p256          = { workspace = true }
 # (r||s raw concatenation, NOT DER). Real signers/verifiers for P-384/P-521.
 p384          = { workspace = true }
 p521          = { workspace = true }
-rsa           = "0.9"
+rsa           = { version = "0.10", features = ["pkcs1v15"] }
 ed25519-dalek = { workspace = true, features = ["rand_core"] }
 sha2          = { workspace = true, features = ["oid"] }
 hex           = { workspace = true }
 # UMA 2.0 + Token Exchange (RFC 8693) + DPoP (RFC 9449) + JWE (RFC 7516) — src/{uma,token_exchange,dpop,jwe}/
-sha1    = "0.10"
+sha1    = "0.11"
 aes-gcm = "0.10"
 aes     = "0.8"
 cbc     = { version = "0.1", features = ["alloc"] }
@@ -92,3 +92,6 @@ kerberos-integration-tests = ["kerberos-gssapi"]
 [dev-dependencies]
 proptest = "1"
 urlencoding = "2"
+# Operating system RNG of the `rand_core` 0.10 generation: RSA key generation
+# in tests (`rsa` 0.10). Already in the lock file through `rsa`.
+getrandom = { version = "0.4", features = ["sys_rng"] }

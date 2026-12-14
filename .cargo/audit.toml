@@ -5,8 +5,6 @@
 
 [advisories]
 ignore = [
-    # rsa 0.9.10 — Marvin Attack timing sidechannel. No safe upgrade.
-    "RUSTSEC-2023-0071",
     # instant — unmaintained, transitive only.
     "RUSTSEC-2024-0384",
     # paste 1.0.15 — unmaintained proc-macro. No upstream replacement yet.
