@@ -23,7 +23,9 @@
 //! reproducibility on representative inputs.
 
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD_NO_PAD as B64URL;
+// The alphabet of the Multibase header `u`: RFC 4648 section 5 (`-` and
+// `_`), without padding. "Controlled Identifiers v1.0" (W3C), section 2.4.
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -50,7 +52,8 @@ pub fn sign_credential(
     verification_method: impl Into<String>,
     created_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<VerifiableCredential, Oid4vcError> {
-    // The signing input is JCS(credential_without_proof) || JCS(proof_options_without_proofValue).
+    // What is signed is the SHA-256 digest of JCS(proof options without
+    // proofValue) followed by JCS(credential without proof).
     vc.proof = None;
     let credential_canon = jcs_canonicalize(
         &serde_json::to_value(&vc).map_err(|e| Oid4vcError::Parse(format!("vc: {e}")))?,
