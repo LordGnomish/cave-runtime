@@ -7,6 +7,16 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Credential proofs (`oid4vc::vc::proof`): the text of a proof value after
+  the Multibase header `u` is written and read in the base-64-url-no-pad
+  alphabet (`-` and `_`), which is what the header stands for ("Controlled
+  Identifiers v1.0", W3C, section 2.4). Before, it was the alphabet with
+  `+` and `/`: a proof value written elsewhere was refused whenever its
+  text had a `-` or a `_`, and a proof value written here was not
+  base-64-url whenever its text had a `+` or a `/`. The 64 octets of the
+  signature are the same as before. A proof value written by an earlier
+  build is accepted only if its text has neither `+` nor `/`.
+
 - RSA library: `rsa` 0.9.10 -> 0.10.0, which RUSTSEC-2023-0071 does not
   apply to; the ignore entries for it in `deny.toml` and
   `.cargo/audit.toml` are gone. `jwe::key_agreement::wrap_rsa_oaep` and
