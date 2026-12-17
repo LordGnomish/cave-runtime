@@ -84,9 +84,8 @@ fn w3c_appendix_c3_client_data_parses() {
 #[test]
 fn ceremony_1_eddsa_register_then_authenticate() {
     use ed25519_dalek::{Signer, SigningKey};
-    use rand::rngs::OsRng;
 
-    let sk = SigningKey::generate(&mut OsRng);
+    let sk = SigningKey::from_bytes(&rand::random());
     let vk = sk.verifying_key();
     let cose_key = CoseKey::EdDsa { x: vk.to_bytes() };
     let cose_bytes = cose::encode(&cose_key).unwrap();
@@ -261,9 +260,8 @@ fn ceremony_2_es256_register_then_authenticate() {
 #[test]
 fn ceremony_3_replay_rejected_by_sign_count() {
     use ed25519_dalek::{Signer, SigningKey};
-    use rand::rngs::OsRng;
 
-    let sk = SigningKey::generate(&mut OsRng);
+    let sk = SigningKey::from_bytes(&rand::random());
     let vk = sk.verifying_key();
     let cose_bytes = cose::encode(&CoseKey::EdDsa { x: vk.to_bytes() }).unwrap();
     let cred_id = b"replay-cred".to_vec();
@@ -343,9 +341,8 @@ fn ceremony_3_replay_rejected_by_sign_count() {
 #[test]
 fn ceremony_4_passkey_discoverable() {
     use ed25519_dalek::{Signer, SigningKey};
-    use rand::rngs::OsRng;
 
-    let sk = SigningKey::generate(&mut OsRng);
+    let sk = SigningKey::from_bytes(&rand::random());
     let vk = sk.verifying_key();
     let cose_bytes = cose::encode(&CoseKey::EdDsa { x: vk.to_bytes() }).unwrap();
     let cred_id = b"passkey-cred".to_vec();
@@ -423,9 +420,8 @@ fn ceremony_4_passkey_discoverable() {
 #[test]
 fn ceremony_5_packed_self_attestation_register() {
     use ed25519_dalek::{Signer, SigningKey};
-    use rand::rngs::OsRng;
 
-    let sk = SigningKey::generate(&mut OsRng);
+    let sk = SigningKey::from_bytes(&rand::random());
     let vk = sk.verifying_key();
     let cose_bytes = cose::encode(&CoseKey::EdDsa { x: vk.to_bytes() }).unwrap();
     let cred_id = b"packed-self".to_vec();

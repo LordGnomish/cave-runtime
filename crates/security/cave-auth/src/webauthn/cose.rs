@@ -168,17 +168,27 @@ fn verify_es256(x: &[u8; 32], y: &[u8; 32], data: &[u8], sig: &[u8]) -> Result<(
         .map_err(|e| WebAuthnError::Signature(format!("ES256 verify: {e}")))
 }
 
+/// The text of an error of the `signature` crate together with its reason.
+/// Since `signature` 3 such an error prints its own text only; the reason
+/// is its source.
+fn with_reason(error: &dyn std::error::Error) -> String {
+    match error.source() {
+        Some(reason) => format!("{error}: {reason}"),
+        None => error.to_string(),
+    }
+}
+
 fn verify_eddsa(x: &[u8; 32], data: &[u8], sig: &[u8]) -> Result<(), WebAuthnError> {
     use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 
     let vk = VerifyingKey::from_bytes(x)
-        .map_err(|e| WebAuthnError::Signature(format!("EdDSA vk: {e}")))?;
+        .map_err(|e| WebAuthnError::Signature(format!("EdDSA vk: {}", with_reason(&e))))?;
     let sig_arr: [u8; 64] = sig
         .try_into()
         .map_err(|_| WebAuthnError::Signature("EdDSA sig wrong length".into()))?;
     let sig = Signature::from_bytes(&sig_arr);
     vk.verify(data, &sig)
-        .map_err(|e| WebAuthnError::Signature(format!("EdDSA verify: {e}")))
+        .map_err(|e| WebAuthnError::Signature(format!("EdDSA verify: {}", with_reason(&e))))
 }
 
 /// The longest RSA modulus [`verify`] takes, in bits.
@@ -214,14 +224,8 @@ fn verify_rs256(n: &[u8], e: &[u8], data: &[u8], sig: &[u8]) -> Result<(), WebAu
     let vk: VerifyingKey<Sha256> = VerifyingKey::new(pk);
     let sig = Signature::try_from(sig)
         .map_err(|e| WebAuthnError::Signature(format!("RS256 sig: {e}")))?;
-    vk.verify(data, &sig).map_err(|e| {
-        // `signature` 3 prints its own text only; the reason is its source.
-        use std::error::Error as _;
-        WebAuthnError::Signature(match e.source() {
-            Some(reason) => format!("RS256 verify: {e}: {reason}"),
-            None => format!("RS256 verify: {e}"),
-        })
-    })
+    vk.verify(data, &sig)
+        .map_err(|e| WebAuthnError::Signature(format!("RS256 verify: {}", with_reason(&e))))
 }
 
 #[cfg(test)]
@@ -279,8 +283,7 @@ mod tests {
     #[test]
     fn eddsa_sign_then_verify_succeeds() {
         use ed25519_dalek::{Signer, SigningKey};
-        let mut csprng = OsRng;
-        let sk = SigningKey::generate(&mut csprng);
+        let sk = SigningKey::from_bytes(&rand::random());
         let vk = sk.verifying_key();
         let key = CoseKey::EdDsa { x: vk.to_bytes() };
         let msg = b"hello eddsa webauthn";
@@ -291,8 +294,7 @@ mod tests {
     #[test]
     fn eddsa_verify_rejects_tampered() {
         use ed25519_dalek::{Signer, SigningKey};
-        let mut csprng = OsRng;
-        let sk = SigningKey::generate(&mut csprng);
+        let sk = SigningKey::from_bytes(&rand::random());
         let vk = sk.verifying_key();
         let key = CoseKey::EdDsa { x: vk.to_bytes() };
         let sig = sk.sign(b"a");

@@ -270,6 +270,16 @@ pub fn sign(key: &KeyPair, payload: &[u8]) -> Result<Signature, CosignError> {
     }
 }
 
+/// The text of an error of the `signature` crate together with its reason.
+/// Since `signature` 3 such an error prints its own text only; the reason
+/// is its source.
+fn with_reason(error: &dyn std::error::Error) -> String {
+    match error.source() {
+        Some(reason) => format!("{error}: {reason}"),
+        None => error.to_string(),
+    }
+}
+
 /// Verify `payload` against the signature using the public-key handle
 /// returned earlier from [`KeyPair::public_handle`]. Returns Ok on
 /// success, an error variant on any mismatch — never panics.
@@ -305,7 +315,7 @@ pub fn verify(key: &PublicKeyHandle, payload: &[u8], sig: &Signature) -> Result<
                 .try_into()
                 .map_err(|_| CosignError::MalformedKey("classical pubkey != 32 bytes".into()))?;
             let classical_pub = VerifyingKey::from_bytes(&classical_arr)
-                .map_err(|e| CosignError::MalformedKey(e.to_string()))?;
+                .map_err(|e| CosignError::MalformedKey(with_reason(&e)))?;
             let seed_bytes = base64_decode(pqc_seed_b64)?;
             let seed_arr: [u8; 32] = seed_bytes
                 .as_slice()
