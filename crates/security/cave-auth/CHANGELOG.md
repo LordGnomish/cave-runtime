@@ -7,6 +7,16 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Ed25519 library: `ed25519-dalek` 2.2.0 -> 3.0.0. What
+  `webauthn::cose::verify` (EdDSA keys) and `oid4vc::vc::proof` accept and
+  refuse is unchanged, and so is the wording of their errors;
+  `tests/ed25519_pins.rs` and `tests/credential_proof_pins.rs` state both
+  with the test vectors of RFC 8032 section 7.1. An error of the library
+  now prints its reason only as its source; the two modules add it to
+  their messages, so the messages read as before. The dependency no longer
+  asks for the feature `rand_core`: the unit tests that generated keys
+  with it build them from 32 random octets.
+
 - Credential proofs (`oid4vc::vc::proof`): the text of a proof value after
   the Multibase header `u` is written and read in the base-64-url-no-pad
   alphabet (`-` and `_`), which is what the header stands for ("Controlled

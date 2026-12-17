@@ -81,7 +81,6 @@ mod tests {
     use crate::webauthn::cose::CoseKey;
     use crate::webauthn::credential_store::InMemoryCredentialStore;
     use ed25519_dalek::{Signer, SigningKey};
-    use rand::rngs::OsRng;
     use sha2::{Digest, Sha256};
 
     fn b64u(s: &[u8]) -> String {
@@ -112,7 +111,7 @@ mod tests {
         Vec<u8>,
         Vec<u8>,
     ) {
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = SigningKey::from_bytes(&rand::random());
         let vk = sk.verifying_key();
         let store = InMemoryCredentialStore::new();
         store

@@ -44,7 +44,7 @@ p256          = { workspace = true }
 p384          = { workspace = true }
 p521          = { workspace = true }
 rsa           = { version = "0.10", features = ["pkcs1v15"] }
-ed25519-dalek = { workspace = true, features = ["rand_core"] }
+ed25519-dalek = { workspace = true }
 sha2          = { workspace = true, features = ["oid"] }
 hex           = { workspace = true }
 # UMA 2.0 + Token Exchange (RFC 8693) + DPoP (RFC 9449) + JWE (RFC 7516) — src/{uma,token_exchange,dpop,jwe}/

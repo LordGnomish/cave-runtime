@@ -7,6 +7,12 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Ed25519 library: `ed25519-dalek` 2.2.0 -> 3.0.0. `pqc::HybridKeyPair`
+  and `pqc::verify_dual` have the `SigningKey` and `VerifyingKey` of 3.0.0
+  in their public fields and parameters. What they sign, accept and refuse
+  is unchanged; `tests/ed25519_pins.rs` states it with the test vectors of
+  RFC 8032 section 7.1.
+
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

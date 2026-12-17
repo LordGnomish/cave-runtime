@@ -7,6 +7,11 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Ed25519 library: `ed25519-dalek` 2.2.0 -> 3.0.0. The keys and signatures
+  of `signature::Keypair`, what `signature::verify` accepts and refuses and
+  the wording of its errors are unchanged; `tests/ed25519_pins.rs` states
+  them with the keys of RFC 8032 section 7.1.
+
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

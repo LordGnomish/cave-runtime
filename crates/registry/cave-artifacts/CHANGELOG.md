@@ -7,6 +7,11 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Ed25519 library: `ed25519-dalek` 2.2.0 -> 3.0.0. What `cosign::sign` and
+  `cosign::verify` sign, accept and refuse with an `ml-dsa-65` key is
+  unchanged, and so is the wording of their errors; `tests/ed25519_pins.rs`
+  states it with the test vectors of RFC 8032 section 7.1.
+
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

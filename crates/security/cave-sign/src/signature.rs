@@ -156,6 +156,16 @@ impl Keypair {
     }
 }
 
+/// The text of an error of the `signature` crate together with its reason.
+/// Since `signature` 3 such an error prints its own text only; the reason
+/// is its source.
+fn with_reason(error: &dyn std::error::Error) -> String {
+    match error.source() {
+        Some(reason) => format!("{error}: {reason}"),
+        None => error.to_string(),
+    }
+}
+
 /// Verify a raw signature against `payload` using the encoded public key
 /// bytes returned by `Keypair::public_key_bytes`.
 pub fn verify(
@@ -181,7 +191,7 @@ pub fn verify(
             let mut pk = [0u8; 32];
             pk.copy_from_slice(public_key);
             let vk = Ed25519VerifyingKey::from_bytes(&pk)
-                .map_err(|e| SignError::Key(format!("ed25519 vk parse: {}", e)))?;
+                .map_err(|e| SignError::Key(format!("ed25519 vk parse: {}", with_reason(&e))))?;
             if signature.len() != 64 {
                 return Err(SignError::InvalidSignature(
                     "ed25519 sig must be 64 bytes".into(),

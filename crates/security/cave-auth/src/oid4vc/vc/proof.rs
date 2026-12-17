@@ -151,8 +151,18 @@ pub fn verify_credential(
 
     verifying_key
         .verify(&digest, &sig)
-        .map_err(|e| Oid4vcError::Signature(format!("ed25519: {e}")))?;
+        .map_err(|e| Oid4vcError::Signature(format!("ed25519: {}", with_reason(&e))))?;
     Ok(())
+}
+
+/// The text of an error of the `signature` crate together with its reason.
+/// Since `signature` 3 such an error prints its own text only; the reason
+/// is its source.
+fn with_reason(error: &dyn std::error::Error) -> String {
+    match error.source() {
+        Some(reason) => format!("{error}: {reason}"),
+        None => error.to_string(),
+    }
 }
 
 /// JCS (RFC 8785) canonicalisation — sufficient stand-in for URDNA2015 when

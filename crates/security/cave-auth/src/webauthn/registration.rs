@@ -251,7 +251,6 @@ mod tests {
     use crate::webauthn::credential_store::InMemoryCredentialStore;
     use ciborium::value::Value;
     use ed25519_dalek::{Signer, SigningKey};
-    use rand::rngs::OsRng;
 
     /// Build a synthetic authData containing an Ed25519 credential.
     fn build_auth_data(
@@ -292,7 +291,7 @@ mod tests {
     fn registration_none_attestation_succeeds() {
         // Build an Ed25519 keypair, package as COSE_Key, build authData,
         // build attestationObject(none), drive the ceremony.
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = SigningKey::from_bytes(&rand::random());
         let vk = sk.verifying_key();
         let cose_key = CoseKey::EdDsa { x: vk.to_bytes() };
         let cose_bytes = cose::encode(&cose_key).unwrap();
@@ -339,7 +338,7 @@ mod tests {
 
     #[test]
     fn registration_rejects_wrong_rp_id_hash() {
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = SigningKey::from_bytes(&rand::random());
         let vk = sk.verifying_key();
         let cose_bytes = cose::encode(&CoseKey::EdDsa { x: vk.to_bytes() }).unwrap();
         let auth_data = build_auth_data(
@@ -383,7 +382,7 @@ mod tests {
 
     #[test]
     fn registration_rejects_uv_required_when_unset() {
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = SigningKey::from_bytes(&rand::random());
         let vk = sk.verifying_key();
         let cose_bytes = cose::encode(&CoseKey::EdDsa { x: vk.to_bytes() }).unwrap();
         let auth_data = build_auth_data(
@@ -427,7 +426,7 @@ mod tests {
 
     #[test]
     fn registration_rejects_excluded_credential() {
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = SigningKey::from_bytes(&rand::random());
         let vk = sk.verifying_key();
         let cose_bytes = cose::encode(&CoseKey::EdDsa { x: vk.to_bytes() }).unwrap();
         let auth_data = build_auth_data(
@@ -471,7 +470,7 @@ mod tests {
 
     #[test]
     fn registration_persists_into_store() {
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = SigningKey::from_bytes(&rand::random());
         let vk = sk.verifying_key();
         let cose_bytes = cose::encode(&CoseKey::EdDsa { x: vk.to_bytes() }).unwrap();
         let auth_data = build_auth_data(
@@ -533,7 +532,7 @@ mod tests {
     fn registration_rejects_unsupported_attestation_fmt() {
         // Build an attestationObject with fmt = "apple" (not supported in the
         // verify dispatch).
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = SigningKey::from_bytes(&rand::random());
         let vk = sk.verifying_key();
         let cose_bytes = cose::encode(&CoseKey::EdDsa { x: vk.to_bytes() }).unwrap();
         let auth_data = build_auth_data(
