@@ -182,11 +182,36 @@ mod tests {
     }
 
     #[test]
-    fn cave_home_instance_gets_9102_and_own_repo() {
-        let c = AutopilotConfig::for_instance("cave-home");
-        assert_eq!(c.metrics_port, 9102);
-        assert!(c.repo_root.to_string_lossy().contains("cave-home"));
-        assert!(c.tracker_state_path.to_string_lossy().contains("cave-home"));
+    fn every_instance_name_gets_the_defaults_of_this_repository() {
+        // No name is special: the autopilot knows no project but this one, so
+        // a name only labels the instance.
+        let default = AutopilotConfig::default();
+        for name in ["cave-runtime", "cave-home", "second", "x"] {
+            let c = AutopilotConfig::for_instance(name);
+            assert_eq!(c.instance, name);
+            assert_eq!(c.metrics_port, default.metrics_port, "{name}");
+            assert_eq!(c.repo_root, default.repo_root, "{name}");
+            assert_eq!(c.tracker_state_path, default.tracker_state_path, "{name}");
+            assert_eq!(c.worktree_root, default.worktree_root, "{name}");
+            assert_eq!(c.report_dir, default.report_dir, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_defaults_point_at_this_repository_only() {
+        let c = AutopilotConfig::default();
+        for path in [
+            &c.repo_root,
+            &c.tracker_state_path,
+            &c.worktree_root,
+            &c.report_dir,
+        ] {
+            assert!(
+                path.starts_with("/Users/gnomish/Code/cave-runtime"),
+                "{}",
+                path.display()
+            );
+        }
     }
 
     #[test]
@@ -196,8 +221,8 @@ mod tests {
             "com.gnomish.cave-runtime-autopilot"
         );
         assert_eq!(
-            AutopilotConfig::for_instance("cave-home").launch_label(),
-            "com.gnomish.cave-home-autopilot"
+            AutopilotConfig::for_instance("second").launch_label(),
+            "com.gnomish.second-autopilot"
         );
     }
 

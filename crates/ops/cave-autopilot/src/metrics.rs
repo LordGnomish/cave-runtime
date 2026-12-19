@@ -267,12 +267,12 @@ mod tests {
 
     #[test]
     fn health_json_carries_liveness_fields() {
-        let mut m = MetricsSnapshot::new("cave-home");
+        let mut m = MetricsSnapshot::new("second");
         m.queue_depth = 7;
         m.current_task = Some("port-cave-etcd".into());
         let h = m.render_health();
         assert_eq!(h["status"], "ok");
-        assert_eq!(h["instance"], "cave-home");
+        assert_eq!(h["instance"], "second");
         assert_eq!(h["queue_depth"], 7);
         assert_eq!(h["current_task"], "port-cave-etcd");
     }

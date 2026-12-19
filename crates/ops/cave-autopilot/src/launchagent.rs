@@ -261,10 +261,10 @@ mod tests {
 
     #[test]
     fn plist_path_under_launchagents() {
-        let p = plist_path("com.gnomish.cave-home-autopilot");
+        let p = plist_path("com.gnomish.second-autopilot");
         assert!(
             p.to_string_lossy()
-                .contains("Library/LaunchAgents/com.gnomish.cave-home-autopilot.plist")
+                .contains("Library/LaunchAgents/com.gnomish.second-autopilot.plist")
         );
     }
 
@@ -277,10 +277,10 @@ mod tests {
 
     #[test]
     fn from_config_uses_instance_label_and_budget() {
-        let cfg = AutopilotConfig::for_instance("cave-home");
+        let cfg = AutopilotConfig::for_instance("second");
         let s = PlistSpec::from_config(&cfg, "/bin/cave-autopilot", "/cfg.toml");
-        assert_eq!(s.label, "com.gnomish.cave-home-autopilot");
-        assert_eq!(s.instance, "cave-home");
+        assert_eq!(s.label, "com.gnomish.second-autopilot");
+        assert_eq!(s.instance, "second");
     }
 
     #[test]
