@@ -12,7 +12,8 @@ the runtime hits `v1.0`.
   offers). `kube` 4.2.1 is patched for RUSTSEC-2026-0600; 5.2.0 and later are
   too, but declare `rust-version` 1.95. TLS stays on rustls with `ring`,
   `openssl-tls` stays off, and the plugin source is unchanged. Behaviour that
-  changed with the library (`tests/pin_kubernetes.rs`):
+  changed with the library (the first two are pinned in
+  `tests/pin_kubernetes.rs`, the third is read from the client's source):
   - the log line of a synchronisation that the API server refused ends in the
     debug form of `Status` instead of `ErrorResponse`, e.g. `... NotFound
     (Status { status: Some(Failure), code: 404, message: "...", metadata:
