@@ -38,7 +38,8 @@ use tracing::{Event, Metadata, Subscriber};
 type Routes = Vec<(&'static str, u16, String)>;
 
 /// An HTTP/1.1 server on the loopback interface that answers each request
-/// from `Routes` (404 for any other path) and keeps the request lines.
+/// from `Routes` (404 for any other path) and keeps the request lines. It can
+/// be given answers for its first requests, whatever their path.
 struct FakeApi {
     url: String,
     seen: Arc<Mutex<Vec<String>>>,
@@ -46,13 +47,19 @@ struct FakeApi {
 
 impl FakeApi {
     fn start(routes: Routes) -> Self {
+        Self::start_after(Vec::new(), routes)
+    }
+
+    /// Answers the first requests with `first`, in order, then from `routes`.
+    fn start_after(first: Vec<(u16, String)>, routes: Routes) -> Self {
+        let mut first = first.into_iter();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                serve(stream, &routes, &log);
+                serve(stream, &mut first, &routes, &log);
             }
         });
         Self { url, seen }
@@ -64,7 +71,12 @@ impl FakeApi {
     }
 }
 
-fn serve(mut stream: TcpStream, routes: &Routes, seen: &Mutex<Vec<String>>) {
+fn serve(
+    mut stream: TcpStream,
+    first: &mut impl Iterator<Item = (u16, String)>,
+    routes: &Routes,
+    seen: &Mutex<Vec<String>>,
+) {
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
     let mut head = Vec::new();
     let mut buf = [0u8; 1024];
@@ -81,14 +93,16 @@ fn serve(mut stream: TcpStream, routes: &Routes, seen: &Mutex<Vec<String>>) {
     seen.lock().unwrap().push(format!("{method} {target}"));
 
     let path = target.split('?').next().unwrap_or_default();
-    let (status, body) = routes
-        .iter()
-        .find(|(route, _, _)| *route == path)
-        .map(|(_, status, body)| (*status, body.clone()))
-        .unwrap_or_else(|| {
-            let message = "the server could not find the requested resource";
-            (404, status_body(404, "NotFound", message))
-        });
+    let (status, body) = first.next().unwrap_or_else(|| {
+        routes
+            .iter()
+            .find(|(route, _, _)| *route == path)
+            .map(|(_, status, body)| (*status, body.clone()))
+            .unwrap_or_else(|| {
+                let message = "the server could not find the requested resource";
+                (404, status_body(404, "NotFound", message))
+            })
+    });
     let response = format!(
         "HTTP/1.1 {status} Canned\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
@@ -692,6 +706,31 @@ fn a_namespace_the_api_server_does_not_know_is_logged() {
         [format!(
             "{FAILED}list services in shop: ApiError: the server could not find the requested resource: NotFound (ErrorResponse {{ status: \"Failure\", message: \"the server could not find the requested resource\", reason: \"NotFound\", code: 404 }})"
         )]
+    );
+}
+
+#[test]
+fn a_list_answered_with_503_twice_before_the_api_server_serves_it() {
+    let message = "the server is currently unable to handle the request";
+    let unavailable = status_body(503, "ServiceUnavailable", message);
+    let api = FakeApi::start_after(
+        vec![(503, unavailable.clone()), (503, unavailable)],
+        shop_routes(),
+    );
+    let synced = sync(&kubeconfig("unavailable", &api.url), namespaces(&["shop"]));
+
+    assert_eq!(synced.ready, Ok(()));
+    // The first 503 ends the synchronisation: the list is not asked for again.
+    assert_eq!(api.requests(), ["GET /api/v1/namespaces/shop/services?"]);
+    assert_eq!(
+        synced.log,
+        [format!(
+            "{FAILED}list services in shop: ApiError: {message}: ServiceUnavailable (ErrorResponse {{ status: \"Failure\", message: {message:?}, reason: \"ServiceUnavailable\", code: 503 }})"
+        )]
+    );
+    assert_eq!(
+        synced.ask("web.shop.svc.cluster.local.", RecordType::A),
+        [PASSED_ON]
     );
 }
 
