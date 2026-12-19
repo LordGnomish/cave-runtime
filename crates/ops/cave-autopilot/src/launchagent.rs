@@ -2,13 +2,12 @@
 // Copyright 2026 Cave Runtime contributors
 //! macOS LaunchAgent plist generation + (un)install.
 //!
-//! Two instances run as separate LaunchAgents:
+//! An instance runs as its own LaunchAgent, labelled after the instance name.
+//! The default one is `com.gnomish.cave-runtime-autopilot` (port 9101, this
+//! repository).
 //!
-//! * `com.gnomish.cave-runtime-autopilot` → port 9101, cave-runtime repo
-//! * `com.gnomish.cave-home-autopilot`    → port 9102, cave-home repo
-//!
-//! Both use `KeepAlive=true` + `RunAtLoad=true`, so launchd restarts the daemon
-//! if it dies and starts it at login. plist *rendering* is pure (and tested);
+//! The agent uses `KeepAlive=true` + `RunAtLoad=true`, so launchd restarts the
+//! daemon if it dies and starts it at login. plist *rendering* is pure (and tested);
 //! [`install`] writes the file under `~/Library/LaunchAgents/` and `launchctl
 //! load -w`s it.
 

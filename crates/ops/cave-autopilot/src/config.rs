@@ -2,10 +2,10 @@
 // Copyright 2026 Cave Runtime contributors
 //! Daemon configuration.
 //!
-//! One [`AutopilotConfig`] drives a single instance. Two instances run in
-//! parallel (cave-runtime on :9101, cave-home on :9102), each pointed at a
-//! different repo + tracker output. Config loads from a TOML file with
-//! sensible defaults; the Claude token budget can be overridden by the
+//! One [`AutopilotConfig`] drives a single instance. The built-in defaults
+//! point at this repository and know no other project: an instance name only
+//! labels the LaunchAgent and the config file. Config loads from a TOML file
+//! with sensible defaults; the Claude token budget can be overridden by the
 //! `CAVE_AUTOPILOT_CLAUDE_TOKEN_BUDGET` env var so a LaunchAgent can cap cost
 //! without editing files.
 
@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AutopilotConfig {
-    /// Instance name — `"cave-runtime"` or `"cave-home"`. Drives the plist
-    /// label and the default metrics port.
+    /// Instance name, `"cave-runtime"` unless one is given. Drives the plist
+    /// label and the name of the config file.
     pub instance: String,
     /// Absolute path to the git repository the daemon operates on.
     pub repo_root: PathBuf,
@@ -75,22 +75,13 @@ impl Default for AutopilotConfig {
 }
 
 impl AutopilotConfig {
-    /// Build a default config for a named instance, picking the conventional
-    /// port and repo path for the two known instances.
+    /// Build the default config for a named instance. The name only labels
+    /// the instance: every name gets the same defaults, and they point at
+    /// this repository. Anything else comes from a config file.
     pub fn for_instance(instance: &str) -> Self {
-        let (port, repo, tracker) = match instance {
-            "cave-home" => (
-                9102u16,
-                "/Users/gnomish/Code/cave-home",
-                "/Users/gnomish/Code/cave-home/docs/parity/parity-index.json",
-            ),
-            // default / cave-runtime
-            _ => (
-                9101u16,
-                "/Users/gnomish/Code/cave-runtime",
-                "/Users/gnomish/Code/cave-runtime/docs/parity/parity-index.json",
-            ),
-        };
+        let port = 9101u16;
+        let repo = "/Users/gnomish/Code/cave-runtime";
+        let tracker = "/Users/gnomish/Code/cave-runtime/docs/parity/parity-index.json";
         Self {
             instance: instance.to_string(),
             repo_root: PathBuf::from(repo),

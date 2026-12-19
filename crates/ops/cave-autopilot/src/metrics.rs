@@ -2,8 +2,8 @@
 // Copyright 2026 Cave Runtime contributors
 //! Prometheus metrics + health endpoint.
 //!
-//! Each instance binds `:<metrics_port>` (9101 for cave-runtime, 9102 for
-//! cave-home) and serves two routes:
+//! Each instance binds `:<metrics_port>` (9101 by default) and serves two
+//! routes:
 //!
 //! * `GET /metrics`  — Prometheus text exposition of daemon state.
 //! * `GET /healthz`  — JSON liveness: is the daemon ticking, when did it last

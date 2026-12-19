@@ -3,9 +3,9 @@
 #
 # cave-autopilot — 7/24 autonomous code-generation orchestrator.
 #
-# Runs as a macOS LaunchAgent daemon. Reads tracker state (parity-index.json
-# emitted by cave-runtime-tracker / cave-home-tracker), ranks under-complete
-# subsystems into a priority queue, and dispatches each as a TDD port job
+# Runs as a macOS LaunchAgent daemon. Reads tracker state (this repository's
+# docs/parity/parity-index.json), ranks under-complete subsystems into a
+# priority queue, and dispatches each as a TDD port job
 # through a tiered LLM escalation ladder:
 #   L1 router (Mellum2)  -> L2 local coder (Qwen3-Coder-Next)
 #   -> L3 Claude API     -> L4 human (Burak).

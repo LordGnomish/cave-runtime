@@ -26,7 +26,7 @@ performed by the daemon** — shipping to a remote is a human gate.
   git worktree add → cargo build → cargo test → charter::audit → commit → merge --no-ff
         │
         ▼
-  metrics (:9101/9102) + daily report (docs/audit/autopilot-daily-*.md)
+  metrics (:9101) + daily report (docs/audit/autopilot-daily-*.md)
 ```
 
 ## Tiered escalation
@@ -57,7 +57,6 @@ cp target/release/cave-autopilot ~/.local/bin/
 # print + edit config, then install the LaunchAgent (RunAtLoad + KeepAlive)
 cave-autopilot init-config --instance cave-runtime > ~/.config/cave-autopilot/cave-runtime.toml
 cave-autopilot install --instance cave-runtime --binary ~/.local/bin/cave-autopilot
-cave-autopilot install --instance cave-home    --binary ~/.local/bin/cave-autopilot
 
 # verify
 launchctl list | grep cave-autopilot
@@ -74,8 +73,10 @@ cave-autopilot report --instance cave-runtime    # write today's daily report
 cave-autopilot uninstall --instance cave-runtime # unload + remove the LaunchAgent
 ```
 
-Two instances run in parallel: cave-runtime on :9101, cave-home on :9102, each
-pointed at its own repo + tracker output.
+The autopilot works on this repository and knows no other project. The
+instance name only labels the LaunchAgent and the config file: every name gets
+the same built-in defaults (this repository, `:9101`), and anything else comes
+from the config file.
 
 ## Scope (this ray = foundation)
 
