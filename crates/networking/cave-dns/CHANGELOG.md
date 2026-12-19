@@ -7,6 +7,23 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Kubernetes client: `kube` 0.97.0 -> 4.2.1 and `k8s-openapi` 0.23.0 -> 0.28.0
+  (feature `latest`: Kubernetes 1.36 instead of 1.31, which 0.28 no longer
+  offers). `kube` 4.2.1 is patched for RUSTSEC-2026-0600; 5.2.0 and later are
+  too, but declare `rust-version` 1.95. TLS stays on rustls with `ring`,
+  `openssl-tls` stays off, and the plugin source is unchanged. Behaviour that
+  changed with the library (the first two are pinned in
+  `tests/pin_kubernetes.rs`, the third is read from the client's source):
+  - the log line of a synchronisation that the API server refused ends in the
+    debug form of `Status` instead of `ErrorResponse`, e.g. `... NotFound
+    (Status { status: Some(Failure), code: 404, message: "...", metadata:
+    Some(ListMeta { ... }), reason: "NotFound", details: None })`;
+  - a request that is answered with 429, 503 or 504 is sent again (up to 15
+    retries, exponential pause from 5 ms, `Retry-After` honoured); before, the
+    first such answer ended the synchronisation;
+  - the client no longer has a read timeout (it was 295 s): `ready` waits for
+    as long as an API server that accepted the connection takes to answer.
+
 - DNS library: `hickory-proto` 0.24.4 -> 0.26.4; the unused `hickory-resolver`
   dependency is gone. Public items keep their names; `Message`, `Record` and
   the rdata types they expose are the 0.26 types (public fields instead of
