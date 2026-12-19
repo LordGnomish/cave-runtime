@@ -158,12 +158,18 @@ Cave Runtime is the foundation layer. The full sovereign stack:
 | Layer | Project | Role |
 |-------|---------|------|
 | Foundation | **cave-runtime** (this repo) | Sovereign Cloud OS — control plane, data plane, observability |
-| Home | **cave-home** | Sovereign personal-cloud distribution built on cave-runtime |
 | Build | **MuleForge** | Build/CI mule — pre-cached toolchains for cave-runtime contributors |
 | Platform | **Pipeline Platform** | Opinionated SaaS workflow on top of cave-runtime |
 
 Each component is independently licensed and independently usable;
 they compose top-to-bottom without lock-in.
+
+> **cave-home is not part of this stack.** cave-home, a smart-home hub,
+> is a fully independent project. It is not built on cave-runtime, and
+> cave-runtime does not depend on it: no shared code, no shared crates,
+> no path or git dependency in either direction, and separate licences,
+> roadmaps and release cadences. The two share only the `cave-` name
+> prefix.
 
 ## Contributing
 

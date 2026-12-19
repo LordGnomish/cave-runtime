@@ -21,7 +21,7 @@ port-depth tracker:
 | **First live delta** | **81 tracked — 8 in-sync · 46 behind · 27 unknown** (1 unresolved). e.g. KEDA v2.16.1→v2.20.0, Cilium v1.19.3→v1.19.4, k8s v1.36.0→v1.36.1; in-sync: OpenBao, Crossplane, Apache Iceberg/DataFusion, Argo Rollouts/Workflows, CoreDNS, Tetragon. |
 | **`measure`** | tokei port-depth: shallow-clone headline upstreams → `tokei` → `cave_code/upstream_code`. Generic over `LocSource` (offline-tested); `TokeiLoc` clones into temp + `rm`s immediately. e.g. cave-net 1.00% of cilium (45 236 / 4 510 790), cave-docdb 7.53% of FerretDB. |
 | **`metrics`** | pure `render_prometheus` → `/metrics` exposition (`_tracked`, `_status`, `_drift`, `_upstream_loc`, `_cave_loc`, `_port_ratio`). |
-| **`serve`** | axum `/metrics` + `/healthz` daemon on **:9103** (9101/9102 are the cave autopilots). Read-only, renders cached `latest.json` (+ `latest-measure.json`) each scrape. |
+| **`serve`** | axum `/metrics` + `/healthz` daemon on **:9103** (9101 is the cave autopilot). Read-only, renders cached `latest.json` (+ `latest-measure.json`) each scrape. |
 | **`daily-progress-<date>.md`** | richer human digest: behind table + in-sync roll-call + LOC depth table. First real one committed under `docs/runtime-tracker/`. |
 | **launchd** | pure `AgentSpec::render` (plutil-lints). Two agents installed: `com.gnomish.cave-runtime-tracker` (calendar 06:30, `report --measure`, GITHUB_TOKEN baked) + `com.gnomish.cave-runtime-tracker-metrics` (KeepAlive `serve`). Both visible in `launchctl list \| grep tracker`. |
 | **Correctness fixes from the live run** | (1) `clastix-labs/kamaji` 404s — real repo is `clastix/kamaji` (manifest slug was aspirational). (2) `tags?per_page=1` returned junk (kafka→`show`, twenty→`sdk/v2.9.1`); now `pick_latest_semver_tag` over a page of 100 → real `4.3.0` / `53.1.0`. |
@@ -53,7 +53,7 @@ version we have pinned, and writes a daily markdown + JSON report.
 | Binary | `cave-runtime-tracker` with subcommands `poll`, `report`, `config` |
 | Config | YAML (`cave-runtime-tracker.yaml`), per-upstream `pinned:` baselines, `~/` expansion |
 | Report | `daily-<date>.{md,json}` + `latest.json`; markdown grouped by category, stable `schema_version=1` |
-| Schedule | `deploy/launchd/com.caveruntime.runtime-tracker.plist` — **06:30 local, daily** (30 min after cave-home) |
+| Schedule | `deploy/launchd/com.caveruntime.runtime-tracker.plist` — **06:30 local, daily** |
 | Tests | 29 (`27` unit + `2` integration), all offline/deterministic via a fake `ReleaseFetcher` |
 
 **Phase 0 mandate:** report only. Drift is surfaced, never acted on
@@ -87,35 +87,16 @@ version we have pinned, and writes a daily markdown + JSON report.
 
 ---
 
-## 3. cave-home side — re-dispatch recommended
+## 3. Scope — cave-runtime only
 
-At the time of this bootstrap the parallel **cave-home-tracker** dispatch had
-**not** produced a generic, reusable binary (no tracker crate/branch/worktree
-existed under `/Users/gnomish/Code/cave-home`). Per the brief, the cave-runtime
-side was therefore built as its **own complete copy** rather than bootstrapped
-from a shared generic — which is also what the **cave-runtime ↔ cave-home strict
-isolation rule** requires regardless: one tracker binary must never serve both
-platforms.
+This tracker serves cave-runtime and nothing else: its registry, its pins, its
+schedule and its binary belong to this repository.
 
-**Recommendation for the cave-home dispatch:** build `cave-home-tracker` as a
-*separate copy* in the cave-home repo, modeled on this crate's shape
-(`config`/`registry`/`poll`/`report`/`ReleaseFetcher`/daily md+JSON), but with:
-
-- a **cave-home upstream registry** — Matter/`project-chip`, ESPHome,
-  Zigbee2MQTT, Home Assistant Core, Philips Hue, UniFi/unpoller, free@home,
-  Frigate NVR, Mosquitto/MQTT, and the K3s components already being ported
-  (apiserver-transport, kine, kubelet-cri, coredns-server, flannel-net,
-  scheduler-loop, traefik-proxy);
-- a `com.cavehome.home-tracker.plist` firing at **06:00 local** (this
-  cave-runtime tracker is intentionally 30 min later at 06:30 so the two never
-  contend for the GitHub rate limit);
-- the same `GITHUB_TOKEN` env convention.
-
-Do **not** symlink, share, or depend on the cave-runtime binary from cave-home.
-Two copies, two registries, two plists — isolation preserved.
-
-The two crates may later converge on a shared *design doc* (this file), but never
-a shared compiled artifact.
+> **Correction (2026-12-19).** This section used to recommend how a tracker for
+> cave-home should be built, modelled on this crate. That was out of place:
+> cave-runtime and cave-home are fully independent projects. Nothing here plans,
+> prescribes or supplies anything for cave-home, and no code, design document,
+> registry, schedule or compiled artifact is shared between the two.
 
 ---
 

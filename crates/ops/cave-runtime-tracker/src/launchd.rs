@@ -121,8 +121,7 @@ fn base_env(home: &str) -> Vec<(String, String)> {
     ]
 }
 
-/// The daily drift+LOC report agent — `report --measure` at 06:30 local
-/// (30 min after the cave-home tracker, per the isolation note).
+/// The daily drift+LOC report agent — `report --measure` at 06:30 local.
 ///
 /// `github_token`, when set, is embedded as `GITHUB_TOKEN` so the daily
 /// poll clears GitHub's 60 req/h unauthenticated cap (the registry has
@@ -160,7 +159,7 @@ pub fn daily_report_agent(
 }
 
 /// The metrics daemon agent — `serve` kept alive, exposing `/metrics`.
-/// Defaults to port 9103 (9101/9102 are taken by the cave autopilots).
+/// Defaults to port 9103 (9101 is taken by the cave autopilot).
 pub fn metrics_serve_agent(home: &str, bin: &str, support_dir: &str, port: u16) -> AgentSpec {
     AgentSpec {
         label: "com.gnomish.cave-runtime-tracker-metrics".to_string(),

@@ -3,11 +3,12 @@
 //! Tracker-state reader.
 //!
 //! The autopilot does not invent its own notion of "what's done" — it consumes
-//! the same `docs/parity/parity-index.json` that `cave-runtime-tracker` and
-//! `cave-home-tracker` emit. That file is a map of crate-name → metrics; the
-//! honest completion signal we rank on is `honest_ratio` (the
-//! manifest-authored, paperwork-free measure), falling back to `parity_ratio`
-//! then `fill_ratio` when a crate predates the honest metric.
+//! this repository's `docs/parity/parity-index.json`, which
+//! `scripts/build-parity-index.py` builds from the per-crate manifests. That
+//! file is a map of crate-name → metrics; the honest completion signal we rank
+//! on is `honest_ratio` (the manifest-authored, paperwork-free measure),
+//! falling back to `parity_ratio` then `fill_ratio` when a crate predates the
+//! honest metric.
 
 use crate::error::{AutopilotError, Result};
 use serde::Deserialize;

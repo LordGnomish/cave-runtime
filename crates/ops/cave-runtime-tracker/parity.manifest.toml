@@ -14,7 +14,7 @@
 #
 # 4-track Charter v2 surface: ships Backend (lib + bin) and the daily
 # LaunchAgent (deploy/launchd/com.caveruntime.runtime-tracker.plist, 06:30
-# local — 30 min after the cave-home tracker). The cavectl wrapper, Portal
+# local). The cavectl wrapper, Portal
 # tile, and Obs dashboard are deferred and listed under [[skipped]] with a
 # stable JSON schema so they can land later without coordination.
 

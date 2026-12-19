@@ -2,8 +2,8 @@
 // Copyright 2026 Cave Runtime contributors
 //! Prometheus metrics + health endpoint.
 //!
-//! Each instance binds `:<metrics_port>` (9101 for cave-runtime, 9102 for
-//! cave-home) and serves two routes:
+//! Each instance binds `:<metrics_port>` (9101 by default) and serves two
+//! routes:
 //!
 //! * `GET /metrics`  — Prometheus text exposition of daemon state.
 //! * `GET /healthz`  — JSON liveness: is the daemon ticking, when did it last
@@ -267,12 +267,12 @@ mod tests {
 
     #[test]
     fn health_json_carries_liveness_fields() {
-        let mut m = MetricsSnapshot::new("cave-home");
+        let mut m = MetricsSnapshot::new("second");
         m.queue_depth = 7;
         m.current_task = Some("port-cave-etcd".into());
         let h = m.render_health();
         assert_eq!(h["status"], "ok");
-        assert_eq!(h["instance"], "cave-home");
+        assert_eq!(h["instance"], "second");
         assert_eq!(h["queue_depth"], 7);
         assert_eq!(h["current_task"], "port-cave-etcd");
     }

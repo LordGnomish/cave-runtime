@@ -2,13 +2,12 @@
 // Copyright 2026 Cave Runtime contributors
 //! macOS LaunchAgent plist generation + (un)install.
 //!
-//! Two instances run as separate LaunchAgents:
+//! An instance runs as its own LaunchAgent, labelled after the instance name.
+//! The default one is `com.gnomish.cave-runtime-autopilot` (port 9101, this
+//! repository).
 //!
-//! * `com.gnomish.cave-runtime-autopilot` → port 9101, cave-runtime repo
-//! * `com.gnomish.cave-home-autopilot`    → port 9102, cave-home repo
-//!
-//! Both use `KeepAlive=true` + `RunAtLoad=true`, so launchd restarts the daemon
-//! if it dies and starts it at login. plist *rendering* is pure (and tested);
+//! The agent uses `KeepAlive=true` + `RunAtLoad=true`, so launchd restarts the
+//! daemon if it dies and starts it at login. plist *rendering* is pure (and tested);
 //! [`install`] writes the file under `~/Library/LaunchAgents/` and `launchctl
 //! load -w`s it.
 
@@ -261,10 +260,10 @@ mod tests {
 
     #[test]
     fn plist_path_under_launchagents() {
-        let p = plist_path("com.gnomish.cave-home-autopilot");
+        let p = plist_path("com.gnomish.second-autopilot");
         assert!(
             p.to_string_lossy()
-                .contains("Library/LaunchAgents/com.gnomish.cave-home-autopilot.plist")
+                .contains("Library/LaunchAgents/com.gnomish.second-autopilot.plist")
         );
     }
 
@@ -277,10 +276,10 @@ mod tests {
 
     #[test]
     fn from_config_uses_instance_label_and_budget() {
-        let cfg = AutopilotConfig::for_instance("cave-home");
+        let cfg = AutopilotConfig::for_instance("second");
         let s = PlistSpec::from_config(&cfg, "/bin/cave-autopilot", "/cfg.toml");
-        assert_eq!(s.label, "com.gnomish.cave-home-autopilot");
-        assert_eq!(s.instance, "cave-home");
+        assert_eq!(s.label, "com.gnomish.second-autopilot");
+        assert_eq!(s.instance, "second");
     }
 
     #[test]

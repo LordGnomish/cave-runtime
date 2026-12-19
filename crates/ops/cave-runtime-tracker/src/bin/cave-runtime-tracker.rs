@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! `cave-runtime-tracker` CLI — invoked by the daily LaunchAgent at
-//! 06:30 Europe/Berlin (30 min after the cave-home tracker) and exposed
-//! under `cavectl runtime-tracker report` for interactive use.
+//! 06:30 Europe/Berlin and exposed under `cavectl runtime-tracker report`
+//! for interactive use.
 //!
 //! Subcommands:
 //! - `poll` — poll upstreams, print the summary JSON (no files). Honours

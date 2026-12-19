@@ -9,7 +9,7 @@
 //! the daemon never polls GitHub itself — the daily `report` agent owns
 //! refresh, this one only serves.
 //!
-//! Default port is **9103** (9101/9102 belong to the cave autopilots).
+//! Default port is **9103** (9101 belongs to the cave autopilot).
 
 use std::path::Path;
 use std::sync::Arc;
