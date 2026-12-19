@@ -99,7 +99,7 @@ base64 = "0.22"
 rand = { version = "0.8", features = ["std"] }
 # Additional deps used by platform modules
 bytes = "1"
-parking_lot = "0.12"
+parking_lot = "0.13"
 dashmap = "6"
 flate2 = "1"
 futures = "0.3"
