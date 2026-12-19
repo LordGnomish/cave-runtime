@@ -70,8 +70,8 @@ aho-corasick = "1"
 regex = "1"
 tree-sitter = "0.24"
 # Kubernetes
-kube = { version = "0.97", features = ["runtime", "derive"] }
-k8s-openapi = { version = "0.23", features = ["latest"] }
+kube = { version = "4.2.1", features = ["runtime", "derive"] }
+k8s-openapi = { version = "0.28", features = ["latest"] }
 # Crypto / Signing
 ring = "0.17"
 # `alloc`: an error of the library carries its reason (as its source) only

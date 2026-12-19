@@ -667,7 +667,7 @@ fn a_refused_list_is_logged_and_leaves_nothing_to_answer() {
     assert_eq!(
         synced.log,
         [format!(
-            "{FAILED}list services in vault: ApiError: {message}: Forbidden (ErrorResponse {{ status: \"Failure\", message: {message:?}, reason: \"Forbidden\", code: 403 }})"
+            "{FAILED}list services in vault: ApiError: {message}: Forbidden (Status {{ status: Some(Failure), code: 403, message: {message:?}, metadata: Some(ListMeta {{ continue_: None, remaining_item_count: None, resource_version: None, self_link: None, shard_info: None }}), reason: \"Forbidden\", details: None }})"
         )]
     );
     // The namespace read before the refusal is not published either.
@@ -704,7 +704,7 @@ fn a_namespace_the_api_server_does_not_know_is_logged() {
     assert_eq!(
         synced.log,
         [format!(
-            "{FAILED}list services in shop: ApiError: the server could not find the requested resource: NotFound (ErrorResponse {{ status: \"Failure\", message: \"the server could not find the requested resource\", reason: \"NotFound\", code: 404 }})"
+            "{FAILED}list services in shop: ApiError: the server could not find the requested resource: NotFound (Status {{ status: Some(Failure), code: 404, message: \"the server could not find the requested resource\", metadata: Some(ListMeta {{ continue_: None, remaining_item_count: None, resource_version: None, self_link: None, shard_info: None }}), reason: \"NotFound\", details: None }})"
         )]
     );
 }
@@ -720,17 +720,22 @@ fn a_list_answered_with_503_twice_before_the_api_server_serves_it() {
     let synced = sync(&kubeconfig("unavailable", &api.url), namespaces(&["shop"]));
 
     assert_eq!(synced.ready, Ok(()));
-    // The first 503 ends the synchronisation: the list is not asked for again.
-    assert_eq!(api.requests(), ["GET /api/v1/namespaces/shop/services?"]);
+    // The client asks again after a 503 (as after a 429 or a 504), so the
+    // synchronisation goes through on the third list.
     assert_eq!(
-        synced.log,
-        [format!(
-            "{FAILED}list services in shop: ApiError: {message}: ServiceUnavailable (ErrorResponse {{ status: \"Failure\", message: {message:?}, reason: \"ServiceUnavailable\", code: 503 }})"
-        )]
+        api.requests(),
+        [
+            "GET /api/v1/namespaces/shop/services?",
+            "GET /api/v1/namespaces/shop/services?",
+            "GET /api/v1/namespaces/shop/services?",
+            "GET /api/v1/namespaces/shop/endpoints/db",
+            "GET /api/v1/namespaces/shop/endpoints/lonely",
+        ]
     );
+    assert_eq!(synced.log, ["INFO kubernetes plugin synced"]);
     assert_eq!(
         synced.ask("web.shop.svc.cluster.local.", RecordType::A),
-        [PASSED_ON]
+        ["web.shop.svc.cluster.local. 5 IN A 192.0.2.10"]
     );
 }
 
