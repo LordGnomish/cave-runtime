@@ -268,9 +268,9 @@ section is a cursor in time, not a long-lived ground truth.
    from 3m17s → 2m29s. Phase 2.5 doc-sync is the surface this
    document lives in. See `docs/refactor-sweep-2026-05-23-report.md`.
 
-4. **OSS launch hygiene** — both repos are public since 2026-05-22
-   (`cave-runtime` AGPL-3.0, `cave-home` Apache-2.0). ADR-148 governs
-   the squashed history; ADR-151 the phantom-crate cleanup.
+4. **OSS launch hygiene** — the repository is public since 2026-05-22
+   (AGPL-3.0). ADR-148 governs the squashed history; ADR-151 the
+   phantom-crate cleanup.
 
 ## Refresh
 

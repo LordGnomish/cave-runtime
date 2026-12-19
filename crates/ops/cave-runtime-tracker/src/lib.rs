@@ -14,9 +14,9 @@
 //!     open a port-loop task when an upstream drifts past a threshold.
 //!
 //! It is the sibling of [`cave-llm-tracker`] (the local-LLM seat) and
-//! shares its daily-report shape, but is a deliberately separate copy:
-//! the cave-runtime ↔ cave-home isolation rule forbids one tracker
-//! binary serving both platforms. cave-home gets its own copy.
+//! shares its daily-report shape, but is a deliberately separate copy.
+//! It serves the cave-runtime platform seat only: its registry, schedule
+//! and binary are shared with no other project.
 
 #![forbid(unsafe_code)]
 

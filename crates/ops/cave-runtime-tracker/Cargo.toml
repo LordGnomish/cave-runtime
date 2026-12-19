@@ -7,9 +7,9 @@
 # version we have ported, and emits a daily markdown + JSON drift report.
 #
 # This is the cave-runtime sibling of cave-llm-tracker (which tracks the
-# local-LLM seat). The two are deliberately *separate copies* — see the
-# strict cave-runtime ↔ cave-home isolation rule — even though they share
-# the same daily-report shape.
+# local-LLM seat). The two are deliberately *separate copies*, even though
+# they share the same daily-report shape. This tracker serves cave-runtime
+# only.
 
 [package]
 name = "cave-runtime-tracker"
