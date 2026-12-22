@@ -1,0 +1,64 @@
+[package]
+name = "cave-dns"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "CoreDNS-compatible DNS server with full plugin ecosystem"
+
+[dependencies]
+# Workspace shared (cave-core excluded: pre-existing upstream compile errors)
+axum         = { workspace = true }
+tokio        = { workspace = true }
+serde        = { workspace = true }
+serde_json   = { workspace = true }
+tracing      = { workspace = true }
+thiserror    = { workspace = true }
+uuid         = { workspace = true }
+chrono       = { workspace = true }
+reqwest      = { workspace = true }
+kube         = { workspace = true }
+k8s-openapi  = { workspace = true }
+prometheus-client = { workspace = true }
+regex        = { workspace = true }
+
+# DNS protocol — hickory-dns (formerly trust-dns): message and record
+# encoding/decoding only. `dnssec-ring` keeps DNSSEC record data typed.
+hickory-proto = { version = "0.26.4", features = ["dnssec-ring"] }
+
+# Async trait objects
+async-trait = "0.1"
+
+# Byte buffers
+bytes = "1"
+
+# Concurrent hash map (cache, metrics)
+dashmap = "6"
+
+# Atomic arc swap for hot reload
+arc-swap = "1"
+
+# File watching (zone reload)
+notify = "6"
+
+# TLS stack
+rustls        = { version = "0.23", default-features = false, features = ["ring"] }
+rustls-pemfile = "2"
+tokio-rustls  = "0.26"
+
+# IP CIDR matching for ACL
+ipnet = "2"
+
+# Base64 for DNS-over-HTTPS GET requests
+base64 = "0.22"
+
+# etcd backend
+etcd-client = "0.13"
+
+# futures utilities (join_all for spawned listeners)
+futures = "0.3"
+
+[dev-dependencies]
+proptest = "1"
+tokio    = { workspace = true }
