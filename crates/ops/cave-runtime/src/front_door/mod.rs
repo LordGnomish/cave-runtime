@@ -58,7 +58,7 @@ const WEBHOOKS: [&str; 2] = ["/api/deploy/webhook", "/api/triggers/webhook"];
 const LONGEST_WEBHOOK: usize = 25 * 1024 * 1024;
 
 /// The page where somebody changes their password.
-const CHANGE_PASSWORD: &str = "/account/password";
+const OWN_ACCOUNT: &str = "/account/password";
 
 /// The header the logs and the traces take the tenant from.
 const TENANT: &str = "x-scope-orgid";
@@ -179,13 +179,13 @@ async fn let_in(
     // Whoever has the password that is in a file is led to another one first.
     let leads_on = is_for_a_person(&request)
         && table::is_a_page(route)
-        && !["/login", CHANGE_PASSWORD].contains(&route)
+        && !["/login", OWN_ACCOUNT].contains(&route)
         && holder.as_ref().is_some_and(|holder| {
             let people = settings.gate().people();
             people.is_some_and(|people| people.has_first_password(holder))
         });
     if leads_on {
-        return Redirect::to(CHANGE_PASSWORD).into_response();
+        return Redirect::to(OWN_ACCOUNT).into_response();
     }
     if let Some(claims) = claims {
         if let Some(tenant) = bound_to(&claims) {
