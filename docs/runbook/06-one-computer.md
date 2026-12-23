@@ -30,6 +30,10 @@ no pods run on this computer, although --run-pods says so: the program nft (pack
 
 [Containers](../containers.md#what-a-computer-needs) has what the kernel needs.
 
+Port 53 has to be free on the first address of the pod range, `10.42.0.1`. A DNS
+server that listens on all addresses (`0.0.0.0`) takes it: tell that one which
+addresses it may have.
+
 ## The first start
 
 ```bash
@@ -50,20 +54,23 @@ kubectl apply -f my-app.yaml
 ```
 
 `cavectl apply -f my-app.yaml` writes to the same cluster, over port 8080.
+There the roles of the server count and not those of the cluster: a `viewer`
+reads every object but the secrets, and a `platform_admin` changes everything.
 
-Whoever has that file can do everything in the cluster, and so can become root
-on the computer: a pod can ask for a folder of the computer, or for all rights.
+Whoever has that file, or a token of a `platform_admin`, can do everything in
+the cluster, and so can become root on the computer: a pod can ask for a folder of the computer, or for all rights.
 
 | Option | Variable | Without it |
 | --- | --- | --- |
 | `--run-pods` | `CAVE_RUN_PODS=true` | off |
 | `--node-name` | `CAVE_NODE_NAME` | the name of the computer, in small letters |
-| `--pod-cidr` | `CAVE_POD_CIDR` | `10.42.0.0/24`, about 250 pods |
+| `--pod-cidr` | `CAVE_POD_CIDR` | `10.42.0.0/24`; the kubelet takes 110 pods |
 | `--cluster-cidr` | `CAVE_CLUSTER_CIDR` | `10.42.0.0/16`, the pods of all nodes together |
 | `--data-dir` | `CAVE_DATA_DIR` | `$HOME/.cave` |
 | | `CAVE_ROOT_DIR` | `/var/lib/cave`, for containers and their layers |
 
-The range for the pods must not be one that the computer reaches already. It is
+Services get their addresses from `10.96.0.0/16`, which cannot be changed. The
+ranges must not be ones that the computer reaches already. The one for the pods is
 written into the object of the node at the first start, and that counts from
 then on.
 
@@ -175,8 +182,10 @@ After a restart of the computer, the pods are started again.
 What stays changed: `net.ipv4.ip_forward` is still on, because others may have
 come to need it.
 
-To go back to a server without pods and keep the cluster, leave out
-`--run-pods`. Its objects stay, and nobody runs them.
+To go back to a server without pods and keep the cluster, stop the server, run
+`cave-runtime node clean-up --with-pods`, and start it without `--run-pods`. The
+objects stay, and nobody runs them. Without the clean-up, what runs goes on and
+nobody looks after it.
 
 ## What does not work yet
 
@@ -191,4 +200,10 @@ To go back to a server without pods and keep the cluster, leave out
   [Pods](../pods.md#what-does-not-work-yet) and
   [Services and their names](../services-and-names.md#what-does-not-work-yet)
   list.
+- **Limits with cgroups of version 2**, which most distributions have today,
+  have not been tried: the computer at hand has no controllers there.
 - **AppArmor and SELinux** have not been tried.
+- **The certificates of the apiserver and of the administrator end a year after
+  the cluster was made**, and nothing renews them yet.
+- **`apiserver/wal.log`** in the data folder has a line for every change of an
+  object, and only grows. Watch the room on that disk.

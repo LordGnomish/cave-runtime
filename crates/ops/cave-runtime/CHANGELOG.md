@@ -18,8 +18,11 @@ the runtime hits `v1.0`.
 - `cave-runtime node clean-up` takes away what stays when the server has ended.
 - `/health` names the parts and their states, and `/ready` is 503 until all of
   them are ready. Without `--run-pods` there are none.
-- `/api/controller-manager` says that no controllers run when none do, and
-  `/api/cloud-controller-manager` that this program runs none at all.
+- `/api/controller-manager` and `/api/health` say that no controllers run when none
+  do, and `/api/cloud-controller-manager` that this program runs none at all. The
+  list of the controllers is that of those there are.
+- The log has the warnings and errors of every part, also when `RUST_LOG` is not
+  set. Before, it had only what the server itself and its HTTP layer say.
 - The ports of a cluster have the kinds that the controllers, the scheduler and
   a kubelet ask for. What a node writes to its own object and to the status of
   its pods has the limits of `NodeRestriction`.

@@ -144,7 +144,7 @@ Nothing has to be set. This is what a start looks at:
 | `CAVE_DEV_MODE` | | off |
 | `CAVE_ALLOWED_ORIGINS` | | only the pages of the server itself, by IP address or `localhost` |
 | `CAVE_WEBHOOK_SECRET` | | a webhook needs a token |
-| `RUST_LOG` | | `cave_runtime=info,tower_http=info` |
+| `RUST_LOG` | | `warn,cave_runtime=info,tower_http=info` |
 
 The data folder belongs to the user the server runs as, or to root, and is on
 a disk that keeps the owner and the permissions of a file. The server looks at

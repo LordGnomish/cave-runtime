@@ -16,7 +16,9 @@ if [ "$(id -u)" != 0 ]; then
   exit 1
 fi
 
-build='export PATH="$HOME/.cargo/bin:$PATH"
+# Without debug information, as in CI: sudo does not hand the variable on, and
+# another value builds everything a second time.
+build='export PATH="$HOME/.cargo/bin:$PATH" CARGO_PROFILE_DEV_DEBUG=0
 cargo build --locked -p cavectl
 cargo test --locked -p cave-runtime --test run_pods --no-run --message-format=json'
 if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then

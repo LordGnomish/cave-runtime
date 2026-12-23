@@ -177,6 +177,7 @@ impl World {
             .stdin(Stdio::null());
         clean(&mut command);
         command.env("CAVE_ROOT_DIR", self.dir.path().join("engine"));
+        command.env("RUST_LOG", "info");
         command
     }
 
