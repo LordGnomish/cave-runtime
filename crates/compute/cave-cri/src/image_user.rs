@@ -28,6 +28,22 @@ struct Group {
     members: Vec<String>,
 }
 
+/// A user or group as it is asked for.
+#[derive(Clone, Copy)]
+enum Wanted<'a> {
+    Id(u32),
+    Name(&'a str),
+}
+
+impl<'a> From<&'a str> for Wanted<'a> {
+    /// A number is a number, also if the files of the image have an entry
+    /// with this name. containerd (`oci.WithUser`) reads it the same way.
+    /// Digits that are no id can only be a name.
+    fn from(text: &'a str) -> Self {
+        number(text).map_or(Self::Name(text), Self::Id)
+    }
+}
+
 /// The user and groups for a container with the root file system `rootfs`.
 ///
 /// `user` is what the container or its image says, `security` what the pod
@@ -39,51 +55,60 @@ pub(crate) fn resolve(
     user: Option<&str>,
     security: &SecurityContext,
 ) -> CriResult<OciUser> {
-    let wanted = match security.run_as_user {
-        Some(uid) => uid.to_string(),
-        None => user.filter(|u| !u.is_empty()).unwrap_or("0").to_string(),
-    };
-    let (user, group) = match wanted.split_once(':') {
-        Some((user, group)) => (user, Some(group)),
-        None => (wanted.as_str(), None),
-    };
-    if user.is_empty() || group.is_some_and(|g| g.is_empty() || g.contains(':')) {
-        return Err(CriError::Runtime(format!(
+    let no_user = |wanted: &str| {
+        Err(CriError::Runtime(format!(
             "{wanted:?} is no user: expected `user` or `user:group`"
-        )));
-    }
+        )))
+    };
+    let (wanted, group) = match security.run_as_user {
+        // The pod says everything there is to say with this number.
+        Some(u32::MAX) => return no_user(&u32::MAX.to_string()),
+        Some(uid) => (Wanted::Id(uid), None),
+        None => {
+            let text = user.filter(|u| !u.is_empty()).unwrap_or("0");
+            let (user, group) = match text.split_once(':') {
+                Some((user, group)) => (user, Some(group)),
+                None => (text, None),
+            };
+            if user.is_empty() || group.is_some_and(|g| g.is_empty() || g.contains(':')) {
+                return no_user(text);
+            }
+            (Wanted::from(user), group.map(Wanted::from))
+        }
+    };
 
     let users = users(&read_inside(rootfs, "etc/passwd")?);
     let groups = groups(&read_inside(rootfs, "etc/group")?);
-    // A name can consist of digits, so names come first.
-    let entry = users
-        .iter()
-        .find(|u| u.name == user)
-        .or_else(|| users.iter().find(|u| Some(u.uid) == number(user)));
-    let uid = entry.map(|u| u.uid).or_else(|| number(user));
-    let Some(uid) = uid else {
-        return Err(CriError::Runtime(format!(
-            "the user {user:?} is not in the /etc/passwd of the image"
-        )));
+    let entry = match wanted {
+        Wanted::Id(uid) => users.iter().find(|u| u.uid == uid),
+        Wanted::Name(name) => users.iter().find(|u| u.name == name),
+    };
+    let uid = match (wanted, entry) {
+        (Wanted::Id(uid), _) => uid,
+        (Wanted::Name(_), Some(entry)) => entry.uid,
+        (Wanted::Name(name), None) => {
+            return Err(CriError::Runtime(format!(
+                "the user {name:?} is not in the /etc/passwd of the image"
+            )))
+        }
     };
     let gid = match (security.run_as_group, group) {
-        (Some(gid), _) => gid,
-        (None, Some(group)) => groups
+        (Some(gid), _) | (None, Some(Wanted::Id(gid))) => gid,
+        (None, Some(Wanted::Name(name))) => groups
             .iter()
-            .find(|g| g.name == group)
+            .find(|g| g.name == name)
             .map(|g| g.gid)
-            .or_else(|| number(group))
             .ok_or_else(|| {
-                CriError::Runtime(format!(
-                    "the group {group:?} is not in the /etc/group of the image"
-                ))
-            })?,
+            CriError::Runtime(format!(
+                "the group {name:?} is not in the /etc/group of the image"
+            ))
+        })?,
         (None, None) => entry.map_or(0, |u| u.gid),
     };
     if security.run_as_non_root && uid == 0 {
-        return Err(CriError::Runtime(format!(
-            "the pod asks for runAsNonRoot, and {wanted:?} is root"
-        )));
+        return Err(CriError::Runtime(
+            "the pod asks for runAsNonRoot, and the user is root".into(),
+        ));
     }
 
     let member_of = groups
@@ -146,46 +171,24 @@ fn groups(group: &str) -> Vec<Group> {
 
 /// The content of the file `name` as a process sees it whose top folder is
 /// `rootfs`; empty if there is none.
-///
-/// openat2(2) with `RESOLVE_IN_ROOT` lets the kernel do this: links are
-/// followed below `rootfs`, also while a container changes them.
 #[cfg(target_os = "linux")]
 fn read_inside(rootfs: &Path, name: &str) -> CriResult<String> {
-    use nix::errno::Errno;
-    use nix::fcntl::{openat2, OFlag, OpenHow, ResolveFlag};
-    use std::io::Read;
-    use std::os::fd::AsRawFd;
-
-    let failed = |why: String| CriError::Runtime(format!("/{name} of the image: {why}"));
-    let top = std::fs::File::open(rootfs).map_err(|e| failed(e.to_string()))?;
-    let how = OpenHow::new()
-        // Without waiting for the other side of a fifo.
-        .flags(OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK | OFlag::O_NOCTTY)
-        .resolve(ResolveFlag::RESOLVE_IN_ROOT | ResolveFlag::RESOLVE_NO_MAGICLINKS);
-    let fd = match openat2(top.as_raw_fd(), name, how) {
-        Ok(fd) => fd,
-        Err(Errno::ENOENT | Errno::ENOTDIR) => return Ok(String::new()),
-        Err(Errno::ENOSYS) => {
-            return Err(failed(
-                "containers need Linux 5.6 or later (openat2)".into(),
-            ))
+    use std::io::{ErrorKind, Read};
+    let failed = |e: std::io::Error| CriError::Runtime(format!("/{name} of the image: {e}"));
+    let file = match crate::files::open_ordinary_below(rootfs, Path::new(name)) {
+        Ok(file) => file,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(String::new())
         }
-        Err(e) => return Err(failed(e.to_string())),
+        Err(e) => return Err(failed(e)),
     };
-    // The same open file once more, this time as one that closes itself.
-    let again = std::path::PathBuf::from(format!("/proc/self/fd/{fd}"));
-    let opened = match std::fs::metadata(&again) {
-        Ok(meta) if meta.is_file() => std::fs::File::open(&again),
-        Ok(_) => Err(std::io::Error::other("it is no file")),
-        Err(e) => Err(e),
-    };
-    nix::unistd::close(fd).ok();
     let mut content = Vec::new();
-    opened
-        .and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut content))
-        .map_err(|e| failed(e.to_string()))?;
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut content)
+        .map_err(failed)?;
     if content.len() as u64 > MAX_FILE_BYTES {
-        return Err(failed(format!("it is larger than {MAX_FILE_BYTES} bytes")));
+        let why = format!("it is larger than {MAX_FILE_BYTES} bytes");
+        return Err(failed(std::io::Error::other(why)));
     }
     Ok(String::from_utf8_lossy(&content).into_owned())
 }
@@ -294,6 +297,12 @@ mod tests {
             let found = resolve(root.path(), user, &security).unwrap();
             assert_eq!((found.uid, found.gid), (1234, 0), "{user:?}");
         }
+        // The largest number means "leave it as it is" to the kernel.
+        let security = SecurityContext {
+            run_as_user: Some(u32::MAX),
+            ..Default::default()
+        };
+        assert!(resolve(root.path(), None, &security).is_err());
     }
 
     /// The pod counts more than the image, and its groups come on top.
