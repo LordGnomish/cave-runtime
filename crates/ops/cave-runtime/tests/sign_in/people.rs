@@ -215,14 +215,45 @@ fn the_people_are_there_after_a_restart() {
     sign_in(&server, "ada", PASSWORD);
 }
 
+/// The key comes from outside where a volume sets the permissions of the files,
+/// as one of Kubernetes does with `fsGroup` at every start. The server does its
+/// work there, without the people, and makes nobody in their place.
 #[test]
-fn a_file_with_the_people_that_cannot_be_read_ends_the_start() {
-    let (home, server, _) = first_start();
-    server.stop();
-    let file = home.path().join(".cave/people.json");
-    fs::write(&file, "{").unwrap();
-    let output = Server::refused(program(home.path()));
-    assert!(output.contains("people.json"), "{output}");
+fn without_a_file_it_can_trust_the_server_starts_and_nobody_signs_in() {
+    for (mode, text, reason) in [
+        (0o660, None, "0660"),
+        (0o600, Some("{"), "damaged"),
+        (0o600, Some(r#"{"version":99}"#), "newer"),
+    ] {
+        let home = TempDir::new().unwrap();
+        let start = || {
+            let mut command = program(home.path());
+            command.env("CAVE_JWT_SECRET", "x".repeat(32));
+            Server::start(command)
+        };
+        start().stop();
+        let password = first_password(&home);
+        let file = home.path().join(".cave/people.json");
+        if let Some(text) = text {
+            fs::write(&file, text).unwrap();
+        }
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+        let before = fs::read(&file).unwrap();
+
+        let server = start();
+        let token = fs::read_to_string(server.token_file(&home.path().join(".cave")));
+        assert_eq!(server.get(TO_READ, Some(token.unwrap().trim_end())).0, 200);
+        let (status, answer) = try_to_sign_in(&server, "admin", &password);
+        assert_eq!(status, 403, "{reason}: {answer}");
+        assert!(answer.contains("the log says why"), "{answer}");
+        let output = server.stop();
+        let line = output.lines().find(|line| line.contains("people.json"));
+        let line = line.unwrap_or_else(|| panic!("{reason}: {output}"));
+        assert!(line.contains("ERROR") && line.contains(reason), "{line}");
+        assert_eq!(fs::read(&file).unwrap(), before, "{reason}");
+        let about = fs::metadata(&file).unwrap().permissions();
+        assert_eq!(about.mode() & 0o777, mode, "{reason}");
+    }
 }
 
 /// Developer mode has its two users, and makes nobody.

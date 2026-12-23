@@ -36,6 +36,30 @@ pub fn workspace_root() -> std::path::PathBuf {
         .unwrap_or_else(|_| std::path::PathBuf::from("."))
 }
 
+/// A link is a `GET`, and that signs nobody out.
+#[cfg(test)]
+#[test]
+fn every_page_signs_out_with_a_form() {
+    const PATH: &str = "/api/auth/logout\"";
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut pages = vec![
+        folder.join("portal_index.html"),
+        folder.join("portal_error.html"),
+    ];
+    let templates = std::fs::read_dir(folder.join("portal/templates")).unwrap();
+    pages.extend(templates.map(|entry| entry.unwrap().path()));
+    let mut forms = 0;
+    for page in pages {
+        let text = std::fs::read_to_string(&page).unwrap();
+        for (at, _) in text.match_indices("/api/auth/logout") {
+            let form = text[..at].ends_with("method=\"post\" action=\"");
+            assert!(form && text[at..].starts_with(PATH), "{}", page.display());
+            forms += 1;
+        }
+    }
+    assert_eq!(forms, 2);
+}
+
 /// Process-wide test-only mutex that the
 /// `adr::tests` / `upstream::tests` / `attribution::tests` modules
 /// all lock before mutating the `CAVE_WORKSPACE_ROOT` env var.
