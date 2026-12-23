@@ -85,7 +85,7 @@ pub struct LoginArgs {
     pub client_id: String,
 
     /// PAT or pre-issued bearer (used with --method=token).
-    #[arg(long, env = "CAVE_TOKEN")]
+    #[arg(long, env = "CAVE_TOKEN", hide_env_values = true)]
     pub token: Option<String>,
 
     /// Username (used with --method=userpass).

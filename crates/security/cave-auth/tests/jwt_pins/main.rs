@@ -12,8 +12,8 @@
 //!   `auth_middleware`.
 //!
 //! The tokens in `fixtures.rs` are fixed texts: signed once and never
-//! regenerated, or, for the realm tokens under the signing secret of
-//! `keycloak::token_endpoint`, put together to the same text every time.
+//! regenerated, or, for the realm tokens under the key of the process, put
+//! together to the same text every time.
 //! So each test states what the crate does with one fixed input: which
 //! tokens it accepts and with which claims, which it refuses, and how the
 //! refusal is answered. A change in any of these, for example after an
@@ -40,10 +40,11 @@ const FAR_FUTURE: i64 = 4_102_444_800;
 /// HS256 token the crate issues and of every stored HS256 token.
 const HS256_HEADER: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9";
 
-/// `auth_routes::create_token` and `AuthLayer::new` take their secret from
-/// the process environment, and the former also asks for `CAVE_DEV_MODE`.
-/// Both variables are set here, once for the whole test binary; every test
-/// that reaches one of the two calls this first.
+/// `auth_routes::create_token`, `keycloak::token_endpoint` and
+/// `AuthLayer::new` take their secret from the process environment, and the
+/// first also asks for `CAVE_DEV_MODE`. Both variables are set here, once for
+/// the whole test binary; every test that reaches one of the three calls this
+/// first.
 fn environment() {
     static SET: Once = Once::new();
     SET.call_once(|| {

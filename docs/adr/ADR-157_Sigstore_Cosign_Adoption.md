@@ -88,7 +88,7 @@ Adopt **Sigstore Cosign v3.0.6** (Apache-2.0; commit `f1ad3ee952313be5d74a49d67b
 
 [`cave-fulcio`]: ../../crates/
 [`cave-rekor`]: ../../crates/
-[`cave-vault`]: ../../crates/cave-vault
-[`cave-artifacts`]: ../../crates/cave-artifacts
-[`cave-sbom`]: ../../crates/cave-sbom
-[`cave-vulns`]: ../../crates/cave-vulns
+[`cave-vault`]: ../../crates/security/cave-vault
+[`cave-artifacts`]: ../../crates/registry/cave-artifacts
+[`cave-sbom`]: ../../crates/security/cave-sbom
+[`cave-vulns`]: ../../crates/security/cave-vulns

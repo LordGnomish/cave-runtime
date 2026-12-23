@@ -118,11 +118,11 @@ fn assertion_4_parity_ratio_source_is_manifest() {
 fn assertion_5_crate_is_workspace_member() {
     let root = workspace_root();
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read root Cargo.toml");
+    // One entry per area; the root Cargo.toml says why.
     assert!(
-        cargo.contains("\"crates/*/*\"")
-            || cargo.contains(&format!("\"{}\"", CRATE_THEME_PATH))
-            || cargo.contains(&format!("\"crates/{}\"", CRATE_NAME)),
-        "root Cargo.toml [workspace.members] must include {} via glob \"crates/*/*\" or explicit path",
+        cargo.contains("\"crates/observability/*\"")
+            || cargo.contains(&format!("\"{}\"", CRATE_THEME_PATH)),
+        "root Cargo.toml [workspace.members] must list \"crates/observability/*\" or \"{}\"",
         CRATE_THEME_PATH
     );
 }

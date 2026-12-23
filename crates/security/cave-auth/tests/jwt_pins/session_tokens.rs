@@ -126,6 +126,15 @@ async fn token_the_secret_did_not_sign_is_refused() {
     );
 }
 
+/// The key is the same, and they are for the realm that has given them out.
+#[tokio::test]
+async fn realm_tokens_are_refused() {
+    let access = refusal(fixtures::realm_access()).await;
+    assert_eq!(access, "InvalidAudience");
+    let refresh = refusal(fixtures::realm_refresh()).await;
+    assert!(refresh.contains("missing field `email`"), "{refresh}");
+}
+
 #[tokio::test]
 async fn tokens_of_other_algorithms_are_refused() {
     assert_eq!(refusal(fixtures::SESSION_HS384).await, "InvalidAlgorithm");

@@ -28,9 +28,10 @@ import re
 import sys
 from pathlib import Path
 
+from crate_dirs import find_crate_dir
+
 REPO = Path(__file__).resolve().parents[1]
 AUDIT = REPO / "docs/parity/portal-ui-audit-2026-05-11.md"
-CRATES = REPO / "crates"
 LAST_AUDIT = "2026-05-11"
 
 ROW_RE = re.compile(
@@ -118,10 +119,10 @@ def replace_block(text: str, new_block: str) -> str:
 
 
 def process(row: dict) -> dict:
-    crate_dir = CRATES / row["crate"]
-    manifest = crate_dir / "parity.manifest.toml"
-    if not manifest.is_file():
+    crate_dir = find_crate_dir(REPO, row["crate"])
+    if crate_dir is None or not (crate_dir / "parity.manifest.toml").is_file():
         return {"crate": row["crate"], "action": "skip-no-manifest"}
+    manifest = crate_dir / "parity.manifest.toml"
     text = manifest.read_text(encoding="utf-8")
     new_block = render_block(row)
     updated = replace_block(text, new_block)

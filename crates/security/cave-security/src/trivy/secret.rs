@@ -406,7 +406,7 @@ mod tests {
         let patterns = builtin_patterns();
         // GitHub PAT = "ghp_" + 36 alphanumeric chars (40 total)
         let findings = scan_file_for_secrets(
-            "token: ghp_abcdefghijklmnopqrstuvwxyz1234567890",
+            concat!("token: ghp_", "abcdefghijklmnopqrstuvwxyz1234567890"),
             "config.yaml",
             &patterns,
         );

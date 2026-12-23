@@ -89,6 +89,10 @@ libgssapi = { workspace = true, optional = true }
 # Admin REST stores (Keycloak `IdentityProvidersResource`, `AuthenticationManagementResource`)
 dashmap   = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+# Whose files are ours (src/private_file.rs). In the workspace through cave-cri.
+nix = { version = "0.29", features = ["user"] }
+
 [features]
 # `kerberos-gssapi` is opt-in (not default). Even on Linux it requires the system
 # `libgssapi-krb5-2` package; we keep CI honest by not assuming it.
@@ -101,6 +105,7 @@ kerberos-integration-tests = ["kerberos-gssapi"]
 
 [dev-dependencies]
 proptest = "1"
+tempfile = "3"
 urlencoding = "2"
 # Operating system RNG of the `rand_core` 0.10 generation: RSA key generation
 # in tests (`rsa` 0.10). Already in the lock file through `rsa`.
@@ -110,3 +115,7 @@ getrandom = { version = "0.4", features = ["sys_rng"] }
 curve25519-dalek = "5"
 # Certificates for tests, with the features `cave-certs` builds it with.
 rcgen = { version = "0.13", features = ["pem", "x509-parser"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# A thread whose new files belong to another user, as on some network drives.
+nix = { version = "0.29", features = ["fs", "user"] }
