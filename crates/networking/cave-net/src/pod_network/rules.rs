@@ -106,7 +106,23 @@ pub(crate) fn load(
     let mut text = String::new();
     routed(&mut text, settings, &attachments, policies);
     bridged(&mut text, settings, &attachments);
-    text
+    format!("{}{text}", entries(&text))
+}
+
+/// The chains that packets enter by, still without rules. They come first, so
+/// that a list of the rules looks the same however often they were exchanged.
+fn entries(text: &str) -> String {
+    let mut entries = String::new();
+    let lines: Vec<&str> = text.lines().collect();
+    for (n, line) in lines.iter().enumerate() {
+        let next = lines.get(n + 1).unwrap_or(&"");
+        if line.starts_with("table ") || *line == "}" {
+            let _ = writeln!(entries, "{line}");
+        } else if line.starts_with("\tchain ") && next.contains(" hook ") {
+            let _ = writeln!(entries, "{line}\n{next}\n\t}}");
+        }
+    }
+    entries
 }
 
 /// Takes everything out of the tables but the chains that packets enter by.
