@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Who can reach the server.
 
-use crate::server::{Server, program};
+use crate::server::{NEEDS_A_TOKEN, Server, program, program_on};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -92,6 +92,24 @@ fn an_address_for_others_is_pointed_out_in_the_log() {
         assert!(warnings[0].contains("--bind 127.0.0.1"), "{output}");
         assert_eq!(warnings[0].contains("CAVE_DEV_MODE"), dev_mode, "{output}");
     }
+}
+
+/// It ends with what to do. The file with a token is for the server that has
+/// the port: it stays, also when the other one has another key.
+#[test]
+fn a_port_that_is_taken_ends_the_start() {
+    let home = TempDir::new().unwrap();
+    let server = Server::start(program(home.path()));
+    let port = server.address.port();
+    let mut command = program_on(port, home.path());
+    command.env("CAVE_JWT_SECRET", "x".repeat(32));
+    let output = Server::refused(command);
+    for part in [&port.to_string(), "--port", "--bind"] {
+        assert!(output.contains(part), "{output}");
+    }
+    let file = server.token_file(&home.path().join(".cave"));
+    let token = std::fs::read_to_string(file).unwrap();
+    assert_eq!(server.get(NEEDS_A_TOKEN, Some(token.trim_end())).0, 200);
 }
 
 /// The image gives the program its settings in the `Dockerfile`: other
