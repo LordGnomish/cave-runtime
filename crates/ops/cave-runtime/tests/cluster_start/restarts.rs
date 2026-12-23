@@ -3,7 +3,7 @@
 //! What the program has in etcd when it starts again, after SIGKILL and after
 //! SIGTERM: what it has answered with 200.
 
-use crate::server::{Server, program};
+use crate::server::Server;
 use crate::{ANY, init, on};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;

@@ -13,6 +13,8 @@ use cave_auth::private_file;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::Mutex;
 
 /// The file with the tokens for new nodes.
 pub const TOKENS: &str = "bootstrap-tokens.json";
@@ -61,4 +63,60 @@ fn secrets(folder: &Path) -> Result<Vec<PathBuf>> {
     }
     found.sort();
     Ok(found)
+}
+
+// ── Snapshots ────────────────────────────────────────────────────────────────
+
+/// Puts a file with what `make` returns in the place of `file`, and returns its
+/// size when it is on the disk.
+///
+/// One after the other: the snapshot of every minute and the one at the end use
+/// the same draft, and what is written later has to be what was made later.
+pub async fn replace(file: &Path, make: impl FnOnce() -> Result<Vec<u8>>) -> Result<usize> {
+    static TURN: Mutex<()> = Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    let bytes = make()?;
+    let mut draft = file.as_os_str().to_owned();
+    draft.push(".tmp");
+    let folder = file.parent().unwrap_or(Path::new("."));
+    let written = async {
+        tokio::fs::create_dir_all(folder).await?;
+        let mut opened = tokio::fs::File::create(&draft).await?;
+        opened.write_all(&bytes).await?;
+        opened.flush().await?;
+        opened.sync_all().await?;
+        tokio::fs::rename(&draft, file).await
+    };
+    let written = written.await;
+    written.with_context(|| format!("write {}", file.display()))?;
+    // The new name is in the folder. Not every file system can sync one.
+    if let Ok(folder) = tokio::fs::File::open(folder).await {
+        let _ = folder.sync_all().await;
+    }
+    Ok(bytes.len())
+}
+
+/// Why there is no start with a snapshot that nobody can read, and what the
+/// operator can do. `log` has every change since the cluster was made.
+pub fn unreadable(snapshot: &Path, log: &Path) -> String {
+    format!(
+        "cannot read the snapshot {}. Put this file from a backup in its place, or move it away: \
+         the next start then takes every change from the log, {}",
+        snapshot.display(),
+        log.display()
+    )
+}
+
+/// How many bytes of a log are whole records, each of them behind its length in
+/// four bytes. A write that was cut off leaves a part of one at the end.
+pub fn whole_records(log: &[u8]) -> usize {
+    let mut rest = log;
+    while let Some((length, behind)) = rest.split_first_chunk::<4>() {
+        let length = u32::from_le_bytes(*length) as usize;
+        if length == 0 || length > behind.len() {
+            break;
+        }
+        rest = &behind[length..];
+    }
+    log.len() - rest.len()
 }

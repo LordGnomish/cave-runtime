@@ -36,6 +36,7 @@ mod cluster_runtime;
 #[cfg(test)]
 mod cluster_tests;
 mod cluster_tls;
+mod etcd_files;
 mod portal;
 mod raft_apply;
 mod raft_command;
