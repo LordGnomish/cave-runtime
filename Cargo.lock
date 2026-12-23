@@ -1149,10 +1149,12 @@ dependencies = [
  "chrono",
  "dashmap",
  "flate2",
+ "futures-util",
  "hex",
  "nix",
  "proptest",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1162,6 +1164,8 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "xattr",
+ "zstd",
 ]
 
 [[package]]

@@ -133,6 +133,10 @@ the runtime hits `v1.0`.
   the one the system has picked.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
+- `cave-runtime` starts itself as `cave-runtime container-monitor <folder>` for
+  every container. That process stays as long as the container and outlives a
+  restart. With systemd the unit needs `KillMode=process`; see
+  `docs/containers.md`.
 - The versions of the objects of the apiserver go on after a restart, above
   every version that was given before, also after a sudden end. For that:
   - `<data_dir>/apiserver/snapshot.json` has the form `{"resource_version": …,

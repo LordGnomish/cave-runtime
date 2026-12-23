@@ -107,6 +107,9 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // First of all: this program is also the monitor of every container.
+    cave_cri::monitor::run_if_requested();
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

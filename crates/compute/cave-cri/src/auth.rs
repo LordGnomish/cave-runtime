@@ -22,7 +22,10 @@
 use serde::{Deserialize, Serialize};
 
 /// One of the credential schemes cave-cri knows how to resolve.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Whoever writes one down writes its secret down. An answer or a message
+/// takes [`AuthScheme::name`] and [`AuthScheme::username`].
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "scheme")]
 pub enum AuthScheme {
     /// No credentials. Public registry.
@@ -58,7 +61,43 @@ pub enum AuthScheme {
     },
 }
 
+/// Without the secrets: what is printed can end up in a log.
+impl std::fmt::Debug for AuthScheme {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if *self == Self::None {
+            return f.write_str(self.name());
+        }
+        let mut shown = f.debug_struct(self.name());
+        if let Some(name) = self.username() {
+            shown.field("username", &name);
+        }
+        shown.finish_non_exhaustive()
+    }
+}
+
 impl AuthScheme {
+    /// What the scheme is called in requests and answers.
+    pub fn name(&self) -> &'static str {
+        match self {
+            AuthScheme::None => "None",
+            AuthScheme::Basic { .. } => "Basic",
+            AuthScheme::Bearer { .. } => "Bearer",
+            AuthScheme::Oauth2 { .. } => "Oauth2",
+            AuthScheme::AwsEcr { .. } => "AwsEcr",
+            AuthScheme::GcpGcr { .. } => "GcpGcr",
+            AuthScheme::AzureAcr { .. } => "AzureAcr",
+        }
+    }
+
+    /// The user the credentials are for, if they name one.
+    pub fn username(&self) -> Option<&str> {
+        match self {
+            AuthScheme::Basic { username, .. } => Some(username),
+            AuthScheme::Oauth2 { username, .. } => username.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Pick the scheme to *try first* for `registry_host` based on its
     /// hostname. Callers may override via configured credentials.
     pub fn default_for_registry(registry_host: &str) -> AuthScheme {
@@ -138,6 +177,39 @@ impl AuthScheme {
                 aad_access_token, ..
             } if !aad_access_token.is_empty() => Some(format!("Bearer {}", aad_access_token)),
             AuthScheme::AzureAcr { .. } => None,
+        }
+    }
+
+    /// A token that is sent to the registry as it is.
+    pub(crate) fn ready_token(&self) -> Option<&str> {
+        match self {
+            AuthScheme::Bearer { token } => Some(token.as_str()),
+            AuthScheme::GcpGcr { access_token } => Some(access_token.as_str()),
+            _ => None,
+        }
+        .filter(|token| !token.is_empty())
+    }
+
+    /// The `Authorization` value with user name and password, `None` if
+    /// there are no credentials. Credentials that a cloud exchanges for a
+    /// password first are an error: that exchange is not done here, and a
+    /// pull without them would only fail later and say less.
+    pub(crate) fn account(&self) -> Result<Option<String>, String> {
+        match self {
+            AuthScheme::Basic { .. } | AuthScheme::Oauth2 { .. } => Ok(self.authorization_header()),
+            AuthScheme::AwsEcr { access_key_id, .. } if !access_key_id.is_empty() => Err(
+                "access keys of AWS are not exchanged for a registry password yet: \
+                 give the user name and password that `aws ecr get-login-password` stands for"
+                    .into(),
+            ),
+            AuthScheme::AzureAcr {
+                aad_access_token, ..
+            } if !aad_access_token.is_empty() => Err(
+                "a token of Azure is not exchanged for a registry token yet: \
+                 give a user name and password for the registry"
+                    .into(),
+            ),
+            _ => Ok(None),
         }
     }
 
@@ -546,6 +618,48 @@ mod tests {
     #[test]
     fn base64_empty_input_is_empty_output() {
         assert_eq!(base64_encode(b""), "");
+    }
+
+    /// What is printed can end up in a log.
+    #[test]
+    fn what_is_printed_of_credentials_has_no_secret() {
+        let secret = || "a word for one".to_string();
+        let store = CredentialStore::new();
+        let schemes = [
+            AuthScheme::Basic {
+                username: "alice".into(),
+                password: secret(),
+            },
+            AuthScheme::Oauth2 {
+                token_url: "https://auth.example.com/token".into(),
+                service: "registry.example.com".into(),
+                scope: String::new(),
+                username: Some("alice".into()),
+                password: Some(secret()),
+            },
+            AuthScheme::Bearer { token: secret() },
+            AuthScheme::GcpGcr {
+                access_token: secret(),
+            },
+            AuthScheme::AzureAcr {
+                aad_access_token: secret(),
+                tenant: "example".into(),
+            },
+            AuthScheme::AwsEcr {
+                access_key_id: "example".into(),
+                secret_access_key: secret(),
+                region: "eu-central-1".into(),
+            },
+        ];
+        for (number, scheme) in schemes.into_iter().enumerate() {
+            let printed = format!("{scheme:?}");
+            assert!(!printed.contains(&secret()), "{printed}");
+            assert!(printed.starts_with(scheme.name()), "{printed}");
+            assert_eq!(printed.contains("alice"), number < 2, "{printed}");
+            store.set("registry.example.com", scheme);
+            assert!(!format!("{store:?}").contains(&secret()));
+        }
+        assert_eq!(format!("{:?}", AuthScheme::None), "None");
     }
 
     // ── Serde roundtrips ──────────────────────────────────────────────────────

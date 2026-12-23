@@ -13,10 +13,10 @@
 //! - kubernetes cri-api: `runtime.v1.{ContainerStats, WindowsContainerStats,
 //!   FilesystemUsage, ImageFsInfo}`
 
-use crate::cgroup;
-use crate::error::{CriError, CriResult};
+use crate::cgroup::{self, Usage};
+use crate::error::CriResult;
 use crate::models::Container;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -48,16 +48,17 @@ pub struct CpuUsage {
     pub timestamp: i64,
     /// Cumulative CPU time consumed by the container in core-nanoseconds.
     pub usage_core_nano_seconds: u64,
-    /// Total CPU usage rate in nano cores (1e-9 cores). May be derived
-    /// from a delta against a previous sample.
-    pub usage_nano_cores: u64,
+    /// Total CPU usage rate in nano cores (1e-9 cores), from a delta against
+    /// a previous sample; `None` without one.
+    pub usage_nano_cores: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MemoryUsage {
     pub timestamp: i64,
     pub working_set_bytes: u64,
-    pub available_bytes: u64,
+    /// What is left up to the limit; `None` without one.
+    pub available_bytes: Option<u64>,
     pub usage_bytes: u64,
     pub rss_bytes: u64,
     pub page_faults: u64,
@@ -80,7 +81,8 @@ pub struct FilesystemIdentifier {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SwapUsage {
     pub timestamp: i64,
-    pub swap_available_bytes: u64,
+    /// `None`: the limit counts memory and swap space together.
+    pub swap_available_bytes: Option<u64>,
     pub swap_usage_bytes: u64,
 }
 
@@ -208,73 +210,58 @@ pub enum MetricType {
 
 // ── Computation helpers ──────────────────────────────────────────────────────
 
-/// Compute Linux ContainerStats for `container` from its cgroup v2 stats.
+/// The CRI statistics of `container` from the `usage` of its cgroup and the
+/// bytes and files it has `written`.
 ///
 /// `previous` is an optional prior sample used to derive `usage_nano_cores`
 /// from the CPU usage delta — same algorithm cAdvisor uses.
 pub fn container_stats_linux(
     container: &Container,
+    usage: &Usage,
+    written: (u64, u64),
     previous: Option<&CpuUsage>,
-) -> CriResult<ContainerStatsLinux> {
-    let handle = cgroup::CgroupHandle::new(&container.id.to_string());
-    let v2 = cgroup::read_stats_v2(&handle)?;
+) -> ContainerStatsLinux {
     let now = Utc::now().timestamp_nanos_opt().unwrap_or(0);
-
+    let total = usage.cpu_usec * 1_000;
     // CPU delta → nano_cores (1 core = 1e9 nanoseconds per second).
-    let cpu_now = CpuUsage {
-        timestamp: now,
-        usage_core_nano_seconds: v2.cpu_usage_usec * 1_000,
-        usage_nano_cores: 0, // filled in below
-    };
-    let nano_cores = match previous {
-        Some(prev) if cpu_now.timestamp > prev.timestamp => {
-            let dt_ns = (cpu_now.timestamp - prev.timestamp) as u64;
-            let dcpu_ns = cpu_now
-                .usage_core_nano_seconds
-                .saturating_sub(prev.usage_core_nano_seconds);
-            if dt_ns == 0 {
-                0
-            } else {
-                (dcpu_ns * 1_000_000_000) / dt_ns
-            }
-        }
-        _ => 0,
-    };
-
-    Ok(ContainerStatsLinux {
+    let usage_nano_cores = previous
+        .filter(|previous| now > previous.timestamp)
+        .map(|previous| {
+            let time = (now - previous.timestamp) as u128;
+            let used = total.saturating_sub(previous.usage_core_nano_seconds) as u128;
+            (used * 1_000_000_000 / time) as u64
+        });
+    let limit = container.spec.resources.memory_limit.filter(|v| *v > 0);
+    ContainerStatsLinux {
         attributes: Some(ContainerAttributes::from(container)),
         cpu: CpuUsage {
-            usage_nano_cores: nano_cores,
-            ..cpu_now
+            timestamp: now,
+            usage_core_nano_seconds: total,
+            usage_nano_cores,
         },
         memory: MemoryUsage {
             timestamp: now,
-            working_set_bytes: v2.memory_current.saturating_sub(v2.memory_swap_current / 2),
-            available_bytes: container
-                .spec
-                .resources
-                .memory_limit
-                .unwrap_or(0)
-                .saturating_sub(v2.memory_current),
-            usage_bytes: v2.memory_current,
-            rss_bytes: v2.memory_current.saturating_sub(v2.memory_swap_current),
-            page_faults: 0,
-            major_page_faults: 0,
+            working_set_bytes: usage.memory_working_set,
+            available_bytes: limit.map(|limit| limit.saturating_sub(usage.memory_working_set)),
+            usage_bytes: usage.memory,
+            rss_bytes: usage.memory_rss,
+            page_faults: usage.page_faults,
+            major_page_faults: usage.major_page_faults,
         },
         writable_layer: FilesystemUsage {
             timestamp: now,
             fs_id: FilesystemIdentifier {
                 mountpoint: container.rootfs_path.display().to_string(),
             },
-            used_bytes: v2.io_write_bytes,
-            inodes_used: 0,
+            used_bytes: written.0,
+            inodes_used: written.1,
         },
         swap: SwapUsage {
             timestamp: now,
-            swap_available_bytes: 0,
-            swap_usage_bytes: v2.memory_swap_current,
+            swap_available_bytes: None,
+            swap_usage_bytes: usage.memory_swap,
         },
-    })
+    }
 }
 
 /// Stub Windows-shape stats. Used by tests that exercise the message
@@ -453,6 +440,7 @@ pub fn render_prometheus(metrics: &[Metric]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::CriError;
     use crate::models::*;
 
     fn make_container() -> Container {
@@ -484,6 +472,10 @@ mod tests {
             started_at: Some(Utc::now()),
             finished_at: None,
             exit_code: None,
+            signal: None,
+            oom_killed: false,
+            message: None,
+            sandbox_id: None,
             rootfs_path: "/tmp/rootfs".into(),
             log_path: "/tmp/log".into(),
             health: None,
@@ -506,11 +498,11 @@ mod tests {
     #[test]
     fn container_stats_linux_returns_attributes_and_default_cpu() {
         let c = make_container();
-        let s = container_stats_linux(&c, None).unwrap();
+        let s = container_stats_linux(&c, &Usage::default(), (0, 0), None);
         assert_eq!(s.attributes.unwrap().id, c.id);
         // No cgroup data on the test host → all zeros.
         assert_eq!(s.cpu.usage_core_nano_seconds, 0);
-        assert_eq!(s.cpu.usage_nano_cores, 0);
+        assert_eq!(s.cpu.usage_nano_cores, None);
         assert_eq!(s.memory.usage_bytes, 0);
     }
 
@@ -520,16 +512,16 @@ mod tests {
         let prev = CpuUsage {
             timestamp: 0,
             usage_core_nano_seconds: 0,
-            usage_nano_cores: 0,
+            usage_nano_cores: None,
         };
-        let s = container_stats_linux(&c, Some(&prev)).unwrap();
-        assert!(s.cpu.usage_nano_cores < u64::MAX);
+        let s = container_stats_linux(&c, &Usage::default(), (0, 0), Some(&prev));
+        assert_eq!(s.cpu.usage_nano_cores, Some(0));
     }
 
     #[test]
     fn writable_layer_uses_rootfs_path_as_mountpoint() {
         let c = make_container();
-        let s = container_stats_linux(&c, None).unwrap();
+        let s = container_stats_linux(&c, &Usage::default(), (0, 0), None);
         assert_eq!(s.writable_layer.fs_id.mountpoint, "/tmp/rootfs");
     }
 
@@ -593,6 +585,7 @@ mod tests {
             OciImage {
                 reference: "a:1".into(),
                 digest: "d".into(),
+                manifest_digest: None,
                 layers: vec![],
                 config: ImageConfig::default(),
                 size_bytes: 100,
@@ -601,6 +594,7 @@ mod tests {
             OciImage {
                 reference: "b:1".into(),
                 digest: "d".into(),
+                manifest_digest: None,
                 layers: vec![],
                 config: ImageConfig::default(),
                 size_bytes: 250,
@@ -650,7 +644,7 @@ mod tests {
     #[test]
     fn linux_to_metrics_emits_all_descriptors() {
         let c = make_container();
-        let stats = container_stats_linux(&c, None).unwrap();
+        let stats = container_stats_linux(&c, &Usage::default(), (0, 0), None);
         let metrics = linux_to_metrics(&stats);
         assert_eq!(metrics.len(), 6);
     }
@@ -659,7 +653,7 @@ mod tests {
     fn linux_to_metrics_includes_id_and_name_labels() {
         let c = make_container();
         let id_str = c.id.to_string();
-        let stats = container_stats_linux(&c, None).unwrap();
+        let stats = container_stats_linux(&c, &Usage::default(), (0, 0), None);
         let metrics = linux_to_metrics(&stats);
         for m in &metrics {
             assert_eq!(m.labels.get("id"), Some(&id_str));
@@ -670,7 +664,7 @@ mod tests {
     #[test]
     fn linux_to_metrics_cpu_is_a_counter() {
         let c = make_container();
-        let stats = container_stats_linux(&c, None).unwrap();
+        let stats = container_stats_linux(&c, &Usage::default(), (0, 0), None);
         let m = linux_to_metrics(&stats)
             .into_iter()
             .find(|m| m.name == "container_cpu_usage_seconds_total")
@@ -683,7 +677,7 @@ mod tests {
     #[test]
     fn render_prometheus_includes_type_lines() {
         let c = make_container();
-        let stats = container_stats_linux(&c, None).unwrap();
+        let stats = container_stats_linux(&c, &Usage::default(), (0, 0), None);
         let metrics = linux_to_metrics(&stats);
         let rendered = render_prometheus(&metrics);
         assert!(rendered.contains("# TYPE container_cpu_usage_seconds_total counter"));
@@ -694,7 +688,7 @@ mod tests {
     fn render_prometheus_includes_labels() {
         let c = make_container();
         let id_str = c.id.to_string();
-        let stats = container_stats_linux(&c, None).unwrap();
+        let stats = container_stats_linux(&c, &Usage::default(), (0, 0), None);
         let metrics = linux_to_metrics(&stats);
         let rendered = render_prometheus(&metrics);
         assert!(rendered.contains(&format!("id=\"{}\"", id_str)));
@@ -706,7 +700,7 @@ mod tests {
     #[test]
     fn container_stats_linux_serializes() {
         let c = make_container();
-        let s = container_stats_linux(&c, None).unwrap();
+        let s = container_stats_linux(&c, &Usage::default(), (0, 0), None);
         let json = serde_json::to_string(&s).unwrap();
         let _back: ContainerStatsLinux = serde_json::from_str(&json).unwrap();
     }
@@ -735,12 +729,12 @@ mod tests {
         let prev = CpuUsage {
             timestamp: 1_000,
             usage_core_nano_seconds: 0,
-            usage_nano_cores: 0,
+            usage_nano_cores: None,
         };
         let now = CpuUsage {
             timestamp: 1_000,
             usage_core_nano_seconds: 100,
-            usage_nano_cores: 0,
+            usage_nano_cores: None,
         };
         // Re-implement the inline computation to lock the algorithm.
         let dt_ns = now.timestamp.saturating_sub(prev.timestamp) as u64;
