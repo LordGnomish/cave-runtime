@@ -401,10 +401,9 @@ impl Worker {
         let place = container.instances.iter().position(|i| i.id == seen.id);
         if seen.phase == SeenPhase::Created {
             // It was not started yet, or nobody wrote it down. Another one
-            // with the same number takes its place.
+            // with the same number takes its place, and its files.
             container.instances.retain(|i| i.id != seen.id);
-            let done = steps::remove_container(&site, &name, attempt_of(&seen), seen.id).await;
-            if let Err(why) = done {
+            if let Err(why) = site.shared.parts.runtime.remove(seen.id).await {
                 tracing::warn!(container = %name, "one that never ran stays: {why}");
             }
             return;
@@ -432,14 +431,19 @@ impl Worker {
             {
                 // Older than what is known: it was to be removed.
                 let attempt = instance.attempt;
-                let done = steps::remove_container(&site, &name, attempt, seen.id).await;
+                let done = match container.instances.iter().any(|i| i.attempt == attempt) {
+                    // The files are those of the other one.
+                    true => site.shared.parts.runtime.remove(seen.id).await,
+                    false => steps::remove_container(&site, &name, attempt, seen.id).await,
+                };
                 if let Err(why) = done {
                     tracing::warn!(container = %name, "an old one stays: {why}");
                 }
                 return;
             }
             None => {
-                container.push(instance);
+                let old = container.push(instance);
+                self.remove(&name, old);
             }
         }
         match seen.phase {
