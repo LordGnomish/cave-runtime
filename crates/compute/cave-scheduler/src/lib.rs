@@ -11,6 +11,7 @@
 pub mod bind;
 // sweep-001 — assume/finish/forget cache (mirrors pkg/scheduler/internal/cache).
 pub mod cache;
+pub mod client;
 pub mod cycle_state;
 pub mod default_preemption;
 pub mod dra;

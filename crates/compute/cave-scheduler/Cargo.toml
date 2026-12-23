@@ -33,6 +33,7 @@ tower = { workspace = true, features = ["util"] }
 rand = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 proptest = "1"
 # The certificates and the signing key of the server the tests start.
 rcgen = { version = "0.13", features = ["pem"] }

@@ -305,7 +305,7 @@ async fn an_informer_survives_an_expired_watch() {
     maps.create(&PostParams::default(), &new("a"))
         .await
         .unwrap();
-    let store = Arc::new(Store::new());
+    let store = Arc::new(Store::<ConfigMap>::new());
     let stop = CancellationToken::new();
     store.clone().spawn(
         Api::all(server.client()),
