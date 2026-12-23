@@ -1062,17 +1062,22 @@ mod apiserver_persist {
     //! survive process restarts (kill -9 included).
     //!
     //! Layout under `<data_dir>/apiserver/`:
-    //! * `snapshot.json` — atomic write of `ResourceStore::list_all()`
-    //!   serialised as a JSON array. Refreshed every 60s.
+    //! * `snapshot.json` — atomic write of `ResourceStore::snapshot()`:
+    //!   `{"resource_version": …, "items": […]}`, the objects and the highest
+    //!   version that was given up to then. Refreshed every 60s. Before the
+    //!   store gave versions this was the array of the objects alone; such a
+    //!   file is still read.
     //! * `wal.log` — append-only frame of every Added/Modified/Deleted
-    //!   watch event since process start. Fsync'd per record.
+    //!   watch event, over all runs of the process. Fsync'd per record. The
+    //!   object in it carries the version of the change.
     //!
-    //! Replay is idempotent: snapshot rows are upserted first, then the
-    //! WAL is replayed (upsert for Added/Modified, delete-if-present for
-    //! Deleted). Replaying a record that's already represented in the
-    //! snapshot is a no-op, so we never need to track event revisions —
-    //! WAL records that landed during snapshot collection get redundantly
-    //! re-applied on restart and converge to the same state.
+    //! A restart puts the snapshot back and repeats the records with a higher
+    //! version than the snapshot has. After a snapshot that does not say its
+    //! version it repeats the whole log in its order, which ends in the state
+    //! of the last record of every object.
+    //!
+    //! Versions go on above the highest one in the two files, with a gap: see
+    //! [`UNWRITTEN_VERSIONS`].
     //!
     //! Trade-off: the WAL grows unbounded between snapshots; a manual
     //! `wal.log` rotation is the operator's escape hatch if disk
@@ -1089,7 +1094,7 @@ mod apiserver_persist {
 
     use anyhow::{Context, Result};
     use cave_apiserver::resources::Resource;
-    use cave_apiserver::store::{ResourceStore, WatchEvent, WatchEventType};
+    use cave_apiserver::store::{ResourceStore, Snapshot, WatchEvent, WatchEventType};
     use cave_kernel::eventbus::EventBusError;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -1101,6 +1106,13 @@ mod apiserver_persist {
     const OP_MODIFIED: u8 = 1;
     const OP_DELETED: u8 = 2;
 
+    /// How many versions a start leaves out. The log is written behind the
+    /// store, so a version that was given right before a sudden end may be in
+    /// no file, while a client has seen it. The writer is behind by the 4096
+    /// events the watch bus holds, or by more if the disk is stuck or full;
+    /// versions are 64-bit numbers, so there is no need to count closely.
+    const UNWRITTEN_VERSIONS: u64 = 1_000_000;
+
     /// Restore an apiserver store from `<data_dir>/apiserver/snapshot.json`
     /// + WAL replay. Returns a fresh empty store when nothing is on disk.
     pub async fn restore(data_dir: &Path) -> Result<Arc<ResourceStore>> {
@@ -1109,23 +1121,20 @@ mod apiserver_persist {
         let snap_path = dir.join("snapshot.json");
         let wal_path = dir.join("wal.log");
 
-        let mut from_snapshot: usize = 0;
         if snap_path.exists() {
             let bytes = tokio::fs::read(&snap_path)
                 .await
                 .with_context(|| format!("read {}", snap_path.display()))?;
             if !bytes.is_empty() {
-                match serde_json::from_slice::<Vec<Resource>>(&bytes) {
-                    Ok(resources) => {
-                        for r in resources {
-                            store.upsert(r);
-                            from_snapshot += 1;
-                        }
+                match Snapshot::from_json(&bytes) {
+                    Ok(snapshot) => {
                         info!(
-                            count = from_snapshot,
+                            count = snapshot.items.len(),
+                            resource_version = snapshot.resource_version,
                             bytes = bytes.len(),
                             "apiserver snapshot restored"
                         );
+                        store.restore_snapshot(snapshot);
                     }
                     Err(e) => warn!(error = %e, "apiserver snapshot parse failed — starting empty"),
                 }
@@ -1141,6 +1150,7 @@ mod apiserver_persist {
                 info!(replayed, wal_bytes = bytes.len(), "apiserver WAL replayed");
             }
         }
+        store.skip_versions(UNWRITTEN_VERSIONS);
         Ok(store)
     }
 
@@ -1197,14 +1207,15 @@ mod apiserver_persist {
     pub async fn persist_snapshot(data_dir: &Path, store: &ResourceStore) -> Result<()> {
         let dir = data_dir.join("apiserver");
         tokio::fs::create_dir_all(&dir).await.ok();
-        let resources = store.list_all();
-        let bytes = serde_json::to_vec(&resources).context("encode apiserver snapshot")?;
+        let snapshot = store.snapshot();
+        let bytes = serde_json::to_vec(&snapshot).context("encode apiserver snapshot")?;
         let snap_path = dir.join("snapshot.json");
         let tmp_path = dir.join("snapshot.json.tmp");
         tokio::fs::write(&tmp_path, &bytes).await?;
         tokio::fs::rename(&tmp_path, &snap_path).await?;
         info!(
-            count = resources.len(),
+            count = snapshot.items.len(),
+            resource_version = snapshot.resource_version,
             bytes = bytes.len(),
             path = %snap_path.display(),
             "apiserver snapshot persisted"
@@ -1241,8 +1252,8 @@ mod apiserver_persist {
         Some((op, resource))
     }
 
-    /// Replay every record in `buf`. Idempotent — safe to call after a
-    /// snapshot restore. Returns the number of records applied.
+    /// Repeat every record in `buf` that the snapshot in `store` does not
+    /// have. Idempotent. Returns the number of records applied.
     pub fn replay_into(buf: &[u8], store: &ResourceStore) -> usize {
         let mut applied = 0;
         let mut cursor = 0;
@@ -1267,19 +1278,20 @@ mod apiserver_persist {
             cursor += rec_len;
 
             if let Some((op, resource)) = decode_record(rec) {
-                let kind = resource.kind().to_string();
-                let namespace = resource.namespace().to_string();
-                let name = resource.name().to_string();
-                match op {
-                    OP_ADDED | OP_MODIFIED => {
-                        store.upsert(resource);
-                        applied += 1;
+                let event_type = match op {
+                    OP_ADDED => WatchEventType::Added,
+                    OP_MODIFIED => WatchEventType::Modified,
+                    OP_DELETED => WatchEventType::Deleted,
+                    _ => {
+                        warn!(op, "apiserver WAL: unknown op type");
+                        continue;
                     }
-                    OP_DELETED => {
-                        let _ = store.delete(&kind, &namespace, &name);
-                        applied += 1;
-                    }
-                    _ => warn!(op, "apiserver WAL: unknown op type"),
+                };
+                if store.restore_change(WatchEvent {
+                    event_type,
+                    resource,
+                }) {
+                    applied += 1;
                 }
             }
         }
@@ -1379,7 +1391,7 @@ mod apiserver_persist {
             let dd = tmp.path().to_path_buf();
             let store = ResourceStore::new();
             for i in 0..7 {
-                store.upsert(ns_resource(&format!("ns-{i}")));
+                store.restore_object(ns_resource(&format!("ns-{i}")));
             }
             persist_snapshot(&dd, &store).await.unwrap();
             assert!(dd.join("apiserver/snapshot.json").is_file());

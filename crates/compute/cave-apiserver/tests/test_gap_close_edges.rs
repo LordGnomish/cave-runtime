@@ -301,10 +301,10 @@ fn store_list_all_returns_every_resource() {
 }
 
 #[test]
-fn store_upsert_replaces_without_alreadyexists_error() {
+fn store_restore_object_replaces_without_alreadyexists_error() {
     let s = ResourceStore::new();
-    s.upsert(cm("u", "ns"));
-    s.upsert(cm("u", "ns")); // No error
+    s.restore_object(cm("u", "ns"));
+    s.restore_object(cm("u", "ns")); // No error
     assert_eq!(s.count("ConfigMap"), 1);
 }
 

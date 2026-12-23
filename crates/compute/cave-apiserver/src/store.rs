@@ -30,7 +30,9 @@
 use crate::error::{ApiError, ApiResult};
 use crate::resources::Resource;
 use cave_kernel::eventbus::{EventBus, Subscription};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 type ResourceKey = (String, String, String); // (kind, namespace, name)
@@ -49,6 +51,12 @@ const OBJECT_MODIFIED: &str =
 /// The same for a writer whose object is gone.
 const OBJECT_DELETED: &str = "the object has been deleted since the version that was sent";
 
+/// The versions the store can have given. Files from before it gave any hold
+/// what clients sent: 0, which is no version, or a number with hardly one
+/// above it. From 2^53 on a reader of JSON may not keep a number as it is (RFC
+/// 8259, section 6), and the store does not get there.
+const GIVEN: Range<u64> = 1..1 << 53;
+
 /// K8s-compatible resource store with watch support.
 pub struct ResourceStore {
     state: RwLock<State>,
@@ -60,6 +68,33 @@ struct State {
     resources: BTreeMap<ResourceKey, Resource>,
     /// The highest version that was given.
     version: u64,
+    /// The version of the snapshot the store was filled from; 0 if there was
+    /// none, or one that does not say.
+    restored_to: u64,
+}
+
+/// Everything a store holds at one moment, in the form it has on the disk.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Snapshot {
+    /// The highest version that was given up to that moment. No object needs to
+    /// have it: the last change may have been a deletion. 0 for a snapshot in
+    /// the old form, which does not say.
+    pub resource_version: u64,
+    pub items: Vec<Resource>,
+}
+
+impl Snapshot {
+    /// Reads a snapshot from its JSON, or from the form it had before the store
+    /// gave versions: the objects alone, as an array.
+    pub fn from_json(json: &[u8]) -> serde_json::Result<Self> {
+        if json.trim_ascii_start().starts_with(b"[") {
+            return Ok(Self {
+                resource_version: 0,
+                items: serde_json::from_slice(json)?,
+            });
+        }
+        serde_json::from_slice(json)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +117,7 @@ impl ResourceStore {
                 resources: BTreeMap::new(),
                 // As in an empty etcd, whose first write has revision 2.
                 version: 1,
+                restored_to: 0,
             }),
             watch_bus: EventBus::new(WATCH_BUS_CAPACITY),
         }
@@ -241,24 +277,95 @@ impl ResourceStore {
         state.resources.keys().filter(|key| key.0 == kind).count()
     }
 
-    /// Snapshot-friendly accessor: returns every resource currently held,
-    /// in unspecified order. Used by the host runtime's persistence layer
-    /// to produce a periodic on-disk snapshot. Does NOT include any
-    /// revision history.
+    /// Every object, of all kinds.
     pub fn list_all(&self) -> Vec<Resource> {
         self.read().resources.values().cloned().collect()
     }
 
-    /// Idempotent insert — replaces the prior value if a row already exists
-    /// at `(kind, namespace, name)`. Persistence callers use this on replay
-    /// because a WAL record may be applied after the same row was already
-    /// loaded from a snapshot.
-    pub fn upsert(&self, resource: Resource) {
-        self.write().resources.insert(key_of(&resource), resource);
+    /// Everything the store holds at this moment, for the disk: all changes up
+    /// to `resource_version` are in it, and none after that.
+    pub fn snapshot(&self) -> Snapshot {
+        let state = self.read();
+        Snapshot {
+            resource_version: state.version,
+            items: state.resources.values().cloned().collect(),
+        }
+    }
+
+    // ── Filling a store from the disk ─────────────────────────────────────
+    //
+    // The functions below put back what a snapshot and a log hold. Nobody is
+    // told and nothing is logged, so they are for a store that is not in use
+    // yet, and never for a change.
+
+    /// Puts one saved object back, in the place of what has its name. It keeps
+    /// the version it has.
+    pub fn restore_object(&self, resource: Resource) {
+        self.write().restore(resource);
+    }
+
+    /// Puts a snapshot back. Versions go on above the highest one in it.
+    pub fn restore_snapshot(&self, snapshot: Snapshot) {
+        let mut state = self.write();
+        if GIVEN.contains(&snapshot.resource_version) {
+            state.version = state.version.max(snapshot.resource_version);
+            state.restored_to = snapshot.resource_version;
+        }
+        for resource in snapshot.items {
+            state.restore(resource);
+        }
+    }
+
+    /// Repeats a change from a log, in the order of the log and after the
+    /// snapshot, if there is one.
+    ///
+    /// Does nothing and returns `false` for a change that is in the snapshot
+    /// already. The log can lack what came after it, so to repeat it could
+    /// bring back an older state.
+    pub fn restore_change(&self, change: WatchEvent) -> bool {
+        let mut state = self.write();
+        let version = change.resource.metadata().resource_version;
+        let given = GIVEN.contains(&version);
+        if state.restored_to != 0 && !(given && version > state.restored_to) {
+            return false;
+        }
+        match change.event_type {
+            WatchEventType::Added | WatchEventType::Modified => state.restore(change.resource),
+            WatchEventType::Deleted => {
+                if given {
+                    state.version = state.version.max(version);
+                }
+                state.resources.remove(&key_of(&change.resource));
+            }
+        }
+        true
+    }
+
+    /// Leaves out the next `count` versions.
+    ///
+    /// For a store whose files are written behind it: the last versions before
+    /// a sudden end may be in none of them. If one was given again, a writer
+    /// that has seen it would pass for one that knows the latest state.
+    pub fn skip_versions(&self, count: u64) {
+        let mut state = self.write();
+        state.version = state.version.saturating_add(count);
     }
 }
 
 impl State {
+    /// Puts a saved object back. One without a version that the store can have
+    /// given gets a new one, because every stored object has one.
+    fn restore(&mut self, mut resource: Resource) {
+        let version = resource.metadata().resource_version;
+        if GIVEN.contains(&version) {
+            self.version = self.version.max(version);
+        } else {
+            self.version += 1;
+            resource.metadata_mut().resource_version = self.version;
+        }
+        self.resources.insert(key_of(&resource), resource);
+    }
+
     /// The stored object with the kind, the namespace and the name of `sent`.
     fn stored(&self, sent: &Resource) -> ApiResult<&Resource> {
         self.resources
