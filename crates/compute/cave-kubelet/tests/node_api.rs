@@ -145,6 +145,10 @@ struct Kubelet {
 
 impl Kubelet {
     fn start(small: &Small) -> Self {
+        Self::start_with(small, None)
+    }
+
+    fn start_with(small: &Small, shown: Option<Arc<cave_kubelet::agent::KubeletState>>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let engine = Fake::new(Clock::of_computer());
         let mut config = NodeConfig::new("n1", dir.path());
@@ -153,6 +157,7 @@ impl Kubelet {
             .map(|(name, amount)| (name.to_string(), amount))
             .into();
         config.node_status_period = Duration::from_millis(100);
+        config.shown = shown;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         drop(listener);
@@ -417,3 +422,62 @@ async fn an_event_that_repeats_is_not_written_every_time() {
 }
 
 const EVENTS: &str = "/api/v1/namespaces/shop/events";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_program_shows_of_its_kubelet_is_what_there_is() {
+    use axum::body::Body;
+    use tower::ServiceExt;
+    let shown = cave_kubelet::new_state();
+    let get = |path: &'static str| {
+        let app = cave_kubelet::router(shown.clone());
+        async move {
+            let request = axum::http::Request::get(path).body(Body::empty()).unwrap();
+            let answer = app.oneshot(request).await.unwrap();
+            let body = axum::body::to_bytes(answer.into_body(), 1 << 20).await;
+            serde_json::from_slice::<Value>(&body.unwrap()).unwrap()
+        }
+    };
+    let small = Small::start().await;
+    small.put(POD, pod("n1"));
+    let kubelet = Kubelet::start_with(&small, Some(shown.clone()));
+    let runs = || small.get(POD).unwrap()["status"]["phase"] == "Running";
+    until("the pod runs", runs).await;
+    let is_ready = || {
+        small
+            .get(NODE)
+            .is_some_and(|node| !node["status"].is_null())
+    };
+    until("the node has said something", is_ready).await;
+    let pods = get("/api/kubelet/pods").await;
+    let [web] = &pods.as_array().unwrap()[..] else {
+        panic!("{pods}")
+    };
+    assert_eq!(
+        (&web["name"], &web["namespace"]),
+        (&json!("web"), &json!("shop"))
+    );
+    assert_eq!(
+        (&web["status"], &web["node_name"]),
+        (&json!("Running"), &json!("n1"))
+    );
+    assert_eq!(web["uid"], small.get(POD).unwrap()["metadata"]["uid"]);
+    let container = &web["containers"][0];
+    assert_eq!(
+        (&container["name"], &container["ready"]),
+        (&json!("a"), &json!(true))
+    );
+    assert!(container["state"]["Running"]["started_at"].is_string());
+    let node = get("/api/kubelet/status").await;
+    assert_eq!(
+        (&node["ready"], &node["node_name"]),
+        (&json!(true), &json!("n1"))
+    );
+    assert_eq!(
+        (&node["pod_count"], &node["pod_capacity"]),
+        (&json!(1), &json!(110))
+    );
+    // Without it there is nothing again.
+    kubelet.end().await;
+    assert_eq!(get("/api/kubelet/pods").await, json!([]));
+    assert_eq!(get("/api/kubelet/status").await["ready"], false);
+}
