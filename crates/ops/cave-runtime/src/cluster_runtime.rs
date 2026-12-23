@@ -1622,7 +1622,7 @@ mod apiserver_persist {
         }
 
         /// A record as the program from before the store gave versions wrote it
-        /// (d2a5a714), for an object with this phase.
+        /// (d2a5a71a), for an object with this phase.
         fn old_record(op: u8, name: &str, phase: &str) -> Vec<u8> {
             let object = serde_json::to_vec(&phased(name, phase)).unwrap();
             let mut record = (5 + object.len() as u32).to_le_bytes().to_vec();
