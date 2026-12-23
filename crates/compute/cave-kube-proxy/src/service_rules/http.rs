@@ -136,21 +136,24 @@ mod tests {
         answer
     }
 
-    #[tokio::test]
-    async fn answers_and_limits() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fn start(room: &Arc<Room>) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let listener = TcpListener::from_std(listener).unwrap();
         let address = listener.local_addr().unwrap();
-        let room = Arc::new(Semaphore::new(ROOM));
-        let server = serve(listener, Arc::clone(&room), |path| {
+        let server = serve(listener, Arc::clone(room), |path| {
             state(path, false, "not yet")
         });
-        let server = tokio::spawn(server);
+        (address, tokio::spawn(server))
+    }
+
+    const HEALTH: &str = "GET /health HTTP/1.1\r\n\r\n";
+
+    #[tokio::test]
+    async fn answers() {
+        let (address, server) = start(&Room::new());
         for (question, start, end) in [
-            (
-                "GET /health HTTP/1.1\r\n\r\n",
-                "HTTP/1.1 200 OK\r\n",
-                "\r\n\r\nOK",
-            ),
+            (HEALTH, "HTTP/1.1 200 OK\r\n", "\r\n\r\nOK"),
             (
                 "HEAD /health?x HTTP/1.1\r\n\r\n",
                 "HTTP/1.1 200 ",
@@ -170,21 +173,66 @@ mod tests {
         }
         let long = format!("GET /{} HTTP/1.1\r\n\r\n", "x".repeat(LONGEST_QUESTION));
         assert_eq!(ask(address, &long).await, "");
+        server.abort();
+    }
 
-        // Those that say nothing hold their places for a while, and one more
-        // of the same client ends at once.
+    async fn ask_from(from: &str, to: std::net::SocketAddr) -> String {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(format!("{from}:0").parse().unwrap()).unwrap();
+        let mut stream = socket.connect(to).await.unwrap();
+        stream.write_all(HEALTH.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer).await;
+        answer
+    }
+
+    /// One client has a small part of the places over all ports together.
+    #[tokio::test]
+    async fn a_silent_client_leaves_room_on_every_port() {
+        let room = Room::new();
+        let ports: Vec<_> = (0..8).map(|_| start(&room)).collect();
         let mut held = Vec::new();
-        for _ in 0..FOR_A_CLIENT {
-            held.push(TcpStream::connect(address).await.unwrap());
+        for (address, _) in &ports {
+            for _ in 0..8 {
+                held.push(TcpStream::connect(address).await.unwrap());
+            }
         }
-        let more = timeout(TIME / 2, ask(address, "")).await;
-        assert_eq!(more.expect("it ends at once"), "");
-        drop(held);
-        while room.available_permits() < ROOM {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        for (address, _) in &ports {
+            let answer = timeout(TIME / 5, ask_from("127.0.0.2", *address)).await;
+            let answer = answer.expect("at once");
+            assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        }
+        ports.iter().for_each(|(_, server)| server.abort());
+    }
+
+    /// A balancer can ask all ports at the same moment.
+    #[tokio::test]
+    async fn many_questions_at_a_time_wait_for_their_turn() {
+        let room = Room::new();
+        let ports: Vec<_> = (0..100).map(|_| start(&room)).collect();
+        let answers = ports.iter().map(|(address, _)| ask(*address, HEALTH));
+        for answer in futures::future::join_all(answers).await {
+            assert!(answer.starts_with("HTTP/1.1 200 "), "{answer:?}");
+        }
+        // Nothing is left of them.
+        while !room.is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        let answer = ask(address, "GET /health HTTP/1.1\r\n\r\n").await;
-        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
-        server.abort();
+        ports.iter().for_each(|(_, server)| server.abort());
+    }
+
+    /// Without files there are no connections, and no thousand warnings.
+    #[tokio::test(start_paused = true)]
+    async fn trouble_with_accept_is_not_tried_all_the_time() {
+        let tries = std::sync::atomic::AtomicUsize::new(0);
+        let accept = async || {
+            tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err(std::io::Error::other("no more files"))
+        };
+        let server = serve_with(accept, Room::new(), |path| state(path, true, ""));
+        let _ = timeout(Duration::from_secs(10), server).await;
+        let tries = tries.into_inner();
+        assert!((5..=11).contains(&tries), "{tries}");
     }
 }

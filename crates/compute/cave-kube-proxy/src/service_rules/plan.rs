@@ -524,6 +524,50 @@ mod tests {
     }
 
     #[test]
+    fn limits_for_all_services_together() {
+        let spec = |i: usize| {
+            json!({
+                "clusterIP": format!("192.0.2.{i}"), "sessionAffinity": "ClientIP",
+                "ports": [{ "name": "http", "port": 80 }],
+            })
+        };
+        let ips: Vec<String> = (0..400)
+            .map(|i| format!("10.77.{}.{}", i / 250, i % 250 + 1))
+            .collect();
+        let ips: Vec<&str> = ips.iter().map(String::as_str).collect();
+        let (mut services, mut slices) = (Vec::new(), Vec::new());
+        for i in 1..=12 {
+            let name = format!("web{i}");
+            services.push(service(&name, spec(i)));
+            let mut slice = slice("IPv4", &ips);
+            slice["metadata"]["name"] = json!(name);
+            slice["metadata"]["labels"]["kubernetes.io/service-name"] = json!(name);
+            slices.push(slice);
+        }
+        let text = script(json!(services), json!(slices));
+        // Ten services with 400 endpoints each, and two go on without.
+        assert_eq!(text.matches("add set ").count(), MOST_SETS_IN_ALL);
+        assert_eq!(text.matches("goto all4/shop/web").count(), 12);
+    }
+
+    #[test]
+    fn a_service_can_name_its_own_address() {
+        let mut cluster = Cluster::default();
+        let spec = json!({
+            "clusterIP": "192.0.2.1", "externalIPs": ["192.0.2.1"],
+            "ports": [{ "name": "http", "port": 80 }],
+        });
+        let services = json!([service("web", spec)]);
+        cluster.replace::<core::Service>(serde_json::from_value(services).unwrap());
+        let plan = plan(
+            &cluster,
+            &ServiceRulesConfig::new("node-a"),
+            &BTreeSet::new(),
+        );
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    }
+
+    #[test]
     fn an_address_belongs_to_one_service() {
         let mut other = service(
             "aaa",

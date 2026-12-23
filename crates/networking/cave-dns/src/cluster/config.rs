@@ -92,3 +92,20 @@ impl Default for Limits {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_client_has_a_part_of_everything() {
+        let limits = Limits::default();
+        for (all, of_a_client) in [
+            (limits.connections, limits.connections_of_a_client),
+            (limits.questions, limits.questions_of_a_client),
+            (limits.waiting_bytes, limits.waiting_bytes_of_a_client),
+        ] {
+            assert!(of_a_client * 4 <= all, "{of_a_client} of {all}");
+        }
+    }
+}

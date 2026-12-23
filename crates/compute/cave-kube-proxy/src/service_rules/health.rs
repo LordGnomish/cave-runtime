@@ -136,3 +136,36 @@ fn answer((namespace, name): &Key, count: usize) -> Answer {
     );
     (status, head, body)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn there_are_only_so_many_ports() {
+        let config = ServiceRulesConfig::new("node-a");
+        // Ports that were free a moment ago.
+        let listeners: Vec<_> = (0..MOST_PORTS + 5)
+            .map(|_| std::net::TcpListener::bind("0.0.0.0:0").unwrap())
+            .collect();
+        let numbers = listeners.iter().map(|l| l.local_addr().unwrap().port());
+        let key = |i: usize| ("shop".to_string(), format!("s{i:04}"));
+        let all: BTreeMap<Key, (u16, usize)> = numbers
+            .enumerate()
+            .map(|(i, number)| (key(i), (number, 1)))
+            .collect();
+        drop(listeners);
+        let mut wanted = all.clone();
+        let first = wanted.remove(&key(0)).unwrap();
+        let mut ports = HealthPorts::new();
+        ports.set(&wanted, &config).await;
+        let open: Vec<Key> = ports.open.keys().cloned().collect();
+        assert!(open.len() <= MOST_PORTS && open.len() > MOST_PORTS - 10);
+        // A new one does not take the place of one that is open.
+        wanted.insert(key(0), first);
+        ports.set(&wanted, &config).await;
+        assert!(open.iter().all(|key| ports.open.contains_key(key)));
+        assert!(ports.open.len() <= MOST_PORTS && ports.has_failed());
+        ports.close().await;
+    }
+}

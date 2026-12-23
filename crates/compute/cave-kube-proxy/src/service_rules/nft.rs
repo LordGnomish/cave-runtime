@@ -190,6 +190,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_long_script_has_more_time() {
+        let limit = Duration::from_secs(30);
+        assert_eq!(time_for(limit, 0), limit);
+        assert_eq!(time_for(limit, 3 << 20), 4 * limit);
+    }
+
+    #[test]
     fn what_nft_says_is_put_next_to_the_line_it_is_about() {
         let said = "/dev/stdin:2:21-28: Error: No such file or directory\nadd rule x\n   ^^^\n";
         assert_eq!(
