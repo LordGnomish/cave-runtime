@@ -3,7 +3,8 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use colored::Colorize;
-use serde_json::json;
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 // 2026-05-15 polish — `client` now lives in the lib (so library-side
 // modules can reference `crate::client::ApiClient` without breaking
@@ -2907,6 +2908,9 @@ enum ApiserverCmd {
         /// Namespace
         #[arg(long, short = 'n')]
         namespace: Option<String>,
+        /// List the resources of every namespace
+        #[arg(long, short = 'A', conflicts_with_all = ["name", "namespace"])]
+        all_namespaces: bool,
     },
     /// Delete a resource (kubectl delete)
     Delete {
@@ -4294,11 +4298,10 @@ source_root = "src"
         // ── etcd ──────────────────────────────────────────────────────────────
         Commands::Etcd { cmd } => match cmd {
             EtcdCmd::Get { key, prefix } => {
-                let mut body = json!({ "key": b64encode(key.as_bytes()) });
-                if prefix {
-                    body["range_end"] = json!(b64encode(&prefix_range_end(key.as_bytes())));
-                }
-                c.post("/api/etcd/v3/kv/range", body).await
+                let answer = c.ask("/api/etcd/v3/kv/range", etcd_range(&key, prefix)).await?;
+                let answer = etcd_bytes_as_text(answer);
+                c.show(&answer, &etcd_table(&answer));
+                Ok(())
             }
             EtcdCmd::Put { key, value, lease } => {
                 let mut body = json!({
@@ -4311,21 +4314,13 @@ source_root = "src"
                 c.post("/api/etcd/v3/kv/put", body).await
             }
             EtcdCmd::Del { key, prefix } => {
-                let mut body = json!({ "key": b64encode(key.as_bytes()) });
-                if prefix {
-                    body["range_end"] = json!(b64encode(&prefix_range_end(key.as_bytes())));
-                }
-                c.post("/api/etcd/v3/kv/deleterange", body).await
+                c.post("/api/etcd/v3/kv/deleterange", etcd_range(&key, prefix)).await
             }
             EtcdCmd::Compact { revision } => {
                 c.post("/api/etcd/v3/kv/compaction", json!({ "revision": revision })).await
             }
             EtcdCmd::Watch { key, prefix } => {
-                let mut body = json!({ "key": b64encode(key.as_bytes()) });
-                if prefix {
-                    body["range_end"] = json!(b64encode(&prefix_range_end(key.as_bytes())));
-                }
-                c.post("/api/etcd/v3/watch", body).await
+                c.post("/api/etcd/v3/watch", etcd_range(&key, prefix)).await
             }
             EtcdCmd::Lease { cmd } => match cmd {
                 EtcdLeaseCmd::Grant { ttl } => {
@@ -4408,8 +4403,12 @@ source_root = "src"
 
         // ── apiserver ─────────────────────────────────────────────────────────
         Commands::Apiserver { cmd } => match cmd {
-            ApiserverCmd::Get { resource, name, namespace } => {
-                let path = apiserver_resource_path(&resource, name.as_deref(), namespace.as_deref())?;
+            ApiserverCmd::Get { resource, name, namespace, all_namespaces } => {
+                let path = if all_namespaces {
+                    apiserver_path_for_all_namespaces(&resource)?
+                } else {
+                    apiserver_resource_path(&resource, name.as_deref(), namespace.as_deref())?
+                };
                 c.get(&path).await
             }
             ApiserverCmd::Delete { resource, name, namespace } => {
@@ -5096,6 +5095,49 @@ fn b64encode(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
 
+/// The keys an etcd request is about: `key`, or with `prefix` every key that
+/// starts with it. etcd has no empty key; the first one there can be is `\0`.
+fn etcd_range(key: &str, prefix: bool) -> Value {
+    if !prefix {
+        return json!({ "key": b64encode(key.as_bytes()) });
+    }
+    let first = if key.is_empty() { "\0" } else { key };
+    json!({
+        "key": b64encode(first.as_bytes()),
+        "range_end": b64encode(&prefix_range_end(key.as_bytes())),
+    })
+}
+
+/// An answer to a range request with its keys and values as base-64 text, the
+/// way etcd's JSON API has bytes. The server writes that text as the list of
+/// its bytes.
+fn etcd_bytes_as_text(mut answer: Value) -> Value {
+    let rows = answer.get_mut("kvs").and_then(Value::as_array_mut);
+    for row in rows.into_iter().flatten() {
+        for field in ["key", "value"] {
+            let Some(bytes) = row.get_mut(field) else {
+                continue;
+            };
+            if let Ok(text) = Vec::<u8>::deserialize(&*bytes) {
+                *bytes = String::from_utf8_lossy(&text).into();
+            }
+        }
+    }
+    answer
+}
+
+/// The keys and values themselves, for the table.
+fn etcd_table(answer: &Value) -> Value {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let decoded = |text: &Value| {
+        let bytes = STANDARD.decode(text.as_str().unwrap_or_default());
+        String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
+    };
+    let rows = answer["kvs"].as_array().into_iter().flatten();
+    rows.map(|row| json!({ "key": decoded(&row["key"]), "value": decoded(&row["value"]) }))
+        .collect()
+}
+
 /// Compute the etcd v3 prefix range_end: increment the last byte of the prefix.
 /// If the prefix ends in 0xff bytes those are stripped; an empty result means
 /// "to the end of keyspace".
@@ -5120,11 +5162,16 @@ fn apiserver_resource_path(
     name: Option<&str>,
     namespace: Option<&str>,
 ) -> Result<String> {
+    // Each is one part of the path, whatever is in it.
+    let name = name.map(urlencode);
+    let name = name.as_deref();
+    let ns = urlencode(namespace.unwrap_or("default"));
+
     // Cluster-scoped core/v1.
     let cluster_core = match resource {
         "ns" | "namespace" | "namespaces" => Some("namespaces"),
         "no" | "node" | "nodes" => Some("nodes"),
-        "pv" | "persistentvolume" | "persistentvolumes" => Some("persistentvolumes"),
+        "pv" | "pvs" | "persistentvolume" | "persistentvolumes" => Some("persistentvolumes"),
         _ => None,
     };
     if let Some(plural) = cluster_core {
@@ -5143,7 +5190,7 @@ fn apiserver_resource_path(
         "sa" | "serviceaccount" | "serviceaccounts" => Some("serviceaccounts"),
         "ev" | "event" | "events" => Some("events"),
         "ep" | "endpoint" | "endpoints" => Some("endpoints"),
-        "pvc" | "persistentvolumeclaim" | "persistentvolumeclaims" => {
+        "pvc" | "pvcs" | "persistentvolumeclaim" | "persistentvolumeclaims" => {
             Some("persistentvolumeclaims")
         }
         "quota" | "resourcequota" | "resourcequotas" => Some("resourcequotas"),
@@ -5151,7 +5198,6 @@ fn apiserver_resource_path(
         _ => None,
     };
     if let Some(plural) = ns_core {
-        let ns = namespace.unwrap_or("default");
         return Ok(match name {
             Some(n) => format!("/api/v1/namespaces/{ns}/{plural}/{n}"),
             None => format!("/api/v1/namespaces/{ns}/{plural}"),
@@ -5167,7 +5213,6 @@ fn apiserver_resource_path(
         _ => None,
     };
     if let Some(plural) = ns_apps {
-        let ns = namespace.unwrap_or("default");
         return Ok(match name {
             Some(n) => format!("/apis/apps/v1/namespaces/{ns}/{plural}/{n}"),
             None => format!("/apis/apps/v1/namespaces/{ns}/{plural}"),
@@ -5181,7 +5226,6 @@ fn apiserver_resource_path(
         _ => None,
     };
     if let Some(plural) = ns_batch {
-        let ns = namespace.unwrap_or("default");
         return Ok(match name {
             Some(n) => format!("/apis/batch/v1/namespaces/{ns}/{plural}/{n}"),
             None => format!("/apis/batch/v1/namespaces/{ns}/{plural}"),
@@ -5190,7 +5234,6 @@ fn apiserver_resource_path(
 
     // Namespaced networking.k8s.io/v1.
     if matches!(resource, "ing" | "ingress" | "ingresses") {
-        let ns = namespace.unwrap_or("default");
         return Ok(match name {
             Some(n) => format!("/apis/networking.k8s.io/v1/namespaces/{ns}/ingresses/{n}"),
             None => format!("/apis/networking.k8s.io/v1/namespaces/{ns}/ingresses"),
@@ -5203,6 +5246,13 @@ fn apiserver_resource_path(
          cronjobs, ingresses, persistentvolumes, persistentvolumeclaims, serviceaccounts, \
          events, endpoints, resourcequotas, limitranges (plus common short names)"
     )
+}
+
+/// The path that lists `resource` in every namespace: the one for a namespace,
+/// without the namespace.
+fn apiserver_path_for_all_namespaces(resource: &str) -> Result<String> {
+    let path = apiserver_resource_path(resource, None, None)?;
+    Ok(path.replace("/namespaces/default/", "/"))
 }
 
 #[cfg(test)]

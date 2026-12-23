@@ -19,6 +19,16 @@ the runtime hits `v1.0`.
   with 1; it was 0.
 - `--server` defaults to `http://localhost:8080`, the port `cave-runtime`
   listens on by default. It was port 3000, where nothing of this project is.
+- `etcd get` shows the keys and their values. The table was a count of them;
+  in JSON and YAML each was a list of numbers, now it is the base-64 text
+  that etcd's JSON API has.
+- `etcd get`, `del` and `watch` with `--prefix` and an empty key are for every
+  key.
+- `apiserver get <resource> -A` (`--all-namespaces`) lists the resource of
+  every namespace.
+- `apiserver get` and `delete` take `pvs` and `pvcs`, which the help named,
+  and a name with a `?`, a `#` or a `/` in it is one name. It was cut there,
+  and `delete` took the object with the shorter name.
 - `sbom generate` and `parity init` take `--version`. A debug build stopped
   with a panic, because the option clashed with the one that prints the
   version of `cavectl`.

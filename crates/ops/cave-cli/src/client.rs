@@ -154,6 +154,22 @@ impl ApiClient {
         self.finish(resp).await
     }
 
+    /// Posts `body` and returns the answer instead of printing it.
+    pub async fn ask(&self, path: &str, body: Value) -> Result<Value> {
+        let resp = self
+            .send_with_leader_redirect(Method::POST, path, Some(body), None::<Vec<u8>>)
+            .await?;
+        serde_json::from_str(&Self::accepted(resp).await?).context("The answer is not JSON")
+    }
+
+    /// Prints an answer, or `table` where the output is a table.
+    pub fn show(&self, answer: &Value, table: &Value) {
+        match self.format {
+            Format::Table => self.print(table),
+            Format::Json | Format::Yaml => self.print(answer),
+        }
+    }
+
     pub async fn delete(&self, path: &str) -> Result<()> {
         let resp = self
             .send_with_leader_redirect(Method::DELETE, path, None, None::<Vec<u8>>)
