@@ -9,7 +9,27 @@ license.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+futures = { workspace = true }
+# Watches services, EndpointSlices and the node.
+kube = { workspace = true }
+k8s-openapi = { workspace = true }
+# The health port of services with a node-local policy.
+axum = { workspace = true }
+# Networks of addresses, and joining those that overlap.
+ipnet = "2"
+# A file in memory with a script for `nft`, and the lock of a file, both
+# without unsafe code of ours.
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 proptest = "1"
 serde_json = { workspace = true }
+# `wget http://web` needs a name as well as an address.
+cave-dns = { path = "../../networking/cave-dns" }
+rustix = { version = "1", features = ["net", "thread"] }
+# For the apiservers in `cave-dns/tests/cluster_support`.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rustls-pemfile = "2"
+uuid = { workspace = true }

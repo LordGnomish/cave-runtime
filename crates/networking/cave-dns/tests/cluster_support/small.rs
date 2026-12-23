@@ -134,16 +134,24 @@ async fn answer(
         pairs
             .filter_map(|pair| pair.split_once('='))
             .find(|(key, _)| *key == name)
-            .map(|(_, value)| value.replace("%21", "!").replace("%2F", "/"))
+            .map(|(_, value)| {
+                let signs = [("%21", "!"), ("%2F", "/"), ("%2C", ","), ("%3D", "=")];
+                let decode = |text: String, (code, sign): (&str, &str)| text.replace(code, sign);
+                signs.into_iter().fold(value.to_string(), decode)
+            })
     };
-    let without_label = query("labelSelector")
-        .map(|s| s.trim_start_matches('!').to_string())
-        .filter(|s| !s.is_empty());
+    // Of the selectors only `!label` and `metadata.name=name`.
+    let labels = query("labelSelector").unwrap_or_default();
+    let labels = labels.split(',').filter_map(|s| s.strip_prefix('!'));
+    let without_labels: Vec<String> = labels.map(String::from).collect();
+    let fields = query("fieldSelector").unwrap_or_default();
+    let only = fields.strip_prefix("metadata.name=").map(String::from);
     if method == Method::GET && name.is_none() {
         let scope = Scope {
             resource: resource.into(),
             namespace: namespace.into(),
-            without_label,
+            without_labels,
+            only,
         };
         return match query("watch").as_deref() {
             Some("true" | "1") => {
@@ -217,17 +225,19 @@ fn write(shared: &Shared, method: &Method, key: Key, object: Value, status: bool
 struct Scope {
     resource: String,
     namespace: String,
-    without_label: Option<String>,
+    without_labels: Vec<String>,
+    only: Option<String>,
 }
 
 impl Scope {
-    fn covers(&self, (resource, namespace, _): &Key, object: &Value) -> bool {
+    fn covers(&self, (resource, namespace, name): &Key, object: &Value) -> bool {
         *resource == self.resource
             && (self.namespace.is_empty() || *namespace == self.namespace)
+            && self.only.as_ref().is_none_or(|only| name == only)
             && self
-                .without_label
-                .as_ref()
-                .is_none_or(|label| object["metadata"]["labels"].get(label).is_none())
+                .without_labels
+                .iter()
+                .all(|label| object["metadata"]["labels"].get(label).is_none())
     }
 }
 
