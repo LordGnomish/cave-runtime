@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use base64::Engine as _;
 use cave_auth::jwks::{JwksCache, TokenRefusal, verification_keys, verify_token};
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, Header, Validation};
@@ -95,7 +96,9 @@ fn a_key_for_something_else_than_signatures_is_not_used() {
 fn a_key_belongs_to_the_algorithm_of_the_token() {
     let coordinate = "A".repeat(43);
     let ec = |curve: &str| json!({"kty": "EC", "crv": curve, "x": coordinate, "y": coordinate});
-    let okp = json!({"kty": "OKP", "crv": "Ed25519", "x": coordinate});
+    let ed25519 = ed25519_dalek::SigningKey::from_bytes(&rand::random()).verifying_key();
+    let ed25519 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ed25519.as_bytes());
+    let okp = json!({"kty": "OKP", "crv": "Ed25519", "x": ed25519});
     let oct = json!({"kty": "oct", "k": coordinate});
     let rsa = key(0).jwk(json!({}));
     let all = || {
@@ -127,7 +130,6 @@ fn a_key_belongs_to_the_algorithm_of_the_token() {
 
 #[test]
 fn an_rsa_key_has_2048_bits_or_more() {
-    use base64::Engine as _;
     let modulus = |octets: Vec<u8>| {
         let n = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(octets);
         json!({"kty": "RSA", "n": n, "e": "AQAB"})

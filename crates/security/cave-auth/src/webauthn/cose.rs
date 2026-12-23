@@ -101,6 +101,22 @@ pub fn parse(raw: &[u8]) -> Result<CoseKey, WebAuthnError> {
     }
 }
 
+/// Checks that `key` is one [`verify`] can accept a signature with: a point
+/// of P-256, an Ed25519 key that is not of small order, an RSA key of 2048
+/// to 4096 bits. For the time a key is stored.
+pub fn check(key: &CoseKey) -> Result<(), WebAuthnError> {
+    match key {
+        CoseKey::Es256 { x, y } => es256_key(x, y).map(|_| ()),
+        CoseKey::EdDsa { x } => {
+            if eddsa_key(x)?.is_weak() {
+                return Err(WebAuthnError::Cose("EdDSA key of small order".into()));
+            }
+            Ok(())
+        }
+        CoseKey::Rs256 { n, e } => rs256_key(n, e).map(|_| ()),
+    }
+}
+
 /// Encode a CoseKey back to CBOR bytes (used by tests + credential storage).
 pub fn encode(key: &CoseKey) -> Result<Vec<u8>, WebAuthnError> {
     let v = match key {
@@ -154,13 +170,16 @@ fn to_array32(b: &[u8]) -> Result<[u8; 32], WebAuthnError> {
     Ok(out)
 }
 
-fn verify_es256(x: &[u8; 32], y: &[u8; 32], data: &[u8], sig: &[u8]) -> Result<(), WebAuthnError> {
-    use p256::Sec1Point;
-    use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
+fn es256_key(x: &[u8; 32], y: &[u8; 32]) -> Result<p256::ecdsa::VerifyingKey, WebAuthnError> {
+    let point = p256::Sec1Point::from_affine_coordinates(x.into(), y.into(), false);
+    p256::ecdsa::VerifyingKey::from_sec1_point(&point)
+        .map_err(|e| WebAuthnError::Signature(format!("ES256 vk: {e}")))
+}
 
-    let point = Sec1Point::from_affine_coordinates(x.into(), y.into(), false);
-    let vk = VerifyingKey::from_sec1_point(&point)
-        .map_err(|e| WebAuthnError::Signature(format!("ES256 vk: {e}")))?;
+fn verify_es256(x: &[u8; 32], y: &[u8; 32], data: &[u8], sig: &[u8]) -> Result<(), WebAuthnError> {
+    use p256::ecdsa::{Signature, signature::Verifier};
+
+    let vk = es256_key(x, y)?;
     let sig = Signature::from_der(sig)
         .map_err(|e| WebAuthnError::Signature(format!("ES256 sig DER: {e}")))?;
     vk.verify(data, &sig)
@@ -177,16 +196,22 @@ fn with_reason(error: &dyn std::error::Error) -> String {
     }
 }
 
-fn verify_eddsa(x: &[u8; 32], data: &[u8], sig: &[u8]) -> Result<(), WebAuthnError> {
-    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+fn eddsa_key(x: &[u8; 32]) -> Result<ed25519_dalek::VerifyingKey, WebAuthnError> {
+    ed25519_dalek::VerifyingKey::from_bytes(x)
+        .map_err(|e| WebAuthnError::Signature(format!("EdDSA vk: {}", with_reason(&e))))
+}
 
-    let vk = VerifyingKey::from_bytes(x)
-        .map_err(|e| WebAuthnError::Signature(format!("EdDSA vk: {}", with_reason(&e))))?;
+fn verify_eddsa(x: &[u8; 32], data: &[u8], sig: &[u8]) -> Result<(), WebAuthnError> {
+    use ed25519_dalek::Signature;
+
+    let vk = eddsa_key(x)?;
     let sig_arr: [u8; 64] = sig
         .try_into()
         .map_err(|_| WebAuthnError::Signature("EdDSA sig wrong length".into()))?;
     let sig = Signature::from_bytes(&sig_arr);
-    vk.verify(data, &sig)
+    // Without the points of small order, for which one signature is valid
+    // for several messages or keys.
+    vk.verify_strict(data, &sig)
         .map_err(|e| WebAuthnError::Signature(format!("EdDSA verify: {}", with_reason(&e))))
 }
 
@@ -204,22 +229,25 @@ fn rsa_uint(big_endian: &[u8]) -> rsa::BoxedUint {
     }
 }
 
+/// An RSA key with a modulus of 2048 bits, the least RFC 8812 section 2
+/// allows, to [`RS256_MAX_MODULUS_BITS`]. The upper bound is stated here
+/// because the default of the `rsa` crate is 8192 bits.
+fn rs256_key(n: &[u8], e: &[u8]) -> Result<rsa::PublicKey, WebAuthnError> {
+    rsa::PublicKey::new_with_size_limits(
+        rsa_uint(n),
+        rsa_uint(e),
+        crate::jwks::RSA_MIN_MODULUS_BITS..=RS256_MAX_MODULUS_BITS,
+    )
+    .map_err(|e| WebAuthnError::Signature(format!("RS256 pk: {e}")))
+}
+
 fn verify_rs256(n: &[u8], e: &[u8], data: &[u8], sig: &[u8]) -> Result<(), WebAuthnError> {
-    use rsa::PublicKey;
     use rsa::pkcs1v15::{Signature, VerifyingKey};
     // SHA-256 of the `digest` 0.11 generation, the one `rsa` 0.10 is built on.
     use rsa::sha2::Sha256;
     use rsa::signature::Verifier;
 
-    // A modulus of 1024 to 4096 bits. The lower bound is the one of the
-    // `rsa` crate. The upper bound is stated here because the crate's own
-    // default is 8192 bits.
-    let pk = PublicKey::new_with_size_limits(
-        rsa_uint(n),
-        rsa_uint(e),
-        PublicKey::MIN_SIZE..=RS256_MAX_MODULUS_BITS,
-    )
-    .map_err(|e| WebAuthnError::Signature(format!("RS256 pk: {e}")))?;
+    let pk = rs256_key(n, e)?;
     let vk: VerifyingKey<Sha256> = VerifyingKey::new(pk);
     let sig = Signature::try_from(sig)
         .map_err(|e| WebAuthnError::Signature(format!("RS256 sig: {e}")))?;

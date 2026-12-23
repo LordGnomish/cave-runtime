@@ -229,8 +229,9 @@ fn read_key_set(document: &[u8]) -> Result<JwkSet, String> {
 /// The keys of `keys` that may verify a token with `header`:
 ///
 /// * the type and curve are the ones of `alg` (RFC 7518 section 3.1, RFC
-///   8037 section 3.1), and an RSA modulus has 2048 bits or more; there is
-///   no key for the HMAC algorithms, whose keys are not public;
+///   8037 section 3.1), an RSA modulus has 2048 bits or more, and an Ed25519
+///   key is not of small order; there is no key for the HMAC algorithms,
+///   whose keys are not public;
 /// * `alg` of the key, if it is there, is the one of the token;
 /// * `use`, if it is there, is `sig`, and `key_ops`, if it is there, has
 ///   `verify` (RFC 7517 sections 4.2 and 4.3);
@@ -275,9 +276,22 @@ fn fits(key: &AlgorithmParameters, algorithm: Algorithm) -> bool {
             .is_ok_and(|n| bits(&n) >= RSA_MIN_MODULUS_BITS),
         (A::ES256, AlgorithmParameters::EllipticCurve(key)) => key.curve == EllipticCurve::P256,
         (A::ES384, AlgorithmParameters::EllipticCurve(key)) => key.curve == EllipticCurve::P384,
-        (A::EdDSA, AlgorithmParameters::OctetKeyPair(key)) => key.curve == EllipticCurve::Ed25519,
+        (A::EdDSA, AlgorithmParameters::OctetKeyPair(key)) => {
+            key.curve == EllipticCurve::Ed25519 && is_ed25519_key(&key.x)
+        }
         _ => false,
     }
+}
+
+/// Whether `x` is an Ed25519 public key that is not of small order. A key of
+/// small order has signatures that are valid for any message.
+fn is_ed25519_key(x: &str) -> bool {
+    URL_SAFE_NO_PAD
+        .decode(x)
+        .ok()
+        .and_then(|x| <[u8; 32]>::try_from(x).ok())
+        .and_then(|x| ed25519_dalek::VerifyingKey::from_bytes(&x).ok())
+        .is_some_and(|key| !key.is_weak())
 }
 
 /// The length of a big-endian number in bits.

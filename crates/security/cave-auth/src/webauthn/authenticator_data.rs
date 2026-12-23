@@ -95,21 +95,10 @@ pub fn parse(raw: &[u8]) -> Result<AuthenticatorData, WebAuthnError> {
         }
         let credential_id = raw[offset..offset + cred_id_len].to_vec();
         offset += cred_id_len;
-        // COSE_Key is the rest of the buffer up to the extensions block (or
-        // EOF when ED=0). Use a peeking decode: ciborium will stop reading
-        // after the first complete item; we record how many bytes it
-        // consumed by re-encoding (CBOR is deterministic for the COSE_Key
-        // canonical form).
-        let cose_start = offset;
-        let val = cbor::decode(&raw[cose_start..])?;
-        let cose_bytes = cbor::encode(&val)?;
-        // Sanity — re-encoded length must not exceed remaining buffer.
-        if cose_bytes.len() > raw.len() - cose_start {
-            return Err(WebAuthnError::AuthenticatorData(
-                "COSE_Key re-encoded longer than slice".into(),
-            ));
-        }
-        offset += cose_bytes.len();
+        // The COSE_Key is one CBOR item; the extensions follow it.
+        let (_, length) = cbor::decode_prefix(&raw[offset..])?;
+        let cose_bytes = raw[offset..offset + length].to_vec();
+        offset += length;
         Some(AttestedCredentialData {
             aaguid,
             credential_id,
