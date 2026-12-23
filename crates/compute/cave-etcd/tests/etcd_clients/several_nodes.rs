@@ -125,3 +125,28 @@ async fn what_raft_does_not_carry_is_refused() {
     let found = server.range(all()).await;
     assert_eq!((found.count, revision(&found.header)), (0, 1));
 }
+
+#[tokio::test]
+async fn a_node_that_does_not_lead_says_so() {
+    let leader = "https://192.0.2.1:6443";
+    let server = Bridge::server(Some(leader));
+    let mut members = server.store.member_list().members;
+    members[0].peer_urls = vec![leader.into()];
+    members[0].id = 9;
+    server.store.set_members(members, 2);
+    let text = "etcdserver: not leader";
+    let answer = server.kv().put(put("a", "1")).await;
+    refused(answer, Code::FailedPrecondition, text);
+    let status = ok(server.maintenance().status(pb::StatusRequest {}).await);
+    assert_eq!(status.leader, 9);
+
+    // In an election there is none.
+    let server = Bridge::server(Some(""));
+    let answer = server.kv().put(put("a", "1")).await;
+    refused(answer, Code::Unavailable, "etcdserver: no leader");
+    let status = ok(server.maintenance().status(pb::StatusRequest {}).await);
+    assert_eq!(
+        (status.leader, status.errors),
+        (0, vec!["etcdserver: no leader".into()])
+    );
+}

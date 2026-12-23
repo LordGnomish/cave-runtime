@@ -3,6 +3,7 @@
 //! `Maintenance` and `Cluster`.
 
 use super::*;
+use cave_etcd::models::Member;
 
 /// The numbers are those of etcd 3.6.10 after the same requests.
 #[tokio::test]
@@ -46,6 +47,46 @@ async fn the_status_is_that_of_a_leader_of_one() {
     assert!(status.db_size_in_use > 0 && status.raft_index > 0);
     assert_eq!(status.errors, [""; 0]);
     assert!(!status.is_learner);
+}
+
+#[tokio::test]
+async fn the_members_are_those_of_the_cluster() {
+    let server = Server::new();
+    let member = |id: u64| Member {
+        id,
+        name: format!("node-{id}"),
+        peer_urls: vec![format!("https://192.0.2.{id}:6443")],
+        client_urls: vec![format!("https://192.0.2.{id}:2379")],
+        is_learner: false,
+    };
+    server.store.set_members(vec![member(1), member(2)], 2);
+    let list = pb::MemberListRequest { linearizable: true };
+    let found = ok(server.cluster().member_list(list).await);
+    assert_eq!(found.header.unwrap().member_id, 2);
+    let ids: Vec<_> = found.members.iter().map(|member| member.id).collect();
+    assert_eq!(ids, [1, 2]);
+    assert_eq!(found.members[1].name, "node-2");
+    assert_eq!(found.members[1].client_ur_ls, ["https://192.0.2.2:2379"]);
+    assert_eq!(found.members[1].peer_ur_ls, ["https://192.0.2.2:6443"]);
+
+    // Nobody hears that there is a member which there is not.
+    let fixed = "cave-etcd: the members are those the cluster was made with";
+    let add = pb::MemberAddRequest {
+        peer_ur_ls: vec!["https://192.0.2.3:6443".into()],
+        is_learner: true,
+    };
+    refused(
+        server.cluster().member_add(add).await,
+        Code::Unimplemented,
+        fixed,
+    );
+    let remove = pb::MemberRemoveRequest { id: 1 };
+    refused(
+        server.cluster().member_remove(remove).await,
+        Code::Unimplemented,
+        fixed,
+    );
+    assert_eq!(server.store.member_list().members.len(), 2);
 }
 
 #[tokio::test]

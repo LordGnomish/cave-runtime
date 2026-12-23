@@ -7,6 +7,23 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- etcd's own clients work: `router_with_bridge` has the gRPC services of etcd
+  v3.6.10 beside the HTTP routes. `CLIENTS.md` has the commands of `etcdctl` one
+  by one, and what is refused where writes go through Raft.
+  - Keys and values are any bytes.
+  - Ranges have a limit, an order and bounds for the revisions. Transactions
+    answer with what each operation did. Watches start at a revision, go on
+    until they are canceled and tell their progress. Leases are renewed over a
+    stream.
+  - `Maintenance` has the status, the alarms, the hash of the keys as etcd
+    computes it, and a snapshot in the format of etcd.
+  - The build takes `protoc`, as that of `cave-dns` does.
+- The keys and their history are kept as in etcd, for the HTTP routes too. What
+  a client sees: a transaction, a lease that ends and a delete are one revision,
+  and a delete of nothing is none; a compaction keeps what every key had in its
+  revision; a range at a revision that is still to come is refused with 400; a
+  store that was put back from a snapshot has nothing from before it.
+- The server chooses the number of a lease at random.
 - Signing in and permissions are those of etcd v3.6.10; `AUTH.md` has the rule
   of every route, the errors and what differs from etcd.
   - Authentication is enabled once there is a user `root` with the role `root`,

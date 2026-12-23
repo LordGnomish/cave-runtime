@@ -219,6 +219,29 @@ async fn the_progress_of_a_stream_is_behind_its_events() {
     assert_eq!(revision(&progress.header), 3);
 }
 
+/// One that wants it hears from time to time that nothing has happened.
+#[tokio::test]
+async fn a_quiet_watch_is_told_how_far_it_is() {
+    let mut server = Server::new();
+    let services = cave_etcd::grpc::Server::new(server.store.clone(), None);
+    server.routes = services.progress_every(Duration::from_millis(50)).routes();
+    let mut stream = Stream::open(&server, "").await;
+    let watch = |progress_notify| pb::WatchCreateRequest {
+        progress_notify,
+        ..below()
+    };
+    stream.create(watch(false)).await;
+    let id = stream.create(watch(true)).await.watch_id;
+    server.put("elsewhere", "1").await;
+    loop {
+        let progress = stream.next().await;
+        assert_eq!((progress.watch_id, progress.events.len()), (id, 0));
+        if revision(&progress.header) == 2 {
+            break;
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_answer_that_is_too_large_comes_in_parts() {
     let server = Server::new();
@@ -274,6 +297,36 @@ async fn a_watch_can_leave_out_puts_or_deletes() {
         (0, vec!["DELETE /a= ".into()])
     );
     assert!(stream.is_quiet().await);
+}
+
+/// Many changes, made while they are read: each comes once, in order.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_change_is_missed_and_none_comes_twice() {
+    let server = Server::new();
+    let mut stream = Stream::open(&server, "").await;
+    let store = server.store.clone();
+    let writer = std::thread::spawn(move || {
+        for n in 0..5000 {
+            let _ = store
+                .writer()
+                .kv_put(&put(format!("/{}", n % 7), n.to_string()));
+        }
+    });
+    let from_the_start = pb::WatchCreateRequest {
+        start_revision: 1,
+        ..below()
+    };
+    stream.create(from_the_start).await;
+    let mut seen = Vec::new();
+    while seen.len() < 5000 {
+        let answer = stream.next().await;
+        assert!(answer.events.len() <= 1000);
+        let kvs = answer.events.iter().filter_map(|event| event.kv.as_ref());
+        seen.extend(kvs.map(|kv| kv.mod_revision));
+        assert!(seen.last() <= Some(&revision(&answer.header)));
+    }
+    writer.join().unwrap();
+    assert!(seen.iter().copied().eq(2..5002));
 }
 
 /// The watches go on for a client that has said all it wants to say.
