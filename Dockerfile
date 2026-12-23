@@ -9,7 +9,7 @@
 
 FROM rust:1.97-alpine AS base
 # protoc for etcd-client; the rest for OpenSSL, which is linked into the program.
-RUN apk add --no-cache musl-dev openssl-dev openssl-libs-static pkgconf protobuf-dev protoc
+RUN apk add --no-cache mimalloc2 musl-dev openssl-dev openssl-libs-static pkgconf protobuf-dev protoc
 WORKDIR /build
 
 # The workspace without its code. It is the same after a change in the code, and
@@ -19,6 +19,9 @@ COPY . .
 RUN sh scripts/image_skeleton.sh . /skeleton
 
 FROM base AS builder
+# The threads of the compiler wait for each other in the malloc of musl. This one
+# is for the build alone: the program does not contain it.
+ENV LD_PRELOAD=/usr/lib/libmimalloc.so.2
 COPY --from=skeleton /skeleton ./
 RUN cargo build --release --locked -p cave-runtime --bin cave-runtime
 COPY . .
