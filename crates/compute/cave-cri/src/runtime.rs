@@ -668,18 +668,19 @@ impl Engine {
 
     async fn wait(&self, ready: &Ready, id: Uuid) -> CriResult<Container> {
         let exit = self.dir(id).join(files::EXIT);
-        let mut looks = 0u32;
+        let mut looked: Option<Instant> = None;
         loop {
             // The file is there soon after the end. Whether it still will be
             // is asked less often.
-            if exit.exists() || looks % 20 == 0 {
+            let often = Duration::from_millis(500);
+            if exit.exists() || looked.is_none_or(|at| at.elapsed() > often) {
                 let container = self.look(ready, &self.record(id)?, None).await?;
                 if container.status == ContainerStatus::Stopped {
                     return Ok(container);
                 }
+                looked = Some(Instant::now());
             }
-            looks = looks.wrapping_add(1);
-            tokio::time::sleep(Duration::from_millis(if looks < 40 { 10 } else { 50 })).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 

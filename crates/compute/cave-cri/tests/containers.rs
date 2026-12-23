@@ -531,6 +531,8 @@ async fn what_a_state_does_not_allow_is_an_error() {
     let script = "trap '' HUP; echo ready; while :; do sleep 0.05; done";
     let id = world.start(world.request(script), &image).await;
     world.until_line(id, "ready").await;
+    let restored = engine.restore(id, Path::new("/no/such/folder")).await;
+    assert!(matches!(restored, Err(CriError::InvalidState(_))));
     // `pause` works, and `resume` after it.
     assert_eq!(refused(id).await, "start");
     engine.pause(id).await.unwrap();

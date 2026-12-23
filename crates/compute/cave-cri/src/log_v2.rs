@@ -400,7 +400,7 @@ fn open_log(path: &Path) -> std::io::Result<OpenLog> {
     }
     let mut size = meta.len();
     // Whoever wrote before may have been cut off in the middle of a line.
-    let mut last = [b'\n'];
+    let mut last = *b"\n";
     if size > 0 && file.read_at(&mut last, size - 1)? == 1 && last != *b"\n" {
         file.write_all(b"\n")?;
         size += 1;
