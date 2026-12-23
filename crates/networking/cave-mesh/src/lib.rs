@@ -116,7 +116,12 @@ impl Default for MeshState {
 }
 
 impl MeshState {
+    /// # Panics
+    ///
+    /// If `CAVE_MESH_JWT_SECRET` is set and is no key
+    /// ([`AuthEngine::from_environment`]).
     pub fn new() -> Self {
+        let auth = AuthEngine::from_environment().unwrap_or_else(|reason| panic!("{reason}"));
         Self {
             registry: Arc::new(ServiceRegistry::new()),
             traffic: Arc::new(TrafficManager::new()),
@@ -125,7 +130,7 @@ impl MeshState {
             circuit: Arc::new(CircuitBreaker::new()),
             rate_limiter: Arc::new(RateLimiter::new()),
             mtls: Arc::new(MtlsManager::new()),
-            auth: Arc::new(AuthEngine::new("cave-mesh-dev-secret")),
+            auth: Arc::new(auth),
             telemetry_mgr: Arc::new(TelemetryManager::new()),
             multicluster: Arc::new(MultiClusterRegistry::new("local")),
             metrics: Arc::new(MeshMetrics::new()),

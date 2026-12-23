@@ -7,6 +7,17 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Presigned URLs are signed with the value of `CAVE_STORE_SECRET`, which has
+  at least 32 bytes: with a shorter one the server does not start, and the
+  message names the variable. Without it a store in memory, which is what
+  `cave-runtime` has, makes a new key at every start, and
+  `StoreState::open` keeps one in `s3-presign.key` in its folder, for its
+  owner only.
+- What an operator sees: a presigned URL from before the update is answered
+  with 403, and so is one from before a restart if the variable is not set.
+  Ask `/s3/presign` for a new one.
+- `StoreState::s3_secret_key` is a `cave_core::secret_key::SecretKey`.
+- The token that `/v3/auth/authenticate` answers with is random.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

@@ -19,6 +19,7 @@ pub mod s3;
 pub mod wal;
 
 use axum::Router;
+use cave_core::secret_key::{self, SecretKey};
 use etcd::auth::AuthManager;
 use etcd::cluster::ClusterManager;
 use std::path::PathBuf;
@@ -38,13 +39,24 @@ pub struct StoreState {
     /// Cluster manager (etcd cluster API)
     pub cluster: Arc<ClusterManager>,
     /// Secret key for presigned URL signing
-    pub s3_secret_key: String,
+    pub s3_secret_key: SecretKey,
 }
+
+/// The variable with the key for presigned URLs.
+const PRESIGN_VARIABLE: &str = "CAVE_STORE_SECRET";
+/// The file in the data folder that has it otherwise.
+const PRESIGN_FILE: &str = "s3-presign.key";
 
 impl StoreState {
     /// Open or create a store rooted at `data_dir`, replaying the WAL.
+    ///
+    /// Presigned URLs are signed with the value of `CAVE_STORE_SECRET`, or
+    /// else with the key in `data_dir`, which the first call makes.
     pub async fn open(data_dir: PathBuf) -> StoreResult<Arc<Self>> {
         std::fs::create_dir_all(&data_dir)?;
+        let (s3_secret_key, origin) =
+            secret_key::load(PRESIGN_VARIABLE, &data_dir.join(PRESIGN_FILE))?;
+        info!(from = %origin, "key for presigned URLs");
 
         // Read WAL entries for replay
         let existing_entries = wal::read_wal(&data_dir)?;
@@ -71,8 +83,7 @@ impl StoreState {
             s3: s3.clone(),
             auth: Arc::new(AuthManager::default()),
             cluster: Arc::new(ClusterManager::default()),
-            s3_secret_key: std::env::var("CAVE_STORE_SECRET")
-                .unwrap_or_else(|_| "cave-store-dev-secret-key".to_string()),
+            s3_secret_key,
         });
 
         // Spawn background tasks
@@ -85,8 +96,20 @@ impl StoreState {
         Ok(state)
     }
 
-    /// Create an in-memory store for testing (no WAL persistence).
+    /// Create a store that starts empty and is not opened again.
+    ///
+    /// Presigned URLs are signed with the value of `CAVE_STORE_SECRET`, or
+    /// else with a new key: like the objects they lead to, they are good for
+    /// as long as the process runs.
+    ///
+    /// # Panics
+    ///
+    /// If `CAVE_STORE_SECRET` is set and is no key, or the store has no place
+    /// for its files.
     pub fn in_memory() -> Arc<Self> {
+        let s3_secret_key = secret_key::from_environment(PRESIGN_VARIABLE)
+            .and_then(|key| key.map_or_else(SecretKey::random, Ok))
+            .unwrap_or_else(|reason| panic!("{reason}"));
         let data_dir =
             std::env::temp_dir().join(format!("cave-store-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&data_dir).unwrap();
@@ -100,7 +123,7 @@ impl StoreState {
             s3: Arc::new(s3::ObjectStore::new(s3_data, wal_arc)),
             auth: Arc::new(AuthManager::default()),
             cluster: Arc::new(ClusterManager::default()),
-            s3_secret_key: "test-secret".to_string(),
+            s3_secret_key,
         })
     }
 }

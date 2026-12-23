@@ -3,6 +3,7 @@
 //! etcd Auth API — user/role management and authentication.
 
 use crate::error::{StoreError, StoreResult};
+use cave_core::secret_key::SecretKey;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
@@ -253,8 +254,8 @@ impl AuthManager {
         if user.password_hash != hash_password(password) {
             return Err(StoreError::PermissionDenied);
         }
-        // Return a simple token (in prod, use JWT)
-        Ok(format!("token-{name}-{}", chrono::Utc::now().timestamp()))
+        // What etcd calls a simple token: it says nothing, and nobody guesses it.
+        Ok(SecretKey::random()?.as_str().to_owned())
     }
 }
 

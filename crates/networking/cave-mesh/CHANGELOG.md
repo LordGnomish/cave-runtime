@@ -7,6 +7,14 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The key for HS256 tokens is the value of `CAVE_MESH_JWT_SECRET`, which has
+  at least 32 bytes: with a shorter one the server does not start, and the
+  message names the variable. Without it the mesh accepts no token, and the
+  refusal says so.
+- What an operator sees: a workload with a `RequestAuthentication` refuses
+  every token until the variable is set to the key its issuer signs with.
+- `AuthEngine::default()` has no key, `AuthEngine::from_environment()` is
+  new, and the field `hmac_secret` is gone.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

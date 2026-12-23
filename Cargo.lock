@@ -1881,6 +1881,7 @@ name = "cave-mesh"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cave-core",
  "cave-db",
  "cave-kernel",
  "chrono",
