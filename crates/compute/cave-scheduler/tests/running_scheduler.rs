@@ -149,10 +149,13 @@ async fn the_reasons_are_counted_and_a_change_that_helps_brings_the_pod_back() {
         node("n3", "4", json!({"spec": {"unschedulable": true}})),
     );
     r.server.create("pods", pod("a", "2", json!({})));
-    r.waits_with("a", "0/3 nodes are available: 1 Insufficient cpu, 1 node(s) had untolerated taint(s), \
+    r.waits_with(
+        "a",
+        "0/3 nodes are available: 1 Insufficient cpu, 1 node(s) had untolerated taint(s), \
         1 node(s) were unschedulable. preemption: 0/3 nodes are available: \
-        3 Preemption is not helpful for scheduling.")
-        .await;
+        3 Preemption is not helpful for scheduling.",
+    )
+    .await;
     eventually("the event", || async {
         r.server
             .list("events")
@@ -321,8 +324,12 @@ async fn affinity_spread_ports_and_gates() {
     nodes.sort();
     assert_eq!(nodes, ["a1", "a2", "b1"]);
     r.server.create("pods", pod("port3", "1", port));
-    r.waits_with("port3", "0/3 nodes are available: 3 node(s) didn't have free ports for the requested pod ports. \
-        preemption: 0/3 nodes are available: 3 No preemption victims found for incoming pod.").await;
+    r.waits_with(
+        "port3",
+        "0/3 nodes are available: 3 node(s) didn't have free ports for the requested pod ports. \
+        preemption: 0/3 nodes are available: 3 No preemption victims found for incoming pod.",
+    )
+    .await;
     r.server.delete("pods", "default", "port1", None);
     let gone = r.server.get("pods", "default", "port1");
     assert!(gone.is_some(), "it has its grace period");
