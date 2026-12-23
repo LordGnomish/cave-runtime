@@ -667,6 +667,31 @@ async fn a_command_runs_in_the_container() {
     assert!(engine.exec(id, &request).await.is_err());
 }
 
+/// A command has ended when its first process has. What that left running can
+/// keep the output open for ever.
+#[tokio::test]
+async fn what_a_command_leaves_running_is_not_waited_for() {
+    let Some(world) = World::new("what_a_command_leaves_running_is_not_waited_for").await else {
+        return;
+    };
+    let engine = world.engine();
+    let image = world.shell().await;
+    let id = world.start(world.request("exec sleep 1000"), &image).await;
+
+    let request = exec(&["sh", "-c", "sleep 777 & echo done; exit 6"]);
+    let result = tokio::time::timeout(LONG / 2, engine.exec(id, &request)).await;
+
+    let result = result.expect("it is waited for").unwrap();
+    assert_eq!((result.exit_code, result.stdout.as_str()), (6, "done\n"));
+    // It goes on: nobody asked for its end.
+    let processes = engine.processes(id).await.unwrap().into_iter();
+    let left: Vec<_> = processes
+        .map(|p| p.command)
+        .filter(|c| c == "sleep 777")
+        .collect();
+    assert_eq!(left.len(), 1);
+}
+
 /// Whoever stops waiting, a probe that takes too long for example, does not
 /// leave the command behind.
 #[tokio::test]
@@ -680,7 +705,8 @@ async fn a_command_ends_when_nobody_waits_for_it_any_more() {
     let count = || async { engine.processes(id).await.unwrap().len() };
     assert_eq!(count().await, 1);
 
-    let request = exec(&["sleep", "777"]);
+    // With a process of its own that it waits for.
+    let request = exec(&["sh", "-c", "sleep 777; echo later"]);
     let result = tokio::time::timeout(Duration::from_secs(2), engine.exec(id, &request)).await;
 
     assert!(result.is_err(), "{result:?}");
