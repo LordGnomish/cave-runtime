@@ -402,6 +402,7 @@ pub async fn put_objects(client: &kube::Client) {
         ("docs", "www.example.com"),
         ("inner", "web.shop.svc.cluster.local"),
         ("gone", "missing.example.com"),
+        ("large", "big.example.com"),
         ("circle", "circle.shop.svc.cluster.local"),
     ] {
         let spec = json!({ "type": "ExternalName", "externalName": target });

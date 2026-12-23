@@ -190,7 +190,7 @@ restart. `clean_up` removes it, and so does a stop with `remove_at_stop`. A lock
 (`/run/cave-services.lock`) keeps a second program from changing the same table.
 
 With a thousand services, loading everything took a quarter of a second and one
-change a few milliseconds, on a machine with four cores.
+change less than a twentieth, on a machine with four cores.
 
 ### Next to a firewall
 

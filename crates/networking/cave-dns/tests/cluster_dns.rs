@@ -508,10 +508,15 @@ async fn an_external_name_leads_to_its_addresses() {
         line(&gone.answers[0]),
         "gone.shop.svc.cluster.local. 5 CNAME missing.example.com."
     );
+    // More than fits into a datagram, over the other name as well.
+    let big = dns.ask("large.shop.svc.cluster.local.", A).await;
+    assert!(big.truncation && !big.answers.is_empty());
+    let big = ask_tcp(dns.address, "large.shop.svc.cluster.local.", A).await;
+    assert_eq!((big.truncation, big.answers.len()), (false, 201));
     // A name that leads to itself ends somewhere.
     let circle = dns.ask("circle.shop.svc.cluster.local.", A).await;
     assert_eq!(circle.response_code, ResponseCode::ServFail);
-    assert_eq!(outside.seen().len(), 2);
+    assert_eq!(outside.seen().len(), 4);
 }
 
 #[tokio::test(flavor = "multi_thread")]

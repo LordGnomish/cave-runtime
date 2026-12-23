@@ -237,6 +237,7 @@ fn join(mut records: Records, message: Option<&[u8]>) -> Records {
         Some(mut message) => {
             // "The rcode of the last name" (RFC 6604 section 3).
             records.code = message.metadata.response_code.into();
+            records.cut = message.metadata.truncation;
             records.answers.append(&mut message.answers);
             let soa = |r: &Record| r.record_type() == hickory_proto::rr::RecordType::SOA;
             let authorities = std::mem::take(&mut message.authorities);

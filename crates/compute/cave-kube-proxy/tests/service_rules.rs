@@ -697,6 +697,14 @@ fn it_ends_and_starts_again_and_cleans_up() {
                 "{error:?}"
             );
 
+            // While it waits for the first one it can be told to stop.
+            let mut second = config(&net);
+            second.http_listen = None;
+            let brief = tokio::time::sleep(Duration::from_millis(100));
+            let waited = service_rules::run(client.clone(), second, brief);
+            let waited = tokio::time::timeout(5 * SECOND, waited).await;
+            assert!(waited.expect("it stops").is_ok());
+
             // The rules stay when it stops, and nobody notices.
             rules.stop().await;
             assert_eq!(net.list(TABLE).unwrap(), loaded);

@@ -92,7 +92,11 @@ pub async fn run(
     stop: impl Future<Output = ()> + Send,
 ) -> Result<(), Error> {
     config.check()?;
-    let nft = Nft::take(&config.lock_file, config.program_timeout).await?;
+    tokio::pin!(stop);
+    let nft = tokio::select! {
+        nft = Nft::take(&config.lock_file, config.program_timeout) => nft?,
+        () = &mut stop => return Ok(()),
+    };
     let shared = Arc::new(Shared::default());
     // Everything ends when the set goes away.
     let mut tasks = JoinSet::new();
@@ -126,7 +130,6 @@ pub async fn run(
         health: HealthPorts::default(),
     };
     let mut again = Instant::now() + config.check_every;
-    tokio::pin!(stop);
     loop {
         // Only here it stops, so a change of the rules is never half done.
         let is_news = tokio::select! {

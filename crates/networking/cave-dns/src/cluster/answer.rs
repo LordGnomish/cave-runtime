@@ -34,6 +34,8 @@ pub(super) struct Zone {
 pub(super) struct Records {
     pub(super) code: u16,
     authoritative: bool,
+    /// Something is missing that a question over TCP would bring.
+    pub(super) cut: bool,
     pub(super) answers: Vec<Record>,
     pub(super) authorities: Vec<Record>,
     additionals: Vec<Record>,
@@ -61,6 +63,7 @@ impl Records {
         let mut message = Message::new(question.id, MessageType::Response, OpCode::Query);
         message.metadata.response_code = self.code.into();
         message.metadata.authoritative = self.authoritative;
+        message.metadata.truncation = self.cut;
         message.metadata.recursion_desired = question.recursion_desired;
         message.metadata.recursion_available = true;
         message.metadata.checking_disabled = question.checking_disabled;
