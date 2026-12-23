@@ -89,20 +89,20 @@ jobs:
           cargo test $TESTS 2>&1 | tee user.log
       - name: As root
         if: ${{ !cancelled() }}
-        # cargo stays with the user, and starts each program of the tests with sudo.
+        # cargo stays with the user, and starts each program of the tests with
+        # sudo. That passes no variable on that is not named after it.
         run: |
           set -o pipefail
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" cargo test $TESTS 2>&1 | tee root.log
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo" cargo test $TESTS 2>&1 | tee root.log
       - name: Networks, as root
         if: ${{ !cancelled() }}
-        env:
-          # In cave-net what is left out for want of something is a failure.
-          CAVE_NET_TEST_ALL: "1"
+        # CAVE_NET_TEST_ALL: what cave-net leaves out for want of something is a
+        # failure.
         run: |
           set -o pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends conntrack containernetworking-plugins iptables nftables
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env CAVE_NET_TEST_ALL=1" \
             cargo test --locked --no-fail-fast -p cave-net -p cave-kube-proxy \
             --test pod_network --test service_rules -- --show-output 2>&1 | tee network.log
       - name: Report
