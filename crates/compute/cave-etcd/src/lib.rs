@@ -95,6 +95,8 @@ pub mod wal;
 pub mod watch_filters;
 
 #[cfg(test)]
+mod auth_tests;
+#[cfg(test)]
 mod parity_tests;
 
 use std::sync::Arc;
