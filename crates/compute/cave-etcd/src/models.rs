@@ -3,7 +3,30 @@
 //! Data models for the etcd-compatible key-value store.
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+// ── What a request may leave out ───────────────────────────────────────────
+//
+// etcd's requests are proto3 messages (`api/etcdserverpb/rpc.proto` and
+// `api/authpb/auth.proto` of etcd v3.6.10, Apache-2.0): a field that is left
+// out has the default value of its type. The request types below take the same
+// fields as optional, except where etcd refuses the default (a put without a
+// key, a new member without an address) and where taking it would do harm; the
+// field says so then.
+//
+// proto3's JSON knows a field by its name in the .proto file and by that name
+// in lowerCamelCase. An optional field under a name that is not known is not
+// missed, it is ignored, so the types know both names.
+
+/// Reads a field whose default value means "not set", as a limit of 0 is no
+/// limit and a lease of 0 no lease.
+fn unless_default<'de, D, T>(field: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default + PartialEq,
+{
+    Ok(Option::deserialize(field)?.filter(|value| *value != T::default()))
+}
 
 /// A versioned key-value pair.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,10 +63,16 @@ pub struct ResponseHeader {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RangeRequest {
     pub key: String,
+    /// The end of the range, which is not in it. `\0`: the range has no end.
+    #[serde(default, deserialize_with = "unless_default", alias = "rangeEnd")]
     pub range_end: Option<String>,
+    #[serde(default, deserialize_with = "unless_default")]
     pub limit: Option<u64>,
+    #[serde(default, deserialize_with = "unless_default")]
     pub revision: Option<u64>,
+    #[serde(default, alias = "keysOnly")]
     pub keys_only: bool,
+    #[serde(default, alias = "countOnly")]
     pub count_only: bool,
 }
 
@@ -60,8 +89,11 @@ pub struct RangeResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PutRequest {
     pub key: String,
+    #[serde(default)]
     pub value: String,
+    #[serde(default, deserialize_with = "unless_default")]
     pub lease: Option<i64>,
+    #[serde(default, alias = "prevKv")]
     pub prev_kv: bool,
 }
 
@@ -76,7 +108,10 @@ pub struct PutResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeleteRangeRequest {
     pub key: String,
+    /// The end of the range, which is not in it. `\0`: the range has no end.
+    #[serde(default, deserialize_with = "unless_default", alias = "rangeEnd")]
     pub range_end: Option<String>,
+    #[serde(default, alias = "prevKv")]
     pub prev_kv: bool,
 }
 
@@ -91,8 +126,11 @@ pub struct DeleteRangeResponse {
 /// Transaction (compare-and-swap).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TxnRequest {
+    #[serde(default)]
     pub compare: Vec<Compare>,
+    #[serde(default)]
     pub success: Vec<RequestOp>,
+    #[serde(default)]
     pub failure: Vec<RequestOp>,
 }
 
@@ -100,16 +138,20 @@ pub struct TxnRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Compare {
     pub key: String,
+    #[serde(default)]
     pub target: CompareTarget,
+    #[serde(default)]
     pub result: CompareResult,
     pub value: Option<String>,
     pub version: Option<u64>,
+    #[serde(alias = "modRevision")]
     pub mod_revision: Option<u64>,
 }
 
 /// The target of a comparison in a transaction.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub enum CompareTarget {
+    #[default]
     Version,
     Create,
     Mod,
@@ -117,8 +159,9 @@ pub enum CompareTarget {
 }
 
 /// The result of a comparison in a transaction.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub enum CompareResult {
+    #[default]
     Equal,
     Greater,
     Less,
@@ -143,9 +186,9 @@ pub struct TxnResponse {
 /// Lease grant request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LeaseGrantRequest {
-    #[serde(rename = "TTL")]
+    #[serde(rename = "TTL", default)]
     pub ttl: i64,
-    #[serde(rename = "ID")]
+    #[serde(rename = "ID", default, deserialize_with = "unless_default")]
     pub id: Option<i64>,
 }
 
@@ -198,10 +241,18 @@ pub struct Member {
 /// Request to create a watch stream.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchCreateRequest {
+    /// Required, although etcd takes a watch without one: etcd's clients put
+    /// this message into a `create_request`, which this server does not read
+    /// and would take for a watch without a key.
     pub key: String,
+    /// The end of the range, which is not in it. `\0`: the range has no end.
+    #[serde(default, deserialize_with = "unless_default", alias = "rangeEnd")]
     pub range_end: Option<String>,
+    #[serde(default, deserialize_with = "unless_default", alias = "startRevision")]
     pub start_revision: Option<u64>,
+    #[serde(default, alias = "progressNotify")]
     pub progress_notify: bool,
+    #[serde(default, alias = "prevKv")]
     pub prev_kv: bool,
 }
 
@@ -238,6 +289,7 @@ pub struct LeaseKeepAliveResponse {
 pub struct LeaseTTLRequest {
     #[serde(rename = "ID")]
     pub id: i64,
+    #[serde(default)]
     pub keys: bool,
 }
 
@@ -271,8 +323,9 @@ pub struct LeaseLeasesResponse {
 // ── Auth ───────────────────────────────────────────────────────────────────
 
 /// Permission type for auth operations.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PermType {
+    #[default]
     Read,
     Write,
     Readwrite,
@@ -281,8 +334,10 @@ pub enum PermType {
 /// Permission definition for a key range.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Permission {
+    #[serde(default, alias = "permType")]
     pub perm_type: PermType,
     pub key: String,
+    #[serde(alias = "rangeEnd")]
     pub range_end: Option<String>,
 }
 
@@ -331,6 +386,8 @@ pub struct AuthenticateResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthUserAddRequest {
     pub name: String,
+    /// Required, although etcd takes a user without one: it would be a user
+    /// whose password is the empty one.
     pub password: String,
 }
 
@@ -433,16 +490,18 @@ pub struct AuthRoleListResponse {
 // ── Maintenance extensions ─────────────────────────────────────────────────
 
 /// Type of alarm in the cluster.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub enum AlarmType {
+    #[default]
     None,
     Nospace,
     Corrupt,
 }
 
 /// Action to take on an alarm.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub enum AlarmAction {
+    #[default]
     Get,
     Activate,
     Deactivate,
@@ -451,8 +510,11 @@ pub enum AlarmAction {
 /// Request to get or set alarms.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlarmRequest {
+    #[serde(default)]
     pub action: AlarmAction,
+    #[serde(default, alias = "memberID")]
     pub member_id: u64,
+    #[serde(default)]
     pub alarm: AlarmType,
 }
 
@@ -498,7 +560,9 @@ pub struct SnapshotResponse {
 /// Request to add a new member to the cluster.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemberAddRequest {
+    #[serde(alias = "peerURLs")]
     pub peer_ur_ls: Vec<String>,
+    #[serde(default, alias = "isLearner")]
     pub is_learner: bool,
 }
 
@@ -529,6 +593,7 @@ pub struct MemberRemoveResponse {
 pub struct MemberUpdateRequest {
     #[serde(rename = "ID")]
     pub id: u64,
+    #[serde(default, alias = "peerURLs")]
     pub peer_ur_ls: Vec<String>,
 }
 
@@ -551,7 +616,11 @@ pub struct MemberListResponse {
 /// Request to compact the key-value store.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompactionRequest {
+    /// Required: at revision 0 there is nothing to drop, for etcd it is an
+    /// error once something was compacted, and here it would take the mark of
+    /// that compaction back.
     pub revision: u64,
+    #[serde(default)]
     pub physical: bool,
 }
 
@@ -628,6 +697,7 @@ pub struct AuthRoleGrantPermissionResponse {
 pub struct AuthRoleRevokePermissionRequest {
     pub role: String,
     pub key: String,
+    #[serde(alias = "rangeEnd")]
     pub range_end: Option<String>,
 }
 
