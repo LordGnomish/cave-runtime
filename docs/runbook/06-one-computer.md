@@ -170,6 +170,17 @@ To go back to a server without pods and keep the cluster, leave out
 
 ## What does not work yet
 
+- **Deployments, services and names.** The apiserver does not have all kinds of
+  objects yet that the controllers, the scheduler, the services and the names
+  read before they begin: `EndpointSlice`, `Lease`, `PodDisruptionBudget`,
+  `ControllerRevision`, `ReplicationController`, `CSINode` and `events.k8s.io`.
+  Until it has them, these four parts are `starting`, and the log and
+  `/api/controller-manager/status` name what is missing. A pod with the name of
+  the node in `spec.nodeName` runs already, with an address and `hostPort`s.
+- **`kubectl logs`.** The apiserver does not ask the kubelet yet. The logs are in
+  `kubelet/logs` in the data folder.
+- **Network policies.** The network can keep to them, and nobody tells it of them
+  yet: every connection is let through.
 - **One node.** Pods of other computers cannot be reached.
 - **Pods and the apiserver.** It is at 127.0.0.1 unless you say otherwise, and
   there is no service `kubernetes` that leads to it. A program in a pod that

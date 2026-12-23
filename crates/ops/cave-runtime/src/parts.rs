@@ -95,13 +95,26 @@ pub struct Run {
 
 impl Run {
     pub fn ready(&self) {
-        self.board
-            .change(self.name, |part| part.state = State::Ready);
+        self.say(State::Ready);
     }
 
     pub fn not_ready(&self, why: impl Into<String>) {
-        let state = State::Starting(why.into());
-        self.board.change(self.name, |part| part.state = state);
+        self.say(State::Starting(why.into()));
+    }
+
+    /// Notes how it is, and writes it to the log if that is new.
+    fn say(&self, state: State) {
+        self.board.change(self.name, |part| {
+            if part.state != state {
+                match &state {
+                    State::Starting(why) => {
+                        tracing::info!(part = self.name, "it is not ready: {why}");
+                    }
+                    _ => tracing::info!(part = self.name, "it is ready"),
+                }
+                part.state = state;
+            }
+        });
     }
 }
 
