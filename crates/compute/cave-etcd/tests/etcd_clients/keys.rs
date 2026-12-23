@@ -475,3 +475,90 @@ fn a_transaction_with_many_operations_is_looked_at_quickly() {
     let answer = ok(answer.expect("it does not take long"));
     assert_eq!(revision(&answer.header), 2);
 }
+
+/// What a transaction may answer with has an end. It is far behind everything
+/// there is, once.
+#[tokio::test]
+async fn a_transaction_has_a_largest_answer() {
+    let server = Server::new();
+    server.put("large", vec![b'x'; 1024 * 1024]).await;
+    let read = |many: usize| pb::TxnRequest {
+        success: vec![op(Op::RequestRange(one("large"))); many],
+        ..Default::default()
+    };
+    let done = ok(server.kv().txn(read(60)).await);
+    assert_eq!(done.responses.len(), 60);
+    let too_large = "etcdserver: request is too large";
+    let answer = server.kv().txn(read(70)).await;
+    refused(answer, Code::InvalidArgument, too_large);
+
+    // What it writes itself counts, and nothing of it is written then.
+    let mut ops = vec![op(Op::RequestPut(put("new", vec![b'y'; 1024 * 1024])))];
+    ops.extend(vec![op(Op::RequestRange(one("new"))); 70]);
+    let write = pb::TxnRequest {
+        success: ops,
+        ..Default::default()
+    };
+    refused(
+        server.kv().txn(write).await,
+        Code::InvalidArgument,
+        too_large,
+    );
+    assert!(server.get("new").await.is_none());
+
+    // The names alone are small.
+    let names = pb::RangeRequest {
+        keys_only: true,
+        ..one("large")
+    };
+    let names = pb::TxnRequest {
+        success: vec![op(Op::RequestRange(names)); 128],
+        ..Default::default()
+    };
+    ok(server.kv().txn(names).await);
+
+    // Everything there is can always be read once.
+    for n in 0..80 {
+        server.put(format!("k{n}"), vec![b'x'; 1024 * 1024]).await;
+    }
+    let whole = pb::TxnRequest {
+        success: vec![op(Op::RequestRange(all()))],
+        ..Default::default()
+    };
+    let done = ok(server.kv().txn(whole).await);
+    let Some(Done::ResponseRange(whole)) = &done.responses[0].response else {
+        panic!("a range is answered with a range");
+    };
+    assert_eq!(whole.kvs.len(), 81);
+}
+
+/// Comparing is reading too.
+#[tokio::test]
+async fn a_transaction_compares_so_much_at_most() {
+    let server = Server::new();
+    for n in 0..100_000 {
+        server
+            .store
+            .writer()
+            .kv_put(&put(format!("k{n}"), ""))
+            .unwrap();
+    }
+    let there = pb::Compare {
+        range_end: vec![0],
+        result: compare::CompareResult::Greater.into(),
+        target: compare::CompareTarget::Version.into(),
+        key: vec![0],
+        target_union: Some(compare::TargetUnion::Version(0)),
+    };
+    let ask = |many: usize| pb::TxnRequest {
+        compare: vec![there.clone(); many],
+        ..Default::default()
+    };
+    assert!(ok(server.kv().txn(ask(5)).await).succeeded);
+    let answer = server.kv().txn(ask(128)).await;
+    refused(
+        answer,
+        Code::InvalidArgument,
+        "etcdserver: request is too large",
+    );
+}

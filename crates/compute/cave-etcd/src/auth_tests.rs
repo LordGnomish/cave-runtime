@@ -1317,12 +1317,14 @@ proptest! {
             let before = server.0.current_revision();
             let answer = server.post(&foo, "kv/txn", json!({"success": parts})).await;
             // `checkIntervals` in key.go comes first. A transaction within does
-            // not know what those behind it delete.
+            // not know what those behind it delete, and a delete of all keys from
+            // one on (`\0`) does not count (`NewStringAffineInterval`).
             let changes_twice = ops.iter().enumerate().any(|(i, put)| {
                 put.kind == 1 && ops.iter().enumerate().any(|(j, other)| match other.kind {
                     0 => false,
                     1 => j != i && other.span.key == put.span.key,
-                    _ => other.span.has(put.span.key())
+                    _ => other.span.end != Some(0)
+                        && other.span.has(put.span.key())
                         && !(put.nested && other.nested && j > i),
                 })
             });
