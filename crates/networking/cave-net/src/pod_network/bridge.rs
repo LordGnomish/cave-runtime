@@ -2,6 +2,13 @@
 // Copyright 2026 Cave Runtime contributors
 //! The bridge of the node and the wires from it to the pods.
 //!
+//! A pod reaches only the node, which passes on what is for another pod: its
+//! frames have to be for the gateway (see `rules`), and broadcasts go to no
+//! other port. So every packet of a pod is a routed one, seen by the rules and
+//! by the tracking of connections of the node. The ports are not `isolated`,
+//! which looks like the same thing: with br_netfilter the kernel itself moves
+//! a packet for a mapped port from one port of the bridge to the other.
+//!
 //! The bridge learns nothing and guesses nothing: each port has one fixed
 //! hardware address, and a frame for an unknown address goes to no pod. So a
 //! pod gets the frames that are for it and broadcasts, not those of others.
@@ -287,7 +294,7 @@ impl Bridge {
         // Hairpin: with br_netfilter a pod that calls its own mapped port gets
         // the frame back through the port it came from.
         script.push_str(&format!(
-            "link set dev {port} type bridge_slave hairpin on flood off learning off\n"
+            "link set dev {port} type bridge_slave hairpin on flood off bcast_flood off mcast_flood off learning off\n"
         ));
         tools.ip(&script)?;
         tools.bridge(&format!("fdb replace {mac} dev {port} master static\n"))?;
@@ -304,13 +311,18 @@ impl Bridge {
                 } else {
                     ""
                 };
-                script.push_str(&format!("address add {address} dev {interface}{nodad}\n"));
+                script.push_str(&format!(
+                    "address add {address} dev {interface} noprefixroute{nodad}\n"
+                ));
             }
             if kernel_has_ipv6() {
                 script.push_str(&format!("link set dev {interface} addrgenmode eui64\n"));
             }
             script.push_str(&format!("link set dev {interface} up\n"));
+            // The other pods are not on this wire, they are behind the gateway.
             for gateway in &attachment.gateways {
+                let alone = IpNet::from(*gateway);
+                script.push_str(&format!("route add {alone} dev {interface}\n"));
                 script.push_str(&format!(
                     "route add default via {gateway} dev {interface}\n"
                 ));

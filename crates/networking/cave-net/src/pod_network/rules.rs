@@ -96,7 +96,7 @@ pub(crate) fn load(settings: &RuleSettings<'_>, attachments: &[Attachment]) -> S
         .collect();
     let mut text = unload(settings.bridge);
     routed(&mut text, settings, &attachments);
-    bridged(&mut text, settings.bridge, &attachments);
+    bridged(&mut text, settings, &attachments);
     text
 }
 
@@ -142,15 +142,16 @@ fn routed(text: &mut String, settings: &RuleSettings<'_>, attachments: &[&Attach
 		type nat hook postrouting priority srcnat; policy accept;
 ",
     );
-    for range in settings.ranges {
-        let family = family(range.is_ipv4());
-        // Both ends are on the bridge, so the answer would go straight to the
-        // client, from an address it has not asked. Through the node it comes
-        // back the way it went.
+    // A pod that calls its own mapped port would get a packet from itself.
+    for ip in attachments.iter().flat_map(|a| a.pod_ips()) {
+        let family = family(ip.is_ipv4());
         let _ = writeln!(
             text,
-            "		{family} saddr {range} {family} daddr {range} ct status dnat masquerade"
+            "		{family} saddr {ip} {family} daddr {ip} ct status dnat masquerade"
         );
+    }
+    for range in settings.ranges {
+        let family = family(range.is_ipv4());
         if !settings.masquerade {
             continue;
         }
@@ -164,7 +165,19 @@ fn routed(text: &mut String, settings: &RuleSettings<'_>, attachments: &[&Attach
             "		{family} saddr {range} {family} daddr != {range} oifname != \"{bridge}\" masquerade"
         );
     }
-    text.push_str("	}\n}\n");
+    // Every packet between pods leaves by the interface it came in by, and the
+    // kernel would tell the sender to go there directly.
+    let _ = write!(
+        text,
+        "	}}
+	chain redirects {{
+		type filter hook output priority 0; policy accept;
+		oifname \"{bridge}\" icmp type redirect drop
+		oifname \"{bridge}\" icmpv6 type nd-redirect drop
+	}}
+}}
+"
+    );
 }
 
 fn port_rules(text: &mut String, attachment: &Attachment, ip: IpAddr) {
@@ -188,9 +201,12 @@ fn port_rules(text: &mut String, attachment: &Attachment, ip: IpAddr) {
     }
 }
 
-/// What a pod may put on the bridge: frames from its own hardware address,
-/// with its own addresses. Other frames of the node are not looked at.
-fn bridged(text: &mut String, bridge: &str, attachments: &[&Attachment]) {
+/// What a pod may put on the bridge: frames for the gateway and questions to
+/// all, from its own hardware address, with its own addresses. Other frames of the node are not looked at.
+fn bridged(text: &mut String, settings: &RuleSettings<'_>, attachments: &[&Attachment]) {
+    let bridge = settings.bridge;
+    let gateways: Vec<IpAddr> = settings.ranges.iter().map(Range::gateway).collect();
+    let gateway = hardware_address(&gateways);
     let mut hardware = Vec::new();
     let mut ipv4 = Vec::new();
     let mut ipv6 = Vec::new();
@@ -215,6 +231,7 @@ fn bridged(text: &mut String, bridge: &str, attachments: &[&Attachment]) {
 		type filter hook prerouting priority -300; policy accept;
 		iifname != \"{}*\" accept
 		iifname . ether saddr != @hardware drop
+		ether daddr != {{ {gateway}, ff:ff:ff:ff:ff:ff, 33:33:00:00:00:00-33:33:ff:ff:ff:ff }} drop
 		ether type arp iifname . arp saddr ip @ipv4 iifname . arp saddr ether @hardware accept
 		ether type ip iifname . ip saddr @ipv4 accept
 		icmpv6 type nd-router-advert drop

@@ -244,8 +244,8 @@ async fn a_pod_sends_only_from_its_own_addresses(node: &Node, family: Family) {
 
     // An address nobody gave to it.
     let (extra, prefix) = match family {
-        Family::V4 => ("10.77.0.200", 24),
-        Family::V6 => ("fd77::200", 64),
+        Family::V4 => ("10.77.0.200", 32),
+        Family::V6 => ("fd77::200", 128),
     };
     let with_prefix = format!("{extra}/{prefix}");
     let mut add = vec!["-n", "a", "addr", "add", &with_prefix, "dev", "eth0"];

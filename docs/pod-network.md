@@ -95,10 +95,10 @@ and leaves it as it is. One process at a time can have the folder.
 
 ### Between pods
 
-Pods reach each other directly over the bridge. The bridge knows the one
-hardware address of each pod and learns no others, so a pod gets the frames for
-itself and broadcasts, not what others send each other. A pod can only send
-from the addresses it was given.
+A pod reaches only the node, and the node passes on what is for another pod. So
+the rules for routed packets see everything pods send each other, and no pod
+gets frames of others, not even broadcasts. A pod can only send from the
+addresses it was given.
 
 ### To the outside and from there
 
@@ -107,17 +107,15 @@ networks that see the address of the pod. The MTU is that of the interface with
 the default route, unless `mtu` is set.
 
 A mapped port works from outside, from the node, from other pods and from the
-pod itself. From outside, the pod sees the true address of the client; a pod of
-the same node appears as the gateway. A mapped port goes before a program on the
-node that listens on the same port.
+pod itself. The pod sees the true address of the client. A mapped port goes
+before a program on the node that listens on the same port.
 
 ### Next to a firewall
 
 A packet has to pass the rules of everybody. When another program drops
 forwarded packets by default, as Docker does, rules of ours cannot let them
 through. Then pods do not reach the outside, mapped ports are not reached from
-there, and with the kernel module `br_netfilter`, which Docker loads, pods do
-not reach each other either. `warnings` names such a chain if it is in nftables,
+there, and pods do not reach each other either. `warnings` names such a chain if it is in nftables,
 which includes `iptables-nft`; it does not see rules of `iptables-legacy`. The
 operator lets the bridge through, for example with Docker:
 
