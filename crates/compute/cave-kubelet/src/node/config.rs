@@ -8,7 +8,7 @@ use super::images::ImageLimits;
 use super::runtime::{LoopbackOnly, PodNetwork};
 use super::server::ServerConfig;
 use cave_cri::models::LogConfig;
-use cave_cri::runtime::EngineOptions;
+use cave_cri::runtime::{ContainerEngine, EngineOptions};
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,9 @@ pub struct NodeConfig {
     /// Where containers and images are, and the program that is their
     /// monitor.
     pub engine: EngineOptions,
+    /// The engine for that folder, if this program has it already: there can
+    /// be only one. `None` to make it.
+    pub shared_engine: Option<ContainerEngine>,
     /// The cgroup above those of all pods.
     pub cgroup_root: String,
     pub network: Arc<dyn PodNetwork>,
@@ -75,6 +78,7 @@ impl NodeConfig {
                 run_dir: root.join("run"),
                 monitor: "/proc/self/exe".into(),
             },
+            shared_engine: None,
             cgroup_root: "/kubepods".into(),
             network: Arc::new(LoopbackOnly),
             host_ips: vec![],

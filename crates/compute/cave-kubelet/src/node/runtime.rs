@@ -180,8 +180,14 @@ pub struct CriRuntime {
 
 impl CriRuntime {
     pub fn new(options: EngineOptions) -> Self {
+        Self::with_engine(ContainerEngine::new(options.clone()), options)
+    }
+
+    /// The same with an engine that was made with `options` already. There
+    /// can be only one for a folder.
+    pub fn with_engine(engine: ContainerEngine, options: EngineOptions) -> Self {
         Self {
-            engine: ContainerEngine::new(options.clone()),
+            engine,
             sandboxes: PodSandboxes::new(options),
             version: tokio::sync::OnceCell::new(),
         }

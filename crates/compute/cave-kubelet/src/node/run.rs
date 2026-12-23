@@ -46,8 +46,12 @@ pub async fn run(
     let cluster = ApiCluster::new(client.clone(), &config.node_name);
     let parts = Parts {
         clock: Clock::of_computer(),
-        runtime: Arc::new(CriRuntime::new(config.engine.clone())),
-        images: Arc::new(Images::new(config.engine.root.join("images"))),
+        runtime: Arc::new(match config.shared_engine.clone() {
+            Some(engine) => CriRuntime::with_engine(engine, config.engine.clone()),
+            None => CriRuntime::new(config.engine.clone()),
+        }),
+        // Apart from those of others: what is not needed here is removed.
+        images: Arc::new(Images::new(config.root.join("images"))),
         network: config.network.clone(),
         cluster,
         config: Arc::new(config),

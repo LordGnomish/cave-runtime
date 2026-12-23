@@ -102,7 +102,8 @@ that lost their parent. It does not appear in the help and is not for people.
 | `pods/<uid>/volumes` | Its volumes. Secrets are in memory only. |
 | `logs/<namespace>_<name>_<uid>/<container>` | A log for each start, `0.log` and so on. |
 | `run/sandboxes/<id>` | The namespaces, and `/dev/shm`. |
-| `containers` | Images, layers and containers, see [Containers](containers.md). |
+| `images` | What was pulled. |
+| `containers` | Layers and containers, see [Containers](containers.md). |
 | `pki` | The certificate the kubelet makes for its port if it is given none. |
 
 Before anything of a pod is deleted everything in its folder is unmounted. If
