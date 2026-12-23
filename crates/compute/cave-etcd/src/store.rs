@@ -4385,6 +4385,22 @@ mod tests {
         assert!(after > before, "keepalive must advance granted_at");
     }
 
+    /// A computer without a clock of its own gets the time after the start.
+    #[test]
+    fn a_clock_that_is_set_does_not_end_a_lease() {
+        let store = KvStore::new();
+        let lease = store.lease_grant(&LeaseGrantRequest {
+            ttl: 60,
+            id: Some(7),
+        });
+        // The clock was years behind when it was granted.
+        let years = chrono::Duration::days(1000);
+        store.leases.get_mut(&lease.id).unwrap().granted_at -= years;
+        store.expire_leases();
+        let ask = LeaseTTLRequest { id: 7, keys: false };
+        assert!(store.lease_timetolive(&ask).unwrap().ttl > 50);
+    }
+
     /// The time of a lease is over, and before it is ended a client renews it:
     /// what the client was told counts.
     #[test]

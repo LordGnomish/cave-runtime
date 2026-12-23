@@ -729,7 +729,7 @@ async fn a_transaction_is_permitted_as_a_whole() {
         txn(compare("c"), vec![put("s")], vec![get("x")]),
         txn(compare("c"), vec![put("s"), get("x")], vec![]),
         txn(compare("c"), vec![put("s"), delete("x", "")], vec![]),
-        txn(compare("c"), vec![put("s"), delete("s", "z")], vec![]),
+        txn(compare("c"), vec![put("s"), delete("t", "z")], vec![]),
         txn(compare("c"), vec![put("s"), put("c")], vec![]),
     ] {
         refused(server.post(&foo, "kv/txn", request.clone()).await, DENIED);
@@ -1316,6 +1316,21 @@ proptest! {
             }
             let before = server.0.current_revision();
             let answer = server.post(&foo, "kv/txn", json!({"success": parts})).await;
+            // `checkIntervals` in key.go comes first. A transaction within does
+            // not know what those behind it delete.
+            let changes_twice = ops.iter().enumerate().any(|(i, put)| {
+                put.kind == 1 && ops.iter().enumerate().any(|(j, other)| match other.kind {
+                    0 => false,
+                    1 => j != i && other.span.key == put.span.key,
+                    _ => other.span.has(put.span.key())
+                        && !(put.nested && other.nested && j > i),
+                })
+            });
+            if changes_twice {
+                refused(answer, (400, 3, "etcdserver: duplicate key given in txn request"));
+                assert_eq!(server.0.current_revision(), before);
+                return;
+            }
             assert_eq!(answer.0 == StatusCode::OK, all, "{ops:?} {held:?}");
             if !all {
                 refused(answer, DENIED);
@@ -1602,8 +1617,7 @@ fn raw(key: &[u8], end: Option<&[u8]>) -> Value {
     keys
 }
 
-/// A range that begins where no text does begins with the first text behind
-/// that. Keys are text here, so one that is none cannot be named alone.
+/// Keys are bytes, and so are the limits of a range.
 #[tokio::test]
 async fn the_start_of_a_range_may_be_no_text() {
     let server = Server::guarded().await;
@@ -1630,9 +1644,12 @@ async fn the_start_of_a_range_may_be_no_text() {
         json!({"name": "role-test", "perm": perm})
     };
     for (key, end) in [(&[0xfe][..], Some(&[0xff][..])), (&[0xfe], None)] {
-        let answer = server.admin(&root, "role/grant", grant(raw(key, end)));
-        let (status, _) = answer.await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{key:?}");
+        let mut keys = raw(key, end);
+        ok(server.admin(&root, "role/grant", grant(keys.clone())).await);
+        ok(server.post(&foo, "kv/range", keys.clone()).await);
+        refused(server.get(&foo, "\u{ff5e}", "").await, DENIED);
+        keys["role"] = json!("role-test");
+        ok(server.admin(&root, "role/revoke", keys).await);
     }
     ok(server
         .admin(&root, "role/grant", grant(raw(&[0xd0], Some(&[0xd1]))))
@@ -2061,4 +2078,81 @@ async fn a_lease_has_a_shortest_time() {
         let left = ok(server.on_lease(NOBODY, "timetolive", id).await);
         assert_eq!(left["grantedTTL"].as_i64(), Some(granted));
     }
+}
+
+/// Between `п` and the first text behind its prefix there can be other keys.
+#[tokio::test]
+async fn a_range_ends_where_the_client_says() {
+    let server = Server::guarded().await;
+    let (root, foo) = (server.root().await, server.foo().await);
+    let end = [0xd0, 0xc0];
+    let behind = [0xd0, 0xc1, b'x'];
+    for key in ["п".as_bytes(), &behind] {
+        let put = json!({"key": b64::encode(key), "value": b64::encode(&[0xff])});
+        ok(server.post(&root, "kv/put", put).await);
+    }
+    let grant = json!({"name": "role-test", "perm": {
+        "permType": "READWRITE", "key": b("п"), "range_end": b64::encode(&end)}});
+    ok(server.admin(&root, "role/grant", grant).await);
+    let key = |key: &[u8]| raw(key, None);
+    ok(server.post(&foo, "kv/range", key("п".as_bytes())).await);
+    refused(server.post(&foo, "kv/range", key(&behind)).await, DENIED);
+    // Users and roles are the same after a restart.
+    let saved = server.0.auth_snapshot().unwrap();
+    let saved = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+    server.0.restore_auth(saved).unwrap();
+    let foo = server.foo().await;
+    let range = raw("п".as_bytes(), Some(&end));
+    let deleted = ok(server.post(&foo, "kv/deleterange", range).await);
+    assert_eq!(deleted["deleted"], 1);
+    let root = server.root().await;
+    let left = ok(server.post(&root, "kv/range", key(&behind)).await);
+    assert_eq!(left["count"], 1);
+    let kv = &left["kvs"][0];
+    let bytes = |value: &Value| -> Vec<u8> { serde_json::from_value(value.clone()).unwrap() };
+    assert_eq!(bytes(&kv["value"]), b64::encode(&[0xff]).into_bytes());
+}
+
+/// `checkTxnRequest` and `checkIntervals` in etcd's key.go.
+#[tokio::test]
+async fn a_transaction_changes_a_key_once() {
+    let server = Server::new();
+    let put = |key: &str| json!({"Put": {"key": b(key), "value": b("x")}});
+    let txn = |ops: Vec<Value>| json!({"compare": [], "success": ops, "failure": []});
+    let twice = server
+        .post(NOBODY, "kv/txn", txn(vec![put("k"), put("k")]))
+        .await;
+    let text = "etcdserver: duplicate key given in txn request";
+    refused(twice, (400, 3, text));
+    let many = (0..129).map(|n| put(&n.to_string())).collect();
+    let many = server.post(NOBODY, "kv/txn", txn(many)).await;
+    let text = "etcdserver: too many operations in txn request";
+    refused(many, (400, 3, text));
+    assert_eq!(server.0.current_revision(), 1);
+    ok(server
+        .post(NOBODY, "kv/txn", txn(vec![put("k"), put("l")]))
+        .await);
+}
+
+/// One node that did it alone would have other keys than the rest.
+#[tokio::test]
+async fn what_raft_does_not_carry_is_refused() {
+    let server = Server::new();
+    let bridge = Arc::new(RecordingBridge::leader());
+    let put = json!({"Put": {"key": b("k"), "value": b("x")}});
+    let no_text = json!({"key": b64::encode(&[0xff]), "value": ""});
+    let end = json!({"key": b("a"), "range_end": b64::encode(&[0xff])});
+    for (path, body) in [
+        ("kv/txn", json!({ "success": [put] })),
+        ("lease/grant", json!({"TTL": 60})),
+        ("lease/revoke", json!({"ID": 1})),
+        ("kv/put", no_text),
+        ("kv/deleterange", end),
+    ] {
+        let (status, _) = server.bridged(&bridge, NOBODY, path, body).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}");
+    }
+    assert_eq!(bridge.propose_count.load(Ordering::Relaxed), 0);
+    assert_eq!(server.0.current_revision(), 1);
+    assert!(server.0.lease_leases().leases.is_empty());
 }
