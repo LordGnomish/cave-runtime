@@ -135,6 +135,7 @@ impl People {
         let folder = folder.to_owned();
         let keeper = Arc::new(apart(move || Keeper::in_folder(&folder)).await?);
         let passwords = Passwords::new(keeper.clone(), Cost::default());
+        let passwords = passwords.map_err(PeopleError::Password)?;
         let people = Self {
             maker: Maker::beside(&passwords),
             passwords,

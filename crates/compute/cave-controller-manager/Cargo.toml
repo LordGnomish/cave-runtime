@@ -22,6 +22,26 @@ cave-kernel = { path = "../../core/cave-kernel" }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 tokio-util = { workspace = true }
+# The running controllers: the client layer they share with the scheduler, and
+# the types of Kubernetes.
+cave-scheduler = { path = "../cave-scheduler" }
+kube = { workspace = true }
+k8s-openapi = { workspace = true }
+futures = { workspace = true }
+tracing = { workspace = true }
+rand = { workspace = true }
+# The time zones of CronJobs, also on a machine that has no zoneinfo. The
+# crate itself is there already as a dependency of k8s-openapi.
+jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 
 [dev-dependencies]
 proptest = "1"
+# The server in tests/common of cave-scheduler, which the tests here share.
+axum = { workspace = true }
+uuid = { workspace = true }
+# A process that has two TLS providers wants one named before its first client.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rcgen = { version = "0.13", features = ["pem"] }
+tempfile = "3"
+base64 = "0.22"
+serde_yaml = { workspace = true }

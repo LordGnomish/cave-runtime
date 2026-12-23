@@ -13,6 +13,7 @@ mod cluster;
 mod config;
 mod flows;
 mod health;
+mod http;
 mod nft;
 mod plan;
 mod run;
@@ -43,6 +44,8 @@ pub enum ServiceRulesError {
     Start { source: std::io::Error },
     #[error("nft did not end within {after:?}")]
     Timeout { after: Duration },
+    #[error("a part of the program ended; see the log")]
+    Ended,
     #[error("nft refused the rules: {message}")]
     Refused { message: String },
     #[error("cannot listen on {address}: {source}")]

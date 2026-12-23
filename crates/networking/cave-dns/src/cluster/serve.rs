@@ -4,14 +4,12 @@
 
 use super::answer::{Decision, Records, Zone};
 use super::config::{ClusterDnsConfig, Limits};
+use super::http::{ROOM, serve, state};
 use super::names::Names;
 use super::outside::Outside;
 use super::places::{Place, Places};
 use super::wire::{NoQuestion, Question, read_question};
 use super::{ClusterDnsError, watch};
-use axum::Router;
-use axum::http::StatusCode;
-use axum::routing::get;
 use hickory_proto::op::{Message, ResponseCode};
 use hickory_proto::rr::{Name, Record};
 use std::net::SocketAddr;
@@ -23,7 +21,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 /// No question is as long as this. Longer datagrams are cut by the kernel
 /// and refused.
@@ -40,6 +38,8 @@ struct Server {
     limits: Limits,
     connections: Arc<Places>,
     questions: Arc<Places>,
+    /// The bytes of answers that wait for their clients.
+    waiting: Arc<Places>,
 }
 
 /// The server with its sockets open.
@@ -87,6 +87,7 @@ impl ClusterDns {
             outside: Outside::new(&config, addresses.clone()),
             connections: Places::new(limits.connections, limits.connections_of_a_client),
             questions: Places::new(limits.questions, limits.questions_of_a_client),
+            waiting: Places::new(limits.waiting_bytes, limits.waiting_bytes_of_a_client),
             limits,
         };
         Ok(Self {
@@ -115,18 +116,51 @@ impl ClusterDns {
         // Everything ends when the set goes away.
         let mut tasks = JoinSet::new();
         watch::follow_all(&mut tasks, &client, &self.server.names);
+        let mut sockets = Vec::new();
         for (udp, tcp) in self.sockets {
-            tasks.spawn(serve_udp(Arc::clone(&self.server), Arc::new(udp)));
+            let udp = Arc::new(udp);
+            sockets.push(Arc::clone(&udp));
+            tasks.spawn(serve_udp(Arc::clone(&self.server), udp));
             tasks.spawn(serve_tcp(Arc::clone(&self.server), tcp));
         }
         if let Some(listener) = self.http {
-            tasks.spawn(serve_http(Arc::clone(&self.server), listener));
+            let server = Arc::clone(&self.server);
+            tasks.spawn(serve(
+                listener,
+                Arc::new(Semaphore::new(ROOM)),
+                move |path| {
+                    state(
+                        path,
+                        server.is_ready(),
+                        "waiting for the objects of the cluster",
+                    )
+                },
+            ));
         }
         info!(addresses = ?self.addresses, "answering questions about the cluster");
-        stop.await;
-        // The ports are free when this function returns.
+        let end = stopped(stop, &mut tasks).await;
         tasks.shutdown().await;
-        Ok(())
+        // The ports are free when this function returns: questions that wait
+        // have the socket until their tasks are gone, a moment later.
+        while sockets.iter().any(|socket| Arc::strong_count(socket) > 1) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        end
+    }
+}
+
+/// Waits until `stop` is done, or until one of the tasks ends, which none
+/// does by itself.
+async fn stopped(
+    stop: impl Future<Output = ()>,
+    tasks: &mut JoinSet<()>,
+) -> Result<(), ClusterDnsError> {
+    tokio::select! {
+        () = stop => Ok(()),
+        Some(end) = tasks.join_next() => {
+            error!(?end, "a part of the server ended");
+            Err(ClusterDnsError::Ended)
+        }
     }
 }
 
@@ -158,6 +192,14 @@ struct Asking {
     found: Option<(Records, Question)>,
     limit: usize,
     _place: Place,
+}
+
+impl Asking {
+    fn client_question(&self) -> &Question {
+        self.found
+            .as_ref()
+            .map_or(&self.question, |(_, question)| question)
+    }
 }
 
 impl Server {
@@ -264,6 +306,12 @@ impl Question {
     }
 }
 
+/// An answer that waits for its client. The place is for its bytes.
+struct Waiting {
+    bytes: Vec<u8>,
+    place: Option<Place>,
+}
+
 async fn serve_udp(server: Arc<Server>, socket: Arc<UdpSocket>) {
     let mut buffer = vec![0; LONGEST_QUESTION];
     let mut waiting = JoinSet::new();
@@ -327,18 +375,23 @@ async fn serve_connection(server: Arc<Server>, stream: TcpStream, client: Socket
         // The client does not take its answers.
         () = &mut writing => {}
         // No more questions; those on their way are still answered.
-        _waiting = reading => writing.await,
+        waiting = reading => {
+            if waiting.is_some() {
+                writing.await;
+            }
+        }
     }
 }
 
-/// Returns the questions that are still worked on.
+/// Returns the questions that are still worked on. Nothing when the client
+/// leaves too many answers lying, and the connection has to end.
 async fn read_questions(
     server: Arc<Server>,
     mut reader: OwnedReadHalf,
     client: SocketAddr,
     idle: Duration,
-    answers: mpsc::Sender<Vec<u8>>,
-) -> JoinSet<()> {
+    answers: mpsc::Sender<Waiting>,
+) -> Option<JoinSet<()>> {
     let mut waiting = JoinSet::new();
     let at_a_time = Arc::new(Semaphore::new(AT_A_TIME));
     while let Ok(Some(message)) = timeout(idle, read_message(&mut reader)).await {
@@ -349,7 +402,8 @@ async fn read_questions(
                 // After a message that cannot be read the next one is not
                 // to be trusted either.
                 let broken = bytes[3] & 0x0f == ResponseCode::FormErr.low();
-                if answers.send(bytes).await.is_err() || broken {
+                let place = Some(server.waiting.take_many(client.ip(), bytes.len())?);
+                if answers.send(Waiting { bytes, place }).await.is_err() || broken {
                     break;
                 }
             }
@@ -359,14 +413,18 @@ async fn read_questions(
                 };
                 let (server, answers) = (Arc::clone(&server), answers.clone());
                 waiting.spawn(async move {
+                    let refusal = asking.client_question().failure(ResponseCode::ServFail);
                     let bytes = server.ask(asking).await;
-                    drop(answers.send(bytes).await);
+                    let place = server.waiting.take_many(client.ip(), bytes.len());
+                    // The refusal is small and needs no place.
+                    let bytes = if place.is_some() { bytes } else { refusal };
+                    drop(answers.send(Waiting { bytes, place }).await);
                     drop(turn);
                 });
             }
         }
     }
-    waiting
+    Some(waiting)
 }
 
 async fn read_message(reader: &mut OwnedReadHalf) -> Option<Vec<u8>> {
@@ -381,33 +439,30 @@ async fn read_message(reader: &mut OwnedReadHalf) -> Option<Vec<u8>> {
 
 async fn write_answers(
     mut writer: OwnedWriteHalf,
-    mut answers: mpsc::Receiver<Vec<u8>>,
+    mut answers: mpsc::Receiver<Waiting>,
     idle: Duration,
 ) {
-    while let Some(answer) = answers.recv().await {
-        let mut bytes = (answer.len() as u16).to_be_bytes().to_vec();
-        bytes.extend_from_slice(&answer);
+    while let Some(Waiting { mut bytes, place }) = answers.recv().await {
+        let length = (bytes.len() as u16).to_be_bytes();
+        bytes.splice(..0, length);
         if !matches!(timeout(idle, writer.write_all(&bytes)).await, Ok(Ok(()))) {
             return;
         }
+        drop(place);
     }
 }
 
-async fn serve_http(server: Arc<Server>, listener: TcpListener) {
-    let ready = move || async move {
-        if server.is_ready() {
-            (StatusCode::OK, "OK")
-        } else {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "waiting for the objects of the cluster",
-            )
-        }
-    };
-    let app = Router::new()
-        .route("/ready", get(ready))
-        .route("/health", get(|| async { "OK" }));
-    if let Err(error) = axum::serve(listener, app).await {
-        warn!(%error, "no more answers over HTTP");
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_end_of_a_task_is_noticed() {
+        let mut tasks = JoinSet::new();
+        tasks.spawn(std::future::pending::<()>());
+        assert!(stopped(std::future::ready(()), &mut tasks).await.is_ok());
+        tasks.spawn(async { panic!("a part of the server ends") });
+        let end = stopped(std::future::pending(), &mut tasks).await;
+        assert!(matches!(end, Err(ClusterDnsError::Ended)), "{end:?}");
     }
 }

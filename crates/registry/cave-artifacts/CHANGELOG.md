@@ -10,6 +10,8 @@ the runtime hits `v1.0`.
 - What is asked for by the name of a repository is what that one has: a layer
   is read and deleted where it was pushed or mounted, an upload goes on where it
   was begun, and the referrers are those of the repository.
+- `integrations::auth::HarborAuthBridge::may_for_context` keeps to what is on
+  a limited personal token, also where the bindings of its owner decide.
 - The registry writes a layer to a file while it comes in, and sends it from
   there. A layer has up to
   10 GiB, however many requests it comes in, and a manifest up to 4 MiB; for
