@@ -6,7 +6,7 @@
 //! All responses use Kong-compatible JSON format.
 
 use crate::models::*;
-use crate::plugins::check_config;
+use crate::plugins::{NAMES, check_config, is_for_all_consumers};
 use crate::store::SharedStore;
 use axum::{
     Json, Router,
@@ -817,14 +817,18 @@ async fn create_key_auth(
     let cred = KeyAuthCredential {
         id: Uuid::new_v4(),
         consumer_id: consumer.id,
-        key: key.clone(),
+        key,
         tags: body.tags.unwrap_or_default(),
         ttl: body.ttl,
         created_at: Utc::now(),
     };
 
-    store.key_auth.insert(cred.id, cred.clone());
-    store.key_auth_idx.insert(key, cred.id);
+    if cred.key.is_empty() {
+        return bad_request("the key is empty");
+    }
+    if !store.insert_key_auth_credential(cred.clone()) {
+        return conflict("another credential has this key");
+    }
 
     (
         StatusCode::CREATED,
@@ -837,8 +841,7 @@ async fn delete_key_auth(
     State(store): State<AdminState>,
     Path((_, cred_id)): Path<(String, Uuid)>,
 ) -> impl IntoResponse {
-    if let Some((_, cred)) = store.key_auth.remove(&cred_id) {
-        store.key_auth_idx.remove(&cred.key);
+    if store.delete_key_auth_credential(&cred_id) {
         StatusCode::NO_CONTENT.into_response()
     } else {
         not_found("key-auth credential")
@@ -913,8 +916,7 @@ async fn create_jwt(
         );
     }
     if !store.insert_jwt_credential(cred.clone()) {
-        let message = json!({"message": "another credential has this key"});
-        return (StatusCode::CONFLICT, Json(message)).into_response();
+        return conflict("another credential has this key");
     }
 
     (
@@ -973,17 +975,23 @@ async fn create_basic_auth(
         None => return not_found("consumer"),
     };
 
-    let cred = BasicAuthCredential {
+    let mut cred = BasicAuthCredential {
         id: Uuid::new_v4(),
         consumer_id: consumer.id,
-        username: body.username.clone(),
-        password: body.password, // store plain; real impl would bcrypt
+        username: body.username,
+        password: crate::plugins::basic_auth::hash(&body.password),
         tags: body.tags.unwrap_or_default(),
         created_at: Utc::now(),
     };
 
-    store.basic_auth.insert(cred.id, cred.clone());
-    store.basic_auth_idx.insert(body.username, cred.id);
+    // What is in front of the first colon.
+    if cred.username.is_empty() || cred.username.contains(':') {
+        return bad_request("the username is empty or has a colon");
+    }
+    if !store.insert_basic_auth_credential(cred.clone()) {
+        return conflict("another credential has this username");
+    }
+    cred.password.clear(); // never return password
 
     (
         StatusCode::CREATED,
@@ -996,8 +1004,7 @@ async fn delete_basic_auth(
     State(store): State<AdminState>,
     Path((_, cred_id)): Path<(String, Uuid)>,
 ) -> impl IntoResponse {
-    if let Some((_, cred)) = store.basic_auth.remove(&cred_id) {
-        store.basic_auth_idx.remove(&cred.username);
+    if store.delete_basic_auth_credential(&cred_id) {
         StatusCode::NO_CONTENT.into_response()
     } else {
         not_found("basic-auth credential")
@@ -1049,13 +1056,17 @@ async fn create_hmac_auth(
     let cred = HmacAuthCredential {
         id: Uuid::new_v4(),
         consumer_id: consumer.id,
-        username: body.username.clone(),
+        username: body.username,
         secret,
         tags: body.tags.unwrap_or_default(),
         created_at: Utc::now(),
     };
-    store.hmac_auth.insert(cred.id, cred.clone());
-    store.hmac_auth_idx.insert(body.username, cred.id);
+    if cred.username.is_empty() || cred.secret.is_empty() {
+        return bad_request("the username or the secret is empty");
+    }
+    if !store.insert_hmac_auth_credential(cred.clone()) {
+        return conflict("another credential has this username");
+    }
     (
         StatusCode::CREATED,
         Json(serde_json::to_value(cred).unwrap()),
@@ -1067,8 +1078,7 @@ async fn delete_hmac_auth(
     State(store): State<AdminState>,
     Path((_, cred_id)): Path<(String, Uuid)>,
 ) -> impl IntoResponse {
-    if let Some((_, cred)) = store.hmac_auth.remove(&cred_id) {
-        store.hmac_auth_idx.remove(&cred.username);
+    if store.delete_hmac_auth_credential(&cred_id) {
         StatusCode::NO_CONTENT.into_response()
     } else {
         not_found("hmac-auth credential")
@@ -1157,9 +1167,33 @@ async fn create_plugin(
     if let Err(reason) = check_config(&plugin.name, &plugin.config) {
         return bad_request(&reason);
     }
-    plugin.service_id = body.service.as_ref().and_then(|r| r.id);
-    plugin.route_id = body.route.as_ref().and_then(|r| r.id);
-    plugin.consumer_id = body.consumer.as_ref().and_then(|r| r.id);
+    if body.consumer.is_some() && is_for_all_consumers(&plugin.name) {
+        return bad_request("this plugin cannot be bound to a consumer");
+    }
+    // One that is bound to something that is not there would never run.
+    let id_of = |one: &Option<EntityRef>, find: &dyn Fn(&str) -> Option<Uuid>| match one {
+        None => Ok(None),
+        Some(EntityRef { id, name }) => id
+            .map(|id| id.to_string())
+            .or_else(|| name.clone())
+            .and_then(|id_or_name| find(&id_or_name))
+            .map(Some)
+            .ok_or("the service, route or consumer of the plugin is not there"),
+    };
+    let scope = (|| {
+        let service = |one: &str| store.get_service_by_id_or_name(one).map(|found| found.id);
+        let route = |one: &str| store.get_route_by_id_or_name(one).map(|found| found.id);
+        let consumer = |one: &str| store.get_consumer_by_id_or_name(one).map(|found| found.id);
+        Ok::<_, &str>((
+            id_of(&body.service, &service)?,
+            id_of(&body.route, &route)?,
+            id_of(&body.consumer, &consumer)?,
+        ))
+    })();
+    (plugin.service_id, plugin.route_id, plugin.consumer_id) = match scope {
+        Ok(scope) => scope,
+        Err(reason) => return bad_request(reason),
+    };
     if let Some(e) = body.enabled {
         plugin.enabled = e;
     }
@@ -1187,14 +1221,18 @@ async fn update_plugin(
         Some(p) => p.value().clone(),
         None => return not_found("plugin"),
     };
-    if let Some(c) = body.config {
-        if let Err(reason) = check_config(&plugin.name, &c) {
-            return bad_request(&reason);
-        }
-        plugin.config = c;
+    let is_new_config = body.config.is_some();
+    if let Some(config) = body.config {
+        plugin.config = config;
     }
     if let Some(e) = body.enabled {
         plugin.enabled = e;
+    }
+    // One that cannot run can still be switched off.
+    if is_new_config || plugin.enabled {
+        if let Err(reason) = check_config(&plugin.name, &plugin.config) {
+            return bad_request(&reason);
+        }
     }
     if let Some(p) = body.protocols {
         plugin.protocols = p;
@@ -1216,14 +1254,7 @@ async fn delete_plugin(State(store): State<AdminState>, Path(id): Path<Uuid>) ->
 }
 
 async fn list_enabled_plugins() -> Json<Value> {
-    Json(json!({
-        "enabled_plugins": [
-            "rate-limiting", "key-auth", "jwt", "oauth2", "basic-auth",
-            "hmac-auth", "acl", "cors", "request-transformer", "response-transformer",
-            "ip-restriction", "bot-detection", "request-size-limiting", "proxy-cache",
-            "request-termination", "http-log", "file-log", "prometheus", "zipkin", "grpc-gateway"
-        ]
-    }))
+    Json(json!({"enabled_plugins": NAMES}))
 }
 
 async fn get_plugin_schema(Path(plugin_name): Path<String>) -> Json<Value> {
@@ -1462,6 +1493,10 @@ async fn get_entity_schema(Path(entity): Path<String>) -> Json<Value> {
 
 fn bad_request(message: &str) -> axum::response::Response {
     (StatusCode::BAD_REQUEST, Json(json!({"message": message}))).into_response()
+}
+
+fn conflict(message: &str) -> axum::response::Response {
+    (StatusCode::CONFLICT, Json(json!({"message": message}))).into_response()
 }
 
 fn not_found(entity: &str) -> axum::response::Response {

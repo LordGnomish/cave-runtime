@@ -7,6 +7,27 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `key-auth`, `basic-auth`, `hmac-auth` and `oauth2` compare what a request
+  shows with the credentials in the store, and say whose it is to the plugins
+  after them and to the service, as `jwt` does. `anonymous` names a consumer
+  that has to be there. A route with one of them answers with 401 to every
+  request whose key, password, signature or token is not in the store.
+- `hmac-auth` needs a signed `Date` or `X-Date` within `clock_skew`, and with
+  `validate_request_body` a signed `Digest`. `@request-target` has the query.
+- `oauth2` takes tokens from the store with `global_credentials` only. The
+  gateway has no endpoint that gives out tokens.
+- `acl` needs a consumer: a request without one gets 401. It writes the
+  groups to `X-Consumer-Groups`, unless `hide_groups_header` is set.
+- `ip-restriction` looks at the address of the connection, and not at
+  `X-Forwarded-For`. Behind another proxy that is the address of the proxy.
+- The admin API answers with 400 to a plugin that does not exist, to settings
+  that a plugin which decides who may pass does not have, and to a service,
+  route or consumer that is not there. If a stored plugin does not exist or
+  its settings cannot be read, requests get 500 and do not reach the service.
+- Keys and user names of credentials belong to one consumer (409 for a second
+  one) and go away with it. A `ttl` of a key is respected. Passwords are
+  stored as a salted hash and are in no answer.
+- The rest of a path after `strip_path` starts with a slash.
 - The `jwt` plugin decides on a token itself, as the plugin of Kong does: the
   claim `key_claim_name` finds the credential, the `alg` of the token has to
   be the algorithm of the credential, then the signature, `exp` and `nbf` are

@@ -8,6 +8,7 @@
 pub mod acl;
 pub mod basic_auth;
 pub mod bot_detection;
+mod consumer;
 pub mod cors;
 pub mod grpc_gateway;
 pub mod hmac_auth;
@@ -156,13 +157,53 @@ pub fn sort_by_priority(plugins: &mut [(String, Value)]) {
     plugins.sort_by_key(|(name, _)| std::cmp::Reverse(priority(name)));
 }
 
-/// Why `config` cannot be the settings of the plugin `name`, for the plugins
-/// that say what theirs are.
+/// The plugins there are.
+pub const NAMES: [&str; 20] = [
+    "rate-limiting",
+    "key-auth",
+    "jwt",
+    "oauth2",
+    "basic-auth",
+    "hmac-auth",
+    "acl",
+    "cors",
+    "request-transformer",
+    "response-transformer",
+    "ip-restriction",
+    "bot-detection",
+    "request-size-limiting",
+    "proxy-cache",
+    "request-termination",
+    "http-log",
+    "file-log",
+    "prometheus",
+    "zipkin",
+    "grpc-gateway",
+];
+
+/// Why there cannot be a plugin `name` with the settings `config`: there is
+/// none of that name, or it says that these are not settings it has.
 pub fn check_config(name: &str, config: &Value) -> Result<(), String> {
     match name {
         "jwt" => jwt::check_config(config),
-        _ => Ok(()),
+        "key-auth" => key_auth::check_config(config),
+        "basic-auth" => basic_auth::check_config(config),
+        "hmac-auth" => hmac_auth::check_config(config),
+        "oauth2" => oauth2::check_config(config),
+        "acl" => acl::check_config(config),
+        "ip-restriction" => ip_restriction::check_config(config),
+        _ if NAMES.contains(&name) => Ok(()),
+        _ => Err(format!("there is no plugin `{name}` in this gateway")),
     }
+}
+
+/// Whether the plugin says who a request is from or what that consumer may
+/// do. It is for all consumers, and cannot be bound to one of them.
+pub fn is_for_all_consumers(name: &str) -> bool {
+    matches!(
+        name,
+        "jwt" | "key-auth" | "basic-auth" | "hmac-auth" | "oauth2" | "acl" | "ip-restriction"
+    )
 }
 
 /// Ordered list of enabled plugins for a given request scope.
@@ -179,14 +220,26 @@ impl PluginChain {
             "rate-limiting".to_string(),
             Arc::new(rate_limiting::RateLimitingPlugin),
         );
-        plugins.insert("key-auth".to_string(), Arc::new(key_auth::KeyAuthPlugin));
-        plugins.insert("jwt".to_string(), Arc::new(jwt::JwtPlugin::new(store)));
-        plugins.insert("oauth2".to_string(), Arc::new(oauth2::OAuth2Plugin));
+        plugins.insert(
+            "key-auth".to_string(),
+            Arc::new(key_auth::KeyAuthPlugin::new(store.clone())),
+        );
+        plugins.insert(
+            "jwt".to_string(),
+            Arc::new(jwt::JwtPlugin::new(store.clone())),
+        );
+        plugins.insert(
+            "oauth2".to_string(),
+            Arc::new(oauth2::OAuth2Plugin::new(store.clone())),
+        );
         plugins.insert(
             "basic-auth".to_string(),
-            Arc::new(basic_auth::BasicAuthPlugin),
+            Arc::new(basic_auth::BasicAuthPlugin::new(store.clone())),
         );
-        plugins.insert("hmac-auth".to_string(), Arc::new(hmac_auth::HmacAuthPlugin));
+        plugins.insert(
+            "hmac-auth".to_string(),
+            Arc::new(hmac_auth::HmacAuthPlugin::new(store.clone())),
+        );
         plugins.insert("acl".to_string(), Arc::new(acl::AclPlugin));
         plugins.insert("cors".to_string(), Arc::new(cors::CorsPlugin));
         plugins.insert(
@@ -236,18 +289,21 @@ impl PluginChain {
         self.plugins.get(name).cloned()
     }
 
-    /// Run the access phase for a list of plugin configs.
+    /// Run the access phase for a list of plugin configs. One that there is no
+    /// plugin for ends the request: nobody knows what it was there to decide.
     pub async fn run_access(
         &self,
         ctx: &mut PluginCtx,
         plugin_configs: &[(String, Value)],
     ) -> Option<Response> {
         for (name, config) in plugin_configs {
-            if let Some(plugin) = self.get(name) {
-                match plugin.access(ctx, config).await {
-                    PluginResult::Continue | PluginResult::Modified => {}
-                    PluginResult::Halt(resp) => return Some(resp),
-                }
+            let Some(plugin) = self.get(name) else {
+                tracing::error!(route = ?ctx.route_id, "there is no plugin `{name}`");
+                return Some(consumer::unexpected_error());
+            };
+            match plugin.access(ctx, config).await {
+                PluginResult::Continue | PluginResult::Modified => {}
+                PluginResult::Halt(resp) => return Some(resp),
             }
         }
         None
