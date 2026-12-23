@@ -3,8 +3,9 @@
 use anyhow::{Context, Result};
 use clap::ValueEnum;
 use colored::Colorize;
-use reqwest::{Client, Method, StatusCode};
+use reqwest::{Client, Method, StatusCode, header};
 use serde_json::Value;
+use std::fmt;
 use std::time::Duration;
 
 #[derive(ValueEnum, Clone, Debug)]
@@ -23,6 +24,29 @@ pub fn default_server() -> String {
     let port = cave_core::config::ServerConfig::default().port;
     format!("http://localhost:{port}")
 }
+
+/// An answer of the server that is not 2xx.
+#[derive(Debug)]
+pub struct HttpError {
+    pub status: StatusCode,
+    /// What the server says about it, or else the path it was asked for.
+    pub message: String,
+}
+
+impl fmt::Display for HttpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "HTTP {}: {}", self.status, self.message)?;
+        if matches!(
+            self.status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ) {
+            write!(f, " — set CAVE_TOKEN or --token")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for HttpError {}
 
 /// Max number of follow-the-leader retries on `503 + Location`.
 /// Matches the production sweep-011 `Backoff::Exponential` shape
@@ -81,34 +105,27 @@ impl ApiClient {
         }
     }
 
-    async fn finish(&self, resp: reqwest::Response) -> Result<()> {
+    /// The body of an answer that is 2xx. Any other is an [`HttpError`].
+    async fn accepted(resp: reqwest::Response) -> Result<String> {
         let status = resp.status();
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            match status {
-                StatusCode::NOT_FOUND => {
-                    eprintln!("{} Endpoint not yet available (404)", "✗".red().bold());
-                }
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                    eprintln!(
-                        "{} {} — set CAVE_TOKEN or --token",
-                        "✗".red().bold(),
-                        status.as_u16()
-                    );
-                }
-                _ => {
-                    eprintln!(
-                        "{} HTTP {}: {}",
-                        "✗".red().bold(),
-                        status.as_u16(),
-                        body.trim()
-                    );
-                }
-            }
-            return Ok(());
+        if status.is_success() {
+            return resp.text().await.context("Failed to read response body");
         }
+        let path = resp.url().path().to_owned();
+        // The page the server has for a path it does not know is for browsers.
+        let is_page = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|kind| kind.as_bytes().starts_with(b"text/html"));
+        let message = match resp.text().await.unwrap_or_default().trim() {
+            reason if !reason.is_empty() && !is_page => reason.to_owned(),
+            _ => path,
+        };
+        Err(HttpError { status, message }.into())
+    }
 
-        let body = resp.text().await.context("Failed to read response body")?;
+    async fn finish(&self, resp: reqwest::Response) -> Result<()> {
+        let body = Self::accepted(resp).await?;
         if body.is_empty() {
             println!("{} Done", "✓".green().bold());
             return Ok(());

@@ -7,8 +7,21 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- An answer of the server that is not 2xx is an error for every command: the
+  status and the reason the server gives go to standard error, nothing to
+  standard output, and the exit code is the one `cavectl::watch` lists: 3 for
+  401 and 403, 4 for 404, 5 for 409, 6 for 5xx, 1 for any other. It was 0.
+  `ApiClient` returns a `client::HttpError`; before, it printed the message
+  itself and returned `Ok(())`.
+- A server that cannot be reached gives exit code 6; it was 1.
+- `parity init` with an upstream that is not `org/repo`, or an output it
+  cannot write, and `local-llm daemon start` with a daemon that fails end
+  with 1; it was 0.
 - `--server` defaults to `http://localhost:8080`, the port `cave-runtime`
   listens on by default. It was port 3000, where nothing of this project is.
+- `sbom generate` and `parity init` take `--version`. A debug build stopped
+  with a panic, because the option clashed with the one that prints the
+  version of `cavectl`.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

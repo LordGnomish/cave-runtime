@@ -13,6 +13,7 @@
 //!   6  — unavailable (5xx, network)
 //!   130 — interrupted (Ctrl-C)
 
+use crate::client::HttpError;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -36,6 +37,18 @@ impl ExitCode {
             404 => ExitCode::NotFound,
             409 => ExitCode::Conflict,
             500..=599 => ExitCode::Unavailable,
+            _ => ExitCode::Failure,
+        }
+    }
+
+    /// The code for the error that ends a command.
+    pub fn from_error(error: &anyhow::Error) -> Self {
+        if let Some(answer) = error.downcast_ref::<HttpError>() {
+            return Self::from_http(answer.status.as_u16());
+        }
+        match error.downcast_ref::<reqwest::Error>() {
+            // A request that could not be built was never on the network.
+            Some(e) if !e.is_builder() => ExitCode::Unavailable,
             _ => ExitCode::Failure,
         }
     }
