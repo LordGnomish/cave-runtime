@@ -390,6 +390,35 @@ impl ApiClient {
         Ok(())
     }
 
+    /// What the output has to look like.
+    pub fn format(&self) -> &Format {
+        &self.format
+    }
+
+    /// Sends a request with these headers and returns the text of the answer
+    /// instead of printing it.
+    pub async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        headers: &[(header::HeaderName, &str)],
+        body: Option<String>,
+    ) -> Result<String> {
+        let url = format!("{}{path}", self.base_url);
+        let mut req = self.request(method, &url);
+        for (name, value) in headers {
+            req = req.header(name, *value);
+        }
+        if let Some(body) = body {
+            req = req.body(body);
+        }
+        let resp = req
+            .send()
+            .await
+            .with_context(|| format!("Failed to connect to {}", shown(&url)))?;
+        self.accepted(resp).await
+    }
+
     pub async fn get(&self, path: &str) -> Result<()> {
         let url = format!("{}{path}", self.base_url);
         let resp = self

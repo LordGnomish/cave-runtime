@@ -30,4 +30,4 @@ tower = { version = "0.5", features = ["util"] }
 
 # Raw sockets, to see which frames reach a pod.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-rustix = { version = "1", features = ["event", "net", "process", "thread"] }
+rustix = { version = "1", features = ["event", "fs", "net", "process", "thread"] }

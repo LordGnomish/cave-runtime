@@ -246,6 +246,7 @@ pub const GROUPS: &[(&str, Access, Access)] = &[
     ("/v3", PlatformAdmin, PlatformAdmin),
     ("/api/etcd", PlatformAdmin, PlatformAdmin),
     ("/apis", Reader, PlatformAdmin),
+    ("/openapi", Reader, PlatformAdmin),
     ("/api/v1/namespaces", Reader, PlatformAdmin),
     ("/api/v1/nodes", Reader, PlatformAdmin),
     ("/api/v1/persistentvolumes", Reader, PlatformAdmin),

@@ -352,3 +352,28 @@ fn only_plain_names_and_usable_ports_are_taken() {
     let error = with(vec![loopback]).unwrap_err();
     assert!(error.to_string().contains("loopback"), "{error}");
 }
+
+/// Whoever only looks does not wait for the disk.
+#[test]
+fn looking_does_not_wait_for_a_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = [range("10.1.2.0/24")];
+    let ledger = Ledger::open(dir.path()).unwrap();
+    reserve(&ledger, "a", &r).unwrap();
+    // To open a pipe for writing takes until somebody reads from it.
+    let pipe = ledger.path().with_extension("json.new");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    std::thread::scope(|scope| {
+        let write = scope.spawn(|| reserve(&ledger, "b", &r));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let (send, receive) = std::sync::mpsc::channel();
+        let ledger = &ledger;
+        scope.spawn(move || send.send(ledger.entries().len()));
+        let seen = receive.recv_timeout(std::time::Duration::from_secs(2));
+        std::fs::read(&pipe).unwrap();
+        // A pipe cannot be brought to the disk.
+        assert!(write.join().unwrap().is_err());
+        assert_eq!(seen.unwrap(), 1);
+    });
+}

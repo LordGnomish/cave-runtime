@@ -3,6 +3,7 @@
 //! The settings of the pod network of a node.
 
 use super::error::{NetworkError, Result};
+use super::nodes::Tunnel;
 use super::range::Range;
 use ipnet::IpNet;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,10 @@ pub struct NodeNetworkConfig {
     pub masquerade: bool,
     /// Networks that see the addresses of the pods all the same.
     pub no_masquerade_to: Vec<IpNet>,
+    /// How to get to the pods of nodes behind a router.
+    pub tunnel: Tunnel,
+    /// The UDP port of the tunnel, the same on every node.
+    pub tunnel_port: u16,
     /// Where an operator puts CNI configuration. The first usable file there
     /// is used in place of the bridge; the folder is looked at once, when the
     /// network is opened.
@@ -43,6 +48,8 @@ impl NodeNetworkConfig {
             mtu: None,
             masquerade: true,
             no_masquerade_to: Vec::new(),
+            tunnel: Tunnel::default(),
+            tunnel_port: 8474,
             cni_conf_dir: "/etc/cni/net.d".into(),
             cni_bin_dirs: vec!["/opt/cni/bin".into()],
             program_timeout: Duration::from_secs(30),

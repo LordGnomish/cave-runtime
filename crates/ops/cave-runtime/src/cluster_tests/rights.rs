@@ -22,32 +22,28 @@ const RBAC: &str = "/apis/rbac.authorization.k8s.io/v1";
 
 /// The metadata of an object as the apiserver takes it.
 fn metadata(name: &str, namespace: &str) -> Value {
-    json!({
-        "name": name, "namespace": namespace, "uid": uuid::Uuid::new_v4(), "resource_version": 0,
-        "creation_timestamp": "2026-01-01T00:00:00Z", "labels": {}, "annotations": {},
-        "owner_references": [], "finalizers": [], "deletion_timestamp": null,
-    })
+    json!({ "name": name, "namespace": namespace })
 }
 
 fn rule(group: &str, resources: &[&str], verbs: &[&str]) -> Value {
     json!({
-        "api_groups": [group], "resources": resources, "verbs": verbs, "resource_names": [],
+        "apiGroups": [group], "resources": resources, "verbs": verbs,
     })
 }
 
 fn role(name: &str, rules: &[Value]) -> Value {
     json!({
-        "api_version": "rbac.authorization.k8s.io/v1", "metadata": metadata(name, ""),
+        "apiVersion": "rbac.authorization.k8s.io/v1", "metadata": metadata(name, ""),
         "rules": rules,
     })
 }
 
 fn binding(name: &str, role: &str, user: &str) -> Value {
     json!({
-        "api_version": "rbac.authorization.k8s.io/v1", "metadata": metadata(name, ""),
+        "apiVersion": "rbac.authorization.k8s.io/v1", "metadata": metadata(name, ""),
         "subjects": [{"kind": "User", "name": user}],
-        "role_ref": {
-            "api_group": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": role,
+        "roleRef": {
+            "apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": role,
         },
     })
 }
@@ -70,6 +66,11 @@ async fn a_role_counts_from_the_request_after_it() {
     let admin = cluster.administrator();
     let alice = cluster.authority().certificate("alice", &[], |_| {});
     let alice = cluster.client(Some(&alice));
+    // What is in a namespace needs it.
+    let demo = json!({ "metadata": { "name": "demo" } });
+    let namespaces = cluster.api("/api/v1/namespaces");
+    let created = send(&admin, reqwest::Method::POST, &namespaces, &demo).await;
+    assert_eq!(code(created), 201);
     let pods = cluster.api("/api/v1/namespaces/demo/pods");
     let may = async || code(get(&alice, &pods).await);
     assert_eq!(may().await, 403);
