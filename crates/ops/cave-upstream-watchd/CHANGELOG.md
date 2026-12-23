@@ -18,6 +18,9 @@ the runtime hits `v1.0`.
   one crate no longer counts for the code of another crate of the area.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
+- `cave-tdd-check --tests-pass` takes `true` or `false` (`--tests-pass=false`);
+  alone it means `true`, as before. `--soft` is known and changes nothing. The CI
+  job "TDD-strict gate" uses both, and ended with a usage error.
 
 ## [0.1.0] — 2026-05-22
 

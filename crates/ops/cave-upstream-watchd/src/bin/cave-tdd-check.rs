@@ -9,7 +9,7 @@
 //!
 //! CI usage (see `.github/workflows/parity-tdd.yml`):
 //!
-//!   cave-tdd-check --base origin/main --branch HEAD --tests-pass=true --json
+//!   cave-tdd-check --base origin/main --branch HEAD --tests-pass=true --json --soft
 //!
 //! Local pre-push usage:
 //!
@@ -24,7 +24,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{ArgAction, Parser};
 use serde::Serialize;
 
 use cave_upstream_watchd::tdd::{
@@ -51,8 +51,15 @@ struct Args {
 
     /// External signal: did `cargo test` pass on branch tip?
     /// CI fills this in after running the test suite. Default true so the
-    /// CLI can be run as a lint-only check.
-    #[arg(long, default_value_t = true)]
+    /// CLI can be run as a lint-only check; without a value it is true too.
+    #[arg(
+        long,
+        value_name = "true|false",
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        default_value_t = true,
+        default_missing_value = "true"
+    )]
     tests_pass: bool,
 
     /// Emit JSON report to stdout instead of human text.
@@ -64,6 +71,12 @@ struct Args {
     /// the gate even when TDD compliance is otherwise green.
     #[arg(long)]
     check_stubs: bool,
+
+    /// Leave the change of the parity ratio out of the verdict. This program
+    /// never looks at it (see the composite gate above), so the option changes
+    /// nothing; the CI job names it to say what its verdict is about.
+    #[arg(long)]
+    soft: bool,
 }
 
 #[derive(Serialize)]
