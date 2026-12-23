@@ -55,6 +55,11 @@ the runtime hits `v1.0`.
     4.3.2 and 6); an unknown `response_type` is answered with a redirect
     (RFC 6749 4.1.2.1); a public client sends a challenge (RFC 9700 2.1.1).
 
+- `access` has the roles of the server, read by one function, and what each may
+  do. `registry_token` has the tokens of the image registry, `webhook_signature`
+  checks the signature of a webhook. `JwtClaims` can have a `tenant_id`, which
+  `POST /api/auth/token` takes too. `jwt_middleware` also reads a token that is
+  the password of `Authorization: Basic`.
 - `private_file` is public, for other crates that write files with a secret, and
   has `close`, which takes a file or a folder away from everybody but its owner.
 - `signing_key` is where the key of the HS256 tokens comes from, those of

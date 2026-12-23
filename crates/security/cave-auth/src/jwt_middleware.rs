@@ -23,6 +23,9 @@ pub struct JwtClaims {
     pub email: String,
     #[serde(default)]
     pub roles: Vec<String>,
+    /// The tenant the roles that begin with `tenant` are for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
     pub exp: usize,
 }
 
@@ -74,26 +77,17 @@ fn extract_session_cookie(req: &Request) -> Option<String> {
     None
 }
 
-/// Create an auth middleware closure that captures the given AuthState.
-/// Use with `axum::middleware::from_fn(make_auth_middleware(state))`.
-pub fn make_auth_middleware(
-    state: Arc<AuthState>,
-) -> impl Fn(Request, Next) -> std::pin::Pin<Box<dyn std::future::Future<Output = Response> + Send>>
-+ Clone
-+ Send {
-    move |req, next| {
-        let state = state.clone();
-        Box::pin(auth_middleware_inner(state, req, next))
-    }
-}
-
 /// The claims of a session token: HS256 with `secret`, not expired, not
 /// before its `nbf` (RFC 7519 section 4.1.5), and addressed to no audience,
 /// as this middleware has no name of its own to compare one with (section
 /// 4.1.3). Critical header parameters are refused, since none is understood
 /// (RFC 7515 section 4.1.11), and so is every token while the secret is
 /// empty.
-fn read_session(token: &str, secret: &str) -> Result<JwtClaims, Error> {
+pub fn read_token(secret: &str, token: &str) -> Result<JwtClaims, String> {
+    read(secret, token).map_err(|e| e.to_string())
+}
+
+fn read(secret: &str, token: &str) -> Result<JwtClaims, Error> {
     if secret.is_empty() {
         return Err(ErrorKind::InvalidKeyFormat.into());
     }
@@ -116,6 +110,45 @@ fn read_session(token: &str, secret: &str) -> Result<JwtClaims, Error> {
     Ok(session.claims)
 }
 
+/// The token of a request: `Authorization: Bearer`, the password of
+/// `Authorization: Basic` for programs that know nothing else, or the cookie
+/// of the portal. The name that goes with a password does not count.
+pub fn token_of(req: &Request) -> Option<String> {
+    let token = extract_bearer_token(req).or_else(|| extract_password(req));
+    token.or_else(|| extract_session_cookie(req))
+}
+
+fn extract_password(req: &Request) -> Option<String> {
+    let value = req.headers().get(header::AUTHORIZATION)?.to_str().ok()?;
+    basic_password(value).map(|(_, password)| password)
+}
+
+/// The name and the password in the value of `Authorization` (RFC 7617).
+pub fn basic_password(value: &str) -> Option<(String, String)> {
+    use base64::Engine;
+    let (scheme, text) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    let text = base64::engine::general_purpose::STANDARD.decode(text.trim());
+    let text = String::from_utf8(text.ok()?).ok()?;
+    let (name, password) = text.split_once(':')?;
+    Some((name.to_owned(), password.to_owned()))
+}
+
+/// Create an auth middleware closure that captures the given AuthState.
+/// Use with `axum::middleware::from_fn(make_auth_middleware(state))`.
+pub fn make_auth_middleware(
+    state: Arc<AuthState>,
+) -> impl Fn(Request, Next) -> std::pin::Pin<Box<dyn std::future::Future<Output = Response> + Send>>
++ Clone
++ Send {
+    move |req, next| {
+        let state = state.clone();
+        Box::pin(auth_middleware_inner(state, req, next))
+    }
+}
+
 /// Inner auth middleware logic.
 pub async fn auth_middleware_inner(
     state: Arc<AuthState>,
@@ -135,7 +168,7 @@ pub async fn auth_middleware_inner(
         // means no claims, which is the dev `?tenant_id=...`
         // shortcut path.
         if let Some(token) = extract_bearer_token(&req).or_else(|| extract_session_cookie(&req)) {
-            if let Ok(claims) = read_session(&token, &state.jwt_secret) {
+            if let Ok(claims) = read_token(&state.jwt_secret, &token) {
                 req.extensions_mut().insert(claims);
             }
         }
@@ -166,7 +199,7 @@ pub async fn auth_middleware_inner(
         }
     };
 
-    match read_session(&token, &state.jwt_secret) {
+    match read_token(&state.jwt_secret, &token) {
         Ok(claims) => {
             debug!(sub = %claims.sub, email = %claims.email, roles = ?claims.roles, "Token validated");
             req.extensions_mut().insert(claims);
@@ -261,6 +294,7 @@ mod tests {
             sub: "user1".into(),
             email: "user@test.com".into(),
             roles: vec!["admin".into(), "dev".into()],
+            tenant_id: None,
             exp: (chrono::Utc::now().timestamp() + 3600) as usize,
         };
         let token = encode(
@@ -286,6 +320,7 @@ mod tests {
             sub: "user1".into(),
             email: "u@t.com".into(),
             roles: vec![],
+            tenant_id: None,
             exp: 1000, // way in the past
         };
         let token = encode(
@@ -309,6 +344,7 @@ mod tests {
             sub: "u".into(),
             email: "e".into(),
             roles: vec![],
+            tenant_id: None,
             exp: (chrono::Utc::now().timestamp() + 3600) as usize,
         };
         let token = encode(
@@ -348,11 +384,24 @@ mod tests {
     }
 
     #[test]
+    fn the_password_of_a_program_that_knows_nothing_else() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let basic = |text: &str| format!("Basic {}", STANDARD.encode(text));
+        let read = |value: &str| basic_password(value);
+        let expected = Some(("somebody".to_owned(), "a:b".to_owned()));
+        assert_eq!(read(&basic("somebody:a:b")), expected);
+        for wrong in [&basic("no colon"), "Basic ?", "Basic", "Bearer abc"] {
+            assert_eq!(read(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
     fn role_check() {
         let claims = JwtClaims {
             sub: "u".into(),
             email: "e".into(),
             roles: vec!["admin".into(), "viewer".into()],
+            tenant_id: None,
             exp: 0,
         };
         assert!(claims.has_role("admin"));
