@@ -65,9 +65,10 @@ EXPOSE 8080
 ENV CAVE_BIND=0.0.0.0
 
 # /health answers without a token. It is asked on the default port; a container
-# that is started with another --port needs a check of its own.
+# that is started with another --port needs a check of its own. `-Y off`: not
+# through the proxy that Docker may give a container.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s \
-    CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+    CMD ["wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
 
 ENTRYPOINT ["cave-runtime"]
 CMD ["--config", "/etc/cave/cave-runtime.yaml"]

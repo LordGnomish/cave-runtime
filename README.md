@@ -37,8 +37,7 @@ Because every upstream is reimplemented under one roof:
   zero user-visible downtime.
 
 **This is not a thin wrapper over existing projects.** It is a from-scratch
-Rust implementation that passes the upstream's own test vectors. See
-ADR-GOLDEN-001 for the rule.
+Rust implementation that passes the upstream's own test vectors.
 
 ## Charter (v2, 8 gates per crate)
 
