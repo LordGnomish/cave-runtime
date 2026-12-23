@@ -78,6 +78,8 @@ pub const RBAC: &str = "rbac.authorization.k8s.io";
 
 /// In the order of the groups in `/apis`.
 #[rustfmt::skip]
+// One of the rows has every flag, so the base gives it nothing.
+#[allow(clippy::needless_update)]
 pub static KINDS: &[Kind] = kinds! {
     "" "v1" "ConfigMap" "configmaps" "configmap" &["cm"], NONE, [namespaced], "io.k8s.api.core.v1.ConfigMap";
     "" "v1" "Endpoints" "endpoints" "endpoints" &["ep"], NONE, [namespaced], "io.k8s.api.core.v1.Endpoints";

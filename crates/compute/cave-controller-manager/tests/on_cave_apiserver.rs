@@ -101,6 +101,8 @@ impl Server {
         let app = cave_apiserver::router(store)
             .fallback(cave_apiserver::api::serve::no_such_path)
             .layer(axum::middleware::from_fn_with_state(server.clone(), guard));
+        // Otherwise every connection gets a copy of all routes.
+        let app = app.into_make_service();
         tokio::spawn(async move { axum::serve(listener, app).await });
         server
     }
