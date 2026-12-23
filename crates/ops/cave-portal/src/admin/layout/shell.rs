@@ -333,6 +333,16 @@ mod tests {
         assert!(html.contains("Pause all ScaledObjects"));
     }
 
+    /// What changes something is sent by a form or by the palette with `POST`,
+    /// and no link leads there.
+    #[test]
+    fn shell_v2_signs_out_with_a_form() {
+        let html = shell_v2(opts(Persona::TenantAdmin, "/", "acme", ""));
+        assert!(html.contains(r#"<form method="post" action="/api/auth/logout""#));
+        assert!(!html.contains(r#"href="/api/auth/logout""#));
+        assert!(html.contains("if (item.hint === 'Action') send(item.href);"));
+    }
+
     #[test]
     fn shell_v2_emits_focus_visible_styles_for_keyboard_navigation() {
         let html = shell_v2(opts(Persona::PlatformAdmin, "/", "x", ""));

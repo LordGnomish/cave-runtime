@@ -265,6 +265,33 @@ mod tests {
         assert_eq!(allows(&key, &token, &[Scope::catalog()]), Some(true));
     }
 
+    /// Somebody who signs in with a token is signed in for as long as that.
+    #[test]
+    fn nothing_outlives_the_sign_in() {
+        let key = key();
+        let now = Utc::now().timestamp();
+        let mut admin = somebody("platform_admin");
+        for (left, token_left, refresh_left) in [
+            (2, 2, 2),
+            (LIFETIME + 1, LIFETIME, LIFETIME + 1),
+            (2 * REFRESH_LIFETIME, LIFETIME, REFRESH_LIFETIME),
+        ] {
+            admin.exp = (now + left) as usize;
+            let ends = |token: &str, audience| -> i64 {
+                let claims: serde_json::Value = read(&key, token, audience).unwrap();
+                claims["exp"].as_i64().unwrap() - now
+            };
+            let token = issue(&key, &admin, vec![], now).unwrap();
+            assert_eq!(ends(&token, SERVICE), token_left);
+            let refresh = issue_refresh(&key, &admin, now).unwrap();
+            assert_eq!(ends(&refresh, REFRESH), refresh_left);
+            // The next one is not good for longer.
+            let again = read_refresh(&key, &refresh).unwrap();
+            let refresh = issue_refresh(&key, &again, now + 1).unwrap();
+            assert_eq!(ends(&refresh, REFRESH), refresh_left);
+        }
+    }
+
     #[test]
     fn a_token_ends() {
         let key = key();

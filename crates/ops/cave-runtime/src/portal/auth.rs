@@ -358,8 +358,10 @@ mod tests {
         set_env();
         let app = router();
         let resp = app
+            .clone()
             .oneshot(
                 Request::builder()
+                    .method(Method::POST)
                     .uri("/api/auth/logout")
                     .body(axum::body::Body::empty())
                     .unwrap(),
@@ -367,6 +369,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        // A link or a picture on a page of somebody else signs nobody out.
+        let link = Request::builder().uri("/api/auth/logout");
+        let link = link.body(axum::body::Body::empty()).unwrap();
+        let link = app.oneshot(link).await.unwrap();
+        assert_eq!(link.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert!(link.headers().get(header::SET_COOKIE).is_none());
         let cookie = resp
             .headers()
             .get(header::SET_COOKIE)

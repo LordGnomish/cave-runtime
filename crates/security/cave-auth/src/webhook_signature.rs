@@ -85,6 +85,25 @@ mod tests {
         assert!(!is_there(&HeaderMap::new()));
     }
 
+    /// What the headers say alone, before there is a body.
+    #[test]
+    fn a_request_that_cannot_be_good_is_known_by_its_headers() {
+        let digits = "0".repeat(64);
+        let signed = |text: &str| with(SIGNATURE, text);
+        assert!(can_be_good(
+            "a secret",
+            &signed(&format!("sha256={digits}"))
+        ));
+        assert!(can_be_good("a secret", &with(TOKEN, "a secret")));
+        assert!(!can_be_good("a secret", &with(TOKEN, "another")));
+        assert!(!can_be_good("a secret", &HeaderMap::new()));
+        assert!(!can_be_good("", &with(TOKEN, "")));
+        assert!(!can_be_good("", &signed(&format!("sha256={digits}"))));
+        for wrong in ["", "sha256=", "sha256=00", &digits] {
+            assert!(!can_be_good("a secret", &signed(wrong)), "{wrong}");
+        }
+    }
+
     #[test]
     fn a_wrong_signature_counts_more_than_a_good_token() {
         let mut headers = with(TOKEN, "a secret");

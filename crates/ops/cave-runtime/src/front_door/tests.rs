@@ -174,6 +174,34 @@ async fn every_line_of_the_table_is_about_a_route() {
     assert_eq!(names.len(), GROUPS.len(), "a group is there twice");
 }
 
+/// The table lets the administrator of a tenant to a page, and then the page
+/// looks who it is once more. Both say the same.
+#[tokio::test]
+async fn a_page_for_a_tenant_opens_for_its_administrator() {
+    let key = key();
+    let app = crate::modules(&key, None, settings(&key, "")).await;
+    let bearer = format!("Bearer {}", token(&key, "tenant_admin", Some("acme")));
+    let headers = [("authorization", bearer.as_str())];
+    let (mut opened, mut closed) = (0, vec![]);
+    for (path, method) in routes(&app) {
+        let for_a_tenant = decided(&Method::GET, &path) == Some(Access::TenantAdmin);
+        if method != "GET" || !for_a_tenant || !super::table::is_a_page(&path) {
+            continue;
+        }
+        let part = |part: &str| if part.starts_with('{') { "acme" } else { part }.to_owned();
+        let address = path.split('/').map(part).collect::<Vec<_>>().join("/");
+        match send(&app, "GET", &address, &headers).await.status() {
+            StatusCode::FORBIDDEN => closed.push(path),
+            _ => opened += 1,
+        }
+    }
+    assert!(opened > 20, "{opened}");
+    assert_eq!(
+        closed, [""; 0],
+        "the table lets somebody in whom the page refuses"
+    );
+}
+
 // ── Requests ────────────────────────────────────────────────────────────────
 
 const HERE: &str = "127.0.0.1:8080";
@@ -520,6 +548,51 @@ async fn a_webhook_has_a_signature_or_a_token() {
     assert_eq!(answer.status(), 401);
 }
 
+/// The body of a webhook can have 25 MB. Nothing of it is read for somebody
+/// whose headers already say that it is not good.
+#[tokio::test]
+async fn a_webhook_that_cannot_be_good_is_refused_before_its_body() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let key = key();
+    let without_secret = Settings::new(key.clone(), "", String::new()).unwrap();
+    let hook = Router::new().route("/api/deploy/webhook", post(echo));
+    let without_secret = before(hook, without_secret);
+    let with_secret = door(&key, "");
+    for (app, name, value, reads) in [
+        (&with_secret, "x-gitlab-token", "another", false),
+        (&with_secret, "x-gitlab-token", WEBHOOK_SECRET, true),
+        (&with_secret, "x-hub-signature-256", "sha256=00", false),
+        (&with_secret, "x-hub-signature-256", "something", false),
+        (&with_secret, "x-hub-signature-256", WEBHOOK_SIGNATURE, true),
+        (&without_secret, "x-gitlab-token", "", false),
+        (
+            &without_secret,
+            "x-hub-signature-256",
+            WEBHOOK_SIGNATURE,
+            false,
+        ),
+    ] {
+        let read = Arc::new(AtomicBool::new(false));
+        let asked = read.clone();
+        let body = futures::stream::once(async move {
+            asked.store(true, Ordering::Relaxed);
+            Ok::<_, std::io::Error>(WEBHOOK_BODY)
+        });
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/deploy/webhook")
+            .header("host", HERE)
+            .header(name, value)
+            .body(Body::from_stream(body))
+            .unwrap();
+        let answer = app.clone().oneshot(request).await.unwrap();
+        let expected = if reads { 200 } else { 401 };
+        assert_eq!(answer.status().as_u16(), expected, "{name} {value}");
+        assert_eq!(read.load(Ordering::Relaxed), reads, "{name} {value}");
+    }
+}
+
 // ── The registry ────────────────────────────────────────────────────────────
 
 /// Does what `docker` does with the challenge of `answer`: goes to the realm
@@ -652,6 +725,42 @@ async fn docker_stays_signed_in_without_the_password() {
     ] {
         let answer = send_with(&app, "POST", "/service/token", &form, wrong).await;
         assert!(answer.status().is_client_error(), "{wrong}");
+    }
+}
+
+/// The claims of a token, which this has not checked.
+fn said(token: &str) -> Value {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let claims = URL_SAFE_NO_PAD.decode(token.split('.').nth(1).unwrap());
+    serde_json::from_slice(&claims.unwrap()).unwrap()
+}
+
+/// Whoever signs in with a token that ends soon is signed out when it ends,
+/// however often the refresh token is used before that.
+#[tokio::test]
+async fn a_sign_in_at_the_registry_ends_with_the_token_it_began_with() {
+    let key = key();
+    let app = door(&key, "");
+    let refused = send(&app, "GET", "/v2/", &[]).await;
+    let password = token(&key, "developer", None);
+    let end = said(&password)["exp"].as_i64().unwrap();
+    let who = format!("any:{password}");
+    let answer = token_for(&app, &refused, &who, "&offline_token=true").await;
+    let mut answer = json_of(answer).await;
+    let form = [("content-type", "application/x-www-form-urlencoded")];
+    for renewal in 0..3 {
+        let refresh = answer["refresh_token"].as_str().unwrap();
+        for one in [refresh, answer["token"].as_str().unwrap()] {
+            assert_eq!(said(one)["exp"], end, "after {renewal} renewals");
+        }
+        let seconds = answer["expires_in"].as_i64().unwrap();
+        assert!((1..=60).contains(&seconds), "{seconds}");
+        let body = format!(
+            "grant_type=refresh_token&service=cave-registry&access_type=offline\
+             &scope=repository:a/b:push&refresh_token={refresh}"
+        );
+        let next = send_with(&app, "POST", "/service/token", &form, &body).await;
+        answer = json_of(next).await;
     }
 }
 
