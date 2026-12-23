@@ -9,10 +9,11 @@ use cave_auth::saml::SamlError;
 use cave_auth::saml::signing_ecdsa::{EcdsaCurve, EcdsaSigningKey, EcdsaVerifyingKey};
 
 use crate::encode::{
-    BIT_STRING, CONTEXT_0, EC_PUBLIC_KEY, INTEGER, NULL, OBJECT_IDENTIFIER, OCTET_STRING, PRIVATE,
-    PUBLIC, SEQUENCE, SET, algorithm, attributes_field, changed, compressed, der, ec_private_key,
-    integer, minus, named_curve, outer_public_key_field, parameters_field, pem, pem_with_width,
-    plus_one, private_der, private_key_info, public_der, public_key_field, spki, uncompressed,
+    BIT_STRING, CONTEXT_0, CONTEXT_1_PRIMITIVE, EC_PUBLIC_KEY, INTEGER, NULL, OBJECT_IDENTIFIER,
+    OCTET_STRING, PRIVATE, PUBLIC, SEQUENCE, SET, algorithm, attributes_field, changed, compressed,
+    der, ec_private_key, integer, minus, named_curve, outer_public_key_field, parameters_field,
+    pem, pem_with_width, plus_one, private_der, private_key_info, public_der, public_key_field,
+    spki, uncompressed,
 };
 use crate::vectors::{CURVES, Curve};
 use crate::{ACCEPTED, Case, assert_cases, bytes, verdict};
@@ -600,6 +601,9 @@ fn another_structure_than_the_one_of_a_private_key_is_refused() {
         let public = public_key_field(&point(curve));
         let key = ec_private_key(1, &private, &public);
         let other = next(curve);
+        let point = point(curve);
+        let public_key_behind = private_key_info(0, &named, &key, &outer_public_key_field(&point));
+        let unused_bit = [&[1], &point[..point.len() - 1], &[0]].concat();
         let refused: Vec<(&str, Vec<u8>, String)> = vec![
             ("no octets", Vec::new(), "PKCS#8 ASN.1 error: PEM error: PEM error in post-encapsulation boundary".into()),
             ("one octet behind", [&whole[..], &[0]].concat(), trailing(whole.len())),
@@ -631,6 +635,20 @@ fn another_structure_than_the_one_of_a_private_key_is_refused() {
                      CONTEXT-SPECIFIC [1] (constructed) at DER byte {}",
                     whole.len()
                 ),
+            ),
+            (
+                "version 0 with a public key behind the key",
+                public_key_behind.clone(),
+                format!(
+                    "PKCS#8 ASN.1 error: malformed ASN.1 DER value for \
+                     CONTEXT-SPECIFIC [1] (constructed) at DER byte {}",
+                    public_key_behind.len()
+                ),
+            ),
+            (
+                "version 1 with a public key behind the key that has an unused bit",
+                private_key_info(1, &named, &key, &der(CONTEXT_1_PRIMITIVE, &unused_bit)),
+                "PKCS#8 ASN.1 error: malformed ASN.1 DER value for BIT STRING".into(),
             ),
             (
                 "one octet behind the ECPrivateKey",
