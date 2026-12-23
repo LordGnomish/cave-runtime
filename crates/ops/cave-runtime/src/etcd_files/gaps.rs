@@ -133,7 +133,7 @@ fn run_of(
 /// The highest number up to `end` that is not among `numbers`, which go up.
 fn last_gap(numbers: impl DoubleEndedIterator<Item = u64>, end: u64) -> u64 {
     numbers.rev().fold(end, |gap, number| match number == gap {
-        true => gap - 1,
+        true => gap.saturating_sub(1),
         false => gap,
     })
 }

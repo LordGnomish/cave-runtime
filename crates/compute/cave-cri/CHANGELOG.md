@@ -62,6 +62,14 @@ the runtime hits `v1.0`.
 - A container that has ended is not started again: `check_start` allows only
   created ones.
 - The crate has no unsafe code (`#![forbid(unsafe_code)]`).
+- `pod_sandbox`: what the containers of a pod share. The namespaces for network,
+  IPC and host name are files that are mounted, `/dev/shm` is one folder, and a
+  pod with a shared namespace for processes has a small first process in it.
+  `ContainerRequest` has `namespaces` to put a container there.
+- `ContainerEngine::end_leftovers` ends what a container left running in a shared
+  namespace for processes, and `ContainerEngine::keep_only` removes unpacked
+  layers that nothing needs. Waiting for a container asks the OCI runtime only
+  when the monitor of the container is gone.
 
 ## [0.1.0] — 2026-05-22
 

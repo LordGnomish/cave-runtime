@@ -377,6 +377,16 @@ async fn whatever_an_older_log_lacks_every_key_has_its_last_value() {
     }
 }
 
+/// Somebody has taken the log away. The new one gets every key.
+#[tokio::test]
+async fn a_snapshot_without_a_log_is_enough() {
+    let saved = snapshot(9, &[("k", "x", 4), ("other", "x", 7)]);
+    let folder = a_folder(Some(&saved), b"");
+    fs::remove_file(folder.path().join("etcd/wal.log")).unwrap();
+    let expected = these(&[("k", "x"), ("other", "x")]);
+    a_start_has(&folder, &expected, "no log").await;
+}
+
 /// Nothing is kept of a snapshot that has nothing else than the log.
 #[tokio::test]
 async fn a_snapshot_that_the_log_agrees_with_is_not_kept() {

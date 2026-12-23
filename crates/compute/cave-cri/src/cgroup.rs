@@ -97,26 +97,47 @@ impl CgroupPaths {
 /// Remove the cgroup `path` of a container from every hierarchy it is in, if
 /// there is nothing in it. An OCI runtime does that itself, but not always
 /// when it could not create the container.
-pub(crate) fn remove_empty(path: &str) {
-    remove_empty_in(Path::new(CGROUP_ROOT), is_unified(), path);
+/// Returns whether it is gone everywhere.
+pub(crate) fn remove_empty(path: &str) -> bool {
+    remove_empty_in(Path::new(CGROUP_ROOT), is_unified(), path)
 }
 
-fn remove_empty_in(root: &Path, unified: bool, path: &str) {
+/// Move the process `pid` into the cgroup `path`, next to the containers of
+/// its pod, so that it counts for the pod. On v1 it goes into the trees of
+/// the controllers the pod is limited by.
+pub(crate) fn enter(path: &str, pid: u32) -> std::io::Result<()> {
+    let root = Path::new(CGROUP_ROOT);
+    let path = path.trim_start_matches('/');
+    let trees = match is_unified() {
+        true => vec![root.to_path_buf()],
+        false => ["cpu", "memory", "pids"].map(|name| root.join(name)).into(),
+    };
+    for folder in trees.iter().map(|tree| tree.join(path)) {
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("cgroup.procs"), pid.to_string())?;
+    }
+    Ok(())
+}
+
+fn remove_empty_in(root: &Path, unified: bool, path: &str) -> bool {
     let path = path.trim_start_matches('/');
     if path.is_empty() || path.split('/').any(|name| name == "..") {
-        return;
+        return true;
     }
     let mut trees = vec![root.to_path_buf()];
     if !unified {
         let entries = std::fs::read_dir(root).into_iter().flatten().flatten();
         trees = entries.map(|entry| entry.path()).collect();
     }
+    let mut gone = true;
     for folder in trees.iter().map(|tree| tree.join(path)) {
         // The kernel refuses it while there is a process in it.
         if folder.is_dir() && std::fs::remove_dir(&folder).is_ok() {
             tracing::debug!("removed the empty cgroup {}", folder.display());
         }
+        gone &= !folder.is_dir();
     }
+    gone
 }
 
 /// What the processes in a cgroup use, the ones in cgroups below it
