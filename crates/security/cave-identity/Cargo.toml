@@ -36,7 +36,6 @@ hex = { workspace = true }
 ring = { workspace = true }
 ed25519-dalek = { workspace = true }
 rand = { workspace = true }
-p256 = { workspace = true }
 jsonwebtoken = { workspace = true }
 
 [dev-dependencies]

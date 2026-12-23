@@ -1604,7 +1604,6 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "jsonwebtoken",
- "p256",
  "proptest",
  "rand 0.8.8",
  "regex",
