@@ -781,6 +781,83 @@ async fn what_one_client_can_hold_has_limits() {
     );
 }
 
+/// Answers that a client does not take do not pile up.
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_that_wait_have_limits() {
+    let (dns, _outside, _api) = with_outside(|config| {
+        config.limits.waiting_bytes_of_a_client = 300_000;
+        config.limits.idle = 20 * SECOND;
+    })
+    .await;
+    let huge = ask_tcp(dns.address, "huge.example.com.", A).await;
+    assert_eq!(huge.answers.len(), 3500);
+    // Every answer is some 56 KB, and nobody reads them.
+    let bytes = question("huge.example.com.", A).to_vec().unwrap();
+    let mut stream = TcpStream::connect(dns.address).await.unwrap();
+    let start = Instant::now();
+    let mut framed = (bytes.len() as u16).to_be_bytes().to_vec();
+    framed.extend_from_slice(&bytes);
+    let mut ended = false;
+    for _ in 0..2000 {
+        if stream.write_all(&framed).await.is_err() {
+            ended = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(
+        ended && start.elapsed() < 10 * SECOND,
+        "the connection ends"
+    );
+    // What it held is free again.
+    let huge = ask_tcp(dns.address, "huge.example.com.", A).await;
+    assert_eq!(huge.answers.len(), 3500);
+}
+
+/// A name server that does not know the OPT record is asked without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_server_without_edns() {
+    for to_edns in [ToEdns::Refuse, ToEdns::RefuseShort] {
+        let api = SmallApi::start();
+        put_objects(&api.client()).await;
+        let outside = Outside::start_with(to_edns).await;
+        let mut config = config();
+        config.upstream = Upstream::Servers(vec![outside.address]);
+        let dns = Dns::start_ready(api.client(), config).await;
+        let start = Instant::now();
+        for (name, asked) in [("www", 2), ("other", 3)] {
+            let name = format!("{name}.example.com.");
+            let expected = format!("{name} 300 A 192.0.2.53");
+            assert_eq!(dns.answers(&name, A).await, [expected]);
+            // From the second name on it is known.
+            assert_eq!(outside.seen().len(), asked);
+        }
+        assert!(start.elapsed() < SECOND);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ports_are_free_after_a_stop() {
+    let api = SmallApi::start();
+    for _ in 0..20 {
+        let mut config = config();
+        // Nobody answers there.
+        let silent = tokio::net::UdpSocket::bind(loopback()).await.unwrap();
+        config.upstream = Upstream::Servers(vec![silent.local_addr().unwrap()]);
+        let dns = Dns::start(api.client(), config).await;
+        let socket = tokio::net::UdpSocket::bind(loopback()).await.unwrap();
+        for i in 0..50 {
+            let question = question(&format!("n{i}.example.com."), A);
+            let bytes = question.to_vec().unwrap();
+            socket.send_to(&bytes, dns.address).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let address = dns.address;
+        dns.stop().await;
+        tokio::net::UdpSocket::bind(address).await.expect("free");
+    }
+}
+
 /// Two thousand services, and how long the questions of a search list take.
 #[tokio::test(flavor = "multi_thread")]
 async fn many_services() {

@@ -411,3 +411,18 @@ async fn serve_http(server: Arc<Server>, listener: TcpListener) {
         warn!(%error, "no more answers over HTTP");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_end_of_a_task_is_noticed() {
+        let mut tasks = JoinSet::new();
+        tasks.spawn(std::future::pending::<()>());
+        assert!(stopped(std::future::ready(()), &mut tasks).await.is_ok());
+        tasks.spawn(async { panic!("a part of the server ends") });
+        let end = stopped(std::future::pending(), &mut tasks).await;
+        assert!(matches!(end, Err(ClusterDnsError::Ended)), "{end:?}");
+    }
+}

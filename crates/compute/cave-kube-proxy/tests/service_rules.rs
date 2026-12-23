@@ -705,6 +705,11 @@ fn it_ends_and_starts_again_and_cleans_up() {
             let waited = tokio::time::timeout(5 * SECOND, waited).await;
             assert!(waited.expect("it stops").is_ok());
 
+            // Another user of the node cannot take the lock.
+            use std::os::unix::fs::PermissionsExt;
+            let lock = std::fs::metadata(config(&net).lock_file).unwrap();
+            assert_eq!(lock.permissions().mode() & 0o777, 0o600);
+
             // The rules stay when it stops, and nobody notices.
             rules.stop().await;
             assert_eq!(net.list(TABLE).unwrap(), loaded);
@@ -775,6 +780,66 @@ fn rules_that_somebody_removed_come_back() {
             }
         },
     );
+}
+
+/// News that change no rule do not put off the look at the rules.
+#[test]
+fn rules_come_back_while_there_is_other_news() {
+    let test = "rules_come_back_while_there_is_other_news";
+    on_a_node(test, 1, |net| async move {
+        let (_api, client) = begin(&net, 1).await;
+        let nodes: Api<Node> = Api::all(client.clone());
+        let mut node: Node =
+            serde_json::from_value(json!({ "metadata": { "name": "node-a" } })).unwrap();
+        let params = PostParams::default();
+        nodes.create(&params, &node).await.unwrap();
+        let spec = json!({ "clusterIP": "192.0.2.10", "ports": http_port() });
+        put_service(&client, "shop", "web", spec).await;
+        endpoints(&client, "web", json!([pod(0)])).await;
+        let mut config = config(&net);
+        config.check_every = Duration::from_millis(400);
+        let _rules = Rules::start(client, config).await;
+        let news = tokio::spawn(async move {
+            for i in 0.. {
+                let beat = json!({ "example.com/beat": i.to_string() });
+                node.metadata.annotations = serde_json::from_value(beat).unwrap();
+                nodes.replace("node-a", &params, &node).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        net.nft("delete table inet cave_services").unwrap();
+        soon(true, || net.list(TABLE).is_ok());
+        assert!(!news.is_finished());
+        news.abort();
+    });
+}
+
+/// Clients that open connections and say nothing do not keep others away.
+#[test]
+fn the_health_port_has_room_for_everybody() {
+    let test = "the_health_port_has_room_for_everybody";
+    on_a_node(test, 1, |net| async move {
+        let (_api, client) = begin(&net, 1).await;
+        let spec = json!({
+            "type": "LoadBalancer", "clusterIP": "192.0.2.10",
+            "externalTrafficPolicy": "Local", "healthCheckNodePort": 32000,
+            "ports": [{ "name": "http", "port": 80, "nodePort": 30080 }],
+        });
+        put_service(&client, "shop", "web", spec).await;
+        endpoints(&client, "web", json!([pod(0)])).await;
+        let _rules = Rules::start(client, config(&net)).await;
+        let mut held: Vec<_> = (0..100)
+            .map(|_| net.connect("outside", "203.0.113.1:32000"))
+            .collect();
+        assert_eq!(http(32000, "/").await.0, 200);
+        // They end by themselves, and then there is room for this one, too.
+        use std::io::Read;
+        for stream in &mut held {
+            stream.set_read_timeout(Some(10 * SECOND)).unwrap();
+            assert!(matches!(stream.read(&mut [0; 1]), Ok(0) | Err(_)));
+        }
+        assert!(net.http("outside", "203.0.113.1:32000").is_ok());
+    });
 }
 
 /// A client that goes on sending datagrams from the same port.

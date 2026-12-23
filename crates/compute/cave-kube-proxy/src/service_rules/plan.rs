@@ -369,7 +369,9 @@ mod tests {
         cluster.replace::<core::Service>(serde_json::from_value(services).unwrap());
         cluster.replace::<EndpointSlice>(serde_json::from_value(slices).unwrap());
         let config = ServiceRulesConfig::new("node-a");
-        plan(&cluster, &config).table.whole(&config)
+        plan(&cluster, &config, &BTreeSet::new())
+            .table
+            .whole(&config)
     }
 
     fn service(name: &str, spec: Value) -> Value {
@@ -408,6 +410,73 @@ mod tests {
         ] {
             assert!(text.lines().any(|l| l == line), "{line}\n{text}");
         }
+    }
+
+    #[test]
+    fn limits_for_the_values_of_a_service() {
+        let spec = |seconds: i64| {
+            json!({
+                "clusterIP": "192.0.2.1", "ports": [{ "name": "http", "port": 80 }],
+                "sessionAffinity": "ClientIP",
+                "sessionAffinityConfig": { "clientIP": { "timeoutSeconds": seconds } },
+            })
+        };
+        let one = json!([slice("IPv4", &["198.51.100.1"])]);
+        for (seconds, expected) in [(1, 1), (86_400, 86_400), (100_000_000, 86_400)] {
+            let text = script(json!([service("web", spec(seconds))]), one.clone());
+            let timeout = format!("ip saddr timeout {expected}s }}");
+            assert!(text.contains(&timeout), "{seconds}");
+        }
+        // Each endpoint with affinity is a set, and nft is slow with many.
+        let ips = |count: usize| -> Vec<String> {
+            let ip = |i: usize| format!("10.77.{}.{}", i / 250, i % 250 + 1);
+            (0..count).map(ip).collect()
+        };
+        for (count, sets) in [(MOST_SETS, MOST_SETS), (MOST_SETS + 1, 0)] {
+            let ips = ips(count);
+            let ips: Vec<&str> = ips.iter().map(String::as_str).collect();
+            let services = json!([service("web", spec(60))]);
+            let text = script(services, json!([slice("IPv4", &ips)]));
+            assert_eq!(text.matches("add set ").count(), sets);
+            assert!(text.contains("goto all4/shop/web/tcp/80"));
+        }
+    }
+
+    #[test]
+    fn an_address_belongs_to_one_service() {
+        let mut other = service(
+            "aaa",
+            json!({
+                "clusterIP": "192.0.2.9", "externalIPs": ["192.0.2.1", "203.0.113.7"],
+                "ports": [{ "name": "http", "port": 80, "nodePort": 30080 }],
+            }),
+        );
+        let ingress = json!([{ "ip": "192.0.2.1" }]);
+        other["status"] = json!({ "loadBalancer": { "ingress": ingress } });
+        let web = json!({
+            "clusterIP": "192.0.2.1", "externalIPs": ["203.0.113.7"],
+            "ports": [{ "name": "http", "port": 80, "nodePort": 30080 }],
+        });
+        // `web` has endpoints and `aaa` has none.
+        let slices = json!([slice("IPv4", &["198.51.100.1"])]);
+        let text = script(json!([other, service("web", web)]), slices);
+        let line = |set: &str| {
+            let start = format!("add element inet cave_services {set} ");
+            let line = text.lines().find(|l| l.starts_with(&start));
+            line.unwrap_or_default().to_string()
+        };
+        // A ClusterIP is that of its service.
+        let own = "192.0.2.1 . tcp . 80 : goto all4/shop/web/tcp/80";
+        assert_eq!(
+            line("services4"),
+            format!("add element inet cave_services services4 {{ {own} }}")
+        );
+        assert!(line("front4").contains("192.0.2.1 . tcp . 80 : accept"));
+        // The first one has the other address and the port of the node, with
+        // all that belongs to them.
+        assert!(line("front4").contains("203.0.113.7 . tcp . 80 : goto refuse"));
+        assert!(line("front_ports4").contains("tcp . 30080 : goto refuse"));
+        assert_eq!(line("node_ports4"), "");
     }
 
     #[test]

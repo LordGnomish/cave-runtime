@@ -72,6 +72,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_place_can_be_as_big_as_needed() {
+        let places = Places::new(100, 60);
+        let [a, b] = [1, 2].map(|i| IpAddr::from([192, 0, 2, i]));
+        let first = places.take_many(a, 40).unwrap();
+        assert!(places.take_many(a, 21).is_none());
+        let _second = places.take_many(b, 60).unwrap();
+        assert!(places.take_many(a, 1).is_none());
+        drop(first);
+        assert!(places.take_many(a, 40).is_some());
+    }
+
+    #[test]
     fn places_are_counted_in_all_and_for_each_client() {
         let places = Places::new(3, 2);
         let [a, b] = [1, 2].map(|i| IpAddr::from([192, 0, 2, i]));

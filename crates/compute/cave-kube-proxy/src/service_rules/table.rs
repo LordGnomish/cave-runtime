@@ -394,11 +394,17 @@ mod tests {
 
     #[test]
     fn a_table_is_read_as_it_was_loaded() {
+        // The names come without the elements, and these come one by one.
         let json = serde_json::json!({ "nftables": [
             { "metainfo": { "version": "1.0.9" } },
             { "table": { "family": "inet", "name": "t" } },
-            { "set": { "name": "to4/shop/web/tcp/80/198.51.100.1/80", "type": "ipv4_addr",
-                "elem": [{ "elem": { "val": "203.0.113.9", "timeout": 9, "expires": 8 } }] } },
+            { "set": { "name": "to4/shop/web/tcp/80/198.51.100.1/80", "type": "ipv4_addr" } },
+            { "set": { "name": "cluster_ips4", "type": "ipv4_addr" } },
+            { "map": { "name": "services4", "map": "verdict" } },
+            { "chain": { "name": "check" } },
+            { "chain": { "name": "all4/shop/web/tcp/80" } },
+        ] });
+        let elements = serde_json::json!({ "nftables": [
             { "set": { "name": "cluster_ips4", "type": "ipv4_addr", "elem": ["192.0.2.1"] } },
             { "map": { "name": "services4", "map": "verdict", "elem": [
                 [{ "concat": ["192.0.2.1", "tcp", 80] },
@@ -408,11 +414,8 @@ mod tests {
                 [{ "concat": ["192.0.2.1", "tcp", 80] }, { "accept": null }],
             ] } },
             { "map": { "name": "front6" } },
-            { "chain": { "name": "check" } },
-            { "chain": { "name": "all4/shop/web/tcp/80" } },
-            { "rule": { "chain": "all4/shop/web/tcp/80", "expr": [] } },
         ] });
-        let read = Table::read(json.to_string().as_bytes());
+        let read = Table::read(&[json, elements].map(|json| json.to_string().into_bytes()));
         let mut loaded = table("a", "192.0.2.1");
         loaded.element("cluster_ips4", "192.0.2.1".into(), None);
         let at = "192.0.2.1 . tcp . 80".to_string();
@@ -423,7 +426,7 @@ mod tests {
             "flush chain inet t all4/shop/web/tcp/80\n\
              add rule inet t all4/shop/web/tcp/80 a\n"
         );
-        assert_eq!(Table::read(b""), Table::default());
+        assert_eq!(Table::read(&[Vec::new()]), Table::default());
     }
 
     #[test]

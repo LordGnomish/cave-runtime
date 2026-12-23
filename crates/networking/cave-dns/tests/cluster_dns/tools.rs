@@ -220,8 +220,22 @@ pub struct Outside {
     tasks: Vec<JoinHandle<()>>,
 }
 
+/// What a server says to a question with an OPT record.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToEdns {
+    Answer,
+    /// It does not know the record (RFC 6891 section 7).
+    Refuse,
+    /// The same, with nothing of the question but its header.
+    RefuseShort,
+}
+
 impl Outside {
     pub async fn start() -> Self {
+        Self::start_with(ToEdns::Answer).await
+    }
+
+    pub async fn start_with(to_edns: ToEdns) -> Self {
         let (udp, tcp) = loop {
             let udp = UdpSocket::bind(loopback()).await.unwrap();
             // The port can be taken for TCP.
@@ -232,7 +246,7 @@ impl Outside {
         let address = udp.local_addr().unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let tasks = vec![
-            tokio::spawn(Self::udp(udp, Arc::clone(&seen))),
+            tokio::spawn(Self::udp(udp, Arc::clone(&seen), to_edns)),
             tokio::spawn(Self::tcp(tcp, Arc::clone(&seen))),
         ];
         Self {
@@ -242,13 +256,24 @@ impl Outside {
         }
     }
 
-    async fn udp(socket: UdpSocket, seen: Arc<Mutex<Vec<String>>>) {
+    async fn udp(socket: UdpSocket, seen: Arc<Mutex<Vec<String>>>, to_edns: ToEdns) {
         let mut buffer = [0; 4096];
         loop {
             let (size, client) = socket.recv_from(&mut buffer).await.unwrap();
             let question = Message::from_vec(&buffer[..size]).unwrap();
             let name = question.queries[0].name().to_ascii();
             seen.lock().unwrap().push(format!("udp {name}"));
+            if question.edns.is_some() && to_edns != ToEdns::Answer {
+                let mut answer = question.clone().into_response();
+                answer.metadata.response_code = ResponseCode::FormErr;
+                answer.edns = None;
+                if to_edns == ToEdns::RefuseShort {
+                    answer.queries.clear();
+                }
+                let bytes = answer.to_vec().unwrap();
+                socket.send_to(&bytes, client).await.unwrap();
+                continue;
+            }
             if name.starts_with("silent.") {
                 continue;
             }
@@ -305,9 +330,14 @@ impl Outside {
         if query.query_type() != RecordType::A {
             return answer;
         }
-        let count = if text.starts_with("big.") { 200 } else { 1 };
+        let count = match text.split('.').next() {
+            Some("big") => 200,
+            Some("huge") => 3500,
+            _ => 1,
+        };
         for i in 0..count {
-            let data = RData::A(A(Ipv4Addr::new(192, 0, 2, 53 + i)));
+            let [high, low] = (53 + i as u16).to_be_bytes();
+            let data = RData::A(A(Ipv4Addr::new(192, 0, 2 + high, low)));
             answer.add_answer(Record::from_rdata(name.clone(), 300, data));
         }
         answer

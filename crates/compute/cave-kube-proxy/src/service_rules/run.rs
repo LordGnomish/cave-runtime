@@ -360,3 +360,86 @@ async fn serve_http(listener: TcpListener, shared: Arc<Shared>) {
         warn!(%error, "no more answers over HTTP");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    /// A folder with a small `nft` that refuses every script about an address
+    /// that ends in `.66` and writes the others down.
+    fn small_nft(name: &str) -> (PathBuf, Nft) {
+        let folder = std::env::temp_dir().join(format!("cave-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in *list*) exit 1;; esac\nscript=$(cat)\n\
+             case \"$script\" in *.66*) echo 'Error: value too large' >&2; exit 1;; esac\n\
+             case \"$*\" in *-c*) ;; *) echo \"$script\" > {}/loaded;; esac\n",
+            folder.display()
+        );
+        let program = folder.join("nft");
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        let nft = Nft::with(program, &folder.join("lock"));
+        (folder, nft)
+    }
+
+    fn put(shared: &Shared, name: &str, ip: &str) {
+        let service: Service = serde_json::from_value(json!({
+            "metadata": { "namespace": "shop", "name": name },
+            "spec": { "clusterIP": ip, "ports": [{ "port": 80 }] },
+        }))
+        .unwrap();
+        service.put(&mut shared.cluster());
+    }
+
+    fn loaded(folder: &Path) -> String {
+        std::fs::read_to_string(folder.join("loaded")).unwrap_or_default()
+    }
+
+    /// One service that nft does not take is left out, and the others work.
+    #[tokio::test]
+    async fn a_service_that_is_refused_stands_alone() {
+        let (folder, nft) = small_nft("alone");
+        let config = ServiceRulesConfig::new("node-a");
+        let shared = Shared::default();
+        for i in 1..=20 {
+            put(&shared, &format!("s{i}"), &format!("192.0.2.{i}"));
+        }
+        put(&shared, "s7", "192.0.2.66");
+        put(&shared, "s15", "198.51.100.66");
+        let mut keeper = Keeper::new(&config, &nft);
+        keeper.keep(&shared, true, false).await.unwrap();
+        let text = loaded(&folder);
+        for i in (1..=20).filter(|i| ![7, 15].contains(i)) {
+            assert!(text.contains(&format!("192.0.2.{i} . tcp . 80")), "{i}");
+        }
+        assert_eq!(keeper.left_out.len(), 2);
+
+        // It stays out while others change, and comes back when it is right.
+        put(&shared, "s21", "192.0.2.21");
+        keeper.keep(&shared, true, false).await.unwrap();
+        assert!(loaded(&folder).contains("192.0.2.21"));
+        assert_eq!(keeper.left_out.len(), 2);
+        put(&shared, "s7", "192.0.2.77");
+        keeper.keep(&shared, true, false).await.unwrap();
+        assert!(loaded(&folder).contains("192.0.2.77"));
+        assert_eq!(keeper.left_out.len(), 1);
+        for file in ["nft", "loaded", "lock"] {
+            std::fs::remove_file(folder.join(file)).unwrap();
+        }
+        std::fs::remove_dir(&folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_task_is_noticed() {
+        let mut tasks = JoinSet::new();
+        tasks.spawn(std::future::pending::<()>());
+        assert!(stopped(std::future::ready(()), &mut tasks).await.is_ok());
+        tasks.spawn(async { panic!("a part of the program ends") });
+        let end = stopped(std::future::pending(), &mut tasks).await;
+        assert!(matches!(end, Err(Error::Ended)), "{end:?}");
+    }
+}
