@@ -207,4 +207,32 @@ mod tests {
         let signed = signer.sign(&test_keypair_pkcs8_der()).unwrap();
         assert!(signed.contains("http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"));
     }
+
+    #[test]
+    fn everything_in_the_signature_block_is_what_sign_writes() {
+        let a = Saml11Assertion::new("https://idp.example", "alice@example.com");
+        let signer = Saml11SignedAssertion::new(a.to_xml().unwrap(), a.assertion_id.clone());
+        let signed = signer.sign(&test_keypair_pkcs8_der()).unwrap();
+        let verify = |xml: &str| Saml11SignedAssertion::verify(xml, &test_public_key_der());
+        assert!(verify(&signed).is_ok());
+
+        let other = Saml11Assertion::new("https://idp.example", "bob@example.com")
+            .to_xml()
+            .unwrap();
+        let end = "</ds:Signature>";
+        for changed in [
+            // An element that the signature does not cover.
+            signed.replacen("<ds:SignedInfo>", &format!("{other}<ds:SignedInfo>"), 1),
+            signed.replacen(end, &format!("<ds:Object>{other}</ds:Object>{end}"), 1),
+            // Another reference, digest or algorithm.
+            signed.replacen(&format!("URI=\"#{}", a.assertion_id), "URI=\"#_other", 1),
+            signed.replacen("<ds:DigestValue>", "<ds:DigestValue>A", 1),
+            signed.replacen("rsa-sha256", "rsa-sha1", 1),
+            // A second block.
+            format!("{signed}<ds:Signature></ds:Signature>"),
+        ] {
+            assert_ne!(changed, signed);
+            assert!(verify(&changed).is_err(), "{changed}");
+        }
+    }
 }

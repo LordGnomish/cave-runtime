@@ -321,6 +321,11 @@ mod tests {
         (app, state)
     }
 
+    async fn carol(state: &OAuthEndpointsState) -> String {
+        let user = state.users.get_by_username("r", "carol").await.unwrap();
+        user.id.to_string()
+    }
+
     async fn body(resp: axum::response::Response) -> Value {
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
@@ -338,7 +343,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/r/protocol/openid-connect/ext/ciba/auth")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from("client_id=back&login_hint=carol&scope=openid"))
+                    .body(Body::from(
+                        "client_id=back&client_secret=s&login_hint=carol&scope=openid",
+                    ))
                     .unwrap(),
             )
             .await
@@ -358,7 +365,7 @@ mod tests {
                     .method("POST")
                     .uri("/realms/r/protocol/openid-connect/ext/ciba/auth")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from("client_id=back&scope=openid"))
+                    .body(Body::from("client_id=back&client_secret=s&scope=openid"))
                     .unwrap(),
             )
             .await
@@ -377,7 +384,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/r/protocol/openid-connect/ext/ciba/auth")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from("client_id=back&login_hint=ghost"))
+                    .body(Body::from(
+                        "client_id=back&client_secret=s&login_hint=ghost",
+                    ))
                     .unwrap(),
             )
             .await
@@ -406,7 +415,7 @@ mod tests {
         let app = router(state);
         let resp = app.oneshot(Request::builder().method("POST").uri("/realms/r/protocol/openid-connect/token/ciba")
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq1&client_id=back")).unwrap()).await.unwrap();
+            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq1&client_id=back&client_secret=s")).unwrap()).await.unwrap();
         assert_eq!(body(resp).await["error"], "authorization_pending");
     }
 
@@ -420,7 +429,7 @@ mod tests {
                 auth_req_id: "rq2".into(),
                 realm: "r".into(),
                 client_id: "back".into(),
-                user_sub: "user-sub-2".into(),
+                user_sub: carol(&state).await,
                 scope: "openid".into(),
                 exp_unix: Utc::now().timestamp() + 600,
                 interval: 0,
@@ -437,7 +446,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/r/protocol/openid-connect/ext/ciba/approve")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from("auth_req_id=rq2&approve=true"))
+                    .body(Body::from(
+                        "auth_req_id=rq2&approve=true&username=carol&password=pw",
+                    ))
                     .unwrap(),
             )
             .await
@@ -445,7 +456,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let resp = app.oneshot(Request::builder().method("POST").uri("/realms/r/protocol/openid-connect/token/ciba")
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq2&client_id=back")).unwrap()).await.unwrap();
+            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq2&client_id=back&client_secret=s")).unwrap()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let b = body(resp).await;
         assert!(b["access_token"].as_str().unwrap().starts_with("ciba.rq2."));
@@ -461,7 +472,7 @@ mod tests {
                 auth_req_id: "rq3".into(),
                 realm: "r".into(),
                 client_id: "back".into(),
-                user_sub: "s".into(),
+                user_sub: carol(&state).await,
                 scope: "openid".into(),
                 exp_unix: Utc::now().timestamp() + 600,
                 interval: 0,
@@ -477,7 +488,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/r/protocol/openid-connect/ext/ciba/approve")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from("auth_req_id=rq3&approve=false"))
+                    .body(Body::from(
+                        "auth_req_id=rq3&approve=false&username=carol&password=pw",
+                    ))
                     .unwrap(),
             )
             .await
@@ -485,7 +498,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let resp = app.oneshot(Request::builder().method("POST").uri("/realms/r/protocol/openid-connect/token/ciba")
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq3&client_id=back")).unwrap()).await.unwrap();
+            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq3&client_id=back&client_secret=s")).unwrap()).await.unwrap();
         assert_eq!(body(resp).await["error"], "access_denied");
     }
 
@@ -510,7 +523,7 @@ mod tests {
         let app = router(state);
         let resp = app.oneshot(Request::builder().method("POST").uri("/realms/r/protocol/openid-connect/token/ciba")
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq4&client_id=back")).unwrap()).await.unwrap();
+            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq4&client_id=back&client_secret=s")).unwrap()).await.unwrap();
         assert_eq!(body(resp).await["error"], "expired_token");
     }
 }

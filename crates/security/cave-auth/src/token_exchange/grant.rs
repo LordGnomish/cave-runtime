@@ -219,6 +219,20 @@ mod tests {
         )
     }
 
+    /// Takes every token: what these tests are about comes before or after
+    /// the verification.
+    struct Every;
+
+    impl SubjectTokenVerifier for Every {
+        fn verify(&self, _: &str, _: SubjectTokenType, _: DateTime<Utc>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn exchanger(lifespan: i64) -> TokenExchanger {
+        TokenExchanger::new("iss", lifespan).with_verifier(std::sync::Arc::new(Every))
+    }
+
     fn req() -> ExchangeRequest {
         ExchangeRequest {
             grant_type: GRANT_TYPE.into(),
@@ -242,7 +256,7 @@ mod tests {
 
     #[test]
     fn happy_exchange() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let resp = ex
             .exchange(req(), &allow_billing_for_client_x(), Utc::now())
             .unwrap();
@@ -256,7 +270,7 @@ mod tests {
 
     #[test]
     fn wrong_grant_type_rejected() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let mut r = req();
         r.grant_type = "client_credentials".into();
         let err = ex
@@ -267,7 +281,7 @@ mod tests {
 
     #[test]
     fn missing_subject_token_rejected() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let mut r = req();
         r.subject_token = String::new();
         let err = ex
@@ -278,7 +292,7 @@ mod tests {
 
     #[test]
     fn missing_audience_and_resource_rejected() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let mut r = req();
         r.audience.clear();
         r.resource.clear();
@@ -290,7 +304,7 @@ mod tests {
 
     #[test]
     fn policy_denial_blocks() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let policy = ExchangePolicy::new(); // no grants
         let err = ex.exchange(req(), &policy, Utc::now()).unwrap_err();
         assert!(matches!(err, ExchangeError::PolicyDenied(_, _)));
@@ -298,7 +312,7 @@ mod tests {
 
     #[test]
     fn requested_id_token_supported() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let mut r = req();
         r.requested_token_type = Some(SubjectTokenType::IdToken.as_uri().into());
         let resp = ex
@@ -309,7 +323,7 @@ mod tests {
 
     #[test]
     fn unsupported_requested_type_refused() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let mut r = req();
         r.requested_token_type = Some(SubjectTokenType::Saml2.as_uri().into());
         let err = ex
@@ -320,7 +334,7 @@ mod tests {
 
     #[test]
     fn actor_token_added_to_claims() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let mut r = req();
         r.actor_token = Some(jwt("service-acct"));
         r.actor_token_type = Some(SubjectTokenType::AccessToken.as_uri().into());
@@ -333,7 +347,7 @@ mod tests {
 
     #[test]
     fn actor_token_without_type_rejected() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let mut r = req();
         r.actor_token = Some(jwt("svc"));
         let err = ex
@@ -344,7 +358,7 @@ mod tests {
 
     #[test]
     fn multi_audience_each_must_be_allowed() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let p = ExchangePolicy::new();
         p.allow("client-x", "a");
         // not allowing "b" → should fail
@@ -356,7 +370,7 @@ mod tests {
 
     #[test]
     fn resource_only_uses_resource_as_aud() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let p = ExchangePolicy::new();
         p.allow_any_audience("client-x");
         let mut r = req();
@@ -368,7 +382,7 @@ mod tests {
 
     #[test]
     fn exp_is_iat_plus_lifespan() {
-        let ex = TokenExchanger::new("iss", 600);
+        let ex = exchanger(600);
         let resp = ex
             .exchange(req(), &allow_billing_for_client_x(), Utc::now())
             .unwrap();

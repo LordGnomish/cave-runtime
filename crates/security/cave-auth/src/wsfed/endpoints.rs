@@ -203,6 +203,13 @@ mod tests {
         fn authenticate(&self, _realm: &str) -> Option<AuthenticatedSubject> {
             self.0.clone()
         }
+
+        fn allows_reply(&self, _realm: &str, party: Option<&str>, reply: &str) -> bool {
+            matches!(party, None | Some("urn:rp"))
+                && ["https://rp.example/", "https://rp/"]
+                    .iter()
+                    .any(|registered| reply.starts_with(registered))
+        }
     }
 
     fn state(subject: Option<AuthenticatedSubject>) -> WsFedState {
