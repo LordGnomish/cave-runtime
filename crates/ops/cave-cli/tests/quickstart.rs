@@ -52,6 +52,22 @@ fn what_is_put_is_what_get_shows() {
     assert!(!shown.contains("world"), "{shown}");
 }
 
+/// For a script it is what etcd's own JSON API answers: bytes are base-64 text.
+#[test]
+fn in_json_a_key_and_its_value_are_base_64_text() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = serve(&runtime);
+    cavectl(&server, &["etcd", "put", "/hello", "world"]);
+    let shown = stdout(&cavectl(
+        &server,
+        &["--format", "json", "etcd", "get", "/hello"],
+    ));
+    let answer: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(answer["count"], 1);
+    assert_eq!(answer["kvs"][0]["key"], "L2hlbGxv");
+    assert_eq!(answer["kvs"][0]["value"], "d29ybGQ=");
+}
+
 #[test]
 fn the_pods_of_every_namespace_can_be_listed() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
