@@ -2,6 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Who else can read what is in the folder of a cluster.
 
+use super::{CLUSTER, new_cluster};
 use crate::cluster::init;
 use crate::cluster_runtime::ClusterRuntime;
 use base64::Engine as _;
@@ -55,10 +56,6 @@ fn with_a_secret(folder: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn new_cluster(folder: &Path) {
-    init(folder, "files", "127.0.0.1:0", "single", "", 1, false).unwrap();
-}
-
 #[test]
 fn what_init_makes_is_for_its_owner() {
     let tmp = TempDir::new().unwrap();
@@ -100,7 +97,7 @@ fn init_closes_a_folder_that_is_there() {
     }
     set_mode(&second, 0o755);
 
-    init(&second, "files", "127.0.0.1:0", "single", "", 2, true).unwrap();
+    init(&second, CLUSTER, "127.0.0.1:0", "single", "", 2, true).unwrap();
     assert_eq!(mode(&second), 0o700);
     for file in with_a_secret(&second) {
         assert_eq!(mode(&file), 0o600, "{}", file.display());
