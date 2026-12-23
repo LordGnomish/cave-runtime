@@ -209,23 +209,29 @@ async fn a_pod_answers_for_its_own_address_only(node: &Node, family: Family) {
         Family::V4 => "10.77.0.200",
         Family::V6 => "fd77::200",
     };
-    // The kernel of the pod answers for an address that nobody has.
-    in_ns(&a, || {
-        let write = |path: &str, value: &str| std::fs::write(path, value).unwrap();
-        match family {
-            Family::V4 => write("/proc/sys/net/ipv4/conf/eth0/proxy_arp", "1"),
-            Family::V6 => {
-                write("/proc/sys/net/ipv6/conf/all/forwarding", "1");
-                write("/proc/sys/net/ipv6/conf/eth0/proxy_ndp", "1");
-            }
+    // The kernel of the pod answers for an address that nobody has: with IPv4
+    // for one it has anywhere, with IPv6 for one it is told to stand for.
+    match family {
+        Family::V4 => {
+            run("ip", &["-n", "a", "addr", "add", nobody, "dev", "lo"]);
         }
-        let name = if family == Family::V4 { "ipv4" } else { "ipv6" };
-        write(&format!("/proc/sys/net/{name}/neigh/eth0/proxy_delay"), "0");
-    });
-    run(
-        "ip",
-        &["-n", "a", "neigh", "add", "proxy", nobody, "dev", "eth0"],
-    );
+        Family::V6 => {
+            in_ns(&a, || {
+                for (file, value) in [
+                    ("conf/all/forwarding", "1"),
+                    ("conf/eth0/proxy_ndp", "1"),
+                    ("neigh/eth0/proxy_delay", "0"),
+                ] {
+                    let path = Path::new("/proc/sys/net/ipv6").join(file);
+                    std::fs::write(path, value).unwrap();
+                }
+            });
+            run(
+                "ip",
+                &["-n", "a", "neigh", "add", "proxy", nobody, "dev", "eth0"],
+            );
+        }
+    }
     ask(node.own_ns(), nobody.parse().unwrap(), 80).unwrap_err();
     let known = run("ip", &["neigh", "show", nobody, "dev", "cave0"]);
     assert!(!known.contains("lladdr"), "{known}");
@@ -275,48 +281,33 @@ async fn frames_with_a_wrong_sender_do_not_reach_the_node(node: &Node, family: F
     node::ask_from(&a, own, gateway, 9000).unwrap();
     let before = arrived.count();
     assert!(before > 0);
-    // The pod knows the way without asking.
+    // The pod knows the way without asking, which a new hardware address makes
+    // it forget.
     let neighbour = gateway.to_string();
-    let fixed = [
-        "-n",
-        "a",
-        "neigh",
-        "replace",
-        &neighbour,
-        "lladdr",
-        "0a:58:0a:4d:00:01",
-        "dev",
-        "eth0",
-        "nud",
-        "permanent",
-    ];
-    run("ip", &fixed);
-    run(
-        "ip",
-        &[
+    let set_hardware = |address: &str| {
+        run(
+            "ip",
+            &["-n", "a", "link", "set", "eth0", "address", address],
+        );
+        let fixed = [
             "-n",
             "a",
-            "link",
-            "set",
+            "neigh",
+            "replace",
+            &neighbour,
+            "lladdr",
+            "0a:58:0a:4d:00:01",
+            "dev",
             "eth0",
-            "address",
-            "0a:58:0a:4d:00:c8",
-        ],
-    );
+            "nud",
+            "permanent",
+        ];
+        run("ip", &fixed);
+    };
+    set_hardware("0a:58:0a:4d:00:c8");
     assert!(node::ask_from(&a, own, gateway, 9000).is_err());
     assert_eq!(arrived.count(), before, "another hardware address");
-    run(
-        "ip",
-        &[
-            "-n",
-            "a",
-            "link",
-            "set",
-            "eth0",
-            "address",
-            "0a:58:0a:4d:00:02",
-        ],
-    );
+    set_hardware("0a:58:0a:4d:00:02");
     let (other, whole) = match family {
         Family::V4 => ("10.77.0.200", "10.77.0.200/32"),
         Family::V6 => ("fd77::200", "fd77::200/128"),

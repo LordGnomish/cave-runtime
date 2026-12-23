@@ -52,10 +52,13 @@ network.detach(&container_id).await?;
 - `attach` can be called again. It answers the same, repairs a wire that is
   broken and brings the ports up to date. When it fails, nothing is left of a
   pod that was not attached before.
+- Calls for one pod are done in the order they were made, also when nobody
+  waits for the first one any more.
 - `detach` can be called again, for an unknown pod, and when the namespace is
   gone. When it fails, the address stays taken; call it again.
 - `open` removes everything an earlier run left that is not in `running`.
-  `retain` does the same later on.
+  `retain` does the same later on. When one pod cannot be removed, it goes on
+  with the others and answers with the first error.
 - `repair` brings back the bridge, the settings of the kernel and the rules,
   for example after `nft flush ruleset`. If somebody deleted the bridge itself,
   call `attach` again for each pod afterwards.
@@ -90,7 +93,7 @@ The file is written before a pod hears of its address, so a restart gives
 nobody's address away. An address is free only when `detach` is finished, and
 an address that was just freed is the last one to be used again. When the range
 is used up, `attach` says so. The range can be changed when no pod is left that
-has an address of the old one. If the file is damaged, `open` refuses to go on
+has an address of the old one, or when its first address, the gateway, stays. If the file is damaged, `open` refuses to go on
 and leaves it as it is. One process at a time can have the folder.
 
 ### Between pods
@@ -139,7 +142,13 @@ the [CNI](https://github.com/containernetworking/cni) plugins it names, in
 - The first usable file by name counts (`.conflist`, `.conf`, `.json`). Files
   before it that cannot be read are named by `warnings`. When there are files
   and none is usable, `open` fails; it does not fall back to the bridge.
-- The folder is read once, in `open`. After a change, restart the program.
+- The folder is read once, in `open`. After a change, restart the program. When
+  plugins have come since the last start, the bridge and its rules go.
+- Pods that run on the bridge then stay there until they are detached. If the
+  plugins would give out the pod range of the node, no new pod is attached until
+  the last of those is gone: `attach` says which they are.
+- A plugin that takes longer than `program_timeout` is ended with everything it
+  has started.
 - A pod stays with what it was attached by. The plugins get the configuration
   of the time of `attach` when the pod goes, also when the file has changed.
 - Versions 0.1.0 to 1.1.0 of the protocol. Plugins that ask for them get
@@ -186,4 +195,8 @@ cargo test -p cave-net --test pod_network
 Each test makes a node of its own out of network namespaces, so it does not
 touch the network of the machine. It runs as root, and as an ordinary user
 where the kernel lets users make namespaces. A test that the machine does not
-allow prints one line with the reason; look for `left out`.
+allow prints one line with the reason; look for `left out`. With
+`CAVE_NET_TEST_ALL=1` such a line is a failure, for a machine that is meant to
+run all of them. It needs `iproute2`, `nftables`, `conntrack`, `iptables`,
+`util-linux`, the CNI plugins in `/opt/cni/bin` or `/usr/lib/cni`, and a kernel
+with IPv6.
