@@ -793,21 +793,47 @@ mod tests {
         assert_eq!(entries.last().unwrap().message, "line-2");
     }
 
+    /// `limitBytes` of Kubernetes is "the number of bytes to read from the
+    /// server before terminating the log output": the first ones after
+    /// `tail_lines` and the times have chosen, and the last line is cut.
     #[test]
-    fn limit_bytes_filter_drops_oldest_until_under_budget() {
+    fn a_limit_ends_the_answer_after_so_many_bytes() {
+        use LogTag::{Full, Partial};
         let dir = tempdir().unwrap();
         let path = dir.path().join("c.log");
-        // Each "line-N" message is 6–7 bytes.
-        seed_log(&path, 10);
-        let opts = LogOptions {
-            limit_bytes: Some(20),
-            ..Default::default()
+        let mut log = LogWriter::open(&path, &LogConfig::default()).unwrap();
+        log.write(
+            Stream::Stdout,
+            b"first line\nsecond line\nthe third and last line\n",
+        );
+        let limited = |limit_bytes: usize, tail_lines: Option<usize>| {
+            let opts = LogOptions {
+                limit_bytes: Some(limit_bytes),
+                tail_lines,
+                ..Default::default()
+            };
+            let entries = read_logs(&path, &opts).unwrap().into_iter();
+            entries.map(|e| (e.message, e.tag)).collect::<Vec<_>>()
         };
-        let entries = read_logs(&path, &opts).unwrap();
-        let total: usize = entries.iter().map(|e| e.message.len()).sum();
-        assert!(total <= 20);
-        // We should have kept the most recent ones.
-        assert!(entries.last().unwrap().message.ends_with('9'));
+        let (first, second) = (
+            ("first line".to_string(), Full),
+            ("second line".to_string(), Full),
+        );
+        let cut = |text: &str| (text.to_string(), Partial);
+        assert_eq!(limited(0, None), []);
+        assert_eq!(limited(4, None), [cut("firs")]);
+        assert_eq!(limited(10, None), [first.clone()]);
+        // The end of a line is one byte.
+        assert_eq!(limited(11, None), [first.clone()]);
+        assert_eq!(limited(15, None), [first.clone(), cut("seco")]);
+        assert_eq!(limited(30, None), [first, second.clone(), cut("the thi")]);
+        assert_eq!(limited(15, Some(2)), [second, cut("the")]);
+        assert_eq!(limited(1000, None).len(), 3);
+
+        // No half characters.
+        log.write(Stream::Stdout, "ünï\n".as_bytes());
+        assert_eq!(limited(4, Some(1)), [cut("ün")]);
+        assert_eq!(limited(1, Some(1)), []);
     }
 
     #[test]
@@ -894,6 +920,39 @@ mod tests {
         assert_eq!(out[0].message, "abc");
         assert_eq!(out[1].stream, Stream::Stderr);
         assert_eq!(out[1].message, "ERR");
+    }
+
+    /// Output without a single end of a line does not become one line that
+    /// is as long as the log.
+    #[test]
+    fn pieces_are_put_together_up_to_a_length() {
+        use LogTag::{Full, Partial};
+        let mut stitcher = Stitcher::up_to(5);
+        let mut lines = Vec::new();
+        for (message, tag) in [
+            ("ab", Partial),
+            ("cde", Partial),
+            ("f", Partial),
+            ("ghi", Full),
+            ("whole, and longer than that", Full),
+            ("j", Partial),
+        ] {
+            let entry = CriLogEntry {
+                timestamp: ts(1),
+                stream: Stream::Stdout,
+                tag,
+                message: message.into(),
+            };
+            stitcher.add(entry, &mut lines);
+        }
+        lines.extend(stitcher.rest());
+        assert_eq!(stitcher.rest(), None);
+        let lines: Vec<_> = lines.iter().map(|l| (l.message.as_str(), l.tag)).collect();
+        let whole = ("whole, and longer than that", Full);
+        assert_eq!(
+            lines,
+            [("abcde", Partial), ("fghi", Full), whole, ("j", Partial)]
+        );
     }
 
     #[test]
@@ -1176,6 +1235,137 @@ mod tests {
             assert_eq!(refused, Ok(true), "{name}");
         }
         assert_eq!(std::fs::read(at("elsewhere")).unwrap(), b"other file");
+        // A device is not even opened: this one has no driver, and the
+        // kernel would have said so.
+        if some_device(&at("device")) {
+            let refused = LogWriter::open(&at("device"), &LogConfig::default()).err();
+            let why = refused.unwrap().to_string();
+            assert!(why.ends_with("it is no ordinary file"), "{why}");
+        }
+    }
+
+    /// Make a device that no driver looks after. Only root can.
+    fn some_device(path: &Path) -> bool {
+        use nix::sys::stat::{makedev, mknod, Mode, SFlag};
+        mknod(path, SFlag::S_IFCHR, Mode::S_IRWXU, makedev(250, 99)).is_ok()
+    }
+
+    /// A container can have the folder of its log. What it puts there in the
+    /// place of the log is not read, and nobody waits for it.
+    #[test]
+    fn only_an_ordinary_file_is_read_as_a_log() {
+        let dir = tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let line = "2024-04-26T12:00:00Z stdout F of another\n";
+        std::fs::write(at("another.log"), line).unwrap();
+        std::os::unix::fs::symlink(at("another.log"), at("link")).unwrap();
+        std::fs::create_dir(at("folder")).unwrap();
+        nix::unistd::mkfifo(&at("fifo"), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let mut kinds = vec!["link", "folder", "fifo"];
+        if some_device(&at("device")) {
+            kinds.push("device");
+        }
+        for kind in kinds {
+            // In the place of the log, and of one it was rotated to.
+            for name in ["c.log", "c.log.3"] {
+                let read = std::thread::spawn({
+                    let path = at("c.log");
+                    std::fs::rename(at(kind), at(name)).unwrap();
+                    move || read_logs(&path, &LogOptions::default())
+                });
+                let begin = std::time::Instant::now();
+                while !read.is_finished() && begin.elapsed().as_secs() < 10 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert!(read.is_finished(), "somebody waits for {kind}");
+                let why = read.join().unwrap().expect_err(kind).to_string();
+                assert!(why.contains(at(name).to_str().unwrap()), "{why}");
+                assert!(why.ends_with("it is no ordinary file"), "{why}");
+                std::fs::rename(at(name), at(kind)).unwrap();
+            }
+        }
+        // The same file with its own name is one.
+        assert_eq!(read_file(&at("another.log")).unwrap().len(), 1);
+        assert!(read_file(&at("nothing.log")).unwrap().is_empty());
+    }
+
+    /// What a reader has in memory does not depend on the size of the log,
+    /// and what is asked for is all that is read.
+    #[test]
+    fn a_log_is_read_a_part_at_a_time() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("c.log");
+        let mut log = LogWriter::open(&path, &small(400_000, 5)).unwrap();
+        let numbers: Vec<String> = (0..30_000).map(|n| n.to_string()).collect();
+        log.write(Stream::Stdout, (numbers.join("\n") + "\n").as_bytes());
+        assert!(dir.path().join("c.log.3").exists());
+
+        let read = |options: LogOptions| {
+            let (mut parts, mut messages) = (0, Vec::new());
+            for part in LogReader::open(&path, &options).unwrap() {
+                let part = part.unwrap();
+                // Time, stream and tag alone are 40 bytes.
+                assert!(part.len() <= PART / 40, "{} entries at once", part.len());
+                parts += 1;
+                messages.extend(part.into_iter().map(|entry| entry.message));
+            }
+            (parts, messages)
+        };
+        let (parts, all) = read(LogOptions::default());
+        assert_eq!(all, numbers);
+        assert!(parts > 20, "{parts}");
+        for tail in [0, 1, 7_000, 29_999, 30_000, 40_000] {
+            let (_, last) = read(LogOptions {
+                tail_lines: Some(tail),
+                ..Default::default()
+            });
+            assert_eq!(
+                last,
+                numbers[numbers.len().saturating_sub(tail)..],
+                "{tail}"
+            );
+        }
+        let (parts, first) = read(LogOptions {
+            limit_bytes: Some(3),
+            ..Default::default()
+        });
+        assert_eq!((parts, first), (1, vec!["0".to_string(), "1".into()]));
+    }
+
+    /// Whoever wants all of a log at once has to take what it is.
+    #[test]
+    fn a_log_that_is_too_large_is_not_returned_at_once() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("c.log");
+        let mut log = LogWriter::open(&path, &LogConfig::default()).unwrap();
+        log.write(Stream::Stdout, "\n".repeat(5_000).as_bytes());
+        let all = |limit| {
+            let reader = LogReader::open(&path, &LogOptions::default()).unwrap();
+            reader.at_once(limit)
+        };
+        assert_eq!(all(1 << 20).unwrap().len(), 5_000);
+        // An empty line is something as well.
+        let why = all(5_000).unwrap_err().to_string();
+        assert!(why.contains("tail_lines"), "{why}");
+    }
+
+    /// No entry is longer than what the writer makes of a piece of a line.
+    /// What is longer is left out, and the entries around it are read.
+    #[test]
+    fn a_line_that_is_too_long_for_an_entry_is_left_out() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("c.log");
+        let longest = "x".repeat(MAX_LINE_BYTES);
+        let entry = |text: &str| format!("2024-04-26T12:00:00.123456789Z stdout F {text}\n");
+        let content = [
+            entry("before"),
+            entry(&longest.repeat(20)),
+            entry(&longest),
+            "y".repeat(1 << 20),
+        ];
+        std::fs::write(&path, content.concat()).unwrap();
+        let messages: Vec<String> = written(&path).into_iter().map(|e| e.2).collect();
+        assert_eq!(messages, ["before".to_string(), longest]);
     }
 
     /// A log goes on where it was: a file that is there is not overwritten.

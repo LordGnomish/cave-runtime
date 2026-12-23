@@ -330,6 +330,37 @@ async fn all_capabilities_can_be_added() {
     assert_eq!(lines[0], "CapEff:0000000000000020");
 }
 
+/// The folder of the log can be mounted in the container, which can put
+/// there what it wants.
+#[tokio::test]
+async fn only_an_ordinary_file_is_read_as_a_log() {
+    let name = "only_an_ordinary_file_is_read_as_a_log";
+    let Some(world) = World::new(name).await else {
+        return;
+    };
+    let (engine, image) = (world.engine(), world.shell().await);
+    let log = world.dir.join("c.log");
+    let mut request = world.request("echo here; exec sleep 1000");
+    request.log_path = Some(log.clone());
+    let id = world.start(request, &image).await;
+    world.until_line(id, "here").await;
+
+    std::fs::remove_file(&log).unwrap();
+    nix::unistd::mkfifo(&log, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let options = Default::default();
+    let read = tokio::time::timeout(Duration::from_secs(10), engine.logs(id, &options)).await;
+    if read.is_err() {
+        // Let go whoever waits for it, or this test does not end.
+        std::fs::write(&log, "").unwrap();
+    }
+    let why = read.expect("somebody waits").unwrap_err().to_string();
+    assert!(why.ends_with("it is no ordinary file"), "{why}");
+
+    // The container is no worse off.
+    engine.stop(id, Duration::ZERO).await.unwrap();
+    assert_eq!(engine.state(id).await.unwrap().signal, Some(9));
+}
+
 /// Names are looked up in files of the image. What is no ordinary file there
 /// is not even opened, because opening a device can do something.
 #[tokio::test]

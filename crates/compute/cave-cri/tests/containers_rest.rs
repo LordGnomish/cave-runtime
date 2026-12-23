@@ -151,6 +151,70 @@ async fn test_container_start() {
     assert_eq!(server.post(&format!("{path}/start"), None).await.0, 409);
 }
 
+/// A log can be larger than what one wants to have in memory for everybody
+/// who reads it: it is sent while it is read.
+#[tokio::test]
+async fn a_long_log_is_sent_while_it_is_read() {
+    use cave_cri::log_v2::{LogWriter, Stream};
+    const LINES: usize = 50_000;
+    let Some(server) = Server::new("a_long_log_is_sent_while_it_is_read").await else {
+        return;
+    };
+    let (path, container) = server.create("exit 0").await;
+    let log = std::path::Path::new(container["log_path"].as_str().unwrap());
+    let mut writer = LogWriter::open(log, &Default::default()).unwrap();
+    let numbers: String = (0..LINES).map(|n| format!("{n}\n")).collect();
+    writer.write(Stream::Stdout, numbers.as_bytes());
+    writer.write(Stream::Stderr, b"no ");
+    writer.write(Stream::Stderr, b"end");
+
+    for (query, first, count) in [
+        ("", 0, LINES + 1),
+        ("?format=cri", 0, LINES + 2),
+        ("?tail=9", LINES - 7, 8),
+        ("?format=cri&tail=9", LINES - 7, 9),
+        // Five digits and the end of a line are six bytes.
+        ("?tail=9&limit_bytes=12", LINES - 7, 2),
+    ] {
+        let url = format!("{}{path}/logs{query}", server.url);
+        let answer = server.client.get(url).send().await.unwrap();
+        assert_eq!(answer.status(), 200);
+        assert_eq!(answer.headers()["content-type"], "application/json");
+        // Nobody knows its length before it is read.
+        assert_eq!(answer.content_length(), None, "{query}");
+        let entries: Vec<Value> = answer.json().await.unwrap();
+        assert_eq!(entries.len(), count, "{query}");
+        assert_eq!(entries[0]["message"], first.to_string());
+        assert_eq!(entries[0]["stream"], "stdout");
+        assert!(entries[0]["timestamp"].is_string());
+        let last = entries.last().unwrap();
+        match query {
+            "?tail=9&limit_bytes=12" => assert_eq!(last["message"], "49994"),
+            _ if query.contains("cri") => {
+                assert_eq!(
+                    (&last["message"], &last["tag"]),
+                    (&json!("end"), &json!("P"))
+                );
+            }
+            _ => assert_eq!(last["message"], "no end"),
+        }
+    }
+    let (status, nothing) = server
+        .get(&format!("{path}/logs?until_time=2020-01-01T00:00:00Z"))
+        .await;
+    assert_eq!((status, nothing), (200, json!([])));
+    // What cannot be read has a status that says so.
+    let elsewhere = server.world.dir.join("elsewhere.log");
+    std::fs::rename(log, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, log).unwrap();
+    let (status, why) = server.get(&format!("{path}/logs?tail=1")).await;
+    assert!(status >= 400, "{status}");
+    assert!(
+        why.as_str().unwrap().ends_with("it is no ordinary file"),
+        "{why}"
+    );
+}
+
 #[tokio::test]
 async fn test_container_stop() {
     let Some(server) = Server::new("test_container_stop").await else {
