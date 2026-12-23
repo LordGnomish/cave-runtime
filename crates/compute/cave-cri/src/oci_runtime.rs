@@ -310,10 +310,18 @@ not json
         assert_eq!(last_error("nothing"), None);
     }
 
-    /// A script that answers like an OCI runtime.
+    /// A script that answers like an OCI runtime. Another process writes it:
+    /// a program cannot be started as long as somebody has it open for
+    /// writing, and that would be every process that another test starts at
+    /// the same moment.
     fn stand_in(dir: &Path, script: &str) -> OciRuntime {
-        let path = program(dir, "runtime.sh", 0o755);
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let path = dir.join("runtime.sh");
+        let written = Command::new("/bin/sh")
+            .args(["-c", "printf '%s\\n' \"$1\" >\"$0\" && chmod 755 \"$0\""])
+            .arg(&path)
+            .arg(format!("#!/bin/sh\n{script}"))
+            .status();
+        assert!(written.unwrap().success());
         let root = dir.join("state");
         std::fs::create_dir_all(&root).unwrap();
         OciRuntime::new(path, root)

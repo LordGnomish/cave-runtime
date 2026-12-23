@@ -19,7 +19,6 @@ use cave_cri::monitor::{files, Created, ExitRecord, Failed, MonitorConfig, Start
 use nix::sys::signal::{kill, Signal};
 use nix::unistd::Pid;
 use serde::de::DeserializeOwned;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -49,8 +48,15 @@ impl Scene {
         std::fs::create_dir_all(container.join(files::BUNDLE)).unwrap();
         std::fs::write(container.join(files::BUNDLE).join("command"), command).unwrap();
         let runtime = dir.path().join("runtime.sh");
-        std::fs::write(&runtime, include_str!("common/stand-in-runtime.sh")).unwrap();
-        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Another process writes it: a program cannot be started as long as
+        // somebody has it open for writing, and that would be every process
+        // that another test starts at the same moment.
+        let written = Command::new("/bin/sh")
+            .args(["-c", "printf '%s\\n' \"$1\" >\"$0\" && chmod 755 \"$0\""])
+            .arg(&runtime)
+            .arg(include_str!("common/stand-in-runtime.sh"))
+            .status();
+        assert!(written.unwrap().success());
         let log_path = dir.path().join("logs/out.log");
         std::fs::create_dir(log_path.parent().unwrap()).unwrap();
         let config = MonitorConfig {
