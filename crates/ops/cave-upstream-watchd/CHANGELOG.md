@@ -7,6 +7,7 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The repository of this project is not among the ones that are watched.
 - The tests of the queue for `claude` bring a program of their own and need
   none on the computer. They also check the order in which it is looked for.
 - **Crates in area folders are seen.** `load_from_workspace` finds the

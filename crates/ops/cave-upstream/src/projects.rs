@@ -988,15 +988,6 @@ pub const TRACKED_PROJECTS: &[TrackedProject] = &[
         phase: 1,
     },
     TrackedProject {
-        name: "Cave LLM Tracker",
-        github_repo: "LordGnomish/cave-runtime",
-        cave_module: "cave-llm-tracker",
-        track_features: "HF/Ollama/LMSys/vLLM/llama.cpp/MLX-LM trending + license aggregation, daily verdicts",
-        check_frequency: "daily",
-        category: "ai",
-        phase: 2,
-    },
-    TrackedProject {
         name: "Ollama (local)",
         github_repo: "ollama/ollama",
         cave_module: "cave-local-llm",
@@ -1100,6 +1091,12 @@ mod tests {
             "Expected at least 55 tracked projects, got {}",
             TRACKED_PROJECTS.len()
         );
+    }
+
+    #[test]
+    fn this_project_is_not_among_them() {
+        let own = |project: &&TrackedProject| project.github_repo == "LordGnomish/cave-runtime";
+        assert_eq!(TRACKED_PROJECTS.iter().find(own).map(|p| p.name), None);
     }
 
     #[test]
