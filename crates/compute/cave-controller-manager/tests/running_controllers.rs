@@ -1087,6 +1087,11 @@ async fn endpoint_slices_follow_the_pods() {
         json!({"x": "y", "kubernetes.io/service-name": "web",
         "endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io"})
     );
+    assert_eq!(
+        s["metadata"]["annotations"],
+        json!({
+        "endpoints.kubernetes.io/last-change-trigger-time": "2026-01-01T00:00:00Z"})
+    );
     let e = &s["endpoints"][0];
     assert_eq!(
         (&e["zone"], &e["nodeName"], &e["conditions"]["ready"]),
@@ -1324,4 +1329,36 @@ async fn budgets_and_quotas_are_counted() {
         r.get("resourcequotas", "q")["status"]["used"]["requests.cpu"] == "250m"
     })
     .await;
+}
+
+#[tokio::test]
+async fn an_apiserver_that_is_away_for_a_while() {
+    let r = start().await;
+    r.server.create("deployments", deployment("web", 4, "a:1"));
+    r.until("version 1", || r.rolled_out("web")).await;
+    r.server.edit("deployments", "default", "web", |d| {
+        d["spec"]["template"]["spec"]["containers"][0]["image"] = json!("a:2")
+    });
+    // Nothing answers, the watches end, and the history from before is gone
+    // when it is back.
+    r.server.break_watches(true);
+    r.server.fail_when(|_| Some(503));
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        r.kubelet();
+    }
+    let lost = r.pods("web")[0]["metadata"]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    r.server.delete("pods", "default", &lost, None);
+    r.kubelet();
+    r.server.compact();
+    r.server.fail_nothing();
+    r.server.break_watches(false);
+    r.until("version 2", || {
+        r.rolled_out("web") && r.sets_of("web").len() == 2
+    })
+    .await;
+    assert_eq!(r.pods("web").len(), 4);
 }

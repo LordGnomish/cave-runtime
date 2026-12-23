@@ -79,6 +79,14 @@ impl Cluster {
         let mut server = RealServer::start(bin).await;
         let stop = CancellationToken::new();
         if ours {
+            // The rights are those that `run` says it needs, no more.
+            for b in cave_controller_manager::run::role_bindings("system:kube-controller-manager") {
+                let api = Api::all(server.client());
+                within(Duration::from_secs(20), "the roles are there", || async {
+                    api.create(&PostParams::default(), &b).await.is_ok()
+                })
+                .await;
+            }
             let config = ControllerManagerConfig {
                 root_ca: Some(std::fs::read_to_string(server.path("server.crt")).unwrap()),
                 ..Default::default()
@@ -158,6 +166,32 @@ impl Cluster {
     /// from one run to the next.
     async fn state(&self) -> BTreeMap<String, Vec<String>> {
         let mut out = BTreeMap::new();
+        // Names of pods and hashes appear in other objects and in messages.
+        let mut drawn: Vec<(String, String)> = Vec::new();
+        for p in api(&self.client, "Pod")
+            .list(&ListParams::default())
+            .await
+            .unwrap()
+            .items
+        {
+            if let (Some(n), Some(g)) = (p.metadata.name, p.metadata.generate_name) {
+                if n.starts_with(&g) && n.len() == g.len() + 5 {
+                    drawn.push((n, format!("{g}X")));
+                }
+            }
+        }
+        for r in api(&self.client, "ReplicaSet")
+            .list(&ListParams::default())
+            .await
+            .unwrap()
+            .items
+        {
+            let hash = r
+                .metadata
+                .labels
+                .and_then(|l| l.get("pod-template-hash").cloned());
+            drawn.extend(hash.map(|h| (h, "HASH".to_string())));
+        }
         for kind in KINDS {
             let list = api(&self.client, kind)
                 .list(&ListParams::default())
@@ -169,7 +203,11 @@ impl Cluster {
                 .map(|o| {
                     let mut v = serde_json::to_value(o).unwrap();
                     plain(kind, &mut v);
-                    serde_json::to_string(&v).unwrap()
+                    let mut text = serde_json::to_string(&v).unwrap();
+                    for (from, to) in &drawn {
+                        text = text.replace(from, to);
+                    }
+                    text
                 })
                 .collect();
             all.sort();
@@ -204,22 +242,28 @@ impl Cluster {
         out.insert("Event".into(), events);
         out
     }
+}
 
-    /// Waits until nothing changes any more.
-    async fn settled(&self) -> BTreeMap<String, Vec<String>> {
-        let mut last = self.state().await;
-        let mut quiet = 0;
-        for _ in 0..120 {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let now = self.state().await;
-            quiet = if now == last { quiet + 1 } else { 0 };
-            last = now;
-            if quiet == 10 {
-                return last;
-            }
+type State = BTreeMap<String, Vec<String>>;
+
+/// Waits until nothing changes any more on both sides, for five seconds that
+/// lie within one minute, so that the CronJobs have started as often.
+async fn settled(a: &Cluster, b: &Cluster) -> (State, State) {
+    let mut last = tokio::join!(a.state(), b.state());
+    let mut since = chrono::Utc::now();
+    for _ in 0..240 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let new = tokio::join!(a.state(), b.state());
+        let now = chrono::Utc::now();
+        if new != last || now.timestamp() / 60 != since.timestamp() / 60 {
+            since = now;
         }
-        last
+        last = new;
+        if (now - since).num_seconds() >= 5 {
+            break;
+        }
     }
+    last
 }
 
 const KINDS: [&str; 13] = [
@@ -244,6 +288,22 @@ fn kube_yaml(doc: &str) -> Value {
 
 /// Takes out names that are drawn, times, uids and what they appear in.
 fn plain(kind: &str, v: &mut Value) {
+    // How often something was written differs from run to run; that the
+    // controller has seen the last version does not.
+    let generation = v["metadata"]["generation"].take();
+    let seen = v["status"]["observedGeneration"].clone();
+    if kind != "Pod" && !seen.is_null() {
+        v["status"]["observedGeneration"] = json!(seen == generation);
+        for c in v["status"]["conditions"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            if !c["observedGeneration"].is_null() {
+                c["observedGeneration"] = json!(c["observedGeneration"] == generation);
+            }
+        }
+    }
     let m = &v["metadata"];
     let generated = m["generateName"].as_str().map(str::to_string);
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
@@ -282,8 +342,10 @@ fn plain(kind: &str, v: &mut Value) {
     if tail.len() == 8 && tail.bytes().all(|b| b.is_ascii_digit()) {
         swap.push((tail.to_string(), "TIME".into()));
     }
-    if let Some(g) = generated {
-        swap.push((name, format!("{g}X")));
+    // Pods with a number have a prefix too, but their name is not drawn.
+    if let Some(g) = generated.filter(|g| name.len() == g.len() + 5) {
+        // Before the hash in it is replaced.
+        swap.insert(0, (name, format!("{g}X")));
     }
     walk(v, &swap);
     if kind == "Pod" || kind == "EndpointSlice" {
@@ -326,10 +388,17 @@ fn walk(v: &mut Value, swap: &[(String, String)]) {
     match v {
         Value::Object(m) => {
             m.remove("managedFields");
+            // There or not, as the last change happened to be the end of a pod
+            // or not; `running_controllers` looks at it.
+            if let Some(notes) = m.get_mut("annotations").and_then(|a| a.as_object_mut()) {
+                notes.remove("endpoints.kubernetes.io/last-change-trigger-time");
+                if notes.is_empty() {
+                    m.remove("annotations");
+                }
+            }
             for (k, v) in m.iter_mut() {
                 if TIMES.contains(&k.as_str())
                     || k.ends_with("controller-uid")
-                    || k.ends_with("last-change-trigger-time")
                     || k.ends_with("cronjob-scheduled-timestamp")
                     || k == "podIP"
                     || k == "ip"
@@ -339,9 +408,9 @@ fn walk(v: &mut Value, swap: &[(String, String)]) {
                     *v = json!(["*"]);
                 } else if k == "conditions" {
                     walk(v, swap);
-                    v.as_array_mut()
-                        .unwrap()
-                        .sort_by_key(|c| c["type"].to_string());
+                    if let Some(all) = v.as_array_mut() {
+                        all.sort_by_key(|c| c["type"].to_string());
+                    }
                 } else {
                     walk(v, swap);
                 }
@@ -483,6 +552,31 @@ fn compare(
     ours: &BTreeMap<String, Vec<String>>,
 ) -> usize {
     let mut n = 0;
+    let sizes: Vec<String> = theirs
+        .iter()
+        .map(|(k, a)| format!("{k} {}/{}", a.len(), ours[k].len()))
+        .collect();
+    println!("MEASURE {step}: {}", sizes.join(", "));
+    if let Ok(dir) = std::env::var("CAVE_K8S_DUMP") {
+        for (who, s) in [("theirs", theirs), ("ours", ours)] {
+            std::fs::write(
+                format!("{dir}/{step}-{who}.json"),
+                serde_json::to_string_pretty(s).unwrap(),
+            )
+            .unwrap();
+        }
+    }
+    for (kind, least) in [
+        ("Pod", 15),
+        ("ReplicaSet", 3),
+        ("EndpointSlice", 3),
+        ("ConfigMap", 1),
+    ] {
+        assert!(
+            theirs[kind].len() >= least,
+            "{step}: too few of {kind} to say anything"
+        );
+    }
     for (kind, a) in theirs {
         let b = &ours[kind];
         let (mut only_a, mut only_b) = (Vec::new(), b.clone());
@@ -560,7 +654,7 @@ async fn the_same_objects_as_kubernetes() {
     );
     let mut n = 0;
     tokio::join!(theirs.apply(), ours.apply());
-    let (a, b) = tokio::join!(theirs.settled(), ours.settled());
+    let (a, b) = settled(&theirs, &ours).await;
     n += compare("applied", &a, &b);
 
     let image = |i: &str| json!({"spec": {"template": {"spec": {"containers": [{"name": "c", "image": i}]}}}});
@@ -586,7 +680,7 @@ async fn the_same_objects_as_kubernetes() {
         c.patch("Job", "asleep", json!({"spec": {"suspend": false}}))
             .await;
     }
-    let (a, b) = tokio::join!(theirs.settled(), ours.settled());
+    let (a, b) = settled(&theirs, &ours).await;
     n += compare("changed", &a, &b);
 
     for c in [&theirs, &ours] {
@@ -608,7 +702,7 @@ async fn the_same_objects_as_kubernetes() {
             api(&c.client, kind).delete(name, &dp).await.unwrap();
         }
     }
-    let (a, b) = tokio::join!(theirs.settled(), ours.settled());
+    let (a, b) = settled(&theirs, &ours).await;
     n += compare("deleted", &a, &b);
 
     for c in [&theirs, &ours] {

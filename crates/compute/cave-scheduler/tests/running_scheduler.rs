@@ -355,11 +355,18 @@ async fn volumes_that_are_bound_say_where_the_pod_may_run() {
     }
     let claim = json!({"spec": {"volumes": [{"name": "v", "persistentVolumeClaim": {"claimName": "data"}}]}});
     r.server.create("pods", pod("a", "1", claim.clone()));
-    let none = "preemption: 0/2 nodes are available: 2 Preemption is not helpful for scheduling.";
-    r.waits_with("a", &format!("0/2 nodes are available: persistentvolumeclaim \"data\" not found. no new claims to deallocate, {none}")).await;
+    r.waits_with(
+        "a",
+        &format!("0/2 nodes are available: persistentvolumeclaim \"data\" not found."),
+    )
+    .await;
     r.server.create("persistentvolumeclaims", json!({"metadata": {"name": "data"},
         "spec": {"accessModes": ["ReadWriteOnce"], "storageClassName": "", "resources": {"requests": {"storage": "1Gi"}}}}));
-    r.waits_with("a", &format!("0/2 nodes are available: pod has unbound immediate PersistentVolumeClaims. no new claims to deallocate, {none}")).await;
+    r.waits_with(
+        "a",
+        &format!("0/2 nodes are available: pod has unbound immediate PersistentVolumeClaims."),
+    )
+    .await;
     r.server.create(
         "persistentvolumes",
         json!({"metadata": {"name": "pv1"}, "spec": {

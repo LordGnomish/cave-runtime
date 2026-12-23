@@ -96,7 +96,15 @@ apiVersion: v1
 kind: ResourceQuota
 metadata: {name: all, namespace: shop}
 spec:
-  hard: {requests.cpu: "10", requests.memory: 10Gi, limits.memory: 10Gi, pods: "100", services: "10", count/deployments.apps: "10", configmaps: "10"}
+  hard: {pods: "100", services: "10", count/deployments.apps: "10", count/pods: "100", configmaps: "10"}
+---
+# Only pods that ask for something have to say how much.
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: sized, namespace: shop}
+spec:
+  hard: {requests.cpu: "10", requests.memory: 10Gi, limits.memory: 10Gi, pods: "50"}
+  scopes: [NotBestEffort]
 ---
 apiVersion: v1
 kind: ResourceQuota

@@ -558,7 +558,7 @@ fn stays(p: &Pod, n: &Node) -> Option<Duration> {
 
 async fn evict(ctx: &Ctx, p: &Pod) -> Result {
     let c = json!({"type": "DisruptionTarget", "status": "True", "reason": "DeletionByTaintManager",
-        "message": "Taint manager: deleting due to NoExecute taint", "lastTransitionTime": now()});
+        "observedGeneration": p.metadata.generation, "message": "Taint manager: deleting due to NoExecute taint", "lastTransitionTime": now()});
     match ctx
         .patch_status(&ctx.s.pods, p, json!({"status": {"conditions": [c]}}))
         .await

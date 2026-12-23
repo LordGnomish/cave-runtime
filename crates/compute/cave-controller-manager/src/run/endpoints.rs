@@ -16,14 +16,16 @@ use k8s_openapi::api::discovery::v1::{
 };
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
-use std::collections::BTreeMap;
+use k8s_openapi::jiff::Timestamp;
+use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const SERVICE: &str = "kubernetes.io/service-name";
 const MANAGED_BY: &str = "endpointslice.kubernetes.io/managed-by";
 const ME: &str = "endpointslice-controller.k8s.io";
+const TRIGGER: &str = "endpoints.kubernetes.io/last-change-trigger-time";
 const HEADLESS: &str = "service.kubernetes.io/headless";
 const ZONE: &str = "topology.kubernetes.io/zone";
 /// Endpoints of one slice.
@@ -31,6 +33,44 @@ const FULL: usize = 100;
 /// Changes of pods are collected for a moment, so that a rollout does not
 /// write a slice for every pod.
 const PAUSE: Duration = Duration::from_millis(100);
+
+/// The times at which the pods of a Service became ready or stopped to be, as
+/// they were in the round before. Whoever measures how long a change takes to
+/// arrive at the proxies reads the annotation that comes of it.
+type Times = Mutex<HashMap<String, HashMap<String, Timestamp>>>;
+
+/// What caused this round: the first change since the last one.
+fn cause(times: &Times, k: &str, s: &Service, pods: &[Arc<Pod>]) -> Option<Timestamp> {
+    let now: HashMap<String, Timestamp> = pods
+        .iter()
+        .filter_map(|p| {
+            let t = pod_condition(p, "Ready")?.last_transition_time.as_ref()?.0;
+            Some((p.metadata.name.clone()?, t))
+        })
+        .collect();
+    let mut all = times.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(before) = all.insert(k.to_string(), now.clone()) else {
+        return s.metadata.creation_timestamp.as_ref().map(|t| t.0);
+    };
+    now.iter()
+        .filter(|(p, t)| before.get(*p).is_none_or(|b| b < *t))
+        .map(|(_, t)| *t)
+        .min()
+}
+
+fn note_cause(s: &mut EndpointSlice, t: Option<Timestamp>) {
+    match t {
+        Some(t) => {
+            let notes = s.metadata.annotations.get_or_insert_with(BTreeMap::new);
+            notes.insert(TRIGGER.into(), t.to_string());
+        }
+        None => {
+            if let Some(notes) = &mut s.metadata.annotations {
+                notes.remove(TRIGGER);
+            }
+        }
+    }
+}
 
 pub fn start(ctx: &Arc<Ctx>) -> Work {
     let q: Arc<WorkQueue<String>> = Arc::default();
@@ -100,9 +140,10 @@ pub fn start(ctx: &Arc<Ctx>) -> Work {
         }
     });
     let (c, stop) = (ctx.clone(), ctx.stop.clone());
+    let times: Arc<Times> = Arc::default();
     q.work("endpointslice", 5, stop, move |k| {
-        let c = c.clone();
-        async move { sync(&c, &k).await }
+        let (c, t) = (c.clone(), times.clone());
+        async move { sync(&c, &k, &t).await }
     })
     .boxed()
 }
@@ -269,7 +310,7 @@ fn target_of(e: &Endpoint) -> (Vec<String>, Option<String>) {
     (a, e.target_ref.as_ref().and_then(|r| r.uid.clone()))
 }
 
-async fn sync(ctx: &Ctx, k: &str) -> Result {
+async fn sync(ctx: &Ctx, k: &str, times: &Times) -> Result {
     let (ns, name) = cave_scheduler::client::informer::split_key(k);
     let of_service = |s: &EndpointSlice| {
         s.metadata
@@ -279,6 +320,7 @@ async fn sync(ctx: &Ctx, k: &str) -> Result {
     };
     // A Service that is gone takes its slices with it, as their owner.
     let Some(service) = ctx.s.services.get(k) else {
+        times.lock().unwrap_or_else(|e| e.into_inner()).remove(k);
         return Ok(());
     };
     let Some(sel) = selector(&service) else {
@@ -308,6 +350,7 @@ async fn sync(ctx: &Ctx, k: &str) -> Result {
     let mut pods = ctx.s.pods.in_namespace(ns);
     pods.retain(|p| sel.matches_opt(&p.metadata.labels) && !has_ended(p));
     pods.sort_by_key(|p| p.metadata.name.clone());
+    let trigger = cause(times, k, &service, &pods);
 
     let labels = labels(&service);
     let mine = |s: &EndpointSlice| {
@@ -418,15 +461,17 @@ async fn sync(ctx: &Ctx, k: &str) -> Result {
         gone.extend(drop_list);
     }
     if service.metadata.deletion_timestamp.is_none() {
-        for s in &create {
-            match ctx.create(&ctx.s.slices, s).await {
+        for s in &mut create {
+            note_cause(s, trigger);
+            match ctx.create(&ctx.s.slices, &*s).await {
                 Err(e) if is_namespace_terminating(&e) => return Ok(()),
                 r => r?,
             };
         }
     }
-    for s in &update {
-        ctx.replace(&ctx.s.slices, s).await?;
+    for s in &mut update {
+        note_cause(s, trigger);
+        ctx.replace(&ctx.s.slices, &*s).await?;
     }
     for s in &gone {
         ctx.delete(&ctx.s.slices, &**s, None).await?;

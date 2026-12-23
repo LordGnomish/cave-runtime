@@ -41,6 +41,7 @@ use k8s_openapi::api::core::v1::{
 };
 use k8s_openapi::api::discovery::v1::EndpointSlice;
 use k8s_openapi::api::policy::v1::PodDisruptionBudget;
+use k8s_openapi::api::rbac::v1::{ClusterRoleBinding, RoleRef, Subject};
 use kube::api::ListParams;
 use kube::{Api, Client};
 use std::sync::Arc;
@@ -99,6 +100,52 @@ impl Default for ControllerManagerConfig {
             quota_period: s(300),
         }
     }
+}
+
+/// The ClusterRoles this program needs, all of them from the bootstrap policy
+/// of Kubernetes. Upstream binds the roles of the controllers to one
+/// ServiceAccount each; here one identity has them all, see [`role_bindings`].
+pub const ROLES: [&str; 17] = [
+    "system:kube-controller-manager",
+    "system:controller:generic-garbage-collector",
+    "system:controller:replicaset-controller",
+    "system:controller:deployment-controller",
+    "system:controller:job-controller",
+    "system:controller:ttl-after-finished-controller",
+    "system:controller:endpointslice-controller",
+    "system:controller:namespace-controller",
+    "system:controller:daemon-set-controller",
+    "system:controller:statefulset-controller",
+    "system:controller:cronjob-controller",
+    "system:controller:node-controller",
+    "system:controller:pod-garbage-collector",
+    "system:controller:service-account-controller",
+    "system:controller:root-ca-cert-publisher",
+    "system:controller:disruption-controller",
+    "system:controller:resourcequota-controller",
+];
+
+/// Binds [`ROLES`] to a user, usually `system:kube-controller-manager`. The
+/// first is bound to that user by the bootstrap policy already.
+pub fn role_bindings(user: &str) -> Vec<ClusterRoleBinding> {
+    let bind = |role: &&str| ClusterRoleBinding {
+        metadata: kube::api::ObjectMeta {
+            name: Some(format!("cave:{}", role.trim_start_matches("system:"))),
+            ..Default::default()
+        },
+        role_ref: RoleRef {
+            api_group: Some("rbac.authorization.k8s.io".into()),
+            kind: "ClusterRole".into(),
+            name: role.to_string(),
+        },
+        subjects: Some(vec![Subject {
+            api_group: Some("rbac.authorization.k8s.io".into()),
+            kind: "User".into(),
+            name: user.into(),
+            namespace: None,
+        }]),
+    };
+    ROLES.iter().map(bind).collect()
 }
 
 macro_rules! stores {

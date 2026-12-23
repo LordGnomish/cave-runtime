@@ -102,7 +102,9 @@ impl RealServer {
             .unwrap();
         std::fs::write(at("server.crt"), cert.pem()).unwrap();
         std::fs::write(at("server.key"), key.serialize_pem()).unwrap();
-        std::fs::write(at("sa.key"), KeyPair::generate().unwrap().serialize_pem()).unwrap();
+        let signs = KeyPair::generate().unwrap();
+        std::fs::write(at("sa.key"), signs.serialize_pem()).unwrap();
+        std::fs::write(at("sa.pub"), signs.public_key_pem()).unwrap();
         let token = uuid::Uuid::new_v4().to_string();
         let sched = uuid::Uuid::new_v4().to_string();
         let kcm = uuid::Uuid::new_v4().to_string();
@@ -167,7 +169,7 @@ impl RealServer {
                 "--service-account-issuer",
                 "https://kubernetes.default.svc",
                 "--service-account-key-file",
-                &me.path("sa.key"),
+                &me.path("sa.pub"),
                 "--service-account-signing-key-file",
                 &me.path("sa.key"),
                 "--token-auth-file",
@@ -185,10 +187,24 @@ impl RealServer {
             ],
         );
         let api: kube::Api<k8s_openapi::api::core::v1::Namespace> = kube::Api::all(me.client());
-        super::within(Duration::from_secs(90), "the apiserver answers", || async {
-            api.get_opt("default").await.is_ok_and(|n| n.is_some())
-        })
-        .await;
+        let end = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let why = match api.get_opt("default").await {
+                Ok(Some(_)) => break,
+                Ok(None) => "no namespace yet".to_string(),
+                Err(e) => format!("{e:?}"),
+            };
+            let ended = me
+                .children
+                .iter_mut()
+                .any(|c| c.try_wait().unwrap().is_some());
+            if ended || tokio::time::Instant::now() > end {
+                let log = me.log("kube-apiserver");
+                let tail: Vec<&str> = log.lines().rev().take(12).collect();
+                panic!("the apiserver does not answer: {why}\n{}", tail.join("\n"));
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
         me
     }
 
@@ -227,6 +243,7 @@ impl RealServer {
                 "--kubeconfig",
                 &kcm,
                 "--leader-elect=false",
+                "--use-service-account-credentials=true",
                 "--secure-port",
                 &free_port().to_string(),
                 "--root-ca-file",

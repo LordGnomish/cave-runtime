@@ -504,22 +504,19 @@ impl Scheduler {
             );
         }
         let pod = q.info.clone();
-        const EMPTY: &str = "no new claims to deallocate, preemption:";
         let cycle = match Cycle::new(pod.clone(), &world, &self.volumes) {
             Ok(c) => c,
             Err(r) => {
-                let after = if pod.spec().preemption_policy.as_deref() == Some("Never") {
-                    "not eligible due to preemptionPolicy=Never.".into()
-                } else {
-                    Tally::new(all, "Preemption is not helpful for scheduling").message()
-                };
+                // No node was looked at, so nobody who leaves one can help.
                 let why = r.reasons.join(", ");
                 return none(
                     [r.plugin].into(),
-                    format!("0/{all} nodes are available: {why}. {EMPTY} {after}"),
+                    format!("0/{all} nodes are available: {why}."),
                 );
             }
         };
+        // The first half is what the plugin for resource claims says upstream.
+        const EMPTY: &str = "no new claims to deallocate, preemption:";
         let mut failed: BTreeMap<String, Reject> = BTreeMap::new();
         let kept = world.nomination(&pod.uid).map(str::to_string);
         let mut feasible: Vec<&NodeInfo> = Vec::new();
@@ -755,9 +752,7 @@ impl Writer {
             reason: Some(reason.into()),
             message: Some(message),
             last_transition_time: Some(since.unwrap_or_else(now)),
-            observed_generation: old
-                .and_then(|c| c.observed_generation)
-                .and(pod.metadata.generation),
+            observed_generation: pod.metadata.generation,
             ..Default::default()
         };
         let mut status = json!({"conditions": [c]});
@@ -813,6 +808,7 @@ impl Writer {
                     self.sched.config.name
                 )),
                 last_transition_time: Some(now()),
+                observed_generation: v.pod.metadata.generation,
                 ..Default::default()
             };
             let patch = json!({"metadata": {"uid": v.uid}, "status": {"conditions": [condition]}});
