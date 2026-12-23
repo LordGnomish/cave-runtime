@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Augment crates/*/parity.manifest.toml with the OSS-launch upstream metadata
+Augment the parity.manifest.toml of the crates with the OSS-launch upstream metadata
 that the audit doc + dashboard require:
 
   - Add `license`, `url`, `name`, `language` to the existing `[upstream]`
@@ -31,8 +31,9 @@ import re
 import sys
 from pathlib import Path
 
+from crate_dirs import find_crate_dir
+
 REPO = Path(__file__).resolve().parents[1]
-CRATES = REPO / "crates"
 LAST_AUDIT = "2026-05-12"
 
 # Crates with no upstream project — true infra of the cave-runtime itself.
@@ -258,8 +259,13 @@ UPSTREAM_META["makeplane/plane"] = {
 }
 
 
-def read_manifest(crate: str) -> tuple[Path, str | None]:
-    p = CRATES / crate / "parity.manifest.toml"
+def read_manifest(crate: str) -> tuple[Path | None, str | None]:
+    """The path of the crate's manifest and its text. The path is None when
+    there is no such crate, the text when it has no manifest."""
+    crate_dir = find_crate_dir(REPO, crate)
+    if crate_dir is None:
+        return None, None
+    p = crate_dir / "parity.manifest.toml"
     if not p.is_file():
         return p, None
     return p, p.read_text(encoding="utf-8")
@@ -449,11 +455,14 @@ def process(crate: str) -> dict:
         report["note"] = "audit-doc entry without workspace member; out-of-scope"
         return report
 
+    if p is None:
+        report["action"] = "skip-no-crate"
+        return report
+
     if text is None:
         # No manifest on disk — only D2 targets have a synthesized body.
         if crate in D2_TARGETS:
             new = write_fresh_d2(crate, D2_TARGETS[crate])
-            p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(new, encoding="utf-8")
             report["action"] = "created-d2"
             report["fields_added"] = ["upstream", "parity"]

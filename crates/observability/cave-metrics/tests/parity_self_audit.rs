@@ -124,13 +124,11 @@ fn assertion_4_parity_ratio_source_is_manifest() {
 fn assertion_5_crate_is_workspace_member() {
     let root = workspace_root();
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read root Cargo.toml");
-    // Post-theme-reorg the workspace uses the themed glob "crates/*/*";
-    // accept that or the legacy per-crate listing.
-    let themed_glob = cargo.contains("\"crates/*/*\"");
-    let flat_member = cargo.contains("\"crates/cave-metrics\"");
+    // One entry per area; the root Cargo.toml says why.
     assert!(
-        themed_glob || flat_member,
-        "root Cargo.toml [workspace.members] must enumerate crates/cave-metrics or use the themed glob crates/*/*"
+        cargo.contains("\"crates/observability/*\"")
+            || cargo.contains("\"crates/observability/cave-metrics\""),
+        "root Cargo.toml [workspace.members] must list \"crates/observability/*\" or \"crates/observability/cave-metrics\""
     );
 }
 

@@ -375,7 +375,7 @@ mod tests {
     #[test]
     fn test_scan_github_token() {
         let detectors = builtin_detectors();
-        let content = "TOKEN=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef1234\n";
+        let content = concat!("TOKEN=ghp_", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef1234\n");
         let findings = scan(content, "config.env", &detectors);
         assert!(!findings.is_empty());
         let gh_finding = findings.iter().find(|f| f.detector == "github-token");
@@ -395,7 +395,11 @@ mod tests {
     #[test]
     fn test_scan_jwt_token() {
         let detectors = builtin_detectors();
-        let content = "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c\n";
+        let content = concat!(
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+            ".eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+            ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c\n",
+        );
         let findings = scan(content, "request.txt", &detectors);
         assert!(!findings.is_empty());
         let jwt_finding = findings.iter().find(|f| f.detector == "jwt-token");
@@ -525,7 +529,7 @@ mod tests {
     fn test_scan_ghs_token_detected() {
         let detectors = builtin_detectors();
         // gh[ps]_ pattern accepts both ghp_ and ghs_
-        let content = "TOKEN=ghs_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef1234\n";
+        let content = concat!("TOKEN=ghs_", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef1234\n");
         let findings = scan(content, "config.env", &detectors);
         assert!(findings.iter().any(|f| f.detector == "github-token"));
     }
@@ -586,7 +590,11 @@ mod tests {
     #[test]
     fn test_severity_assignment_jwt_high() {
         let detectors = builtin_detectors();
-        let content = "Auth: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        let content = concat!(
+            "Auth: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+            ".eyJzdWIiOiIxIn0",
+            ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+        );
         let findings = scan(content, "r.txt", &detectors);
         let jwt = findings.iter().find(|f| f.detector == "jwt-token").unwrap();
         assert_eq!(jwt.severity, Severity::High);

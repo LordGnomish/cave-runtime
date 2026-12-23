@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `read_crate_manifest`, and with it `cave-local-llm run`, finds a crate in
+  `crates/<area>/<crate>`. It looked in `crates/<crate>` only, where no crate is
+  since the workspace was grouped.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

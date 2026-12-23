@@ -62,7 +62,7 @@ in steady state — 304 responses do not count against the limit.
 
 The daemon's responsibility ends at writing a JSON file to
 `~/Library/Application Support/cave-qwen-pump/queue/upstream-port-<ms>-<slug>.json`
-matching the [`PumpPayload`](../../crates/cave-upstream/src/pump.rs)
+matching the [`PumpPayload`](../../crates/ops/cave-upstream/src/pump.rs)
 schema. The pump consumes the file and decides what to do (TDD port
 job, batched merge overnight, etc.). This decoupling means we can
 swap either side independently.
@@ -135,7 +135,7 @@ This ADR explicitly defers the following to a separate effort:
    - caching by `(repo, tag, sha)`.
    This is multi-week work per ecosystem and is out of scope for
    this initial daemon. The
-   [`SurfaceDiffer`](../../crates/cave-upstream/src/delta.rs) trait
+   [`SurfaceDiffer`](../../crates/ops/cave-upstream/src/delta.rs) trait
    plugs Phase-2 differs in without changing the daemon loop. The
    Phase-1 default is `TagOnlyDiffer`, which emits an empty diff — the
    *tag transition itself* is the signal.

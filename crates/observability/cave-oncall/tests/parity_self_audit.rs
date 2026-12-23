@@ -20,7 +20,9 @@ const FLOOR_FILL_RATIO: f64 = 0.40;
 const CRATE_NAME: &str = "cave-oncall";
 
 fn workspace_root() -> PathBuf {
+    // The crate sits in crates/<area>/<crate>: three folders up.
     let mut p: PathBuf = [env!("CARGO_MANIFEST_DIR")].iter().collect();
+    p.pop();
     p.pop();
     p.pop();
     p
@@ -111,10 +113,11 @@ fn assertion_4_parity_ratio_source_is_manifest() {
 fn assertion_5_crate_is_workspace_member() {
     let root = workspace_root();
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read root Cargo.toml");
+    // One entry per area; the root Cargo.toml says why.
     assert!(
-        cargo.contains(&format!("\"crates/{}\"", CRATE_NAME)),
-        "root Cargo.toml [workspace.members] must list \"crates/{}\"",
-        CRATE_NAME
+        cargo.contains("\"crates/observability/*\"")
+            || cargo.contains("\"crates/observability/cave-oncall\""),
+        "root Cargo.toml [workspace.members] must list \"crates/observability/*\" or \"crates/observability/cave-oncall\""
     );
 }
 
