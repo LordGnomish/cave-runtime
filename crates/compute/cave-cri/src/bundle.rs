@@ -113,7 +113,8 @@ pub(crate) fn prepare(
         ..spec.clone()
     };
     let mut made = oci_spec::generate(&effective, &place.rootfs.to_path_buf(), place.id);
-    oci_spec::apply_security_context(&mut made, security);
+    let capabilities = oci_spec::own_capabilities()?;
+    oci_spec::apply_security_context_with(&mut made, security, &capabilities);
 
     let user = spec.user.as_deref().or(image.config.user.as_deref());
     made.process.user = image_user::resolve(place.rootfs, user, security)?;

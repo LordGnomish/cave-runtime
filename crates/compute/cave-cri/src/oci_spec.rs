@@ -5,11 +5,14 @@
 //! Produces the JSON spec passed to runc/crun.  Follows the OCI Runtime
 //! Specification: https://github.com/opencontainers/runtime-spec/blob/main/config.md
 
-use crate::models::{ContainerSpec, Mount, MountType, NetworkMode, ResourceLimits};
+use crate::error::{CriError, CriResult};
+use crate::models::{
+    ContainerSpec, Mount, MountType, NetworkMode, ResourceLimits, SeccompProfile, SecurityContext,
+};
 use crate::seccomp::default_profile;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // ── Top-level spec ────────────────────────────────────────────────────────────
 
@@ -81,7 +84,7 @@ pub struct OciCapabilities {
 
 impl OciCapabilities {
     fn default_container() -> Self {
-        let caps = vec![
+        let caps = [
             "CAP_AUDIT_WRITE",
             "CAP_CHOWN",
             "CAP_DAC_OVERRIDE",
@@ -96,11 +99,14 @@ impl OciCapabilities {
             "CAP_SETPCAP",
             "CAP_SETUID",
             "CAP_SYS_CHROOT",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect::<Vec<_>>();
+        ];
+        Self::of(caps.map(String::from).to_vec())
+    }
 
+    /// `caps` for root in the container, and for whoever becomes root in it.
+    /// Another user has none: `ambient` and `inheritable` would hand them
+    /// on, and stay empty as in containerd (`WithoutAmbientCaps`).
+    fn of(caps: Vec<String>) -> Self {
         Self {
             bounding: caps.clone(),
             effective: caps.clone(),
@@ -410,19 +416,7 @@ pub fn generate(spec: &ContainerSpec, rootfs: &PathBuf, container_id: &str) -> O
                 ..limits(&spec.resources)
             },
             seccomp: Some(seccomp),
-            masked_paths: vec![
-                "/proc/acpi".into(),
-                "/proc/asound".into(),
-                "/proc/kcore".into(),
-                "/proc/keys".into(),
-                "/proc/latency_stats".into(),
-                "/proc/timer_list".into(),
-                "/proc/timer_stats".into(),
-                "/proc/sched_debug".into(),
-                "/proc/scsi".into(),
-                "/sys/devices/virtual/powercap".into(),
-                "/sys/firmware".into(),
-            ],
+            masked_paths: masked_paths(Path::new("/sys/devices/system/cpu")),
             readonly_paths: vec![
                 "/proc/bus".into(),
                 "/proc/fs".into(),
@@ -436,6 +430,41 @@ pub fn generate(spec: &ContainerSpec, rootfs: &PathBuf, container_id: &str) -> O
         },
         annotations: HashMap::new(),
     }
+}
+
+/// What tells about the computer and not about the container, as in
+/// containerd (`pkg/oci/spec.go`) and Docker (`daemon/pkg/oci/defaults.go`).
+/// `cpus` is the folder with one folder for each processor.
+fn masked_paths(cpus: &Path) -> Vec<String> {
+    let mut masked = [
+        "/proc/acpi",
+        "/proc/asound",
+        "/proc/interrupts",
+        "/proc/kcore",
+        "/proc/keys",
+        "/proc/latency_stats",
+        "/proc/timer_list",
+        "/proc/timer_stats",
+        "/proc/sched_debug",
+        "/proc/scsi",
+        "/sys/devices/virtual/powercap",
+        "/sys/firmware",
+    ]
+    .map(String::from)
+    .to_vec();
+    // How often each processor was too hot. Not every computer counts it.
+    let folders = std::fs::read_dir(cpus).into_iter().flatten().flatten();
+    let mut numbers: Vec<u32> = folders
+        .filter_map(|cpu| cpu.file_name().to_str()?.strip_prefix("cpu")?.parse().ok())
+        .collect();
+    numbers.sort_unstable();
+    for number in numbers {
+        let counters = cpus.join(format!("cpu{number}/thermal_throttle"));
+        if counters.is_dir() {
+            masked.push(counters.display().to_string());
+        }
+    }
+    masked
 }
 
 /// The limits of a container in the words of the specification.
@@ -557,11 +586,27 @@ pub fn apply_volume_mounts(spec: &mut OciSpec, user_mounts: &[Mount]) {
     }
 }
 
-/// Fold a CRI [`crate::models::SecurityContext`] into the OCI spec. Mirrors
-/// the per-knob translation in containerd v2.2.3
+/// Fold a CRI [`SecurityContext`] into the OCI spec. Mirrors the per-knob
+/// translation in containerd v2.2.3
 /// `pkg/cri/server/container_create_linux.go::setOCISecurityContext` and
 /// runc v1.4.2 `libcontainer/specconv/spec_linux.go`.
-pub fn apply_security_context(spec: &mut OciSpec, sec: &crate::models::SecurityContext) {
+///
+/// "All capabilities" are all that Linux knows. A container that is really
+/// started gets of them what this program has itself.
+pub fn apply_security_context(spec: &mut OciSpec, sec: &SecurityContext) {
+    apply_security_context_with(spec, sec, &full_capability_set());
+}
+
+/// The same with `all` as "all capabilities": nobody can give more than he
+/// has. The runtimes refuse a container that asks for more, so containerd
+/// takes its own as well (`WithAllCurrentCapabilities`). A capability that
+/// is asked for by its name is left to the runtime, which says if it cannot
+/// give it.
+pub(crate) fn apply_security_context_with(
+    spec: &mut OciSpec,
+    sec: &SecurityContext,
+    all: &[String],
+) {
     if let Some(uid) = sec.run_as_user {
         spec.process.user.uid = uid;
     }
@@ -575,17 +620,10 @@ pub fn apply_security_context(spec: &mut OciSpec, sec: &crate::models::SecurityC
     spec.root.readonly = sec.readonly_rootfs;
     spec.process.no_new_privileges = !sec.allow_privilege_escalation;
 
-    // Privileged → grant all linux capabilities; clear masked/readonly paths
+    // Privileged → grant all capabilities; clear masked/readonly paths
     // and seccomp so the container can introspect /proc and /sys freely.
     if sec.privileged {
-        let all = full_capability_set();
-        spec.process.capabilities = OciCapabilities {
-            bounding: all.clone(),
-            effective: all.clone(),
-            permitted: all.clone(),
-            ambient: all.clone(),
-            inheritable: all,
-        };
+        spec.process.capabilities = OciCapabilities::of(all.to_vec());
         spec.linux.masked_paths.clear();
         spec.linux.readonly_paths.clear();
         spec.linux.seccomp = None;
@@ -613,7 +651,7 @@ pub fn apply_security_context(spec: &mut OciSpec, sec: &crate::models::SecurityC
         let has_all = |list: &[String]| list.iter().any(|cap| cap == "ALL");
         let mut caps = std::collections::BTreeSet::new();
         if has_all(&add) {
-            caps.extend(full_capability_set());
+            caps.extend(all.iter().cloned());
         } else {
             caps.extend(spec.process.capabilities.bounding.iter().cloned());
         }
@@ -622,22 +660,15 @@ pub fn apply_security_context(spec: &mut OciSpec, sec: &crate::models::SecurityC
         }
         caps.extend(add.into_iter().filter(|cap| cap != "ALL"));
         caps.retain(|cap| !drop.contains(cap));
-        let cap_vec: Vec<String> = caps.into_iter().collect();
-        spec.process.capabilities = OciCapabilities {
-            bounding: cap_vec.clone(),
-            effective: cap_vec.clone(),
-            permitted: cap_vec,
-            ambient: vec![],
-            inheritable: vec![],
-        };
+        spec.process.capabilities = OciCapabilities::of(caps.into_iter().collect());
 
         spec.linux.seccomp = match sec.seccomp_profile.as_ref() {
-            Some(crate::models::SeccompProfile::Unconfined) => None,
+            Some(SeccompProfile::Unconfined) => None,
             // The profile of a file takes the place of this one when the
             // container is created, or the container is not.
-            Some(crate::models::SeccompProfile::Localhost(_))
-            | Some(crate::models::SeccompProfile::RuntimeDefault)
-            | None => Some(default_profile(&spec.process.capabilities.bounding)),
+            Some(SeccompProfile::Localhost(_)) | Some(SeccompProfile::RuntimeDefault) | None => {
+                Some(default_profile(&spec.process.capabilities.bounding))
+            }
         };
     }
 }
@@ -693,53 +724,54 @@ fn normalise_cap(s: &str) -> String {
     }
 }
 
+/// The capabilities of Linux, each at the place of its number
+/// (`linux/capability.h`).
+#[rustfmt::skip]
+const CAPABILITIES: [&str; 41] = [
+    "CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_DAC_READ_SEARCH", "CAP_FOWNER", "CAP_FSETID",
+    "CAP_KILL", "CAP_SETGID", "CAP_SETUID", "CAP_SETPCAP", "CAP_LINUX_IMMUTABLE",
+    "CAP_NET_BIND_SERVICE", "CAP_NET_BROADCAST", "CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_IPC_LOCK",
+    "CAP_IPC_OWNER", "CAP_SYS_MODULE", "CAP_SYS_RAWIO", "CAP_SYS_CHROOT", "CAP_SYS_PTRACE",
+    "CAP_SYS_PACCT", "CAP_SYS_ADMIN", "CAP_SYS_BOOT", "CAP_SYS_NICE", "CAP_SYS_RESOURCE",
+    "CAP_SYS_TIME", "CAP_SYS_TTY_CONFIG", "CAP_MKNOD", "CAP_LEASE", "CAP_AUDIT_WRITE",
+    "CAP_AUDIT_CONTROL", "CAP_SETFCAP", "CAP_MAC_OVERRIDE", "CAP_MAC_ADMIN", "CAP_SYSLOG",
+    "CAP_WAKE_ALARM", "CAP_BLOCK_SUSPEND", "CAP_AUDIT_READ", "CAP_PERFMON", "CAP_BPF",
+    "CAP_CHECKPOINT_RESTORE",
+];
+
 fn full_capability_set() -> Vec<String> {
-    [
-        "CAP_AUDIT_CONTROL",
-        "CAP_AUDIT_READ",
-        "CAP_AUDIT_WRITE",
-        "CAP_BLOCK_SUSPEND",
-        "CAP_BPF",
-        "CAP_CHECKPOINT_RESTORE",
-        "CAP_CHOWN",
-        "CAP_DAC_OVERRIDE",
-        "CAP_DAC_READ_SEARCH",
-        "CAP_FOWNER",
-        "CAP_FSETID",
-        "CAP_IPC_LOCK",
-        "CAP_IPC_OWNER",
-        "CAP_KILL",
-        "CAP_LEASE",
-        "CAP_LINUX_IMMUTABLE",
-        "CAP_MAC_ADMIN",
-        "CAP_MAC_OVERRIDE",
-        "CAP_MKNOD",
-        "CAP_NET_ADMIN",
-        "CAP_NET_BIND_SERVICE",
-        "CAP_NET_BROADCAST",
-        "CAP_NET_RAW",
-        "CAP_PERFMON",
-        "CAP_SETFCAP",
-        "CAP_SETGID",
-        "CAP_SETPCAP",
-        "CAP_SETUID",
-        "CAP_SYS_ADMIN",
-        "CAP_SYS_BOOT",
-        "CAP_SYS_CHROOT",
-        "CAP_SYS_MODULE",
-        "CAP_SYS_NICE",
-        "CAP_SYS_PACCT",
-        "CAP_SYS_PTRACE",
-        "CAP_SYS_RAWIO",
-        "CAP_SYS_RESOURCE",
-        "CAP_SYS_TIME",
-        "CAP_SYS_TTY_CONFIG",
-        "CAP_SYSLOG",
-        "CAP_WAKE_ALARM",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect()
+    named(u64::MAX)
+}
+
+/// The capabilities in `mask`, in the order of their names.
+fn named(mask: u64) -> Vec<String> {
+    let numbered = CAPABILITIES.iter().enumerate();
+    let mut names: Vec<String> = numbered
+        .filter(|(number, _)| mask >> number & 1 == 1)
+        .map(|(_, name)| name.to_string())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// The capabilities that this program can give to a container.
+pub(crate) fn own_capabilities() -> CriResult<Vec<String>> {
+    let status = std::fs::read_to_string("/proc/self/status");
+    status.and_then(|text| capabilities_in(&text)).map_err(|e| {
+        CriError::Runtime(format!("the capabilities of this program are unknown: {e}"))
+    })
+}
+
+/// What a process with this `/proc/<pid>/status` can give: what it has, and
+/// what its children may have.
+fn capabilities_in(status: &str) -> std::io::Result<Vec<String>> {
+    let mask = |name: &str| {
+        let value = status.lines().find_map(|line| line.strip_prefix(name));
+        value
+            .and_then(|value| u64::from_str_radix(value.trim(), 16).ok())
+            .ok_or_else(|| std::io::Error::other(format!("no {name} in its status")))
+    };
+    Ok(named(mask("CapPrm:")? & mask("CapBnd:")?))
 }
 
 #[cfg(test)]

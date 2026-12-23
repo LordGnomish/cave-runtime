@@ -273,7 +273,7 @@ async fn a_privileged_container_has_the_rights_of_this_program() {
     let image = world.shell().await;
     let script = "grep -E '^(Cap(Inh|Prm|Eff|Bnd|Amb)|NoNewPrivs|Seccomp):' /proc/self/status \
                   | tr -d '\\t'; [ -c /dev/kmsg ] && echo has the devices; \
-                  [ -s /proc/interrupts ] && echo sees the computer";
+                  [ -n \"$(head -c 9 /proc/interrupts)\" ] && echo sees the computer";
     let own = format!("{:016x}", own_capabilities());
     let none = "0".repeat(16);
 
@@ -289,7 +289,10 @@ async fn a_privileged_container_has_the_rights_of_this_program() {
             format!("CapAmb:{none}"),
         ];
         lines.extend(["NoNewPrivs:0", "Seccomp:0"].map(String::from));
-        lines.extend(["has the devices", "sees the computer"].map(String::from));
+        if Path::new("/dev/kmsg").exists() {
+            lines.push("has the devices".into());
+        }
+        lines.push("sees the computer".into());
         lines
     };
     assert_eq!(lines, expected(&own));
@@ -310,7 +313,7 @@ async fn all_capabilities_can_be_added() {
     let mut request = world.request(
         "grep -E '^(CapEff|Seccomp):' /proc/self/status | tr -d '\\t'; \
          [ -c /dev/kmsg ] || echo no devices; \
-         [ -s /proc/interrupts ] || echo does not see the computer",
+         [ -n \"$(head -c 9 /proc/interrupts)\" ] || echo does not see the computer",
     );
     request.security.capabilities_add = vec!["ALL".into()];
     let lines = world.output(request.clone(), &image).await;
