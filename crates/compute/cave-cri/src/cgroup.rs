@@ -597,10 +597,107 @@ mod tests {
         assert_eq!(h.container_id, "");
     }
 
+    /// The same numbers in the files of both versions.
+    #[test]
+    fn usage_is_read_from_either_version() {
+        let write = |dir: &Path, files: &[(&str, &str)]| {
+            std::fs::create_dir_all(dir).unwrap();
+            for (name, content) in files {
+                std::fs::write(dir.join(name), content).unwrap();
+            }
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let v2 = dir.path().join("unified");
+        let stat = "anon 700\nfile 300\ninactive_file 250\npgfault 40\npgmajfault 4\n";
+        write(
+            &v2,
+            &[
+                ("memory.current", "1000\n"),
+                ("memory.peak", "1500\n"),
+                ("memory.swap.current", "10\n"),
+                ("memory.stat", stat),
+                ("pids.current", "3\n"),
+                ("cpu.stat", "usage_usec 5000\nuser_usec 1\n"),
+            ],
+        );
+        let unified = CgroupPaths {
+            unified: Some(v2.clone()),
+            ..Default::default()
+        };
+        let v1 = |name: &str| dir.path().join(name);
+        // A cgroup of its own is counted without those below it, so the
+        // numbers of the whole tree are taken.
+        let stat = "rss 1\ninactive_file 1\ntotal_rss 700\ntotal_inactive_file 250\n\
+                    total_pgfault 40\ntotal_pgmajfault 4\n";
+        write(
+            &v1("memory"),
+            &[
+                ("memory.usage_in_bytes", "1000\n"),
+                ("memory.max_usage_in_bytes", "1500\n"),
+                ("memory.memsw.usage_in_bytes", "1010\n"),
+                ("memory.stat", stat),
+            ],
+        );
+        write(&v1("pids"), &[("pids.current", "3\n")]);
+        write(&v1("cpuacct"), &[("cpuacct.usage", "5000999\n")]);
+        let names = ["memory", "pids", "cpuacct"];
+        let separate = CgroupPaths {
+            unified: None,
+            controllers: names.map(|name| (name.to_string(), v1(name))).into(),
+        };
+
+        for paths in [&unified, &separate] {
+            let usage = paths.usage().unwrap();
+            assert_eq!(
+                usage,
+                Usage {
+                    cpu_usec: 5000,
+                    memory: 1000,
+                    memory_peak: 1500,
+                    memory_working_set: 750,
+                    memory_rss: 700,
+                    memory_swap: 10,
+                    page_faults: 40,
+                    major_page_faults: 4,
+                    pids: 3,
+                }
+            );
+        }
+
+        // A cgroup that is gone has no usage, not even none.
+        std::fs::remove_dir_all(&v2).unwrap();
+        std::fs::remove_dir_all(v1("memory")).unwrap();
+        for paths in [&unified, &separate, &CgroupPaths::default()] {
+            let why = paths.usage().unwrap_err().to_string();
+            assert!(why.contains("memory"), "{why}");
+        }
+    }
+
+    /// Only the memory and the number of processes have to be there: the
+    /// kernel has `memory.peak` since 5.19, and counts swap space only if it
+    /// is told to.
+    #[test]
+    fn usage_does_without_what_older_kernels_do_not_have() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("memory.current"), "1000\n").unwrap();
+        std::fs::write(dir.path().join("memory.stat"), "anon 700\n").unwrap();
+        std::fs::write(dir.path().join("pids.current"), "3\n").unwrap();
+        std::fs::write(dir.path().join("cpu.stat"), "usage_usec 5\n").unwrap();
+        let paths = CgroupPaths {
+            unified: Some(dir.path().into()),
+            ..Default::default()
+        };
+        let usage = paths.usage().unwrap();
+        assert_eq!((usage.memory_peak, usage.memory_swap), (1000, 0));
+        assert_eq!(usage.memory_working_set, 1000);
+    }
+
     #[test]
     fn test_create_cgroup_returns_handle() {
+        // Not in the tree of this computer, where it would stay.
+        let root = tempfile::tempdir().unwrap();
         let limits = ResourceLimits::default();
-        let h = create_cgroup("create-test-id", &limits).unwrap();
+        let h = create_cgroup_at(root.path(), "create-test-id", &limits).unwrap();
         assert!(h.path.to_string_lossy().contains("create-test-id"));
     }
 

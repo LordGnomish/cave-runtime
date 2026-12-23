@@ -80,6 +80,7 @@ pub mod logs;
 pub mod manifest_list;
 pub mod models;
 pub mod monitor;
+mod names;
 pub mod namespace;
 pub mod oci_runtime;
 pub mod oci_spec;

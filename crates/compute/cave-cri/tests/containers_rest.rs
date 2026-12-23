@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! The HTTP interface with containers that really run. Like the tests in
+//! `containers.rs` these need root and an OCI runtime, and say in one line
+//! each that they are left out where those are not there.
+
+#![cfg(target_os = "linux")]
+#![allow(dead_code)]
+
+#[path = "common/layer.rs"]
+mod layer;
+#[path = "common/needs.rs"]
+mod needs;
+#[path = "common/registry.rs"]
+mod registry;
+#[path = "common/world.rs"]
+mod world;
+
+use cave_cri::routes::CriState;
+use reqwest::Method;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use world::World;
+
+/// The HTTP interface in front of the engine of a [`World`].
+struct Server {
+    url: String,
+    client: reqwest::Client,
+    state: Arc<CriState>,
+    task: tokio::task::JoinHandle<()>,
+    // Dropped last: it looks whether anything is left.
+    world: World,
+}
+
+impl Server {
+    async fn new(test: &str) -> Option<Self> {
+        let world = World::new(test).await?;
+        let state = CriState::new(world.engine().clone(), world.dir.join("images"));
+        let state = Arc::new(state);
+        let mut image = world.shell().await;
+        image.reference = "test.example/shell".into();
+        state.images.insert(image);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/cri", listener.local_addr().unwrap());
+        let router = cave_cri::router(state.clone());
+        let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        Some(Self {
+            url,
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            state,
+            task,
+            world,
+        })
+    }
+
+    async fn call(&self, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
+        let mut request = self.client.request(method, format!("{}{path}", self.url));
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap();
+        let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        (status, body)
+    }
+
+    async fn get(&self, path: &str) -> (u16, Value) {
+        self.call(Method::GET, path, None).await
+    }
+
+    async fn post(&self, path: &str, body: Option<Value>) -> (u16, Value) {
+        self.call(Method::POST, path, body).await
+    }
+
+    /// Create a container that runs `script`, and return the path to it.
+    async fn create(&self, script: &str) -> (String, Value) {
+        let request = json!({
+            "spec": {
+                "name": "c", "image": "test.example/shell", "command": [], "args": [script],
+                "env": {}, "mounts": [], "resources": {}, "labels": {}, "working_dir": null,
+                "user": null, "hostname": null, "network_mode": "Bridge", "restart_policy": "Never"
+            },
+            "cgroup_parent": self.world.request("").cgroup_parent
+        });
+        let (status, container) = self.post("/containers", Some(request)).await;
+        assert_eq!(status, 201, "{container}");
+        let path = format!("/containers/{}", container["id"].as_str().unwrap());
+        (path, container)
+    }
+
+    async fn until_status(&self, path: &str, wanted: &str) -> Value {
+        for _ in 0..3000 {
+            let (_, container) = self.get(path).await;
+            if container["status"] == wanted {
+                return container;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("{path} never was {wanted}");
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[tokio::test]
+async fn test_container_create() {
+    let Some(server) = Server::new("test_container_create").await else {
+        return;
+    };
+    let (path, container) = server.create("exit 0").await;
+    assert_eq!(container["status"], "Created");
+    assert!(container["pid"].as_u64().unwrap() > 1);
+    let (status, list) = server.get("/containers").await;
+    assert_eq!((status, &list[0]["id"]), (200, &container["id"]));
+    let (_, events) = server.get("/events").await;
+    assert_eq!(events[0]["object_id"], container["id"]);
+    assert_eq!(server.get(&path).await.1["status"], "Created");
+}
+
+#[tokio::test]
+async fn test_container_start() {
+    let Some(server) = Server::new("test_container_start").await else {
+        return;
+    };
+    let (path, _) = server.create("echo one; echo two >&2; exit 5").await;
+    assert_eq!(server.post(&format!("{path}/start"), None).await.0, 204);
+
+    let ended = server.until_status(&path, "Stopped").await;
+
+    assert_eq!(ended["exit_code"], 5);
+    let (_, log) = server.get(&format!("{path}/logs")).await;
+    let mut lines: Vec<(&str, &str)> = log
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| {
+            let text = |name: &str| line[name].as_str().unwrap();
+            (text("stream"), text("message"))
+        })
+        .collect();
+    lines.sort();
+    assert_eq!(lines, [("stderr", "two"), ("stdout", "one")]);
+    let (_, last) = server.get(&format!("{path}/logs?tail=1")).await;
+    assert_eq!(last.as_array().unwrap().len(), 1);
+    // A second start is a conflict, not a second run.
+    assert_eq!(server.post(&format!("{path}/start"), None).await.0, 409);
+}
+
+#[tokio::test]
+async fn test_container_stop() {
+    let Some(server) = Server::new("test_container_stop").await else {
+        return;
+    };
+    let (path, _) = server.create("exec sleep 1000").await;
+    server.post(&format!("{path}/start"), None).await;
+    let begin = std::time::Instant::now();
+    // Without the timeout in the request it would take 10 seconds.
+    let timeout = Some(json!({"timeout": 0}));
+    let (status, _) = server.post(&format!("{path}/stop"), timeout).await;
+    assert_eq!(status, 204);
+    assert!(begin.elapsed() < std::time::Duration::from_secs(9));
+    let ended = server.get(&path).await.1;
+    assert_eq!(ended["status"], "Stopped");
+    assert_eq!(
+        (&ended["exit_code"], &ended["signal"]),
+        (&json!(137), &json!(9))
+    );
+    assert!(ended["finished_at"].is_string());
+}
+
+#[tokio::test]
+async fn test_container_exec() {
+    let Some(server) = Server::new("test_container_exec").await else {
+        return;
+    };
+    let (path, _) = server.create("exec sleep 1000").await;
+    let request = json!({
+        "command": ["sh", "-c", "echo $FROM_IMAGE; exit 3"],
+        "env": {}, "working_dir": null, "user": null, "tty": false
+    });
+    let exec = format!("{path}/exec");
+    assert_eq!(server.post(&exec, Some(request.clone())).await.0, 409);
+    server.post(&format!("{path}/start"), None).await;
+    let (status, result) = server.post(&exec, Some(request)).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(
+        (&result["exit_code"], &result["stdout"]),
+        (&json!(3), &json!("yes\n"))
+    );
+}
+
+#[tokio::test]
+async fn test_container_lifecycle() {
+    let Some(server) = Server::new("test_container_lifecycle").await else {
+        return;
+    };
+    let (path, _) = server.create("exec sleep 1000").await;
+    server.post(&format!("{path}/start"), None).await;
+    assert_eq!(server.get(&path).await.1["status"], "Running");
+    assert_eq!(server.post(&format!("{path}/pause"), None).await.0, 204);
+    assert_eq!(server.get(&path).await.1["status"], "Paused");
+    assert_eq!(server.post(&format!("{path}/unpause"), None).await.0, 204);
+    let (status, why) = server.call(Method::DELETE, &path, None).await;
+    assert_eq!(status, 409, "{why}");
+    let signal = Some(json!({"signal": 9}));
+    let (status, _) = server.post(&format!("{path}/kill"), signal).await;
+    assert_eq!(status, 204);
+    assert_eq!(server.until_status(&path, "Stopped").await["signal"], 9);
+    assert_eq!(server.call(Method::DELETE, &path, None).await.0, 204);
+    assert_eq!(server.get(&path).await.0, 404);
+}
+
+#[tokio::test]
+async fn test_container_stats() {
+    let Some(server) = Server::new("test_container_stats").await else {
+        return;
+    };
+    let (path, container) = server.create("exec sleep 1000").await;
+    server.post(&format!("{path}/start"), None).await;
+    let (status, stats) = server.get(&format!("{path}/stats")).await;
+    assert_eq!((status, &stats["container_id"]), (200, &container["id"]));
+    assert!(stats["cgroup"]["memory_current"].as_u64().unwrap() > 0);
+    // There is no limit to compare it with, and one look says nothing about
+    // the use of the processor over time.
+    assert_eq!(
+        (&stats["memory_percent"], &stats["cpu_percent"]),
+        (&Value::Null, &Value::Null)
+    );
+    let (_, all) = server.get("/stats/containers").await;
+    assert!(
+        all[0]["memory"]["usage_bytes"].as_u64().unwrap() > 0,
+        "{all}"
+    );
+    assert!(
+        all[0]["cpu"]["usage_core_nano_seconds"].as_u64().unwrap() > 0,
+        "{all}"
+    );
+    let (_, processes) = server.get(&format!("{path}/processes")).await;
+    assert_eq!(processes[0]["command"], "sleep 1000");
+}
+
+/// What cannot be done is said and not pretended.
+#[tokio::test]
+async fn what_is_not_there_yet_is_an_error() {
+    let Some(server) = Server::new("what_is_not_there_yet_is_an_error").await else {
+        return;
+    };
+    let (path, container) = server.create("exec sleep 1000").await;
+    server.post(&format!("{path}/start"), None).await;
+    for (call, body, word) in [
+        (format!("{path}/checkpoint"), None, "checkpoint"),
+        (format!("{path}/attach"), None, "attach"),
+        (format!("{path}/exec/stream"), None, "stream"),
+        (
+            "/network/attach".to_string(),
+            Some(json!({"container_id": container["id"], "network_name": "pods"})),
+            "network",
+        ),
+    ] {
+        let (status, why) = server.post(&call, body).await;
+        assert_eq!(status, 501, "{call}: {why}");
+        assert!(why.as_str().unwrap().contains(word), "{call}: {why}");
+    }
+    let (_, status) = server.get("/status").await;
+    let conditions = status["conditions"].as_array().unwrap();
+    let by_kind = |kind: &str| conditions.iter().find(|c| c["kind"] == kind).unwrap();
+    assert_eq!(by_kind("RuntimeReady")["status"], true);
+    assert_eq!(by_kind("NetworkReady")["status"], false);
+}
+
+/// Without root or an OCI runtime the interface answers, and says so.
+#[tokio::test]
+async fn the_status_says_why_no_container_can_run() {
+    let test = "the_status_says_why_no_container_can_run";
+    if nix::unistd::geteuid().is_root() {
+        needs::left_out(test, "it needs an ordinary user");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let engine = cave_cri::runtime::ContainerEngine::new(world::options(dir.path()));
+    let state = Arc::new(CriState::new(engine, dir.path().join("images")));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api/cri", listener.local_addr().unwrap());
+    let router = cave_cri::router(state);
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let status = client.get(format!("{url}/status")).send().await.unwrap();
+    let status: Value = status.json().await.unwrap();
+    let ready = &status["conditions"][0];
+    assert_eq!(
+        (&ready["kind"], &ready["status"]),
+        (&json!("RuntimeReady"), &json!(false))
+    );
+    assert!(
+        ready["message"].as_str().unwrap().contains("root"),
+        "{ready}"
+    );
+    let list = client
+        .get(format!("{url}/containers"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list.status(), 503);
+    task.abort();
+}

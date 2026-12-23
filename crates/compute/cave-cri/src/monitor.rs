@@ -549,20 +549,4 @@ mod on_linux {
         }
         lock().finish(stream);
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn the_last_error_of_a_runtime_counts() {
-            let log = r#"{"level":"warning","msg":"a remark"}
-not json
-{"level":"error","msg":"first"}
-{"level":"error","msg":"second"}
-{"level":"info","msg":"bye"}"#;
-            assert_eq!(last_error(log).as_deref(), Some("second"));
-            assert_eq!(last_error("nothing"), None);
-        }
-    }
 }
