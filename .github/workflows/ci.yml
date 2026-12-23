@@ -43,6 +43,15 @@ jobs:
         # levels; see the header of the script for the failure it caused.
         run: python3 scripts/check-workspace-members.py
 
+  scripts:
+    name: Scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tests of the scripts, the image and the workflows
+        run: python3 -m unittest discover -s scripts/tests
+
   check:
     name: Check (${{ matrix.toolchain }})
     runs-on: ubuntu-latest

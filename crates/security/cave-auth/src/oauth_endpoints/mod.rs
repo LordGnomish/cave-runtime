@@ -505,9 +505,7 @@ impl OAuthEndpointsState {
 
     /// The user with this name and password, if the account is enabled.
     async fn sign_in(&self, realm: &str, username: &str, password: &str) -> Option<KeycloakUser> {
-        let user = self.users.get_by_username(realm, username).await?;
-        let known = self.users.verify_password(realm, user.id, password).await;
-        (known && user.enabled).then_some(user)
+        self.users.sign_in(realm, username, password).await
     }
 }
 

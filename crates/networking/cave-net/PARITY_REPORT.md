@@ -8,6 +8,11 @@ This document is the honest companion to `parity.manifest.toml`. The manifest
 proves *coverage*; this report describes *fidelity* — which surfaces are
 wire-faithful, which are semantic-only, and what remains for follow-up sprints.
 
+> **2026-12-23:** none of the 42 mapped entries reaches the kernel; they are
+> models in memory. What does change the network of a node is
+> `src/pod_network/`, which is no port of Cilium and is in none of the figures
+> below.
+
 ---
 
 ## Charter v2 8-gate close-out (2026-05-19) — ✅ 8/8 PASS

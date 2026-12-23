@@ -1,27 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! REST API routes for the kubelet.
+//! `/api/kubelet`: what is known of the node of this program.
+//!
+//! A pod gets to a node through the apiserver. The calls that would make,
+//! start or stop one here say so and do nothing.
 
 use crate::agent::{self, KubeletState};
 use crate::models::*;
 use axum::{
-    extract::{Path, State},
+    extract::State,
     http::StatusCode,
     routing::{delete, get, post},
     Json, Router,
 };
-use serde::Deserialize;
 use std::sync::Arc;
-use uuid::Uuid;
 
 pub fn create_router(state: Arc<KubeletState>) -> Router {
     Router::new()
         .route("/api/kubelet/health", get(health))
         .route("/api/kubelet/status", get(node_status))
-        .route("/api/kubelet/pods", get(list_pods).post(assign_pod))
-        .route("/api/kubelet/pods/{uid}/start", post(start_pod))
-        .route("/api/kubelet/pods/{uid}/stop", post(stop_pod))
-        .route("/api/kubelet/pods/{uid}", delete(remove_pod))
+        .route("/api/kubelet/pods", get(list_pods).post(not_here))
+        .route("/api/kubelet/pods/{uid}/start", post(not_here))
+        .route("/api/kubelet/pods/{uid}/stop", post(not_here))
+        .route("/api/kubelet/pods/{uid}", delete(not_here))
         .with_state(state)
 }
 
@@ -33,49 +34,14 @@ async fn node_status(State(s): State<Arc<KubeletState>>) -> Json<NodeStatusRepor
     Json(agent::node_status(&s))
 }
 
-async fn list_pods(State(s): State<Arc<KubeletState>>) -> Json<Vec<ManagedPod>> {
-    let pods: Vec<ManagedPod> = s.pods.iter().map(|r| r.value().clone()).collect();
-    Json(pods)
+/// No kubelet runs in this program yet, so it has no pods.
+async fn list_pods() -> Json<Vec<ManagedPod>> {
+    Json(vec![])
 }
 
-#[derive(Deserialize)]
-struct AssignPodReq {
-    name: String,
-    namespace: String,
-    containers: Vec<(String, String)>,
-}
-
-async fn assign_pod(
-    State(s): State<Arc<KubeletState>>,
-    Json(req): Json<AssignPodReq>,
-) -> (StatusCode, Json<ManagedPod>) {
-    let pod = agent::assign_pod(&s, &req.name, &req.namespace, req.containers);
-    (StatusCode::CREATED, Json(pod))
-}
-
-async fn start_pod(
-    State(s): State<Arc<KubeletState>>,
-    Path(uid): Path<Uuid>,
-) -> Result<Json<ManagedPod>, (StatusCode, String)> {
-    agent::start_pod(&s, &uid)
-        .map(Json)
-        .ok_or((StatusCode::NOT_FOUND, "pod not found".into()))
-}
-
-async fn stop_pod(
-    State(s): State<Arc<KubeletState>>,
-    Path(uid): Path<Uuid>,
-) -> Result<Json<ManagedPod>, (StatusCode, String)> {
-    agent::stop_pod(&s, &uid)
-        .map(Json)
-        .ok_or((StatusCode::NOT_FOUND, "pod not found".into()))
-}
-
-async fn remove_pod(
-    State(s): State<Arc<KubeletState>>,
-    Path(uid): Path<Uuid>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    agent::remove_pod(&s, &uid)
-        .map(|_| StatusCode::OK)
-        .ok_or((StatusCode::NOT_FOUND, "pod not found".into()))
+async fn not_here() -> (StatusCode, Json<serde_json::Value>) {
+    let why = "pods are made, changed and deleted through the apiserver; one with the name of a \
+               node in `spec.nodeName` runs there";
+    let body = serde_json::json!({ "error": why });
+    (StatusCode::NOT_IMPLEMENTED, Json(body))
 }

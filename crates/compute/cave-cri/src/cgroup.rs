@@ -7,11 +7,233 @@
 
 use crate::error::{CriError, CriResult};
 use crate::models::{CgroupStats, ResourceLimits};
-use std::path::{Path, PathBuf};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
 
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const CAVE_CGROUP_PREFIX: &str = "cave";
 const DEFAULT_TENANT: &str = "default";
+
+/// Whether this computer has the one tree of cgroup v2 at `/sys/fs/cgroup`,
+/// and not the trees of v1 with one per controller.
+pub(crate) fn is_unified() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use nix::sys::statfs::{statfs, CGROUP2_SUPER_MAGIC};
+        statfs(CGROUP_ROOT).is_ok_and(|fs| fs.filesystem_type() == CGROUP2_SUPER_MAGIC)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Where the cgroup of a container is: one folder on cgroup v2, one per
+/// controller on v1. It is found by looking at a process in it, so whatever
+/// the OCI runtime made of the path it was given, this is the right one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CgroupPaths {
+    /// The folder in the one tree of cgroup v2.
+    pub unified: Option<PathBuf>,
+    /// The folders of cgroup v1, by the name of the controller.
+    pub controllers: BTreeMap<String, PathBuf>,
+}
+
+impl CgroupPaths {
+    /// The cgroup the process `pid` is in.
+    pub(crate) fn of_process(pid: u32) -> std::io::Result<Self> {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/cgroup"))?;
+        Ok(Self::parse(&text, is_unified()))
+    }
+
+    /// Read `/proc/<pid>/cgroup` (cgroups(7)): lines of the form
+    /// `number:controller,controller:/path`, without controllers for v2.
+    fn parse(text: &str, unified: bool) -> Self {
+        let mut paths = Self::default();
+        for line in text.lines() {
+            let mut fields = line.splitn(3, ':').skip(1);
+            let (Some(controllers), Some(path)) = (fields.next(), fields.next()) else {
+                continue;
+            };
+            let path = Path::new(path.trim_start_matches('/'));
+            // A path that leads up is one outside of what is mounted here.
+            if path.components().any(|c| c == Component::ParentDir) {
+                continue;
+            }
+            match (unified, controllers) {
+                (true, "") => paths.unified = Some(Path::new(CGROUP_ROOT).join(path)),
+                (false, controllers) => {
+                    for name in controllers.split(',') {
+                        if !name.is_empty() && !name.starts_with("name=") {
+                            let folder = Path::new(CGROUP_ROOT).join(name).join(path);
+                            paths.controllers.insert(name.to_string(), folder);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        paths
+    }
+
+    /// The file of the controller `controller` that is called `v2` in the
+    /// one version and `v1` in the other.
+    fn file(&self, controller: &str, v2: &str, v1: &str) -> Option<PathBuf> {
+        match &self.unified {
+            Some(folder) => Some(folder.join(v2)),
+            None => Some(self.controllers.get(controller)?.join(v1)),
+        }
+    }
+
+    /// How many processes the kernel ended in this cgroup because of
+    /// memory; `None` if it does not say.
+    pub(crate) fn oom_kills(&self) -> Option<u64> {
+        let file = self.file("memory", "memory.events", "memory.oom_control")?;
+        keyed_value(&std::fs::read_to_string(file).ok()?, "oom_kill")
+    }
+}
+
+/// Remove the cgroup `path` of a container from every hierarchy it is in, if
+/// there is nothing in it. An OCI runtime does that itself, but not always
+/// when it could not create the container.
+/// Returns whether it is gone everywhere.
+pub(crate) fn remove_empty(path: &str) -> bool {
+    remove_empty_in(Path::new(CGROUP_ROOT), is_unified(), path)
+}
+
+/// Move the process `pid` into the cgroup `path`, next to the containers of
+/// its pod, so that it counts for the pod. On v1 it goes into the trees of
+/// the controllers the pod is limited by.
+pub(crate) fn enter(path: &str, pid: u32) -> std::io::Result<()> {
+    let root = Path::new(CGROUP_ROOT);
+    let path = path.trim_start_matches('/');
+    let trees = match is_unified() {
+        true => vec![root.to_path_buf()],
+        false => ["cpu", "memory", "pids"].map(|name| root.join(name)).into(),
+    };
+    for folder in trees.iter().map(|tree| tree.join(path)) {
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("cgroup.procs"), pid.to_string())?;
+    }
+    Ok(())
+}
+
+fn remove_empty_in(root: &Path, unified: bool, path: &str) -> bool {
+    let path = path.trim_start_matches('/');
+    if path.is_empty() || path.split('/').any(|name| name == "..") {
+        return true;
+    }
+    let mut trees = vec![root.to_path_buf()];
+    if !unified {
+        let entries = std::fs::read_dir(root).into_iter().flatten().flatten();
+        trees = entries.map(|entry| entry.path()).collect();
+    }
+    let mut gone = true;
+    for folder in trees.iter().map(|tree| tree.join(path)) {
+        // The kernel refuses it while there is a process in it.
+        if folder.is_dir() && std::fs::remove_dir(&folder).is_ok() {
+            tracing::debug!("removed the empty cgroup {}", folder.display());
+        }
+        gone &= !folder.is_dir();
+    }
+    gone
+}
+
+/// What the processes in a cgroup use, the ones in cgroups below it
+/// included.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// Time on the processors so far.
+    pub cpu_usec: u64,
+    pub memory: u64,
+    pub memory_peak: u64,
+    /// Memory without the part of the file cache that is given up first:
+    /// what Kubernetes compares with limits.
+    pub memory_working_set: u64,
+    /// Memory that belongs to no file.
+    pub memory_rss: u64,
+    pub memory_swap: u64,
+    pub page_faults: u64,
+    pub major_page_faults: u64,
+    pub pids: u64,
+}
+
+impl CgroupPaths {
+    /// Read the current usage. It is an error if the cgroup is gone or its
+    /// controllers are not there: zero would be a claim.
+    pub(crate) fn usage(&self) -> CriResult<Usage> {
+        let read = |controller: &str, v2: &str, v1: &str| -> CriResult<String> {
+            let file = self.file(controller, v2, v1).ok_or_else(|| {
+                CriError::Cgroup(format!(
+                    "there is no cgroup with the controller {controller}"
+                ))
+            })?;
+            std::fs::read_to_string(&file)
+                .map_err(|e| CriError::Cgroup(format!("{}: {e}", file.display())))
+        };
+        let number = |controller: &str, v2: &str, v1: &str| -> CriResult<u64> {
+            let text = read(controller, v2, v1)?;
+            text.trim()
+                .parse()
+                .map_err(|_| CriError::Cgroup(format!("{v2} or {v1} is no number: {text:?}")))
+        };
+        let memory = number("memory", "memory.current", "memory.usage_in_bytes")?;
+        let stat = read("memory", "memory.stat", "memory.stat")?;
+        let is_unified = self.unified.is_some();
+        let stat =
+            |v2: &str, v1: &str| keyed_value(&stat, if is_unified { v2 } else { v1 }).unwrap_or(0);
+        let cpu_usec = if is_unified {
+            keyed_value(&read("cpu", "cpu.stat", "")?, "usage_usec").unwrap_or(0)
+        } else {
+            number("cpuacct", "", "cpuacct.usage")? / 1000
+        };
+        // cgroup v1 counts memory and swap space together.
+        let swap = number(
+            "memory",
+            "memory.swap.current",
+            "memory.memsw.usage_in_bytes",
+        )
+        .map(|swap| {
+            if is_unified {
+                swap
+            } else {
+                swap.saturating_sub(memory)
+            }
+        });
+        Ok(Usage {
+            cpu_usec,
+            memory,
+            memory_peak: number("memory", "memory.peak", "memory.max_usage_in_bytes")
+                .unwrap_or(memory)
+                .max(memory),
+            memory_working_set: memory.saturating_sub(stat("inactive_file", "total_inactive_file")),
+            memory_rss: stat("anon", "total_rss"),
+            memory_swap: swap.unwrap_or(0),
+            page_faults: stat("pgfault", "total_pgfault"),
+            major_page_faults: stat("pgmajfault", "total_pgmajfault"),
+            pids: number("pids", "pids.current", "pids.current")?,
+        })
+    }
+
+    /// The processes in this cgroup, as this computer numbers them.
+    pub(crate) fn processes(&self) -> CriResult<Vec<u32>> {
+        let file = self
+            .file("pids", "cgroup.procs", "cgroup.procs")
+            .ok_or_else(|| CriError::Cgroup("the cgroup of the container is unknown".into()))?;
+        let text = std::fs::read_to_string(&file)
+            .map_err(|e| CriError::Cgroup(format!("{}: {e}", file.display())))?;
+        Ok(text.lines().filter_map(|pid| pid.parse().ok()).collect())
+    }
+}
+
+/// The value of `key` in a file with one `key value` per line.
+fn keyed_value(text: &str, key: &str) -> Option<u64> {
+    text.lines().find_map(|line| {
+        let (name, value) = line.split_once(' ')?;
+        (name == key).then(|| value.trim().parse().ok()).flatten()
+    })
+}
 
 /// Handle to a container's cgroup. The `tenant_id` segment is part of the
 /// canonical path so every container's cgroup tree is hard-isolated by
@@ -509,9 +731,131 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_cgroup_is_removed_from_every_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |path: &str| {
+            let folder = dir.path().join(path);
+            std::fs::create_dir_all(&folder).unwrap();
+            folder
+        };
+        let (memory, pids) = (make("memory/pods/a"), make("pids/pods/a"));
+        let used = make("cpu/pods/a/below");
+        let other = make("memory/pods/b");
+        remove_empty_in(dir.path(), false, "/pods/a");
+        assert!(!memory.exists() && !pids.exists() && used.exists() && other.exists());
+
+        let unified = make("pods/a");
+        remove_empty_in(dir.path(), true, "/pods/a");
+        assert!(!unified.exists());
+        // Never anything but the folder that is named.
+        for path in ["", "/", "/..", "/pods/../pods/b"] {
+            make("pods/b");
+            remove_empty_in(dir.path(), true, path);
+            assert!(dir.path().join("pods/b").exists(), "{path:?}");
+        }
+    }
+
+    /// The same numbers in the files of both versions.
+    #[test]
+    fn usage_is_read_from_either_version() {
+        let write = |dir: &Path, files: &[(&str, &str)]| {
+            std::fs::create_dir_all(dir).unwrap();
+            for (name, content) in files {
+                std::fs::write(dir.join(name), content).unwrap();
+            }
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let v2 = dir.path().join("unified");
+        let stat = "anon 700\nfile 300\ninactive_file 250\npgfault 40\npgmajfault 4\n";
+        write(
+            &v2,
+            &[
+                ("memory.current", "1000\n"),
+                ("memory.peak", "1500\n"),
+                ("memory.swap.current", "10\n"),
+                ("memory.stat", stat),
+                ("pids.current", "3\n"),
+                ("cpu.stat", "usage_usec 5000\nuser_usec 1\n"),
+            ],
+        );
+        let unified = CgroupPaths {
+            unified: Some(v2.clone()),
+            ..Default::default()
+        };
+        let v1 = |name: &str| dir.path().join(name);
+        // A cgroup of its own is counted without those below it, so the
+        // numbers of the whole tree are taken.
+        let stat = "rss 1\ninactive_file 1\ntotal_rss 700\ntotal_inactive_file 250\n\
+                    total_pgfault 40\ntotal_pgmajfault 4\n";
+        write(
+            &v1("memory"),
+            &[
+                ("memory.usage_in_bytes", "1000\n"),
+                ("memory.max_usage_in_bytes", "1500\n"),
+                ("memory.memsw.usage_in_bytes", "1010\n"),
+                ("memory.stat", stat),
+            ],
+        );
+        write(&v1("pids"), &[("pids.current", "3\n")]);
+        write(&v1("cpuacct"), &[("cpuacct.usage", "5000999\n")]);
+        let names = ["memory", "pids", "cpuacct"];
+        let separate = CgroupPaths {
+            unified: None,
+            controllers: names.map(|name| (name.to_string(), v1(name))).into(),
+        };
+
+        for paths in [&unified, &separate] {
+            let usage = paths.usage().unwrap();
+            assert_eq!(
+                usage,
+                Usage {
+                    cpu_usec: 5000,
+                    memory: 1000,
+                    memory_peak: 1500,
+                    memory_working_set: 750,
+                    memory_rss: 700,
+                    memory_swap: 10,
+                    page_faults: 40,
+                    major_page_faults: 4,
+                    pids: 3,
+                }
+            );
+        }
+
+        // A cgroup that is gone has no usage, not even none.
+        std::fs::remove_dir_all(&v2).unwrap();
+        std::fs::remove_dir_all(v1("memory")).unwrap();
+        for paths in [&unified, &separate, &CgroupPaths::default()] {
+            let why = paths.usage().unwrap_err().to_string();
+            assert!(why.contains("memory"), "{why}");
+        }
+    }
+
+    /// Only the memory and the number of processes have to be there: the
+    /// kernel has `memory.peak` since 5.19, and counts swap space only if it
+    /// is told to.
+    #[test]
+    fn usage_does_without_what_older_kernels_do_not_have() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("memory.current"), "1000\n").unwrap();
+        std::fs::write(dir.path().join("memory.stat"), "anon 700\n").unwrap();
+        std::fs::write(dir.path().join("pids.current"), "3\n").unwrap();
+        std::fs::write(dir.path().join("cpu.stat"), "usage_usec 5\n").unwrap();
+        let paths = CgroupPaths {
+            unified: Some(dir.path().into()),
+            ..Default::default()
+        };
+        let usage = paths.usage().unwrap();
+        assert_eq!((usage.memory_peak, usage.memory_swap), (1000, 0));
+        assert_eq!(usage.memory_working_set, 1000);
+    }
+
+    #[test]
     fn test_create_cgroup_returns_handle() {
+        // Not in the tree of this computer, where it would stay.
+        let root = tempfile::tempdir().unwrap();
         let limits = ResourceLimits::default();
-        let h = create_cgroup("create-test-id", &limits).unwrap();
+        let h = create_cgroup_at(root.path(), "create-test-id", &limits).unwrap();
         assert!(h.path.to_string_lossy().contains("create-test-id"));
     }
 
@@ -714,6 +1058,57 @@ mod tests {
         for limits in &one_at_a_time {
             assert!(requests_any_limit(limits), "{limits:?}");
         }
+    }
+
+    // ── the cgroups of a container ────────────────────────────────────────────
+
+    /// `/proc/<pid>/cgroup` (cgroups(7)) for one tree, and for one tree per
+    /// controller with the new one next to them.
+    #[test]
+    fn the_cgroups_of_a_process_are_found_in_either_version() {
+        let v2 = CgroupPaths::parse("0::/cave/default/x\n", true);
+        assert_eq!(v2.unified, Some("/sys/fs/cgroup/cave/default/x".into()));
+        assert!(v2.controllers.is_empty());
+
+        let v1 = CgroupPaths::parse(
+            "12:cpu,cpuacct:/cave/x\n4:memory:/cave/x\n1:name=systemd:/cave/x\n0::/cave/x\n",
+            false,
+        );
+        assert_eq!(v1.unified, None);
+        let at = |name: &str| v1.controllers[name].to_str().unwrap().to_string();
+        assert_eq!(at("cpuacct"), "/sys/fs/cgroup/cpuacct/cave/x");
+        assert_eq!(at("memory"), "/sys/fs/cgroup/memory/cave/x");
+        assert_eq!(v1.controllers.len(), 3);
+
+        // Seen from another namespace the way leads up and out.
+        let outside = CgroupPaths::parse("0::/../../x\n", true);
+        assert_eq!(outside, CgroupPaths::default());
+    }
+
+    #[test]
+    fn processes_that_were_ended_for_memory_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let v2 = CgroupPaths {
+            unified: Some(dir.path().to_path_buf()),
+            controllers: Default::default(),
+        };
+        assert_eq!(v2.oom_kills(), None, "unknown is not zero");
+        std::fs::write(
+            dir.path().join("memory.events"),
+            "low 0\nhigh 0\nmax 12\noom 3\noom_kill 2\noom_group_kill 0\n",
+        )
+        .unwrap();
+        assert_eq!(v2.oom_kills(), Some(2));
+        let v1 = CgroupPaths {
+            unified: None,
+            controllers: [("memory".to_string(), dir.path().to_path_buf())].into(),
+        };
+        std::fs::write(
+            dir.path().join("memory.oom_control"),
+            "oom_kill_disable 0\nunder_oom 0\noom_kill 1\n",
+        )
+        .unwrap();
+        assert_eq!(v1.oom_kills(), Some(1));
     }
 
     // ── v2 stats ──────────────────────────────────────────────────────────────
