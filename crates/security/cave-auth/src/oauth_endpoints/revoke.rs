@@ -85,6 +85,7 @@ mod tests {
     use crate::keycloak::{
         client::{ClientStore, CreateClientRequest},
         realm::{RealmRequest, RealmStore},
+        token_endpoint::KeycloakTokenService,
         user::UserStore,
     };
     use axum::{
@@ -151,23 +152,40 @@ mod tests {
         (app, state)
     }
 
+    /// The realm endpoints with the list of `state`, and a token of `conf`.
+    async fn issued(state: &OAuthEndpointsState) -> (KeycloakTokenService, String) {
+        crate::signing_key::for_unit_tests();
+        let service = KeycloakTokenService::new(
+            state.realms.clone(),
+            state.users.clone(),
+            state.clients.clone(),
+        )
+        .with_revocations(state.revocations.clone());
+        let tokens = service.client_credentials_grant("r", "conf", "sec").await;
+        (service, tokens.unwrap().access_token)
+    }
+
     // upstream: keycloak/keycloak TokenRevocationTest.java:revokeKnownTokenReturns200
     #[tokio::test]
     async fn revoke_known_returns_200() {
         let (app, state) = setup().await;
+        let (service, token) = issued(&state).await;
+        assert!(service.introspect("r", &token).await.active);
         let resp = app
             .oneshot(
                 Request::builder()
                     .method("POST")
                     .uri("/realms/r/protocol/openid-connect/revoke")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from("token=tok123&client_id=conf&client_secret=sec"))
+                    .body(Body::from(format!(
+                        "token={token}&client_id=conf&client_secret=sec"
+                    )))
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        assert!(state.revocations.is_revoked("tok123").await);
+        assert!(!service.introspect("r", &token).await.active);
     }
 
     // upstream: keycloak/keycloak TokenRevocationTest.java:revokeUnknownToken200Anyway
@@ -210,6 +228,7 @@ mod tests {
     #[tokio::test]
     async fn basic_auth_accepted() {
         let (app, state) = setup().await;
+        let (service, token) = issued(&state).await;
         let basic = base64::engine::general_purpose::STANDARD.encode("conf:sec");
         let resp = app
             .oneshot(
@@ -218,13 +237,13 @@ mod tests {
                     .uri("/realms/r/protocol/openid-connect/revoke")
                     .header("content-type", "application/x-www-form-urlencoded")
                     .header("authorization", format!("Basic {}", basic))
-                    .body(Body::from("token=bt"))
+                    .body(Body::from(format!("token={token}")))
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        assert!(state.revocations.is_revoked("bt").await);
+        assert!(!service.introspect("r", &token).await.active);
     }
 
     // upstream: keycloak/keycloak TokenRevocationTest.java:wrongClientSecretRejected
