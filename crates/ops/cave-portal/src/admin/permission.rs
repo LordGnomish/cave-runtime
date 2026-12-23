@@ -16,6 +16,7 @@
 //! call is the only thing handlers need to do before reading state.
 
 use crate::admin::types::{Cite, TenantId};
+use cave_auth::access::Role;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -389,9 +390,8 @@ mod persona_can_access_tests {
 
 /// High-level role the caller has at sign-in time. Derived from the
 /// JWT cookie's `roles` claim (`platform_admin` → `PlatformAdmin`,
-/// `tenant_admin` → `TenantAdmin`). Anonymous callers (no cookie)
-/// land in `Anonymous`, which is exactly the dev `?tenant_id=...`
-/// shortcut that already drives the smoke / portal-mount tests.
+/// `tenant_admin` → `TenantAdmin`). A session with neither is
+/// `Anonymous`, and no page is for it.
 ///
 /// Cite: cave-auth dev users in
 /// `crates/cave-runtime/src/portal/auth.rs::DEV_USERS`.
@@ -404,8 +404,7 @@ pub enum Persona {
     /// ScaledObjects, Vault secrets, kubelet pods, …) but does NOT
     /// see Charter/ADR/cross-tenant compliance.
     TenantAdmin,
-    /// No JWT cookie — dev shortcut that grants tenant-scoped
-    /// surfaces but is blocked from platform-only ones.
+    /// Neither of the two.
     Anonymous,
 }
 
@@ -414,9 +413,9 @@ impl Persona {
     /// wins; missing input → `Anonymous`.
     pub fn from_roles<S: AsRef<str>>(roles: &[S]) -> Persona {
         for r in roles {
-            match r.as_ref() {
-                "platform_admin" => return Persona::PlatformAdmin,
-                "tenant_admin" => return Persona::TenantAdmin,
+            match Role::named(r.as_ref()) {
+                Some(Role::PlatformAdmin) => return Persona::PlatformAdmin,
+                Some(Role::TenantAdmin) => return Persona::TenantAdmin,
                 _ => {}
             }
         }
@@ -472,7 +471,6 @@ pub struct RequestCtx {
     /// Permissions granted within `tenant`.
     pub permissions: BTreeSet<Permission>,
     /// High-level role derived from the JWT cookie's `roles` claim.
-    /// Anonymous in the dev `?tenant_id=...` smoke flow.
     pub persona: Persona,
 }
 

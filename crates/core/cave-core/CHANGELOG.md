@@ -8,11 +8,11 @@ the runtime hits `v1.0`.
 ## [Unreleased]
 
 - `secret_key`: where a key comes from that something is signed with. The
-  value of a variable (at least 32 bytes and no blanks or line ends around
-  it; the message for another one names the variable), or else a file with 64 hexadecimal digits that the
-  first start makes from the random source of the operating system, for its
-  owner only. A file that others can read, that belongs to another user or
-  that is damaged is refused, and never written to.
+  value of a variable (at least 32 bytes and no blanks or line ends around it;
+  the message for another one names the variable), or else a file with 64
+  hexadecimal digits that the first start makes from the random source of the
+  operating system, for its owner only. A file that others can read, that
+  belongs to another user or that is damaged is refused, and never written to.
 - `tests/no_fixed_keys` goes through the product sources of the workspace and
   fails when it finds a key, password, token, salt or seed there in one of the
   shapes that `rules.rs` knows. `main.rs` says what it does not see, and has the
