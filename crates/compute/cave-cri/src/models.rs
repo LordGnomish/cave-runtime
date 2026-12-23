@@ -392,30 +392,16 @@ impl ImageReference {
             (ref_without_digest, None)
         };
 
-        let (registry, repository) = if ref_without_tag.contains('/') {
-            let first_slash = ref_without_tag.find('/').unwrap();
-            let maybe_registry = &ref_without_tag[..first_slash];
-            if maybe_registry.contains('.')
-                || maybe_registry.contains(':')
-                || maybe_registry == "localhost"
-            {
-                (
-                    maybe_registry.to_string(),
-                    ref_without_tag[first_slash + 1..].to_string(),
-                )
-            } else {
-                ("docker.io".to_string(), ref_without_tag.to_string())
-            }
-        } else {
-            (
-                "docker.io".to_string(),
-                format!("library/{}", ref_without_tag),
-            )
+        let (registry, name) = match ref_without_tag.split_once('/') {
+            Some((host, name)) if host.contains(['.', ':']) || host == "localhost" => (host, name),
+            _ => ("docker.io", ref_without_tag),
         };
-
+        // The official images of Docker Hub have no owner in their name, with
+        // and without the host (distribution `reference/normalize.go`).
+        let official = matches!(registry, "docker.io" | "index.docker.io") && !name.contains('/');
         Self {
-            registry,
-            repository,
+            registry: registry.to_string(),
+            repository: format!("{}{name}", if official { "library/" } else { "" }),
             tag,
             digest,
         }
