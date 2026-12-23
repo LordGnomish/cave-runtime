@@ -1143,6 +1143,39 @@ async fn nothing_passes_after_a_permission_is_gone() {
     }
 }
 
+/// With a bridge the decision comes before the proposal.
+#[tokio::test]
+async fn nothing_is_proposed_that_is_not_permitted() {
+    use crate::raft_bridge::test_doubles::RecordingBridge;
+    let server = Server::guarded().await;
+    let (root, foo) = (server.root().await, server.foo().await);
+    ok(server.grant(&root, "role-test", "WRITE", "k", "").await);
+    let bridge = Arc::new(RecordingBridge::leader());
+    let call = |token: &str, path: &str, key: &str| {
+        let request = Request::post(format!("/api/etcd/v3/kv/{path}"))
+            .header("content-type", "application/json")
+            .header("Authorization", token)
+            .body(Body::from(
+                json!({"key": b(key), "range_end": b("z")}).to_string(),
+            ))
+            .unwrap();
+        let app = crate::routes::create_router_with_bridge(server.0.clone(), Some(bridge.clone()));
+        async { app.oneshot(request).await.unwrap().status().as_u16() }
+    };
+    let proposed = || {
+        bridge
+            .propose_count
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    assert_eq!(call(&foo, "put", "other").await, 403);
+    assert_eq!(call(&foo, "deleterange", "k").await, 403);
+    assert_eq!(call("x", "put", "k").await, 401);
+    assert_eq!(proposed(), 0);
+    assert_eq!(call(&foo, "put", "k").await, 200);
+    assert_eq!(call(&root, "deleterange", "k").await, 200);
+    assert_eq!(proposed(), 2);
+}
+
 // ── A simple model ────────────────────────────────────────────────────────
 
 const ENDS: [&str; 7] = ["\0", "a", "aa", "b", "ba", "c", "d"];

@@ -7,6 +7,25 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Signing in and permissions are those of etcd v3.6.10; `AUTH.md` has the rule
+  of every route, the errors and what differs from etcd.
+  - Authentication is enabled once there is a user `root` with the role `root`,
+    and only the root role administers users, roles, members and maintenance.
+    `authenticate` is an error while authentication is off.
+  - Permissions are checked for the whole of a request: ranges, both branches
+    of a transaction, the keys of a lease, a watch. A watch is checked again
+    when users or roles change.
+  - Tokens end five minutes after they were last used, with the password or the
+    account of their user, and when authentication is disabled.
+  - Errors have the code, the text and the HTTP status of etcd's gateway.
+  - Keys of a permission and those in a transaction are base-64 text, as in the
+    other requests, and a transaction can have transactions in it.
+  - A snapshot keeps users and roles, in version 2 of `snap_db`. Without users
+    it is still written in version 1.
+- A lease ID that is taken is refused, and so is a put to a lease that is not
+  there.
+- The stream of a watch starts where the watch was made, has each event once,
+  leaves `prev_kv` out unless it was asked for, and is 404 for an unknown watch.
 - The HTTP API takes a request without the fields that etcd lets a request
   leave out (`rpc.proto` and `auth.proto` of etcd v3.6.10); most of them were
   required, and a request without them was answered with 422.

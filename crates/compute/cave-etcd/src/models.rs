@@ -171,9 +171,16 @@ pub enum CompareResult {
 /// A single operation within a transaction.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RequestOp {
+    #[serde(alias = "request_range", alias = "requestRange")]
     Range(RangeRequest),
+    #[serde(alias = "request_put", alias = "requestPut")]
     Put(PutRequest),
+    #[serde(alias = "request_delete_range", alias = "requestDeleteRange")]
     DeleteRange(DeleteRangeRequest),
+    /// A transaction in the transaction. What it compares is what there was
+    /// before the whole of it.
+    #[serde(alias = "request_txn", alias = "requestTxn")]
+    Txn(TxnRequest),
 }
 
 /// Transaction response.
@@ -326,8 +333,11 @@ pub struct LeaseLeasesResponse {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PermType {
     #[default]
+    #[serde(alias = "READ")]
     Read,
+    #[serde(alias = "WRITE")]
     Write,
+    #[serde(alias = "READWRITE")]
     Readwrite,
 }
 
@@ -337,7 +347,8 @@ pub struct Permission {
     #[serde(default, alias = "permType")]
     pub perm_type: PermType,
     pub key: String,
-    #[serde(alias = "rangeEnd")]
+    /// The end of the range, which is not in it. `\0`: the range has no end.
+    #[serde(default, deserialize_with = "unless_default", alias = "rangeEnd")]
     pub range_end: Option<String>,
 }
 
@@ -697,7 +708,8 @@ pub struct AuthRoleGrantPermissionResponse {
 pub struct AuthRoleRevokePermissionRequest {
     pub role: String,
     pub key: String,
-    #[serde(alias = "rangeEnd")]
+    /// The end of the range, which is not in it. `\0`: the range has no end.
+    #[serde(default, deserialize_with = "unless_default", alias = "rangeEnd")]
     pub range_end: Option<String>,
 }
 

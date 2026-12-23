@@ -5,13 +5,14 @@
 //! Implements etcd's multi-version concurrency control model:
 //! every write creates a new revision, reads can target specific revisions.
 
+use crate::auth::AuthStore;
 use crate::error::{EtcdError, EtcdResult};
 use crate::models::*;
 use chrono::Utc;
 use dashmap::DashMap;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use tokio::sync::{broadcast, mpsc};
 
 /// Maximum lease TTL accepted by `lease_grant`.  Matches the etcd v3.6
@@ -41,16 +42,96 @@ pub const READ_INDEX_TIMEOUT_MS: u64 = 5_000;
 /// two can diverge without surprising upstream consumers.
 pub const SNAPSHOT_SENDER_CHUNK_SIZE: usize = SNAPSHOT_CHUNK_SIZE;
 
-#[cfg(test)]
-const BCRYPT_COST: u32 = 4;
-#[cfg(not(test))]
-const BCRYPT_COST: u32 = 12;
-
 /// Whether `key` is in the range from `start` to `end`, which is not in it.
 /// An end of `\0` is none: the range goes on to the last key there is
 /// (`RangeRequest.range_end` in etcd's rpc.proto).
 fn in_range(key: &[u8], start: &[u8], end: &[u8]) -> bool {
     key >= start && (end == b"\0" || key < end)
+}
+
+/// The longest TTL etcd grants a lease (`MaxLeaseTTL` in `lessor.go`).
+const MAX_LEASE_TTL: i64 = 9_000_000_000;
+
+/// The one who changes the store. There is one at a time, as etcd applies one
+/// request after another: what a writer has looked at stays so until it is
+/// dropped.
+pub struct Writer<'a> {
+    store: &'a KvStore,
+    _only: MutexGuard<'a, ()>,
+}
+
+impl Writer<'_> {
+    pub fn put(&self, req: &PutRequest) -> PutResponse {
+        self.store.write_put(req)
+    }
+
+    /// `txn.Put`: a put to a lease needs the lease.
+    pub fn put_checked(&self, req: &PutRequest) -> EtcdResult<PutResponse> {
+        self.lease_is_there(req)?;
+        Ok(self.put(req))
+    }
+
+    pub fn delete_range(&self, req: &DeleteRangeRequest) -> DeleteRangeResponse {
+        self.store.write_delete_range(req)
+    }
+
+    pub fn txn(&self, req: &TxnRequest) -> TxnResponse {
+        let mut ops = Vec::new();
+        let succeeded = self.store.taken(req, &mut ops);
+        self.store.write_ops(&ops, succeeded)
+    }
+
+    /// `checkPut` in txn.go: the leases are looked for before anything is done.
+    pub fn txn_checked(&self, req: &TxnRequest) -> EtcdResult<TxnResponse> {
+        let mut ops = Vec::new();
+        let succeeded = self.store.taken(req, &mut ops);
+        for op in &ops {
+            if let RequestOp::Put(put) = op {
+                self.lease_is_there(put)?;
+            }
+        }
+        Ok(self.store.write_ops(&ops, succeeded))
+    }
+
+    fn lease_is_there(&self, req: &PutRequest) -> EtcdResult<()> {
+        match req.lease {
+            Some(id) if !self.store.leases.contains_key(&id) => Err(EtcdError::LeaseNotFound(id)),
+            _ => Ok(()),
+        }
+    }
+
+    /// `lessor.Grant`: an ID that is taken is refused, and the server does not
+    /// choose one that is.
+    pub fn lease_grant(&self, req: &LeaseGrantRequest) -> EtcdResult<LeaseGrantResponse> {
+        if req.ttl > MAX_LEASE_TTL {
+            return Err(EtcdError::LeaseTtlTooLarge(req.ttl));
+        }
+        let mut req = req.clone();
+        match req.id.filter(|id| *id != 0) {
+            Some(id) if self.store.leases.contains_key(&id) => {
+                return Err(EtcdError::LeaseAlreadyExists(id));
+            }
+            Some(_) => {}
+            None => {
+                let next = || self.store.lease_counter.fetch_add(1, Ordering::SeqCst) as i64 + 1;
+                let mut id = next();
+                while self.store.leases.contains_key(&id) {
+                    id = next();
+                }
+                req.id = Some(id);
+            }
+        }
+        Ok(self.store.lease_grant(&req))
+    }
+
+    pub fn lease_revoke(&self, lease_id: i64) -> EtcdResult<()> {
+        self.store.write_lease_revoke(lease_id)
+    }
+
+    /// The store, for what needs no writer.
+    pub fn store(&self) -> &KvStore {
+        self.store
+    }
 }
 
 /// MVCC key-value store.
@@ -76,14 +157,8 @@ pub struct KvStore {
     lease_counter: AtomicU64,
     /// Compacted revision (history before this is deleted).
     compacted_revision: AtomicU64,
-    /// Whether auth is enabled.
-    auth_enabled: AtomicBool,
-    /// Auth users: name -> AuthUser.
-    users: DashMap<String, AuthUser>,
-    /// Auth roles: name -> AuthRole.
-    roles: DashMap<String, AuthRole>,
-    /// Auth tokens: token -> username.
-    auth_tokens: DashMap<String, String>,
+    /// Users, roles and tokens.
+    pub(crate) auth: AuthStore,
     /// Active alarms.
     alarms: RwLock<Vec<AlarmMember>>,
     /// Cluster members.
@@ -92,8 +167,8 @@ pub struct KvStore {
     joint: RwLock<Option<JointConfig>>,
     /// Watch ID counter.
     watch_counter: AtomicU64,
-    /// Serialises transactions (compare-then-execute must be atomic).
-    txn_lock: Mutex<()>,
+    /// Held by whoever changes keys and leases: see [`Writer`].
+    write_lock: Mutex<()>,
 
     // ── deeper-002: raft / read consistency ──────────────────────────────
     /// Raft role of the local node.
@@ -159,15 +234,12 @@ impl KvStore {
             leases: DashMap::new(),
             lease_counter: AtomicU64::new(1),
             compacted_revision: AtomicU64::new(0),
-            auth_enabled: AtomicBool::new(false),
-            users: DashMap::new(),
-            roles: DashMap::new(),
-            auth_tokens: DashMap::new(),
+            auth: AuthStore::new(),
             alarms: RwLock::new(Vec::new()),
             members: RwLock::new(initial_members),
             joint: RwLock::new(None),
             watch_counter: AtomicU64::new(0),
-            txn_lock: Mutex::new(()),
+            write_lock: Mutex::new(()),
 
             // deeper-002 defaults: solo-leader, all indices at 0.
             role: RwLock::new(RaftRole::Leader),
@@ -188,6 +260,15 @@ impl KvStore {
         }
     }
 
+    /// Waits for the others who change the store, and keeps them out.
+    pub fn writer(&self) -> Writer<'_> {
+        let only = self.write_lock.lock();
+        Writer {
+            store: self,
+            _only: only.unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+
     pub fn current_revision(&self) -> u64 {
         self.revision.load(Ordering::SeqCst)
     }
@@ -196,7 +277,7 @@ impl KvStore {
         self.revision.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    fn header(&self) -> ResponseHeader {
+    pub(crate) fn header(&self) -> ResponseHeader {
         ResponseHeader {
             cluster_id: 1,
             member_id: 1,
@@ -297,6 +378,10 @@ impl KvStore {
 
     /// PUT a key-value pair.
     pub fn put(&self, req: &PutRequest) -> PutResponse {
+        self.writer().put(req)
+    }
+
+    fn write_put(&self, req: &PutRequest) -> PutResponse {
         let key = req.key.as_bytes().to_vec();
         let rev = self.next_revision();
 
@@ -482,6 +567,10 @@ impl KvStore {
 
     /// DELETE a key or range of keys.
     pub fn delete_range(&self, req: &DeleteRangeRequest) -> DeleteRangeResponse {
+        self.writer().delete_range(req)
+    }
+
+    fn write_delete_range(&self, req: &DeleteRangeRequest) -> DeleteRangeResponse {
         let key_bytes = req.key.as_bytes().to_vec();
         let mut deleted = 0u64;
         let mut prev_kvs = Vec::new();
@@ -550,11 +639,14 @@ impl KvStore {
 
     // ── Transaction ───────────────────────────────────────────────────────
 
-    /// Atomic compare-and-swap transaction.
-    /// Holds txn_lock for the full compare + execute cycle.
+    /// Atomic compare-and-swap transaction: nothing else changes the store
+    /// between the comparisons and the last operation.
     pub fn txn(&self, req: &TxnRequest) -> TxnResponse {
-        let _guard = self.txn_lock.lock().unwrap();
+        self.writer().txn(req)
+    }
 
+    /// Whether what a transaction compares is so.
+    fn compares(&self, req: &TxnRequest) -> bool {
         let mut succeeded = true;
         for cmp in &req.compare {
             let kv = self
@@ -605,30 +697,43 @@ impl KvStore {
             }
         }
 
-        let ops = if succeeded {
+        succeeded
+    }
+
+    /// Adds the operations of the branches that are taken, those of the
+    /// transactions within included, and says which branch that is here
+    /// (`compareToPath` in etcd's `server/etcdserver/txn/txn.go`).
+    fn taken<'a>(&self, req: &'a TxnRequest, ops: &mut Vec<&'a RequestOp>) -> bool {
+        let succeeded = self.compares(req);
+        for op in if succeeded {
             &req.success
         } else {
             &req.failure
-        };
+        } {
+            match op {
+                RequestOp::Txn(txn) => {
+                    self.taken(txn, ops);
+                }
+                op => ops.push(op),
+            }
+        }
+        succeeded
+    }
+
+    fn write_ops(&self, ops: &[&RequestOp], succeeded: bool) -> TxnResponse {
         for op in ops {
             match op {
                 RequestOp::Put(put) => {
-                    self.put(put);
+                    self.write_put(put);
                 }
                 RequestOp::DeleteRange(del) => {
-                    self.delete_range(del);
+                    self.write_delete_range(del);
                 }
-                RequestOp::Range(_) => {}
+                RequestOp::Range(_) | RequestOp::Txn(_) => {}
             }
         }
-
         TxnResponse {
-            header: ResponseHeader {
-                cluster_id: 1,
-                member_id: 1,
-                revision: self.current_revision(),
-                raft_term: 1,
-            },
+            header: self.header(),
             succeeded,
         }
     }
@@ -662,7 +767,9 @@ impl KvStore {
             watch_id,
             key: req.key.as_bytes().to_vec(),
             range_end: req.range_end.as_ref().map(|s| s.as_bytes().to_vec()),
-            start_revision: req.start_revision,
+            // "No start_revision is now" (rpc.proto): the stream that is opened
+            // later has what happens until then.
+            start_revision: req.start_revision.or(Some(self.current_revision() + 1)),
             prev_kv: req.prev_kv,
         };
 
@@ -703,8 +810,18 @@ impl KvStore {
         }
     }
 
+    /// The keys that are attached to a lease; none if there is no such lease.
+    pub(crate) fn lease_keys(&self, lease_id: i64) -> Vec<String> {
+        let lease = self.leases.get(&lease_id);
+        lease.map(|lease| lease.keys.clone()).unwrap_or_default()
+    }
+
     /// Revoke a lease and delete all associated keys (with watch events).
     pub fn lease_revoke(&self, lease_id: i64) -> EtcdResult<()> {
+        self.writer().lease_revoke(lease_id)
+    }
+
+    fn write_lease_revoke(&self, lease_id: i64) -> EtcdResult<()> {
         let lease = self
             .leases
             .remove(&lease_id)
@@ -826,276 +943,6 @@ impl KvStore {
         CompactionResponse {
             header: self.header(),
         }
-    }
-
-    // ── Auth ──────────────────────────────────────────────────────────────
-
-    pub fn auth_enable(&self) -> EtcdResult<AuthEnableResponse> {
-        if self.auth_enabled.swap(true, Ordering::SeqCst) {
-            return Err(EtcdError::AuthAlreadyEnabled);
-        }
-        Ok(AuthEnableResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn auth_disable(&self) -> EtcdResult<AuthDisableResponse> {
-        if !self.auth_enabled.swap(false, Ordering::SeqCst) {
-            return Err(EtcdError::AuthNotEnabled);
-        }
-        Ok(AuthDisableResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn authenticate(&self, req: &AuthenticateRequest) -> EtcdResult<AuthenticateResponse> {
-        if self.auth_enabled.load(Ordering::SeqCst) {
-            let user = self
-                .users
-                .get(&req.name)
-                .ok_or_else(|| EtcdError::UserNotFound(req.name.clone()))?;
-            let valid = bcrypt::verify(&req.password, &user.password)
-                .map_err(|e| EtcdError::Internal(e.to_string()))?;
-            if !valid {
-                return Err(EtcdError::InvalidPassword);
-            }
-        }
-        let token = uuid::Uuid::new_v4().to_string();
-        self.auth_tokens.insert(token.clone(), req.name.clone());
-        Ok(AuthenticateResponse {
-            header: self.header(),
-            token,
-        })
-    }
-
-    pub fn user_add(&self, req: &AuthUserAddRequest) -> EtcdResult<AuthUserAddResponse> {
-        if self.users.contains_key(&req.name) {
-            return Err(EtcdError::UserAlreadyExists(req.name.clone()));
-        }
-        let hashed = bcrypt::hash(&req.password, BCRYPT_COST)
-            .map_err(|e| EtcdError::Internal(e.to_string()))?;
-        self.users.insert(
-            req.name.clone(),
-            AuthUser {
-                name: req.name.clone(),
-                password: hashed,
-                roles: vec![],
-            },
-        );
-        Ok(AuthUserAddResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn user_delete(&self, req: &AuthUserDeleteRequest) -> EtcdResult<AuthUserDeleteResponse> {
-        self.users
-            .remove(&req.name)
-            .ok_or_else(|| EtcdError::UserNotFound(req.name.clone()))?;
-        Ok(AuthUserDeleteResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn user_get(&self, req: &AuthUserGetRequest) -> EtcdResult<AuthUserGetResponse> {
-        let user = self
-            .users
-            .get(&req.name)
-            .ok_or_else(|| EtcdError::UserNotFound(req.name.clone()))?;
-        Ok(AuthUserGetResponse {
-            header: self.header(),
-            roles: user.roles.clone(),
-        })
-    }
-
-    pub fn user_list(&self) -> AuthUserListResponse {
-        let mut users: Vec<String> = self.users.iter().map(|e| e.key().clone()).collect();
-        users.sort();
-        AuthUserListResponse {
-            header: self.header(),
-            users,
-        }
-    }
-
-    pub fn user_change_password(
-        &self,
-        req: &AuthUserChangePasswordRequest,
-    ) -> EtcdResult<AuthUserChangePasswordResponse> {
-        let mut user = self
-            .users
-            .get_mut(&req.name)
-            .ok_or_else(|| EtcdError::UserNotFound(req.name.clone()))?;
-        let hashed = bcrypt::hash(&req.password, BCRYPT_COST)
-            .map_err(|e| EtcdError::Internal(e.to_string()))?;
-        user.password = hashed;
-        Ok(AuthUserChangePasswordResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn user_grant_role(
-        &self,
-        req: &AuthUserGrantRoleRequest,
-    ) -> EtcdResult<AuthUserGrantRoleResponse> {
-        // Ensure role exists.
-        if !self.roles.contains_key(&req.role) {
-            return Err(EtcdError::RoleNotFound(req.role.clone()));
-        }
-        let mut user = self
-            .users
-            .get_mut(&req.user)
-            .ok_or_else(|| EtcdError::UserNotFound(req.user.clone()))?;
-        if !user.roles.contains(&req.role) {
-            user.roles.push(req.role.clone());
-        }
-        Ok(AuthUserGrantRoleResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn user_revoke_role(
-        &self,
-        req: &AuthUserRevokeRoleRequest,
-    ) -> EtcdResult<AuthUserRevokeRoleResponse> {
-        let mut user = self
-            .users
-            .get_mut(&req.name)
-            .ok_or_else(|| EtcdError::UserNotFound(req.name.clone()))?;
-        if !user.roles.contains(&req.role) {
-            return Err(EtcdError::RoleNotGranted);
-        }
-        user.roles.retain(|r| r != &req.role);
-        Ok(AuthUserRevokeRoleResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn role_add(&self, req: &AuthRoleAddRequest) -> EtcdResult<AuthRoleAddResponse> {
-        if self.roles.contains_key(&req.name) {
-            return Err(EtcdError::RoleAlreadyExists(req.name.clone()));
-        }
-        self.roles.insert(
-            req.name.clone(),
-            AuthRole {
-                name: req.name.clone(),
-                key_permission: vec![],
-            },
-        );
-        Ok(AuthRoleAddResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn role_delete(&self, req: &AuthRoleDeleteRequest) -> EtcdResult<AuthRoleDeleteResponse> {
-        self.roles
-            .remove(&req.role)
-            .ok_or_else(|| EtcdError::RoleNotFound(req.role.clone()))?;
-        Ok(AuthRoleDeleteResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn role_get(&self, req: &AuthRoleGetRequest) -> EtcdResult<AuthRoleGetResponse> {
-        let role = self
-            .roles
-            .get(&req.role)
-            .ok_or_else(|| EtcdError::RoleNotFound(req.role.clone()))?;
-        Ok(AuthRoleGetResponse {
-            header: self.header(),
-            name: role.name.clone(),
-            perm: role.key_permission.clone(),
-        })
-    }
-
-    pub fn role_list(&self) -> AuthRoleListResponse {
-        let mut roles: Vec<String> = self.roles.iter().map(|e| e.key().clone()).collect();
-        roles.sort();
-        AuthRoleListResponse {
-            header: self.header(),
-            roles,
-        }
-    }
-
-    pub fn role_grant_permission(
-        &self,
-        req: &AuthRoleGrantPermissionRequest,
-    ) -> EtcdResult<AuthRoleGrantPermissionResponse> {
-        let mut role = self
-            .roles
-            .get_mut(&req.name)
-            .ok_or_else(|| EtcdError::RoleNotFound(req.name.clone()))?;
-        // Replace existing permission for same key if present.
-        role.key_permission
-            .retain(|p| !(p.key == req.perm.key && p.range_end == req.perm.range_end));
-        role.key_permission.push(req.perm.clone());
-        Ok(AuthRoleGrantPermissionResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn role_revoke_permission(
-        &self,
-        req: &AuthRoleRevokePermissionRequest,
-    ) -> EtcdResult<AuthRoleRevokePermissionResponse> {
-        let mut role = self
-            .roles
-            .get_mut(&req.role)
-            .ok_or_else(|| EtcdError::RoleNotFound(req.role.clone()))?;
-        let before = role.key_permission.len();
-        role.key_permission
-            .retain(|p| !(p.key == req.key && p.range_end == req.range_end));
-        if role.key_permission.len() == before {
-            return Err(EtcdError::PermissionAlreadyGranted);
-        }
-        Ok(AuthRoleRevokePermissionResponse {
-            header: self.header(),
-        })
-    }
-
-    /// Validate a token and check whether the caller has the required permission.
-    /// Returns Ok when auth is disabled (no-op).
-    pub fn check_auth_token(
-        &self,
-        token: Option<&str>,
-        key: &[u8],
-        perm: PermType,
-    ) -> EtcdResult<()> {
-        if !self.auth_enabled.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        let token = token.ok_or(EtcdError::InvalidToken)?;
-        let entry = self.auth_tokens.get(token).ok_or(EtcdError::InvalidToken)?;
-        let username = entry.clone();
-        drop(entry);
-
-        // Root always has full access.
-        if username == "root" {
-            return Ok(());
-        }
-
-        let user = self
-            .users
-            .get(&username)
-            .ok_or_else(|| EtcdError::UserNotFound(username.clone()))?;
-
-        for role_name in &user.roles {
-            if let Some(role) = self.roles.get(role_name) {
-                for p in &role.key_permission {
-                    let covers = p.perm_type == perm || p.perm_type == PermType::Readwrite;
-                    if !covers {
-                        continue;
-                    }
-                    let key_match = if let Some(ref range_end) = p.range_end {
-                        key >= p.key.as_bytes() && key < range_end.as_bytes()
-                    } else {
-                        key == p.key.as_bytes()
-                    };
-                    if key_match {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-        Err(EtcdError::PermissionDenied)
     }
 
     // ── Maintenance ───────────────────────────────────────────────────────
@@ -1669,8 +1516,8 @@ impl KvStore {
             .and_then(|x| serde_json::from_value(x.clone()).ok())
             .unwrap_or_default();
 
-        // Reset state.  Holding the txn_lock keeps writers out for the swap.
-        let _guard = self.txn_lock.lock().unwrap();
+        // Reset state.  Being the writer keeps the others out for the swap.
+        let _writer = self.writer();
         self.current.clear();
         self.key_index.clear();
         self.history.write().unwrap().clear();

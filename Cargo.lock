@@ -1390,6 +1390,7 @@ dependencies = [
  "chrono",
  "crc32fast",
  "dashmap",
+ "getrandom 0.4.4",
  "proptest",
  "serde",
  "serde_json",

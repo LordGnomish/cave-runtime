@@ -16,7 +16,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // ── Errors ────────────────────────────────────────────────────────────────
 
@@ -80,106 +80,134 @@ fn now_secs() -> u64 {
 /// claims are stored server-side and looked up on verify.
 ///
 /// Mirrors `server/auth/simple_token.go`:
-///   * tokens are time-limited via a TTL (`simple-token-ttl` flag, default 5m),
-///   * revocation is keyed by token (no key-rotation step),
+///   * tokens are time-limited via a TTL (`auth-token-ttl` flag, default 5m),
+///     which starts again when a token is used ([`renew`](Self::renew)),
+///   * they end with the password or the account of their user,
 ///   * the ID is opaque to clients.
 pub struct SimpleTokenIssuer {
-    ttl: Duration,
-    inner: RwLock<HashMap<String, TokenClaims>>,
-    /// Deterministic counter so tests don't depend on randomness.
-    counter: Mutex<u64>,
+    ttl: RwLock<Duration>,
+    inner: Mutex<HashMap<String, SimpleToken>>,
     prefix: String,
+}
+
+struct SimpleToken {
+    claims: TokenClaims,
+    ends: Instant,
 }
 
 impl SimpleTokenIssuer {
     pub fn new(ttl: Duration) -> Self {
-        Self {
-            ttl,
-            inner: RwLock::new(HashMap::new()),
-            counter: Mutex::new(0),
-            prefix: "simple".to_string(),
-        }
+        Self::with_prefix(ttl, "simple")
     }
 
     pub fn with_prefix(ttl: Duration, prefix: impl Into<String>) -> Self {
         Self {
-            ttl,
-            inner: RwLock::new(HashMap::new()),
-            counter: Mutex::new(0),
+            ttl: RwLock::new(ttl),
+            inner: Mutex::new(HashMap::new()),
             prefix: prefix.into(),
         }
     }
 
+    /// The TTL of tokens that are assigned or used from now on.
+    pub fn set_ttl(&self, ttl: Duration) {
+        *self.ttl.write().unwrap() = ttl;
+    }
+
+    /// The end of a token that is assigned or used now: for `ends`, and in
+    /// seconds for the claims.
+    fn end(&self) -> (Instant, u64) {
+        let ttl = *self.ttl.read().unwrap();
+        (Instant::now() + ttl, now_secs() + ttl.as_secs())
+    }
+
+    /// 128 bits from the operating system.
     fn fresh_token(&self) -> String {
-        let mut c = self.counter.lock().unwrap();
-        *c += 1;
-        // Match etcd's `<random>.<index>` shape so audit logs look familiar.
-        format!("{}.{:016x}", self.prefix, *c)
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).expect("the operating system has random bytes");
+        format!("{}.{:032x}", self.prefix, u128::from_be_bytes(random))
     }
 
     /// Issue a fresh token for the given user/roles.  Sets `expires_at` per
     /// the configured TTL.
     pub fn assign(&self, username: impl Into<String>, roles: Vec<String>) -> String {
         let token = self.fresh_token();
+        let (ends, expires_at) = self.end();
         let claims = TokenClaims {
             username: username.into(),
             roles,
-            expires_at: Some(now_secs() + self.ttl.as_secs()),
+            expires_at: Some(expires_at),
             issuer: None,
         };
-        self.inner.write().unwrap().insert(token.clone(), claims);
+        let mut tokens = self.inner.lock().unwrap();
+        tokens.insert(token.clone(), SimpleToken { claims, ends });
         token
     }
 
-    /// Look up the claims for a token.  Returns `Expired` for stale entries
+    /// Look up a token that has not ended.  Returns `Expired` for stale entries
     /// (and removes them in passing) and `Invalid` for unknown ones.
-    pub fn info(&self, token: &str) -> Result<TokenClaims, TokenError> {
-        let now = now_secs();
-        let claims_opt = self.inner.read().unwrap().get(token).cloned();
-        let claims = claims_opt.ok_or(TokenError::Invalid)?;
-        if claims.is_expired(now) {
-            self.inner.write().unwrap().remove(token);
+    fn with_token<T>(
+        &self,
+        token: &str,
+        look: impl FnOnce(&mut SimpleToken) -> T,
+    ) -> Result<T, TokenError> {
+        let mut tokens = self.inner.lock().unwrap();
+        let found = tokens.get_mut(token).ok_or(TokenError::Invalid)?;
+        if found.ends <= Instant::now() {
+            tokens.remove(token);
             return Err(TokenError::Expired);
         }
-        Ok(claims)
+        Ok(look(found))
+    }
+
+    /// The claims of a token.
+    pub fn info(&self, token: &str) -> Result<TokenClaims, TokenError> {
+        self.with_token(token, |found| found.claims.clone())
+    }
+
+    /// The user of a token, whose TTL starts again: `info` of
+    /// `simple_token.go` with its `resetSimpleToken`.
+    pub fn renew(&self, token: &str) -> Result<String, TokenError> {
+        let (ends, expires_at) = self.end();
+        self.with_token(token, |found| {
+            found.ends = ends;
+            found.claims.expires_at = Some(expires_at);
+            found.claims.username.clone()
+        })
     }
 
     /// Refresh a token's TTL.  Returns `Invalid` if the token is unknown,
-    /// `Expired` if it has already elapsed.  Mirrors etcd's
-    /// `simpleTokenAttachUser` re-attach.
+    /// `Expired` if it has already elapsed.
     pub fn refresh(&self, token: &str) -> Result<(), TokenError> {
-        let claims = self.info(token)?;
-        let new = TokenClaims {
-            expires_at: Some(now_secs() + self.ttl.as_secs()),
-            ..claims
-        };
-        self.inner.write().unwrap().insert(token.to_string(), new);
-        Ok(())
+        self.renew(token).map(|_| ())
     }
 
     /// Explicit revocation.
     pub fn revoke(&self, token: &str) -> bool {
-        self.inner.write().unwrap().remove(token).is_some()
+        self.inner.lock().unwrap().remove(token).is_some()
+    }
+
+    /// Ends every token of a user (`invalidateUser`).
+    pub fn revoke_user(&self, username: &str) {
+        let mut tokens = self.inner.lock().unwrap();
+        tokens.retain(|_, token| token.claims.username != username);
+    }
+
+    /// Ends every token there is (`disable`).
+    pub fn revoke_all(&self) {
+        self.inner.lock().unwrap().clear();
     }
 
     /// Drop all expired tokens — caller would invoke this on a timer.
     /// Returns the number of tokens evicted.
     pub fn sweep(&self) -> usize {
-        let now = now_secs();
-        let mut w = self.inner.write().unwrap();
-        let stale: Vec<String> = w
-            .iter()
-            .filter(|(_, c)| c.is_expired(now))
-            .map(|(k, _)| k.clone())
-            .collect();
-        for s in &stale {
-            w.remove(s);
-        }
-        stale.len()
+        let mut tokens = self.inner.lock().unwrap();
+        let (before, now) = (tokens.len(), Instant::now());
+        tokens.retain(|_, token| token.ends > now);
+        before - tokens.len()
     }
 
     pub fn len(&self) -> usize {
-        self.inner.read().unwrap().len()
+        self.inner.lock().unwrap().len()
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0

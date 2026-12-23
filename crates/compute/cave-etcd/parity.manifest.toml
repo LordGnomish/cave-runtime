@@ -109,7 +109,7 @@ local    = "src/store.rs"
 
 [[files]]
 upstream = "server/auth/store.go"
-local    = "src/store.rs"
+local    = "src/auth.rs"
 
 # Raft membership / joint consensus (etcd v3.6)
 [[files]]
@@ -945,7 +945,7 @@ local_files  = ["src/store.rs", "src/lease_id_gen.rs"]
 
 [[mapped]]
 upstream_pkg = "server/auth/"
-local_files  = ["src/store.rs", "src/auth_v3.rs", "src/auth_token.rs", "src/rbac_deeper.rs"]
+local_files  = ["src/auth.rs", "src/auth_v3.rs", "src/auth_token.rs", "src/rbac_deeper.rs"]
 
 [[mapped]]
 upstream_pkg = "server/etcdserver/api/v3rpc/"

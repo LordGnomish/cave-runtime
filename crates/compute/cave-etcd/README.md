@@ -17,6 +17,9 @@ See `src/lib.rs` for the public surface. The crate manifest
 (`Cargo.toml`) and the parity manifest (`parity.manifest.toml`) are
 the authoritative descriptions of what is in scope.
 
+Who may use which route once authentication is enabled, and how users sign in,
+is in [`AUTH.md`](AUTH.md).
+
 ## License
 
 AGPL-3.0-or-later (matches workspace policy).

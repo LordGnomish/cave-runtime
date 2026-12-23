@@ -58,6 +58,7 @@
 //!   GET  /api/etcd/health     — health check
 //! ```
 
+pub mod auth;
 pub mod auth_token;
 pub mod auth_v3;
 pub mod b64;

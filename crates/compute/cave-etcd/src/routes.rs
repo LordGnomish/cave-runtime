@@ -1,23 +1,132 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! REST API routes — etcd v3 API compatible.
+//!
+//! Each route is in [`routes`] with the rule for who may use it, and
+//! [`create_router`] puts that rule in front of its handler.
 
+use crate::auth::{Caller, Judge};
 use crate::b64;
+use crate::error::{EtcdError, EtcdResult};
 use crate::models::*;
 use crate::raft_bridge::{RaftBridgeError, SharedRaftBridge};
-use crate::store::KvStore;
+use crate::store::{KvStore, Writer};
 use axum::{
-    extract::{Query, State},
-    http::{HeaderMap, StatusCode},
+    extract::{FromRequestParts, Query, Request, State},
+    http::{header, request::Parts, HeaderValue, Method, StatusCode},
+    middleware::{from_fn_with_state, Next},
     response::sse::{Event, Sse},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, MethodRouter},
     Extension, Json, Router,
 };
 use std::convert::Infallible;
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tokio_stream::wrappers::UnboundedReceiverStream;
+
+// ── Routes and who may use them ────────────────────────────────────────────
+
+/// Who may use a route once authentication is enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    /// Everyone.
+    Open,
+    /// Every user.
+    SignedIn,
+    /// Users with the root role.
+    Root,
+    /// It depends on what is asked for: the handler has to decide. Nobody gets
+    /// that far without having signed in.
+    Request,
+}
+
+impl std::fmt::Display for Rule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Open => "open",
+            Self::SignedIn => "signed in",
+            Self::Root => "root",
+            Self::Request => "by request",
+        })
+    }
+}
+
+type Route = (&'static str, Method, Rule, MethodRouter<Arc<KvStore>>);
+
+#[rustfmt::skip]
+fn routes() -> Vec<Route> {
+    use Rule::{Open, Root, SignedIn};
+    // Not to be mixed up with the request of axum.
+    use Rule::Request as ByRequest;
+    const GET: Method = Method::GET;
+    const POST: Method = Method::POST;
+    vec![
+        // server
+        ("/api/etcd/health", GET, Open, get(health)),
+        ("/api/etcd/status", GET, Root, get(status)),
+        // kv
+        ("/api/etcd/v3/kv/range", POST, ByRequest, post(kv_range)),
+        ("/api/etcd/v3/kv/put", POST, ByRequest, post(kv_put)),
+        ("/api/etcd/v3/kv/deleterange", POST, ByRequest, post(kv_delete_range)),
+        ("/api/etcd/v3/kv/txn", POST, ByRequest, post(kv_txn)),
+        ("/api/etcd/v3/kv/compaction", POST, Root, post(kv_compaction)),
+        // watch
+        ("/api/etcd/v3/watch", POST, ByRequest, post(watch_create)),
+        ("/api/etcd/v3/watch/stream", GET, ByRequest, get(watch_stream)),
+        // lease
+        ("/api/etcd/v3/lease/grant", POST, SignedIn, post(lease_grant)),
+        ("/api/etcd/v3/lease/revoke", POST, ByRequest, post(lease_revoke)),
+        ("/api/etcd/v3/lease/keepalive", POST, ByRequest, post(lease_keepalive)),
+        ("/api/etcd/v3/lease/timetolive", POST, ByRequest, post(lease_timetolive)),
+        ("/api/etcd/v3/lease/leases", GET, ByRequest, get(lease_leases)),
+        // auth
+        ("/api/etcd/v3/auth/enable", POST, Root, post(auth_enable)),
+        ("/api/etcd/v3/auth/disable", POST, Root, post(auth_disable)),
+        ("/api/etcd/v3/auth/authenticate", POST, Open, post(auth_authenticate)),
+        ("/api/etcd/v3/auth/user/add", POST, Root, post(auth_user_add)),
+        ("/api/etcd/v3/auth/user/delete", POST, Root, post(auth_user_delete)),
+        ("/api/etcd/v3/auth/user/get", POST, ByRequest, post(auth_user_get)),
+        ("/api/etcd/v3/auth/user/list", POST, Root, post(auth_user_list)),
+        ("/api/etcd/v3/auth/user/changepw", POST, Root, post(auth_user_changepw)),
+        ("/api/etcd/v3/auth/user/grant", POST, Root, post(auth_user_grant_role)),
+        ("/api/etcd/v3/auth/user/revoke", POST, Root, post(auth_user_revoke_role)),
+        ("/api/etcd/v3/auth/role/add", POST, Root, post(auth_role_add)),
+        ("/api/etcd/v3/auth/role/delete", POST, Root, post(auth_role_delete)),
+        ("/api/etcd/v3/auth/role/get", POST, ByRequest, post(auth_role_get)),
+        ("/api/etcd/v3/auth/role/list", POST, Root, post(auth_role_list)),
+        ("/api/etcd/v3/auth/role/grant", POST, Root, post(auth_role_grant_permission)),
+        ("/api/etcd/v3/auth/role/revoke", POST, Root, post(auth_role_revoke_permission)),
+        // maintenance
+        ("/api/etcd/v3/maintenance/status", POST, Root, post(maintenance_status)),
+        ("/api/etcd/v3/maintenance/alarm", POST, ByRequest, post(maintenance_alarm)),
+        ("/api/etcd/v3/maintenance/defragment", POST, Root, post(maintenance_defragment)),
+        ("/api/etcd/v3/maintenance/hash", POST, Root, post(maintenance_hash)),
+        ("/api/etcd/v3/maintenance/snapshot", POST, Root, post(maintenance_snapshot)),
+        // cluster
+        ("/api/etcd/v3/cluster/member/add", POST, Root, post(cluster_member_add)),
+        ("/api/etcd/v3/cluster/member/remove", POST, Root, post(cluster_member_remove)),
+        ("/api/etcd/v3/cluster/member/update", POST, Root, post(cluster_member_update)),
+        ("/api/etcd/v3/cluster/member/list", POST, SignedIn, post(cluster_member_list)),
+        ("/api/etcd/v3/cluster/member/promote", POST, Root, post(cluster_member_promote)),
+        ("/api/etcd/v3/cluster/joint/enter", POST, Root, post(cluster_joint_enter)),
+        ("/api/etcd/v3/cluster/joint/leave", POST, Root, post(cluster_joint_leave)),
+        // maintenance
+        ("/api/etcd/v3/maintenance/snapshot/stream", POST, Root, post(maintenance_snapshot_stream)),
+        // version
+        ("/api/etcd/v3/version", GET, Open, get(version)),
+        // server
+        ("/api/etcd/parity", GET, Open, get(parity)),
+    ]
+}
+
+/// Method, path and rule of every route.
+pub fn decisions() -> Vec<(Method, &'static str, Rule)> {
+    let routes = routes().into_iter();
+    routes
+        .map(|(path, method, rule, _)| (method, path, rule))
+        .collect()
+}
 
 /// Mount the etcd routes against a shared `KvStore`. Single-node
 /// deployments call this directly; multi-node deployments wrap the
@@ -25,96 +134,94 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 /// [`create_router_with_bridge`] so write handlers consult the Raft
 /// leader before mutating local state.
 pub fn create_router(state: Arc<KvStore>) -> Router {
-    Router::new()
-        .route("/api/etcd/health", get(health))
-        .route("/api/etcd/status", get(status))
-        // KV
-        .route("/api/etcd/v3/kv/range", post(kv_range))
-        .route("/api/etcd/v3/kv/put", post(kv_put))
-        .route("/api/etcd/v3/kv/deleterange", post(kv_delete_range))
-        .route("/api/etcd/v3/kv/txn", post(kv_txn))
-        .route("/api/etcd/v3/kv/compaction", post(kv_compaction))
-        // Watch
-        .route("/api/etcd/v3/watch", post(watch_create))
-        .route("/api/etcd/v3/watch/stream", get(watch_stream))
-        // Lease
-        .route("/api/etcd/v3/lease/grant", post(lease_grant))
-        .route("/api/etcd/v3/lease/revoke", post(lease_revoke))
-        .route("/api/etcd/v3/lease/keepalive", post(lease_keepalive))
-        .route("/api/etcd/v3/lease/timetolive", post(lease_timetolive))
-        .route("/api/etcd/v3/lease/leases", get(lease_leases))
-        // Auth
-        .route("/api/etcd/v3/auth/enable", post(auth_enable))
-        .route("/api/etcd/v3/auth/disable", post(auth_disable))
-        .route("/api/etcd/v3/auth/authenticate", post(auth_authenticate))
-        .route("/api/etcd/v3/auth/user/add", post(auth_user_add))
-        .route("/api/etcd/v3/auth/user/delete", post(auth_user_delete))
-        .route("/api/etcd/v3/auth/user/get", post(auth_user_get))
-        .route("/api/etcd/v3/auth/user/list", post(auth_user_list))
-        .route("/api/etcd/v3/auth/user/changepw", post(auth_user_changepw))
-        .route("/api/etcd/v3/auth/user/grant", post(auth_user_grant_role))
-        .route("/api/etcd/v3/auth/user/revoke", post(auth_user_revoke_role))
-        .route("/api/etcd/v3/auth/role/add", post(auth_role_add))
-        .route("/api/etcd/v3/auth/role/delete", post(auth_role_delete))
-        .route("/api/etcd/v3/auth/role/get", post(auth_role_get))
-        .route("/api/etcd/v3/auth/role/list", post(auth_role_list))
-        .route(
-            "/api/etcd/v3/auth/role/grant",
-            post(auth_role_grant_permission),
-        )
-        .route(
-            "/api/etcd/v3/auth/role/revoke",
-            post(auth_role_revoke_permission),
-        )
-        // Maintenance
-        .route("/api/etcd/v3/maintenance/status", post(maintenance_status))
-        .route("/api/etcd/v3/maintenance/alarm", post(maintenance_alarm))
-        .route(
-            "/api/etcd/v3/maintenance/defragment",
-            post(maintenance_defragment),
-        )
-        .route("/api/etcd/v3/maintenance/hash", post(maintenance_hash))
-        .route(
-            "/api/etcd/v3/maintenance/snapshot",
-            post(maintenance_snapshot),
-        )
-        // Cluster
-        .route("/api/etcd/v3/cluster/member/add", post(cluster_member_add))
-        .route(
-            "/api/etcd/v3/cluster/member/remove",
-            post(cluster_member_remove),
-        )
-        .route(
-            "/api/etcd/v3/cluster/member/update",
-            post(cluster_member_update),
-        )
-        .route(
-            "/api/etcd/v3/cluster/member/list",
-            post(cluster_member_list),
-        )
-        // Cluster v3.6: promotion + joint consensus
-        .route(
-            "/api/etcd/v3/cluster/member/promote",
-            post(cluster_member_promote),
-        )
-        .route(
-            "/api/etcd/v3/cluster/joint/enter",
-            post(cluster_joint_enter),
-        )
-        .route(
-            "/api/etcd/v3/cluster/joint/leave",
-            post(cluster_joint_leave),
-        )
-        // Maintenance v3.6: streamed snapshot
-        .route(
-            "/api/etcd/v3/maintenance/snapshot/stream",
-            post(maintenance_snapshot_stream),
-        )
-        // Version
-        .route("/api/etcd/v3/version", get(version))
-        // Parity
-        .route("/api/etcd/parity", get(parity))
-        .with_state(state)
+    let mut router = Router::new();
+    for (path, _, rule, handler) in routes() {
+        let ask = from_fn_with_state((state.clone(), rule), ask);
+        router = router.route(path, handler.route_layer(ask));
+    }
+    router.with_state(state)
+}
+
+/// Asks what can be asked before the request is read.
+async fn ask(
+    State((store, rule)): State<(Arc<KvStore>, Rule)>,
+    caller: Caller,
+    request: Request,
+    next: Next,
+) -> Response {
+    if rule == Rule::Open {
+        return next.run(request).await;
+    }
+    let decide = |judge: &Judge| match rule {
+        Rule::Root => judge.root(),
+        _ => judge.signed_in(),
+    };
+    match store.read_as(&caller, decide, |_| Ok(())) {
+        Ok(()) => next.run(request).await,
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+/// The token of a request, under the names etcd's gateway takes it:
+/// `Grpc-Metadata-Token` becomes `token`, which `AuthInfoFromCtx` looks for
+/// before `authorization`. A `Bearer` in front of it is not needed.
+impl<S: Send + Sync> FromRequestParts<S> for Caller {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
+        let token = parts
+            .headers
+            .get("grpc-metadata-token")
+            .or_else(|| parts.headers.get(header::AUTHORIZATION));
+        // What is no text is no token either, but it is there.
+        let token = token.map(|value| value.to_str().unwrap_or_default());
+        Ok(Caller::Client(token.map(|token| {
+            token.strip_prefix("Bearer ").unwrap_or(token).to_string()
+        })))
+    }
+}
+
+/// An error as a client sees it: what etcd's gateway answers with where etcd
+/// has this error, `{"code": 7, "message": "etcdserver: permission denied"}`,
+/// and a status with a text otherwise.
+#[derive(Debug)]
+struct ApiError {
+    error: EtcdError,
+    /// The status for an error that etcd has no code for.
+    otherwise: StatusCode,
+}
+
+impl From<EtcdError> for ApiError {
+    fn from(error: EtcdError) -> Self {
+        let otherwise = match error {
+            EtcdError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            EtcdError::MemberNotFound(_) | EtcdError::WatchNotFound(_) => StatusCode::NOT_FOUND,
+            _ => StatusCode::BAD_REQUEST,
+        };
+        Self { error, otherwise }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let Some((code, message)) = self.error.grpc() else {
+            return (self.otherwise, self.error.to_string()).into_response();
+        };
+        let status = StatusCode::from_u16(code.http_status()).unwrap_or(self.otherwise);
+        let body = Json(serde_json::json!({ "code": code as u8, "message": message }));
+        let mut response = (status, body).into_response();
+        if status == StatusCode::UNAUTHORIZED {
+            let headers = response.headers_mut();
+            headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static(message));
+        }
+        response
+    }
+}
+
+type Answer<T> = Result<Json<T>, ApiError>;
+
+fn answer<T>(result: EtcdResult<T>) -> Answer<T> {
+    result.map(Json).map_err(ApiError::from)
 }
 
 /// Variant that injects a `SharedRaftBridge` extension. Write handlers
@@ -138,48 +245,46 @@ async fn parity() -> Json<serde_json::Value> {
     }
 }
 
-// ── Auth token helper ──────────────────────────────────────────────────────
+// ── Bytes as base-64 text ──────────────────────────────────────────────────
 
-fn extract_token(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get("Authorization")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim_start_matches("Bearer ").to_string())
+fn decode_text(text: &str) -> String {
+    String::from_utf8_lossy(&b64::decode(text)).into_owned()
 }
 
-// ── Health / Status ────────────────────────────────────────────────────────
+fn decode_end(end: &Option<String>) -> Option<String> {
+    let end = end.as_ref().filter(|end| !end.is_empty());
+    end.map(|end| range_end_as_text(b64::decode(end)))
+}
 
 /// Decode base64 keys/values in PutRequest (etcd v3 API compat).
 fn decode_put_request(mut req: PutRequest) -> PutRequest {
-    req.key = String::from_utf8_lossy(&b64::decode(&req.key)).to_string();
-    req.value = String::from_utf8_lossy(&b64::decode(&req.value)).to_string();
+    req.key = decode_text(&req.key);
+    req.value = decode_text(&req.value);
     req
 }
 
 /// Decode base64 key in RangeRequest.
 fn decode_range_request(mut req: RangeRequest) -> RangeRequest {
-    req.key = String::from_utf8_lossy(&b64::decode(&req.key)).to_string();
-    if let Some(ref end) = req.range_end {
-        req.range_end = Some(range_end_as_text(b64::decode(end)));
-    }
+    req.key = decode_text(&req.key);
+    req.range_end = decode_end(&req.range_end);
     req
 }
 
 /// Decode base64 key in DeleteRangeRequest.
 fn decode_delete_request(mut req: DeleteRangeRequest) -> DeleteRangeRequest {
-    req.key = String::from_utf8_lossy(&b64::decode(&req.key)).to_string();
-    if let Some(ref end) = req.range_end {
-        req.range_end = Some(range_end_as_text(b64::decode(end)));
-    }
+    req.key = decode_text(&req.key);
+    req.range_end = decode_end(&req.range_end);
     req
 }
 
 /// Decode base64 key in WatchCreateRequest.
 fn decode_watch_request(mut req: WatchCreateRequest) -> WatchCreateRequest {
-    req.key = String::from_utf8_lossy(&b64::decode(&req.key)).to_string();
-    if let Some(ref end) = req.range_end {
-        req.range_end = Some(range_end_as_text(b64::decode(end)));
+    req.key = decode_text(&req.key);
+    if req.key.is_empty() {
+        // "\x00 is the smallest key" (watch.go).
+        req.key.push('\0');
     }
+    req.range_end = decode_end(&req.range_end);
     req
 }
 
@@ -232,27 +337,36 @@ fn encode_kv(kv: &mut KeyValue) {
     kv.value = b64::encode(&kv.value).into_bytes();
 }
 
-/// Decode base64 in transaction request ops.
-fn decode_request_op(op: &mut RequestOp) {
+/// Decode base64 in a transaction, and in those within.
+fn decode_txn_request(mut req: TxnRequest) -> TxnRequest {
+    for compare in &mut req.compare {
+        compare.key = decode_text(&compare.key);
+        compare.value = compare.value.as_deref().map(decode_text);
+    }
+    let decode = |ops: Vec<RequestOp>| ops.into_iter().map(decode_request_op).collect();
+    req.success = decode(req.success);
+    req.failure = decode(req.failure);
+    req
+}
+
+fn decode_request_op(op: RequestOp) -> RequestOp {
     match op {
-        RequestOp::Put(ref mut req) => {
-            req.key = String::from_utf8_lossy(&b64::decode(&req.key)).to_string();
-            req.value = String::from_utf8_lossy(&b64::decode(&req.value)).to_string();
-        }
-        RequestOp::Range(ref mut req) => {
-            req.key = String::from_utf8_lossy(&b64::decode(&req.key)).to_string();
-            if let Some(ref end) = req.range_end {
-                req.range_end = Some(range_end_as_text(b64::decode(end)));
-            }
-        }
-        RequestOp::DeleteRange(ref mut req) => {
-            req.key = String::from_utf8_lossy(&b64::decode(&req.key)).to_string();
-            if let Some(ref end) = req.range_end {
-                req.range_end = Some(range_end_as_text(b64::decode(end)));
-            }
-        }
+        RequestOp::Put(req) => RequestOp::Put(decode_put_request(req)),
+        RequestOp::Range(req) => RequestOp::Range(decode_range_request(req)),
+        RequestOp::DeleteRange(req) => RequestOp::DeleteRange(decode_delete_request(req)),
+        RequestOp::Txn(req) => RequestOp::Txn(decode_txn_request(req)),
     }
 }
+
+/// Encode the keys of a permission, which are text here.
+fn encode_permission(mut perm: Permission) -> Permission {
+    perm.key = b64::encode(perm.key.as_bytes());
+    perm.range_end = perm.range_end.map(|end| b64::encode(end.as_bytes()));
+    perm
+}
+
+// ── Health / Status ────────────────────────────────────────────────────────
+
 async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "module": "cave-etcd",
@@ -270,29 +384,43 @@ async fn status(State(store): State<Arc<KvStore>>) -> Json<serde_json::Value> {
 
 async fn kv_range(
     State(store): State<Arc<KvStore>>,
-    headers: HeaderMap,
+    caller: Caller,
     Json(req): Json<RangeRequest>,
-) -> Result<Json<RangeResponse>, (StatusCode, String)> {
-    let token = extract_token(&headers);
+) -> Result<Response, ApiError> {
     let req = decode_range_request(req);
-    store
-        .check_auth_token(token.as_deref(), req.key.as_bytes(), PermType::Read)
-        .map_err(|e| (StatusCode::UNAUTHORIZED, e.to_string()))?;
-    store
-        .range(&req)
-        .map(|mut resp| {
-            for kv in &mut resp.kvs {
-                encode_kv(kv);
+    let range = |store: &KvStore| store.range(&req);
+    match store.read_as(&caller, |judge| judge.range(&req), range) {
+        Ok(mut resp) => {
+            resp.kvs.iter_mut().for_each(encode_kv);
+            Ok(Json(resp).into_response())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Why the bridge has not carried a write out.
+fn not_proposed(error: RaftBridgeError) -> Response {
+    match error {
+        RaftBridgeError::NotLeader { leader_url } => {
+            // 503 with a Location: header so etcd clients can
+            // retry against the leader without re-issuing a DNS
+            // lookup.
+            let leader = leader_url.as_deref().unwrap_or("unknown");
+            let message = format!("not leader; leader_url={leader}");
+            let mut r = (StatusCode::SERVICE_UNAVAILABLE, message).into_response();
+            if let Some(Ok(url)) = leader_url.map(HeaderValue::try_from) {
+                r.headers_mut().insert(header::LOCATION, url);
             }
-            Json(resp)
-        })
-        .map_err(|e| match &e {
-            crate::error::EtcdError::RevisionCompacted { .. } => {
-                (StatusCode::BAD_REQUEST, e.to_string())
-            }
-            crate::error::EtcdError::KeyNotFound(_) => (StatusCode::OK, e.to_string()),
-            _ => (StatusCode::BAD_REQUEST, e.to_string()),
-        })
+            r
+        }
+        RaftBridgeError::Timeout => {
+            let message = "timed out waiting for raft commit+apply";
+            (StatusCode::GATEWAY_TIMEOUT, message).into_response()
+        }
+        RaftBridgeError::Internal(message) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, message).into_response()
+        }
+    }
 }
 
 /// A put, with the two flags of etcd that this server does not have.
@@ -309,7 +437,7 @@ struct PutBody {
 async fn kv_put(
     State(store): State<Arc<KvStore>>,
     bridge: Option<Extension<SharedRaftBridge>>,
-    headers: HeaderMap,
+    caller: Caller,
     Json(body): Json<PutBody>,
 ) -> Response {
     // They ask to keep the value or the lease the key has, and leave that field
@@ -318,15 +446,14 @@ async fn kv_put(
         let message = "ignore_value and ignore_lease are not supported";
         return (StatusCode::BAD_REQUEST, message).into_response();
     }
-    let token = extract_token(&headers);
     let req = decode_put_request(body.request);
-    if let Err(e) = store.check_auth_token(token.as_deref(), req.key.as_bytes(), PermType::Write) {
-        return (StatusCode::UNAUTHORIZED, e.to_string()).into_response();
-    }
     // Multi-node Raft mode: propose-and-wait through the bridge.
     // The apply daemon writes the key into the local KvStore on commit;
     // by the time the bridge returns Ok, this node has the entry.
     if let Some(Extension(b)) = bridge {
+        if let Err(e) = store.read_as(&caller, |judge| judge.put(&req), |_| Ok(())) {
+            return ApiError::from(e).into_response();
+        }
         match b
             .propose_put(req.key.clone(), req.value.clone(), req.lease)
             .await
@@ -354,39 +481,15 @@ async fn kv_put(
                 };
                 return Json(resp).into_response();
             }
-            Err(RaftBridgeError::NotLeader { leader_url }) => {
-                // 503 with a Location: header so etcd clients can
-                // retry against the leader without re-issuing a DNS
-                // lookup.
-                let mut r = (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    format!(
-                        "not leader; leader_url={}",
-                        leader_url.as_deref().unwrap_or("unknown")
-                    ),
-                )
-                    .into_response();
-                if let Some(url) = leader_url {
-                    if let Ok(hv) = axum::http::HeaderValue::from_str(&url) {
-                        r.headers_mut().insert(axum::http::header::LOCATION, hv);
-                    }
-                }
-                return r;
-            }
-            Err(RaftBridgeError::Timeout) => {
-                return (
-                    StatusCode::GATEWAY_TIMEOUT,
-                    "timed out waiting for raft commit+apply".to_string(),
-                )
-                    .into_response();
-            }
-            Err(RaftBridgeError::Internal(msg)) => {
-                return (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response();
-            }
+            Err(e) => return not_proposed(e),
         }
     }
     // Single-node mode (no bridge installed): direct apply.
-    let mut resp = store.put(&req);
+    let put = |writer: &Writer| writer.put_checked(&req);
+    let mut resp = match store.write_as(&caller, |judge| judge.put(&req), put) {
+        Ok(resp) => resp,
+        Err(e) => return ApiError::from(e).into_response(),
+    };
     if let Some(ref mut kv) = resp.prev_kv {
         encode_kv(kv);
     }
@@ -396,16 +499,16 @@ async fn kv_put(
 async fn kv_delete_range(
     State(store): State<Arc<KvStore>>,
     bridge: Option<Extension<SharedRaftBridge>>,
-    headers: HeaderMap,
+    caller: Caller,
     Json(req): Json<DeleteRangeRequest>,
 ) -> Response {
-    let token = extract_token(&headers);
     let req = decode_delete_request(req);
-    if let Err(e) = store.check_auth_token(token.as_deref(), req.key.as_bytes(), PermType::Write) {
-        return (StatusCode::UNAUTHORIZED, e.to_string()).into_response();
-    }
+    let decide = |judge: &Judge| judge.delete_range(&req);
     // Multi-node Raft mode: propose-and-wait through the bridge.
     if let Some(Extension(b)) = bridge {
+        if let Err(e) = store.read_as(&caller, decide, |_| Ok(())) {
+            return ApiError::from(e).into_response();
+        }
         match b
             .propose_delete(req.key.clone(), req.range_end.clone())
             .await
@@ -422,36 +525,15 @@ async fn kv_delete_range(
                 };
                 return Json(resp).into_response();
             }
-            Err(RaftBridgeError::NotLeader { leader_url }) => {
-                let mut r = (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    format!(
-                        "not leader; leader_url={}",
-                        leader_url.as_deref().unwrap_or("unknown")
-                    ),
-                )
-                    .into_response();
-                if let Some(url) = leader_url {
-                    if let Ok(hv) = axum::http::HeaderValue::from_str(&url) {
-                        r.headers_mut().insert(axum::http::header::LOCATION, hv);
-                    }
-                }
-                return r;
-            }
-            Err(RaftBridgeError::Timeout) => {
-                return (
-                    StatusCode::GATEWAY_TIMEOUT,
-                    "timed out waiting for raft commit+apply".to_string(),
-                )
-                    .into_response();
-            }
-            Err(RaftBridgeError::Internal(msg)) => {
-                return (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response();
-            }
+            Err(e) => return not_proposed(e),
         }
     }
     // Single-node mode: direct apply.
-    let mut resp = store.delete_range(&req);
+    let delete = |writer: &Writer| Ok(writer.delete_range(&req));
+    let mut resp = match store.write_as(&caller, decide, delete) {
+        Ok(resp) => resp,
+        Err(e) => return ApiError::from(e).into_response(),
+    };
     for kv in &mut resp.prev_kvs {
         encode_kv(kv);
     }
@@ -460,25 +542,35 @@ async fn kv_delete_range(
 
 async fn kv_txn(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<TxnRequest>,
-) -> Json<TxnResponse> {
-    Json(store.txn(&req))
+) -> Answer<TxnResponse> {
+    let req = decode_txn_request(req);
+    let txn = |writer: &Writer| writer.txn_checked(&req);
+    answer(store.write_as(&caller, |judge| judge.txn(&req), txn))
 }
 
 async fn kv_compaction(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<CompactionRequest>,
-) -> Json<CompactionResponse> {
-    Json(store.compaction(&req))
+) -> Answer<CompactionResponse> {
+    let compact = |writer: &Writer| Ok(writer.store().compaction(&req));
+    answer(store.write_as(&caller, |judge| judge.root(), compact))
 }
 
 // ── Watch ──────────────────────────────────────────────────────────────────
 
 async fn watch_create(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<WatchCreateRequest>,
-) -> Json<WatchResponse> {
-    Json(store.watch_create(&decode_watch_request(req)))
+) -> Answer<WatchResponse> {
+    let req = decode_watch_request(req);
+    let end = req.range_end.as_deref().map(str::as_bytes);
+    let create = |writer: &Writer| Ok(writer.store().watch_create(&req));
+    let decide = |judge: &Judge| judge.read(req.key.as_bytes(), end);
+    answer(store.write_as(&caller, decide, create))
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -486,59 +578,109 @@ struct WatchStreamQuery {
     watch_id: Option<i64>,
 }
 
+/// The events of a watch, those there have been since it starts included;
+/// without a number, every event from now on.
+///
+/// etcd asks for the permission when a watch is made. Here a watch is made and
+/// read in two requests, so it is asked for in both, and again when users or
+/// roles change: a watch that may not go on says why in an event `canceled`,
+/// with the fields etcd has for it, and ends.
 async fn watch_stream(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Query(params): Query<WatchStreamQuery>,
-) -> Sse<UnboundedReceiverStream<Result<Event, Infallible>>> {
-    let (tx, inner_rx) = mpsc::unbounded_channel::<Result<Event, Infallible>>();
+) -> Result<Sse<UnboundedReceiverStream<Result<Event, Infallible>>>, ApiError> {
+    let config = match params.watch_id {
+        Some(id) => Some(
+            store
+                .get_watch_config(id)
+                .ok_or(EtcdError::WatchNotFound(id))?,
+        ),
+        None => None,
+    };
+    let (key, end) = match &config {
+        Some(config) => (config.key.as_slice(), config.range_end.as_deref()),
+        None => (b"\0".as_slice(), Some(b"\0".as_slice())),
+    };
+    // Nothing is written meanwhile: no event is in both, and none is missed.
+    let ((history, mut live), mut reader) = store.watch_as(&caller, key, end, |writer| {
+        let start = config.as_ref().and_then(|c| Some((c, c.start_revision?)));
+        let history = start.map(|(c, start)| writer.store().get_historical_events(c, start));
+        (history.unwrap_or_default(), writer.store().subscribe())
+    })?;
 
-    let watch_config = params.watch_id.and_then(|id| store.get_watch_config(id));
-
-    // Historical replay: send events from start_revision before going live.
-    if let Some(ref config) = watch_config {
-        if let Some(start_rev) = config.start_revision {
-            for event in store.get_historical_events(config, start_rev) {
-                if let Ok(data) = serde_json::to_string(&event) {
-                    let _ = tx.send(Ok(Event::default().data(data)));
-                }
+    let (tx, events) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let send = |event: WatchEvent| match Event::default().json_data(&event) {
+            Ok(event) => tx.send(Ok(event)).is_ok(),
+            Err(_) => true,
+        };
+        for event in history {
+            if !send(event) {
+                return;
             }
         }
-    }
-
-    let mut rx = store.subscribe();
-
-    tokio::spawn(async move {
         loop {
-            match rx.recv().await {
-                Ok(event) => {
-                    let matches = watch_config
-                        .as_ref()
-                        .map(|c| KvStore::key_matches_watch(&event.kv.key, c))
-                        .unwrap_or(true);
-
-                    if matches {
-                        if let Ok(data) = serde_json::to_string(&event) {
-                            if tx.send(Ok(Event::default().data(data))).is_err() {
-                                break;
-                            }
-                        }
-                    }
+            let event = tokio::select! {
+                biased;
+                () = tx.closed() => return,
+                () = reader.changed() => None,
+                event = live.recv() => match event {
+                    Ok(event) => Some(event),
+                    Err(broadcast::error::RecvError::Closed) => return,
+                    // Events are missing: to end it is to say so.
+                    Err(broadcast::error::RecvError::Lagged(_)) => return,
+                },
+            };
+            let decision = match event {
+                None => reader.decide(&store),
+                Some(_) => reader.may_go_on(&store),
+            };
+            if let Err(e) = decision {
+                let _ = tx.send(Ok(canceled(params.watch_id, &e)));
+                return;
+            }
+            let Some(mut event) = event else { continue };
+            if let Some(config) = &config {
+                if !KvStore::key_matches_watch(&event.kv.key, config) {
+                    continue;
                 }
-                Err(_) => break,
+                if !config.prev_kv {
+                    event.prev_kv = None;
+                }
+            }
+            if !send(event) {
+                return;
             }
         }
     });
 
-    Sse::new(UnboundedReceiverStream::new(inner_rx))
+    Ok(Sse::new(UnboundedReceiverStream::new(events)))
+}
+
+/// The last event of a watch that may not go on.
+fn canceled(watch_id: Option<i64>, error: &EtcdError) -> Event {
+    let reason = match error.grpc() {
+        Some((code, text)) => format!("rpc error: code = {} desc = {text}", code.name()),
+        None => error.to_string(),
+    };
+    let data = serde_json::json!({
+        "watch_id": watch_id,
+        "canceled": true,
+        "cancel_reason": reason,
+    });
+    Event::default().event("canceled").data(data.to_string())
 }
 
 // ── Lease ──────────────────────────────────────────────────────────────────
 
 async fn lease_grant(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<LeaseGrantRequest>,
-) -> Json<LeaseGrantResponse> {
-    Json(store.lease_grant(&req))
+) -> Answer<LeaseGrantResponse> {
+    let grant = |writer: &Writer| writer.lease_grant(&req);
+    answer(store.write_as(&caller, |judge| judge.signed_in(), grant))
 }
 
 #[derive(serde::Deserialize)]
@@ -549,184 +691,175 @@ struct LeaseRevokeReq {
 
 async fn lease_revoke(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<LeaseRevokeReq>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    store
-        .lease_revoke(req.id)
-        .map(|_| Json(serde_json::json!({"header": {}})))
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))
+) -> Answer<serde_json::Value> {
+    let revoke = |writer: &Writer| writer.lease_revoke(req.id);
+    let done = store.write_as(&caller, |judge| judge.write_lease(req.id), revoke);
+    answer(done.map(|()| serde_json::json!({"header": {}})))
 }
 
 async fn lease_keepalive(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<LeaseKeepAliveRequest>,
-) -> Result<Json<LeaseKeepAliveResponse>, (StatusCode, String)> {
-    store
-        .lease_keepalive(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))
+) -> Answer<LeaseKeepAliveResponse> {
+    let renew = |writer: &Writer| writer.store().lease_keepalive(&req);
+    answer(store.write_as(&caller, |judge| judge.write_lease(req.id), renew))
 }
 
 async fn lease_timetolive(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<LeaseTTLRequest>,
-) -> Result<Json<LeaseTTLResponse>, (StatusCode, String)> {
-    store
-        .lease_timetolive(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))
+) -> Answer<LeaseTTLResponse> {
+    let look = |writer: &Writer| writer.store().lease_timetolive(&req);
+    let decide = |judge: &Judge| judge.read_lease(req.id, req.keys);
+    answer(store.write_as(&caller, decide, look))
 }
 
-async fn lease_leases(State(store): State<Arc<KvStore>>) -> Json<LeaseLeasesResponse> {
-    Json(store.lease_leases())
+async fn lease_leases(
+    State(store): State<Arc<KvStore>>,
+    caller: Caller,
+) -> Answer<LeaseLeasesResponse> {
+    let list = |writer: &Writer| Ok(writer.store().lease_leases());
+    answer(store.write_as(&caller, |judge| judge.all_leases(), list))
 }
 
 // ── Auth ───────────────────────────────────────────────────────────────────
 
 async fn auth_enable(
     State(store): State<Arc<KvStore>>,
-) -> Result<Json<AuthEnableResponse>, (StatusCode, String)> {
-    store
-        .auth_enable()
-        .map(Json)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+    caller: Caller,
+) -> Answer<AuthEnableResponse> {
+    answer(store.auth_enable_as(&caller))
 }
 
 async fn auth_disable(
     State(store): State<Arc<KvStore>>,
-) -> Result<Json<AuthDisableResponse>, (StatusCode, String)> {
-    store
-        .auth_disable()
-        .map(Json)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+    caller: Caller,
+) -> Answer<AuthDisableResponse> {
+    answer(store.auth_disable_as(&caller))
 }
 
 async fn auth_authenticate(
     State(store): State<Arc<KvStore>>,
     Json(req): Json<AuthenticateRequest>,
-) -> Result<Json<AuthenticateResponse>, (StatusCode, String)> {
-    store
-        .authenticate(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::UNAUTHORIZED, e.to_string()))
+) -> Answer<AuthenticateResponse> {
+    let sign_in = move |store: &KvStore| store.authenticate(&req);
+    answer(store.with_password(sign_in).await)
 }
 
 async fn auth_user_add(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<AuthUserAddRequest>,
-) -> Result<Json<AuthUserAddResponse>, (StatusCode, String)> {
-    store
-        .user_add(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::CONFLICT, e.to_string()))
+) -> Answer<AuthUserAddResponse> {
+    let add = move |store: &KvStore| store.user_add_as(&caller, &req);
+    answer(store.with_password(add).await)
 }
 
 async fn auth_user_delete(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<AuthUserDeleteRequest>,
-) -> Result<Json<AuthUserDeleteResponse>, (StatusCode, String)> {
-    store
-        .user_delete(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))
+) -> Answer<AuthUserDeleteResponse> {
+    answer(store.user_delete_as(&caller, &req))
 }
 
 async fn auth_user_get(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<AuthUserGetRequest>,
-) -> Result<Json<AuthUserGetResponse>, (StatusCode, String)> {
-    store
-        .user_get(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))
+) -> Answer<AuthUserGetResponse> {
+    answer(store.user_get_as(&caller, &req))
 }
 
-async fn auth_user_list(State(store): State<Arc<KvStore>>) -> Json<AuthUserListResponse> {
-    Json(store.user_list())
+async fn auth_user_list(
+    State(store): State<Arc<KvStore>>,
+    caller: Caller,
+) -> Answer<AuthUserListResponse> {
+    answer(store.user_list_as(&caller))
 }
 
 async fn auth_user_changepw(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<AuthUserChangePasswordRequest>,
-) -> Result<Json<AuthUserChangePasswordResponse>, (StatusCode, String)> {
-    store
-        .user_change_password(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))
+) -> Answer<AuthUserChangePasswordResponse> {
+    let change = move |store: &KvStore| store.user_change_password_as(&caller, &req);
+    answer(store.with_password(change).await)
 }
 
 async fn auth_user_grant_role(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<AuthUserGrantRoleRequest>,
-) -> Result<Json<AuthUserGrantRoleResponse>, (StatusCode, String)> {
-    store
-        .user_grant_role(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+) -> Answer<AuthUserGrantRoleResponse> {
+    answer(store.user_grant_role_as(&caller, &req))
 }
 
 async fn auth_user_revoke_role(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<AuthUserRevokeRoleRequest>,
-) -> Result<Json<AuthUserRevokeRoleResponse>, (StatusCode, String)> {
-    store
-        .user_revoke_role(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+) -> Answer<AuthUserRevokeRoleResponse> {
+    answer(store.user_revoke_role_as(&caller, &req))
 }
 
 async fn auth_role_add(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<AuthRoleAddRequest>,
-) -> Result<Json<AuthRoleAddResponse>, (StatusCode, String)> {
-    store
-        .role_add(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::CONFLICT, e.to_string()))
+) -> Answer<AuthRoleAddResponse> {
+    answer(store.role_add_as(&caller, &req))
 }
 
 async fn auth_role_delete(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<AuthRoleDeleteRequest>,
-) -> Result<Json<AuthRoleDeleteResponse>, (StatusCode, String)> {
-    store
-        .role_delete(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))
+) -> Answer<AuthRoleDeleteResponse> {
+    answer(store.role_delete_as(&caller, &req))
 }
 
 async fn auth_role_get(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<AuthRoleGetRequest>,
-) -> Result<Json<AuthRoleGetResponse>, (StatusCode, String)> {
-    store
-        .role_get(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))
+) -> Answer<AuthRoleGetResponse> {
+    let role = store.role_get_as(&caller, &req);
+    answer(role.map(|mut role| {
+        role.perm = role.perm.into_iter().map(encode_permission).collect();
+        role
+    }))
 }
 
-async fn auth_role_list(State(store): State<Arc<KvStore>>) -> Json<AuthRoleListResponse> {
-    Json(store.role_list())
+async fn auth_role_list(
+    State(store): State<Arc<KvStore>>,
+    caller: Caller,
+) -> Answer<AuthRoleListResponse> {
+    answer(store.role_list_as(&caller))
 }
 
 async fn auth_role_grant_permission(
     State(store): State<Arc<KvStore>>,
-    Json(req): Json<AuthRoleGrantPermissionRequest>,
-) -> Result<Json<AuthRoleGrantPermissionResponse>, (StatusCode, String)> {
-    store
-        .role_grant_permission(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+    caller: Caller,
+    Json(mut req): Json<AuthRoleGrantPermissionRequest>,
+) -> Answer<AuthRoleGrantPermissionResponse> {
+    req.perm.key = decode_text(&req.perm.key);
+    req.perm.range_end = decode_end(&req.perm.range_end);
+    answer(store.role_grant_permission_as(&caller, &req))
 }
 
 async fn auth_role_revoke_permission(
     State(store): State<Arc<KvStore>>,
-    Json(req): Json<AuthRoleRevokePermissionRequest>,
-) -> Result<Json<AuthRoleRevokePermissionResponse>, (StatusCode, String)> {
-    store
-        .role_revoke_permission(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+    caller: Caller,
+    Json(mut req): Json<AuthRoleRevokePermissionRequest>,
+) -> Answer<AuthRoleRevokePermissionResponse> {
+    req.key = decode_text(&req.key);
+    req.range_end = decode_end(&req.range_end);
+    answer(store.role_revoke_permission_as(&caller, &req))
 }
 
 // ── Maintenance ────────────────────────────────────────────────────────────
@@ -737,9 +870,11 @@ async fn maintenance_status(State(store): State<Arc<KvStore>>) -> Json<serde_jso
 
 async fn maintenance_alarm(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<AlarmRequest>,
-) -> Json<AlarmResponse> {
-    Json(store.alarm(&req))
+) -> Answer<AlarmResponse> {
+    let alarm = |store: &KvStore| Ok(store.alarm(&req));
+    answer(store.read_as(&caller, |judge| judge.alarm(&req), alarm))
 }
 
 async fn maintenance_defragment(State(store): State<Arc<KvStore>>) -> Json<DefragmentResponse> {
@@ -766,21 +901,15 @@ async fn cluster_member_add(
 async fn cluster_member_remove(
     State(store): State<Arc<KvStore>>,
     Json(req): Json<MemberRemoveRequest>,
-) -> Result<Json<MemberRemoveResponse>, (StatusCode, String)> {
-    store
-        .member_remove(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))
+) -> Answer<MemberRemoveResponse> {
+    answer(store.member_remove(&req))
 }
 
 async fn cluster_member_update(
     State(store): State<Arc<KvStore>>,
     Json(req): Json<MemberUpdateRequest>,
-) -> Result<Json<MemberUpdateResponse>, (StatusCode, String)> {
-    store
-        .member_update(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))
+) -> Answer<MemberUpdateResponse> {
+    answer(store.member_update(&req))
 }
 
 async fn cluster_member_list(State(store): State<Arc<KvStore>>) -> Json<MemberListResponse> {
@@ -792,31 +921,19 @@ async fn cluster_member_list(State(store): State<Arc<KvStore>>) -> Json<MemberLi
 async fn cluster_member_promote(
     State(store): State<Arc<KvStore>>,
     Json(req): Json<MemberPromoteRequest>,
-) -> Result<Json<MemberPromoteResponse>, (StatusCode, String)> {
-    store.member_promote(&req).map(Json).map_err(|e| match &e {
-        crate::error::EtcdError::MemberNotFound(_) => (StatusCode::NOT_FOUND, e.to_string()),
-        crate::error::EtcdError::MemberNotLearner(_) => (StatusCode::BAD_REQUEST, e.to_string()),
-        _ => (StatusCode::BAD_REQUEST, e.to_string()),
-    })
+) -> Answer<MemberPromoteResponse> {
+    answer(store.member_promote(&req))
 }
 
 async fn cluster_joint_enter(
     State(store): State<Arc<KvStore>>,
     Json(req): Json<EnterJointRequest>,
-) -> Result<Json<EnterJointResponse>, (StatusCode, String)> {
-    store
-        .enter_joint(&req)
-        .map(Json)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+) -> Answer<EnterJointResponse> {
+    answer(store.enter_joint(&req))
 }
 
-async fn cluster_joint_leave(
-    State(store): State<Arc<KvStore>>,
-) -> Result<Json<LeaveJointResponse>, (StatusCode, String)> {
-    store
-        .leave_joint()
-        .map(Json)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+async fn cluster_joint_leave(State(store): State<Arc<KvStore>>) -> Answer<LeaveJointResponse> {
+    answer(store.leave_joint())
 }
 
 // ── Maintenance v3.6: streamed snapshot ───────────────────────────────────
