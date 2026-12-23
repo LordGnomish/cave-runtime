@@ -62,6 +62,7 @@
 //! ```
 
 pub mod auth;
+mod bundle;
 pub mod cgroup;
 pub mod cgroup_v2;
 mod containment;
@@ -70,6 +71,7 @@ pub mod criu;
 pub mod diff;
 pub mod error;
 pub mod health;
+mod image_user;
 pub mod introspection;
 pub mod layers;
 pub mod leases;
@@ -95,6 +97,7 @@ pub mod sandbox;
 /// (`jail_create` / `CreateJobObjectW` / HCS) belongs to the
 /// runtime backend.
 pub mod sandbox_other;
+mod seccomp;
 pub mod state_machine;
 pub mod stats;
 pub mod store;

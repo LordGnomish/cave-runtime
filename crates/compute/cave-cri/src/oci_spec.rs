@@ -1046,6 +1046,169 @@ mod tests {
         assert!(spec.linux.readonly_paths.contains(&"/proc/sys".to_string()));
     }
 
+    // ── against `runc spec` ───────────────────────────────────────────────────
+
+    /// Everything `runc spec` writes into the default specification of an
+    /// OCI runtime is in this one too: the mounts with their type and
+    /// options, the namespaces, the paths that are hidden or read-only, and
+    /// the rule that denies devices.
+    #[test]
+    fn generate_has_what_runc_spec_writes() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let written = std::process::Command::new("runc")
+            .args(["spec", "--bundle"])
+            .arg(dir.path())
+            .status();
+        if !written.is_ok_and(|status| status.success()) {
+            // Past the test harness, which hides what a test that passes says.
+            let line = "LEFT OUT generate_has_what_runc_spec_writes: there is no runc\n";
+            std::io::stderr().write_all(line.as_bytes()).unwrap();
+            return;
+        }
+        let theirs = std::fs::read(dir.path().join("config.json")).unwrap();
+        let theirs: serde_json::Value = serde_json::from_slice(&theirs).unwrap();
+        let ours = generate(&basic_spec(), &PathBuf::from("/merged"), "abc123");
+        let ours = serde_json::to_value(&ours).unwrap();
+        let list = |of: &serde_json::Value| of.as_array().cloned().unwrap_or_default();
+
+        for mount in list(&theirs["mounts"]) {
+            let here = list(&ours["mounts"])
+                .into_iter()
+                .find(|m| m["destination"] == mount["destination"])
+                .unwrap_or_else(|| panic!("{} is not mounted", mount["destination"]));
+            assert_eq!(here["type"], mount["type"], "{mount}");
+            for option in list(&mount["options"]) {
+                assert!(
+                    list(&here["options"]).contains(&option),
+                    "{option} of {mount}"
+                );
+            }
+        }
+        for paths in ["maskedPaths", "readonlyPaths", "namespaces"] {
+            for path in list(&theirs["linux"][paths]) {
+                assert!(
+                    list(&ours["linux"][paths]).contains(&path),
+                    "{path} in {paths}"
+                );
+            }
+        }
+        assert_eq!(
+            ours["linux"]["resources"]["devices"],
+            theirs["linux"]["resources"]["devices"]
+        );
+        for set in ["bounding", "effective", "permitted"] {
+            for name in list(&theirs["process"]["capabilities"][set]) {
+                let here = list(&ours["process"]["capabilities"][set]);
+                assert!(here.contains(&name), "{name} in {set}");
+            }
+        }
+        assert_eq!(
+            ours["process"]["noNewPrivileges"],
+            theirs["process"]["noNewPrivileges"]
+        );
+    }
+
+    /// An empty `cpu`, `memory` or `pids` is not the same as none: a runtime
+    /// can read a limit of zero into it.
+    #[test]
+    fn what_is_not_limited_is_left_out() {
+        let made = generate(&basic_spec(), &PathBuf::from("/merged"), "abc123");
+        let json = serde_json::to_value(&made).unwrap();
+        let resources = json["linux"]["resources"].as_object().unwrap();
+        assert_eq!(resources.keys().collect::<Vec<_>>(), ["devices"]);
+        let back: OciSpec = serde_json::from_value(json).unwrap();
+        assert_eq!(back.linux.resources.pids.limit, None);
+    }
+
+    /// Programs such as databases raise the number of open files up to the
+    /// hard limit; the soft one stays where `select(2)` needs it.
+    #[test]
+    fn generate_open_files_can_be_raised() {
+        let made = generate(&basic_spec(), &PathBuf::from("/merged"), "abc123");
+        let files = &made.process.rlimits[0];
+        assert_eq!(files.kind, "RLIMIT_NOFILE");
+        assert_eq!((files.soft, files.hard), (1024, 524_288));
+    }
+
+    fn with_capabilities(add: &[&str], drop: &[&str]) -> Vec<String> {
+        let mut made = generate(&basic_spec(), &PathBuf::from("/merged"), "abc123");
+        let names = |list: &[&str]| list.iter().map(|c| c.to_string()).collect();
+        let security = crate::models::SecurityContext {
+            capabilities_add: names(add),
+            capabilities_drop: names(drop),
+            ..Default::default()
+        };
+        apply_security_context(&mut made, &security);
+        made.process.capabilities.bounding
+    }
+
+    /// `drop: [ALL]` with some added again is how a container gets exactly
+    /// what it needs (Kubernetes, "Restricted" pod security standard). `ALL`
+    /// is the start, single names count after it.
+    #[test]
+    fn all_capabilities_can_be_dropped_and_some_added() {
+        assert_eq!(
+            with_capabilities(&["NET_BIND_SERVICE"], &["ALL"]),
+            ["CAP_NET_BIND_SERVICE"]
+        );
+        assert_eq!(
+            with_capabilities(&["cap_net_admin", "chown"], &["all", "CHOWN"]),
+            ["CAP_NET_ADMIN"]
+        );
+        let all_but_one = with_capabilities(&["ALL"], &["SYS_ADMIN"]);
+        assert!(!all_but_one.contains(&"CAP_SYS_ADMIN".to_string()));
+        assert!(all_but_one.contains(&"CAP_SYS_PTRACE".to_string()));
+        assert!(with_capabilities(&["ALL"], &["ALL"]).is_empty());
+    }
+
+    /// The filter for system calls follows the capabilities.
+    #[test]
+    fn the_seccomp_profile_fits_the_capabilities() {
+        let allows_mount = |spec: &OciSpec| {
+            let rules = &spec.linux.seccomp.as_ref().unwrap().syscalls;
+            rules.iter().any(|r| r.names.contains(&"mount".to_string()))
+        };
+        let mut made = generate(&basic_spec(), &PathBuf::from("/merged"), "abc123");
+        assert!(!allows_mount(&made));
+        let security = crate::models::SecurityContext {
+            capabilities_add: vec!["SYS_ADMIN".into()],
+            ..Default::default()
+        };
+        apply_security_context(&mut made, &security);
+        assert!(allows_mount(&made));
+    }
+
+    /// A privileged container sees and changes what belongs to the computer.
+    #[test]
+    fn a_privileged_container_has_the_devices_and_a_writable_sys() {
+        let mut made = generate(&basic_spec(), &PathBuf::from("/merged"), "abc123");
+        let security = crate::models::SecurityContext {
+            privileged: true,
+            ..Default::default()
+        };
+        apply_security_context(&mut made, &security);
+        let rules = &made.linux.resources.devices;
+        assert_eq!(rules.len(), 1);
+        assert!(rules[0].allow && rules[0].access == "rwm");
+        assert!(!made.process.no_new_privileges);
+        for name in ["/sys", "/sys/fs/cgroup"] {
+            let mount = made.mounts.iter().find(|m| m.destination == name).unwrap();
+            assert!(!mount.options.contains(&"ro".to_string()), "{name}");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let null = made.linux.devices.iter().find(|d| d.path == "/dev/null");
+            let null = null.expect("the devices of the computer are there");
+            assert_eq!((null.kind.as_str(), null.major, null.minor), ("c", 1, 3));
+            assert!(!made
+                .linux
+                .devices
+                .iter()
+                .any(|d| d.path.starts_with("/dev/pts")));
+        }
+    }
+
     #[test]
     fn write_produces_valid_json() {
         let dir = tempfile::tempdir().unwrap();
