@@ -1557,11 +1557,11 @@
       "tier": "D1",
       "total_count": 22,
       "unmapped_count": 0,
-      "upstream": "clastix-labs/kamaji",
+      "upstream": "clastix/kamaji",
       "upstream_language": "Go",
       "upstream_license": "Apache-2.0",
       "upstream_name": "Kamaji",
-      "upstream_url": "https://github.com/clastix-labs/kamaji",
+      "upstream_url": "https://github.com/clastix/kamaji",
       "upstream_version": "v1.0.0"
     },
     "cave-karpenter": {

@@ -962,7 +962,7 @@ pub const TRACKED_PROJECTS: &[TrackedProject] = &[
     },
     TrackedProject {
         name: "Kamaji",
-        github_repo: "clastix-labs/kamaji",
+        github_repo: "clastix/kamaji",
         cave_module: "cave-kamaji",
         track_features: "TenantControlPlane CRD, multi-tenant Postgres+etcd backend, kine adapter, datastore lifecycle",
         check_frequency: "biweekly",

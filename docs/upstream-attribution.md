@@ -59,7 +59,7 @@ This file is generated from `crates/*/parity.manifest.toml`. Re-run
 | `cave-iceberg` | apache/iceberg-rust | v0.9.1 | [https://github.com/apache/iceberg-rust](https://github.com/apache/iceberg-rust) |
 | `cave-incidents` | grafana/oncall | v1.4.0 | [https://github.com/grafana/oncall](https://github.com/grafana/oncall) |
 | `cave-infra` | hashicorp/terraform | v1.6.0 | [https://github.com/hashicorp/terraform](https://github.com/hashicorp/terraform) |
-| `cave-kamaji` | clastix-labs/kamaji | v1.0.0 | [https://github.com/clastix-labs/kamaji](https://github.com/clastix-labs/kamaji) |
+| `cave-kamaji` | clastix/kamaji | v1.0.0 | [https://github.com/clastix/kamaji](https://github.com/clastix/kamaji) |
 | `cave-karpenter` | kubernetes-sigs/karpenter | v1.4.0 | [https://github.com/kubernetes-sigs/karpenter](https://github.com/kubernetes-sigs/karpenter) |
 | `cave-keda` | kedacore/keda | v2.16.1 | [https://github.com/kedacore/keda](https://github.com/kedacore/keda) |
 | `cave-kernel` | cave-runtime/cave-runtime | v0.1.0 | [https://github.com/LordGnomish/cave-runtime](https://github.com/LordGnomish/cave-runtime) |
