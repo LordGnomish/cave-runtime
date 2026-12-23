@@ -15,7 +15,8 @@ use std::time::Duration;
 /// Longer than any start takes, also on a computer that is busy.
 const PATIENCE: Duration = Duration::from_secs(120);
 
-/// A path that answers with 200 to every token the server accepts.
+/// A path that answers with 200 to every token the server accepts whose role
+/// reads.
 pub const NEEDS_A_TOKEN: &str = "/api/v1/namespaces";
 
 /// The program with `home` as the home folder, on a port the system picks.

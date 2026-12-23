@@ -437,11 +437,12 @@ local_files  = ["src/auth/oidc.rs"]
 [[mapped]]
 upstream_pkg = "openbao:builtin/credential/cert/"
 local_files  = ["src/auth/cert.rs"]
-note         = "TLS client-cert authentication"
+note         = "Roles are stored; the login is refused, because the server does not see the certificate of a client"
 
 [[mapped]]
 upstream_pkg = "openbao:builtin/credential/ldap/"
 local_files  = ["src/auth/ldap.rs"]
+note         = "Configuration, users and groups are stored; the login is refused, because the server has no connection to a directory"
 
 [[mapped]]
 upstream_pkg = "openbao:builtin/credential/token/"

@@ -96,6 +96,7 @@ impl TxnBuilder {
     pub fn when_value(mut self, key: &str, result: CompareResult, value: &str) -> Self {
         self.compares.push(Compare {
             key: key.into(),
+            range_end: None,
             target: CompareTarget::Value,
             result,
             value: Some(value.into()),
@@ -109,6 +110,7 @@ impl TxnBuilder {
     pub fn when_version(mut self, key: &str, result: CompareResult, v: u64) -> Self {
         self.compares.push(Compare {
             key: key.into(),
+            range_end: None,
             target: CompareTarget::Version,
             result,
             value: None,
@@ -122,6 +124,7 @@ impl TxnBuilder {
     pub fn when_create(mut self, key: &str, result: CompareResult, rev: u64) -> Self {
         self.compares.push(Compare {
             key: key.into(),
+            range_end: None,
             target: CompareTarget::Create,
             result,
             value: None,
@@ -135,6 +138,7 @@ impl TxnBuilder {
     pub fn when_mod(mut self, key: &str, result: CompareResult, rev: u64) -> Self {
         self.compares.push(Compare {
             key: key.into(),
+            range_end: None,
             target: CompareTarget::Mod,
             result,
             value: None,

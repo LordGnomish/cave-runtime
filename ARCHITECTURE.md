@@ -66,18 +66,22 @@ cave-runtime/
 ## Authentication Flow
 
 The server listens on 127.0.0.1 unless `--bind` or `CAVE_BIND` names another
-address. All API routes pass through JWT middleware except the paths in
-`bypass_paths` (`crates/ops/cave-runtime/src/main.rs`), among them:
-- `GET /` — the portal
-- `GET /health`, `GET /ready` — health check with details
-- `GET /healthz`, `GET /readyz`, `GET /livez` — `ok`, for probes
-- `GET /portal/*` — static portal UI
-- `/login`, `/api/auth/*` — signing in
+address. Every request goes through the front door
+(`crates/ops/cave-runtime/src/front_door`) before a module sees it:
+- `table.rs` says who may use which route, by the names of the routes and not
+  by what is in the address. What is not in it is for the administrator of the
+  platform. `tests/fixtures/routes.txt` is the list of all routes, made by a
+  test that fails for a route nobody has decided about.
+- `origin.rs` looks at which page a request is from (`Origin`, `Host`,
+  `CAVE_ALLOWED_ORIGINS`) and sets the headers for the browser.
+- `registry.rs` has the token challenge of the image registry.
 
-An entry of `bypass_paths` that ends with a slash stands for everything below
-it, and any other for that one path.
+Everybody may use `GET /`, `/login`, `/health`, `/ready`, `/healthz`,
+`/readyz`, `/livez`, the parity figures and what the sign-in needs. The roles
+and what each may do are in `cave_auth::access`.
 
-JWT tokens use HS256. Claims include `sub`, `email`, `roles`, `exp`. One key
+JWT tokens use HS256. Claims include `sub`, `email`, `roles`, `exp`, and for the
+roles in a tenant `tenant_id`. One key
 signs and checks all of them, and the tokens of the realms in
 `cave_auth::keycloak` as well; every place that does gets it from
 `cave_auth::signing_key::current()`. The tokens of service accounts, and those

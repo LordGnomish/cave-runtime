@@ -131,6 +131,7 @@ fn upstream_txn_compare_equal_value_runs_success_branch() {
     let txn = TxnRequest {
         compare: vec![Compare {
             key: "/lock".into(),
+            range_end: None,
             target: CompareTarget::Value,
             result: CompareResult::Equal,
             value: Some("owner-1".into()),
@@ -154,6 +155,7 @@ fn upstream_txn_compare_unequal_runs_failure_branch() {
     let txn = TxnRequest {
         compare: vec![Compare {
             key: "/lock".into(),
+            range_end: None,
             target: CompareTarget::Value,
             result: CompareResult::Equal,
             value: Some("nope".into()),
