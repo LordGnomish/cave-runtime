@@ -250,6 +250,38 @@ async fn a_probe_goes_to_the_pod_and_not_to_the_computer() {
     sandboxes.remove(pod.id).await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_that_is_in_use_is_shared() {
+    use cave_kubelet::node::runtime::{CriRuntime, Runtime};
+    let test = "an_engine_that_is_in_use_is_shared";
+    if !needs::root(test) {
+        return;
+    }
+    if let Err(why) = cave_cri::oci_runtime::find() {
+        return needs::left_out(test, &why.to_string());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let options = EngineOptions {
+        root: dir.path().join("state"),
+        run_dir: dir.path().join("run"),
+        monitor: env!("CARGO_BIN_EXE_cave-kubelet").into(),
+    };
+    // The folder has one engine, and whoever has it can give it to others.
+    let engine = cave_cri::runtime::ContainerEngine::new(options.clone());
+    engine.check().await.unwrap();
+    let why = CriRuntime::new(options.clone()).check().await.unwrap_err();
+    assert!(why.contains("another program"), "{why}");
+    let shared = CriRuntime::with_engine(engine, options);
+    shared.check().await.unwrap();
+    assert!(shared.list().await.unwrap().is_empty());
+    let made = shared.create_sandbox(SandboxRequest {
+        hostname: "web".into(),
+        ..Default::default()
+    });
+    let made = made.await.unwrap();
+    shared.remove_sandbox(made.id).await.unwrap();
+}
+
 // ── logs ────────────────────────────────────────────────────────────────────
 
 fn writer(path: &Path, max_size_bytes: u64, max_files: u32) -> LogWriter {
