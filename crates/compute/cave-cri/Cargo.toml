@@ -21,7 +21,7 @@ flate2 = "1"
 tar = "0.4"
 xattr = "1"
 zstd = "0.13"
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "net", "process"] }
 thiserror = "1"
 dashmap = "6"
 async-trait = "0.1"
