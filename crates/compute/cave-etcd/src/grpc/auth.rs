@@ -3,15 +3,14 @@
 //! `Auth`: `server/etcdserver/api/v3rpc/auth.go`.
 
 use super::{caller, Answer, Server};
-use crate::error::{EtcdError, EtcdResult};
+use crate::error::EtcdError;
 use crate::models::{
     AuthRoleAddRequest, AuthRoleDeleteRequest, AuthRoleGetRequest, AuthRoleGrantPermissionRequest,
     AuthRoleRevokePermissionRequest, AuthUserAddRequest, AuthUserChangePasswordRequest,
     AuthUserDeleteRequest, AuthUserGetRequest, AuthUserGrantRoleRequest, AuthUserRevokeRoleRequest,
-    AuthenticateRequest, PermType, Permission,
+    AuthenticateRequest, Bytes, PermType, Permission,
 };
 use crate::pb::{self, auth_server::Auth, authpb};
-use crate::routes::text_permission;
 use crate::store::KvStore;
 use tonic::{Request, Response, Status};
 
@@ -25,18 +24,18 @@ fn password(password: String, hashed: &str) -> Result<String, Status> {
     Ok(password)
 }
 
-fn permission(perm: authpb::Permission) -> EtcdResult<Permission> {
+fn permission(perm: authpb::Permission) -> Permission {
     let perm_type = match perm.perm_type() {
         authpb::permission::Type::Read => PermType::Read,
         authpb::permission::Type::Write => PermType::Write,
         authpb::permission::Type::Readwrite => PermType::Readwrite,
     };
-    let (key, range_end) = text_permission(perm.key, perm.range_end)?;
-    Ok(Permission {
+    let end = perm.range_end;
+    Permission {
         perm_type,
-        key,
-        range_end,
-    })
+        key: Bytes(perm.key),
+        range_end: Some(end).filter(|end| !end.is_empty()).map(Bytes),
+    }
 }
 
 pub(crate) fn permission_of_etcd(perm: Permission) -> authpb::Permission {
@@ -47,8 +46,8 @@ pub(crate) fn permission_of_etcd(perm: Permission) -> authpb::Permission {
     };
     authpb::Permission {
         perm_type: perm_type.into(),
-        key: perm.key.into_bytes(),
-        range_end: perm.range_end.unwrap_or_default().into_bytes(),
+        key: perm.key.0,
+        range_end: perm.range_end.unwrap_or_default().0,
     }
 }
 
@@ -262,7 +261,7 @@ impl Auth for Server {
         // `ErrPermissionNotGiven`.
         let perm =
             perm.ok_or_else(|| Status::invalid_argument("etcdserver: permission not given"))?;
-        let perm = permission(perm)?;
+        let perm = permission(perm);
         self.store
             .role_grant_permission_as(&caller, &AuthRoleGrantPermissionRequest { name, perm })?;
         let header = self.header(None);
@@ -277,11 +276,11 @@ impl Auth for Server {
     ) -> Answer<pb::AuthRoleRevokePermissionResponse> {
         let caller = caller(req.metadata());
         let req = req.into_inner();
-        let (key, range_end) = text_permission(req.key, req.range_end)?;
+        let end = Some(req.range_end).filter(|end| !end.is_empty());
         let revoke = AuthRoleRevokePermissionRequest {
             role: req.role,
-            key,
-            range_end,
+            key: Bytes(req.key),
+            range_end: end.map(Bytes),
         };
         self.store.role_revoke_permission_as(&caller, &revoke)?;
         let header = self.header(None);
