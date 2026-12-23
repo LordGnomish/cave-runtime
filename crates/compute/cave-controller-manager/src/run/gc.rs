@@ -220,6 +220,14 @@ impl Resources {
         let _ = tokio::time::timeout(limit, all).await;
     }
 
+    /// Nobody has said yet what there is.
+    fn is_unknown(&self) -> bool {
+        self.watched
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
     /// Objects whose resource is not known completely.
     fn is_complete(&self) -> bool {
         let w = self.watched.read().unwrap_or_else(|e| e.into_inner());
@@ -352,6 +360,25 @@ struct Collector {
     absent: Mutex<HashSet<Identity>>,
 }
 
+/// Finds out what the server offers, now and again. The collector follows all
+/// of it, the quotas and the disruption budgets ask for some.
+pub fn start_discovery(ctx: &Arc<Ctx>) -> Work {
+    let ctx = ctx.clone();
+    async move {
+        loop {
+            let pause = match ctx.all.update(&ctx.client, &ctx.stop).await {
+                Ok(()) => ctx.config.discovery_period,
+                Err(e) => {
+                    tracing::debug!(error = %e, "the server does not say what it offers");
+                    Duration::from_secs(1)
+                }
+            };
+            tokio::time::sleep(pause).await;
+        }
+    }
+    .boxed()
+}
+
 pub fn start(ctx: &Arc<Ctx>) -> Work {
     let c = Arc::new(Collector {
         ctx: ctx.clone(),
@@ -368,19 +395,10 @@ pub fn start(ctx: &Arc<Ctx>) -> Work {
     });
     async move {
         let ctx = c.ctx.clone();
-        while let Err(e) = ctx.all.update(&ctx.client, &ctx.stop).await {
-            tracing::debug!(error = %e, "the server does not say what it offers");
-            tokio::time::sleep(Duration::from_secs(1)).await;
+        while ctx.all.is_unknown() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         ctx.all.synced(Duration::from_secs(30)).await;
-        let again = async {
-            loop {
-                tokio::time::sleep(ctx.config.discovery_period).await;
-                if let Err(e) = ctx.all.update(&ctx.client, &ctx.stop).await {
-                    tracing::debug!(error = %e, "the server does not say what it offers");
-                }
-            }
-        };
         let (a, b) = (c.clone(), c.clone());
         let check = c
             .check
@@ -396,7 +414,7 @@ pub fn start(ctx: &Arc<Ctx>) -> Work {
                 let c = b.clone();
                 async move { c.let_go(&uid).await }
             });
-        tokio::join!(again, check, orphan);
+        tokio::join!(check, orphan);
     }
     .boxed()
 }

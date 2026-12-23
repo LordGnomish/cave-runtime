@@ -56,19 +56,20 @@ pub const KINDS: &[Kind] = &[
     kind("apps", "Deployment", "deployments", &["deploy"], true),
     kind("apps", "ReplicaSet", "replicasets", &["rs"], true),
     kind("apps", "StatefulSet", "statefulsets", &["sts"], true),
+    kind("events.k8s.io", "Event", "events", &["ev"], true),
     kind("batch", "CronJob", "cronjobs", &["cj"], true),
     kind("batch", "Job", "jobs", &[], true),
     kind("networking.k8s.io", "Ingress", "ingresses", &["ing"], true),
     kind("networking.k8s.io", "NetworkPolicy", "networkpolicies", &["netpol"], true),
+    kind("policy", "PodDisruptionBudget", "poddisruptionbudgets", &["pdb"], true),
     kind(RBAC, "ClusterRoleBinding", "clusterrolebindings", &[], false),
     kind(RBAC, "ClusterRole", "clusterroles", &[], false),
     kind(RBAC, "RoleBinding", "rolebindings", &[], true),
     kind(RBAC, "Role", "roles", &[], true),
-    kind("storage.k8s.io", "StorageClass", "storageclasses", &["sc"], false),
     kind("storage.k8s.io", "CSINode", "csinodes", &[], false),
+    kind("storage.k8s.io", "StorageClass", "storageclasses", &["sc"], false),
     kind("coordination.k8s.io", "Lease", "leases", &[], true),
     kind("discovery.k8s.io", "EndpointSlice", "endpointslices", &[], true),
-    kind("policy", "PodDisruptionBudget", "poddisruptionbudgets", &["pdb"], true),
 ];
 
 impl Kind {

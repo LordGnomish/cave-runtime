@@ -44,6 +44,7 @@ struct Inner {
     seen: Mutex<Vec<Seen>>,
     fail: Mutex<Option<FailFn>>,
     broken: AtomicBool,
+    collects: AtomicBool,
     break_now: watch::Sender<u64>,
     port: u16,
 }
@@ -306,6 +307,7 @@ impl FakeServer {
             seen: Mutex::default(),
             fail: Mutex::new(None),
             broken: AtomicBool::new(false),
+            collects: AtomicBool::new(false),
             break_now: watch::channel(0).0,
             port,
         }));
@@ -341,6 +343,12 @@ impl FakeServer {
     pub fn break_watches(&self, broken: bool) {
         self.0.broken.store(broken, Ordering::SeqCst);
         self.0.break_now.send_modify(|n| *n += 1);
+    }
+
+    /// Says that it deletes what belongs to a deleted object itself, as
+    /// cave-apiserver does. It does not do it.
+    pub fn say_that_it_collects(&self) {
+        self.0.collects.store(true, Ordering::SeqCst);
     }
 
     /// Forgets the history: a watch from before gets 410.
@@ -776,6 +784,14 @@ fn discovery(path: &str) -> Option<Value> {
 async fn handle(State(me): State<FakeServer>, req: Request) -> Response {
     let (head, body) = req.into_parts();
     let path = head.uri.path().to_string();
+    if path == "/version" {
+        let mut answer = axum::Json(json!({"major": "1", "minor": "36"})).into_response();
+        if me.0.collects.load(Ordering::SeqCst) {
+            let what = "dependents, namespaces".parse().unwrap();
+            answer.headers_mut().insert("cave-collects", what);
+        }
+        return answer;
+    }
     if head.method == Method::GET {
         if let Some(d) = discovery(&path) {
             return axum::Json(d).into_response();

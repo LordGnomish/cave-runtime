@@ -17,6 +17,7 @@ use super::validate::{selects, validate_new, validate_status, validate_update, E
 use super::{
     base64, decode, defaults, discovery, events, json, network, patch, prepare, protobuf, strategic,
 };
+use crate::access::NodeWriter;
 use crate::error::ApiError;
 use crate::selectors::{FieldOp, FieldSelector, LabelSelector};
 use crate::store::{Change, Deletion, Forgotten, Propagation, ResourceStore, WatchEventType};
@@ -44,10 +45,24 @@ const ANSWERS: &str = "application/json, application/yaml, application/json;stre
 const PATCHES: &str = "application/json-patch+json, application/merge-patch+json, \
      application/strategic-merge-patch+json, application/apply-patch+yaml";
 
+/// The header in which the server says what it does itself, where Kubernetes
+/// leaves it to controllers: it deletes what belongs to a deleted object, and
+/// what is in a deleted namespace. A controller that would do the same asks
+/// for `/version` first and has nothing to do then.
+///
+/// It is done here because it is one step with the deletion: there is no time
+/// in which an owner is gone and what belongs to it is not, whether there are
+/// controllers or not.
+pub const COLLECTS: &str = "cave-collects";
+const COLLECTED: &str = "dependents, namespaces";
+
 /// Every path of the API.
 pub fn router() -> Router<Store> {
     let mut router = Router::new()
-        .route("/version", get(|| async { Json(discovery::version()) }))
+        .route(
+            "/version",
+            get(|| async { ([(COLLECTS, COLLECTED)], Json(discovery::version())) }),
+        )
         .route(
             "/api",
             get(|headers: HeaderMap| async move { versions(&headers, true) }),
@@ -155,6 +170,10 @@ pub fn create_system_namespaces(store: &ResourceStore) {
 /// `namespaceDeletionGracePeriod` of pkg/controller/namespace/
 /// namespace_controller.go in kubernetes/kubernetes v1.34.0.
 const NAMESPACE_GRACE: Duration = Duration::from_secs(5);
+
+/// How long an object without its owner stays. Kubernetes does not say; its
+/// garbage collector needs about as long to find out.
+const OWNER_GRACE: Duration = Duration::from_secs(2);
 
 /// Goes on with the namespaces that were to be deleted when the program ended.
 pub fn finish_namespaces(store: &ResourceStore) {
@@ -285,6 +304,8 @@ struct Call {
     parameters: Parameters,
     headers: HeaderMap,
     answer: Answer,
+    /// The node that sends it, if what it may write has limits.
+    node: Option<NodeWriter>,
 }
 
 type Handler = std::pin::Pin<Box<dyn std::future::Future<Output = Response> + Send>>;
@@ -324,6 +345,7 @@ async fn handle(
         subresource,
         parameters,
         answer: Answer::wanted(&parts.headers)?,
+        node: parts.extensions.get().cloned(),
         headers: parts.headers,
     };
     let body = to_bytes(body, LARGEST_BODY)
@@ -816,6 +838,7 @@ impl Call {
             let name = text(&object, &["metadata", "name"]).to_string();
             prepare::for_create(&mut object, kind, &self.namespace, Utc::now());
             with_defaults(&mut object, kind);
+            self.a_node_may(None, &object)?;
             let errors = validate_new(&object, kind);
             if !errors.0.is_empty() {
                 return Err(Refusal::invalid(kind, &name, errors));
@@ -839,9 +862,24 @@ impl Call {
                 Err(error) => {
                     return Err(refused.unwrap_or_else(|| Refusal::from_store(error, kind, &name)))
                 }
-                Ok(created) => return Ok(events::to_shown(created, kind)),
+                Ok(created) => {
+                    self.look_at_owners(&created, dry_run);
+                    return Ok(events::to_shown(created, kind));
+                }
             }
         }
+    }
+
+    /// Looks a little later whether an owner of this object is still missing.
+    fn look_at_owners(&self, object: &Arc<Value>, dry_run: bool) {
+        if dry_run || !self.store.misses_an_owner(object) {
+            return;
+        }
+        let (store, object) = (self.store.clone(), object.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(OWNER_GRACE).await;
+            store.collect_if_ownerless(&object, Utc::now());
+        });
     }
 
     fn update(&self, body: &Bytes) -> Result<Response> {
@@ -903,6 +941,15 @@ impl Call {
         Ok(with_warnings(self.one(StatusCode::OK, &written), &warnings))
     }
 
+    /// If a node writes it: whether it may make `new` of `old`.
+    fn a_node_may(&self, old: Option<&Value>, new: &Value) -> Result<()> {
+        let Some(node) = &self.node else {
+            return Ok(());
+        };
+        node.may_write(self.kind, old, new)
+            .map_err(|why| Refusal::forbidden(self.kind, text(new, &["metadata", "name"]), &why))
+    }
+
     /// Writes the object, or its status, that `change` makes of the stored
     /// one. `change` also says whether the managers of the fields still have to
     /// be noted.
@@ -932,9 +979,10 @@ impl Call {
                 track(live, &mut new, kind, writer);
             }
             if self.subresource == "status" {
-                new = prepare::for_status(live, &new, writer.at);
+                new = prepare::for_status(live, &new, kind, writer.at);
                 with_defaults(&mut new, kind);
-                let errors = validate_status(&new, kind);
+                self.a_node_may(Some(live), &new)?;
+                let errors = validate_status(live, &new, kind);
                 return if errors.0.is_empty() {
                     Ok(new)
                 } else {
@@ -950,6 +998,7 @@ impl Call {
                 network::keep(live, &mut new);
             }
             with_defaults(&mut new, kind);
+            self.a_node_may(Some(live), &new)?;
             let mut errors = validate_update(live, &new, kind);
             if kind.kind == "Service" && errors.0.is_empty() {
                 errors = network::allocate(&mut new, services, stored_uid).err().unwrap_or_default();
@@ -960,9 +1009,9 @@ impl Call {
                 Err(Refusal::invalid(kind, name, errors))
             }
         });
-        written
-            .map_err(self.refused(name))?
-            .map(|written| events::to_shown(written, kind))
+        let written = written.map_err(self.refused(name))??;
+        self.look_at_owners(&written, options.dry_run);
+        Ok(events::to_shown(written, kind))
     }
 
     fn patch(&self, body: &Bytes) -> Result<Response> {

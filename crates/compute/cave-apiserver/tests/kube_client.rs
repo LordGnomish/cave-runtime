@@ -30,6 +30,7 @@ async fn client() -> Client {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let app = cave_apiserver::router(cave_apiserver::new_state());
     tokio::spawn(async move { axum::serve(listener, app).await });
+    let _ = rustls::crypto::ring::default_provider().install_default();
     Client::try_from(Config::new(url.parse().unwrap())).unwrap()
 }
 

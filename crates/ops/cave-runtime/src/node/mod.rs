@@ -192,11 +192,6 @@ pub fn begin(
             // This is the only one.
             leader: None,
             root_ca: Some(authority.clone()),
-            // The store of the apiserver empties a namespace itself. It also
-            // deletes what belongs to an object together with it, but not what
-            // a controller makes for the object a moment later: that is left to
-            // the garbage collector.
-            without: vec!["namespace-controller"],
             ..Default::default()
         };
         let (api, own) = (api.clone(), own.clone());

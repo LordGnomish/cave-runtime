@@ -83,9 +83,6 @@ pub struct ControllerManagerConfig {
     /// quotas are counted anew.
     pub discovery_period: Duration,
     pub quota_period: Duration,
-    /// `generic-garbage-collector` and `namespace-controller`, if the apiserver
-    /// does their work itself.
-    pub without: Vec<&'static str>,
 }
 
 impl Default for ControllerManagerConfig {
@@ -105,7 +102,6 @@ impl Default for ControllerManagerConfig {
             lost_node_grace: s(40),
             discovery_period: s(30),
             quota_period: s(300),
-            without: vec![],
         }
     }
 }
@@ -312,6 +308,10 @@ pub async fn run_as(
     // Each registers what it wants to know before anything is read.
     let mut work: Vec<(&str, Work)> = vec![
         (
+            "discovery",
+            gc::start_discovery(&own["generic-garbage-collector"]),
+        ),
+        (
             "ReplicaSets",
             replicaset::start(&own["replicaset-controller"]),
         ),
@@ -362,14 +362,17 @@ pub async fn run_as(
         ),
         ("quotas", quota::start(&own["resourcequota-controller"])),
     ];
-    let is_ours = |name| !ctx.config.without.contains(&name);
-    if is_ours("generic-garbage-collector") {
-        let gc = gc::start(&own["generic-garbage-collector"]);
-        work.push(("garbage collector", gc));
-    }
-    if is_ours("namespace-controller") {
-        let namespaces = namespace::start(&own["namespace-controller"]);
-        work.push(("namespaces", namespaces));
+    // cave-apiserver does the work of two of them itself. Never both do it.
+    let by_server = tokio::select! {
+        answer = server_collects(&client) => Some(answer),
+        _ = end.cancelled() => None,
+        _ = gate.lost() => None,
+    };
+    if by_server == Some(false) {
+        let collector = &own["generic-garbage-collector"];
+        work.push(("garbage collector", gc::start(collector)));
+        let namespaces = &own["namespace-controller"];
+        work.push(("namespaces", namespace::start(namespaces)));
     }
     ctx.s.follow(&client, &end);
     let ended = async {
@@ -412,6 +415,23 @@ pub async fn run_as(
         // They all end together, unless something went wrong.
         Some(name) if !stop.is_cancelled() => Err(RunError::Ended(name)),
         _ => Ok(()),
+    }
+}
+
+/// Whether the server deletes what belongs to a deleted object, and what is in
+/// a deleted namespace, itself. It says so in a header of `/version`, which
+/// everybody may ask for. Waits until there is an answer.
+async fn server_collects(client: &Client) -> bool {
+    loop {
+        let request = http::Request::get("/version").body(kube::client::Body::empty());
+        match client.send(request.expect("the path is valid")).await {
+            Ok(answer) if !answer.status().is_server_error() => {
+                return answer.headers().contains_key("cave-collects");
+            }
+            Ok(answer) => tracing::debug!(status = %answer.status(), "no version"),
+            Err(e) => tracing::debug!(error = %e, "no version"),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
