@@ -151,7 +151,7 @@ impl Sessions {
         let open = self.open.get(name);
         if open.is_some_and(|session| session.is_of(realm, client_id)) {
             self.open.remove(name);
-            self.ended.retain(|_, until| *until > now);
+            self.ended.retain(|_, until| *until >= now);
             self.ended.insert(name.to_owned(), now + ACCESS_TOKEN_TTL);
         }
     }
@@ -296,6 +296,9 @@ impl KeycloakTokenService {
     pub fn decode_access_token(token: &str) -> Option<AccessTokenClaims> {
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_exp = true;
+        // The time is of the clock of this server. What was given back is on
+        // its list until then.
+        validation.leeway = 0;
         validation.set_audience(&["account"]);
         Self::read::<AccessTokenClaims>(token, &validation).filter(|claims| claims.typ == "Bearer")
     }
@@ -313,6 +316,7 @@ impl KeycloakTokenService {
     fn read_refresh_token(token: &str, has_to_be_good: bool) -> Option<RefreshTokenClaims> {
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_exp = has_to_be_good;
+        validation.leeway = 0;
         validation.set_required_spec_claims(&["sub", "exp"]);
         Self::read::<RefreshTokenClaims>(token, &validation)
             .filter(|claims| claims.typ == "Refresh")
@@ -389,7 +393,10 @@ impl KeycloakTokenService {
             .users
             .sign_in(realm, username, password)
             .await
-            .map_err(|_| "busy")?
+            .map_err(|error| {
+                tracing::warn!(%error, "a sign-in was not checked");
+                "busy"
+            })?
             .ok_or("invalid_credentials")?;
 
         let scope = "openid profile email";
