@@ -147,6 +147,8 @@ rustls-pemfile = "2"
 # Reads the name and the groups in the certificate of a client. rcgen has it
 # in the tree already.
 x509-parser = "0.16"
+# Compares the token for new nodes in constant time.
+ring = { workspace = true }
 tower = { workspace = true }
 dashmap = "6"
 thiserror = "1"

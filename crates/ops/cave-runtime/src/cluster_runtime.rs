@@ -30,6 +30,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use axum_server::tls_rustls::RustlsConfig;
 use cave_apiserver::access::{Access, NODES};
+use ring::{hmac, rand::SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -110,7 +111,13 @@ impl ClusterRuntime {
                 warn!(error = %e, "apiserver snapshot failed after the first objects");
             }
         }
-        let bootstrap_tokens = load_bootstrap_tokens(&dd).await.unwrap_or_default();
+        let bootstrap_tokens = load_bootstrap_tokens(&dd).await.unwrap_or_else(|e| {
+            warn!(
+                error = format!("{e:#}"),
+                "no tokens for new nodes, so none can join"
+            );
+            Vec::new()
+        });
 
         // The CSR controller signs kubelet leaves with it and answers 503 if it
         // is missing.
@@ -529,9 +536,40 @@ async fn load_bootstrap_tokens(data_dir: &Path) -> Result<Vec<String>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let raw = fs::read_to_string(&path).await?;
-    let parsed: BootstrapTokenFile = serde_json::from_str(&raw)?;
+    let failed = || format!("cannot read {}", path.display());
+    let raw = fs::read_to_string(&path).await.with_context(failed)?;
+    let parsed: BootstrapTokenFile = serde_json::from_str(&raw).with_context(failed)?;
     Ok(parsed.tokens.into_iter().map(|t| t.token).collect())
+}
+
+/// A token with fewer characters is none. `init` makes them with 32.
+const SHORTEST_TOKEN: usize = 16;
+
+/// The tokens for new nodes: what it takes to recognize one, and not the tokens
+/// themselves.
+pub struct JoinTokens {
+    key: hmac::Key,
+    tags: Vec<hmac::Tag>,
+}
+
+impl JoinTokens {
+    pub fn new(tokens: impl IntoIterator<Item = String>) -> Self {
+        let key = hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new())
+            .expect("the system has random numbers");
+        let tokens = tokens.into_iter().filter(|t| t.len() >= SHORTEST_TOKEN);
+        let tags = tokens.map(|t| hmac::sign(&key, t.as_bytes())).collect();
+        Self { key, tags }
+    }
+
+    /// Whether `given` is one of them. The time this takes says nothing about
+    /// how much of it is right or which one it is: it is compared with all of
+    /// them, and `hmac::verify` takes as long wherever two differ.
+    pub fn have(&self, given: &str) -> bool {
+        let same = |tag: &hmac::Tag| hmac::verify(&self.key, given.as_bytes(), tag.as_ref());
+        self.tags
+            .iter()
+            .fold(false, |found, tag| same(tag).is_ok() | found)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -567,10 +605,21 @@ fn etcd_router_with_bridge(
 #[derive(Clone)]
 struct ApiserverListenerState {
     resources: Arc<cave_apiserver::store::ResourceStore>,
-    bootstrap_tokens: Arc<Vec<String>>,
+    bootstrap_tokens: Arc<JoinTokens>,
     ca_cert_pem: Arc<String>,
     ca_key_pem: Arc<String>,
     csrs: Arc<dashmap::DashMap<String, CsrRecord>>,
+}
+
+impl ApiserverListenerState {
+    /// Every token that is none gets this answer, before anything else in the
+    /// request is looked at.
+    fn checks(&self, token: &str) -> Result<(), (StatusCode, String)> {
+        match self.bootstrap_tokens.have(token) {
+            true => Ok(()),
+            false => Err((StatusCode::UNAUTHORIZED, "invalid bootstrap token".into())),
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -592,7 +641,7 @@ fn apiserver_router(
 ) -> Router {
     let listener_state = ApiserverListenerState {
         resources: resources.clone(),
-        bootstrap_tokens: Arc::new(bootstrap_tokens),
+        bootstrap_tokens: Arc::new(JoinTokens::new(bootstrap_tokens)),
         ca_cert_pem: Arc::new(ca_cert_pem),
         ca_key_pem: Arc::new(ca_key_pem),
         csrs: Arc::new(dashmap::DashMap::new()),
@@ -654,9 +703,7 @@ async fn bootstrap_join(
     State(state): State<ApiserverListenerState>,
     Json(req): Json<BootstrapJoinRequest>,
 ) -> Result<Json<BootstrapJoinResponse>, (StatusCode, String)> {
-    if !state.bootstrap_tokens.iter().any(|t| t == &req.token) {
-        return Err((StatusCode::UNAUTHORIZED, "invalid bootstrap token".into()));
-    }
+    state.checks(&req.token)?;
     if !is_node_name(&req.node_name) {
         return Err((StatusCode::BAD_REQUEST, NO_NODE_NAME.into()));
     }
@@ -726,9 +773,7 @@ async fn submit_csr(
     State(state): State<ApiserverListenerState>,
     Json(req): Json<CsrRequest>,
 ) -> Result<Json<CsrResponse>, (StatusCode, String)> {
-    if !state.bootstrap_tokens.iter().any(|t| t == &req.token) {
-        return Err((StatusCode::UNAUTHORIZED, "invalid bootstrap token".into()));
-    }
+    state.checks(&req.token)?;
     if !is_node_name(&req.node_name) {
         return Err((StatusCode::BAD_REQUEST, NO_NODE_NAME.into()));
     }
@@ -1826,7 +1871,7 @@ mod tests {
     fn test_listener_state(token: &str) -> ApiserverListenerState {
         ApiserverListenerState {
             resources: Arc::new(cave_apiserver::store::ResourceStore::new()),
-            bootstrap_tokens: Arc::new(vec![token.to_string()]),
+            bootstrap_tokens: Arc::new(JoinTokens::new([token.to_string()])),
             ca_cert_pem: Arc::new(String::new()),
             ca_key_pem: Arc::new(String::new()),
             csrs: Arc::new(dashmap::DashMap::new()),
@@ -1960,7 +2005,7 @@ mod tests {
         let (ca_pem, ca_key_pem) = mint_test_ca();
         let listener_state = ApiserverListenerState {
             resources: Arc::new(cave_apiserver::store::ResourceStore::new()),
-            bootstrap_tokens: Arc::new(vec!["good-token-1234567890".into()]),
+            bootstrap_tokens: Arc::new(JoinTokens::new(["good-token-1234567890".into()])),
             ca_cert_pem: Arc::new(ca_pem),
             ca_key_pem: Arc::new(ca_key_pem),
             csrs: Arc::new(dashmap::DashMap::new()),
@@ -2005,7 +2050,7 @@ mod tests {
         let (ca_pem, ca_key_pem) = mint_test_ca();
         let listener_state = ApiserverListenerState {
             resources: Arc::new(cave_apiserver::store::ResourceStore::new()),
-            bootstrap_tokens: Arc::new(vec!["good-token-1234567890".into()]),
+            bootstrap_tokens: Arc::new(JoinTokens::new(["good-token-1234567890".into()])),
             ca_cert_pem: Arc::new(ca_pem),
             ca_key_pem: Arc::new(ca_key_pem),
             csrs: Arc::new(dashmap::DashMap::new()),
@@ -2032,7 +2077,7 @@ mod tests {
         let (ca_pem, ca_key_pem) = mint_test_ca();
         let listener_state = ApiserverListenerState {
             resources: Arc::new(cave_apiserver::store::ResourceStore::new()),
-            bootstrap_tokens: Arc::new(vec!["good-token-1234567890".into()]),
+            bootstrap_tokens: Arc::new(JoinTokens::new(["good-token-1234567890".into()])),
             ca_cert_pem: Arc::new(ca_pem.clone()),
             ca_key_pem: Arc::new(ca_key_pem),
             csrs: Arc::new(dashmap::DashMap::new()),
@@ -2073,7 +2118,7 @@ mod tests {
         let (ca_pem, _) = mint_test_ca();
         let listener_state = ApiserverListenerState {
             resources: Arc::new(cave_apiserver::store::ResourceStore::new()),
-            bootstrap_tokens: Arc::new(vec!["tok-1234567890ab".into()]),
+            bootstrap_tokens: Arc::new(JoinTokens::new(["tok-1234567890ab".into()])),
             ca_cert_pem: Arc::new(ca_pem.clone()),
             ca_key_pem: Arc::new(String::new()),
             csrs: Arc::new(dashmap::DashMap::new()),
