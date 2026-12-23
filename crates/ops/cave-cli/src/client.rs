@@ -420,11 +420,9 @@ mod tests {
             .await;
 
         let c = ApiClient::new(server.base_url(), None, Format::Json);
-        // post() consumes the 503 and prints — but we want to assert
-        // the request count, not the print output. The mock counts
-        // each hit.
         let body = serde_json::json!({});
-        c.post("/p", body).await.unwrap();
+        let refused = c.post("/p", body).await.unwrap_err();
+        assert!(refused.to_string().contains("503"), "{refused}");
         // 1 initial + 3 retries = 4 hits.
         let hits = mock.calls_async().await;
         assert_eq!(hits, 4, "should attempt 1 + 3 retries on persistent 503");
@@ -440,7 +438,8 @@ mod tests {
             })
             .await;
         let c = ApiClient::new(server.base_url(), None, Format::Json);
-        c.post("/p", serde_json::json!({})).await.unwrap();
+        let refused = c.post("/p", serde_json::json!({})).await.unwrap_err();
+        assert!(refused.to_string().contains("500"), "{refused}");
         // No retry on 500.
         assert_eq!(mock.calls_async().await, 1);
     }
@@ -455,7 +454,8 @@ mod tests {
             })
             .await;
         let c = ApiClient::new(server.base_url(), None, Format::Json);
-        c.post("/p", serde_json::json!({})).await.unwrap();
+        let refused = c.post("/p", serde_json::json!({})).await.unwrap_err();
+        assert!(refused.to_string().contains("503"), "{refused}");
         // Without a Location header there's nowhere to retry to.
         assert_eq!(mock.calls_async().await, 1);
     }

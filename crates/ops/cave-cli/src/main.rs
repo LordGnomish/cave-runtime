@@ -5211,6 +5211,8 @@ fn apiserver_resource_path(
 }
 
 #[cfg(test)]
+mod refused_tests;
+#[cfg(test)]
 mod server_contract_tests;
 
 #[cfg(test)]
