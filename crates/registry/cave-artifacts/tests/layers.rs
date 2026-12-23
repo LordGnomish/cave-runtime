@@ -172,3 +172,74 @@ async fn an_upload_ends_with_a_request_that_is_given_up() {
     assert!(matches!(more, Err(UploadError::Unknown)));
     assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
 }
+
+impl Registry {
+    /// A layer of 300 bytes in the repository `a/b`. Returns its path.
+    async fn push(&self) -> String {
+        let digest = compute_digest(&[7; 300]);
+        let end = format!("{}?digest={digest}", self.begin().await);
+        assert_eq!(self.ask("PUT", &end, pieces(3, false)).await.0, 201);
+        format!("/v2/a/b/blobs/{digest}")
+    }
+
+    /// Takes the files away, as a program that cleans up does.
+    fn clean(&self) {
+        for file in std::fs::read_dir(self.folder.path()).unwrap() {
+            std::fs::remove_file(file.unwrap().path()).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_layer_without_its_file_is_not_there() {
+    for (method, status) in [("HEAD", 404), ("GET", 404), ("DELETE", 404)] {
+        let registry = Registry::new();
+        let path = registry.push().await;
+        registry.clean();
+        let asked = registry.ask(method, &path, Body::empty()).await;
+        assert_eq!(asked.0, status, "{method}");
+    }
+    // It is not mounted either: an upload begins.
+    let registry = Registry::new();
+    let path = registry.push().await;
+    registry.clean();
+    let digest = path.rsplit('/').next().unwrap();
+    let mount = format!("/v2/c/d/blobs/uploads/?mount={digest}&from=a/b");
+    let mounted = registry.ask("POST", &mount, Body::empty()).await;
+    assert_eq!(mounted.0, 202);
+}
+
+#[tokio::test]
+async fn a_push_brings_a_layer_back() {
+    for asks_first in [false, true] {
+        let registry = Registry::new();
+        let path = registry.push().await;
+        registry.clean();
+        if asks_first {
+            assert_eq!(registry.ask("HEAD", &path, Body::empty()).await.0, 404);
+        }
+        registry.push().await;
+        let (status, _, pulled) = registry.ask("GET", &path, Body::empty()).await;
+        assert_eq!((status, &pulled[..]), (200, &[7; 300][..]));
+    }
+}
+
+#[tokio::test]
+async fn a_push_brings_the_folder_back() {
+    let registry = Registry::new();
+    std::fs::remove_dir(registry.folder.path()).unwrap();
+    let path = registry.push().await;
+    assert_eq!(registry.ask("GET", &path, Body::empty()).await.0, 200);
+}
+
+/// The client hears it, and begins again.
+#[tokio::test]
+async fn an_upload_without_its_file_has_ended() {
+    let registry = Registry::new();
+    let place = registry.begin().await;
+    assert_eq!(registry.ask("PATCH", &place, pieces(2, false)).await.0, 202);
+    registry.clean();
+    let end = format!("{place}?digest={}", compute_digest(&[7; 300]));
+    assert_eq!(registry.ask("PUT", &end, pieces(1, false)).await.0, 404);
+    assert_eq!(registry.ask("PUT", &end, pieces(3, false)).await.0, 404);
+}
