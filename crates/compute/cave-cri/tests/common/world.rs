@@ -415,7 +415,7 @@ fn in_path(name: &str) -> Option<PathBuf> {
 
 /// The files `ldd` names for `programs`: libraries and the program that
 /// loads them.
-fn libraries(programs: &[PathBuf]) -> std::collections::BTreeSet<PathBuf> {
+pub fn libraries(programs: &[PathBuf]) -> std::collections::BTreeSet<PathBuf> {
     let output = Command::new("ldd").args(programs).output().unwrap();
     String::from_utf8(output.stdout)
         .unwrap()

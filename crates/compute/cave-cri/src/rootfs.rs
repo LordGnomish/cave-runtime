@@ -279,7 +279,7 @@ impl<R: Read> Read for MeasuredReader<R> {
 /// path outside `target_dir`. A member that would do so makes the extraction
 /// fail with an error that names the member. It is not skipped: skipping
 /// would produce a root filesystem that silently differs from the image, and
-/// a layer that tries to leave its directory is malformed or hostile either
+/// a layer that tries to leave its directory is malformed or worse either
 /// way, so the image is refused as a whole.
 ///
 /// Refused are:
@@ -1616,5 +1616,18 @@ mod tests {
         cleanup_rootfs(&container).unwrap();
         assert!(!container.exists());
         assert!(container.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn what_was_written_is_counted_without_following_links() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(usage(dir.path()).unwrap(), (0, 0));
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        std::fs::write(dir.path().join("a/file"), vec![1u8; 100_000]).unwrap();
+        std::os::unix::fs::symlink("/", dir.path().join("a/link")).unwrap();
+        let (bytes, files) = usage(dir.path()).unwrap();
+        assert_eq!(files, 3);
+        assert!((100_000..200_000).contains(&bytes), "{bytes}");
+        assert_eq!(usage(&dir.path().join("gone")).unwrap(), (0, 0));
     }
 }

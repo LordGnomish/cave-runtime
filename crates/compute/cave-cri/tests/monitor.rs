@@ -327,6 +327,13 @@ fn a_container_that_cannot_be_created_says_why() {
     let failed: Failed = scene.wait_for(files::FAILED);
     assert!(failed.message.contains("exit status: 3"), "{failed:?}");
 
+    // One that is ended in the middle.
+    let mut scene = Scene::new("exit 0");
+    std::fs::write(scene.container.join(files::BUNDLE).join("killed"), "").unwrap();
+    scene.monitor = Some(scene.command().spawn().unwrap());
+    let failed: Failed = scene.wait_for(files::FAILED);
+    assert!(failed.message.contains("signal: 9"), "{failed:?}");
+
     // No runtime.
     let mut scene = Scene::new("exit 0");
     std::fs::remove_file(scene.dir.path().join("runtime.sh")).unwrap();

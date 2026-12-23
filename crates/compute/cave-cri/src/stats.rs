@@ -440,6 +440,7 @@ pub fn render_prometheus(metrics: &[Metric]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::CriError;
     use crate::models::*;
 
     fn make_container() -> Container {

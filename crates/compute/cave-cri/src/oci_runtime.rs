@@ -310,6 +310,77 @@ not json
         assert_eq!(last_error("nothing"), None);
     }
 
+    /// A script that answers like an OCI runtime.
+    fn stand_in(dir: &Path, script: &str) -> OciRuntime {
+        let path = program(dir, "runtime.sh", 0o755);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let root = dir.join("state");
+        std::fs::create_dir_all(&root).unwrap();
+        OciRuntime::new(path, root)
+    }
+
+    /// `--root <state> --log-format json <operation> <id>`.
+    #[tokio::test]
+    async fn an_operation_is_a_call_with_nothing_else_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let said = dir.path().join("said");
+        let script = format!("echo \"$@\" >{0}; env >>{0}", said.display());
+        let runtime = stand_in(dir.path(), &script);
+        runtime.kill("c1", 37).await.unwrap();
+        let text = std::fs::read_to_string(&said).unwrap();
+        let (call, env) = text.split_once('\n').unwrap();
+        let root = runtime.root().display();
+        assert_eq!(call, format!("--root {root} --log-format json kill c1 37"));
+        let names: Vec<&str> = env.lines().filter_map(|l| l.split('=').next()).collect();
+        assert!(names.contains(&"PATH"));
+        assert!(
+            !names.contains(&"HOME") && !names.contains(&"CARGO"),
+            "{names:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_container_that_is_not_known_has_no_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = r#"echo '{"level":"error","msg":"container does not exist"}' >&2; exit 1"#;
+        let runtime = stand_in(dir.path(), error);
+        assert!(runtime.state("c1").await.unwrap().is_none());
+        runtime.delete("c1").await.unwrap();
+        // If there is something, the error counts.
+        std::fs::create_dir(runtime.root().join("c1")).unwrap();
+        let why = runtime.state("c1").await.unwrap_err().to_string();
+        assert!(why.contains("state: container does not exist"), "{why}");
+        assert!(runtime.delete("c1").await.is_err() && runtime.start("c1").await.is_err());
+
+        // One that says nothing, and one that is not there any more.
+        let why = stand_in(dir.path(), "echo oops >&2; exit 5");
+        let why = why.start("c1").await.unwrap_err().to_string();
+        assert!(
+            why.contains("exit status: 5") && why.contains("oops"),
+            "{why}"
+        );
+        std::fs::remove_file(runtime.program()).unwrap();
+        let why = runtime.start("c1").await.unwrap_err().to_string();
+        assert!(why.contains("runtime.sh"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_list_can_be_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(stand_in(dir.path(), "echo null")
+            .list()
+            .await
+            .unwrap()
+            .is_empty());
+        let one = r#"echo '[{"id":"c1","status":"running","pid":5}]'"#;
+        let list = stand_in(dir.path(), one).list().await.unwrap();
+        assert_eq!((list.len(), list[0].id.as_str(), list[0].pid), (1, "c1", 5));
+        assert!(stand_in(dir.path(), "echo c1 running")
+            .list()
+            .await
+            .is_err());
+    }
+
     /// The state as the three programs print it. The specification has the
     /// first five fields; what follows is their own.
     #[test]

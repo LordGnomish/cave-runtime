@@ -249,6 +249,83 @@ async fn a_container_gets_its_mounts() {
     assert_eq!(result, "from inside\n");
 }
 
+/// Tells this program that it runs in a container.
+const INSIDE: &str = "CAVE_CRI_TEST_INSIDE";
+
+/// The default seccomp profile has to have what programs need that are
+/// written today. This one is written in Rust: it is the test itself, with
+/// threads, processes, files and the network.
+#[tokio::test]
+async fn a_rust_program_runs_with_the_default_profile() {
+    let name = "a_rust_program_runs_with_the_default_profile";
+    if std::env::var_os(INSIDE).is_some() {
+        return inside().await;
+    }
+    let Some(world) = World::new(name).await else {
+        return;
+    };
+    let image = world.shell().await;
+    let program = std::env::current_exe().unwrap();
+    let mut request = world.request("");
+    request.spec.command = vec!["/test".into()];
+    request.spec.args = [name, "--exact", "--nocapture"].map(String::from).into();
+    request.spec.env.insert(INSIDE.into(), "1".into());
+    request.spec.mounts = std::iter::once((program.clone(), PathBuf::from("/test")))
+        .chain(
+            world::libraries(&[program])
+                .into_iter()
+                .map(|l| (l.clone(), l)),
+        )
+        .map(|(source, destination)| Mount {
+            source,
+            destination,
+            read_only: true,
+            mount_type: MountType::Bind,
+            propagation: Default::default(),
+        })
+        .collect();
+
+    let lines = world.output(request, &image).await;
+
+    assert!(
+        lines.iter().any(|line| line.contains("all of it works")),
+        "{lines:?}"
+    );
+}
+
+async fn inside() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        stream.write_all(b"hello").await.unwrap();
+    });
+    let mut text = String::new();
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    stream.read_to_string(&mut text).await.unwrap();
+    server.await.unwrap();
+    let child = tokio::process::Command::new("/bin/sh")
+        .args(["-c", "exit 4"])
+        .status();
+    assert_eq!(
+        (text.as_str(), child.await.unwrap().code()),
+        ("hello", Some(4))
+    );
+    let threads: Vec<_> = (0..4).map(|n| std::thread::spawn(move || n * n)).collect();
+    let sum: u32 = threads
+        .into_iter()
+        .map(|thread| thread.join().unwrap())
+        .sum();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a");
+    std::fs::write(&file, sum.to_string()).unwrap();
+    std::fs::rename(&file, dir.path().join("b")).unwrap();
+    let copied = std::fs::copy(dir.path().join("b"), &file).unwrap();
+    assert_eq!((sum, copied), (14, 2));
+    println!("\nall of it works");
+}
+
 /// Layers are shared, what a container writes is not.
 #[tokio::test]
 async fn what_a_container_writes_stays_in_it() {
@@ -399,6 +476,88 @@ async fn a_paused_container_stands_still() {
     assert_eq!(engine.state(id).await.unwrap().exit_code, Some(6));
 }
 
+/// Every state allows some operations. The others are an error that says
+/// what the container is doing, and change nothing.
+#[tokio::test]
+async fn what_a_state_does_not_allow_is_an_error() {
+    let Some(world) = World::new("what_a_state_does_not_allow_is_an_error").await else {
+        return;
+    };
+    let engine = world.engine();
+    let image = world.shell().await;
+    let refused = |id: Uuid| async move {
+        let command = exec(&["id"]);
+        let limits = ContainerUpdate {
+            resources: Some(ResourceLimits::default()),
+            labels: None,
+        };
+        let results = [
+            ("start", engine.start(id).await),
+            ("pause", engine.pause(id).await),
+            ("resume", engine.resume(id).await),
+            ("exec", engine.exec(id, &command).await.map(drop)),
+            ("stats", engine.stats(id).await.map(drop)),
+            ("processes", engine.processes(id).await.map(drop)),
+            ("update", engine.update(id, &limits).await.map(drop)),
+            ("checkpoint", engine.checkpoint(id).await.map(drop)),
+            ("kill", engine.kill(id, 1).await),
+        ];
+        let refused = results
+            .into_iter()
+            .filter_map(|(name, result)| match result {
+                Err(CriError::InvalidState(why)) => {
+                    assert!(!why.is_empty());
+                    Some(name)
+                }
+                // There are no checkpoints in any state.
+                Err(CriError::Unsupported(_)) if name == "checkpoint" => None,
+                Err(e) => panic!("{name}: {e}"),
+                Ok(()) => None,
+            });
+        refused.collect::<Vec<_>>().join(" ")
+    };
+
+    let made = engine
+        .create(world.request("exit 0"), &image)
+        .await
+        .unwrap();
+    // `start` works, and it ends at once.
+    assert!(engine.stop(made.id, LONG).await.is_err());
+    engine.start(made.id).await.unwrap();
+    engine.wait(made.id).await.unwrap();
+    let all = "start pause resume exec stats processes update checkpoint kill";
+    assert_eq!(refused(made.id).await, all);
+
+    let script = "trap '' HUP; echo ready; while :; do sleep 0.05; done";
+    let id = world.start(world.request(script), &image).await;
+    world.until_line(id, "ready").await;
+    // `pause` works, and `resume` after it.
+    assert_eq!(refused(id).await, "start");
+    engine.pause(id).await.unwrap();
+    // `resume` works, and what follows it.
+    assert_eq!(refused(id).await, "start pause");
+    assert_eq!(
+        engine.state(id).await.unwrap().status,
+        ContainerStatus::Running
+    );
+    engine.stop(id, Duration::ZERO).await.unwrap();
+
+    let nobody = Uuid::new_v4();
+    for result in [
+        engine.start(nobody).await,
+        engine.stop(nobody, LONG).await,
+        engine.remove(nobody, true).await,
+        engine.wait(nobody).await.map(drop),
+        engine.stats(nobody).await.map(drop),
+        engine.exec(nobody, &exec(&["id"])).await.map(drop),
+        engine.logs(nobody, &Default::default()).await.map(drop),
+        engine.processes(nobody).await.map(drop),
+        engine.restore(nobody, Path::new("/")).await,
+    ] {
+        assert!(matches!(result, Err(CriError::NotFound(_))), "{result:?}");
+    }
+}
+
 /// Removing what runs has to be meant.
 #[tokio::test]
 async fn a_running_container_is_removed_only_by_force() {
@@ -464,12 +623,33 @@ async fn a_command_runs_in_the_container() {
     let result = engine.exec(id, &request).await.unwrap();
     assert_eq!(result.stdout, "0\n4321\n/etc\n");
 
-    // A signal, more output than a pipe holds, and no input.
+    // A signal, more of both outputs than a pipe holds, and no input.
     let result = engine.exec(id, &exec(&["sh", "-c", "kill -9 $$"])).await;
     assert_eq!(result.unwrap().exit_code, 137);
-    let script = "head -c 300000 /dev/zero | tr '\\0' x; cat";
+    let script = "head -c 300000 /dev/zero | tr '\\0' x >&2; head -c 300000 /dev/zero; cat";
     let result = engine.exec(id, &exec(&["sh", "-c", script])).await.unwrap();
-    assert_eq!((result.exit_code, result.stdout.len()), (0, 300_000));
+    assert_eq!((result.exit_code, result.truncated), (0, false));
+    assert_eq!(
+        (result.stdout.len(), result.stderr.len()),
+        (300_000, 300_000)
+    );
+    // Nobody else waits while a command runs, not even on the same thread.
+    let mut steps = 0;
+    let request = exec(&["sleep", "1"]);
+    let slow = engine.exec(id, &request);
+    tokio::pin!(slow);
+    let result = loop {
+        tokio::select! {
+            result = &mut slow => break result.unwrap(),
+            _ = tokio::time::sleep(Duration::from_millis(10)) => steps += 1,
+        }
+    };
+    assert_eq!(result.exit_code, 0);
+    assert!(
+        steps >= 10,
+        "only {steps} steps in {} ms",
+        result.duration_ms
+    );
 
     // What cannot be started is an error and not an exit code.
     let why = engine.exec(id, &exec(&["/no/such/program"])).await;
@@ -597,21 +777,10 @@ async fn containers_are_found_again_after_their_starter_was_killed() {
         return;
     };
     world.close();
-    let mut starter = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([name, "--exact", "--nocapture"])
-        .env(ROLE, &world.dir)
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
     let ids = world.dir.join("ids.json");
-    let deadline = Instant::now() + LONG;
-    while !ids.exists() {
-        assert!(Instant::now() < deadline && starter.try_wait().unwrap().is_none());
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let starter = Starter::begin(name, &world.dir, &ids).await;
     let ids: Vec<Uuid> = serde_json::from_slice(&std::fs::read(ids).unwrap()).unwrap();
-    starter.kill().unwrap();
-    starter.wait().unwrap();
+    drop(starter);
     let [created, running, ends] = ids[..] else {
         panic!("{ids:?}")
     };
@@ -645,6 +814,85 @@ async fn containers_are_found_again_after_their_starter_was_killed() {
     assert_eq!(result.unwrap().stdout, "mark\n");
     engine.stop(running, LONG).await.unwrap();
     assert_eq!(engine.state(running).await.unwrap().exit_code, Some(0));
+}
+
+/// This test program again, for the part of `test` that is killed. That
+/// happens when this is dropped.
+struct Starter(std::process::Child);
+
+impl Starter {
+    /// Start it and wait until it has written `file`.
+    async fn begin(test: &str, dir: &Path, file: &Path) -> Self {
+        let program = std::env::current_exe().unwrap();
+        let mut command = std::process::Command::new(program);
+        command
+            .args([test, "--exact", "--nocapture"])
+            .env(ROLE, dir);
+        let mut starter = Self(command.stdout(std::process::Stdio::null()).spawn().unwrap());
+        let deadline = Instant::now() + LONG;
+        while !file.exists() {
+            assert!(Instant::now() < deadline, "{file:?} was not written");
+            assert_eq!(starter.0.try_wait().unwrap(), None, "it ended too early");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        starter
+    }
+}
+
+impl Drop for Starter {
+    fn drop(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+/// Killed in the middle of making one container after the other, the
+/// program leaves containers that can be used, and nothing else.
+#[tokio::test]
+async fn a_sudden_end_leaves_whole_containers_or_none() {
+    let name = "a_sudden_end_leaves_whole_containers_or_none";
+    if let Some(dir) = std::env::var_os(ROLE) {
+        let dir = PathBuf::from(dir);
+        let world = World::at(&dir).await;
+        let image = world.shell().await;
+        std::fs::write(dir.join("begun"), "").unwrap();
+        loop {
+            world.start(world.request("echo done"), &image).await;
+        }
+    }
+    let Some(mut world) = World::new(name).await else {
+        return;
+    };
+    let begun = world.dir.join("begun");
+    let mut whole = 0;
+    for round in 0..12 {
+        world.close();
+        let starter = Starter::begin(name, &world.dir, &begun).await;
+        // Making one takes a few hundred milliseconds.
+        tokio::time::sleep(Duration::from_millis(37 * round)).await;
+        drop(starter);
+        std::fs::remove_file(&begun).unwrap();
+
+        world.restart().await;
+
+        let engine = world.engine();
+        for container in engine.list().await.unwrap() {
+            whole += 1;
+            let id = container.id;
+            if container.status == ContainerStatus::Created {
+                engine.start(id).await.unwrap();
+            }
+            let ended = engine.wait(id).await.unwrap();
+            assert_eq!((ended.exit_code, ended.message), (Some(0), None));
+            assert_eq!(world.lines(id, Stream::Stdout).await, ["done"]);
+            engine.remove(id, false).await.unwrap();
+        }
+        let left = (world.mounts(), world.processes(), world.cgroups());
+        assert_eq!(left, (vec![], vec![], vec![]), "round {round}");
+        let folders = std::fs::read_dir(world.dir.join("state/containers")).unwrap();
+        assert_eq!(folders.count(), 0, "round {round}");
+    }
+    assert!(whole > 0, "it was always killed before the first one");
 }
 
 async fn start_and_wait_for_the_end(dir: &Path) {

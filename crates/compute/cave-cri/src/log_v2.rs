@@ -1193,4 +1193,26 @@ mod tests {
         assert_eq!(numbers(&path), [1, 2, 3]);
         assert!(dir.path().join("c.log.1").exists(), "its size counts");
     }
+
+    #[test]
+    fn a_log_is_removed_with_what_it_was_rotated_to() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("c.log");
+        for name in ["c.log", "c.log.1", "c.log.2", "c.log.x", "other.log"] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        remove_logs(&path).unwrap();
+        remove_logs(&path).unwrap();
+        let names = std::fs::read_dir(dir.path()).unwrap();
+        let mut names: Vec<_> = names.map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["c.log.x", "other.log"]);
+    }
+
+    /// Reading has to come to an end where every read is an error.
+    #[test]
+    fn a_folder_is_no_log() {
+        let dir = tempdir().unwrap();
+        assert!(read_logs(dir.path(), &LogOptions::default()).is_err());
+    }
 }

@@ -48,6 +48,9 @@ fi
 if [ -e "$bundle/silent" ]; then
     exit 3
 fi
+if [ -e "$bundle/killed" ]; then
+    kill -9 $$
+fi
 (
     while [ ! -e "$bundle/go" ]; do sleep 0.01; done
     exec /bin/sh "$bundle/command"

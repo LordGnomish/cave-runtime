@@ -1197,3 +1197,207 @@ fn process(pid: u32) -> Option<ContainerProcess> {
             * 1024,
     })
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    fn record() -> Record {
+        let spec = ContainerSpec {
+            name: "c".into(),
+            image: "test.example/image:v1".into(),
+            command: vec!["/bin/server".into(), "--port".into()],
+            args: vec![],
+            env: [("A".to_string(), "1".to_string())].into(),
+            mounts: vec![],
+            resources: Default::default(),
+            labels: Default::default(),
+            working_dir: Some("/srv".into()),
+            user: None,
+            hostname: None,
+            network_mode: NetworkMode::Bridge,
+            restart_policy: RestartPolicy::Never,
+        };
+        Record {
+            id: Uuid::new_v4(),
+            request: spec.into(),
+            created_at: Utc::now(),
+            log_path: "/var/log/c.log".into(),
+            stop_signal: 15,
+            boot: "this one".into(),
+        }
+    }
+
+    /// The folder of a container with a specification and the files of its
+    /// image that say who is who.
+    fn folder(record: &Record) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join(files::BUNDLE);
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::create_dir_all(dir.path().join("merged/etc")).unwrap();
+        let passwd = "root:x:0:0::/:\nweb:x:1234:1234::/:\n";
+        std::fs::write(dir.path().join("merged/etc/passwd"), passwd).unwrap();
+        let rootfs = dir.path().join("merged");
+        let mut spec = oci_spec::generate(&record.request.spec, &rootfs, "0123456789ab");
+        spec.process.user.uid = 77;
+        oci_spec::write(&spec, &bundle).unwrap();
+        dir
+    }
+
+    fn request(command: &[&str]) -> ExecRequest {
+        ExecRequest {
+            command: command.iter().map(|part| part.to_string()).collect(),
+            env: Default::default(),
+            working_dir: None,
+            user: None,
+            tty: false,
+        }
+    }
+
+    #[test]
+    fn a_command_is_like_the_container_but_for_what_it_says() {
+        let record = record();
+        let dir = folder(&record);
+        let command = request(&["--looks-like-an-option", "x"]);
+        let process = exec_process(dir.path(), &record, &command).unwrap();
+        assert_eq!(process.args, ["--looks-like-an-option", "x"]);
+        assert_eq!((process.cwd.as_str(), process.user.uid), ("/srv", 77));
+        assert!(process.env.contains(&"A=1".to_string()));
+        assert!(process.no_new_privileges && !process.terminal);
+
+        let command = ExecRequest {
+            env: [("A", "2"), ("B", "3")]
+                .map(|(k, v)| (k.into(), v.into()))
+                .into(),
+            working_dir: Some("/tmp".into()),
+            user: Some("web".into()),
+            ..request(&["id"])
+        };
+        let process = exec_process(dir.path(), &record, &command).unwrap();
+        assert_eq!((process.cwd.as_str(), process.user.uid), ("/tmp", 1234));
+        let of_a: Vec<_> = process.env.iter().filter(|e| e.starts_with("A=")).collect();
+        assert_eq!(of_a, ["A=2"], "a name is there once");
+        assert!(process.env.contains(&"B=3".to_string()));
+    }
+
+    #[test]
+    fn a_command_that_makes_no_sense_is_refused() {
+        let mut record = record();
+        let dir = folder(&record);
+        let refused = |record: &Record, command: ExecRequest| {
+            exec_process(dir.path(), record, &command)
+                .unwrap_err()
+                .to_string()
+        };
+        refused(&record, request(&[]));
+        refused(&record, request(&[""]));
+        refused(&record, request(&["a", "b\0c"]));
+        for (name, value) in [("", "x"), ("A=B", "x"), ("A\0", "x"), ("A", "\0")] {
+            let mut command = request(&["id"]);
+            command.env.insert(name.into(), value.into());
+            refused(&record, command);
+        }
+        for folder in ["relative", "/a\0b"] {
+            let mut command = request(&["id"]);
+            command.working_dir = Some(folder.into());
+            refused(&record, command);
+        }
+        let mut command = request(&["id"]);
+        command.tty = true;
+        assert!(refused(&record, command).contains("terminal"));
+        // What the pod says about root goes for commands too.
+        record.request.security.run_as_non_root = true;
+        let mut command = request(&["id"]);
+        command.user = Some("0".into());
+        assert!(refused(&record, command).contains("root"));
+    }
+
+    #[test]
+    fn the_end_is_shown_the_way_kubernetes_does() {
+        let mut end = ExitRecord {
+            exit_code: None,
+            signal: Some(9),
+            started_at: Some(Utc::now()),
+            finished_at: Utc::now(),
+            oom_killed: true,
+            oom_kills: 1,
+            lost_log_bytes: 0,
+        };
+        let mut container = record().container(Path::new("/c"));
+        container.pid = Some(7);
+        container.end(Some(end.clone()));
+        assert_eq!(container.status, ContainerStatus::Stopped);
+        assert_eq!(
+            (container.exit_code, container.signal),
+            (Some(137), Some(9))
+        );
+        assert_eq!((container.pid, container.oom_killed), (None, true));
+        assert_eq!(container.finished_at, Some(end.finished_at));
+        assert_eq!(container.message, None);
+
+        end.lost_log_bytes = 12;
+        container.end(Some(end));
+        assert!(container.message.unwrap().contains("12 bytes"));
+
+        // Nobody saw it: no number is made up.
+        let mut container = record().container(Path::new("/c"));
+        container.end(None);
+        assert_eq!(container.status, ContainerStatus::Stopped);
+        assert_eq!((container.exit_code, container.finished_at), (None, None));
+    }
+
+    #[test]
+    fn a_folder_is_a_container_only_with_the_name_of_an_id() {
+        let id = Uuid::new_v4();
+        assert_eq!(id_of_folder(&id.to_string()), Some(id));
+        for name in [
+            id.simple().to_string(),
+            id.to_string().to_uppercase().replace('0', "A"),
+            id.urn().to_string(),
+            format!("{REMOVING}{id}"),
+            "x".into(),
+        ] {
+            assert_eq!(id_of_folder(&name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_monitor_lives_as_long_as_it_holds_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!monitor_lives(dir.path()), "there never was one");
+        let lock = File::create(dir.path().join(files::LOCK)).unwrap();
+        assert!(!monitor_lives(dir.path()));
+        let lock = Flock::lock(lock, FlockArg::LockExclusiveNonblock).unwrap();
+        assert!(monitor_lives(dir.path()));
+        drop(lock);
+        assert!(!monitor_lives(dir.path()));
+    }
+
+    /// Without root or an OCI runtime nothing is made and nothing claimed.
+    #[tokio::test]
+    async fn an_engine_that_cannot_run_containers_says_so_every_time() {
+        let engine = ContainerEngine::new(EngineOptions {
+            root: "not/absolute".into(),
+            run_dir: "not/absolute".into(),
+            monitor: "/no/such/program".into(),
+        });
+        for _ in 0..2 {
+            let why = engine.check().await.unwrap_err();
+            assert!(matches!(why, CriError::Unavailable(_)), "{why}");
+        }
+        let id = Uuid::new_v4();
+        for result in [
+            engine.list().await.map(drop),
+            engine.start(id).await,
+            engine.stop(id, Duration::ZERO).await,
+            engine.remove(id, true).await,
+            engine.logs(id, &LogOptions::default()).await.map(drop),
+        ] {
+            assert!(
+                matches!(result, Err(CriError::Unavailable(_))),
+                "{result:?}"
+            );
+        }
+        assert!(!Path::new("not").exists());
+    }
+}
