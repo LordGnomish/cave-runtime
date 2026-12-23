@@ -180,8 +180,8 @@ mapped port with the same number. The bit `0x4000` of the packet mark means "lea
 with the address of the node", as with kube-proxy; it is gone when the packet
 leaves.
 
-Every change is one transaction: a packet sees the rules before or after it.
-Open connections stay with their endpoint. Every 10 seconds the program looks
+Every change is one transaction and touches only what is different, also after a
+restart. Open connections stay with their endpoint. Every 10 seconds the program looks
 whether its chains are still what they were and loads everything again if not,
 for example after `nft flush ruleset`.
 
@@ -189,8 +189,8 @@ The table stays when the program stops, so services go on working over a
 restart. `clean_up` removes it, and so does a stop with `remove_at_stop`. A lock
 (`/run/cave-services.lock`) keeps a second program from changing the same table.
 
-With a thousand services, loading everything took a quarter of a second and one
-change less than a twentieth, on a machine with four cores.
+With a thousand services, the start took half a second and one change less than
+a twentieth, on a machine with four cores.
 
 ### Next to a firewall
 

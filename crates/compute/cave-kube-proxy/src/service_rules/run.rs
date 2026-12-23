@@ -246,11 +246,26 @@ impl Keeper<'_> {
         Ok(())
     }
 
+    /// Whether there was a table and it is up to date now.
+    async fn change_what_is_there(&mut self, new: &Table) -> bool {
+        let Some(json) = self.nft.table(&self.config.table).await else {
+            return false;
+        };
+        let old = Table::read(&json);
+        if let Err(error) = self.nft.load(&new.instead_of(&old, self.config)).await {
+            warn!(%error, "replacing the whole table");
+            return false;
+        }
+        self.left_over = new.left_over(&old);
+        true
+    }
+
     async fn load(&mut self, new: &Table) -> Result<String, Error> {
         self.left_over.clear();
         let start = Instant::now();
-        let clients = self.nft.clients(&self.config.table).await;
-        self.nft.load(&new.whole(self.config, &clients)).await?;
+        if !self.change_what_is_there(new).await {
+            self.nft.load(&new.whole(self.config)).await?;
+        }
         info!(took = ?start.elapsed(), "loaded the rules for services");
         let fixed = self.fixed_chains().await?;
         // Somebody can change them before they are listed. What is remembered

@@ -8,7 +8,6 @@
 //! middle of a change, the next one waits for the end of the program.
 
 use super::ServiceRulesError as Error;
-use super::table::Client;
 use rustix::fs::{FlockOperation, MemfdFlags, flock, memfd_create};
 use std::fs::File;
 use std::io::{Seek, Write};
@@ -124,41 +123,12 @@ impl Nft {
         Ok(text)
     }
 
-    /// The clients that belong to endpoints, from the sets of the table. None
-    /// when there is no table yet.
-    pub(super) async fn clients(&self, table: &str) -> Vec<Client> {
-        let args = ["-j", "list", "sets", "table", "inet", table];
-        let Ok(output) = self.run(&args, "", Stdio::piped()).await else {
-            return Vec::new();
-        };
-        read_clients(&output.stdout)
+    /// The table as JSON. Nothing when there is none.
+    pub(super) async fn table(&self, table: &str) -> Option<Vec<u8>> {
+        let args = ["-j", "list", "table", "inet", table];
+        let output = self.run(&args, "", Stdio::piped()).await.ok()?;
+        Some(output.stdout)
     }
-}
-
-fn read_clients(json: &[u8]) -> Vec<Client> {
-    let answer: serde_json::Value = serde_json::from_slice(json).unwrap_or_default();
-    let mut clients = Vec::new();
-    for set in answer["nftables"].as_array().into_iter().flatten() {
-        let set = &set["set"];
-        let Some(name) = set["name"].as_str() else {
-            continue;
-        };
-        for element in set["elem"].as_array().into_iter().flatten() {
-            let element = &element["elem"];
-            let ip = element["val"].as_str().and_then(|ip| ip.parse().ok());
-            let time = |name: &str| element[name].as_u64();
-            if let (Some(ip), Some(timeout), Some(expires)) = (ip, time("timeout"), time("expires"))
-            {
-                clients.push(Client {
-                    set: name.into(),
-                    ip,
-                    timeout,
-                    expires,
-                });
-            }
-        }
-    }
-    clients
 }
 
 /// What `nft` said, in one line, with the start of the line it said it about.
@@ -191,20 +161,5 @@ mod tests {
             "/dev/stdin:2:21-28: Error: No such file or directory in `add rule inet x y accept`"
         );
         assert_eq!(explain("", ""), "no reason given");
-    }
-
-    #[test]
-    fn clients_are_read_from_the_sets() {
-        let json = br#"{"nftables": [{"metainfo": {}}, {"set": {"name": "cluster_ips4",
-            "elem": ["192.0.2.1"]}}, {"set": {"name": "to4/a", "elem": [
-            {"elem": {"val": "192.0.2.9", "timeout": 100, "expires": 99}}]}}]}"#;
-        let client = Client {
-            set: "to4/a".into(),
-            ip: "192.0.2.9".parse().unwrap(),
-            timeout: 100,
-            expires: 99,
-        };
-        assert_eq!(read_clients(json), [client]);
-        assert!(read_clients(b"x").is_empty());
     }
 }

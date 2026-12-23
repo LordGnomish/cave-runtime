@@ -356,3 +356,118 @@ impl Front<'_> {
 fn goto(chain: &str) -> Option<String> {
     Some(format!("goto {chain}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use k8s_openapi::api::core::v1 as core;
+    use k8s_openapi::api::discovery::v1::EndpointSlice;
+    use serde_json::{Value, json};
+
+    fn script(services: Value, slices: Value) -> String {
+        let mut cluster = Cluster::default();
+        cluster.replace::<core::Service>(serde_json::from_value(services).unwrap());
+        cluster.replace::<EndpointSlice>(serde_json::from_value(slices).unwrap());
+        let config = ServiceRulesConfig::new("node-a");
+        plan(&cluster, &config).table.whole(&config)
+    }
+
+    fn service(name: &str, spec: Value) -> Value {
+        json!({ "metadata": { "namespace": "shop", "name": name }, "spec": spec })
+    }
+
+    fn slice(kind: &str, ips: &[&str]) -> Value {
+        let ip = |ip: &&str| json!({ "addresses": [ip], "nodeName": "node-b" });
+        let labels = json!({ "kubernetes.io/service-name": "web" });
+        json!({
+            "metadata": { "namespace": "shop", "name": kind, "labels": labels },
+            "addressType": kind, "ports": [{ "name": "http", "port": 8080 }],
+            "endpoints": ips.iter().map(ip).collect::<Vec<_>>(),
+        })
+    }
+
+    #[test]
+    fn each_family_has_its_own_rules() {
+        let spec = json!({
+            "clusterIP": "192.0.2.1", "clusterIPs": ["192.0.2.1", "2001:db8::1"],
+            "ports": [{ "name": "http", "port": 80 }],
+        });
+        let slices = json!([
+            slice("IPv4", &["198.51.100.1"]),
+            slice("IPv6", &["2001:db8:2::1", "2001:db8:2::2"]),
+        ]);
+        let text = script(json!([service("web", spec)]), slices);
+        for line in [
+            "add rule inet cave_services all4/shop/web/tcp/80 \
+             meta l4proto tcp dnat ip to 198.51.100.1:8080",
+            "add rule inet cave_services all6/shop/web/tcp/80 \
+             meta l4proto tcp dnat ip6 to numgen random mod 2 \
+             map { 0 : 2001:db8:2::1 . 8080, 1 : 2001:db8:2::2 . 8080 }",
+            "add element inet cave_services services6 \
+             { 2001:db8::1 . tcp . 80 : goto all6/shop/web/tcp/80 }",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_kubernetes_does_not_allow_is_left_out() {
+        let spec = json!({ "clusterIP": "192.0.2.7", "ports": [{ "port": 80 }] });
+        for name in ["web } }", "web\nflush ruleset", "Web", ""] {
+            let text = script(json!([service(name, spec.clone())]), json!([]));
+            assert!(!text.contains("192.0.2.7"), "{name:?}: {text}");
+        }
+        let text = script(json!([service("web", spec)]), json!([]));
+        assert!(
+            text.contains("192.0.2.7 . tcp . 80 : goto refuse"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn networks_that_overlap_are_joined() {
+        let nets: Vec<IpNet> = [
+            "192.0.2.0/25",
+            "192.0.2.128/25",
+            "192.0.2.5/32",
+            "2001:db8::/32",
+        ]
+        .map(|n| n.parse().unwrap())
+        .into();
+        assert_eq!(networks(&nets, true).unwrap(), "{ 192.0.2.0/24 }");
+        assert_eq!(networks(&nets, false).unwrap(), "{ 2001:db8::/32 }");
+        assert_eq!(networks(&nets[..3], false), None);
+    }
+
+    #[test]
+    fn limits_of_a_balancer() {
+        let text = |ranges: Value| {
+            let mut service = service(
+                "web",
+                json!({
+                    "type": "LoadBalancer", "clusterIP": "192.0.2.1",
+                    "loadBalancerSourceRanges": ranges,
+                    "ports": [{ "name": "http", "port": 80 }],
+                }),
+            );
+            let ingress = json!([{ "ip": "203.0.113.5" }]);
+            service["status"] = json!({ "loadBalancer": { "ingress": ingress } });
+            script(json!([service]), json!([slice("IPv4", &["198.51.100.1"])]))
+        };
+        let from = "add rule inet cave_services from4/shop/web/tcp/80";
+        let some = text(json!([" 192.0.2.0/24", "2001:db8::/32"]));
+        assert!(some.contains(&format!(
+            "{from} ip saddr {{ 192.0.2.0/24 }} accept\n{from} drop"
+        )));
+        // None that can be read: nobody, and not everybody.
+        let none = text(json!(["192.0.2.0"]));
+        assert!(
+            none.contains(&format!("{from} drop")) && !none.contains(" saddr {"),
+            "{none}"
+        );
+        // Only for the other family, or no limits.
+        for ranges in [json!(["2001:db8::/32"]), json!([])] {
+            assert!(!text(ranges).contains(from));
+        }
+    }
+}
