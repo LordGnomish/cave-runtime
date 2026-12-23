@@ -1,8 +1,11 @@
 # CAVE Unified Runtime — Configuration
 # Profile: local (dev)
+#
+# `cave-runtime` does not read this file yet: --bind and --port, or CAVE_BIND,
+# say where it listens.
 
 server:
-  host: "0.0.0.0"
+  host: "127.0.0.1"
   port: 8080
   metrics_port: 9090
 

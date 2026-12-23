@@ -9,9 +9,9 @@
 //! whose session it does not hold, which is the case for every refresh
 //! token of the fixtures.
 //!
-//! The tokens under the module's signing secret (`fixtures::realm_access()`
-//! and the other `realm_*` functions) are not stored: the fixtures put them
-//! together, always to the same text.
+//! They are signed with the key of the process, as the session tokens are
+//! (`fixtures::realm_access()` and the other `realm_*` functions put some
+//! together), and neither is taken for the other.
 
 use axum::http::StatusCode;
 use cave_auth::keycloak::client::{ClientStore, CreateClientRequest};
@@ -29,6 +29,7 @@ const USERINFO: &str = "/realms/myrealm/protocol/openid-connect/userinfo";
 /// A service with the realm `myrealm`, one user and one confidential
 /// client.
 async fn service() -> KeycloakTokenService {
+    crate::environment();
     let realms = RealmStore::new();
     realms
         .create(RealmRequest {
@@ -141,6 +142,7 @@ async fn access_tokens_that_are_not_read() {
         fixtures::realm_access_other_audience(),
         // A refresh token has no `aud` and is not an access token.
         fixtures::realm_refresh(),
+        // Neither is a session token, which has the same key.
         fixtures::SESSION,
         "not-a-token",
     ];
@@ -204,6 +206,7 @@ async fn refresh_tokens_that_are_not_accepted() {
         fixtures::realm_refresh_expired(),
         // An access token carries an audience and is not a refresh token.
         fixtures::realm_access(),
+        fixtures::SESSION,
         "not-a-token",
     ];
     let service = service().await;

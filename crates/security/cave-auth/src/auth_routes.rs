@@ -7,6 +7,7 @@
 //! - `/api/auth/token` — dev-only endpoint to create test JWTs
 
 use crate::jwt_middleware::JwtClaims;
+use crate::signing_key;
 use axum::{
     Router,
     extract::Json,
@@ -15,7 +16,6 @@ use axum::{
     routing::{get, post},
 };
 use chrono::Utc;
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -61,10 +61,6 @@ pub async fn create_token(
         ));
     }
 
-    // Get JWT secret from env (required)
-    let secret = std::env::var("CAVE_JWT_SECRET")
-        .expect("CAVE_JWT_SECRET must be set (use any string for dev)");
-
     // Create claims
     let exp = (Utc::now().timestamp() + 3600) as usize; // 1 hour expiry
     let claims = JwtClaims {
@@ -74,13 +70,10 @@ pub async fn create_token(
         exp,
     };
 
-    // Encode JWT
-    let key = EncodingKey::from_secret(secret.as_bytes());
-
-    let token = match encode(&Header::new(Algorithm::HS256), &claims, &key) {
+    let token = match signing_key::current().and_then(|key| key.sign(&claims)) {
         Ok(t) => t,
         Err(e) => {
-            tracing::error!(error = %e, "Failed to encode JWT");
+            tracing::error!(error = %e, "Failed to create a token");
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": "Failed to create token" })),
