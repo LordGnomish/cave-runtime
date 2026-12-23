@@ -2,14 +2,34 @@
 // Copyright 2026 Cave Runtime contributors
 //! OCI registry client — pulls manifests and blobs from container registries.
 //!
-//! Implements the Docker Registry HTTP API v2 for image pulling.
+//! Implements the pull part of the OCI distribution specification (the
+//! Docker Registry HTTP API v2):
+//!
+//! - a tag or digest leads to a manifest, or to an index and through it to
+//!   the manifest for this computer ([`crate::manifest_list`]);
+//! - everything that is reached through a digest has to have that digest,
+//!   and everything has a size that is not exceeded: a registry is not
+//!   trusted to send what it promised, or to stop;
+//! - blobs go to the disk while they are read and enter the cache when they
+//!   are complete;
+//! - a registry that wants a token says where to get one
+//!   ([`BearerChallenge`]). Credentials are sent to that service and to the
+//!   registry they are for. A request that is redirected to another server
+//!   carries neither them nor the token.
+//!
+//! A registry on this computer (`localhost`, `127.0.0.0/8`, `[::1]`) is
+//! asked over plain HTTP, every other one over HTTPS.
 
+use crate::auth::{AuthScheme, CredentialStore};
 use crate::content::digest::{Digest, DigestAlgorithm};
 use crate::content::writer::Hasher;
-use crate::error::{CriError, CriResult};
+use crate::error::{error_chain, CriError, CriResult};
+use crate::manifest_list::{ManifestList, Platform};
 use crate::models::{ImageConfig, ImageReference, OciDescriptor, OciImage, OciLayer, OciManifest};
 use chrono::{DateTime, Duration, Utc};
-use reqwest::Client;
+use reqwest::header::{HeaderMap, ACCEPT, AUTHORIZATION, WWW_AUTHENTICATE};
+use reqwest::{redirect, Client, Response, StatusCode, Url};
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -262,141 +282,231 @@ fn digest_of_file(path: &Path, algorithm: DigestAlgorithm) -> std::io::Result<Di
     }
 }
 
-/// Add the blob `digest` with the content `data` to the cache directory
-/// `blob_dir` and return its path.
-///
-/// `data` is verified against the digest first. It is then written to a new
-/// file next to the cache entry and renamed over it, so the entry either
-/// stays what it was or becomes the complete, verified blob.
-fn store_blob(blob_dir: &Path, digest: &Digest, data: &[u8]) -> CriResult<PathBuf> {
-    let actual = Digest::compute(digest.algorithm(), data);
-    if actual != *digest {
-        return Err(CriError::Registry(format!(
-            "digest mismatch: expected {}, got {}",
-            digest, actual
-        )));
-    }
-
-    let name = blob_file_name(digest);
-    let blob_path = blob_dir.join(&name);
-    // Not a name `blob_file_name` produces, and unique per attempt.
-    let tmp_path = blob_dir.join(format!(".{}.{}.tmp", name, uuid::Uuid::new_v4().simple()));
-
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .and_then(|mut file| file.write_all(data))
-        .and_then(|()| std::fs::rename(&tmp_path, &blob_path));
-    if let Err(e) = written {
-        std::fs::remove_file(&tmp_path).ok();
-        return Err(CriError::Registry(format!("blob write failed: {}", e)));
-    }
-
-    Ok(blob_path)
+/// A blob on its way into the cache: a new file next to the entry, which
+/// takes the place of the entry when it is complete. Dropped before that,
+/// it leaves nothing behind.
+struct IncomingBlob {
+    digest: Digest,
+    size: u64,
+    hasher: Hasher,
+    file: std::fs::File,
+    path: PathBuf,
+    entry: PathBuf,
+    written: u64,
+    complete: bool,
 }
+
+impl IncomingBlob {
+    fn create(blob_dir: &Path, digest: &Digest, size: u64) -> CriResult<Self> {
+        let name = blob_file_name(digest);
+        // Not a name `blob_file_name` produces, and unique per attempt.
+        let path = blob_dir.join(format!(".{}.{}.tmp", name, uuid::Uuid::new_v4().simple()));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(write_failed)?;
+        Ok(Self {
+            digest: digest.clone(),
+            size,
+            hasher: Hasher::new(digest.algorithm()),
+            file,
+            path,
+            entry: blob_dir.join(name),
+            written: 0,
+            complete: false,
+        })
+    }
+
+    fn write(&mut self, data: &[u8]) -> CriResult<()> {
+        self.file.write_all(data).map_err(write_failed)?;
+        self.hasher.update(data);
+        self.written += data.len() as u64;
+        Ok(())
+    }
+
+    /// Compare size and digest and move the file to its place.
+    fn finish(mut self) -> CriResult<PathBuf> {
+        if self.written < self.size {
+            return Err(CriError::Registry(format!(
+                "the blob {} ended after {} of {} bytes",
+                self.digest, self.written, self.size
+            )));
+        }
+        let hasher = std::mem::replace(&mut self.hasher, Hasher::new(self.digest.algorithm()));
+        let actual = hasher.finalize(self.digest.algorithm());
+        if actual != self.digest {
+            return Err(digest_mismatch(&self.digest, &actual));
+        }
+        std::fs::rename(&self.path, &self.entry).map_err(write_failed)?;
+        self.complete = true;
+        Ok(self.entry.clone())
+    }
+}
+
+impl Drop for IncomingBlob {
+    fn drop(&mut self) {
+        if !self.complete {
+            std::fs::remove_file(&self.path).ok();
+        }
+    }
+}
+
+fn write_failed(e: std::io::Error) -> CriError {
+    CriError::Registry(format!("blob write failed: {}", e))
+}
+
+fn digest_mismatch(expected: &Digest, actual: &Digest) -> CriError {
+    CriError::Registry(format!(
+        "digest mismatch: expected {}, got {}",
+        expected, actual
+    ))
+}
+
+/// What a pull may take up at most.
+#[derive(Debug, Clone)]
+pub struct PullLimits {
+    /// A manifest or index. 4 MiB is what registries accept.
+    pub manifest_bytes: u64,
+    /// The configuration of an image.
+    pub config_bytes: u64,
+    /// One layer, as it is transferred.
+    pub layer_bytes: u64,
+    /// Layers of one image.
+    pub layers: usize,
+}
+
+impl Default for PullLimits {
+    fn default() -> Self {
+        Self {
+            manifest_bytes: 4 * 1024 * 1024,
+            config_bytes: 8 * 1024 * 1024,
+            layer_bytes: 32 * 1024 * 1024 * 1024,
+            layers: 500,
+        }
+    }
+}
+
+/// The answer of a token service, or an error text.
+const SHORT_ANSWER_BYTES: u64 = 256 * 1024;
+/// How many indexes may lead to each other.
+const MAX_INDEX_DEPTH: usize = 4;
+const MAX_REDIRECTS: usize = 5;
+/// How much of a blob is collected before it is written.
+const WRITE_BYTES: usize = 256 * 1024;
+
+const MANIFEST_TYPES: &str = "application/vnd.oci.image.index.v1+json, \
+     application/vnd.docker.distribution.manifest.list.v2+json, \
+     application/vnd.oci.image.manifest.v1+json, \
+     application/vnd.docker.distribution.manifest.v2+json";
+const CONFIG_TYPES: [&str; 2] = [
+    "application/vnd.oci.image.config.v1+json",
+    "application/vnd.docker.container.image.v1+json",
+];
+/// Layers this crate can unpack; how one is compressed is seen from its
+/// first bytes.
+const LAYER_TYPES: [&str; 9] = [
+    "application/vnd.oci.image.layer.v1.tar",
+    "application/vnd.oci.image.layer.v1.tar+gzip",
+    "application/vnd.oci.image.layer.v1.tar+zstd",
+    "application/vnd.oci.image.layer.nondistributable.v1.tar",
+    "application/vnd.oci.image.layer.nondistributable.v1.tar+gzip",
+    "application/vnd.oci.image.layer.nondistributable.v1.tar+zstd",
+    "application/vnd.docker.image.rootfs.diff.tar",
+    "application/vnd.docker.image.rootfs.diff.tar.gzip",
+    "application/vnd.docker.image.rootfs.foreign.diff.tar.gzip",
+];
 
 /// Registry client for pulling OCI images.
 pub struct RegistryClient {
     client: Client,
+    /// For registries on this computer: they are not behind a proxy.
+    local_client: Client,
     cache_dir: PathBuf,
+    limits: PullLimits,
 }
 
 impl RegistryClient {
     pub fn new(cache_dir: PathBuf) -> Self {
+        Self::with_limits(cache_dir, PullLimits::default())
+    }
+
+    pub fn with_limits(cache_dir: PathBuf, limits: PullLimits) -> Self {
+        let builder = || {
+            Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(30))
+                // Between two pieces of an answer, not for all of it.
+                .read_timeout(std::time::Duration::from_secs(60))
+                .redirect(redirects())
+        };
+        // As `Client::new`, which cannot go on without TLS either.
+        let build = |b: reqwest::ClientBuilder| b.build().expect("the HTTP client can be set up");
         Self {
-            client: Client::new(),
+            client: build(builder()),
+            local_client: build(builder().no_proxy()),
             cache_dir,
+            limits,
         }
     }
 
-    /// Pull a manifest from a registry.
+    /// Pull the manifest of an image for this computer.
     pub async fn pull_manifest(&self, image_ref: &ImageReference) -> CriResult<OciManifest> {
-        let tag = image_ref.tag.as_deref().unwrap_or("latest");
-        let url = format!(
-            "https://{}/v2/{}/manifests/{}",
-            image_ref.registry, image_ref.repository, tag
-        );
-
-        let resp = self
-            .client
-            .get(&url)
-            .header("Accept", "application/vnd.oci.image.manifest.v1+json")
-            .header(
-                "Accept",
-                "application/vnd.docker.distribution.manifest.v2+json",
-            )
-            .send()
-            .await
-            .map_err(|e| CriError::Registry(format!("manifest fetch failed: {}", e)))?;
-
-        if !resp.status().is_success() {
-            // Try with auth token
-            return self.pull_manifest_with_auth(image_ref, tag).await;
-        }
-
-        resp.json::<OciManifest>()
-            .await
-            .map_err(|e| CriError::Registry(format!("manifest parse failed: {}", e)))
+        let session = Session::new(self, image_ref, AuthScheme::None)?;
+        let (manifest, _) = self.manifest_for_this_computer(&session, image_ref).await?;
+        Ok(manifest)
     }
 
-    async fn pull_manifest_with_auth(
+    /// Follow the reference to the manifest for this computer. Returns the
+    /// digest of what the reference itself names as well.
+    async fn manifest_for_this_computer(
         &self,
+        session: &Session<'_>,
         image_ref: &ImageReference,
-        tag: &str,
-    ) -> CriResult<OciManifest> {
-        let token = self.get_auth_token(image_ref).await?;
-        let url = format!(
-            "https://{}/v2/{}/manifests/{}",
-            image_ref.registry, image_ref.repository, tag
-        );
-
-        let resp = self
-            .client
-            .get(&url)
-            .header("Accept", "application/vnd.oci.image.manifest.v1+json")
-            .header(
-                "Accept",
-                "application/vnd.docker.distribution.manifest.v2+json",
-            )
-            .header("Authorization", format!("Bearer {}", token))
-            .send()
-            .await
-            .map_err(|e| CriError::Registry(format!("manifest fetch with auth failed: {}", e)))?;
-
-        if !resp.status().is_success() {
-            return Err(CriError::Registry(format!(
-                "manifest fetch returned {}",
-                resp.status()
-            )));
+    ) -> CriResult<(OciManifest, Digest)> {
+        let platform = Platform::for_containers();
+        let mut expected = match &image_ref.digest {
+            Some(digest) => Some(parse_blob_digest(digest)?),
+            None => None,
+        };
+        let mut named = None;
+        for _ in 0..=MAX_INDEX_DEPTH {
+            let name = match &expected {
+                Some(digest) => digest.to_string(),
+                None => image_ref.tag.clone().unwrap_or_else(|| "latest".into()),
+            };
+            let body = session.manifest(&name, self.limits.manifest_bytes).await?;
+            let algorithm = expected
+                .as_ref()
+                .map_or(DigestAlgorithm::Sha256, Digest::algorithm);
+            let digest = Digest::compute(algorithm, &body);
+            if let Some(expected) = expected.as_ref().filter(|e| **e != digest) {
+                return Err(digest_mismatch(expected, &digest));
+            }
+            let named = named.get_or_insert(digest).clone();
+            match read_document(&body)? {
+                Document::Manifest(manifest) => return Ok((manifest, named)),
+                Document::Index(index) => {
+                    let entry = index.select(&platform).ok_or_else(|| {
+                        let there: Vec<String> =
+                            index.platforms().iter().map(|p| p.to_string()).collect();
+                        CriError::Registry(format!(
+                            "{} has no image for {platform}; it has {}",
+                            image_ref.full_reference(),
+                            if there.is_empty() {
+                                "none at all".into()
+                            } else {
+                                there.join(", ")
+                            }
+                        ))
+                    })?;
+                    expected = Some(parse_blob_digest(&entry.digest)?);
+                }
+            }
         }
-
-        resp.json::<OciManifest>()
-            .await
-            .map_err(|e| CriError::Registry(format!("manifest parse failed: {}", e)))
-    }
-
-    /// Get a Bearer token for a registry (Docker Hub token flow).
-    async fn get_auth_token(&self, image_ref: &ImageReference) -> CriResult<String> {
-        let url = format!(
-            "https://auth.docker.io/token?service=registry.docker.io&scope=repository:{}:pull",
-            image_ref.repository
-        );
-
-        let resp: serde_json::Value = self
-            .client
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| CriError::Registry(format!("auth request failed: {}", e)))?
-            .json()
-            .await
-            .map_err(|e| CriError::Registry(format!("auth parse failed: {}", e)))?;
-
-        resp.get("token")
-            .and_then(|t| t.as_str())
-            .map(|s| s.to_string())
-            .ok_or_else(|| CriError::Registry("no token in auth response".into()))
+        Err(CriError::Registry(format!(
+            "{}: more than {MAX_INDEX_DEPTH} indexes lead to each other",
+            image_ref.full_reference()
+        )))
     }
 
     /// Pull a blob (image layer) by digest and save to cache.
@@ -418,6 +528,11 @@ impl RegistryClient {
         image_ref: &ImageReference,
         descriptor: &OciDescriptor,
     ) -> CriResult<PathBuf> {
+        let session = Session::new(self, image_ref, AuthScheme::None)?;
+        self.blob(&session, descriptor).await
+    }
+
+    async fn blob(&self, session: &Session<'_>, descriptor: &OciDescriptor) -> CriResult<PathBuf> {
         let digest = parse_blob_digest(&descriptor.digest)?;
 
         let blob_dir = self.cache_dir.join("blobs");
@@ -429,9 +544,7 @@ impl RegistryClient {
         // big, so it does not run on the async worker.
         let cached = {
             let (path, digest) = (blob_path.clone(), digest.clone());
-            tokio::task::spawn_blocking(move || cached_blob_state(&path, &digest))
-                .await
-                .map_err(|e| CriError::Registry(format!("blob cache check failed: {}", e)))?
+            blocking(move || Ok(cached_blob_state(&path, &digest))).await?
         };
         match cached {
             CachedBlob::Intact => {
@@ -448,24 +561,42 @@ impl RegistryClient {
             CachedBlob::Missing => {}
         }
 
-        let url = format!(
-            "https://{}/v2/{}/blobs/{}",
-            image_ref.registry, image_ref.repository, digest
-        );
-
-        let resp = self
-            .client
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| CriError::Registry(format!("blob fetch failed: {}", e)))?;
-
-        let data = resp
-            .bytes()
-            .await
-            .map_err(|e| CriError::Registry(format!("blob download failed: {}", e)))?;
-
-        store_blob(&blob_dir, &digest, &data)
+        let size = descriptor.size;
+        let mut response = session.get(&format!("blobs/{digest}"), None).await?;
+        if let Some(length) = response.content_length().filter(|length| *length != size) {
+            return Err(size_mismatch(&digest, length, size));
+        }
+        let mut incoming = {
+            let digest = digest.clone();
+            blocking(move || IncomingBlob::create(&blob_dir, &digest, size)).await?
+        };
+        let mut collected: Vec<u8> = Vec::with_capacity(WRITE_BYTES);
+        let mut received = 0u64;
+        loop {
+            let chunk = response.chunk().await.map_err(|e| {
+                let why = error_chain(&e.without_url());
+                CriError::Registry(format!("blob download failed: {why}"))
+            })?;
+            let at_the_end = chunk.is_none();
+            if let Some(chunk) = chunk {
+                received += chunk.len() as u64;
+                if received > size {
+                    return Err(size_mismatch(&digest, received, size));
+                }
+                collected.extend_from_slice(&chunk);
+            }
+            if collected.len() >= WRITE_BYTES || at_the_end {
+                let data = std::mem::take(&mut collected);
+                incoming = blocking(move || {
+                    incoming.write(&data)?;
+                    Ok(incoming)
+                })
+                .await?;
+            }
+            if at_the_end {
+                return blocking(move || incoming.finish()).await;
+            }
+        }
     }
 
     /// Compute the expected cache path for a blob digest (used by tests).
@@ -478,40 +609,450 @@ impl RegistryClient {
         self.cache_dir.join("blobs").join(digest.replace(':', "_"))
     }
 
-    /// Pull a complete image (manifest + all layers).
-    #[allow(dead_code)]
+    /// Pull a complete image for this computer: manifest, configuration and
+    /// all layers. Without credentials: only what the registry gives to
+    /// anybody.
     pub async fn pull_image(&self, reference: &str) -> CriResult<OciImage> {
-        let image_ref = ImageReference::parse(reference);
-        tracing::info!("pulling image: {}", image_ref.full_reference());
+        self.pull_image_as(reference, &AuthScheme::None).await
+    }
 
-        let manifest = self.pull_manifest(&image_ref).await?;
+    /// [`RegistryClient::pull_image`] with the credentials that `store` has
+    /// for the registry of `reference`, and no others.
+    pub async fn pull_image_with(
+        &self,
+        reference: &str,
+        store: &CredentialStore,
+    ) -> CriResult<OciImage> {
+        let image_ref = ImageReference::parse_checked(reference)?;
+        self.pull_image_as(reference, &store.get(&image_ref.registry))
+            .await
+    }
+
+    /// [`RegistryClient::pull_image`] with `credentials`, which have to be
+    /// those for the registry of `reference`.
+    pub async fn pull_image_as(
+        &self,
+        reference: &str,
+        credentials: &AuthScheme,
+    ) -> CriResult<OciImage> {
+        let image_ref = ImageReference::parse_checked(reference)?;
+        tracing::info!("pulling image: {}", image_ref.full_reference());
+        let session = Session::new(self, &image_ref, credentials.clone())?;
+
+        let (manifest, manifest_digest) = self
+            .manifest_for_this_computer(&session, &image_ref)
+            .await?;
+        self.check_manifest(&manifest)?;
+
+        let config_path = self.blob(&session, &manifest.config).await?;
+        let blob = std::fs::read(&config_path)
+            .map_err(|e| CriError::Image(format!("the image configuration is gone: {e}")))?;
+        let (config, platform) = ImageConfig::from_blob(&blob)?;
+        check_platform(&platform)?;
+        if config.diff_ids.len() != manifest.layers.len() {
+            return Err(CriError::Image(format!(
+                "the image has {} layers and {} diff_ids",
+                manifest.layers.len(),
+                config.diff_ids.len()
+            )));
+        }
 
         let mut layers = Vec::new();
-        let mut total_size: u64 = 0;
-
-        for layer_desc in &manifest.layers {
-            let local_path = self.pull_blob(&image_ref, layer_desc).await?;
-            total_size += layer_desc.size;
+        for descriptor in &manifest.layers {
+            let local_path = self.blob(&session, descriptor).await?;
             layers.push(OciLayer {
-                digest: layer_desc.digest.clone(),
-                size: layer_desc.size,
-                media_type: layer_desc.media_type.clone(),
+                digest: descriptor.digest.clone(),
+                size: descriptor.size,
+                media_type: descriptor.media_type.clone(),
                 local_path: Some(local_path),
             });
         }
 
-        // Pull config blob
-        let _config_path = self.pull_blob(&image_ref, &manifest.config).await?;
-
         Ok(OciImage {
             reference: reference.to_string(),
             digest: manifest.config.digest.clone(),
+            manifest_digest: Some(manifest_digest.to_string()),
+            size_bytes: layers.iter().map(|layer| layer.size).sum(),
             layers,
-            config: ImageConfig::default(), // TODO: parse from config blob
-            size_bytes: total_size,
+            config,
             pulled_at: Utc::now(),
         })
     }
+
+    /// Whether the manifest is one of a container image, within the limits.
+    fn check_manifest(&self, manifest: &OciManifest) -> CriResult<()> {
+        let refuse = |why: String| Err(CriError::Image(why));
+        if !CONFIG_TYPES.contains(&manifest.config.media_type.as_str()) {
+            return refuse(format!(
+                "not a container image: its configuration is of the type {:?}",
+                manifest.config.media_type
+            ));
+        }
+        if manifest.config.size > self.limits.config_bytes {
+            return refuse(format!(
+                "the image configuration has {} bytes, the limit is {}",
+                manifest.config.size, self.limits.config_bytes
+            ));
+        }
+        if manifest.layers.len() > self.limits.layers {
+            return refuse(format!(
+                "the image has {} layers, the limit is {}",
+                manifest.layers.len(),
+                self.limits.layers
+            ));
+        }
+        for layer in &manifest.layers {
+            if !LAYER_TYPES.contains(&layer.media_type.as_str()) {
+                return refuse(format!(
+                    "the image has a layer of the type {:?}, which cannot be unpacked",
+                    layer.media_type
+                ));
+            }
+            if layer.size > self.limits.layer_bytes {
+                return refuse(format!(
+                    "the image has a layer of {} bytes, the limit is {}",
+                    layer.size, self.limits.layer_bytes
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// An image that was reached without an index says only in its
+/// configuration which computers it is for.
+fn check_platform(platform: &Platform) -> CriResult<()> {
+    let here = Platform::for_containers();
+    let same = platform.architecture == here.architecture && platform.os == here.os;
+    if same || platform.architecture.is_empty() {
+        return Ok(());
+    }
+    Err(CriError::Image(format!(
+        "the image is for {platform}, this computer runs {here}"
+    )))
+}
+
+/// Run file work outside of the async workers.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> CriResult<T> + Send + 'static,
+) -> CriResult<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| CriError::Registry(format!("file work ended early: {e}")))?
+}
+
+fn size_mismatch(digest: &Digest, actual: u64, expected: u64) -> CriError {
+    CriError::Registry(if actual > expected {
+        format!("the blob {digest} is larger than the {expected} bytes of its descriptor")
+    } else {
+        format!("the blob {digest} ended after {actual} of {expected} bytes")
+    })
+}
+
+/// What a registry serves as a manifest.
+enum Document {
+    Manifest(OciManifest),
+    Index(ManifestList),
+}
+
+/// Read a manifest or an index. Which one it is follows from what is in it:
+/// `mediaType` is optional in both.
+fn read_document(body: &[u8]) -> CriResult<Document> {
+    #[derive(Deserialize)]
+    struct Shape {
+        #[serde(rename = "schemaVersion")]
+        schema_version: Option<u32>,
+        manifests: Option<serde::de::IgnoredAny>,
+        config: Option<serde::de::IgnoredAny>,
+        layers: Option<serde::de::IgnoredAny>,
+    }
+    let unreadable =
+        |e: serde_json::Error| CriError::Registry(format!("manifest parse failed: {}", e));
+    let shape: Shape = serde_json::from_slice(body).map_err(unreadable)?;
+    if shape.schema_version != Some(2) {
+        return Err(CriError::Registry(format!(
+            "a manifest of the version {:?} is not supported, only version 2",
+            shape.schema_version
+        )));
+    }
+    let is_manifest = shape.config.is_some() || shape.layers.is_some();
+    match (shape.manifests.is_some(), is_manifest) {
+        (true, true) => Err(CriError::Registry(
+            "the document is an index and a manifest at the same time".into(),
+        )),
+        (true, false) => serde_json::from_slice(body)
+            .map(Document::Index)
+            .map_err(unreadable),
+        (false, _) => serde_json::from_slice(body)
+            .map(Document::Manifest)
+            .map_err(unreadable),
+    }
+}
+
+/// Requests follow a redirect to another server. reqwest leaves
+/// `Authorization` out if host or port change; what is added here is that
+/// the way does not lead from HTTPS to HTTP, and ends.
+fn redirects() -> redirect::Policy {
+    redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() > MAX_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        let was_https = attempt
+            .previous()
+            .last()
+            .is_some_and(|url| url.scheme() == "https");
+        if was_https && attempt.url().scheme() != "https" {
+            return attempt.error("a redirect from https to http is not followed");
+        }
+        attempt.follow()
+    })
+}
+
+/// Whether `url` names this computer.
+fn is_local(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or("");
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// One pull: one repository of one registry, asked as one user. A token
+/// does not live longer than this.
+struct Session<'a> {
+    client: &'a RegistryClient,
+    /// `https://<host>/v2/<repository>/`
+    base: Url,
+    repository: String,
+    credentials: AuthScheme,
+    /// The value for `Authorization`, once the registry asked for one.
+    authorization: Mutex<Option<String>>,
+}
+
+impl<'a> Session<'a> {
+    fn new(
+        client: &'a RegistryClient,
+        image_ref: &ImageReference,
+        credentials: AuthScheme,
+    ) -> CriResult<Self> {
+        // Docker Hub is asked at another address than its name says.
+        let host = match image_ref.registry.as_str() {
+            "docker.io" | "index.docker.io" => "registry-1.docker.io",
+            other => other,
+        };
+        let address = |scheme: &str| {
+            Url::parse(&format!("{scheme}://{host}/v2/{}/", image_ref.repository)).map_err(|e| {
+                CriError::Registry(format!("{:?} is no registry: {e}", image_ref.registry))
+            })
+        };
+        let mut base = address("https")?;
+        if is_local(&base) {
+            base = address("http")?;
+        }
+        Ok(Self {
+            client,
+            base,
+            repository: image_ref.repository.clone(),
+            credentials,
+            authorization: Mutex::new(None),
+        })
+    }
+
+    fn http(&self, url: &Url) -> &Client {
+        if is_local(url) {
+            &self.client.local_client
+        } else {
+            &self.client.client
+        }
+    }
+
+    fn host(&self) -> &str {
+        self.base.host_str().unwrap_or("")
+    }
+
+    /// The manifest or index `name`, a tag or a digest.
+    async fn manifest(&self, name: &str, limit: u64) -> CriResult<Vec<u8>> {
+        let response = self
+            .get(&format!("manifests/{name}"), Some(MANIFEST_TYPES))
+            .await?;
+        read_at_most(response, limit, "the manifest").await
+    }
+
+    /// Ask the registry for `path` below the repository. If it wants to
+    /// know who asks, that is answered once.
+    async fn get(&self, path: &str, accept: Option<&str>) -> CriResult<Response> {
+        let url = self
+            .base
+            .join(path)
+            .map_err(|e| CriError::Registry(format!("{path:?} cannot be asked for: {e}")))?;
+        let mut answered = false;
+        loop {
+            let mut request = self.http(&url).get(url.clone());
+            if let Some(accept) = accept {
+                request = request.header(ACCEPT, accept);
+            }
+            let authorization = self.authorization.lock().unwrap().clone();
+            if let Some(value) = authorization {
+                request = request.header(AUTHORIZATION, value);
+            }
+            let response = request.send().await.map_err(|e| {
+                CriError::Registry(format!(
+                    "{} cannot be asked for {path}: {}",
+                    self.host(),
+                    error_chain(&e.without_url())
+                ))
+            })?;
+            let status = response.status();
+            if status.is_success() {
+                return Ok(response);
+            }
+            // Only the registry itself may ask: a server it redirected to
+            // must not learn the credentials.
+            let from_registry = response.url().origin() == self.base.origin();
+            if status == StatusCode::UNAUTHORIZED && from_registry && !answered {
+                let value = self.answer(response.headers()).await?;
+                *self.authorization.lock().unwrap() = Some(value);
+                answered = true;
+                continue;
+            }
+            return Err(self.refused(path, response).await);
+        }
+    }
+
+    /// The `Authorization` value for a registry that answered with
+    /// `WWW-Authenticate`.
+    async fn answer(&self, headers: &HeaderMap) -> CriResult<String> {
+        let mut wants_account = false;
+        for challenge in headers
+            .get_all(WWW_AUTHENTICATE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+        {
+            let scheme = challenge.split_whitespace().next().unwrap_or("");
+            if scheme.eq_ignore_ascii_case("bearer") {
+                return self.token(BearerChallenge::parse(challenge)?).await;
+            }
+            wants_account |= scheme.eq_ignore_ascii_case("basic");
+        }
+        if !wants_account {
+            return Err(CriError::Registry(format!(
+                "{} answered 401 and does not say how to sign in",
+                self.host()
+            )));
+        }
+        match self.credentials.account().map_err(CriError::Registry)? {
+            Some(account) => Ok(account),
+            None => Err(CriError::Registry(format!(
+                "{} asks for a user name and password, and there are none for it",
+                self.host()
+            ))),
+        }
+    }
+
+    /// Get a token from the service the registry named.
+    async fn token(&self, mut challenge: BearerChallenge) -> CriResult<String> {
+        if let Some(token) = self.credentials.ready_token() {
+            return Ok(format!("Bearer {token}"));
+        }
+        if challenge.scope.as_deref().unwrap_or("").is_empty() {
+            challenge.scope = Some(format!("repository:{}:pull", self.repository));
+        }
+        let url = Url::parse(&challenge.token_url()).map_err(|e| {
+            CriError::Registry(format!(
+                "{} names no usable token service: {e}",
+                self.host()
+            ))
+        })?;
+        // A registry on this computer may have its token service there too.
+        let allowed = url.scheme() == "https"
+            || (url.scheme() == "http" && is_local(&url) && is_local(&self.base));
+        if !allowed {
+            return Err(CriError::Registry(format!(
+                "{} names a token service without HTTPS",
+                self.host()
+            )));
+        }
+        let service = url.host_str().unwrap_or("").to_string();
+        let mut request = self.http(&url).get(url);
+        if let Some(account) = self.credentials.account().map_err(CriError::Registry)? {
+            request = request.header(AUTHORIZATION, account);
+        }
+        let response = request.send().await.map_err(|e| {
+            CriError::Registry(format!(
+                "the token service {service} cannot be asked: {}",
+                error_chain(&e.without_url())
+            ))
+        })?;
+        if !response.status().is_success() {
+            return Err(CriError::Registry(format!(
+                "the token service {service} answered {}",
+                response.status()
+            )));
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            token: Option<String>,
+            access_token: Option<String>,
+        }
+        let body = read_at_most(
+            response,
+            SHORT_ANSWER_BYTES,
+            "the answer of the token service",
+        );
+        let answer: Answer = serde_json::from_slice(&body.await?).map_err(|_| {
+            CriError::Registry(format!("the token service {service} answered no token"))
+        })?;
+        answer
+            .token
+            .or(answer.access_token)
+            .filter(|token| !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()))
+            .map(|token| format!("Bearer {token}"))
+            .ok_or_else(|| {
+                CriError::Registry(format!("the token service {service} answered no token"))
+            })
+    }
+
+    /// The error for an answer that is not what was asked for.
+    async fn refused(&self, path: &str, response: Response) -> CriError {
+        let status = response.status();
+        let mut text = format!("{} answered {status} for {path}", self.host());
+        #[derive(Deserialize)]
+        struct Errors {
+            errors: Vec<ErrorEntry>,
+        }
+        #[derive(Deserialize)]
+        struct ErrorEntry {
+            message: Option<String>,
+        }
+        let body = read_at_most(response, SHORT_ANSWER_BYTES, "the answer").await;
+        if let Ok(errors) = serde_json::from_slice::<Errors>(&body.unwrap_or_default()) {
+            for message in errors.errors.into_iter().filter_map(|e| e.message) {
+                let message: String = message.chars().filter(|c| !c.is_control()).collect();
+                text.push_str(&format!(": {message:.200}"));
+            }
+        }
+        CriError::Registry(text)
+    }
+}
+
+/// The body of `response`, which may have `limit` bytes.
+async fn read_at_most(mut response: Response, limit: u64, what: &str) -> CriResult<Vec<u8>> {
+    let too_large = || CriError::Registry(format!("{what} is larger than {limit} bytes"));
+    if response.content_length().is_some_and(|n| n > limit) {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| {
+        let why = error_chain(&e.without_url());
+        CriError::Registry(format!("{what} cannot be read: {why}"))
+    })? {
+        if (body.len() + chunk.len()) as u64 > limit {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 #[cfg(test)]
@@ -521,6 +1062,13 @@ mod tests {
 
     fn make_client(dir: &std::path::Path) -> RegistryClient {
         RegistryClient::new(dir.to_path_buf())
+    }
+
+    /// `data` takes the way of a download into the cache folder.
+    fn store_blob(blob_dir: &Path, digest: &Digest, data: &[u8]) -> CriResult<PathBuf> {
+        let mut incoming = IncomingBlob::create(blob_dir, digest, data.len() as u64)?;
+        incoming.write(data)?;
+        incoming.finish()
     }
 
     #[test]
@@ -757,6 +1305,7 @@ mod tests {
         let image = OciImage {
             reference: "nginx:latest".into(),
             digest: "sha256:abc".into(),
+            manifest_digest: None,
             layers: vec![],
             config: ImageConfig::default(),
             size_bytes: 0,

@@ -141,6 +141,39 @@ impl AuthScheme {
         }
     }
 
+    /// A token that is sent to the registry as it is.
+    pub(crate) fn ready_token(&self) -> Option<&str> {
+        match self {
+            AuthScheme::Bearer { token } => Some(token.as_str()),
+            AuthScheme::GcpGcr { access_token } => Some(access_token.as_str()),
+            _ => None,
+        }
+        .filter(|token| !token.is_empty())
+    }
+
+    /// The `Authorization` value with user name and password, `None` if
+    /// there are no credentials. Credentials that a cloud exchanges for a
+    /// password first are an error: that exchange is not done here, and a
+    /// pull without them would only fail later and say less.
+    pub(crate) fn account(&self) -> Result<Option<String>, String> {
+        match self {
+            AuthScheme::Basic { .. } | AuthScheme::Oauth2 { .. } => Ok(self.authorization_header()),
+            AuthScheme::AwsEcr { access_key_id, .. } if !access_key_id.is_empty() => Err(
+                "access keys of AWS are not exchanged for a registry password yet: \
+                 give the user name and password that `aws ecr get-login-password` stands for"
+                    .into(),
+            ),
+            AuthScheme::AzureAcr {
+                aad_access_token, ..
+            } if !aad_access_token.is_empty() => Err(
+                "a token of Azure is not exchanged for a registry token yet: \
+                 give a user name and password for the registry"
+                    .into(),
+            ),
+            _ => Ok(None),
+        }
+    }
+
     /// Build the URL the runtime should hit to exchange credentials for a
     /// short-lived registry token. `repo` is the repository being pulled
     /// (used for OAuth2 scope generation).

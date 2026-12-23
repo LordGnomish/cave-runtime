@@ -22,11 +22,26 @@ pub struct Platform {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
     /// Required minimum OS version (Windows-only in practice).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "os.version",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub os_version: Option<String>,
     /// Required OS feature flags.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "os.features", default, skip_serializing_if = "Vec::is_empty")]
     pub os_features: Vec<String>,
+}
+
+/// `os/architecture[/variant]`, as tools write it.
+impl std::fmt::Display for Platform {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.os, self.architecture)?;
+        match &self.variant {
+            Some(variant) => write!(f, "/{variant}"),
+            None => Ok(()),
+        }
+    }
 }
 
 impl Platform {
@@ -52,15 +67,128 @@ impl Platform {
             ..Default::default()
         }
     }
+    /// The platform of the computer this program runs on, with the names an
+    /// index uses.
     pub fn current_host() -> Self {
-        // Runtime-detected platform of the cave-cri process.
+        let cpuinfo = match std::env::consts::ARCH {
+            // The variant of a 32-bit arm computer is nowhere else.
+            "arm" => std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default(),
+            _ => String::new(),
+        };
+        Self::from_rust_names(
+            std::env::consts::ARCH,
+            std::env::consts::OS,
+            cfg!(target_endian = "little"),
+            &cpuinfo,
+        )
+    }
+
+    /// The platform of the images that containers on this computer are made
+    /// of: Linux, whatever this program runs on.
+    pub fn for_containers() -> Self {
         Self {
-            architecture: std::env::consts::ARCH.to_string(),
-            os: std::env::consts::OS.to_string(),
-            variant: None,
-            os_version: None,
-            os_features: vec![],
+            os: "linux".into(),
+            ..Self::current_host()
         }
+    }
+
+    /// From the names in `std::env::consts` to those of `GOARCH` and `GOOS`,
+    /// which is what an index uses (image-index.md, `platform`). `cpuinfo`
+    /// is the content of `/proc/cpuinfo` and only matters for `arm`.
+    fn from_rust_names(arch: &str, os: &str, little_endian: bool, cpuinfo: &str) -> Self {
+        let architecture = match (arch, little_endian) {
+            ("x86_64", _) => "amd64",
+            ("x86", _) => "386",
+            ("aarch64", _) => "arm64",
+            ("loongarch64", _) => "loong64",
+            ("powerpc64", true) => "ppc64le",
+            ("powerpc64", false) => "ppc64",
+            ("mips64", true) => "mips64le",
+            ("mips", true) => "mipsle",
+            (other, _) => other,
+        };
+        let variant = match architecture {
+            "arm64" => Some("v8".to_string()),
+            "arm" => Some(arm_variant(cpuinfo)),
+            _ => None,
+        };
+        Self {
+            architecture: architecture.into(),
+            os: if os == "macos" { "darwin" } else { os }.into(),
+            variant,
+            ..Default::default()
+        }
+    }
+
+    /// How well an image for `self` suits the computer `target`: the lower
+    /// the better, `None` if it does not run there.
+    ///
+    /// The variant is a requirement: a computer runs images for its own and
+    /// for older variants. A variant whose place in that order is not known
+    /// only suits a target that names it.
+    fn suits(&self, target: &Platform) -> Option<u32> {
+        if self.architecture.is_empty() && self.os.is_empty() {
+            // No platform, no requirements: the last choice.
+            return Some(u32::MAX);
+        }
+        if self.architecture != target.architecture || self.os != target.os {
+            return None;
+        }
+        let Some(offered) = self.variant.as_deref().filter(|v| !v.is_empty()) else {
+            // Usually built for the common variant, which is ARMv7 for
+            // `arm`: on an older one everything else is a better guess.
+            let old_arm = target.architecture == "arm" && target.generation() < Some(7);
+            return Some(if old_arm { 1000 } else { 1 });
+        };
+        if target.variant.as_deref() == Some(offered) {
+            return Some(0);
+        }
+        match (self.generation(), target.generation()) {
+            (Some(offered), Some(own)) if offered <= own => Some(2 * (own - offered)),
+            _ => None,
+        }
+    }
+
+    /// The place of the variant in the order of its architecture. Without a
+    /// variant it is the one every computer of the architecture has.
+    fn generation(&self) -> Option<u32> {
+        let variant = self.variant.as_deref().filter(|v| !v.is_empty());
+        let number = |v: &str| v.strip_prefix('v').unwrap_or(v).parse::<u32>().ok();
+        match (self.architecture.as_str(), variant) {
+            ("arm", None) => Some(6),
+            ("arm", Some(v)) => number(v).filter(|n| (5..=8).contains(n)),
+            ("arm64", None | Some("v8" | "8" | "v8.0")) => Some(8),
+            ("amd64", None) => Some(1),
+            ("amd64", Some(v)) => number(v).filter(|n| (1..=4).contains(n)),
+            ("ppc64le", None | Some("power8")) => Some(8),
+            ("riscv64", None | Some("rva20u64")) => Some(20),
+            _ => None,
+        }
+    }
+}
+
+/// The variant of a 32-bit arm computer from `/proc/cpuinfo`.
+///
+/// The kernel of an ARMv6 can say `CPU architecture: 7`; the model name is
+/// right then (containerd: `platforms/cpuinfo_linux.go`). If nothing is
+/// known, `v6` is the careful answer.
+fn arm_variant(cpuinfo: &str) -> String {
+    let field = |name: &str| {
+        cpuinfo.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            (key.trim().eq_ignore_ascii_case(name)).then(|| value.trim().to_string())
+        })
+    };
+    let v6_model = field("model name")
+        .is_some_and(|model| model.to_ascii_lowercase().starts_with("armv6-compatible"));
+    let version = field("CPU architecture").and_then(|v| {
+        let digits: String = v.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().ok()
+    });
+    match version {
+        Some(n @ (5 | 6 | 8)) => format!("v{n}"),
+        Some(7) if !v6_model => "v7".into(),
+        _ => "v6".into(),
     }
 }
 
@@ -71,6 +199,8 @@ pub struct ManifestListEntry {
     pub size: u64,
     #[serde(rename = "mediaType")]
     pub media_type: String,
+    /// Empty if the entry has none, which the specification allows.
+    #[serde(default)]
     pub platform: Platform,
 }
 
@@ -79,39 +209,24 @@ pub struct ManifestListEntry {
 pub struct ManifestList {
     #[serde(rename = "schemaVersion")]
     pub schema_version: u32,
-    #[serde(rename = "mediaType")]
+    /// Empty if the index does not say, which the specification allows.
+    #[serde(rename = "mediaType", default)]
     pub media_type: String,
     pub manifests: Vec<ManifestListEntry>,
 }
 
 impl ManifestList {
-    /// Pick the leaf manifest matching `target`. Matching rules mirror
-    /// containerd's `platforms.OnlyStrict` — require equal architecture
-    /// and os, prefer an exact variant, otherwise accept an entry with no
-    /// variant set.
+    /// The entry for the computer `target`: same architecture and system,
+    /// its own variant before older ones, and of several that suit it
+    /// equally the first (image-index.md, `platform`). An entry without a
+    /// platform is taken if there is no other. `None` means that no entry
+    /// runs on `target`.
     pub fn select(&self, target: &Platform) -> Option<&ManifestListEntry> {
-        let arch_match: Vec<&ManifestListEntry> = self
-            .manifests
+        self.manifests
             .iter()
-            .filter(|m| {
-                m.platform.architecture == target.architecture && m.platform.os == target.os
-            })
-            .collect();
-        // Exact variant first.
-        if let Some(target_variant) = target.variant.as_ref() {
-            if let Some(m) = arch_match
-                .iter()
-                .find(|m| m.platform.variant.as_ref() == Some(target_variant))
-            {
-                return Some(*m);
-            }
-        }
-        // Then entries with no variant.
-        if let Some(m) = arch_match.iter().find(|m| m.platform.variant.is_none()) {
-            return Some(*m);
-        }
-        // Last resort: any arch/os match.
-        arch_match.into_iter().next()
+            .filter_map(|m| Some((m.platform.suits(target)?, m)))
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, m)| m)
     }
 
     /// True if the list is a multi-arch image index (more than one entry).

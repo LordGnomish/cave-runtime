@@ -47,3 +47,16 @@ pub enum CriError {
 }
 
 pub type CriResult<T> = Result<T, CriError>;
+
+/// `err` followed by its sources. Libraries such as `tar` and `reqwest` put
+/// the reason of a failure into the source of the error they return.
+pub(crate) fn error_chain(err: &dyn std::error::Error) -> String {
+    let mut text = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}

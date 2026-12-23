@@ -2,9 +2,12 @@
 // Copyright 2026 Cave Runtime contributors
 //! Data models for the container runtime.
 
+use crate::content::digest::{Digest, DigestAlgorithm};
+use crate::error::{CriError, CriResult};
+use crate::manifest_list::Platform;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -151,8 +154,14 @@ pub struct SelinuxLabel {
 /// OCI image metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OciImage {
+    /// The reference it was pulled by.
     pub reference: String,
+    /// The digest of the configuration, which is the id of the image.
     pub digest: String,
+    /// The digest of the manifest or index the reference led to: what
+    /// `name@digest` names, and Kubernetes shows as `imageID`.
+    #[serde(default)]
+    pub manifest_digest: Option<String>,
     pub layers: Vec<OciLayer>,
     pub config: ImageConfig,
     pub size_bytes: u64,
@@ -167,15 +176,95 @@ pub struct OciLayer {
     pub local_path: Option<PathBuf>,
 }
 
+/// What an image says about running it (image-spec, config.md).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ImageConfig {
     pub entrypoint: Vec<String>,
     pub cmd: Vec<String>,
     pub env: HashMap<String, String>,
     pub working_dir: Option<String>,
+    /// `user`, `uid`, `user:group`, `uid:gid` and so on; the names are those
+    /// of the `/etc/passwd` and `/etc/group` in the image.
     pub user: Option<String>,
     pub exposed_ports: Vec<String>,
     pub labels: HashMap<String, String>,
+    /// The signal that asks a container of this image to end, such as
+    /// `SIGQUIT` or `SIGRTMIN+3`. `SIGTERM` if there is none.
+    #[serde(default)]
+    pub stop_signal: Option<String>,
+    /// Folders the image wants a volume for.
+    #[serde(default)]
+    pub volumes: Vec<String>,
+    /// The digests of the unpacked layers, base first.
+    #[serde(default)]
+    pub diff_ids: Vec<String>,
+}
+
+impl ImageConfig {
+    /// Read the configuration blob of an image. Returns the platform it is
+    /// for as well.
+    pub fn from_blob(blob: &[u8]) -> CriResult<(Self, Platform)> {
+        let file: ConfigFile = serde_json::from_slice(blob)
+            .map_err(|e| CriError::Image(format!("the image configuration cannot be read: {e}")))?;
+        let run = file.config.unwrap_or_default();
+        let text = |value: Option<String>| value.filter(|v| !v.is_empty());
+        let config = Self {
+            entrypoint: run.entrypoint.unwrap_or_default(),
+            cmd: run.cmd.unwrap_or_default(),
+            env: run
+                .env
+                .unwrap_or_default()
+                .iter()
+                .map(|entry| entry.split_once('=').unwrap_or((entry, "")))
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            working_dir: text(run.working_dir),
+            user: text(run.user),
+            exposed_ports: run.exposed_ports.unwrap_or_default().into_keys().collect(),
+            labels: run.labels.unwrap_or_default(),
+            stop_signal: text(run.stop_signal),
+            volumes: run.volumes.unwrap_or_default().into_keys().collect(),
+            diff_ids: file.rootfs.diff_ids.unwrap_or_default(),
+        };
+        let platform = Platform {
+            architecture: file.architecture.unwrap_or_default(),
+            os: file.os.unwrap_or_default(),
+            variant: text(file.variant),
+            ..Default::default()
+        };
+        Ok((config, platform))
+    }
+}
+
+/// The configuration blob as it is written: the names are mixed, and what
+/// is not set can be missing, empty or `null`.
+#[derive(Deserialize)]
+struct ConfigFile {
+    architecture: Option<String>,
+    os: Option<String>,
+    variant: Option<String>,
+    config: Option<RunConfig>,
+    #[serde(default)]
+    rootfs: RootFs,
+}
+
+#[derive(Default, Deserialize)]
+struct RootFs {
+    diff_ids: Option<Vec<String>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct RunConfig {
+    user: Option<String>,
+    exposed_ports: Option<BTreeMap<String, serde_json::Value>>,
+    env: Option<Vec<String>>,
+    entrypoint: Option<Vec<String>>,
+    cmd: Option<Vec<String>>,
+    volumes: Option<BTreeMap<String, serde_json::Value>>,
+    working_dir: Option<String>,
+    labels: Option<HashMap<String, String>>,
+    stop_signal: Option<String>,
 }
 
 /// OCI manifest (Docker Registry HTTP API v2).
@@ -226,6 +315,48 @@ pub struct ImageReference {
 }
 
 impl ImageReference {
+    /// [`ImageReference::parse`] for a reference that comes from outside:
+    /// one that does not follow the grammar is refused.
+    ///
+    /// The grammar is the one of the distribution project
+    /// (`reference/reference.go`): `[host[:port]/]path[:tag][@digest]`. A
+    /// reference that passed has no part that means something else in a
+    /// URL or a path.
+    pub fn parse_checked(reference: &str) -> CriResult<Self> {
+        let refuse = |why: &str| {
+            Err(CriError::Image(format!(
+                "{reference:?} is not an image reference: {why}"
+            )))
+        };
+        if reference.matches('@').count() > 1 {
+            return refuse("more than one `@`");
+        }
+        let parsed = Self::parse(reference);
+        if parsed.registry.len() + 1 + parsed.repository.len() > 255 {
+            return refuse("the name is longer than 255 characters");
+        }
+        if !is_registry_host(&parsed.registry) {
+            return refuse("the registry has to be a host name or address with an optional port");
+        }
+        if !parsed.repository.split('/').all(is_path_component) {
+            return refuse(
+                "the parts of the name are lower-case letters and digits, \
+                 with single `.`, `_`, `__` or dashes between them",
+            );
+        }
+        if parsed.tag.as_deref().is_some_and(|tag| !is_tag(tag)) {
+            return refuse("the tag is malformed");
+        }
+        if let Some(digest) = &parsed.digest {
+            match Digest::parse(digest) {
+                Ok(d) if d.algorithm() != DigestAlgorithm::Sha384 => {}
+                Ok(_) => return refuse("the digest has to be a sha256 or sha512"),
+                Err(why) => return refuse(&why.to_string()),
+            }
+        }
+        Ok(parsed)
+    }
+
     pub fn parse(reference: &str) -> Self {
         let (ref_without_digest, digest) = if let Some(idx) = reference.find('@') {
             (&reference[..idx], Some(reference[idx + 1..].to_string()))
@@ -285,6 +416,60 @@ impl ImageReference {
         }
         s
     }
+}
+
+/// `host[:port]`, where the host is a name, an IPv4 address or an IPv6
+/// address in brackets.
+fn is_registry_host(registry: &str) -> bool {
+    let (host, port) = match registry.rsplit_once(':') {
+        // The colons of `[::1]` are no port separator.
+        Some((host, port)) if !port.ends_with(']') => (host, Some(port)),
+        _ => (registry, None),
+    };
+    let port_ok = port.is_none_or(|p| {
+        p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n != 0)
+    });
+    let host_ok = match host.strip_prefix('[') {
+        Some(v6) => v6
+            .strip_suffix(']')
+            .is_some_and(|v6| v6.parse::<std::net::Ipv6Addr>().is_ok()),
+        None => host.split('.').all(is_host_label),
+    };
+    port_ok && host_ok
+}
+
+/// One part of a host name: letters, digits, and dashes in between.
+fn is_host_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+}
+
+/// `[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*`
+fn is_path_component(component: &str) -> bool {
+    let is_word = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let bytes = component.as_bytes();
+    if !bytes.first().copied().is_some_and(is_word) || !bytes.last().copied().is_some_and(is_word) {
+        return false;
+    }
+    component
+        .split(|c: char| c.is_ascii() && is_word(c as u8))
+        .filter(|separator| !separator.is_empty())
+        .all(|separator| {
+            matches!(separator, "." | "_" | "__") || separator.bytes().all(|b| b == b'-')
+        })
+}
+
+/// `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`
+fn is_tag(tag: &str) -> bool {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    tag.len() <= 128
+        && tag.bytes().next().is_some_and(word)
+        && tag.bytes().all(|b| word(b) || b == b'.' || b == b'-')
 }
 
 /// Pod sandbox specification.

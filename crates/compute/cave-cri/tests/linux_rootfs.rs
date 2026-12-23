@@ -42,6 +42,7 @@ fn image(layers: Vec<OciLayer>) -> OciImage {
     OciImage {
         reference: "linux-rootfs-test:latest".into(),
         digest: "sha256:test".into(),
+        manifest_digest: None,
         layers,
         config: ImageConfig::default(),
         size_bytes: 0,

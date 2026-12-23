@@ -3,7 +3,7 @@
 //! Root filesystem assembly from OCI image layers using overlayfs.
 
 use crate::containment;
-use crate::error::{CriError, CriResult};
+use crate::error::{error_chain, CriError, CriResult};
 use crate::models::OciImage;
 use crate::paths;
 use std::path::{Path, PathBuf};
@@ -239,20 +239,6 @@ fn rejected(member: &Path, why: impl std::fmt::Display) -> CriError {
     CriError::Rootfs(format!("layer member {:?} rejected: {}", member, why))
 }
 
-/// `err` followed by its sources. The `tar` crate puts the reason for
-/// refusing a member ("trying to unpack outside of destination path") into
-/// the source of the error it returns.
-fn error_chain(err: &dyn std::error::Error) -> String {
-    let mut text = err.to_string();
-    let mut source = err.source();
-    while let Some(cause) = source {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    text
-}
-
 /// Cleanup rootfs and all container data.
 pub fn cleanup_rootfs(container_id: &str) -> CriResult<()> {
     let container_dir = paths::container_dir(container_id);
@@ -286,6 +272,7 @@ mod tests {
         OciImage {
             reference: "test:latest".into(),
             digest: "sha256:empty".into(),
+            manifest_digest: None,
             layers: vec![],
             config: ImageConfig::default(),
             size_bytes: 0,

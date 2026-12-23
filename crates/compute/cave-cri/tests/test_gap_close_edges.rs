@@ -49,6 +49,7 @@ fn make_image(reference: &str) -> OciImage {
     OciImage {
         reference: reference.into(),
         digest: "sha256:abcdef".into(),
+        manifest_digest: None,
         layers: vec![OciLayer {
             digest: "sha256:layer1".into(),
             size: 1024,

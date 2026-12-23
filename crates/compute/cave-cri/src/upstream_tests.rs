@@ -52,6 +52,7 @@ fn dummy_image(reference: &str) -> OciImage {
     OciImage {
         reference: reference.to_string(),
         digest: "sha256:fixed".into(),
+        manifest_digest: None,
         layers: vec![],
         config: ImageConfig::default(),
         size_bytes: 0,
@@ -1122,6 +1123,7 @@ fn test_image_fs_info() {
     let imgs = vec![OciImage {
         reference: "x".into(),
         digest: "d".into(),
+        manifest_digest: None,
         layers: vec![],
         config: ImageConfig::default(),
         size_bytes: 42,

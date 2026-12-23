@@ -474,7 +474,11 @@ async fn create_container(
 ) -> Result<(StatusCode, Json<Container>), (StatusCode, String)> {
     let image = match state.images.get(&req.spec.image) {
         Some(img) => img,
-        None => match state.registry.pull_image(&req.spec.image).await {
+        None => match state
+            .registry
+            .pull_image_with(&req.spec.image, &state.credentials)
+            .await
+        {
             Ok(img) => {
                 state.images.insert(img.clone());
                 img
@@ -778,7 +782,11 @@ async fn pull_image(
     State(state): State<Arc<CriState>>,
     Json(req): Json<PullImageReq>,
 ) -> Result<(StatusCode, Json<OciImage>), (StatusCode, String)> {
-    match state.registry.pull_image(&req.reference).await {
+    match state
+        .registry
+        .pull_image_with(&req.reference, &state.credentials)
+        .await
+    {
         Ok(image) => {
             state.images.insert(image.clone());
             Ok((StatusCode::OK, Json(image)))
@@ -1222,6 +1230,7 @@ mod tests {
         let img = OciImage {
             reference: "nginx:latest".into(),
             digest: "sha256:abc".into(),
+            manifest_digest: None,
             layers: vec![],
             config: ImageConfig::default(),
             size_bytes: 1024,

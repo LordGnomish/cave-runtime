@@ -593,6 +593,7 @@ mod tests {
             OciImage {
                 reference: "a:1".into(),
                 digest: "d".into(),
+                manifest_digest: None,
                 layers: vec![],
                 config: ImageConfig::default(),
                 size_bytes: 100,
@@ -601,6 +602,7 @@ mod tests {
             OciImage {
                 reference: "b:1".into(),
                 digest: "d".into(),
+                manifest_digest: None,
                 layers: vec![],
                 config: ImageConfig::default(),
                 size_bytes: 250,
