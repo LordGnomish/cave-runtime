@@ -112,12 +112,15 @@ fn is_provisional(text: &str) -> bool {
 }
 
 /// A text that can be the value of a secret. An empty one is the absence of
-/// it, `${..}` and `{{..}}` stand for something else, and the registered names
-/// of protocols are public.
+/// it, `${..}` and `{{..}}` stand for something else, the registered names of
+/// protocols are public, and `X_SECRET` is the variable that has the value.
 fn is_value(text: &str) -> bool {
     let is_registered = text.starts_with("urn:") || text.starts_with("type.googleapis.com/");
     let is_place = text.starts_with("${") || text.starts_with("{{");
-    !text.is_empty() && !is_registered && !is_place
+    let in_capitals = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+    let is_variable =
+        text.contains('_') && text.chars().all(in_capitals) && is_secret_variable(text);
+    !text.is_empty() && !is_registered && !is_place && !is_variable
 }
 
 /// Bytes that are written here: `[7; 32]`, `[7u8; KEY_LEN]`, or a list of as

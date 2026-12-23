@@ -185,6 +185,7 @@ fn what_is_about_a_secret_is_none() {
         r#"let token = tokens.next(); let name = "some text";"#,
         "let secret = [a, b];",
         r#"env::var("X_SECRET").unwrap_or_else(|e| panic!("no secret: {e}"))"#,
+        r#"const WEBHOOK_SECRET: &str = "CAVE_WEBHOOK_SECRET";"#,
         r#"const TOKEN_TYPE: &str = "Bearer";"#,
         r#"Reference { secret_name: "kafka-credentials".into() }"#,
         r#"Config { password: String::new(), secret: "".into() }"#,
