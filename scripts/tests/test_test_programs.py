@@ -48,7 +48,7 @@ class Programs(unittest.TestCase):
             out = Path(folder) / "out"
             out.mkdir()
             names = re.findall(r"^fetch (\S+)", SCRIPT.read_text(), re.M)
-            self.assertEqual(len(names), 5)
+            self.assertEqual(len(names), 6)
             for name in names:
                 (out / name).write_text("#!/bin/sh\n")
             result = self.run_with(b"", folder)

@@ -34,13 +34,14 @@ fetch() {
   echo "fetched $1"
 }
 
-fetch kube-apiserver-1.36.0 8116b8f13d1c8bbbbba0599fff1a27959f2a13b6cbb18c4efad5f9777c0a839c https://dl.k8s.io/v1.36.0/bin/linux/amd64/kube-apiserver
-fetch kube-scheduler-1.36.0 0804ad35fb7b2fb11bb1f27b9cc3ab113b323fb5fc0e12e3b27fc4d6a7f43c54 https://dl.k8s.io/v1.36.0/bin/linux/amd64/kube-scheduler
-fetch kube-controller-manager-1.36.0 b15888043ee37302ce8fef36af5ae2b8470b3eba22a034d3573479daff33f6f0 https://dl.k8s.io/v1.36.0/bin/linux/amd64/kube-controller-manager
-fetch etcd-3.6.0 42305b0dcbba7b6fdff0382d0c7b99c42026c88c44847a619ab58cde216725d9 https://github.com/etcd-io/etcd/releases/download/v3.6.0/etcd-v3.6.0-linux-amd64.tar.gz etcd-v3.6.0-linux-amd64/etcd
-fetch coredns-1.14.3 8cbd093a8d3ec18d9d35c743c556c7e8edba71bb81fdfe4f323c25d67b1992bf https://github.com/coredns/coredns/releases/download/v1.14.3/coredns_1.14.3_linux_amd64.tgz coredns
+fetch kube-apiserver-1.38.0 de50ec2634148f2682dd83842f5c601a37cca5a4ba76553b830019d6a9a8ef68 https://dl.k8s.io/v1.38.0/bin/linux/amd64/kube-apiserver
+fetch kube-scheduler-1.38.0 deb4fa30c267934b503ecfba67755ee1037d6967ffe54a6e3a19b7e887670e72 https://dl.k8s.io/v1.38.0/bin/linux/amd64/kube-scheduler
+fetch kube-controller-manager-1.38.0 f829b76c0b51be3cf9844ffc1842fc0bf7fc8be75baf661d269ea60dd9e9be9a https://dl.k8s.io/v1.38.0/bin/linux/amd64/kube-controller-manager
+fetch kubectl-1.38.0 1926169e7cc6b4db41157ea544fb523ef2bf610602d2685839e5628fea9c6cdd https://dl.k8s.io/v1.38.0/bin/linux/amd64/kubectl
+fetch etcd-3.7.3 5dfa9cc3b3ce3b4b491fbcc2057d3daa166bcc6676f743fcd20f8e5760cb9775 https://github.com/etcd-io/etcd/releases/download/v3.7.3/etcd-v3.7.3-linux-amd64.tar.gz etcd-v3.7.3-linux-amd64/etcd
+fetch coredns-1.15.0 2495c5b8f3fab6d0a336c397f1227b75406d86e6ec7125744a29df9e936ab8cd https://github.com/coredns/coredns/releases/download/v1.15.0/coredns_1.15.0_linux_amd64.tgz coredns
 
 # Some tests want the names without a version.
-for name in kube-apiserver-1.36.0 kube-scheduler-1.36.0 kube-controller-manager-1.36.0 etcd-3.6.0; do
+for name in kube-apiserver-1.38.0 kube-scheduler-1.38.0 kube-controller-manager-1.38.0 kubectl-1.38.0 etcd-3.7.3; do
   ln -sf "$name" "${name%-*}"
 done

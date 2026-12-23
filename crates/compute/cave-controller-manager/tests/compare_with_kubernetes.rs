@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! The same manifests for a server with the scheduler and the controllers of
-//! Kubernetes 1.36 and for one with ours, each with its own rights. The
+//! Kubernetes 1.38 and for one with ours, each with its own rights. The
 //! objects that result have to be the same, names, times and uids aside.
 //!
 //! The test plays the kubelets. It needs `CAVE_K8S_BIN` (see
