@@ -711,3 +711,37 @@ async fn the_store_checks_what_is_signed_for_it() {
     let answer = send(&app, "GET", "/api/tracker/issues", &header).await;
     assert_eq!(answer.status(), 401);
 }
+
+#[test]
+fn what_is_about_people_and_keys_is_for_the_administrator() {
+    for method in [Method::GET, Method::POST, Method::DELETE] {
+        for path in [
+            "/api/erp/recruitment/applicants",
+            "/api/erp/recruitment/offers",
+            "/api/gateway/logs",
+            "/api/gateway/logs/{consumer}",
+            "/api/v2.0/projects/{project_name}/robots",
+            "/api/v2.0/projects/{project_name}/robots/{robot_id}",
+        ] {
+            let access = table::who_may_use(&method, path);
+            assert_eq!(access, Access::PlatformAdmin, "{method} {path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_token_without_a_tenant_of_its_own_gets_no_logs() {
+    let key = key();
+    let app = door(&key, "");
+    for tenant in ["", " ", "fake", "anonymous", "default", " acme"] {
+        let bearer = format!("Bearer {}", token(&key, "tenant_admin", Some(tenant)));
+        let headers = [
+            ("authorization", bearer.as_str()),
+            ("x-scope-orgid", "acme"),
+        ];
+        for (method, path) in [("GET", "/loki/api/v1/tail"), ("POST", "/loki/api/v1/push")] {
+            let answer = send(&app, method, path, &headers).await;
+            assert_eq!(answer.status(), 403, "{tenant:?} {method} {path}");
+        }
+    }
+}

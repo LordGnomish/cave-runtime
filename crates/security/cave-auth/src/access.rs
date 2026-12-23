@@ -220,4 +220,26 @@ mod tests {
         assert_eq!(bound_to(&claims(&["platform_admin"], Some("acme"))), None);
         assert_eq!(bound_to(&claims(&[], None)), None);
     }
+
+    #[test]
+    fn a_tenant_has_a_name_of_its_own() {
+        for name in [
+            "",
+            " ",
+            "\t",
+            " acme",
+            "acme ",
+            "fake",
+            "anonymous",
+            "default",
+            "a\nb",
+        ] {
+            let signed_in = [Access::Everybody, Access::SignedIn];
+            assert_eq!(may(&["tenant_admin"], Some(name)), signed_in, "{name:?}");
+            let claims = claims(&["tenant_admin"], Some(name));
+            assert_eq!(bound_to(&claims), None, "{name:?}");
+        }
+        // For the platform the name plays no part.
+        assert_eq!(may(&["platform_admin"], Some("default")), ALL);
+    }
 }
