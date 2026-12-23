@@ -258,6 +258,8 @@ async fn main() -> anyhow::Result<()> {
         // Core health endpoints
         .route("/health", get(health))
         .route("/ready", get(ready))
+        // cave-apiserver has the other two of the three, /healthz and /readyz.
+        .route("/livez", get(livez))
         // API
         .route("/api/modules", get(api_modules))
         .route("/api/health", get(api_health))
@@ -447,6 +449,11 @@ async fn main() -> anyhow::Result<()> {
                     "_exact:/".into(),
                     "/health".into(),
                     "/ready".into(),
+                    // For whoever asks whether the server is there: an entry
+                    // without a slash at its end is this path and no other.
+                    "/healthz".into(),
+                    "/readyz".into(),
+                    "/livez".into(),
                     "/api/modules".into(),
                     "/api/health".into(),
                     // Public parity snapshot — portal-web and external
@@ -613,6 +620,10 @@ async fn health() -> axum::Json<serde_json::Value> {
 
 async fn ready() -> axum::Json<serde_json::Value> {
     axum::Json(serde_json::json!({ "ready": true }))
+}
+
+async fn livez() -> &'static str {
+    "ok"
 }
 
 /// Persona gate for the Keycloak Admin REST surface mounted by
