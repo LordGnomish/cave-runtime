@@ -7,7 +7,7 @@ use super::cluster::{Cluster, Key, Tracked, key};
 use super::config::ServiceRulesConfig;
 use super::flows::Flows;
 use super::health::HealthPorts;
-use super::http::{ROOM, serve, state};
+use super::http::{Room, serve, state};
 use super::nft::Nft;
 use super::plan::{Plan, plan};
 use super::table::{FIXED_CHAINS, Table, fixed_names, has_fixed_rules, remove};
@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
@@ -101,7 +101,7 @@ pub async fn run(
     if let Some(address) = config.http_listen {
         let listener = TcpListener::bind(address).await;
         let listener = listener.map_err(|source| Error::Listen { address, source })?;
-        let room = Arc::new(Semaphore::new(ROOM));
+        let room = Room::new();
         let shared = Arc::clone(&shared);
         tasks.spawn(serve(listener, room, move |path| {
             let is_ready = shared.ready.load(Ordering::Relaxed);
@@ -128,7 +128,6 @@ pub async fn run(
     let mut next_look = Instant::now() + config.check_every;
     let mut rest = Instant::now();
     let end = loop {
-        // Only here it stops, so a change of the rules is never half done.
         let is_news = tokio::select! {
             end = stopped(stop.as_mut(), &mut tasks) => break end,
             () = async {
@@ -147,7 +146,21 @@ pub async fn run(
         let mut pause = config.check_every;
         if known {
             let changed = shared.cluster().take_changed();
-            let result = keeper.keep(&shared, changed, look).await;
+            let halt = keeper.halt.clone();
+            let result = {
+                let keep = keeper.keep(&shared, changed, look);
+                tokio::pin!(keep);
+                tokio::select! {
+                    result = &mut keep => result,
+                    end = stopped(stop.as_mut(), &mut tasks) => {
+                        // A search ends now, and a change of the rules as soon as
+                        // it is done.
+                        halt.send_replace(true);
+                        let _ = keep.await;
+                        break end;
+                    }
+                }
+            };
             shared.ready.store(result.is_ok(), Ordering::Relaxed);
             if let Err(error) = &result {
                 error!(%error, "the rules for services are not up to date");
@@ -168,10 +181,16 @@ pub async fn run(
     // The ports are free when this function returns.
     tasks.shutdown().await;
     keeper.health.close().await;
-    if config.remove_at_stop {
+    if goes_at_the_end(&config, &end) {
         nft.load(&remove(&config.table)).await?;
     }
     end
+}
+
+/// Whether the table goes. When the program did not want to end, services go
+/// on working until its next start.
+fn goes_at_the_end(config: &ServiceRulesConfig, end: &Result<(), Error>) -> bool {
+    config.remove_at_stop && end.is_ok()
 }
 
 /// Waits until `stop` is done, or until one of the tasks ends, which none
@@ -205,6 +224,8 @@ struct Keeper<'a> {
     said: BTreeSet<String>,
     flows: Flows,
     health: HealthPorts,
+    /// Set to true when a search for services has to end.
+    halt: watch::Sender<bool>,
 }
 
 impl<'a> Keeper<'a> {
@@ -218,6 +239,7 @@ impl<'a> Keeper<'a> {
             said: BTreeSet::new(),
             flows: Flows::new(config.program_timeout),
             health: HealthPorts::new(),
+            halt: watch::Sender::new(false),
         }
     }
 
@@ -227,10 +249,11 @@ impl<'a> Keeper<'a> {
         if look {
             self.look().await;
         }
-        if !changed && self.loaded.is_some() && !self.health.has_failed() {
+        let ask_again = look && !self.left_out.is_empty();
+        if !changed && self.loaded.is_some() && !self.health.has_failed() && !ask_again {
             return Ok(());
         }
-        self.look_at_left_out(shared).await;
+        self.look_at_left_out(shared, look).await;
         let mut new = self.plan(shared);
         let old = self.loaded.take();
         let stepped = match &old {
@@ -248,7 +271,7 @@ impl<'a> Keeper<'a> {
             None => match self.load(&new.table).await {
                 Ok(fixed) => fixed,
                 Err(error) => {
-                    if !self.leave_out(shared).await {
+                    if !self.leave_out(shared).await? {
                         return Err(error);
                     }
                     new = self.plan(shared);
@@ -284,27 +307,46 @@ impl<'a> Keeper<'a> {
         plan.table.whole(self.config)
     }
 
-    /// Looks again at the services that are left out and have changed.
-    async fn look_at_left_out(&mut self, shared: &Shared) {
+    /// Asks `nft` about a script, unless the program has to stop.
+    async fn check(&self, script: &str) -> Result<(), Error> {
+        let mut halt = self.halt.subscribe();
+        tokio::select! {
+            result = self.nft.check(script) => result,
+            _ = halt.wait_for(|halt| *halt) => Err(Error::Ended),
+        }
+    }
+
+    /// Looks again at the services that are left out: at those that have
+    /// changed, and with `all` at the others, too, as a refusal can have a
+    /// reason that passes.
+    async fn look_at_left_out(&mut self, shared: &Shared, all: bool) {
         for (key, before) in std::mem::take(&mut self.left_out) {
             let script = self.only(shared, std::slice::from_ref(&key));
-            if script == before {
+            let is_new = script != before;
+            if !is_new && !all {
                 self.left_out.insert(key, before);
-            } else if let Err(error) = self.nft.check(&script).await {
-                error!(service = ?key, %error, "there are still no rules for this service");
-                self.left_out.insert(key, script);
+                continue;
+            }
+            match self.check(&script).await {
+                Ok(()) => info!(service = ?key, "there are rules for this service again"),
+                Err(error) => {
+                    if is_new {
+                        error!(service = ?key, %error, "there are still no rules for this service");
+                    }
+                    self.left_out.insert(key, script);
+                }
             }
         }
     }
 
     /// Finds the services because of which the rules cannot be loaded, by
-    /// trying half of them at a time. Returns whether there are any.
-    async fn leave_out(&mut self, shared: &Shared) -> bool {
+    /// trying half of them at a time. Returns whether there are any. An error
+    /// that is not a refusal says nothing about a service; then all stays as
+    /// it is.
+    async fn leave_out(&mut self, shared: &Shared) -> Result<bool, Error> {
         // Without any service there is nothing to refuse, unless it is not
         // about them.
-        if self.nft.check(&self.only(shared, &[])).await.is_err() {
-            return false;
-        }
+        self.check(&self.only(shared, &[])).await?;
         let all: Vec<Key> = {
             let cluster = shared.cluster();
             let keys = cluster.services().map(|(key, _)| key);
@@ -312,22 +354,27 @@ impl<'a> Keeper<'a> {
             keys.filter(is_in).cloned().collect()
         };
         let mut parts = vec![all];
-        let mut found = false;
+        let mut found = Vec::new();
         while let Some(mut part) = parts.pop() {
             let script = self.only(shared, &part);
-            let Err(error) = self.nft.check(&script).await else {
-                continue;
+            let error = match self.check(&script).await {
+                Ok(()) => continue,
+                Err(error @ Error::Refused { .. }) => error,
+                Err(error) => return Err(error),
             };
             if part.len() > 1 {
                 parts.push(part.split_off(part.len() / 2));
                 parts.push(part);
             } else if let Some(key) = part.pop() {
-                error!(service = ?key, %error, "there are no rules for this service");
-                self.left_out.insert(key, script);
-                found = true;
+                found.push((key, script, error));
             }
         }
-        found
+        let is_any = !found.is_empty();
+        for (key, script, error) in found {
+            error!(service = ?key, %error, "there are no rules for this service");
+            self.left_out.insert(key, script);
+        }
+        Ok(is_any)
     }
 
     /// Compares the chains that are always there with what they were. If
@@ -368,7 +415,8 @@ impl<'a> Keeper<'a> {
                     self.left_over = new.left_over(&old);
                     return Ok(());
                 }
-                Err(error @ Error::Refused { .. }) => {
+                // With many services this takes longer than a new table.
+                Err(error @ (Error::Refused { .. } | Error::Timeout { .. })) => {
                     warn!(%error, "replacing the whole table");
                 }
                 Err(error) => return Err(error),
@@ -488,6 +536,15 @@ mod tests {
             let program = folder.join("nft");
             std::fs::write(&program, script).unwrap();
             std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+            // A program that another test starts at this moment has the file
+            // open until it runs, and as long it cannot be run itself.
+            let mut try_it = std::process::Command::new(&program);
+            try_it.arg("list").stdin(std::process::Stdio::null());
+            while let Err(error) = try_it.status() {
+                assert_eq!(error.kind(), std::io::ErrorKind::ExecutableFileBusy);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::fs::remove_file(folder.join("asked")).unwrap();
             let nft = Nft::with(program, &folder.join("lock"));
             Self { folder, nft }
         }

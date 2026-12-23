@@ -107,6 +107,10 @@ pub(super) fn plan(
         let ips = service.external_ips.iter().chain(&service.balancer_ips);
         let ips: BTreeSet<&IpAddr> = ips.filter(|ip| ip.is_ipv4() == front.ipv4()).collect();
         for ip in ips {
+            // It has that one anyway.
+            if *ip == front.ip {
+                continue;
+            }
             if cluster_ips.contains(ip) || !taken.insert((*ip, protocol, number)) {
                 plan.warnings.insert(format!(
                     "{namespace}/{name}: {ip} belongs to another service, leaving it out"

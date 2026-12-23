@@ -83,9 +83,9 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             connections: 200,
-            connections_of_a_client: 100,
+            connections_of_a_client: 40,
             questions: 256,
-            questions_of_a_client: 128,
+            questions_of_a_client: 64,
             waiting_bytes: 32 << 20,
             waiting_bytes_of_a_client: 4 << 20,
             idle: Duration::from_secs(10),

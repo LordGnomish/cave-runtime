@@ -6,15 +6,17 @@
 use super::cluster::Key;
 use super::config::ServiceRulesConfig;
 use super::flows::addresses_of_node;
-use super::http::{Answer, ROOM, serve};
+use super::http::{Answer, Room, serve};
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tracing::warn;
+
+/// How many ports are open at a time; each is an open file.
+const MOST_PORTS: usize = 200;
 
 struct Port {
     number: u16,
@@ -25,7 +27,7 @@ struct Port {
 
 pub(super) struct HealthPorts {
     /// For the connections to all of them.
-    room: Arc<Semaphore>,
+    room: Arc<Room>,
     open: BTreeMap<Key, Port>,
     /// Services whose port could not be opened, so that it is said once.
     failed: BTreeMap<Key, u16>,
@@ -34,7 +36,7 @@ pub(super) struct HealthPorts {
 impl HealthPorts {
     pub(super) fn new() -> Self {
         Self {
-            room: Arc::new(Semaphore::new(ROOM)),
+            room: Room::new(),
             open: BTreeMap::new(),
             failed: BTreeMap::new(),
         }
@@ -58,7 +60,12 @@ impl HealthPorts {
                 port.count.store(*count, Ordering::Relaxed);
                 continue;
             }
-            match open(key, *number, *count, config, &self.room).await {
+            // Those that are open stay so when there are more.
+            let port = match self.open.len() < MOST_PORTS {
+                true => open(key, *number, *count, config, &self.room).await,
+                false => Err(std::io::Error::other("too many health ports are open")),
+            };
+            match port {
                 Ok(port) => {
                     self.failed.remove(key);
                     self.open.insert(key.clone(), port);
@@ -89,7 +96,7 @@ async fn open(
     number: u16,
     count: usize,
     config: &ServiceRulesConfig,
-    room: &Arc<Semaphore>,
+    room: &Arc<Room>,
 ) -> std::io::Result<Port> {
     let only = &config.node_port_addresses;
     let mut listeners = Vec::new();
