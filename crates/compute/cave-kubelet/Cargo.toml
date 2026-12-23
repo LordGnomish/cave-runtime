@@ -24,6 +24,12 @@ tracing = "0.1"
 thiserror = "1"
 dashmap = "6"
 cave-kernel = { path = "../../core/cave-kernel" }
+cave-cri = { path = "../cave-cri" }
+kube = { workspace = true }
+k8s-openapi = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+tokio-util = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"

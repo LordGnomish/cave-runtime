@@ -1728,15 +1728,21 @@ dependencies = [
 name = "cave-kubelet"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
+ "cave-cri",
  "cave-kernel",
  "chrono",
  "dashmap",
+ "futures",
+ "k8s-openapi",
+ "kube",
  "proptest",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
  "tokio",
+ "tokio-util",
  "tracing",
  "uuid",
 ]

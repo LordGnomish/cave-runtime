@@ -20,6 +20,9 @@
 /// Re-export models for external use.
 pub mod models;
 
+/// The pods of this node, with real containers.
+pub mod node;
+
 /// Core agent logic for managing pod lifecycle.
 pub mod agent;
 
