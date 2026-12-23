@@ -8,8 +8,9 @@
 //! - Network policy enforcement (default-deny, allow rules)
 //! - Flow recording (Hubble-style observability)
 //!
-//! On Linux kernel 7.0+: uses eBPF programs for kernel-level enforcement.
-//! On other platforms: userspace simulation for development.
+//! These parts are models in memory: they reach no kernel, and the addresses
+//! they give out are on no interface. What does reach the kernel is
+//! [`pod_network`]: it gives the pods of a node real interfaces.
 
 pub mod dataplane;
 pub mod models;
@@ -26,6 +27,11 @@ pub mod cilium;
 /// `bpf_lxc.c` / `bpf_host.c` / `bpf/lib/conntrack.h` control
 /// surfaces. Not a packet emulator — see `ebpf_sim/mod.rs`.
 pub mod ebpf_sim;
+
+/// The network of real pods on one node: addresses, a bridge, port mappings,
+/// and the CNI plugins of an operator who has some.
+#[cfg(target_os = "linux")]
+pub mod pod_network;
 
 use dataplane::NetState;
 use std::sync::Arc;

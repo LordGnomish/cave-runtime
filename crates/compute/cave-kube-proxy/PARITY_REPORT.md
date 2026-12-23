@@ -1,5 +1,10 @@
 # cave-kube-proxy — Parity Report (Charter v2 deep-port)
 
+> This report is about the modules that work in memory: they return rules as
+> text, and nothing loads that text. The rules a node uses come from
+> `src/service_rules`, which the figures below do not count. What works and what
+> does not is in `docs/services-and-names.md`.
+
 **Status:** 8/8 PASS — Charter v2 boundary uplift 2026-05-21
 **Upstream:** kubernetes/kubernetes @ v1.36.0 (Apache-2.0)
 **source_sha:** v1.36.0
@@ -15,9 +20,8 @@ component. After the 2026-05-19 deep-port (`proxy_config`/`topology`/
 `sync_runner`/`conntrack`/`metrics` added) the crate landed at 0.9412 with two
 honest unmapped backend-trait gaps (real `iptables-restore` + `nft -f`
 subprocess). The 2026-05-21 boundary uplift formally reclassifies those two as
-`[[scope_cuts]]` against the cave-runtime host-preflight layer — the trait
-emits the textual payload, cave-runtime's privileged worker owns the subprocess
-fork. fill_ratio 0.9412 → **1.0000**, honest_ratio 0.8824 → 0.9412, workspace
+`[[scope_cuts]]`: this crate returns the text, and there is no program that
+loads it. fill_ratio 0.9412 → **1.0000**, honest_ratio 0.8824 → 0.9412, workspace
 floor bumped 0.85 → 0.95 in `parity_self_audit.rs`.
 
 ## In-scope surface coverage
@@ -43,17 +47,17 @@ floor bumped 0.85 → 0.95 in `parity_self_audit.rs`.
 
 * userspace datapath — legacy, no migration target in greenfield deploy.
 * IPVS direct emission — handled by cave-net eBPF IPVS-compat layer.
-* Real `iptables-restore` subprocess — handed to a backend trait that lives
-  in cave-runtime; this crate emits the textual payload.
-* Real `nft -f` subprocess — same pattern as iptables-restore.
-* Leader-election main loop — cave-runtime owns the supervisor.
-* Informer plumbing — cave-apiserver pushes events directly via the
-  `ServiceChangeTracker::update` + `EndpointSliceMap::upsert_slice` paths.
+* Real `iptables-restore` subprocess — there is none.
+* Real `nft -f` subprocess — not for the text of `src/nftables.rs`;
+  `src/service_rules` runs `nft` with rules of its own.
+* Leader-election main loop — there is none.
+* Informer plumbing — `src/service_rules` watches the apiserver; nothing feeds
+  `ServiceChangeTracker::update` and `EndpointSliceMap::upsert_slice`.
 * Winkernel mode — Linux-only target.
 * `/metrics` HTTP server — delegated to cave-metrics scrape path.
-* `/healthz` HTTP server — delegated to cave-runtime liveness path.
-* Kernel sysctl runtime apply — `ConntrackBackend` trait emits the requested
-  set; the real sysctl write lives in cave-runtime host preflight.
+* `/healthz` HTTP server for the node — there is none.
+* Kernel sysctl runtime apply — `ConntrackBackend` writes down the requested
+  set; nothing applies it.
 * GRO/GSO knobs — kernel-side tunables, host preflight concern.
 * Service-IP allocator — handled by cave-apiserver REST registry.
 * IPv6 NodePort bind selection — partial, follow-up.
