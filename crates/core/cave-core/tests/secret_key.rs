@@ -87,6 +87,29 @@ fn a_short_value_is_refused() {
     }
 }
 
+/// A line end comes with a value that is read from a file, and whoever has the
+/// same key without it would sign with another one.
+#[test]
+fn a_value_with_blanks_around_it_is_refused() {
+    let key = "k".repeat(32);
+    for value in [
+        " ".repeat(32),
+        format!("{key}\n"),
+        format!("{key}\r\n"),
+        format!(" {key}"),
+        format!("\t{key}"),
+    ] {
+        let reason = secret_key::from_value(VARIABLE, Some(OsString::from(&value)))
+            .unwrap_err()
+            .to_string();
+        assert!(reason.contains(VARIABLE), "{reason}");
+        assert!(reason.contains("blank"), "{reason}");
+    }
+    let inside = format!("{key} {key}");
+    let taken = secret_key::from_value(VARIABLE, Some(OsString::from(&inside))).unwrap();
+    assert_eq!(taken.unwrap().as_str(), inside);
+}
+
 #[test]
 fn a_value_that_is_not_text_is_refused() {
     let value = OsString::from_vec(vec![0xff; 40]);

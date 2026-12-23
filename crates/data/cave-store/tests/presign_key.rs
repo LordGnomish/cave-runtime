@@ -65,6 +65,31 @@ async fn a_store_takes_the_urls_it_has_signed_and_no_others() {
     }
 }
 
+#[tokio::test]
+async fn a_url_is_good_until_it_expires() {
+    let state = with_object().await;
+    let own = signed_with(state.s3_secret_key.as_bytes());
+    let (start, rest) = own.split_once("X-Cave-Expires=").unwrap();
+    let signature = rest.split_once('&').unwrap().1;
+    // Another time than the one that is signed.
+    let later = format!("{start}X-Cave-Expires=4102444800&{signature}");
+    assert_eq!(status(&state, "GET", &later).await, StatusCode::FORBIDDEN);
+
+    let key = state.s3_secret_key.as_bytes();
+    let check = |expires_at: i64| {
+        let text = format!("GET\nbucket\nfile.txt\n{expires_at}\nsomeone");
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
+        let signature = hex::encode(ring::hmac::sign(&key, text.as_bytes()));
+        let key = state.s3_secret_key.as_bytes();
+        presigned::verify(
+            "GET", "bucket", "file.txt", "someone", expires_at, &signature, key,
+        )
+    };
+    let now = chrono::Utc::now().timestamp();
+    assert!(check(now + 60).is_ok());
+    assert!(check(now - 1).is_err());
+}
+
 /// Also run by the two tests below, with a value.
 #[tokio::test]
 async fn the_key_in_memory_is_the_value_or_a_new_one() {
