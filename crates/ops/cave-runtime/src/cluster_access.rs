@@ -11,6 +11,7 @@ use crate::cluster_tls::Caller;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{FromRequestParts, Request, State};
+use axum::http::header::CONTENT_TYPE;
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode};
 use axum::middleware::{Next, from_fn_with_state};
@@ -85,7 +86,30 @@ async fn before_etcd(State(group): State<Arc<str>>, request: Request, next: Next
         Some(who) => Refusal::forbidden(who, "use etcd"),
     };
     log(who, &request, &refusal);
+    if is_grpc(&request) {
+        return refused_to_grpc(&refusal);
+    }
     refusal.into_response()
+}
+
+fn is_grpc(request: &Request) -> bool {
+    let kind = request.headers().get(CONTENT_TYPE);
+    kind.is_some_and(|kind| kind.as_bytes().starts_with(b"application/grpc"))
+}
+
+/// A refusal where a client of etcd looks for it: the status of a call is not
+/// that of HTTP, and an answer without a body has it among its headers.
+fn refused_to_grpc(refusal: &Refusal) -> Response {
+    let (status, message) = match refusal.code() {
+        StatusCode::UNAUTHORIZED => ("16", "the certificate is nobody's"),
+        _ => ("7", "etcdserver: permission denied"),
+    };
+    let headers = [
+        ("content-type", "application/grpc"),
+        ("grpc-status", status),
+        ("grpc-message", message),
+    ];
+    headers.into_response()
 }
 
 /// The masters, the administrator that `cluster init` has made, and the nodes

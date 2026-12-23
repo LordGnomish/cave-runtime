@@ -7,6 +7,11 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **etcd's own clients can use port 2379 of a cluster.** The port speaks HTTP/2
+  when a client asks for it, and `etcdctl` and `kube-apiserver` find the gRPC
+  services of etcd there, with a client certificate as before. The members are
+  the nodes in `cluster.json` with their addresses. Which commands work is in
+  `crates/compute/cave-etcd/CLIENTS.md`.
 - **Every route on port 8080 is for somebody.** `src/front_door/table.rs` says
   for whom: everybody, whoever is signed in, whoever reads or writes, the
   administrator of a tenant, or the administrator of the platform, who is also

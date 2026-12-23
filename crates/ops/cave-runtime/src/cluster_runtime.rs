@@ -192,7 +192,7 @@ impl ClusterRuntime {
         // etcd is like one with `--client-cert-auth`. At the apiserver a new
         // node has no certificate yet, and neither has who looks after its
         // health.
-        let etcd_tls = tls("etcd", WithoutCertificate::Refused)?;
+        let etcd_tls = cluster_tls::with_http2(&tls("etcd", WithoutCertificate::Refused)?);
         let api_tls = tls("apiserver", WithoutCertificate::Nobody)?;
         let to_peers = self.client_for_peers()?;
 
@@ -206,6 +206,10 @@ impl ClusterRuntime {
             apiserver: api.local_addr()?,
             etcd: etcd.local_addr()?,
         };
+
+        let local = self.peer_registry.local_id;
+        self.etcd_store
+            .set_members(self.members_of_etcd(ports.etcd), local);
 
         // Multi-node mode: install a RaftBridge so write handlers
         // propose-and-wait through the Raft core. Single-node mode
@@ -343,6 +347,39 @@ impl ClusterRuntime {
         Ok(ports)
     }
 
+    /// The members of etcd, with the addresses its clients find them at. The
+    /// port of this one can have been chosen by the system.
+    fn members_of_etcd(&self, own: SocketAddr) -> Vec<cave_etcd::models::Member> {
+        let member = |id, address: &str, port| {
+            let peer_url = ensure_https(address);
+            let host = peer_url
+                .rsplit_once(':')
+                .map_or(&*peer_url, |(host, _)| host);
+            cave_etcd::models::Member {
+                id,
+                name: format!("node-{id}"),
+                client_urls: vec![format!("{host}:{port}")],
+                peer_urls: vec![peer_url],
+                is_learner: false,
+            }
+        };
+        let local = &self.manifest.advertise_address;
+        let mut members = vec![member(self.peer_registry.local_id, local, own.port())];
+        for peer in &self.manifest.peers {
+            let Some((id, address)) = parse_peer_entry(peer) else {
+                continue;
+            };
+            let port = parse_advertise_port(&address).unwrap_or(APISERVER_PORT);
+            match id.parse() {
+                Ok(id) if members.iter().all(|m| m.id != id) => {
+                    members.push(member(id, &address, etcd_port(port)));
+                }
+                _ => {}
+            }
+        }
+        members
+    }
+
     /// The routes on port 2379. `cluster_access` stands in front of them.
     pub(crate) fn routes_of_etcd(
         &self,
@@ -459,7 +496,10 @@ fn serve(
     routes: Router,
 ) -> Result<()> {
     info!(addr = %listener.local_addr()?, "{name} TLS listener starting");
-    let server = axum_server::from_tcp(listener).acceptor(Doorkeeper::new(tls, NOBODYS_TIME));
+    let mut server = axum_server::from_tcp(listener).acceptor(Doorkeeper::new(tls, NOBODYS_TIME));
+    // As in etcd: every watch of a client can be a stream of its own.
+    let mut http2 = server.http_builder().http2();
+    http2.max_concurrent_streams(u32::MAX);
     tokio::spawn(async move {
         if let Err(e) = server.serve(routes.into_make_service()).await {
             error!(error = %e, "{name} TLS listener ended");

@@ -991,6 +991,14 @@ cave-runtime cluster status --kubeconfig "$CAVE/kubeconfig/admin.kubeconfig"
 kubectl --kubeconfig "$CAVE/kubeconfig/admin.kubeconfig" get --raw /api/v1/nodes
 ```
 
+Port 2379 also takes etcd's own clients, with the same three files. Which of
+their commands work is in `crates/compute/cave-etcd/CLIENTS.md`:
+
+```bash
+etcdctl --endpoints=https://127.0.0.1:2379 --cacert="$CAVE/pki/ca.crt" \
+  --cert="$CAVE/pki/admin.crt" --key="$CAVE/pki/admin.key" endpoint status -w table
+```
+
 The host in the address has to be one that the certificate of the port names:
 the one after `--advertise-address`, or `localhost`. A check of the health of
 6443 needs no certificate, only the authority: `curl --cacert "$CAVE/pki/ca.crt"
