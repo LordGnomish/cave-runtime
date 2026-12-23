@@ -24,6 +24,7 @@ dashmap = "6"
 async-trait = "0.1"
 
 [dev-dependencies]
+futures-util = { version = "0.3", default-features = false }
 hex = "0.4"
 proptest = "1"
 tempfile = "3"

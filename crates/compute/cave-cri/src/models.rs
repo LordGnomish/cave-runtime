@@ -765,6 +765,91 @@ mod tests {
         assert_eq!(r.full_reference(), "docker.io/library/nginx@sha256:abc");
     }
 
+    // --- references from outside ---
+
+    #[test]
+    fn a_reference_that_follows_the_grammar_is_accepted() {
+        let hex = "0123456789abcdef".repeat(4);
+        for reference in [
+            "busybox",
+            "busybox:1.36",
+            "library/busybox",
+            "docker.io/library/busybox:latest",
+            "quay.io/prometheus/node-exporter:v1.8.2",
+            "ghcr.io/a/b_c/d--e/f.g:_tag.1-x",
+            "localhost/app",
+            "localhost:5000/app:v1",
+            "127.0.0.1:5000/app",
+            "[::1]:5000/app",
+            "REGISTRY.example.com/app",
+        ] {
+            let parsed = ImageReference::parse_checked(reference)
+                .unwrap_or_else(|e| panic!("{reference}: {e}"));
+            assert_eq!(parsed.digest, None);
+        }
+        let parsed =
+            ImageReference::parse_checked(&format!("quay.io/a/b:v1@sha256:{hex}")).unwrap();
+        assert_eq!(parsed.registry, "quay.io");
+        assert_eq!(parsed.repository, "a/b");
+        assert_eq!(parsed.tag.as_deref(), Some("v1"));
+        assert_eq!(parsed.digest, Some(format!("sha256:{hex}")));
+    }
+
+    #[test]
+    fn a_reference_that_breaks_the_grammar_is_refused() {
+        let long_tag = format!("a:{}", "t".repeat(129));
+        let long_name = format!("quay.io/{}", "n/".repeat(130) + "n");
+        for reference in [
+            "",
+            "Upper",
+            "a/B",
+            ".",
+            "..",
+            "a/..",
+            "../a",
+            "a//b",
+            "/a",
+            "a/",
+            "a:",
+            "a: b",
+            "a b",
+            "a\nb",
+            "a\0b",
+            "a?b",
+            "a#b",
+            "a%2fb",
+            "a\\b",
+            "-a",
+            "a-",
+            "a___b",
+            "a..b",
+            "a:.tag",
+            "a:-tag",
+            "a@b@c",
+            "a@sha256:",
+            "a@sha256:abc",
+            "a@md5:0123",
+            "registry.example.com:0/a",
+            "registry.example.com:65536/a",
+            "registry.example.com:x/a",
+            "registry..example.com/a",
+            "-registry.example.com/a",
+            "user@registry.example.com/a",
+            "https://registry.example.com/a",
+            "[::1/a",
+            "[nonsense]:5000/a",
+            long_tag.as_str(),
+            long_name.as_str(),
+        ] {
+            match ImageReference::parse_checked(reference) {
+                Err(crate::error::CriError::Image(why)) => {
+                    assert!(why.contains("not an image reference"), "{why}")
+                }
+                other => panic!("{reference:?} must be refused, got {other:?}"),
+            }
+        }
+    }
+
     // --- Enum serialization round-trips ---
 
     #[test]

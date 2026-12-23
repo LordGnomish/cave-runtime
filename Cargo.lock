@@ -1134,6 +1134,7 @@ dependencies = [
  "chrono",
  "dashmap",
  "flate2",
+ "futures-util",
  "hex",
  "nix",
  "proptest",

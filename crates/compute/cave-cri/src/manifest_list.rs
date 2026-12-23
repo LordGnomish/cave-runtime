@@ -285,6 +285,189 @@ mod tests {
         assert_eq!(platforms.len(), 3);
     }
 
+    // ── the platform of this computer ──────────────────────────────────────
+
+    /// An index uses the names of Go (image-index.md, `architecture`),
+    /// Rust has names of its own.
+    #[test]
+    fn platform_names_are_those_an_index_uses() {
+        for (rust, expected) in [
+            ("x86_64", "amd64"),
+            ("aarch64", "arm64"),
+            ("arm", "arm"),
+            ("x86", "386"),
+            ("powerpc64", "ppc64le"),
+            ("riscv64", "riscv64"),
+            ("s390x", "s390x"),
+            ("loongarch64", "loong64"),
+            ("mips64", "mips64le"),
+        ] {
+            let p = Platform::from_rust_names(rust, "linux", true, "");
+            assert_eq!(p.architecture, expected);
+            assert_eq!(p.os, "linux");
+        }
+        assert_eq!(
+            Platform::from_rust_names("powerpc64", "linux", false, "").architecture,
+            "ppc64"
+        );
+        assert_eq!(
+            Platform::from_rust_names("aarch64", "macos", true, "").os,
+            "darwin"
+        );
+    }
+
+    #[test]
+    fn containers_are_for_linux_on_every_computer() {
+        let p = Platform::for_containers();
+        assert_eq!(p.os, "linux");
+        assert_eq!(p.architecture, Platform::current_host().architecture);
+    }
+
+    /// The variant of a 32-bit arm computer is in /proc/cpuinfo. The first
+    /// Raspberry Pi is an ARMv6 whose kernel says 7 there and has the truth
+    /// in the model name.
+    #[test]
+    fn the_arm_variant_is_read_from_cpuinfo() {
+        let variant = |cpuinfo: &str| {
+            Platform::from_rust_names("arm", "linux", true, cpuinfo)
+                .variant
+                .unwrap()
+        };
+        assert_eq!(
+            variant(
+                "processor\t: 0\nmodel name\t: ARMv7 Processor rev 4 (v7l)\nCPU architecture: 7\n"
+            ),
+            "v7"
+        );
+        assert_eq!(variant("CPU architecture: 8\n"), "v8");
+        assert_eq!(variant("CPU architecture: 5TE\n"), "v5");
+        assert_eq!(
+            variant("model name\t: ARMv6-compatible processor rev 7 (v6l)\nCPU architecture: 7\n"),
+            "v6"
+        );
+        assert_eq!(
+            variant("nothing known\n"),
+            "v6",
+            "the least a kernel supports"
+        );
+        assert_eq!(
+            Platform::from_rust_names("aarch64", "linux", true, "")
+                .variant
+                .as_deref(),
+            Some("v8")
+        );
+    }
+
+    fn target(architecture: &str, variant: Option<&str>) -> Platform {
+        Platform {
+            architecture: architecture.into(),
+            os: "linux".into(),
+            variant: variant.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    fn list_of(entries: &[(&str, &str, Option<&str>)]) -> ManifestList {
+        ManifestList {
+            schema_version: 2,
+            media_type: OCI_INDEX_MEDIA_TYPE.into(),
+            manifests: entries
+                .iter()
+                .map(|(digest, arch, variant)| entry(digest, arch, "linux", *variant))
+                .collect(),
+        }
+    }
+
+    /// `variant` is a requirement: a program for a newer one ends with
+    /// "illegal instruction" on an older computer.
+    #[test]
+    fn select_leaves_out_variants_this_computer_cannot_run() {
+        let list = list_of(&[
+            ("sha256:v5", "arm", Some("v5")),
+            ("sha256:v7", "arm", Some("v7")),
+        ]);
+        let pick = |variant| {
+            list.select(&target("arm", Some(variant)))
+                .map(|m| m.digest.as_str())
+        };
+        assert_eq!(pick("v8"), Some("sha256:v7"), "the best that runs");
+        assert_eq!(pick("v7"), Some("sha256:v7"));
+        assert_eq!(pick("v6"), Some("sha256:v5"));
+        let list = list_of(&[("sha256:v7", "arm", Some("v7"))]);
+        assert!(list.select(&target("arm", Some("v6"))).is_none());
+        let list = list_of(&[("sha256:v9", "arm64", Some("v9"))]);
+        assert!(list.select(&target("arm64", Some("v8"))).is_none());
+        // How new an x86-64 is, is not known here, so only the variant that
+        // all of them have is taken.
+        let list = list_of(&[
+            ("sha256:v3", "amd64", Some("v3")),
+            ("sha256:v1", "amd64", Some("v1")),
+        ]);
+        assert_eq!(
+            list.select(&target("amd64", None)).unwrap().digest,
+            "sha256:v1"
+        );
+        let list = list_of(&[("sha256:v3", "amd64", Some("v3"))]);
+        assert!(list.select(&target("amd64", None)).is_none());
+        // A variant nobody has heard of is no promise.
+        let list = list_of(&[("sha256:x", "arm", Some("hard-float"))]);
+        assert!(list.select(&target("arm", Some("v7"))).is_none());
+    }
+
+    /// "If multiple manifests match a client or runtime's requirements, the
+    /// first matching entry SHOULD be used." (image-index.md)
+    #[test]
+    fn select_takes_the_first_of_equal_entries() {
+        let list = list_of(&[
+            ("sha256:first", "amd64", None),
+            ("sha256:second", "amd64", None),
+        ]);
+        assert_eq!(
+            list.select(&target("amd64", None)).unwrap().digest,
+            "sha256:first"
+        );
+    }
+
+    /// `platform` is optional. An entry without one has no requirements,
+    /// and is taken if nothing names this computer.
+    #[test]
+    fn select_takes_an_entry_without_platform_last() {
+        let mut list = list_of(&[("sha256:any", "", None), ("sha256:mine", "amd64", None)]);
+        list.manifests[0].platform = Platform::default();
+        assert_eq!(
+            list.select(&target("amd64", None)).unwrap().digest,
+            "sha256:mine"
+        );
+        assert_eq!(
+            list.select(&target("arm64", None)).unwrap().digest,
+            "sha256:any"
+        );
+    }
+
+    /// The names of image-index.md, and what it leaves optional.
+    #[test]
+    fn an_index_is_read_with_the_names_of_the_specification() {
+        let list: ManifestList = serde_json::from_str(
+            r#"{ "schemaVersion": 2, "manifests": [
+                { "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                  "digest": "sha256:w", "size": 1,
+                  "platform": { "architecture": "amd64", "os": "windows",
+                                "os.version": "10.0.14393.1066",
+                                "os.features": ["win32k"] } },
+                { "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                  "digest": "sha256:n", "size": 1,
+                  "annotations": { "org.example": "x" } } ] }"#,
+        )
+        .unwrap();
+        let windows = &list.manifests[0].platform;
+        assert_eq!(windows.os_version.as_deref(), Some("10.0.14393.1066"));
+        assert_eq!(windows.os_features, ["win32k"]);
+        assert_eq!(list.manifests[1].platform, Platform::default());
+        assert!(serde_json::to_string(windows)
+            .unwrap()
+            .contains("\"os.version\""));
+    }
+
     // ── media types ─────────────────────────────────────────────────────────
 
     #[test]
