@@ -256,8 +256,11 @@ impl World {
                 .as_ref()
                 .is_some_and(|server| !Path::new(&format!("/proc/{}/exe", server.id())).exists());
             if ended || begin.elapsed() > LONG {
-                let events = self.kubectl(&["get", "events,pods,nodes", "-A"], "");
-                panic!("never: {what}\n{events:?}\n{}", self.log());
+                let show = |what| match self.kubectl(&["get", what, "-A", "-o", "wide"], "") {
+                    Ok(text) | Err(text) => text,
+                };
+                let there = show("deployments,replicasets,pods,nodes");
+                panic!("never: {what}\n{there}\n{}\n{}", show("events"), self.log());
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -490,6 +493,18 @@ async fn what_somebody_applies_runs() {
         let why = format!("the apiserver has no {}", missing.join(", "));
         return needs::left_out(test, &why);
     }
+    // What belongs to something that is not there goes.
+    world.apply(&[json!({
+        "apiVersion": "v1", "kind": "ConfigMap",
+        "metadata": {"name": "left-over", "ownerReferences": [{
+            "apiVersion": "apps/v1", "kind": "Deployment", "name": "gone",
+            "uid": "00000000-0000-4000-8000-000000000001"
+        }]}
+    })]);
+    world.until("nothing without its owner", |s| {
+        s.json("configmap left-over").is_null().then_some(())
+    });
+
     let deployment = json!({
         "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "web"},
         "spec": {
@@ -605,6 +620,10 @@ async fn what_somebody_applies_runs() {
     world
         .kubectl(&["delete", "deployment,service", "web"], "")
         .unwrap();
+    // Every part may do what it has to.
+    let log = world.log();
+    let refused: Vec<&str> = log.lines().filter(|l| l.contains("orbidden")).collect();
+    assert!(refused.is_empty(), "{refused:#?}");
     world
         .kubectl(&["delete", "pod", "by-address", "by-name"], "")
         .unwrap();
