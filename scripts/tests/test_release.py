@@ -343,6 +343,10 @@ class Workflows(unittest.TestCase):
         other = "github.com/" + "cave-runtime"
         found = run("git", "grep", "-lF", other, "--", ".", ":!docs/adr")
         self.assertEqual(found.stdout.split(), [])
+        # The watchers put the address together from two values, or take the pair.
+        pair = r'org *= *"cave-runtime"|"cave-runtime/cave-[a-z-]*"'
+        found = run("git", "grep", "-lE", pair, "--", "*.toml", "*.json", "*/src/projects.rs", "docs/*.md")
+        self.assertEqual(found.stdout.split(), [])
 
     def test_the_two_pages_name_decisions_that_are_there(self):
         there = [path.name for path in (REPO / "docs" / "adr").iterdir()]

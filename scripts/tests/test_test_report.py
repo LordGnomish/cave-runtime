@@ -94,6 +94,44 @@ class Report(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("only_for_users", result.stdout)
 
+    def test_a_program_that_ends_without_a_result_is_a_failure(self):
+        text = AS_USER + """
+     Running tests/other.rs (target/debug/deps/other-0123456789abcdef)
+running 2 tests
+test one ... ok
+error: test failed, to rerun pass `-p cave-x --test other`
+
+Caused by:
+  process didn't exit successfully: `other` (signal: 6, SIGABRT: process abort signal)
+"""
+        result = self.report(text)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("1 failed", result.stdout)
+        self.assertIn("other: it ended without a result", result.stdout)
+        # What did not compile has no program at all.
+        text = AS_USER + "error: test failed, to rerun pass `-p cave-x --lib`\n"
+        self.assertEqual(self.report(text).returncode, 1)
+
+    def test_the_last_result_of_a_program_counts(self):
+        shown = "test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\ntest inner ... FAILED\n"
+        result = self.report(AS_ROOT.replace("test only_for_users", shown + "test only_for_users", 1))
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("2 passed, 0 failed, 1 left out", result.stdout)
+
+    def test_a_test_counts_once_over_all_logs(self):
+        text = AS_ROOT.replace("LEFT OUT only_for_users: it needs an ordinary user\n", "")
+        self.assertIn("3 passed, 0 failed, 0 left out, 1 ignored", self.report(text, text).stdout)
+
+    def test_examples_of_the_documentation_are_tests(self):
+        text = """
+   Doc-tests cave_y
+test crates/y/src/lib.rs - f (line 3) ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+"""
+        result = self.report(text)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("1 passed", result.stdout)
+
     def test_a_log_without_a_test_is_a_failure(self):
         self.assertEqual(self.report("error: could not compile").returncode, 1)
         self.assertEqual(self.report(AS_USER, "").returncode, 1)
