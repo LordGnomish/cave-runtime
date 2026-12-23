@@ -730,6 +730,57 @@ mod tests {
         }
     }
 
+    // ── the cgroups of a container ────────────────────────────────────────────
+
+    /// `/proc/<pid>/cgroup` (cgroups(7)) for one tree, and for one tree per
+    /// controller with the new one next to them.
+    #[test]
+    fn the_cgroups_of_a_process_are_found_in_either_version() {
+        let v2 = CgroupPaths::parse("0::/cave/default/x\n", true);
+        assert_eq!(v2.unified, Some("/sys/fs/cgroup/cave/default/x".into()));
+        assert!(v2.controllers.is_empty());
+
+        let v1 = CgroupPaths::parse(
+            "12:cpu,cpuacct:/cave/x\n4:memory:/cave/x\n1:name=systemd:/cave/x\n0::/cave/x\n",
+            false,
+        );
+        assert_eq!(v1.unified, None);
+        let at = |name: &str| v1.controllers[name].to_str().unwrap().to_string();
+        assert_eq!(at("cpuacct"), "/sys/fs/cgroup/cpuacct/cave/x");
+        assert_eq!(at("memory"), "/sys/fs/cgroup/memory/cave/x");
+        assert_eq!(v1.controllers.len(), 3);
+
+        // Seen from another namespace the way leads up and out.
+        let outside = CgroupPaths::parse("0::/../../x\n", true);
+        assert_eq!(outside, CgroupPaths::default());
+    }
+
+    #[test]
+    fn processes_that_were_ended_for_memory_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let v2 = CgroupPaths {
+            unified: Some(dir.path().to_path_buf()),
+            controllers: Default::default(),
+        };
+        assert_eq!(v2.oom_kills(), None, "unknown is not zero");
+        std::fs::write(
+            dir.path().join("memory.events"),
+            "low 0\nhigh 0\nmax 12\noom 3\noom_kill 2\noom_group_kill 0\n",
+        )
+        .unwrap();
+        assert_eq!(v2.oom_kills(), Some(2));
+        let v1 = CgroupPaths {
+            unified: None,
+            controllers: [("memory".to_string(), dir.path().to_path_buf())].into(),
+        };
+        std::fs::write(
+            dir.path().join("memory.oom_control"),
+            "oom_kill_disable 0\nunder_oom 0\noom_kill 1\n",
+        )
+        .unwrap();
+        assert_eq!(v1.oom_kills(), Some(1));
+    }
+
     // ── v2 stats ──────────────────────────────────────────────────────────────
 
     #[test]
