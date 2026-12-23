@@ -7,6 +7,10 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The layers that clients push are in a folder of the server,
+  `cave-runtime-<id>`, in the folder for temporary files (`TMPDIR`), which needs
+  the room for them. The server removes its folder when it ends, and a start
+  removes those of servers that were killed.
 - `/api/erp/recruitment`, `/api/gateway/logs` and one robot account of a project
   are for the administrator of the platform.
 - A request to `/s3` can be signed for the store instead of having a token: with
