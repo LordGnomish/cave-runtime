@@ -40,6 +40,8 @@ pub mod email_listener;
 pub mod jwe;
 pub mod jwks;
 pub mod jwt_middleware;
+#[cfg(unix)]
+pub(crate) mod kept_file;
 pub mod kerberos;
 pub mod keycloak;
 pub mod ldap;

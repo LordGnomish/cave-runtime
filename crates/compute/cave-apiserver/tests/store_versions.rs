@@ -14,7 +14,9 @@
 //! `pkg/storage/etcd3/store.go::{Create, conditionalDelete}`.
 
 use cave_apiserver::error::ApiError;
-use cave_apiserver::resources::{ConfigMap, ObjectMeta, Pod, PodSpec, PodStatus, Resource};
+use cave_apiserver::resources::{
+    ConfigMap, ContainerDef, ObjectMeta, Pod, PodSpec, PodStatus, Resource,
+};
 use cave_apiserver::store::{ResourceStore, WatchEvent, WatchEventType};
 use cave_kernel::eventbus::Subscription;
 use serde_json::{json, Value};
@@ -320,7 +322,14 @@ fn pod(name: &str) -> Resource {
         api_version: "v1".into(),
         kind: "Pod".into(),
         metadata,
-        spec: PodSpec::default(),
+        spec: PodSpec {
+            containers: vec![ContainerDef {
+                name: "main".into(),
+                image: "registry.example.com/web:1".into(),
+                ..ContainerDef::default()
+            }],
+            ..PodSpec::default()
+        },
         status: PodStatus::default(),
     })
 }
@@ -329,7 +338,8 @@ fn pod(name: &str) -> Resource {
 async fn serve(store: Arc<ResourceStore>, path: &str) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, cave_apiserver::router(store)).await });
+    let app = cave_apiserver::router(store);
+    tokio::spawn(async move { axum::serve(listener, app).await });
     format!("http://{address}{path}")
 }
 
@@ -343,17 +353,22 @@ async fn a_conflict_is_answered_with_409_and_a_status() {
     let created = store.create(pod("web")).unwrap();
     let url = serve(store.clone(), "/api/v1/namespaces/default/pods/web/status").await;
     let mut body = as_json(&created);
+    // A write that changes nothing gets no version (`etcd3/store.go`,
+    // `GuaranteedUpdate`: "no-op"), so this one changes something.
+    body["status"]["message"] = json!("first");
 
     let answer = client().put(&url).json(&body).send().await.unwrap();
     assert_eq!(answer.status(), 200);
     let written: Value = answer.json().await.unwrap();
     assert_eq!(written, as_json(&store.get("Pod", NS, "web").unwrap()));
-    assert!(
-        written["metadata"]["resource_version"].as_u64()
-            > body["metadata"]["resource_version"].as_u64()
-    );
+    let number = |object: &Value| -> u64 {
+        let version = object["metadata"]["resourceVersion"].as_str().unwrap();
+        version.parse().unwrap()
+    };
+    assert!(number(&written) > number(&body));
 
-    // The same request once more: its version is not the stored one now.
+    // Another request with the version of the first: that is not the stored one now.
+    body["status"]["message"] = json!("second");
     let answer = client().put(&url).json(&body).send().await.unwrap();
     assert_eq!(answer.status(), 409);
     assert_eq!(answer.headers()["content-type"], "application/json");
@@ -375,27 +390,29 @@ async fn a_conflict_is_answered_with_409_and_a_status() {
     assert_eq!(written, as_json(&store.get("Pod", NS, "web").unwrap()));
 
     // What the status says to do: take the latest version and try again.
-    body["metadata"]["resource_version"] = written["metadata"]["resource_version"].clone();
+    body["metadata"]["resourceVersion"] = written["metadata"]["resourceVersion"].clone();
     let answer = client().put(&url).json(&body).send().await.unwrap();
     assert_eq!(answer.status(), 200);
 }
 
 #[tokio::test]
-async fn a_new_object_that_carries_a_version_is_answered_with_422() {
+async fn a_new_object_that_carries_a_version_is_answered_with_an_error() {
     let store = Arc::new(ResourceStore::new());
     let url = serve(store.clone(), "/api/v1/namespaces/default/pods").await;
     let mut body = as_json(&pod("web"));
 
-    body["metadata"]["resource_version"] = json!(7);
+    // 500, as in `tests/kubernetes/recorded.json`, "a version on a new object":
+    // `registry/rest/create.go` has no better error for it.
+    body["metadata"]["resourceVersion"] = json!("7");
     let answer = client().post(&url).json(&body).send().await.unwrap();
-    assert_eq!(answer.status(), 422);
+    assert_eq!(answer.status(), 500);
     assert_eq!(store.count("Pod"), 0);
 
-    body["metadata"]["resource_version"] = json!(0);
+    body["metadata"]["resourceVersion"] = json!("");
     let answer = client().post(&url).json(&body).send().await.unwrap();
     assert_eq!(answer.status(), 201);
     let created: Value = answer.json().await.unwrap();
-    assert_ne!(created["metadata"]["resource_version"], 0);
+    assert_ne!(created["metadata"]["resourceVersion"], "");
     assert_eq!(created, as_json(&store.get("Pod", NS, "web").unwrap()));
 
     let answer = client().post(&url).json(&body).send().await.unwrap();
@@ -411,8 +428,9 @@ async fn of_several_requests_with_the_same_version_one_is_written() {
         let mut watch = store.subscribe();
 
         let mut requests = tokio::task::JoinSet::new();
-        for _ in 0..8 {
-            let (url, body) = (url.clone(), as_json(&created));
+        for writer in 0..8 {
+            let (url, mut body) = (url.clone(), as_json(&created));
+            body["status"]["message"] = json!(format!("writer {writer}"));
             requests.spawn(async move { client().put(url).json(&body).send().await.unwrap() });
         }
         let mut codes: Vec<u16> = requests

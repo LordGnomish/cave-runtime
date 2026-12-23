@@ -11,10 +11,12 @@
 
 use cave_apiserver::error::ApiError;
 use cave_apiserver::resources::{
-    Deployment, DeploymentSpec, DeploymentStatus, ObjectMeta, Pod, PodSpec, PodStatus, Resource,
+    ContainerDef, Deployment, DeploymentSpec, DeploymentStatus, LabelSelector, ObjectMeta, Pod,
+    PodSpec, PodStatus, PodTemplateSpec, Resource,
 };
 use cave_apiserver::store::{ResourceStore, WatchEventType};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
 
@@ -48,7 +50,28 @@ fn deployment(name: &str) -> Resource {
         api_version: "apps/v1".into(),
         kind: "Deployment".into(),
         metadata: new_metadata(name),
-        spec: DeploymentSpec::default(),
+        spec: DeploymentSpec {
+            selector: LabelSelector {
+                match_labels: HashMap::from([("app".into(), name.into())]),
+                ..LabelSelector::default()
+            },
+            template: PodTemplateSpec {
+                metadata: ObjectMeta {
+                    namespace: String::new(),
+                    name: String::new(),
+                    ..new_metadata(name)
+                },
+                spec: PodSpec {
+                    containers: vec![ContainerDef {
+                        name: "main".into(),
+                        image: "registry.example.com/api:1".into(),
+                        ..ContainerDef::default()
+                    }],
+                    ..PodSpec::default()
+                },
+            },
+            ..DeploymentSpec::default()
+        },
         status: DeploymentStatus::default(),
     })
 }
@@ -78,18 +101,19 @@ async fn put(url: &str, body: &Value) -> (u16, Value) {
 async fn only_the_status_arrives(store: &Arc<ResourceStore>, kind: &str, path: &str, sent: Value) {
     let name = sent["metadata"]["name"].as_str().unwrap();
     let before = as_json(&store.get(kind, NS, name).unwrap());
+    let url = serve(store, path).await;
     let mut watch = store.subscribe();
 
-    let (code, answer) = put(&serve(store, path).await, &sent).await;
+    let (code, answer) = put(&url, &sent).await;
     assert_eq!(code, 200, "{answer}");
 
     let mut expected = before.clone();
     expected["status"] = sent["status"].clone();
-    expected["metadata"]["resource_version"] = answer["metadata"]["resource_version"].clone();
+    expected["metadata"]["resourceVersion"] = answer["metadata"]["resourceVersion"].clone();
     assert_ne!(expected["status"], before["status"]);
     assert_ne!(
-        expected["metadata"]["resource_version"],
-        before["metadata"]["resource_version"]
+        expected["metadata"]["resourceVersion"],
+        before["metadata"]["resourceVersion"]
     );
     assert_eq!(answer, expected, "the answer");
     let stored = as_json(&store.get(kind, NS, name).unwrap());
@@ -100,17 +124,16 @@ async fn only_the_status_arrives(store: &Arc<ResourceStore>, kind: &str, path: &
 }
 
 /// `resource` with something else in every part of its metadata that a client
-/// can set, and without a version.
+/// can set, and without a version. Its uid stays: Kubernetes takes another one
+/// for another object (`registry/rest/update.go`, `Preconditions`).
 fn with_other_metadata(resource: &Resource) -> Value {
     let mut sent = as_json(resource);
     let metadata = &mut sent["metadata"];
-    metadata["resource_version"] = json!(0);
-    metadata["uid"] = json!("00000000-0000-0000-0000-000000000000");
-    metadata["creation_timestamp"] = json!("2026-01-01T00:00:00Z");
+    metadata["resourceVersion"] = json!("0");
+    metadata["creationTimestamp"] = json!("2026-01-01T00:00:00Z");
     metadata["labels"] = json!({ "app": "another" });
     metadata["annotations"] = json!({ "note": "sent with the status" });
     metadata["finalizers"] = json!(["example.com/wait"]);
-    sent["api_version"] = json!("another/v1");
     sent
 }
 
@@ -119,10 +142,11 @@ async fn the_status_route_of_a_pod_changes_the_status_only() {
     let store = Arc::new(ResourceStore::new());
     let stored = store.create(pod("web")).unwrap();
     let mut sent = with_other_metadata(&stored);
-    sent["spec"]["node_name"] = json!("node-b");
-    sent["spec"]["restart_policy"] = json!("Never");
+    sent["spec"]["nodeName"] = json!("node-b");
+    sent["spec"]["restartPolicy"] = json!("Never");
     sent["status"]["phase"] = json!("Running");
-    sent["status"]["pod_ip"] = json!("192.0.2.7");
+    sent["status"]["podIP"] = json!("192.0.2.7");
+    sent["status"]["podIPs"] = json!([{ "ip": "192.0.2.7" }]);
     let path = "/api/v1/namespaces/default/pods/web/status";
     only_the_status_arrives(&store, "Pod", path, sent).await;
 }
@@ -133,8 +157,8 @@ async fn the_status_route_of_a_deployment_changes_the_status_only() {
     let stored = store.create(deployment("api")).unwrap();
     let mut sent = with_other_metadata(&stored);
     sent["spec"]["replicas"] = json!(9);
-    sent["spec"]["selector"]["match_labels"] = json!({ "app": "another" });
-    sent["status"]["ready_replicas"] = json!(1);
+    sent["spec"]["selector"]["matchLabels"] = json!({ "app": "another" });
+    sent["status"]["readyReplicas"] = json!(1);
     let path = "/apis/apps/v1/namespaces/default/deployments/api/status";
     only_the_status_arrives(&store, "Deployment", path, sent).await;
 }
@@ -146,13 +170,13 @@ async fn a_status_write_that_names_another_version_is_refused() {
     let url = serve(&store, path).await;
     let read = store.create(deployment("api")).unwrap();
     let mut other = as_json(&read);
-    other["metadata"]["resource_version"] = json!(0);
+    other["metadata"]["resourceVersion"] = json!("0");
     let written = store
         .update(serde_json::from_value(other).unwrap())
         .unwrap();
 
     let mut sent = as_json(&read);
-    sent["status"]["ready_replicas"] = json!(1);
+    sent["status"]["readyReplicas"] = json!(1);
     let (code, status) = put(&url, &sent).await;
     assert_eq!(code, 409);
     assert_eq!(status["kind"], "Status");
@@ -203,14 +227,12 @@ fn a_write_to_the_main_resource_does_not_change_the_status() {
 const SCALE: &str = "/apis/apps/v1/namespaces/default/deployments/api/scale";
 
 fn scale(version: &Value, replicas: u32) -> Value {
-    let mut metadata = serde_json::to_value(new_metadata("api")).unwrap();
-    metadata["resource_version"] = version.clone();
     json!({
-        "api_version": "autoscaling/v1",
+        "apiVersion": "autoscaling/v1",
         "kind": "Scale",
-        "metadata": metadata,
+        "metadata": { "name": "api", "namespace": NS, "resourceVersion": version },
         "spec": { "replicas": replicas },
-        "status": { "replicas": 0, "selector": null }
+        "status": { "replicas": 0 }
     })
 }
 
@@ -218,18 +240,28 @@ fn scale(version: &Value, replicas: u32) -> Value {
 async fn the_scale_route_changes_the_replicas_only_and_answers_with_the_new_version() {
     let store = Arc::new(ResourceStore::new());
     let before = as_json(&store.create(deployment("api")).unwrap());
-    let (code, answer) = put(&serve(&store, SCALE).await, &scale(&json!(0), 3)).await;
+    let (code, answer) = put(&serve(&store, SCALE).await, &scale(&json!("0"), 3)).await;
     assert_eq!(code, 200, "{answer}");
     assert_eq!(answer["spec"]["replicas"], 3);
 
     let stored = as_json(&store.get("Deployment", NS, "api").unwrap());
-    assert_eq!(
-        answer["metadata"], stored["metadata"],
-        "of the stored object"
-    );
+    // The names and the version of the object; a scale has no labels
+    // (`pkg/registry/apps/deployment/storage`, `scaleFromDeployment`).
+    for field in [
+        "name",
+        "namespace",
+        "uid",
+        "resourceVersion",
+        "creationTimestamp",
+    ] {
+        let of_the_object = &stored["metadata"][field];
+        assert_eq!(&answer["metadata"][field], of_the_object, "{field}");
+    }
     let mut expected = before.clone();
     expected["spec"]["replicas"] = json!(3);
-    expected["metadata"]["resource_version"] = stored["metadata"]["resource_version"].clone();
+    // The spec has changed (`deployment/strategy.go`, `PrepareForUpdate`).
+    expected["metadata"]["generation"] = json!(2);
+    expected["metadata"]["resourceVersion"] = stored["metadata"]["resourceVersion"].clone();
     assert_ne!(expected["metadata"], before["metadata"]);
     assert_eq!(stored, expected);
 }
@@ -239,7 +271,7 @@ async fn a_scale_that_names_another_version_is_refused() {
     let store = Arc::new(ResourceStore::new());
     let created = as_json(&store.create(deployment("api")).unwrap());
     let url = serve(&store, SCALE).await;
-    let read = &created["metadata"]["resource_version"];
+    let read = &created["metadata"]["resourceVersion"];
 
     let (code, _) = put(&url, &scale(read, 3)).await;
     assert_eq!(code, 200);
@@ -278,7 +310,7 @@ async fn a_scale_without_a_version_is_never_refused_and_undoes_nothing() {
         counted
     });
     for replicas in 1..=100 {
-        let (code, answer) = put(&url, &scale(&json!(0), replicas)).await;
+        let (code, answer) = put(&url, &scale(&json!("0"), replicas)).await;
         assert_eq!(code, 200, "{answer}");
         assert_eq!(answer["spec"]["replicas"], replicas);
     }
@@ -341,7 +373,7 @@ async fn the_writers_of_the_spec_and_of_the_status_do_not_undo_each_other() {
         });
         // The kubelet sends the pod as it knew it at the start, every time.
         let mut report = as_json(&created);
-        report["metadata"]["resource_version"] = json!(0);
+        report["metadata"]["resourceVersion"] = json!("0");
         for step in 0..10 {
             report["status"]["phase"] = json!(format!("Running/{step}"));
             let (code, answer) = put(&url, &report).await;
@@ -352,7 +384,7 @@ async fn the_writers_of_the_spec_and_of_the_status_do_not_undo_each_other() {
 
         let stored = as_json(&store.get("Pod", NS, "web").unwrap());
         assert_eq!(stored["metadata"]["labels"]["step"], "499", "{round}");
-        assert_eq!(stored["spec"]["node_name"], "node-a", "round {round}");
+        assert_eq!(stored["spec"]["nodeName"], "node-a", "round {round}");
         assert_eq!(stored["status"]["phase"], "Running/9", "round {round}");
     }
 }

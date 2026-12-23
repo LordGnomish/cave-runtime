@@ -14,6 +14,7 @@ use super::types::{is_plain, Attachment, Pod};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::fmt;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,7 +27,7 @@ const VERSIONS: [&str; 7] = [
 const VERSION_WHEN_MISSING: &str = "0.1.0";
 
 /// One network of the operator: its plugins in the order they are called.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Network {
     pub(crate) name: String,
     version: String,
@@ -35,7 +36,7 @@ pub(crate) struct Network {
 
 /// What has to be known to undo an attachment: the plugins get the same
 /// configuration they were called with, whatever is in the files by then.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Record {
     pub(crate) network: Network,
     /// The network namespace, as the kernel numbers it.
@@ -188,14 +189,40 @@ pub(crate) struct Runner {
     pub(crate) pod_cidrs: Vec<IpNet>,
 }
 
+/// The name and the plugins, without their settings.
+impl fmt::Debug for Network {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kinds: Vec<&str> = self.plugins.iter().map(kind).collect();
+        f.debug_struct("Network")
+            .field("name", &self.name)
+            .field("plugins", &kinds)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Record {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Record")
+            .field("network", &self.network)
+            .field("namespace", &self.namespace)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Network {
+    /// Whether a plugin takes the ports of the node that a pod asks for.
+    pub(crate) fn maps_ports(&self) -> bool {
+        self.has_capability("portMappings")
+    }
+
+    fn has_capability(&self, name: &str) -> bool {
+        let mut plugins = self.plugins.iter();
+        plugins.any(|p| p.get("capabilities").is_some_and(|c| c[name] == true))
+    }
+
     /// Whether a plugin gets the pod range of the node to give out.
     pub(crate) fn uses_pod_range(&self) -> bool {
-        let mut plugins = self.plugins.iter();
-        plugins.any(|p| {
-            let capabilities = p.get("capabilities");
-            capabilities.is_some_and(|c| c["ipRanges"] == true)
-        })
+        self.has_capability("ipRanges")
     }
 }
 

@@ -2,23 +2,32 @@
 // Copyright 2026 Cave Runtime contributors
 //! The bridge of the node and the wires from it to the pods.
 //!
+//! A pod reaches only the node, which passes on what is for another pod: its
+//! frames have to be for the gateway (see `rules`), and broadcasts go to no
+//! other port. So every packet of a pod is a routed one, seen by the rules and
+//! by the tracking of connections of the node. The ports are not `isolated`,
+//! which looks like the same thing: with br_netfilter the kernel itself moves
+//! a packet for a mapped port from one port of the bridge to the other.
+//!
 //! The bridge learns nothing and guesses nothing: each port has one fixed
 //! hardware address, and a frame for an unknown address goes to no pod. So a
 //! pod gets the frames that are for it and broadcasts, not those of others.
 
 use super::error::{NetworkError, Result};
 use super::netns::NetNs;
+use super::nodes::{self, Others, Tunnel};
+use super::policy::Compiled;
 use super::range::Range;
 use super::rules::{self, RuleSettings};
 use super::tools::Tools;
-use super::types::{Attachment, PortProtocol};
+use super::types::{Attachment, AttachmentState, PortProtocol};
 use ipnet::IpNet;
 use serde_json::Value;
 use std::net::IpAddr;
 use std::path::Path;
 
 /// The mark on the bridge that says it is ours.
-const ALIAS: &str = "cave-net";
+pub(crate) const ALIAS: &str = "cave-net";
 /// Without a way out of the node there is nothing to take the MTU from.
 const USUAL_MTU: u32 = 1500;
 
@@ -29,12 +38,18 @@ pub(crate) struct Bridge {
     pub(crate) mtu: Option<u32>,
     pub(crate) masquerade: bool,
     pub(crate) no_masquerade_to: Vec<IpNet>,
+    /// The number of the data folder that it belongs to.
+    pub(crate) owner: String,
+    pub(crate) tunnel: Tunnel,
+    pub(crate) tunnel_port: u16,
 }
 
 impl Bridge {
     /// Brings the bridge, its addresses and the settings of the kernel to
     /// what they have to be; what is right already is not touched.
-    pub(crate) fn ensure(&self, tools: &Tools) -> Result<()> {
+    /// `alone` when no plugins give out addresses: what those have on the node
+    /// may have the same range.
+    pub(crate) fn ensure(&self, tools: &Tools, alone: bool) -> Result<()> {
         tools.check()?;
         if self.ranges.is_empty() {
             return Err(NetworkError::Settings(
@@ -48,7 +63,9 @@ impl Bridge {
                 "this kernel has no IPv6, so there can be no IPv6 pod range".into(),
             ));
         }
-        self.check_overlap(tools)?;
+        if alone {
+            self.check_overlap(tools)?;
+        }
         let mtu = self.mtu(tools)?;
         let gateways: Vec<IpAddr> = self.ranges.iter().map(Range::gateway).collect();
         let hardware = rules::hardware_address(&gateways);
@@ -61,7 +78,8 @@ impl Bridge {
             Some(link) => self.check_ours(tools, link, &links)?,
         }
         tools.ip(&format!(
-            "link set dev {name} alias {ALIAS}\nlink set dev {name} address {hardware} mtu {mtu}\n"
+            "link set dev {name} alias {}\nlink set dev {name} address {hardware} mtu {mtu}\n",
+            self.mark()
         ))?;
         if with_ipv6 {
             prepare_for_ipv6(name)?;
@@ -70,11 +88,26 @@ impl Bridge {
         self.ensure_forwarding(with_ipv6)
     }
 
+    /// What the bridge has as its alias.
+    fn mark(&self) -> String {
+        format!("{ALIAS}-{}", self.owner)
+    }
+
+    /// An error when there is a bridge of this name that belongs to somebody
+    /// else. To be asked before anything is taken away.
+    pub(crate) fn check_owner(&self, tools: &Tools) -> Result<()> {
+        let links = tools.ask_ip(&["link", "show"])?;
+        match links.iter().find(|l| text(l, "ifname") == self.name) {
+            Some(link) => self.check_ours(tools, link, &links),
+            None => Ok(()),
+        }
+    }
+
     fn check_ours(&self, tools: &Tools, link: &Value, links: &[Value]) -> Result<()> {
-        let foreign = |reason: &str| {
+        let foreign = |reason: String| {
             Err(NetworkError::ForeignInterface {
                 name: self.name.clone(),
-                reason: reason.into(),
+                reason,
             })
         };
         // Details of this one only: about some kinds of interfaces the `ip` of
@@ -82,12 +115,23 @@ impl Bridge {
         let details = tools.ask_ip(&["-details", "link", "show", "dev", &self.name])?;
         let kind = details.iter().map(|l| &l["linkinfo"]["info_kind"]);
         if !kind.into_iter().any(|k| k == "bridge") {
-            return foreign("it is not a bridge");
+            return foreign("it is not a bridge".into());
+        }
+        let mark = text(link, "ifalias");
+        // The first version left the number out.
+        if mark == self.mark() || mark == ALIAS {
+            return Ok(());
+        }
+        if mark.starts_with(ALIAS) {
+            return foreign(format!(
+                "it belongs to a pod network with another data folder; if that is gone for good, take it away with: ip link del {}",
+                self.name
+            ));
         }
         // Without the mark it may still be ours, from a program that stopped
         // right after making it. Then nothing is connected to it.
-        if text(link, "ifalias") != ALIAS && links.iter().any(|l| text(l, "master") == self.name) {
-            return foreign("it is a bridge that others use");
+        if links.iter().any(|l| text(l, "master") == self.name) {
+            return foreign("it is a bridge that others use".into());
         }
         Ok(())
     }
@@ -141,16 +185,24 @@ impl Bridge {
         set_sysctl("ipv6/conf/all/forwarding", "1")
     }
 
-    /// A pod range must not hide a network the node is in.
+    /// A pod range must not hide a network the node is in, nor have an address
+    /// of the node in it.
     fn check_overlap(&self, tools: &Tools) -> Result<()> {
         let mut routes = tools.ask_ip(&["-4", "route", "show"])?;
         if kernel_has_ipv6() {
             routes.extend(tools.ask_ip(&["-6", "route", "show"])?);
         }
+        let mut used: Vec<(IpNet, String)> = Vec::new();
         for route in &routes {
             let destination = text(route, "dst");
             let device = text(route, "dev");
-            if device == self.name {
+            // Some routes only say that there is nothing, and routes to other
+            // nodes are ours, and brought up to date later.
+            let leads_nowhere = matches!(
+                text(route, "type"),
+                "unreachable" | "blackhole" | "prohibit" | "throw"
+            );
+            if device == self.name || leads_nowhere || nodes::is_ours(route) {
                 continue;
             }
             let net = destination.parse::<IpNet>().ok().or_else(|| {
@@ -159,19 +211,74 @@ impl Bridge {
             });
             let Some(net) = net else { continue };
             let connected = route.get("gateway").is_none() && !device.is_empty();
-            for range in &self.ranges {
-                if range.net().contains(&net) || (connected && net.contains(&range.net())) {
-                    return Err(NetworkError::RangeOverlaps {
-                        range: range.to_string(),
-                        route: format!("{destination} on {device}"),
-                    });
-                }
+            let around = self.ranges.iter().any(|r| net.contains(&r.net()));
+            if connected || !around {
+                used.push((net, format!("{destination} on {device}")));
+            }
+        }
+        let links = tools.ask_ip(&["address", "show"])?;
+        for link in links.iter().filter(|l| text(l, "ifname") != self.name) {
+            for address in addresses(std::slice::from_ref(link)) {
+                let address = address.addr();
+                let device = text(link, "ifname");
+                used.push((address.into(), format!("the address {address} on {device}")));
+            }
+        }
+        for range in &self.ranges {
+            let overlaps = |net: &IpNet| range.net().contains(net) || net.contains(&range.net());
+            if let Some((_, route)) = used.iter().find(|(net, _)| overlaps(net)) {
+                return Err(NetworkError::RangeOverlaps {
+                    range: range.to_string(),
+                    route: route.clone(),
+                });
             }
         }
         Ok(())
     }
 
-    fn mtu(&self, tools: &Tools) -> Result<u32> {
+    /// Puts interfaces that lead to pods back on the bridge, after somebody has
+    /// deleted it.
+    pub(crate) fn reconnect(&self, tools: &Tools, attachments: &[Attachment]) -> Result<()> {
+        let links = tools.ask_ip(&["link", "show"])?;
+        for attachment in attachments {
+            let port = rules::port_name(&self.name, attachment);
+            let link = links.iter().find(|l| text(l, "ifname") == port);
+            if link.is_none_or(|l| text(l, "master") == self.name) {
+                continue;
+            }
+            tools.ip(&format!(
+                "link set dev {port} master {}\n{}",
+                self.name,
+                port_settings(&port)
+            ))?;
+            tools.bridge(&fixed_address(attachment, &port))?;
+            tools.ip(&format!("link set dev {port} up\n"))?;
+        }
+        Ok(())
+    }
+
+    /// The pods that are attached and have no wire to the bridge.
+    pub(crate) fn disconnected(
+        &self,
+        tools: &Tools,
+        attachments: &[Attachment],
+    ) -> Result<Vec<String>> {
+        let links = tools.ask_ip(&["link", "show"])?;
+        let connected = |a: &Attachment| {
+            let port = rules::port_name(&self.name, a);
+            let mut links = links.iter();
+            links.any(|l| text(l, "ifname") == port && text(l, "master") == self.name && is_up(l))
+        };
+        let attached = attachments
+            .iter()
+            .filter(|a| a.state == AttachmentState::Attached);
+        Ok(attached
+            .filter(|a| !connected(a))
+            .map(|a| a.pod.full_name())
+            .collect())
+    }
+
+    pub(crate) fn mtu(&self, tools: &Tools) -> Result<u32> {
         if let Some(mtu) = self.mtu {
             return Ok(mtu);
         }
@@ -290,11 +397,9 @@ impl Bridge {
         }
         // Hairpin: with br_netfilter a pod that calls its own mapped port gets
         // the frame back through the port it came from.
-        script.push_str(&format!(
-            "link set dev {port} type bridge_slave hairpin on flood off learning off\n"
-        ));
+        script.push_str(&port_settings(&port));
         tools.ip(&script)?;
-        tools.bridge(&format!("fdb replace {mac} dev {port} master static\n"))?;
+        tools.bridge(&fixed_address(attachment, &port))?;
         load_rules()?;
 
         ns.inside(|| {
@@ -308,13 +413,18 @@ impl Bridge {
                 } else {
                     ""
                 };
-                script.push_str(&format!("address add {address} dev {interface}{nodad}\n"));
+                script.push_str(&format!(
+                    "address add {address} dev {interface} noprefixroute{nodad}\n"
+                ));
             }
             if kernel_has_ipv6() {
                 script.push_str(&format!("link set dev {interface} addrgenmode eui64\n"));
             }
             script.push_str(&format!("link set dev {interface} up\n"));
+            // The other pods are not on this wire, they are behind the gateway.
             for gateway in &attachment.gateways {
+                let alone = IpNet::from(*gateway);
+                script.push_str(&format!("route add {alone} dev {interface}\n"));
                 script.push_str(&format!(
                     "route add default via {gateway} dev {interface}\n"
                 ));
@@ -341,14 +451,20 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn load_rules(&self, tools: &Tools, attachments: &[Attachment]) -> Result<()> {
+    pub(crate) fn rules(
+        &self,
+        attachments: &[Attachment],
+        policies: &Compiled,
+        others: &Others,
+    ) -> String {
         let settings = RuleSettings {
             bridge: &self.name,
             ranges: &self.ranges,
             masquerade: self.masquerade,
             no_masquerade_to: &self.no_masquerade_to,
+            others,
         };
-        tools.nft(&rules::load(&settings, attachments))
+        rules::load(&settings, attachments, policies)
     }
 
     /// A client that keeps sending datagrams keeps its flow, and with it the
@@ -400,30 +516,50 @@ impl Bridge {
 
     /// Takes away the bridge and the rules, whichever of them is there.
     pub(crate) fn remove(&self, tools: &Tools) -> Result<()> {
-        if tools.has_nft() {
-            tools.nft(&rules::unload(&self.name))?;
+        nodes::remove(tools, self)?;
+        let there = tools.tables_there(&rules::table_name(&self.name), &rules::FAMILIES)?;
+        if !there.is_empty() {
+            tools.nft(&rules::unload(&self.name, &there))?;
         }
         let links = tools.ask_ip(&["link", "show"])?;
-        let ours = |l: &Value| text(l, "ifname") == self.name && text(l, "ifalias") == ALIAS;
+        let ours = |l: &Value| text(l, "ifname") == self.name && text(l, "ifalias") == self.mark();
         if links.iter().any(ours) {
             tools.ip(&format!("link del dev {}\n", self.name))?;
         }
         Ok(())
     }
 
-    /// Chains of others that drop what is forwarded. A packet has to pass
-    /// every table, so rules of ours cannot let it through.
+    /// Chains of others that drop what is forwarded, by default or with their
+    /// last rule. A packet has to pass every table, so rules of ours cannot
+    /// let it through.
     pub(crate) fn dropping_chains(&self, tools: &Tools) -> Result<Vec<String>> {
-        let answer = tools.nft_chains()?;
-        let chains = answer["nftables"].as_array().cloned().unwrap_or_default();
-        Ok(chains
+        let answer = tools.nft_ruleset()?;
+        let objects = answer["nftables"].as_array().cloned().unwrap_or_default();
+        let ends_with_no = |chain: &Value| {
+            let mut rules = objects.iter().map(|o| &o["rule"]).rev();
+            let last = rules.find(|r| {
+                ["family", "table"].iter().all(|k| r[k] == chain[k]) && r["chain"] == chain["name"]
+            });
+            let statements = last.and_then(|r| r["expr"].as_array());
+            statements.is_some_and(|all| {
+                let is = |s: &Value, names: &[&str]| names.iter().any(|n| s.get(n).is_some());
+                all.iter()
+                    .all(|s| is(s, &["counter", "log", "reject", "drop"]))
+                    && all.iter().any(|s| is(s, &["reject", "drop"]))
+            })
+        };
+        Ok(objects
             .iter()
-            .map(|c| &c["chain"])
-            .filter(|c| c["hook"] == "forward" && c["policy"] == "drop")
-            .filter(|c| matches!(text(c, "family"), "ip" | "ip6" | "inet"))
+            .map(|o| &o["chain"])
+            .filter(|c| {
+                c["hook"] == "forward" && matches!(text(c, "family"), "ip" | "ip6" | "inet")
+            })
+            .filter(|c| c["policy"] == "drop" || ends_with_no(c))
             .map(|c| {
                 format!(
-                    "the firewall chain {} {} {} drops forwarded packets unless a rule lets them through:                      pods reach the outside, and mapped ports are reached from there, only when it accepts {}",
+                    "the firewall chain {} {} {} drops forwarded packets unless a rule lets them \
+                     through: pods reach the outside, and mapped ports are reached from there, \
+                     only when it accepts {}",
                     text(c, "family"),
                     text(c, "table"),
                     text(c, "name"),
@@ -432,6 +568,15 @@ impl Bridge {
             })
             .collect())
     }
+}
+
+fn port_settings(port: &str) -> String {
+    format!("link set dev {port} type bridge_slave hairpin on flood off bcast_flood off mcast_flood off learning off\n")
+}
+
+fn fixed_address(attachment: &Attachment, port: &str) -> String {
+    let mac = rules::hardware_address(&attachment.pod_ips());
+    format!("fdb replace {mac} dev {port} master static\n")
 }
 
 pub(crate) fn kernel_has_ipv6() -> bool {
@@ -451,7 +596,7 @@ fn conntrack_family(ip: IpAddr) -> &'static str {
     }
 }
 
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
@@ -480,7 +625,7 @@ pub(crate) fn addresses(links: &[Value]) -> Vec<IpNet> {
 /// Before an interface is up: its addresses come from us and from no router.
 /// Nobody else on the bridge can have them, so they need no second of asking
 /// around, in which the kernel could not look for a neighbour.
-fn prepare_for_ipv6(interface: &str) -> Result<()> {
+pub(crate) fn prepare_for_ipv6(interface: &str) -> Result<()> {
     set_sysctl(&format!("ipv6/conf/{interface}/disable_ipv6"), "0")?;
     set_sysctl(&format!("ipv6/conf/{interface}/accept_ra"), "0")?;
     set_sysctl(&format!("ipv6/conf/{interface}/accept_dad"), "0")

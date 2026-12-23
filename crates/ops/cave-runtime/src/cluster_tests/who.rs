@@ -317,13 +317,11 @@ async fn nobody_has_little_room() {
     // Somebody who is known sends an object of any size that the route takes.
     let admin = cluster.administrator();
     let mut role = json!({
-        "api_version": "rbac.authorization.k8s.io/v1", "rules": [], "metadata": {
-            "name": "large", "namespace": "", "uid": uuid::Uuid::new_v4(), "resource_version": 0,
-            "creation_timestamp": "2026-01-01T00:00:00Z", "labels": {}, "annotations": {},
-            "owner_references": [], "finalizers": [],
-        },
+        "apiVersion": "rbac.authorization.k8s.io/v1", "metadata": { "name": "large" },
+        "rules": [{ "apiGroups": [""], "resources": ["pods"], "verbs": ["get"] }],
     });
-    role["metadata"]["annotations"]["text"] = "x".repeat(1024 * 1024).into();
+    // Annotations have a limit of their own.
+    role["rules"][0]["resourceNames"] = json!(["x".repeat(1024 * 1024)]);
     let roles = cluster.api("/apis/rbac.authorization.k8s.io/v1/clusterroles");
     let created = send(&admin, Method::POST, &roles, &role).await;
     assert_eq!(code(created), 201);
@@ -390,7 +388,7 @@ async fn no_session_is_taken_up_again() {
     }
 }
 
-fn tls(ca: &[u8], identity: Option<&str>) -> Arc<rustls::ClientConfig> {
+pub(super) fn tls(ca: &[u8], identity: Option<&str>) -> Arc<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     for certificate in rustls_pemfile::certs(&mut &*ca) {
         roots.add(certificate.unwrap()).unwrap();

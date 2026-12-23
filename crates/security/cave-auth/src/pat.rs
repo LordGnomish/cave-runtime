@@ -5,9 +5,7 @@
 //! PATs are long-lived tokens scoped to specific capabilities.
 //! The token is shown only once at creation; only its hash is stored.
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
-use rand::RngCore;
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -16,7 +14,6 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 const PAT_PREFIX: &str = "cave_pat_";
-const TOKEN_BYTES: usize = 32;
 
 /// A Personal Access Token record (stored server-side; plain token shown only once).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,9 +83,7 @@ fn hash_token(raw: &str) -> String {
 
 /// Generate a new random PAT string.
 fn generate_token() -> String {
-    let mut bytes = [0u8; TOKEN_BYTES];
-    rand::thread_rng().fill_bytes(&mut bytes);
-    format!("{}{}", PAT_PREFIX, URL_SAFE_NO_PAD.encode(bytes))
+    crate::tokens::random_token(PAT_PREFIX)
 }
 
 /// PAT service — manages creation, validation, revocation.

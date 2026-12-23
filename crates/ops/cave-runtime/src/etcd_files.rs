@@ -34,6 +34,7 @@
 //!                    written; it does not mind it when it reads the log)
 //! ```
 
+use crate::cluster_access::{grpc_error, is_grpc};
 use crate::cluster_files;
 use crate::cluster_runtime::persist_etcd_snapshot;
 use anyhow::{Context, Result, anyhow, bail};
@@ -399,8 +400,8 @@ impl Writer {
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
         }
-        // A request that finds nothing to change takes a revision, too, and
-        // nobody else gets that one after a restart.
+        // What the channel did not hold has a revision, too, and nobody else
+        // gets that one after a restart.
         let now = self.store.current_revision();
         if self.revision < now {
             records.extend(mark(now));
@@ -457,6 +458,7 @@ async fn until_it_is_kept(
     next: Next,
 ) -> Response {
     let before = store.current_revision();
+    let is_grpc = is_grpc(&request);
     let response = next.run(request).await;
     if store.current_revision() == before {
         return response;
@@ -464,8 +466,12 @@ async fn until_it_is_kept(
     match log.is_kept().await {
         Ok(()) => response,
         Err(e) => {
-            let message = format!("this has changed, but it is not on the disk: {e:#}\n");
-            (StatusCode::INTERNAL_SERVER_ERROR, message).into_response()
+            let message = format!("this has changed, but it is not on the disk: {e:#}");
+            if is_grpc {
+                // Internal.
+                return grpc_error(13, &message);
+            }
+            (StatusCode::INTERNAL_SERVER_ERROR, message + "\n").into_response()
         }
     }
 }
@@ -495,6 +501,35 @@ mod tests {
 
     fn log(records: &[Record]) -> Vec<u8> {
         records.iter().flat_map(Record::encode).collect()
+    }
+
+    /// A client of etcd looks for it in the status of gRPC.
+    #[tokio::test]
+    async fn who_asks_is_told_that_a_change_is_not_kept() {
+        use axum::routing::post;
+        use tower::ServiceExt;
+        let store = Arc::new(KvStore::new());
+        let change = |State(store): State<Arc<KvStore>>| async move {
+            store.continue_after(store.current_revision() + 1);
+        };
+        let routes = Router::new().route("/", post(change));
+        // Nobody writes this log.
+        let (asks, _) = mpsc::unbounded_channel();
+        let routes = keeping(routes.with_state(store.clone()), store, EtcdLog { asks });
+        let ask = |kind: &str| {
+            let request = Request::post("/").header("content-type", kind);
+            routes
+                .clone()
+                .oneshot(request.body(axum::body::Body::empty()).unwrap())
+        };
+        let answer = ask("application/json").await.unwrap();
+        assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let answer = ask("application/grpc").await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        let header = |name: &str| answer.headers()[name].to_str().unwrap();
+        assert_eq!(header("content-type"), "application/grpc");
+        assert_eq!(header("grpc-status"), "13");
+        assert!(header("grpc-message").contains("is not on the disk"));
     }
 
     #[test]

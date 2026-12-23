@@ -63,6 +63,11 @@ as in etcd. A user with the root role may do everything. The rule is
 | `GET /api/etcd/v3/version` | open | `/version`: nothing | — |
 | `GET /api/etcd/parity` | open | no such call | figures about this crate |
 
+The gRPC services on port 2379 ask the same `Judge` the same questions; the call
+is the one in the third column. `HashKV`, `MoveLeader`, `Downgrade` and
+`AuthStatus`, which have no route, are for root. The token is in the metadata,
+as `token` or as `authorization`.
+
 ## Signing in
 
 - Authentication is enabled once there is a user `root` with the role `root`.
@@ -96,9 +101,10 @@ as in etcd. A user with the root role may do everything. The rule is
 - Keys and ends are base-64 text with the standard alphabet and its padding; what
   is not is refused with 400. The other requests may have plain text instead,
   but not both in one request, which is 400 as well.
-- Keys are text in UTF-8 here. A range that starts or ends at other bytes starts
-  or ends at the first text behind them; a permission for one key that is no
-  text is refused with 400.
+- The HTTP routes read keys as text in UTF-8. A range that starts or ends at
+  other bytes starts or ends at the first text behind them; a permission for one
+  key that is no text is refused with 400. Over gRPC keys are any bytes, and a
+  permission whose key or end is no text is refused.
 - A comparison in a transaction asks for the permission to read all of its range.
 - A request is decided and carried out in one step, once its body is there: what
   is answered after a change of users or roles is decided by the new ones. With a Raft bridge the

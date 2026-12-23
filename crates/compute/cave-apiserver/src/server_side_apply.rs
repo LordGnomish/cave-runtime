@@ -12,6 +12,9 @@
 //! resolvable only via `force=true`. We keep the model minimal: paths are
 //! `/`-separated strings, ownership is tracked per resource UID.
 //!
+//! The HTTP API does not use this module: it applies by the schema of each kind
+//! and keeps the managers in the object, see [`crate::api::managed_fields`].
+//!
 //! Tenant invariant: managed-fields entries are scoped per `(tenant_id, uid)`.
 //! A manager registered under tenant A cannot transfer ownership to tenant B,
 //! and conflict detection MUST NOT be cross-tenant.
