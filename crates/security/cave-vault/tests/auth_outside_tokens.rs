@@ -7,6 +7,7 @@
 
 use axum::Json;
 use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use cave_vault::VaultState;
 use cave_vault::auth::{cert, kubernetes, ldap, oidc};
 use cave_vault::error::VaultError;
@@ -207,4 +208,193 @@ async fn a_cert_login_is_refused() {
         assert_eq!(reason.status().as_u16(), 400);
         assert!(reason.to_string().contains("certificate"), "{reason}");
     }
+}
+
+// ── what a role and a configuration say ──────────────────────────────────────
+
+fn anyone() -> HeaderMap {
+    [(
+        HeaderName::from_static("x-vault-token"),
+        HeaderValue::from_static("t"),
+    )]
+    .into_iter()
+    .collect()
+}
+
+/// Writes the role `dev` as a client does, and returns the status.
+async fn write_jwt_role(state: &Arc<VaultState>, role: Value) -> u16 {
+    let Ok(role) = serde_json::from_value(role) else {
+        return 422;
+    };
+    let (state, name) = (State(state.clone()), Path("dev".into()));
+    status(oidc::create_role(state, anyone(), name, Json(role)).await)
+}
+
+async fn write_kubernetes_role(state: &Arc<VaultState>, role: Value) -> u16 {
+    let Ok(role) = serde_json::from_value(role) else {
+        return 422;
+    };
+    let (state, name) = (State(state.clone()), Path("dev".into()));
+    status(kubernetes::create_role(state, anyone(), name, Json(role)).await)
+}
+
+async fn with_key(ours: &KeyPair) -> Arc<VaultState> {
+    let state = VaultState::new();
+    let keys = vec![ours.public_key_pem()];
+    let mut store = state.oidc_store.write().await;
+    store.config.jwt_validation_pubkeys = keys.clone();
+    drop(store);
+    state.kubernetes_store.write().await.config.pem_keys = keys;
+    state
+}
+
+#[tokio::test]
+async fn a_jwt_role_keeps_the_claims_it_is_written_with() {
+    let ours = KeyPair::generate().unwrap();
+    let state = with_key(&ours).await;
+    let role = json!({"role_type": "jwt", "user_claim": "sub", "bound_claims": {"team": "ops"}});
+    assert_eq!(write_jwt_role(&state, role).await, 200);
+    let mut token = claims();
+    assert_eq!(jwt_login(&state, &signed_by(&ours, &token)).await, 403);
+    token["team"] = json!("ops");
+    assert_eq!(jwt_login(&state, &signed_by(&ours, &token)).await, 200);
+}
+
+#[tokio::test]
+async fn a_jwt_role_is_bound_to_something() {
+    let ours = KeyPair::generate().unwrap();
+    let state = with_key(&ours).await;
+    for role in [
+        json!({}),
+        json!({"role_type": "jwt", "token_policies": ["ops"]}),
+        json!({"bound_audiences": [], "bound_subject": "", "bound_claims": {}}),
+        json!({"role_type": "another", "bound_subject": "alice"}),
+    ] {
+        assert_eq!(write_jwt_role(&state, role.clone()).await, 400, "{role}");
+        assert!(state.oidc_store.read().await.roles.is_empty(), "{role}");
+    }
+    let bound = json!({"bound_subject": "alice"});
+    assert_eq!(write_jwt_role(&state, bound).await, 200);
+    // Nor does a change take the last one away.
+    let unbound = json!({"bound_subject": ""});
+    assert_eq!(write_jwt_role(&state, unbound).await, 400);
+    let store = state.oidc_store.read().await;
+    assert_eq!(store.roles["dev"].bound_subject, "alice");
+}
+
+#[tokio::test]
+async fn what_a_role_does_not_know_is_refused() {
+    let state = VaultState::new();
+    let role = json!({"bound_subject": "alice", "bound_cidrs": ["192.0.2.0/24"]});
+    assert_eq!(write_jwt_role(&state, role).await, 422);
+    let role = json!({
+        "bound_service_account_names": ["build"],
+        "bound_service_account_namespaces": ["ci"],
+        "bound_cidrs": ["192.0.2.0/24"],
+    });
+    assert_eq!(write_kubernetes_role(&state, role).await, 422);
+}
+
+#[tokio::test]
+async fn a_login_needs_the_subject_and_the_user_claim_of_the_role() {
+    let ours = KeyPair::generate().unwrap();
+    let state = with_key(&ours).await;
+    let role = json!({"bound_subject": "alice", "user_claim": "email"});
+    assert_eq!(write_jwt_role(&state, role).await, 200);
+    let mut token = claims();
+    assert_eq!(jwt_login(&state, &signed_by(&ours, &token)).await, 403);
+    for no_user in [json!(""), json!(7), json!(null)] {
+        token["email"] = no_user;
+        assert_eq!(jwt_login(&state, &signed_by(&ours, &token)).await, 403);
+    }
+    token["email"] = json!("alice@example.com");
+    assert_eq!(jwt_login(&state, &signed_by(&ours, &token)).await, 200);
+    token["sub"] = json!("bob");
+    assert_eq!(jwt_login(&state, &signed_by(&ours, &token)).await, 403);
+}
+
+/// Such a role is for a login in the browser, which starts at the provider.
+#[tokio::test]
+async fn a_role_for_the_browser_takes_no_bare_token() {
+    let ours = KeyPair::generate().unwrap();
+    let state = with_key(&ours).await;
+    let role = json!({"role_type": "oidc", "bound_subject": "alice"});
+    assert_eq!(write_jwt_role(&state, role).await, 200);
+    assert_eq!(jwt_login(&state, &signed_by(&ours, &claims())).await, 400);
+}
+
+#[tokio::test]
+async fn only_the_configured_algorithms_are_taken() {
+    let ours = KeyPair::generate().unwrap();
+    let state = with_key(&ours).await;
+    let role = json!({"bound_subject": "alice"});
+    assert_eq!(write_jwt_role(&state, role).await, 200);
+    for (algorithms, expected) in [(["ES256"], 200), (["RS256"], 403)] {
+        let algorithms = algorithms.map(str::to_owned).to_vec();
+        state.oidc_store.write().await.config.jwt_supported_algs = algorithms;
+        let answer = jwt_login(&state, &signed_by(&ours, &claims())).await;
+        assert_eq!(answer, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_kubernetes_role_has_a_namespace_and_may_have_an_audience() {
+    let ours = KeyPair::generate().unwrap();
+    let state = with_key(&ours).await;
+    let role = json!({
+        "bound_service_account_names": ["build"],
+        "bound_service_account_namespaces": ["ci"],
+        "audience": "vault",
+    });
+    assert_eq!(write_kubernetes_role(&state, role).await, 200);
+    let token = |namespace: &str, audience: Value| {
+        let subject = format!("system:serviceaccount:{namespace}:build");
+        let claims = json!({"sub": subject, "aud": audience, "exp": NOW_AND_LATER});
+        signed_by(&ours, &claims)
+    };
+    for (namespace, audience, expected) in [
+        ("ci", json!(["vault"]), 200),
+        ("ci", json!("vault"), 200),
+        ("ci", json!(["another"]), 403),
+        ("ci", json!(null), 403),
+        ("web", json!(["vault"]), 403),
+    ] {
+        let answer = kubernetes_login(&state, &token(namespace, audience)).await;
+        assert_eq!(answer, expected, "{namespace}");
+    }
+}
+
+/// The setting that a refused login names can be set alone, and what is no key
+/// is refused when it is set.
+#[tokio::test]
+async fn keys_are_configured_alone_and_are_keys() {
+    let state = VaultState::new();
+    let good = KeyPair::generate().unwrap().public_key_pem();
+    for (keys, expected) in [
+        (vec![good.clone()], 200),
+        (vec![good.clone(), "not a key".into()], 400),
+        (vec![String::new()], 400),
+    ] {
+        let body = serde_json::from_value(json!({"jwt_validation_pubkeys": keys})).unwrap();
+        let answer = oidc::configure(State(state.clone()), anyone(), Json(body)).await;
+        assert_eq!(status(answer), expected);
+        let body = serde_json::from_value(json!({"pem_keys": keys})).unwrap();
+        let answer = kubernetes::configure(State(state.clone()), anyone(), Json(body)).await;
+        assert_eq!(status(answer), expected);
+    }
+    assert_eq!(state.kubernetes_store.read().await.config.pem_keys, [good]);
+}
+
+#[tokio::test]
+async fn the_configuration_shows_no_secret() {
+    let state = VaultState::new();
+    let body = json!({"token_reviewer_jwt": "not-to-be-seen"});
+    let body = Json(serde_json::from_value(body).unwrap());
+    kubernetes::configure(State(state.clone()), anyone(), body)
+        .await
+        .unwrap();
+    let shown = kubernetes::read_config(State(state), anyone()).await;
+    let shown = serde_json::to_value(shown.unwrap()).unwrap();
+    assert!(!shown.to_string().contains("not-to-be-seen"), "{shown}");
+    assert_eq!(shown["data"]["token_reviewer_jwt_set"], true);
 }
