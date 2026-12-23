@@ -25,14 +25,14 @@ use uuid::Uuid;
 type Server = State<Arc<SignIn>>;
 
 const PEOPLE: &str = "/admin/people";
-const PASSWORD: &str = "/account/password";
+const CHANGE_IT: &str = "/account/password";
 const SESSIONS: &str = "/account/sessions";
 
 pub fn router() -> Router<Arc<SignIn>> {
     Router::new()
         .route(PEOPLE, get(show_people).post(add))
         .route("/admin/people/{name}/{what}", post(change))
-        .route(PASSWORD, get(show_password).post(change_password))
+        .route(CHANGE_IT, get(show_password).post(change_password))
         .route(SESSIONS, get(show_sessions))
         .route("/account/sessions/{id}/revoke", post(end))
         .route("/account/sessions/revoke-all", post(end_all))
@@ -150,7 +150,7 @@ async fn show_password(claims: JwtClaims, mine: Mine) -> Html<String> {
     let ctx = context(&claims);
     Html(match mine {
         Some(_) => password::page(&ctx, None),
-        None => sessions::page_for_a_program(&ctx, PASSWORD),
+        None => sessions::page_for_a_program(&ctx, CHANGE_IT),
     })
 }
 

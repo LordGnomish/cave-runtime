@@ -25,7 +25,7 @@ use uuid::Uuid;
 /// The file with the people and their sessions.
 pub const PEOPLE: &str = "people.json";
 /// The file with the password that the first start has made.
-pub const FIRST_PASSWORD: &str = "first-admin.password";
+pub const FIRST_SIGN_IN: &str = "first-admin.password";
 const LOCK: &str = "people.lock";
 
 /// The version of what is in the file.
@@ -55,7 +55,7 @@ pub struct Person {
     /// The record of the password, see [`crate::passwords`].
     pub password: String,
     /// When the server has made the password, and wrote it into the file
-    /// [`FIRST_PASSWORD`].
+    /// [`FIRST_SIGN_IN`].
     #[serde(default)]
     pub has_first_password: bool,
     /// In seconds since 1970, like the times below.
@@ -362,7 +362,7 @@ impl Keeper {
 
     /// The password in it is one no more.
     pub fn remove_first_password(&self) {
-        let file = self.file(FIRST_PASSWORD);
+        let file = self.file(FIRST_SIGN_IN);
         match fs::remove_file(&file) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 tracing::warn!(file = %file.display(), %error, "it stays, and has no use any more");

@@ -4,7 +4,7 @@
 //!
 //! They are in the data folder ([`PEOPLE`]), in a file that only the user reads
 //! whom the server runs as. The first start makes an administrator and writes
-//! the password into another file there ([`FIRST_PASSWORD`]).
+//! the password into another file there ([`FIRST_SIGN_IN`]).
 //!
 //! A person who signs in gets a session, and the token names it. The server has
 //! the list of the sessions that go on, and a token whose session is not in it
@@ -30,7 +30,7 @@ mod rules;
 
 pub use crate::somebody::{Holder, Somebody};
 pub use gate::Gate;
-pub use kept::{FIRST_PASSWORD, Kind, MOST_SESSIONS, PEOPLE, Session};
+pub use kept::{FIRST_SIGN_IN, Kind, MOST_SESSIONS, PEOPLE, Session};
 pub use rules::LEAST_CHARACTERS;
 
 use crate::jwt_middleware::JwtClaims;
@@ -152,7 +152,7 @@ impl People {
         let record = self.maker.record(&password).await?;
         let keeper = self.keeper.clone();
         apart(move || {
-            let file = keeper.file(FIRST_PASSWORD);
+            let file = keeper.file(FIRST_SIGN_IN);
             let made = keeper.begin(|| {
                 // First the password: without the people the next start makes
                 // both anew.

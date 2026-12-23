@@ -3,7 +3,7 @@
 //! What is in the folder, and who may do what with it.
 
 use crate::{ANOTHER, PASSWORD, people, somebody};
-use cave_auth::people::{FIRST_PASSWORD, NewPerson, PEOPLE, People, PeopleError};
+use cave_auth::people::{FIRST_SIGN_IN, NewPerson, PEOPLE, People, PeopleError};
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
@@ -13,11 +13,11 @@ async fn the_first_start_makes_an_administrator() {
     let folder = TempDir::new().unwrap();
     let (people, made) = People::open(folder.path()).await.unwrap();
     let file = made.expect("the file with the password");
-    assert_eq!(file, folder.path().join(FIRST_PASSWORD));
+    assert_eq!(file, folder.path().join(FIRST_SIGN_IN));
     let password = fs::read_to_string(&file).unwrap();
     let admin = people.sign_in("admin", password.trim_end()).await.unwrap();
     assert_eq!(admin.unwrap().claims.roles, ["platform_admin"]);
-    for name in [FIRST_PASSWORD, PEOPLE] {
+    for name in [FIRST_SIGN_IN, PEOPLE] {
         let mode = fs::metadata(folder.path().join(name)).unwrap();
         assert_eq!(mode.permissions().mode() & 0o777, 0o600, "{name}");
     }
@@ -39,7 +39,7 @@ async fn starts_at_the_same_moment_make_one_administrator() {
     let started = futures::future::join_all(starts).await;
     let made = started.iter().filter(|s| s.as_ref().unwrap().1.is_some());
     assert_eq!(made.count(), 1);
-    let password = fs::read_to_string(folder.path().join(FIRST_PASSWORD)).unwrap();
+    let password = fs::read_to_string(folder.path().join(FIRST_SIGN_IN)).unwrap();
     for start in started {
         let signed_in = start.unwrap().0.sign_in("admin", password.trim_end()).await;
         assert!(signed_in.unwrap().is_some());
@@ -51,7 +51,7 @@ async fn starts_at_the_same_moment_make_one_administrator() {
 async fn the_file_with_the_first_password_goes_when_there_is_another() {
     let folder = TempDir::new().unwrap();
     let people = people(&folder).await;
-    let file = folder.path().join(FIRST_PASSWORD);
+    let file = folder.path().join(FIRST_SIGN_IN);
     people.add(somebody("ada", "viewer")).await.unwrap();
     people.set_password("ada", ANOTHER).await.unwrap();
     assert!(file.exists());
@@ -252,7 +252,7 @@ async fn whoever_reads_during_a_change_reads_all_of_one_state() {
     let left = fs::read_dir(folder.path()).unwrap();
     let mut left: Vec<_> = left.map(|f| f.unwrap().file_name()).collect();
     left.sort();
-    assert_eq!(left, [FIRST_PASSWORD, PEOPLE, "people.lock"]);
+    assert_eq!(left, [FIRST_SIGN_IN, PEOPLE, "people.lock"]);
 }
 
 /// Two servers can have one data folder.
