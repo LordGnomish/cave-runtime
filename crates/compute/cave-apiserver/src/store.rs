@@ -1,12 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! Resource store — namespaced, versioned storage for K8s resources.
+//!
+//! ## Several writers
+//!
+//! Every create, update and deletion gets the next number of one counter. The
+//! object that is stored, the one that is returned and the one that watchers
+//! get carry it as `metadata.resource_version`; 0 there says "no version".
+//!
+//! A writer that sends the version it has read is refused with
+//! [`ApiError::Conflict`] if somebody else wrote in between: it reads the
+//! object again and tries again. A writer that sends no version writes over
+//! whatever is there.
+//!
+//! Watchers see the changes in the order of their versions: one lock covers
+//! the counter, the objects and the publishing of an event.
+//!
+//! These are the rules of Kubernetes. They stand in the API concepts ("Updates
+//! to existing resources", "Resource versions"), in the API conventions
+//! ("Concurrency Control and Consistency") and in kubernetes/kubernetes
+//! v1.36.0, `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/
+//! store.go::Update` and `pkg/storage/etcd3/store.go`.
 
 use crate::error::{ApiError, ApiResult};
 use crate::resources::Resource;
 use cave_kernel::eventbus::{EventBus, Subscription};
-use dashmap::DashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::BTreeMap;
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 type ResourceKey = (String, String, String); // (kind, namespace, name)
 
@@ -16,11 +36,22 @@ type ResourceKey = (String, String, String); // (kind, namespace, name)
 /// default sizing (4096 events).
 const WATCH_BUS_CAPACITY: usize = 4096;
 
+/// What a writer reads whose version is not the stored one: upstream
+/// `store.go::OptimisticLockErrorMsg`.
+const OBJECT_MODIFIED: &str =
+    "the object has been modified; please apply your changes to the latest version and try again";
+
 /// K8s-compatible resource store with watch support.
 pub struct ResourceStore {
-    resources: DashMap<ResourceKey, Resource>,
-    revision: AtomicU64,
+    state: RwLock<State>,
     watch_bus: EventBus<WatchEvent>,
+}
+
+/// What the lock of the store covers.
+struct State {
+    resources: BTreeMap<ResourceKey, Resource>,
+    /// The highest version that was given.
+    version: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -39,91 +70,113 @@ pub enum WatchEventType {
 impl ResourceStore {
     pub fn new() -> Self {
         Self {
-            resources: DashMap::new(),
-            revision: AtomicU64::new(1),
+            state: RwLock::new(State {
+                resources: BTreeMap::new(),
+                // As in an empty etcd, whose first write has revision 2.
+                version: 1,
+            }),
             watch_bus: EventBus::new(WATCH_BUS_CAPACITY),
         }
     }
 
-    #[allow(dead_code)]
-    fn next_revision(&self) -> u64 {
-        self.revision.fetch_add(1, Ordering::SeqCst) + 1
+    // Nothing in this file can panic half-way through a change, so what a
+    // poisoned lock holds is whole.
+    fn read(&self) -> RwLockReadGuard<'_, State> {
+        self.state.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn create(&self, resource: Resource) -> ApiResult<Resource> {
-        let key = (
-            resource.kind().to_string(),
-            resource.namespace().to_string(),
-            resource.name().to_string(),
-        );
-        if self.resources.contains_key(&key) {
-            return Err(ApiError::AlreadyExists {
-                kind: key.0,
-                name: key.2,
-            });
+    fn write(&self) -> RwLockWriteGuard<'_, State> {
+        self.state.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Makes one change: gives it the next version, stores it and tells the
+    /// watchers. The caller holds the lock through `state` until all of it is
+    /// done, which is what keeps the events in the order of their versions.
+    fn commit(
+        &self,
+        state: &mut State,
+        event_type: WatchEventType,
+        mut resource: Resource,
+    ) -> Resource {
+        state.version += 1;
+        resource.metadata_mut().resource_version = state.version;
+        let key = key_of(&resource);
+        if matches!(event_type, WatchEventType::Deleted) {
+            state.resources.remove(&key);
+        } else {
+            state.resources.insert(key, resource.clone());
         }
-        self.resources.insert(key, resource.clone());
+        // This fails only if nobody listens.
         let _ = self.watch_bus.publish(WatchEvent {
-            event_type: WatchEventType::Added,
+            event_type,
             resource: resource.clone(),
         });
-        Ok(resource)
+        resource
+    }
+
+    /// Stores a new object.
+    ///
+    /// One that carries a version is refused: only the store gives versions
+    /// (upstream `etcd3/store.go::Create`, `ErrResourceVersionSetOnCreate`).
+    pub fn create(&self, resource: Resource) -> ApiResult<Resource> {
+        if resource.metadata().resource_version != 0 {
+            return Err(ApiError::Invalid(
+                "metadata.resource_version should not be set on objects to be created".into(),
+            ));
+        }
+        let mut state = self.write();
+        if state.resources.contains_key(&key_of(&resource)) {
+            return Err(ApiError::AlreadyExists {
+                kind: resource.kind().to_string(),
+                name: resource.name().to_string(),
+            });
+        }
+        Ok(self.commit(&mut state, WatchEventType::Added, resource))
     }
 
     pub fn get(&self, kind: &str, namespace: &str, name: &str) -> ApiResult<Resource> {
         let key = (kind.to_string(), namespace.to_string(), name.to_string());
-        self.resources
+        self.read()
+            .resources
             .get(&key)
-            .map(|r| r.value().clone())
-            .ok_or(ApiError::NotFound {
-                kind: kind.to_string(),
-                name: name.to_string(),
-            })
+            .cloned()
+            .ok_or_else(|| not_found(kind, name))
     }
 
+    /// The objects of a kind, in one namespace or, for `""`, in all of them:
+    /// as they are at one moment, sorted by namespace and name.
     pub fn list(&self, kind: &str, namespace: &str) -> Vec<Resource> {
-        self.resources
+        self.read()
+            .resources
             .iter()
-            .filter(|r| r.key().0 == kind && (namespace.is_empty() || r.key().1 == namespace))
-            .map(|r| r.value().clone())
+            .filter(|(key, _)| key.0 == kind && (namespace.is_empty() || key.1 == namespace))
+            .map(|(_, resource)| resource.clone())
             .collect()
     }
 
+    /// Replaces an object. It stays the same object: its uid and its time of
+    /// creation are the ones it has, whatever `resource` says (upstream
+    /// `rest/update.go::BeforeUpdate`).
+    ///
+    /// Refused with [`ApiError::Conflict`] if `resource` names another version
+    /// than the stored one.
     pub fn update(&self, resource: Resource) -> ApiResult<Resource> {
-        let key = (
-            resource.kind().to_string(),
-            resource.namespace().to_string(),
-            resource.name().to_string(),
-        );
-        if !self.resources.contains_key(&key) {
-            return Err(ApiError::NotFound {
-                kind: key.0,
-                name: key.2,
-            });
-        }
-        self.resources.insert(key, resource.clone());
-        let _ = self.watch_bus.publish(WatchEvent {
-            event_type: WatchEventType::Modified,
-            resource: resource.clone(),
-        });
-        Ok(resource)
+        let mut state = self.write();
+        let stored = state.stored(&resource)?;
+        let replacement = replace(stored, resource)?;
+        Ok(self.commit(&mut state, WatchEventType::Modified, replacement))
     }
 
+    /// Deletes an object and returns it as it was, with the version of the
+    /// deletion. The event carries the same (upstream `etcd3/watcher.go`: "the
+    /// *old* object with the etcd revision for the time at which it gets
+    /// deleted").
     pub fn delete(&self, kind: &str, namespace: &str, name: &str) -> ApiResult<Resource> {
         let key = (kind.to_string(), namespace.to_string(), name.to_string());
-        self.resources
-            .remove(&key)
-            .map(|(_, r)| {
-                let _ = self.watch_bus.publish(WatchEvent {
-                    event_type: WatchEventType::Deleted,
-                    resource: r.clone(),
-                });
-                r
-            })
-            .ok_or(ApiError::NotFound {
-                kind: kind.to_string(),
-                name: name.to_string(),
-            })
+        let mut state = self.write();
+        let last = state.resources.get(&key).cloned();
+        let last = last.ok_or_else(|| not_found(kind, name))?;
+        Ok(self.commit(&mut state, WatchEventType::Deleted, last))
     }
 
     /// Subscribe to live watch events. Backpressure is delegated to
@@ -135,7 +188,8 @@ impl ResourceStore {
     }
 
     pub fn count(&self, kind: &str) -> usize {
-        self.resources.iter().filter(|r| r.key().0 == kind).count()
+        let state = self.read();
+        state.resources.keys().filter(|key| key.0 == kind).count()
     }
 
     /// Snapshot-friendly accessor: returns every resource currently held,
@@ -143,7 +197,7 @@ impl ResourceStore {
     /// to produce a periodic on-disk snapshot. Does NOT include any
     /// revision history.
     pub fn list_all(&self) -> Vec<Resource> {
-        self.resources.iter().map(|r| r.value().clone()).collect()
+        self.read().resources.values().cloned().collect()
     }
 
     /// Idempotent insert — replaces the prior value if a row already exists
@@ -151,13 +205,55 @@ impl ResourceStore {
     /// because a WAL record may be applied after the same row was already
     /// loaded from a snapshot.
     pub fn upsert(&self, resource: Resource) {
-        let key = (
-            resource.kind().to_string(),
-            resource.namespace().to_string(),
-            resource.name().to_string(),
-        );
-        self.resources.insert(key, resource);
+        self.write().resources.insert(key_of(&resource), resource);
     }
+}
+
+impl State {
+    /// The stored object with the kind, the namespace and the name of `sent`.
+    fn stored(&self, sent: &Resource) -> ApiResult<&Resource> {
+        self.resources
+            .get(&key_of(sent))
+            .ok_or_else(|| not_found(sent.kind(), sent.name()))
+    }
+}
+
+fn key_of(resource: &Resource) -> ResourceKey {
+    (
+        resource.kind().to_string(),
+        resource.namespace().to_string(),
+        resource.name().to_string(),
+    )
+}
+
+fn not_found(kind: &str, name: &str) -> ApiError {
+    ApiError::NotFound {
+        kind: kind.to_string(),
+        name: name.to_string(),
+    }
+}
+
+/// Refuses a write that names another version than the stored one. One that
+/// names none is written: "If resourceVersion is included with the PUT
+/// operation the system will verify that there have not been other successful
+/// mutations" (API conventions, "Concurrency Control and Consistency").
+/// Upstream `store.go::Update` calls it an unconditional update.
+fn check_version(stored: &Resource, sent: &Resource) -> ApiResult<()> {
+    let version = sent.metadata().resource_version;
+    if version == 0 || version == stored.metadata().resource_version {
+        Ok(())
+    } else {
+        Err(ApiError::Conflict(OBJECT_MODIFIED.into()))
+    }
+}
+
+/// What is stored when `sent` replaces `stored`.
+fn replace(stored: &Resource, mut sent: Resource) -> ApiResult<Resource> {
+    check_version(stored, &sent)?;
+    let metadata = sent.metadata_mut();
+    metadata.uid = stored.metadata().uid;
+    metadata.creation_timestamp = stored.metadata().creation_timestamp;
+    Ok(sent)
 }
 
 impl Default for ResourceStore {

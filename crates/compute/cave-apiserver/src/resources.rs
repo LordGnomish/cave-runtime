@@ -13,6 +13,8 @@ pub struct ObjectMeta {
     pub name: String,
     pub namespace: String,
     pub uid: Uuid,
+    /// Given by the store with every write; 0 where there is none, as in an
+    /// object that was never stored. A writer sends back the one it has read.
     pub resource_version: u64,
     pub creation_timestamp: DateTime<Utc>,
     pub labels: HashMap<String, String>,
@@ -28,7 +30,7 @@ impl ObjectMeta {
             name: name.to_string(),
             namespace: namespace.to_string(),
             uid: Uuid::new_v4(),
-            resource_version: 1,
+            resource_version: 0,
             creation_timestamp: Utc::now(),
             labels: HashMap::new(),
             annotations: HashMap::new(),
@@ -1286,6 +1288,37 @@ impl Resource {
             Resource::ClusterRole(r) => &r.metadata,
             Resource::RoleBinding(r) => &r.metadata,
             Resource::ClusterRoleBinding(r) => &r.metadata,
+        }
+    }
+
+    pub fn metadata_mut(&mut self) -> &mut ObjectMeta {
+        match self {
+            Resource::Pod(r) => &mut r.metadata,
+            Resource::Service(r) => &mut r.metadata,
+            Resource::ConfigMap(r) => &mut r.metadata,
+            Resource::Secret(r) => &mut r.metadata,
+            Resource::ServiceAccount(r) => &mut r.metadata,
+            Resource::KubeEvent(r) => &mut r.metadata,
+            Resource::Endpoints(r) => &mut r.metadata,
+            Resource::ResourceQuota(r) => &mut r.metadata,
+            Resource::LimitRange(r) => &mut r.metadata,
+            Resource::PersistentVolumeClaim(r) => &mut r.metadata,
+            Resource::Namespace(r) => &mut r.metadata,
+            Resource::Node(r) => &mut r.metadata,
+            Resource::PersistentVolume(r) => &mut r.metadata,
+            Resource::Deployment(r) => &mut r.metadata,
+            Resource::StatefulSet(r) => &mut r.metadata,
+            Resource::DaemonSet(r) => &mut r.metadata,
+            Resource::ReplicaSet(r) => &mut r.metadata,
+            Resource::Job(r) => &mut r.metadata,
+            Resource::CronJob(r) => &mut r.metadata,
+            Resource::Ingress(r) => &mut r.metadata,
+            Resource::NetworkPolicy(r) => &mut r.metadata,
+            Resource::StorageClass(r) => &mut r.metadata,
+            Resource::Role(r) => &mut r.metadata,
+            Resource::ClusterRole(r) => &mut r.metadata,
+            Resource::RoleBinding(r) => &mut r.metadata,
+            Resource::ClusterRoleBinding(r) => &mut r.metadata,
         }
     }
 
