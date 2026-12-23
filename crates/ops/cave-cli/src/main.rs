@@ -5211,6 +5211,9 @@ fn apiserver_resource_path(
 }
 
 #[cfg(test)]
+mod server_contract_tests;
+
+#[cfg(test)]
 mod helpers_tests {
     use super::*;
 
