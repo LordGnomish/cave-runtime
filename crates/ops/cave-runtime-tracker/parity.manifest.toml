@@ -25,7 +25,7 @@ version     = "2026-06-07"
 name        = "cave-runtime-tracker (upstream drift aggregator)"
 license     = "AGPL-3.0-or-later"
 language    = "Rust"
-url         = "https://github.com/cave-runtime/cave-runtime/tree/main/crates/ops/cave-runtime-tracker"
+url         = "https://github.com/LordGnomish/cave-runtime/tree/main/crates/ops/cave-runtime-tracker"
 source      = "GitHub REST: /repos/{org}/{repo}/releases/latest then /tags?per_page=1"
 
 [parity]

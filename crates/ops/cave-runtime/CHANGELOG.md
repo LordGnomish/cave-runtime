@@ -7,6 +7,7 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The address of the project leads to its repository, `LordGnomish/cave-runtime`.
 - A cluster has the last value of every key of its etcd after a restart, after a
   `kill -9` as well. Before, a restart could bring an older value of a key back,
   or a key that was deleted. There is nothing to do for an update: the first

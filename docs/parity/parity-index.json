@@ -1880,7 +1880,7 @@
       "upstream_language": "Rust",
       "upstream_license": "AGPL-3.0-or-later",
       "upstream_name": "cave-llm-tracker (multi-source aggregator)",
-      "upstream_url": "https://github.com/cave-runtime/cave-runtime/tree/main/crates/cave-llm-tracker",
+      "upstream_url": "https://github.com/LordGnomish/cave-runtime/tree/main/crates/ai/cave-llm-tracker",
       "upstream_version": "2026-05-21"
     },
     "cave-local-llm": {
@@ -2490,7 +2490,7 @@
       "upstream_language": "Rust",
       "upstream_license": "AGPL-3.0-or-later",
       "upstream_name": "cave-runtime-tracker (upstream drift aggregator)",
-      "upstream_url": "https://github.com/cave-runtime/cave-runtime/tree/main/crates/ops/cave-runtime-tracker",
+      "upstream_url": "https://github.com/LordGnomish/cave-runtime/tree/main/crates/ops/cave-runtime-tracker",
       "upstream_version": "2026-06-07"
     },
     "cave-sandbox": {
