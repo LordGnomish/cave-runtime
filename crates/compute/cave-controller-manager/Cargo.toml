@@ -39,6 +39,8 @@ proptest = "1"
 # The server in tests/common of cave-scheduler, which the tests here share.
 axum = { workspace = true }
 uuid = { workspace = true }
+# A process that has two TLS providers wants one named before its first client.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rcgen = { version = "0.13", features = ["pem"] }
 tempfile = "3"
 base64 = "0.22"

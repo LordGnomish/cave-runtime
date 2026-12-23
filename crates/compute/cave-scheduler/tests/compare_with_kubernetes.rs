@@ -74,7 +74,7 @@ fn pods() -> Vec<Value> {
             "whenUnsatisfiable": how, "labelSelector": {"matchLabels": {"app": app}}}]}})
     };
     let mut all = vec![
-        pod("plain-1", "500m", "1Gi", json!({})),
+        pod("plain-1", "500m", "2Gi", json!({})),
         pod("plain-2", "1", "512Mi", json!({})),
         pod("plain-3", "250m", "4Gi", json!({})),
         json!({"metadata": {"name": "nothing", "labels": {"app": "nothing"}}, "spec": {

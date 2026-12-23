@@ -275,7 +275,7 @@ impl RealServer {
                 .to_string()
                 .into(),
         );
-        kube::Client::try_from(c).unwrap()
+        super::kube_client(c)
     }
 
     pub fn log(&self, name: &str) -> String {

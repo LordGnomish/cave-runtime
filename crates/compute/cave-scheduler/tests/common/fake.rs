@@ -317,7 +317,7 @@ impl FakeServer {
     pub fn client_as(&self, name: &str) -> kube::Client {
         let mut c = kube::Config::new(format!("http://127.0.0.1:{}", self.0.port).parse().unwrap());
         c.auth_info.token = Some(name.to_string().into());
-        kube::Client::try_from(c).unwrap()
+        super::kube_client(c)
     }
 
     /// Answers the requests for which `f` gives a code with that code.
@@ -397,8 +397,17 @@ impl FakeServer {
         }
         if let Some(prefix) = obj["metadata"]["generateName"].as_str() {
             if obj["metadata"]["name"].is_null() {
-                let suffix = uuid::Uuid::new_v4().simple().to_string();
-                obj["metadata"]["name"] = json!(format!("{prefix}{}", &suffix[..5]));
+                // As kube-apiserver does: a name that is taken is drawn again.
+                let name = std::iter::repeat_with(|| {
+                    let suffix = uuid::Uuid::new_v4().simple().to_string();
+                    format!("{prefix}{}", &suffix[..5])
+                })
+                .find(|name| {
+                    let (g, plural) = (r.0.to_string(), r.2.to_string());
+                    !d.objects
+                        .contains_key(&(g, plural, ns.to_string(), name.clone()))
+                });
+                obj["metadata"]["name"] = json!(name);
             }
         }
         let name = obj["metadata"]["name"]

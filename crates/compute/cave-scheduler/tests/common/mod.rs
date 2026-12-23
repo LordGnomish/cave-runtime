@@ -40,3 +40,10 @@ where
 pub fn from<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> T {
     serde_json::from_value(v).expect("a value of the type")
 }
+
+/// A client. In a build of the whole workspace rustls has two providers, and
+/// one has to be named.
+pub fn kube_client(c: kube::Config) -> kube::Client {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    kube::Client::try_from(c).unwrap()
+}
