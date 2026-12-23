@@ -17,7 +17,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::{RwLock, watch};
 
@@ -35,6 +35,8 @@ pub struct PodsNetwork {
     /// the sandboxes there are holds it alone.
     network: RwLock<Option<NodeNetwork>>,
     is_open: watch::Sender<bool>,
+    /// The ranges it was opened with.
+    opened_with: OnceLock<Vec<IpNet>>,
     /// Why there is none.
     why: Mutex<String>,
 }
@@ -59,6 +61,7 @@ impl PodsNetwork {
             shown,
             network: RwLock::default(),
             is_open: watch::Sender::new(false),
+            opened_with: OnceLock::new(),
             why: Mutex::new("the network for pods is not open yet".into()),
         }
     }
@@ -104,12 +107,20 @@ impl PodsNetwork {
         }
         let ranges = self.ranges(nodes).await?;
         let running = self.running().await?;
-        let config = NodeNetworkConfig::new(&self.folder, ranges);
+        let config = NodeNetworkConfig::new(&self.folder, ranges.clone());
         let open = NodeNetwork::open(config, &running).await.map_err(text)?;
         self.shown.connect(open.clone());
         *network = Some(open);
+        let _ = self.opened_with.set(ranges);
         self.is_open.send_replace(true);
         Ok(())
+    }
+
+    /// The first addresses of the ranges, which are those of the bridge; none
+    /// before the network is open.
+    pub fn addresses(&self) -> Vec<IpAddr> {
+        let ranges = self.opened_with.get().into_iter().flatten();
+        ranges.filter_map(first_address).collect()
     }
 
     /// The network, when it is open.

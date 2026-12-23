@@ -25,6 +25,7 @@ use cave_kubelet::node::measure;
 use cave_kubelet::node::server::ServerConfig;
 use cave_net::pod_network::NodeNetwork;
 use cave_scheduler::run::SchedulerConfig;
+use identity::Who;
 use ipnet::IpNet;
 use k8s_openapi::api::core::v1::Node;
 use kube::{Api, Client};
@@ -103,11 +104,11 @@ pub fn begin(
     }
     crate::cluster_tls::provider();
     let address = ports.address(&cluster.manifest);
-    let client_of = |user: &str| {
-        let client = identity::client(cluster, &address, user);
-        client.with_context(|| format!("a client for {user}"))
+    identity::make_roles(&cluster.apiserver_store)?;
+    let client_of = |who: Who<'_>| {
+        let client = identity::client(cluster, &address, who);
+        client.with_context(|| format!("a client for {who:?}"))
     };
-    let client = client_of(&format!("system:node:{name}"))?;
     let options = EngineOptions::from_env();
     let network = Arc::new(PodsNetwork::new(
         cluster.data_dir.join("network"),
@@ -118,13 +119,13 @@ pub fn begin(
     ));
     let mut parts = Parts::new(local.board.clone());
 
-    let (net, api) = (network.clone(), client.clone());
+    let (net, api) = (network.clone(), client_of(identity::POD_NETWORK)?);
     parts.begin("network", move |run| {
         let (net, api) = (net.clone(), api.clone());
         async move { net.keep(api, run).await }
     });
 
-    let (net, api) = (network.clone(), client_of("system:cave-pod-network")?);
+    let (net, api) = (network.clone(), client_of(identity::POD_NETWORK)?);
     parts.begin("policies", move |run| {
         let (net, api) = (net.clone(), api.clone());
         async move {
@@ -139,7 +140,7 @@ pub fn begin(
         }
     });
 
-    let (net, api) = (network.clone(), client_of("system:cave-pod-network")?);
+    let (net, api) = (network.clone(), client_of(identity::POD_NETWORK)?);
     let node = name.to_string();
     parts.begin("nodes", move |run| {
         let (net, api, node) = (net.clone(), api.clone(), node.clone());
@@ -155,13 +156,13 @@ pub fn begin(
         }
     });
 
-    let (net, api) = (network.clone(), client_of("system:kube-proxy")?);
+    let (net, api) = (network.clone(), client_of(identity::SERVICES)?);
     let node = name.to_string();
     parts.begin("services", move |run| {
         services(net.clone(), api.clone(), node.clone(), all_pods, run)
     });
 
-    let (net, api) = (network.clone(), client_of("system:cave-dns")?);
+    let (net, api) = (network.clone(), client_of(identity::NAMES)?);
     parts.begin("names", move |run| names(net.clone(), api.clone(), run));
 
     let config = kubelet_config(
@@ -175,16 +176,15 @@ pub fn begin(
         network: network.clone(),
         ..config
     };
-    let (net, api, shown) = (network, client, local.kubelet.clone());
+    let (net, api, shown) = (network, client_of(Who::Node(name))?, local.kubelet.clone());
     parts.begin("kubelet", move |run| {
         kubelet(net.clone(), api.clone(), config.clone(), shown.clone(), run)
     });
 
-    let api = client_of("system:kube-controller-manager")?;
-    let own = controllers::CONTROLLERS.iter().map(|name| {
-        let user = format!("system:serviceaccount:kube-system:{name}");
-        Ok((name.to_string(), client_of(&user)?))
-    });
+    let api = client_of(identity::CONTROLLERS)?;
+    let own = controllers::CONTROLLERS
+        .iter()
+        .map(|name| Ok((name.to_string(), client_of(Who::Controller(name))?)));
     let own: Arc<HashMap<String, Client>> = Arc::new(own.collect::<Result<_>>()?);
     let authority = cluster.authority.pem.clone();
     parts.begin("controllers", move |run| {
@@ -192,8 +192,11 @@ pub fn begin(
             // This is the only one.
             leader: None,
             root_ca: Some(authority.clone()),
-            // The store of the apiserver does their work itself.
-            without: vec!["generic-garbage-collector", "namespace-controller"],
+            // The store of the apiserver empties a namespace itself. It also
+            // deletes what belongs to an object together with it, but not what
+            // a controller makes for the object a moment later: that is left to
+            // the garbage collector.
+            without: vec!["namespace-controller"],
             ..Default::default()
         };
         let (api, own) = (api.clone(), own.clone());
@@ -208,7 +211,7 @@ pub fn begin(
         }
     });
 
-    let api = client_of("system:kube-scheduler")?;
+    let api = client_of(identity::SCHEDULER)?;
     parts.begin("scheduler", move |run| {
         let config = SchedulerConfig {
             leader: None,
@@ -314,9 +317,8 @@ async fn names(network: Arc<PodsNetwork>, client: Client, run: Run) -> Result<()
     if opened(&network, &run).await.is_none() {
         return Ok(());
     }
-    let ranges = network.ranges(&Api::all(client.clone())).await?;
-    let listen = ranges.iter().filter_map(first_address);
-    let mut config = ClusterDnsConfig::new(listen.map(|ip| (ip, 53).into()).collect());
+    let listen = network.addresses().into_iter().map(|ip| (ip, 53).into());
+    let mut config = ClusterDnsConfig::new(listen.collect());
     let port = free_port()?;
     config.http_listen = Some(port);
     let stop = run.stop.clone().cancelled_owned();
