@@ -28,6 +28,11 @@ the runtime hits `v1.0`.
     is in a deleted namespace goes five seconds later, as in Kubernetes.
   - Snapshots and logs of before are read, and are written in the new form.
     An older program cannot read the new ones.
+    A value that an older program took and Kubernetes does not, a quantity like
+    `512MB` for example, stays as it is until somebody changes the object.
+  - The years of times have four digits, and a value without a type
+    (`fieldsV1`) has at most 64 levels. The time at which a pod is to go is
+    9999-12-31T23:59:59Z at the latest.
   - A new object that carries a version is answered with 500, as in
     Kubernetes, and a write that changes nothing gives no new version.
   - In Rust, the types of `resources` are views of an object:

@@ -14,7 +14,7 @@
 use super::json::{join, Fields};
 use super::quantity::Quantity;
 use super::schema::{Node, Type};
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 
 /// Checks `value` and returns it with the fields the type has. The names of
@@ -74,6 +74,19 @@ pub fn plain_scalars(value: Value, node: &Node) -> Value {
             _ => Value::String(text),
         },
         (_, value) => value,
+    }
+}
+
+/// The levels a value without a type has at most. The reader of JSON has a
+/// limit, too, and a stored object is read as a part of something larger.
+const MOST_LEVELS: usize = 64;
+
+fn has_more_levels(value: &Value, most: usize) -> bool {
+    let is_deeper = |value: &Value| most == 0 || has_more_levels(value, most - 1);
+    match value {
+        Value::Array(items) => most == 0 || items.iter().any(is_deeper),
+        Value::Object(fields) => most == 0 || fields.values().any(is_deeper),
+        _ => false,
     }
 }
 
@@ -141,6 +154,9 @@ impl Walk<'_> {
                 }
                 Ok(Value::Array(out))
             }
+            (Type::Any, value) if has_more_levels(&value, MOST_LEVELS) => {
+                Err(format!("{path}: a value has at most {MOST_LEVELS} levels"))
+            }
             (Type::Any, value)
             | (Type::String, value @ Value::String(_))
             | (Type::Bool, value @ Value::Bool(_))
@@ -200,15 +216,28 @@ fn quantity(text: &str) -> Result<Value, String> {
     Ok(Quantity::parse(text)?.to_string().into())
 }
 
+/// Reads a time. In UTC its year has four digits, as in Go
+/// (`Time.MarshalJSON`).
 fn parse_time(text: &str) -> Result<DateTime<Utc>, String> {
-    DateTime::parse_from_rfc3339(text)
-        .map(|time| time.to_utc())
-        .map_err(|_| {
-            format!(
-                "parsing time {text:?} as \"2006-01-02T15:04:05Z07:00\": cannot parse {text:?} \
-                 as \"2006\""
-            )
-        })
+    let time = DateTime::parse_from_rfc3339(text).map_err(|_| {
+        format!(
+            "parsing time {text:?} as \"2006-01-02T15:04:05Z07:00\": cannot parse {text:?} \
+             as \"2006\""
+        )
+    })?;
+    let time = time.to_utc();
+    if !(0..=9999).contains(&time.year()) {
+        return Err(format!(
+            "parsing time {text:?}: year outside of range [0,9999]"
+        ));
+    }
+    Ok(time)
+}
+
+/// The last time that can be written.
+pub fn last_time() -> DateTime<Utc> {
+    const SECONDS: i64 = 253_402_300_799;
+    DateTime::from_timestamp(SECONDS, 0).unwrap_or(DateTime::<Utc>::MAX_UTC)
 }
 
 /// A time as Kubernetes writes it: in UTC, to the second.

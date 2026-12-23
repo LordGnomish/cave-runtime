@@ -1150,7 +1150,9 @@ fn marked(object: &Value, kind: &Kind, how: &Deletion, now: DateTime<Utc>) -> Va
     let started = at(object, &["metadata", "deletionTimestamp"]).is_some();
     // Who asks a second time can only make it shorter.
     if !started || grace < grace_of(object) && how.grace_period.is_some() {
-        let time = decode::write_time(now + Duration::seconds(grace));
+        let end = Duration::try_seconds(grace).and_then(|grace| now.checked_add_signed(grace));
+        let last = decode::last_time();
+        let time = decode::write_time(end.map_or(last, |end| end.min(last)));
         let metadata = fields_at(&mut marked, &["metadata"]);
         metadata.insert("deletionTimestamp".into(), time.into());
         if kind.kind != "Namespace" {

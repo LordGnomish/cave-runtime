@@ -2067,8 +2067,25 @@ impl Resource {
         Arc::new(object)
     }
 
+    /// Reads an object of the kind `kind` from the JSON that a client sends:
+    /// like the routes, with the names the API has and no others.
+    pub(crate) fn from_body(body: &[u8], kind: &kinds::Kind) -> Result<Self, String> {
+        let (sent, _) = json::parse(body).map_err(|e| e.to_string())?;
+        if !sent.is_object() {
+            return Err("it is no object".into());
+        }
+        let node = schema::root(kind.object);
+        let mut object = decode::decode(sent, &node, &mut Vec::new())?;
+        json::fields(&mut object).insert("kind".into(), kind.kind.into());
+        decode::normalise(&mut object, &node);
+        defaults::set_defaults(&mut object, kind);
+        decode::normalise(&mut object, &node);
+        Self::from_object(Arc::new(object))
+    }
+
     /// Reads the JSON of an object, in the form of Kubernetes or in the old
-    /// one of this program.
+    /// one of this program. A value that is stored is there, whatever a client
+    /// may send now, so one that Kubernetes would refuse stays as it is.
     fn from_json(object: Value) -> Result<Self, String> {
         let name = json::text(&object, &["kind"]);
         let kind = kinds::by_kind(name).ok_or_else(|| format!("there is no kind {name:?}"))?;
@@ -2078,12 +2095,13 @@ impl Resource {
             if let Self::Secret(secret) = &mut old {
                 secret.data.values_mut().for_each(wire::make_base64);
             }
-            let old = Arc::unwrap_or_clone(old.to_object());
-            // What the old program took from its clients was not checked.
-            decode::decode(old.clone(), &node, &mut Vec::new()).unwrap_or(old)
+            Arc::unwrap_or_clone(old.to_object())
         } else {
-            decode::decode(object, &node, &mut Vec::new())?
+            object
         };
+        if let Ok(decoded) = decode::decode(object.clone(), &node, &mut Vec::new()) {
+            object = decoded;
+        }
         decode::normalise(&mut object, &node);
         defaults::set_defaults(&mut object, kind);
         decode::normalise(&mut object, &node);

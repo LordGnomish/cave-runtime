@@ -26,18 +26,18 @@
 //! Authorization" and "Authenticating" in its documentation, and
 //! kubernetes/kubernetes v1.36.0 (Apache-2.0), where the comments name a file.
 
+use crate::api::kinds;
 use crate::rbac::{
     not_covered, stored_binding, stored_role, NonResourceAttributes, PolicyRule, RbacAuthorizer,
     ResourceAttributes, SubjectAccessReview, SubjectAccessReviewSpec, API_GROUP as RBAC,
 };
-use crate::resources::{ClusterRole, ClusterRoleBinding, Node, Resource, Role, RoleBinding};
+use crate::resources::Resource;
 use crate::store::ResourceStore;
 use axum::extract::Query;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use percent_encoding::percent_decode_str;
-use serde::de::DeserializeOwned;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -527,7 +527,8 @@ impl ObjectCheck {
     pub fn examine(&self, body: &[u8]) -> Result<(), Refusal> {
         match (&self.check, self.what.resource.as_str()) {
             (Check::OwnNode(node), _) => {
-                let sent = read::<Node>(body)?.metadata;
+                let sent = read(body, "Node")?;
+                let sent = sent.metadata();
                 match sent.name == *node && sent.namespace.is_empty() {
                     true => Ok(()),
                     false => Err(self.refused_for(&sent.name, "")),
@@ -539,27 +540,28 @@ impl ObjectCheck {
                 true => Ok(()),
                 false => Err(self.refused_for(&self.what.name, "")),
             },
-            (Check::Rights, "roles") => {
-                let role = read::<Role>(body)?;
-                self.role(role.metadata.name, role.rules, false)
+            (Check::Rights, resource) => {
+                let Some(kind) = kinds::by_plural(RBAC, resource) else {
+                    return Err(self.refused_for(&self.what.name, ""));
+                };
+                let mut object = read(body, kind.kind)?;
+                if !kind.namespaced {
+                    in_no_namespace(object.namespace(), kind.kind)?;
+                }
+                match object {
+                    Resource::Role(role) => self.role(role.metadata.name, role.rules, false),
+                    Resource::ClusterRole(role) => {
+                        let gathers = role.aggregation_rule.is_some();
+                        self.role(role.metadata.name, role.rules, gathers)
+                    }
+                    _ => {
+                        if kind.namespaced {
+                            object.metadata_mut().namespace = self.what.namespace.clone();
+                        }
+                        self.binding(object)
+                    }
+                }
             }
-            (Check::Rights, "clusterroles") => {
-                let role = read::<ClusterRole>(body)?;
-                in_no_namespace(&role.metadata.namespace, "ClusterRole")?;
-                let gathers = role.aggregation_rule.is_some();
-                self.role(role.metadata.name, role.rules, gathers)
-            }
-            (Check::Rights, "rolebindings") => {
-                let mut binding = read::<RoleBinding>(body)?;
-                binding.metadata.namespace = self.what.namespace.clone();
-                self.binding(Resource::RoleBinding(binding))
-            }
-            (Check::Rights, "clusterrolebindings") => {
-                let binding = read::<ClusterRoleBinding>(body)?;
-                in_no_namespace(&binding.metadata.namespace, "ClusterRoleBinding")?;
-                self.binding(Resource::ClusterRoleBinding(binding))
-            }
-            (Check::Rights, _) => Err(self.refused_for(&self.what.name, "")),
         }
     }
 
@@ -653,9 +655,12 @@ impl ObjectCheck {
     }
 }
 
-/// Reads an object like `axum::Json` does it in the routes.
-fn read<T: DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
-    serde_json::from_slice(body).map_err(|e| Refusal::invalid(format!("the body: {e}")))
+/// Reads an object of the kind `kind` like the routes do it.
+fn read(body: &[u8], kind: &str) -> Result<Resource, Refusal> {
+    kinds::by_kind(kind)
+        .ok_or_else(|| format!("there is no kind {kind:?}"))
+        .and_then(|kind| Resource::from_body(body, kind))
+        .map_err(|e| Refusal::invalid(format!("the body: {e}")))
 }
 
 /// The routes store it as it comes, and find it in no namespace only.
