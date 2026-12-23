@@ -10,6 +10,7 @@ use super::nodeobject::NodeObject;
 use super::pods::{Parts, Pods};
 use super::runtime::CriRuntime;
 use super::{measure, server};
+use crate::agent::KubeletState;
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::Pod;
 use kube::runtime::watcher::{self, Event};
@@ -64,6 +65,8 @@ pub async fn run_with(client: Client, parts: Parts, stop: CancellationToken) -> 
     }
     let files = measure::open_files();
     let pods = Arc::new(Pods::new(parts));
+    // Also if this ends somewhere below, or is dropped.
+    let _shown = Shown::begin(&config, &pods);
     let open = match &config.server {
         Some(server) => Some(server::open(server, &pods).await?),
         None => None,
@@ -94,6 +97,26 @@ pub async fn run_with(client: Client, parts: Parts, stop: CancellationToken) -> 
     pods.close().await;
     tracing::info!(node = %config.node_name, "the kubelet ends, its pods go on");
     Ok(())
+}
+
+/// Shows the pods to the program for as long as it lives.
+struct Shown(Option<Arc<KubeletState>>);
+
+impl Shown {
+    fn begin(config: &NodeConfig, pods: &Arc<Pods>) -> Self {
+        if let Some(shown) = &config.shown {
+            shown.show(Some(pods.clone()));
+        }
+        Self(config.shown.clone())
+    }
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        if let Some(shown) = &self.0 {
+            shown.show(None);
+        }
+    }
 }
 
 /// Go on with the pods that are here, and follow what the apiserver says.

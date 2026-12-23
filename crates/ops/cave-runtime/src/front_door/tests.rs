@@ -41,7 +41,9 @@ fn settings(key: &SigningKey, origins: &str) -> Settings {
 
 async fn all_routes() -> BTreeSet<(String, String)> {
     let key = key();
-    let app = crate::modules(&key, None, &std::env::temp_dir(), settings(&key, "")).await;
+    let folder = std::env::temp_dir();
+    let local = crate::Local::default();
+    let app = crate::modules(&key, None, &folder, settings(&key, ""), &local).await;
     routes(&app)
 }
 

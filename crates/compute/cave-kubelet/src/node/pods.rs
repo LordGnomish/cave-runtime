@@ -79,6 +79,8 @@ pub struct Shared {
     admitted: Mutex<BTreeMap<String, (Amounts, Vec<HostPort>)>>,
     events: mpsc::Sender<Event>,
     views: DashMap<String, View>,
+    /// The conditions of the node as they were measured last.
+    conditions: Mutex<Value>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -105,6 +107,14 @@ impl Shared {
             status: status.clone(),
         };
         self.views.insert(uid.into(), view);
+    }
+
+    pub fn conditions(&self) -> Value {
+        lock(&self.conditions).clone()
+    }
+
+    pub(super) fn show_conditions(&self, conditions: Value) {
+        *lock(&self.conditions) = conditions;
     }
 
     /// What `uid` had is free for others.
@@ -287,6 +297,7 @@ impl Pods {
             admitted: Mutex::default(),
             events,
             views: DashMap::new(),
+            conditions: Mutex::default(),
         };
         Self {
             shared: Arc::new(shared),
