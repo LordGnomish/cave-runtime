@@ -8,10 +8,10 @@
 //! token as well; a hint of another kind is answered with 400 and
 //! `unsupported_token_type`.
 //!
-//! The client authenticates (§2.1), see `client_auth`. Whether the token was
-//! issued to this client is not checked, which §2.1 asks for: the list has
-//! the texts of tokens. Nothing in this crate asks the list yet, so a token
-//! in it is still taken elsewhere, until it ends.
+//! The client authenticates (§2.1), see `client_auth`. A token counts as given
+//! back for the client that did it, so one of another client goes on, and the
+//! answer does not say that. A refresh token takes its session with it. The
+//! list is asked by `keycloak::token_endpoint`, if it has the same store.
 
 use axum::{
     Json, Router,
@@ -57,12 +57,16 @@ pub async fn revoke(
     }
     let client_id = form.client_id.as_deref();
     let secret = form.client_secret.as_deref();
-    if let Err(refused) = authenticate(&state.clients, &realm, &headers, client_id, secret).await {
-        return refused.into_response();
-    }
+    let client = match authenticate(&state.clients, &realm, &headers, client_id, secret).await {
+        Ok(client) => client,
+        Err(refused) => return refused.into_response(),
+    };
 
     // Add to revocation list. RFC 7009: 200 even on unknown token.
-    state.revocations.revoke(&form.token).await;
+    let store = &state.revocations;
+    store
+        .revoke_for(&realm, &client.client_id, &form.token)
+        .await;
     (StatusCode::OK, Json(serde_json::json!({}))).into_response()
 }
 

@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
+use crate::auth_middleware::AuthContext;
+
 // ─── Models ───────────────────────────────────────────────────────────────────
 
 /// A set of actions allowed for a single module.
@@ -254,7 +256,23 @@ impl RbacEngine {
 
     // ── Permission evaluation ─────────────────────────────────────────────
 
+    /// [`Self::is_allowed`] for whoever sent a request: what is on their token
+    /// is the limit for their bindings.
+    pub async fn is_allowed_for(
+        &self,
+        context: &AuthContext,
+        module: &str,
+        action: &str,
+        scope: &BindingScope,
+    ) -> bool {
+        context.is_within_limits(&format!("{module}:{action}"))
+            && self
+                .is_allowed(context.cave_uid, module, action, scope)
+                .await
+    }
+
     /// Check if `cave_uid` is allowed to perform `action` on `module` at `scope`.
+    /// This does not know the token of a request; [`Self::is_allowed_for`] does.
     pub async fn is_allowed(
         &self,
         cave_uid: Uuid,
@@ -280,6 +298,21 @@ impl RbacEngine {
             }
         }
         false
+    }
+
+    /// [`Self::is_allowed_on_resource`] for whoever sent a request, within the
+    /// limits of their token.
+    pub async fn is_allowed_on_resource_for(
+        &self,
+        context: &AuthContext,
+        resource_type: &str,
+        resource_id: &str,
+        permission: &str,
+    ) -> bool {
+        context.is_within_limits(permission)
+            && self
+                .is_allowed_on_resource(context.cave_uid, resource_type, resource_id, permission)
+                .await
     }
 
     /// Check permission on a specific resource instance (uses ResourcePolicy ACL).
