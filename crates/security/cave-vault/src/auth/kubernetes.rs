@@ -5,6 +5,7 @@ use super::outside_token;
 use crate::VaultState;
 use crate::error::{VaultError, VaultResult};
 use crate::response::VaultResponse;
+use crate::token::Origin;
 use axum::{
     Router,
     extract::{Json, Path, State},
@@ -236,7 +237,7 @@ pub async fn login(
             ("service_account_name", sa_name.to_owned()),
             ("service_account_namespace", sa_namespace.to_owned()),
         ],
-        ..Default::default()
+        ..SignedIn::by(Origin::Kubernetes(body.role))
     };
     signed_in.answer(&state).await
 }

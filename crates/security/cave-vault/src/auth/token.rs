@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+use super::login::may_renew;
 use crate::VaultState;
 use crate::core::Capability;
 use crate::error::{VaultError, VaultResult};
@@ -175,6 +176,7 @@ pub async fn renew_token(
         .as_deref()
         .map(crate::token::parse_duration)
         .unwrap_or(0);
+    may_renew(&state, &target).await?;
     let mut ts = state.token_store.write().await;
     let token = ts.renew(&target, increment)?;
     Ok(VaultResponse::new().with_auth(token.to_auth_info()))
@@ -191,6 +193,7 @@ pub async fn renew_self(
         .as_deref()
         .map(crate::token::parse_duration)
         .unwrap_or(0);
+    may_renew(&state, &token_str).await?;
     let mut ts = state.token_store.write().await;
     let token = ts.renew(&token_str, increment)?;
     Ok(VaultResponse::new().with_auth(token.to_auth_info()))

@@ -4,6 +4,7 @@ use super::login::{SignedIn, may_give};
 use crate::VaultState;
 use crate::error::{VaultError, VaultResult};
 use crate::response::VaultResponse;
+use crate::token::Origin;
 use axum::{
     Router,
     extract::{Json, Path, State},
@@ -320,8 +321,8 @@ pub async fn login(
         max_ttl: user.token_max_ttl,
         bound_cidrs: user.token_bound_cidrs,
         display_name: Some(format!("userpass-{username}")),
-        metadata: vec![("username", username)],
-        ..Default::default()
+        metadata: vec![("username", username.clone())],
+        ..SignedIn::by(Origin::Userpass(username))
     };
     signed_in.answer(&state).await
 }

@@ -7,7 +7,7 @@ use crate::VaultState;
 use crate::core::Capability;
 use crate::error::{VaultError, VaultResult};
 use crate::response::VaultResponse;
-use crate::token::CreateTokenParams;
+use crate::token::{CreateTokenParams, Origin};
 use axum::http::HeaderMap;
 use std::collections::HashMap;
 
@@ -50,9 +50,64 @@ fn refuse_root(policies: &[String]) -> VaultResult<()> {
     Ok(())
 }
 
+/// Looks at the user or the role that the token `id` is from before it is
+/// renewed. It has to be there, a user with the same policies, and the token
+/// gets the times that they have now. A token from no login passes.
+pub(crate) async fn may_renew(state: &VaultState, id: &str) -> VaultResult<()> {
+    let (origin, policies) = {
+        let tokens = state.token_store.read().await;
+        let Some(origin) = tokens.origin(id).cloned() else {
+            return Ok(());
+        };
+        let held = tokens.lookup(id).map(|token| token.policies.clone());
+        (origin, held.unwrap_or_default())
+    };
+    let times = match &origin {
+        Origin::Approle(name) => {
+            let store = state.approle_store.read().await;
+            let role = store.roles.get(name);
+            role.map(|role| (role.token_ttl, role.token_max_ttl, role.period))
+        }
+        Origin::Jwt(name) => {
+            let store = state.oidc_store.read().await;
+            let role = store.roles.get(name);
+            role.map(|role| (role.token_ttl, role.token_max_ttl, 0))
+        }
+        Origin::Kubernetes(name) => {
+            let store = state.kubernetes_store.read().await;
+            let role = store.roles.get(name);
+            role.map(|role| (role.token_ttl, role.token_max_ttl, 0))
+        }
+        Origin::Userpass(name) => {
+            let store = state.userpass_store.read().await;
+            let user = store.users.get(name);
+            if user.is_some_and(|user| !are_same(&user.policies, &policies)) {
+                return Err(VaultError::InvalidRequest(
+                    "the policies of the user have changed: sign in again".into(),
+                ));
+            }
+            user.map(|user| (user.token_ttl, user.token_max_ttl, 0))
+        }
+    };
+    let Some((ttl, max_ttl, period)) = times else {
+        return Err(VaultError::InvalidRequest(
+            "the user or the role that the token is from is not there any more".into(),
+        ));
+    };
+    let mut tokens = state.token_store.write().await;
+    tokens.set_times(id, ttl, max_ttl, period);
+    Ok(())
+}
+
+/// Whether both name the same policies. `default` is in every token.
+fn are_same(one: &[String], other: &[String]) -> bool {
+    let is_in = |all: &[String], name: &String| name == "default" || all.contains(name);
+    one.iter().all(|name| is_in(other, name)) && other.iter().all(|name| is_in(one, name))
+}
+
 /// Somebody who has signed in. The times are in seconds, and 0 is none.
-#[derive(Default)]
 pub(crate) struct SignedIn {
+    pub origin: Origin,
     pub policies: Vec<String>,
     pub ttl: i64,
     pub max_ttl: i64,
@@ -63,6 +118,19 @@ pub(crate) struct SignedIn {
 }
 
 impl SignedIn {
+    pub fn by(origin: Origin) -> Self {
+        Self {
+            origin,
+            policies: Vec::new(),
+            ttl: 0,
+            max_ttl: 0,
+            period: 0,
+            bound_cidrs: Vec::new(),
+            metadata: Vec::new(),
+            display_name: None,
+        }
+    }
+
     /// Answers with a new token.
     pub async fn answer(self, state: &VaultState) -> VaultResult<VaultResponse> {
         refuse_root(&self.policies)?;
@@ -80,7 +148,10 @@ impl SignedIn {
             display_name: self.display_name,
             ..Default::default()
         };
-        let token = state.token_store.write().await.create(&params, None)?;
+        let mut store = state.token_store.write().await;
+        let token = store.create(&params, None)?;
+        store.set_origin(&token.id, self.origin);
+        drop(store);
         Ok(VaultResponse::new().with_auth(token.to_auth_info()))
     }
 }

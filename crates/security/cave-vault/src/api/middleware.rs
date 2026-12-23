@@ -148,7 +148,18 @@ pub async fn require_token(
         if rules.iter().any(|rule| rule.is_unconstrained()) {
             Vec::new()
         } else {
-            rules.into_iter().cloned().collect()
+            let mut rules: Vec<PolicyRule> = rules.into_iter().cloned().collect();
+            for rule in &mut rules {
+                let names = [
+                    &mut rule.allowed_parameters,
+                    &mut rule.denied_parameters,
+                    &mut rule.required_parameters,
+                ];
+                for name in names.into_iter().flatten() {
+                    *name = one_name(&path, name).to_owned();
+                }
+            }
+            rules
         }
     };
     if !constrained.is_empty() {
@@ -295,7 +306,9 @@ async fn with_allowed_names(
         let body: Bytes = to_bytes(body, LARGEST_BODY)
             .await
             .map_err(|_| VaultError::InvalidRequest("the body cannot be read".into()))?;
-        (names_in(&body)?, Body::from(body))
+        let names = names_in(&body)?;
+        let names = names.iter().map(|name| one_name(path, name).to_owned());
+        (names.collect(), Body::from(body))
     } else {
         (Vec::new(), body)
     };
@@ -316,6 +329,17 @@ async fn with_allowed_names(
     }
     refused(&parts.method, path, policies, &reason);
     Err(VaultError::PermissionDenied)
+}
+
+/// The name that a parameter of `path` is compared by. Some have an earlier one
+/// as well (`alias` in the bodies of `auth::userpass` and `auth::approle`).
+fn one_name<'a>(path: &str, name: &'a str) -> &'a str {
+    let has_two = path.starts_with("auth/userpass/") || path.starts_with("auth/approle/");
+    match name {
+        "policies" if has_two => "token_policies",
+        "token_period" if has_two => "period",
+        _ => name,
+    }
 }
 
 fn names_in(body: &[u8]) -> Result<Vec<String>, VaultError> {

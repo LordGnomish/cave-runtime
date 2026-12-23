@@ -5,6 +5,7 @@ use super::outside_token;
 use crate::VaultState;
 use crate::error::{VaultError, VaultResult};
 use crate::response::VaultResponse;
+use crate::token::Origin;
 use axum::{
     Router,
     extract::{Json, Path, State},
@@ -313,11 +314,14 @@ pub async fn jwt_login(
     drop(store);
 
     let signed_in = SignedIn {
-        metadata: vec![("role", role_name), ("user", user_claim_val.to_owned())],
+        metadata: vec![
+            ("role", role_name.clone()),
+            ("user", user_claim_val.to_owned()),
+        ],
         policies: role.token_policies,
         ttl: role.token_ttl,
         max_ttl: role.token_max_ttl,
-        ..Default::default()
+        ..SignedIn::by(Origin::Jwt(role_name))
     };
     signed_in.answer(&state).await
 }

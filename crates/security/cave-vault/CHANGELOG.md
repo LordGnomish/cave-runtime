@@ -23,6 +23,8 @@ the runtime hits `v1.0`.
 - A token ends with its parent, also when that ends by its time, and
   `revoke-self` takes the children along. After `revoke-orphan` they go on
   without a parent.
+- A renewal asks for the user or the role that a token is from: it has to be
+  there, a user with the same policies, and the times are the ones of now.
 - A secret id is destroyed through its own role only, is no wider than the role
   allows in `ttl`, `num_uses` and `cidr_list`, and is not found any more when it
   has ended.
@@ -32,7 +34,8 @@ the runtime hits `v1.0`.
 - A refusal is one line in the log at the level `debug`, with the path, the
   policies and what was missing.
 - Users of `userpass` and roles of `approle` refuse settings that they do not
-  have, and take `policies` and `token_policies` alike.
+  have, and take `policies` and `token_policies` alike. A rule of a policy about
+  one of the names is about the other as well.
 - Every route checks the token in `X-Vault-Token` and asks its policies about
   the path and the method, before anything else happens. Without a token there
   are `sys/init`, `sys/unseal`, `sys/health`, `sys/seal-status`,

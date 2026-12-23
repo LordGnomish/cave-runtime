@@ -77,5 +77,5 @@ base64 = "0.22"
 tempfile = "3"
 # The routes, asked as a client asks them (tests/token_on_every_route.rs).
 tower = { workspace = true, features = ["util"] }
-# The log of a refusal (tests/policies_that_are_kept.rs).
+# The log of a refusal (tests/log_of_refusals.rs).
 tracing-subscriber = { workspace = true }

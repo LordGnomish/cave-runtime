@@ -181,6 +181,17 @@ pub struct TokenStore {
     tokens: HashMap<String, VaultToken>,
     accessors: HashMap<String, String>,
     children: HashMap<String, Vec<String>>,
+    /// Which login has made a token, by its ID.
+    logins: HashMap<String, Origin>,
+}
+
+/// The user or the role that a token is from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Approle(String),
+    Jwt(String),
+    Kubernetes(String),
+    Userpass(String),
 }
 
 /// Default implementation for TokenStore.
@@ -193,6 +204,7 @@ impl Default for TokenStore {
             tokens: HashMap::new(),
             accessors: HashMap::new(),
             children: HashMap::new(),
+            logins: HashMap::new(),
         }
     }
 }
@@ -454,6 +466,29 @@ impl TokenStore {
         Ok(token)
     }
 
+    pub(crate) fn set_origin(&mut self, id: &str, origin: Origin) {
+        self.logins.insert(id.to_owned(), origin);
+    }
+
+    pub(crate) fn origin(&self, id: &str) -> Option<&Origin> {
+        self.logins.get(id)
+    }
+
+    /// Gives a token the times in seconds that its user or role has now. 0 is
+    /// none, and leaves the longest time as it is.
+    pub(crate) fn set_times(&mut self, id: &str, ttl: i64, max_ttl: i64, period: i64) {
+        let Some(token) = self.tokens.get_mut(id) else {
+            return;
+        };
+        if ttl > 0 {
+            token.ttl = ttl.min(LONGEST_TTL);
+        }
+        if max_ttl > 0 {
+            token.max_ttl = max_ttl.min(LONGEST_TTL);
+        }
+        token.period = Some(period.min(LONGEST_TTL)).filter(|&period| period > 0);
+    }
+
     /// Revokes a token by ID. Its children go on without a parent.
     ///
     /// Returns true if the token was found and removed.
@@ -472,6 +507,7 @@ impl TokenStore {
             return false;
         };
         self.accessors.remove(&token.accessor);
+        self.logins.remove(id);
         let siblings = token
             .parent
             .and_then(|parent| self.children.get_mut(&parent));
