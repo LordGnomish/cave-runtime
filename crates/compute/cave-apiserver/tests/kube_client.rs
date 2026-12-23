@@ -25,6 +25,9 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::time::Duration;
 
+/// In a build of several crates rustls has two providers, and one has to be
+/// named. `ring` is the one `kube` comes with.
+#[allow(deprecated)]
 async fn client() -> Client {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
