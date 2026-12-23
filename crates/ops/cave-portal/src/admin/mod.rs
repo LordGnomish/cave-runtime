@@ -100,6 +100,7 @@ pub mod scheduler;
 pub mod search;
 pub mod secrets;
 pub mod security;
+pub mod session;
 pub mod slo;
 pub mod store;
 pub mod streams;
@@ -148,186 +149,9 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 pub use permission::{AuthError, Permission, Persona, RequestCtx};
+pub use session::Session;
 pub use state::AdminState;
 pub use types::{Cite, TenantId, UPSTREAM_VERSION};
-
-use cave_auth::jwt_middleware::JwtClaims;
-
-#[derive(Debug, Deserialize)]
-pub struct AdminQuery {
-    pub tenant_id: String,
-}
-
-/// Helper that turns `(?tenant_id=acme)` plus an authenticated principal
-/// into a [`RequestCtx`]. Real deployments derive principal + permissions
-/// from session cookies / JWT; for now we accept defaults from a header
-/// so integration tests can drive routes directly.
-pub fn extract_ctx_from_query(q: AdminQuery) -> RequestCtx {
-    // In production this is filled by the cave-auth middleware; here we
-    // grant every documented permission and assume the caller completed
-    // WebAuthn. Per-route handlers still call `ctx.authorise(...)` so
-    // tightening this later is a one-line change.
-    let perms = [
-        Permission::DashboardRead,
-        Permission::EtcdRead,
-        Permission::EtcdWatch,
-        Permission::CriRead,
-        Permission::CriExec,
-        Permission::ApiserverRead,
-        Permission::IamRead,
-        Permission::IamWrite,
-        Permission::MeshRead,
-        Permission::MeshWrite,
-        Permission::PgRead,
-        Permission::PgQuery,
-        Permission::VaultRead,
-        Permission::ContributionsRead,
-        Permission::KedaRead,
-        Permission::KedaWrite,
-        Permission::SchedulerRead,
-        Permission::SchedulerWrite,
-        Permission::ControllerManagerRead,
-        Permission::KubeletRead,
-        Permission::KubeletExec,
-        Permission::CloudControllerRead,
-        Permission::KamajiRead,
-        Permission::KamajiWrite,
-        Permission::NetRead,
-        Permission::NetWrite,
-        Permission::RdbmsRead,
-        Permission::RdbmsQuery,
-        Permission::DocdbRead,
-        Permission::DocdbQuery,
-        Permission::CacheRead,
-        Permission::CacheWrite,
-        Permission::RdbmsOperatorRead,
-        Permission::RdbmsOperatorFailover,
-        Permission::RdbmsOperatorBackup,
-        Permission::LakehouseRead,
-        Permission::LakehouseSnapshot,
-        Permission::StreamsRead,
-        Permission::StreamsAdmin,
-        Permission::AdminComplianceView,
-        Permission::AdminComplianceRefresh,
-        Permission::PolicyRead,
-        Permission::PolicyWrite,
-        Permission::ArtifactsRead,
-        Permission::AlertsRead,
-        Permission::AlertsAck,
-        Permission::BackupRead,
-        Permission::BackupTrigger,
-        Permission::IncidentsRead,
-        Permission::IncidentsWrite,
-        Permission::VulnsRead,
-        Permission::WorkflowsRead,
-        Permission::ChaosRead,
-        Permission::ChaosTrigger,
-        Permission::SloRead,
-        Permission::AiObsRead,
-        Permission::ChatRead,
-        Permission::CostRead,
-        Permission::DastRead,
-        Permission::DevlakeRead,
-        Permission::ForensicsRead,
-        Permission::GatewayRead,
-        Permission::InfraRead,
-        Permission::PamRead,
-        Permission::SbomRead,
-        Permission::ScanRead,
-        Permission::SecretsBrowserRead,
-        Permission::UptimeRead,
-        Permission::ClusterRead,
-        Permission::KubeProxyRead,
-        Permission::StoreRead,
-        Permission::MetricsRead,
-        Permission::TraceRead,
-        Permission::AuthSessionsRead,
-        Permission::DashboardRead2,
-        Permission::DnsRead,
-        Permission::LogsRead,
-        Permission::SecurityRead,
-        Permission::HaRead,
-        Permission::ErpRead,
-        Permission::DeployRead,
-        Permission::PipelinesRead,
-        Permission::RolloutsRead,
-        Permission::KnativeRead,
-        Permission::LlmGatewayRead,
-        Permission::LocalLlmRead,
-        Permission::TrackerRead,
-        Permission::UpstreamRead,
-        Permission::ContainerScanRead,
-        Permission::AdmissionRead,
-        Permission::CdcRead,
-        Permission::CertsRead,
-        Permission::CrmRead,
-        Permission::CrossplaneRead,
-        Permission::GitopsRead,
-        Permission::KarpenterRead,
-        Permission::KubevirtRead,
-        Permission::LedgerRead,
-        Permission::OncallRead,
-        Permission::SearchRead,
-        Permission::KedaScaledObjectRead,
-        Permission::KedaScaledObjectWrite,
-        Permission::KedaScaledJobRead,
-        Permission::KedaScaledJobWrite,
-        Permission::KedaTriggerAuthRead,
-        Permission::KedaTriggerAuthWrite,
-        Permission::KedaScalerCatalog,
-        Permission::KedaMetricsRead,
-        // 2026-05-11 batch I: upstream-UI parity pages.
-        Permission::GrafanaRead,
-        Permission::PrometheusRead,
-        Permission::LokiRead,
-        Permission::K8sDashboardRead,
-        Permission::KialiRead,
-        // 2026-05-13 realtime + power-user batch.
-        Permission::EventsSubscribe,
-        Permission::AuditRead,
-        Permission::AuditWrite,
-        Permission::OnboardRead,
-        Permission::OnboardWrite,
-        Permission::GlobalSearchRead,
-        Permission::QuickActionTrigger,
-        Permission::ClusterLiveRead,
-        Permission::BulkOpsSubmit,
-        // 2026-05-13 P1 scratch pages.
-        Permission::IcebergRead,
-        Permission::MlflowRead,
-        Permission::LiteLlmRead,
-    ];
-    RequestCtx::developer(&q.tenant_id, &perms)
-}
-
-/// Like [`extract_ctx_from_query`], but derives the [`Persona`] from
-/// the JWT cookie when one is present. Used by *platform-only*
-/// handlers (compliance dashboard, upstream parity, ADR Browser)
-/// that must reject `tenant_admin` cookies — the plain extractor
-/// defaults to `Persona::PlatformAdmin` to keep the dev
-/// `?tenant_id=...` shortcut backwards compatible for tenant-scoped
-/// views.
-///
-/// * No claims  → `Persona::Anonymous` (rejected by every
-///   `require_persona` gate).
-/// * Claims present → persona derived via [`Persona::from_roles`].
-///
-/// The permission bag is unchanged from the plain extractor — every
-/// dev request keeps grant-all semantics so a handler that opts in
-/// only adds the persona check, doesn't lose its existing permission
-/// flow.
-pub fn extract_ctx_from_query_with_claims(q: AdminQuery, claims: Option<&JwtClaims>) -> RequestCtx {
-    let mut ctx = extract_ctx_from_query(q);
-    ctx.persona = match claims {
-        Some(c) => Persona::from_roles(&c.roles),
-        None => Persona::Anonymous,
-    };
-    ctx.principal = match claims {
-        Some(c) => c.sub.clone(),
-        None => ctx.principal,
-    };
-    ctx
-}
 
 fn load_contributions() -> Vec<contributions::Contribution> {
     let path = std::env::var("CAVE_CONTRIBUTIONS_JSONL")
@@ -345,9 +169,8 @@ fn err_to_response(e: impl ToString) -> (StatusCode, Html<String>) {
 
 async fn etcd_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     etcd::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -355,9 +178,8 @@ async fn etcd_handler(
 
 async fn cri_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     cri::render_list_page(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -365,9 +187,8 @@ async fn cri_handler(
 
 async fn apiserver_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     apiserver::render(&state, &ctx, None)
         .map(Html)
         .map_err(err_to_response)
@@ -375,17 +196,15 @@ async fn apiserver_handler(
 
 async fn auth_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     iam::render(&state, &ctx).map(Html).map_err(err_to_response)
 }
 
 async fn mesh_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     mesh::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -393,17 +212,15 @@ async fn mesh_handler(
 
 async fn pg_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     pg::render(&state, &ctx).map(Html).map_err(err_to_response)
 }
 
 async fn vault_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     vault::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -411,9 +228,8 @@ async fn vault_handler(
 
 async fn keda_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     if let Err(e) = state.materialise_keda_scaled_objects(&ctx.tenant).await {
         tracing::warn!(error = %e, "keda materialise failed; falling back to cached rows");
     }
@@ -424,9 +240,8 @@ async fn keda_handler(
 
 async fn keda_scaledobjects_list_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     keda::scaled_objects::render_list(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -434,9 +249,8 @@ async fn keda_scaledobjects_list_handler(
 
 async fn keda_scaledobjects_new_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     keda::scaled_objects::render_new_form(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -445,9 +259,8 @@ async fn keda_scaledobjects_new_handler(
 async fn keda_scaledobjects_detail_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
     Path((ns, name)): Path<(String, String)>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     keda::scaled_objects::render_detail(&state, &ctx, &ns, &name)
         .map(Html)
         .map_err(err_to_response)
@@ -456,9 +269,8 @@ async fn keda_scaledobjects_detail_handler(
 async fn keda_scaledobjects_edit_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
     Path((ns, name)): Path<(String, String)>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     keda::scaled_objects::render_edit_yaml(&state, &ctx, &ns, &name)
         .map(Html)
         .map_err(err_to_response)
@@ -467,9 +279,8 @@ async fn keda_scaledobjects_edit_handler(
 async fn keda_scaledobjects_delete_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
     Path((ns, name)): Path<(String, String)>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     keda::scaled_objects::render_delete_confirm(&state, &ctx, &ns, &name)
         .map(Html)
         .map_err(err_to_response)
@@ -477,9 +288,8 @@ async fn keda_scaledobjects_delete_handler(
 
 async fn keda_scaledjobs_list_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     keda::scaled_jobs::render_list(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -488,9 +298,8 @@ async fn keda_scaledjobs_list_handler(
 async fn keda_scaledjobs_detail_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
     Path((ns, name)): Path<(String, String)>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     keda::scaled_jobs::render_detail(&state, &ctx, &ns, &name)
         .map(Html)
         .map_err(err_to_response)
@@ -498,9 +307,8 @@ async fn keda_scaledjobs_detail_handler(
 
 async fn keda_triggerauth_list_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     keda::trigger_authentications::render_list(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -509,18 +317,16 @@ async fn keda_triggerauth_list_handler(
 async fn keda_triggerauth_detail_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
     Path((ns, name)): Path<(String, String)>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     keda::trigger_authentications::render_detail(&state, &ctx, &ns, &name)
         .map(Html)
         .map_err(err_to_response)
 }
 
 async fn keda_scalers_list_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     keda::scalers::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -528,9 +334,8 @@ async fn keda_scalers_list_handler(
 
 async fn keda_scalers_detail_handler(
     Path(kind): Path<String>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     keda::scalers::render_detail(&ctx, &kind)
         .map(Html)
         .map_err(err_to_response)
@@ -538,9 +343,8 @@ async fn keda_scalers_detail_handler(
 
 async fn keda_metrics_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     keda::metrics::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -554,9 +358,8 @@ async fn keda_metrics_handler(
 
 async fn controller_manager_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     controller_manager::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -564,9 +367,8 @@ async fn controller_manager_handler(
 
 async fn cloud_controller_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     cloud_controller_manager::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -574,9 +376,8 @@ async fn cloud_controller_handler(
 
 async fn kamaji_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     kamaji::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -591,19 +392,18 @@ async fn kamaji_handler(
 /// deep-links land on the right tab.
 async fn net_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> axum::response::Response {
     use axum::response::{IntoResponse, Redirect};
-    let tenant_id = q.tenant_id.clone();
+    let tenant_id = ctx.tenant.as_str();
     // Pre-warm the state cache so the redirected mesh page renders
     // fresh net data on first paint.
-    let ctx = extract_ctx_from_query(q);
     if let Err(e) = state.materialise_net_endpoints(&ctx.tenant).await {
         tracing::warn!(error = %e, "net materialise failed; mesh page will use cached rows");
     }
     Redirect::permanent(&format!(
         "/admin/mesh?tenant_id={}#net-flows",
-        urlencode_query(&tenant_id),
+        urlencode_query(tenant_id),
     ))
     .into_response()
 }
@@ -626,9 +426,8 @@ fn urlencode_query(s: &str) -> String {
 
 async fn rdbms_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     rdbms::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -636,9 +435,8 @@ async fn rdbms_handler(
 
 async fn docdb_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     docdb::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -646,9 +444,8 @@ async fn docdb_handler(
 
 async fn cache_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     cache::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -656,9 +453,8 @@ async fn cache_handler(
 
 async fn rdbms_operator_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     rdbms_operator::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -666,9 +462,8 @@ async fn rdbms_operator_handler(
 
 async fn lakehouse_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     lakehouse::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -676,9 +471,8 @@ async fn lakehouse_handler(
 
 async fn streams_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     streams::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -686,7 +480,6 @@ async fn streams_handler(
 
 #[derive(Debug, Deserialize)]
 pub struct ComplianceQuery {
-    pub tenant_id: String,
     #[serde(default)]
     pub sort: Option<String>,
     #[serde(default)]
@@ -696,10 +489,8 @@ pub struct ComplianceQuery {
 /// `/admin/_audit` — consolidated portal-wide audit roll-up.
 /// PlatformAdmin only.
 async fn meta_audit_handler(
-    Query(q): Query<AdminQuery>,
-    claims: Option<axum::Extension<JwtClaims>>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query_with_claims(q, claims.as_ref().map(|axum::Extension(c)| c));
     ctx.require_persona(Persona::PlatformAdmin)
         .map_err(err_to_response)?;
     meta_audit::render(&ctx)
@@ -710,10 +501,8 @@ async fn meta_audit_handler(
 /// `/admin/_audit.json` — JSON feed consumed by `cavectl portal
 /// audit`.
 async fn meta_audit_json_handler(
-    Query(q): Query<AdminQuery>,
-    claims: Option<axum::Extension<JwtClaims>>,
+    Session(ctx): Session,
 ) -> Result<axum::Json<meta_audit::AuditSummary>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query_with_claims(q, claims.as_ref().map(|axum::Extension(c)| c));
     ctx.require_persona(Persona::PlatformAdmin)
         .map_err(err_to_response)?;
     meta_audit::render_json(&ctx)
@@ -737,8 +526,8 @@ fn meta_audit_err_to_response(e: meta_audit::AuditViewError) -> (StatusCode, Htm
 }
 
 async fn compliance_handler(
+    Session(ctx): Session,
     Query(q): Query<ComplianceQuery>,
-    claims: Option<axum::Extension<JwtClaims>>,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
     let view = compliance::ViewQuery {
         sort: q
@@ -752,12 +541,6 @@ async fn compliance_handler(
             .map(compliance::FilterMode::parse)
             .unwrap_or_default(),
     };
-    let ctx = extract_ctx_from_query_with_claims(
-        AdminQuery {
-            tenant_id: q.tenant_id,
-        },
-        claims.as_ref().map(|axum::Extension(c)| c),
-    );
     // Platform-only gate — Charter compliance is cross-tenant.
     ctx.require_persona(Persona::PlatformAdmin)
         .map_err(err_to_response)?;
@@ -768,11 +551,9 @@ async fn compliance_handler(
 }
 
 async fn compliance_detail_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
     axum::extract::Path(crate_name): axum::extract::Path<String>,
-    claims: Option<axum::Extension<JwtClaims>>,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query_with_claims(q, claims.as_ref().map(|axum::Extension(c)| c));
     ctx.require_persona(Persona::PlatformAdmin)
         .map_err(err_to_response)?;
     let root = compliance::workspace_root();
@@ -784,10 +565,8 @@ async fn compliance_detail_handler(
 }
 
 async fn compliance_refresh_handler(
-    Query(q): Query<AdminQuery>,
-    claims: Option<axum::Extension<JwtClaims>>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query_with_claims(q, claims.as_ref().map(|axum::Extension(c)| c));
     ctx.require_persona(Persona::PlatformAdmin)
         .map_err(err_to_response)?;
     compliance::handle_refresh(&ctx)
@@ -799,22 +578,16 @@ async fn compliance_refresh_handler(
 // route handler builds the persona-aware ctx, the module re-checks
 // the persona inside its `render` so misconfiguration anywhere up
 // the chain fails closed.
-async fn adr_handler(
-    Query(q): Query<AdminQuery>,
-    claims: Option<axum::Extension<JwtClaims>>,
-) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query_with_claims(q, claims.as_ref().map(|axum::Extension(c)| c));
+async fn adr_handler(Session(ctx): Session) -> Result<Html<String>, (StatusCode, Html<String>)> {
     ctx.require_persona(Persona::PlatformAdmin)
         .map_err(err_to_response)?;
     adr::render(&ctx).map(Html).map_err(err_to_response)
 }
 
 async fn adr_detail_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
     axum::extract::Path(stem): axum::extract::Path<String>,
-    claims: Option<axum::Extension<JwtClaims>>,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query_with_claims(q, claims.as_ref().map(|axum::Extension(c)| c));
     ctx.require_persona(Persona::PlatformAdmin)
         .map_err(err_to_response)?;
     adr::render_detail(&ctx, &stem)
@@ -830,9 +603,8 @@ async fn adr_detail_handler(
 
 async fn policy_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     policy::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -840,9 +612,8 @@ async fn policy_handler(
 
 async fn artifacts_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     artifacts::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -850,9 +621,8 @@ async fn artifacts_handler(
 
 async fn alerts_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     alerts::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -860,9 +630,8 @@ async fn alerts_handler(
 
 async fn backup_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     backup::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -870,9 +639,8 @@ async fn backup_handler(
 
 async fn incidents_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     incidents::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -880,9 +648,8 @@ async fn incidents_handler(
 
 async fn vulns_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     vulns::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -890,9 +657,8 @@ async fn vulns_handler(
 
 async fn workflows_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     workflows::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -900,9 +666,8 @@ async fn workflows_handler(
 
 async fn chaos_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     chaos::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -910,123 +675,107 @@ async fn chaos_handler(
 
 async fn slo_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     slo::render(&state, &ctx).map(Html).map_err(err_to_response)
 }
 
 async fn ai_obs_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     ai_obs::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn chat_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     chat::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn cost_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     cost::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn dast_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     dast::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn devlake_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     devlake::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn forensics_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     forensics::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn gateway_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     gateway::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn infra_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     infra::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn pam_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     pam::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn sbom_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     sbom::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn scan_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     scan::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn scan_trivy_images_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     scan_trivy::render(&s, &ctx, scan_trivy::Tab::Images)
         .map(Html)
         .map_err(err_to_response_scan_trivy)
 }
 async fn scan_trivy_fs_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     scan_trivy::render(&s, &ctx, scan_trivy::Tab::Filesystems)
         .map(Html)
         .map_err(err_to_response_scan_trivy)
 }
 async fn scan_trivy_iac_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     scan_trivy::render(&s, &ctx, scan_trivy::Tab::Iac)
         .map(Html)
         .map_err(err_to_response_scan_trivy)
 }
 async fn scan_trivy_secrets_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     scan_trivy::render(&s, &ctx, scan_trivy::Tab::Secrets)
         .map(Html)
         .map_err(err_to_response_scan_trivy)
@@ -1040,171 +789,148 @@ fn err_to_response_scan_trivy(e: scan_trivy::ScanTrivyError) -> (StatusCode, Htm
 }
 async fn secrets_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     secrets::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn uptime_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     uptime::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn cluster_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     cluster::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn kube_proxy_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     kube_proxy::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn store_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     store::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn metrics_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     metrics::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn trace_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     trace::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn auth_sessions_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn dashboard_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     dashboard::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn dns_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     dns::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn logs_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     logs::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn security_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     security::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn ha_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     ha::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn erp_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     erp::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn deploy_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     deploy::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn pipelines_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     pipelines::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn rollouts_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     rollouts::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn knative_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     knative::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn llm_gateway_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     llm_gateway::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn local_llm_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     local_llm::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn tracker_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     tracker::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn upstream_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
-    claims: Option<axum::Extension<JwtClaims>>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query_with_claims(q, claims.as_ref().map(|axum::Extension(c)| c));
     // Platform-only — upstream parity is a cross-tenant control-plane view.
     ctx.require_persona(Persona::PlatformAdmin)
         .map_err(err_to_response)?;
@@ -1214,128 +940,112 @@ async fn upstream_handler(
 }
 async fn container_scan_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     container_scan::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn admission_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     admission::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn cdc_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     cdc::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn certs_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     certs::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn crm_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     crm::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn crossplane_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     crossplane::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn gitops_config_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     gitops_config::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn karpenter_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     karpenter::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn kubevirt_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     kubevirt::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn ledger_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     ledger::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn oncall_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     oncall::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn search_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     search::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn grafana_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     grafana::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn prometheus_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     prometheus::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn loki_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     loki::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn k8s_dashboard_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     k8s_dashboard::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -1347,12 +1057,12 @@ async fn k8s_dashboard_handler(
 /// links keep working.
 async fn kiali_handler(
     AxumState(_s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> axum::response::Response {
     use axum::response::{IntoResponse, Redirect};
     Redirect::permanent(&format!(
         "/admin/mesh?tenant_id={}#kiali-topology",
-        urlencode_query(&q.tenant_id),
+        urlencode_query(ctx.tenant.as_str()),
     ))
     .into_response()
 }
@@ -1377,9 +1087,8 @@ fn k8s_dash_section(ctx: &RequestCtx, title: &str, section: String) -> Html<Stri
 
 async fn k8s_dash_pods_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
     if let Err(e) = s.materialise_kubelet_pods(&ctx.tenant).await {
@@ -1391,9 +1100,8 @@ async fn k8s_dash_pods_handler(
 
 async fn k8s_dash_nodes_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
     let section = kubelet::nodes::render_section(&s, &ctx).map_err(err_to_response)?;
@@ -1402,9 +1110,8 @@ async fn k8s_dash_nodes_handler(
 
 async fn k8s_dash_volumes_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
     let section = kubelet::volumes::render_section(&s, &ctx).map_err(err_to_response)?;
@@ -1413,9 +1120,8 @@ async fn k8s_dash_volumes_handler(
 
 async fn k8s_dash_events_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
     let section = kubelet::events::render_section(&s, &ctx).map_err(err_to_response)?;
@@ -1424,9 +1130,8 @@ async fn k8s_dash_events_handler(
 
 async fn k8s_dash_metrics_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
     let section = kubelet::metrics::render_section(&s, &ctx).map_err(err_to_response)?;
@@ -1435,9 +1140,8 @@ async fn k8s_dash_metrics_handler(
 
 async fn k8s_dash_queue_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
     if let Err(e) = s.materialise_scheduler_nodes(&ctx.tenant).await {
@@ -1449,9 +1153,8 @@ async fn k8s_dash_queue_handler(
 
 async fn k8s_dash_sched_plugins_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
     let section = scheduler::plugins::render_section(&s, &ctx).map_err(err_to_response)?;
@@ -1460,9 +1163,8 @@ async fn k8s_dash_sched_plugins_handler(
 
 async fn k8s_dash_sched_bindings_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
     let section = scheduler::bindings::render_section(&s, &ctx).map_err(err_to_response)?;
@@ -1471,9 +1173,8 @@ async fn k8s_dash_sched_bindings_handler(
 
 async fn k8s_dash_sched_nodescores_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
     let section = scheduler::nodescores::render_section(&s, &ctx).map_err(err_to_response)?;
@@ -1482,9 +1183,8 @@ async fn k8s_dash_sched_nodescores_handler(
 
 async fn k8s_dash_sched_events_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
     let section = scheduler::events::render_section(&s, &ctx).map_err(err_to_response)?;
@@ -1508,29 +1208,28 @@ fn redirect_308(target: String) -> Result<axum::response::Response, (StatusCode,
 
 fn redirect_with_tenant(
     target_path: &str,
-    q: &AdminQuery,
+    ctx: &RequestCtx,
 ) -> Result<axum::response::Response, (StatusCode, Html<String>)> {
-    redirect_308(format!("{target_path}?tenant_id={}", q.tenant_id))
+    redirect_308(format!("{target_path}?tenant_id={}", ctx.tenant))
 }
 
 // Legacy /admin/kubelet redirects → /admin/k8s-dashboard/pods (landing tab).
 async fn legacy_kubelet_redirect(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<axum::response::Response, (StatusCode, Html<String>)> {
-    redirect_with_tenant("/admin/k8s-dashboard/pods", &q)
+    redirect_with_tenant("/admin/k8s-dashboard/pods", &ctx)
 }
 
 async fn legacy_scheduler_redirect(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<axum::response::Response, (StatusCode, Html<String>)> {
-    redirect_with_tenant("/admin/k8s-dashboard/scheduler/queue", &q)
+    redirect_with_tenant("/admin/k8s-dashboard/scheduler/queue", &ctx)
 }
 
 // ── 2026-05-13 realtime + power-user handlers ──────────────────────
 
 #[derive(Debug, Deserialize)]
 struct AuditQuery {
-    tenant_id: String,
     #[serde(default)]
     from_unix: Option<i64>,
     #[serde(default)]
@@ -1555,11 +1254,9 @@ fn audit_filter_from(q: &AuditQuery) -> audit::AuditFilter {
 
 async fn audit_page_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
+    Session(ctx): Session,
     Query(q): Query<AuditQuery>,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(AdminQuery {
-        tenant_id: q.tenant_id.clone(),
-    });
     let filter = audit_filter_from(&q);
     audit::render(state.audit_store.clone(), &ctx, &filter)
         .map(Html)
@@ -1568,11 +1265,9 @@ async fn audit_page_handler(
 
 async fn audit_csv_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
+    Session(ctx): Session,
     Query(q): Query<AuditQuery>,
 ) -> Result<axum::response::Response, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(AdminQuery {
-        tenant_id: q.tenant_id.clone(),
-    });
     let filter = audit_filter_from(&q);
     let body = audit::export_csv(&state.audit_store, &ctx, &filter).map_err(err_to_response)?;
     let mut resp = axum::response::Response::new(axum::body::Body::from(body));
@@ -1589,9 +1284,8 @@ async fn audit_csv_handler(
 
 async fn cluster_live_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     let snap = state.cluster_live.read(&ctx).map_err(err_to_response)?;
     let body = format!(
         r#"<section><h2 class="text-lg font-semibold mb-2">Cluster · live</h2>{}</section>"#,
@@ -1607,9 +1301,8 @@ async fn cluster_live_handler(
 
 async fn onboard_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     let progress = state.onboarding.read(&ctx).map_err(err_to_response)?;
     let next = state.onboarding.next_step(&ctx).map_err(err_to_response)?;
     let pct = progress.percent_complete(ctx.persona);
@@ -1637,18 +1330,15 @@ async fn onboard_handler(
 
 #[derive(Debug, Deserialize)]
 struct GlobalSearchQuery {
-    tenant_id: String,
     #[serde(default)]
     q: Option<String>,
 }
 
 async fn global_search_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
+    Session(ctx): Session,
     Query(q): Query<GlobalSearchQuery>,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(AdminQuery {
-        tenant_id: q.tenant_id.clone(),
-    });
     let query = q.q.unwrap_or_default();
     let hits = state
         .global_search
@@ -1686,7 +1376,7 @@ async fn global_search_handler(
 
 async fn events_stream_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<
     axum::response::sse::Sse<
         impl futures::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>,
@@ -1694,7 +1384,6 @@ async fn events_stream_handler(
     (StatusCode, Html<String>),
 > {
     use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
-    let ctx = extract_ctx_from_query(q);
     let sub = state.event_bus.subscribe(ctx).map_err(err_to_response)?;
     let stream = async_stream::stream! {
         let mut sub = sub;
@@ -1717,10 +1406,9 @@ async fn events_stream_handler(
 
 async fn bulk_submit_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
     axum::Json(req): axum::Json<bulk::BulkOpRequest>,
 ) -> Result<axum::Json<bulk::BulkOpResult>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     // No-op executor by default — submit endpoint is exposed for
     // dashboards that build their own executor via the in-process
     // shared state. For now we emulate the dry-run flow so the
@@ -1751,52 +1439,46 @@ async fn bulk_submit_handler(
 
 async fn iceberg_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     iceberg::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn iceberg_tables_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     iceberg::tables::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn iceberg_snapshots_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     iceberg::snapshots::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn iceberg_partitions_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     iceberg::partitions::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn iceberg_schemas_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     iceberg::schemas::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn iceberg_manifests_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     iceberg::manifests::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -1804,52 +1486,46 @@ async fn iceberg_manifests_handler(
 
 async fn mlflow_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     mlflow::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn mlflow_experiments_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     mlflow::experiments::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn mlflow_runs_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     mlflow::runs::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn mlflow_models_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     mlflow::models::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn mlflow_registered_models_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     mlflow::registered_models::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn mlflow_deployments_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     mlflow::deployments::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -1857,52 +1533,46 @@ async fn mlflow_deployments_handler(
 
 async fn litellm_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     litellm::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
 async fn litellm_models_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     litellm::models::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn litellm_routes_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     litellm::routes::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn litellm_api_keys_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     litellm::api_keys::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn litellm_budgets_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     litellm::budgets::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn litellm_monitoring_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     litellm::monitoring::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -1911,19 +1581,20 @@ async fn litellm_monitoring_handler(
 async fn tenant_dashboard_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
     Path(tenant): Path<String>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
-    let path_tenant = TenantId::new(tenant).expect("test fixture");
+    let path_tenant = TenantId::new(tenant).map_err(|e| {
+        let page = render::permission_denied(&format!("the tenant in the path: {e}"));
+        (StatusCode::BAD_REQUEST, Html(page))
+    })?;
     tenant_dashboard::render(&state, &ctx, &path_tenant)
         .map(Html)
         .map_err(err_to_response)
 }
 
 async fn contributions_overview_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     let recs = load_contributions();
     contributions::render_overview(&recs, &ctx)
         .map(Html)
@@ -1932,9 +1603,8 @@ async fn contributions_overview_handler(
 
 async fn contributions_worker_handler(
     Path(worker_id): Path<String>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     let recs = load_contributions();
     contributions::render_worker_detail(&recs, &worker_id, &ctx)
         .map(Html)
@@ -1942,9 +1612,8 @@ async fn contributions_worker_handler(
 }
 
 async fn contributions_timeline_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     let recs = load_contributions();
     contributions::render_timeline(&recs, &ctx)
         .map(Html)
@@ -1952,9 +1621,8 @@ async fn contributions_timeline_handler(
 }
 
 async fn contributions_leaderboard_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     let recs = load_contributions();
     contributions::render_leaderboard(&recs, &ctx)
         .map(Html)
@@ -1963,42 +1631,37 @@ async fn contributions_leaderboard_handler(
 
 // ── 2026-05-15 Account console (A6) ─────────────────────────────────
 async fn account_profile_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     account::profile::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn account_password_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     account::password::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn account_two_factor_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     account::two_factor::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn account_applications_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     account::applications::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn account_sessions_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     account::sessions::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -2006,137 +1669,120 @@ async fn account_sessions_handler(
 
 // ── 2026-05-15 Auth Admin console (A6) ──────────────────────────────
 async fn auth_admin_realms_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::realms::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_clients_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::clients::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_users_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::users::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_roles_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::roles::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_groups_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::groups::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_idp_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::idp::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_flows_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::flows::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_events_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::events::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_saml_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::saml::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_webauthn_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::webauthn::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_ldap_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::ldap::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_kerberos_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::kerberos::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_uma_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::uma::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_token_exchange_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::token_exchange::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_dpop_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::dpop::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_jwe_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::jwe::render(&ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_oauth_endpoints_handler(
-    Query(q): Query<AdminQuery>,
+    Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    let ctx = extract_ctx_from_query(q);
     auth_admin::oauth_endpoints::render(&ctx)
         .map(Html)
         .map_err(err_to_response)

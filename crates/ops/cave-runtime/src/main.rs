@@ -12,7 +12,7 @@ use axum::{
     routing::get,
 };
 use cave_auth::local_token::{self, LocalToken};
-use cave_auth::signing_key;
+use cave_auth::signing_key::{self, SigningKey};
 use cave_core::config::ServerConfig;
 use clap::{Parser, Subcommand};
 use futures::future::join_all;
@@ -23,7 +23,6 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tower_http::compression::CompressionLayer;
-use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::info;
 
@@ -130,6 +129,17 @@ async fn main() -> anyhow::Result<()> {
     info!(from = %origin, dev_mode, "signing key");
     signing_key::install(signing_key.clone());
 
+    let settings = front_door::Settings::from_environment(signing_key.clone())?;
+    let app = modules(&signing_key, cli.data_dir.as_deref(), settings).await;
+    serve(cli, app, signing_key, data_dir, dev_mode).await
+}
+
+/// Every module the server has, behind the front door.
+async fn modules(
+    signing_key: &SigningKey,
+    data_dir: Option<&std::path::Path>,
+    front_door: front_door::Settings,
+) -> Router {
     // Phase 1 states
     let net_state = cave_net::new_state();
     let kubelet_state = cave_kubelet::new_state();
@@ -172,10 +182,10 @@ async fn main() -> anyhow::Result<()> {
     let admin_state = Arc::new(cave_portal::admin::state::AdminState::seeded());
     {
         use cave_portal::admin::runtime_client::{WireOutcome, probe_data_dir_for_runtime};
-        let outcome = probe_data_dir_for_runtime(&admin_state, cli.data_dir.as_deref());
+        let outcome = probe_data_dir_for_runtime(&admin_state, data_dir);
         match outcome {
             WireOutcome::Wired => {
-                info!(data_dir = ?cli.data_dir, "portal admin → ApiserverClient (real-runtime mode)");
+                info!(data_dir = ?data_dir, "portal admin → ApiserverClient (real-runtime mode)");
             }
             WireOutcome::NoDataDir => {
                 info!("portal admin → seeded fixtures (no data dir / no kubeconfig)");
@@ -421,96 +431,36 @@ async fn main() -> anyhow::Result<()> {
         // Auth endpoints
         .merge(cave_auth::auth_routes::router())
         // Keycloak Admin REST — identity-provider/instances + authentication/flows.
-        // Both routers carry their own state internally; the JWT layer below
-        // gates `/admin/realms/...` to platform_admin via the bypass list,
-        // and the per-handler persona-gate (added in `admin_realms_gate`)
-        // rejects tenant_admin callers with 403.
+        // Both routers carry their own state internally.
         .merge(cave_auth::admin_idp::router(
             cave_auth::admin_idp::AdminIdpState::new(),
         ))
         .merge(cave_auth::admin_flows::router(
             cave_auth::admin_flows::AdminFlowsState::new(),
         ))
-        // Persona gate for `/admin/realms/*` — runs AFTER the JWT
-        // middleware has injected `JwtClaims`; rejects everything that
-        // is not `platform_admin`.
-        .layer(axum::middleware::from_fn(admin_realms_persona_gate))
         // Portal-facing handlers: persona auth, upstream tracker, ADR browser, attribution
         .merge(portal::router())
         // Custom 404 for unmatched routes — styled HTML page for browser
         // navigation (e.g. a stale `/portal/<gone>` bookmark), JSON for
         // `/api/*` clients. Wrapped by `api_no_cache_layer` below so the
         // error page is never cached either.
-        .fallback(not_found)
-        // JWT auth middleware
-        .layer(axum::middleware::from_fn(
-            |req: axum::extract::Request, next: axum::middleware::Next| async move {
-                let state = req
-                    .extensions()
-                    .get::<Arc<cave_auth::jwt_middleware::AuthState>>()
-                    .cloned();
-                match state {
-                    Some(s) => cave_auth::jwt_middleware::auth_middleware_inner(s, req, next).await,
-                    None => next.run(req).await,
-                }
-            },
-        ))
-        .layer(axum::Extension(Arc::new(
-            cave_auth::jwt_middleware::AuthState {
-                jwt_secret: signing_key.as_str().to_owned(),
-                bypass_paths: vec![
-                    "_exact:/".into(),
-                    "/health".into(),
-                    "/ready".into(),
-                    // For whoever asks whether the server is there: an entry
-                    // without a slash at its end is this path and no other.
-                    "/healthz".into(),
-                    "/readyz".into(),
-                    "/livez".into(),
-                    "/api/modules".into(),
-                    "/api/health".into(),
-                    // Public parity snapshot — portal-web and external
-                    // dashboards fetch `docs/parity/parity-index.json` here
-                    // without a session. The route existed since portal-v3 but
-                    // was never bypassed, so it 401'd for every unauthenticated
-                    // caller (the broken half of the 2026-05-27 ray).
-                    "/api/parity".into(),
-                    "/portal/".into(),
-                    "/api/portal/".into(),
-                    "/api/auth/".into(),
-                    // Portal sign-in surface — must be reachable without a session.
-                    "/login".into(),
-                    "/v2/".into(),
-                    "/loki/".into(),
-                    "/tempo/".into(),
-                    "/api/registry/".into(),
-                    // Per-module admin views are mounted via
-                    // `cave_portal::admin::router`. Authorisation is
-                    // enforced inside each handler via
-                    // `RequestCtx::authorise(Permission::...)` against the
-                    // dev-token granted in `extract_ctx_from_query`. The
-                    // JWT middleware shouldn't double-gate — that would
-                    // make the dashboard unreachable without an
-                    // externally-issued session, which is the wrong UX
-                    // for the development serve.
-                    "/admin/".into(),
-                    "/api/compliance/".into(),
-                    // 2026-05-13 realtime + power-user batch: SSE event
-                    // stream + bulk-op submit endpoints. The handlers
-                    // re-check Permission inside the request context
-                    // (extract_ctx_from_query grants a dev-token), so
-                    // the JWT layer doesn't double-gate.
-                    "/api/events/".into(),
-                    "/api/bulk/".into(),
-                ],
-            },
-        )))
+        .fallback(not_found);
+    // Who may use what is in `front_door/table.rs`.
+    front_door::before(app, front_door)
         // Middleware
         .layer(axum::middleware::from_fn(api_no_cache_layer))
         .layer(TraceLayer::new_for_http())
         .layer(CompressionLayer::new())
-        .layer(CorsLayer::permissive());
+}
 
+/// Listens, answers, and ends when somebody says so.
+async fn serve(
+    cli: Cli,
+    app: Router,
+    signing_key: SigningKey,
+    data_dir: Option<std::path::PathBuf>,
+    dev_mode: bool,
+) -> anyhow::Result<()> {
     // Production-mode cluster runtime: if cluster.json exists, spawn dedicated
     // TLS listeners for cave-etcd (2379) and cave-apiserver (6443).
     let mut cluster = None;
@@ -616,7 +566,7 @@ fn takes_ipv4_too(listener: &tokio::net::TcpListener) -> bool {
 /// Writes a token for the administrator at this computer for each address where
 /// a program finds the server here. The server does without it if it has to.
 fn first_local_tokens(
-    key: &signing_key::SigningKey,
+    key: &SigningKey,
     folder: &std::path::Path,
     here: &[std::net::SocketAddr],
 ) -> Vec<LocalToken> {
@@ -697,45 +647,6 @@ async fn ready() -> axum::Json<serde_json::Value> {
 
 async fn livez() -> &'static str {
     "ok"
-}
-
-/// Persona gate for the Keycloak Admin REST surface mounted by
-/// `cave_auth::admin_idp` and `cave_auth::admin_flows`. The outer JWT
-/// middleware bypasses `/admin/` so the portal dev-token flow stays
-/// unbroken, which means `/admin/realms/...` would otherwise be wide
-/// open. This gate compensates: it runs *after* the JWT middleware has
-/// best-effort-decoded claims, and on `/admin/realms/...` it requires a
-/// caller carrying the `platform_admin` role. Tenant admins get 403;
-/// callers without a JWT get 401. Everything else (the portal `/admin/*`
-/// pages, /admin/_audit, …) flows through untouched.
-async fn admin_realms_persona_gate(
-    req: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
-    let path = req.uri().path();
-    if !path.starts_with("/admin/realms/") {
-        return next.run(req).await;
-    }
-    match req
-        .extensions()
-        .get::<cave_auth::jwt_middleware::JwtClaims>()
-    {
-        Some(claims) if claims.roles.iter().any(|r| r == "platform_admin") => next.run(req).await,
-        Some(_) => (
-            axum::http::StatusCode::FORBIDDEN,
-            axum::Json(serde_json::json!({
-                "error": "platform_admin persona required for /admin/realms/*"
-            })),
-        )
-            .into_response(),
-        None => (
-            axum::http::StatusCode::UNAUTHORIZED,
-            axum::Json(serde_json::json!({
-                "error": "JWT required for /admin/realms/*"
-            })),
-        )
-            .into_response(),
-    }
 }
 
 async fn api_modules() -> axum::Json<serde_json::Value> {

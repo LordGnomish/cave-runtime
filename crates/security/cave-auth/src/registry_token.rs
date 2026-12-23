@@ -71,18 +71,27 @@ impl Scope {
         scopes.collect()
     }
 
+    /// Whether somebody with `claims` may do all of this.
+    pub fn is_for(&self, claims: &JwtClaims) -> bool {
+        let may = |action: &String| self.access(action).is_for(Some(claims));
+        self.actions.iter().all(may)
+    }
+
     /// What of this somebody with `claims` may do.
     fn for_somebody(mut self, claims: &JwtClaims) -> Self {
-        let kind = self.kind.clone();
-        self.actions.retain(|action| {
-            let access = match (kind.as_str(), action.as_str()) {
-                ("repository", "pull") | ("registry", "*") => Access::Reader,
-                ("repository", "push") => Access::Writer,
-                _ => Access::PlatformAdmin,
-            };
-            access.is_for(Some(claims))
-        });
+        let mut actions = std::mem::take(&mut self.actions);
+        actions.retain(|action| self.access(action).is_for(Some(claims)));
+        self.actions = actions;
         self
+    }
+
+    fn access(&self, action: &str) -> Access {
+        match (self.kind.as_str(), action) {
+            ("repository", "pull") => Access::Reader,
+            ("registry", "*") if self.name == "catalog" => Access::Reader,
+            ("repository", "push") => Access::Writer,
+            _ => Access::PlatformAdmin,
+        }
     }
 
     fn has(&self, wanted: &Self) -> bool {
