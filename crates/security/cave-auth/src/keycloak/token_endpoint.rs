@@ -975,7 +975,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/myrealm/protocol/openid-connect/token/introspect")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from(format!("token={access_token}")))
+                    .body(Body::from(format!(
+                        "token={access_token}&client_id=test-client&client_secret=client-secret"
+                    )))
                     .unwrap(),
             )
             .await
@@ -995,7 +997,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/myrealm/protocol/openid-connect/token/introspect")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from("token=junk.junk.junk"))
+                    .body(Body::from(
+                        "token=junk.junk.junk&client_id=test-client&client_secret=client-secret",
+                    ))
                     .unwrap(),
             )
             .await
@@ -1086,7 +1090,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/myrealm/protocol/openid-connect/token/introspect")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from(body.to_string()))
+                    .body(Body::from(format!(
+                        "{body}&client_id=test-client&client_secret=client-secret"
+                    )))
                     .unwrap(),
             )
             .await
@@ -1160,6 +1166,12 @@ mod tests {
             .password_grant("myrealm", "testuser", "correctpassword", "test-client")
             .await
             .unwrap();
+        // The other realm has a client of the same name.
+        let client = serde_json::json!({
+            "client_id": "test-client", "secret": "client-secret",
+        });
+        let client = serde_json::from_value(client).unwrap();
+        svc.clients.create("other-realm", client).await.unwrap();
         // Inject the access token but ask the introspect endpoint for a
         // different realm by routing through a separate path.
         let app = router(svc);
@@ -1169,7 +1181,10 @@ mod tests {
                     .method("POST")
                     .uri("/realms/other-realm/protocol/openid-connect/token/introspect")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from(format!("token={}", tokens.access_token)))
+                    .body(Body::from(format!(
+                        "token={}&client_id=test-client&client_secret=client-secret",
+                        tokens.access_token
+                    )))
                     .unwrap(),
             )
             .await
