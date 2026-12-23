@@ -14,7 +14,10 @@ pub struct BucketPolicy {
     pub statements: Vec<PolicyStatement>,
 }
 
+/// What is not here (`NotAction` and the like) is refused, because the rest of
+/// the statement would say something else without it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PolicyStatement {
     #[serde(rename = "Sid", default)]
     pub sid: String,
@@ -75,6 +78,9 @@ pub struct PolicyContext<'a> {
 
 /// Evaluate if the request is allowed by a bucket policy.
 /// Returns None if no matching statement found (implicitly deny).
+///
+/// Conditions are not evaluated: a statement that has one allows nothing, and
+/// denies as if the condition were met.
 pub fn evaluate(policy: &BucketPolicy, ctx: &PolicyContext) -> Option<Effect> {
     let mut result: Option<Effect> = None;
 
@@ -92,16 +98,29 @@ pub fn evaluate(policy: &BucketPolicy, ctx: &PolicyContext) -> Option<Effect> {
         if stmt.effect == Effect::Deny {
             return Some(Effect::Deny);
         }
-        result = Some(Effect::Allow);
+        if !has_condition(&stmt.condition) {
+            result = Some(Effect::Allow);
+        }
     }
     result
+}
+
+fn has_condition(condition: &serde_json::Value) -> bool {
+    match condition {
+        serde_json::Value::Null => false,
+        serde_json::Value::Object(tests) => !tests.is_empty(),
+        _ => true,
+    }
 }
 
 fn matches_principal(principal: &PrincipalDef, actor: &str) -> bool {
     match principal {
         PrincipalDef::Wildcard(s) => s == "*" || s == actor,
         PrincipalDef::Aws { aws } => matches_pattern_list(aws.as_slice(), actor),
-        PrincipalDef::Service { service } => matches_pattern_list(service.as_slice(), actor),
+        // Everybody is not a service.
+        PrincipalDef::Service { service } => {
+            actor != "*" && matches_pattern_list(service.as_slice(), actor)
+        }
     }
 }
 

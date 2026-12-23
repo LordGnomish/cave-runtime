@@ -7,6 +7,10 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Envelopes (`kms`, `kms_v2`, `kms_chain`) have a new random key and nonce for
+  each value, and both the value and its key are sealed with AES-256-GCM. The
+  wire format of `kms_v2` is version 2, and envelopes from before are not
+  opened. `reset_dek_counter_for_test` and `reset_nonce_for_test` are gone.
 - A store from `snap_db::restore_into_store` is as it was saved: every key has
   its revisions and its version, and the next change comes after the revision of
   the snapshot. What is older than the snapshot counts as compacted. Before, the

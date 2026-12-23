@@ -10,6 +10,7 @@
 pub mod agent_manager;
 pub mod attestor;
 pub mod bundle;
+mod certificate;
 pub mod error;
 pub mod events;
 pub mod federation;

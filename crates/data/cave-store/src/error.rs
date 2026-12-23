@@ -103,6 +103,7 @@ impl StoreError {
             StoreError::EncryptionError(_) => "InvalidEncryptionAlgorithmError",
             StoreError::VersioningNotEnabled(_) => "InvalidBucketState",
             StoreError::PermissionDenied => "AccessDenied",
+            StoreError::InvalidArgument(_) => "InvalidArgument",
             _ => "InternalError",
         }
     }
@@ -118,6 +119,7 @@ impl StoreError {
             StoreError::RequestExpired => 403,
             StoreError::SignatureMismatch => 403,
             StoreError::PermissionDenied => 403,
+            StoreError::InvalidArgument(_) => 400,
             StoreError::InvalidBucketName(_) => 400,
             StoreError::InvalidObjectKey(_) => 400,
             StoreError::InvalidPart(_) => 400,
