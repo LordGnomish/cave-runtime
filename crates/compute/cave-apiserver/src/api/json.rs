@@ -226,7 +226,10 @@ mod tests {
     fn json_says_the_same_when_it_is_called_yaml() {
         let body = br#"{ "a": 1, "<<": { "b": 2 } }"#;
         assert_eq!(parse_yaml(body).unwrap(), parse(body).unwrap().0);
-        assert_eq!(parse_yaml(b"a: 1\n<<: { b: 2 }").unwrap(), json!({ "a": 1, "b": 2 }));
+        assert_eq!(
+            parse_yaml(b"a: 1\n<<: { b: 2 }").unwrap(),
+            json!({ "a": 1, "b": 2 })
+        );
         assert!(parse_yaml(br#"{ "a": 1, "a": 2 }"#).is_err());
     }
 
