@@ -548,6 +548,26 @@ async fn what_others_have_stays_as_it_is(node: &Node) {
     node.assert_as(&before, "");
 }
 
+/// The `ip` of some distributions does not write JSON that can be read about
+/// interfaces like this one, which other programs may have.
+async fn a_tunnel_of_somebody_else_is_no_trouble(node: &Node) {
+    let tunnel = [
+        "link", "add", "name", "theirs", "type", "vxlan", "id", "7", "dstport", "4789", "dev",
+        "eth0",
+    ];
+    if let Err(reason) = node::try_run("ip", &tunnel) {
+        let reason = reason.lines().next().unwrap_or("").to_string();
+        node::say(&format!(
+            "a_tunnel_of_somebody_else_is_no_trouble: left out: {reason}"
+        ));
+        return;
+    }
+    let net = node.open(&[]).await;
+    start(node, &net, &pod("a")).await;
+    drop(net);
+    node.open(&["a"]).await.repair().await.unwrap();
+}
+
 async fn a_firewall_that_drops_forwarded_packets_is_named(node: &Node) {
     let net = node.open(&[]).await;
     assert_eq!(net.warnings().await, Vec::<String>::new());
@@ -787,6 +807,7 @@ node_tests! { once:
     a_failed_attach_leaves_nothing_behind,
     a_used_up_range_is_an_error_and_a_freed_address_is_used,
     what_others_have_stays_as_it_is,
+    a_tunnel_of_somebody_else_is_no_trouble,
     a_firewall_that_drops_forwarded_packets_is_named,
     a_range_that_the_node_already_uses_is_refused,
     a_bridge_of_somebody_else_is_not_taken,

@@ -10,6 +10,9 @@
 //! | [`claims`] | JWT claims → `CaveIdentity` mapping (Okta + Keycloak) |
 //! | [`middleware`] | Original `CaveAuthLayer` (simple AuthN only, kept for compat) |
 //! | [`auth_middleware`] | Full `AuthLayer` (Tower Layer): JWT + PAT + service tokens, `AuthContext`, `AuthCtx` extractor, `require_permission!` macro |
+//! | [`access`] | Who may use a route: the roles a token names, and what each may do |
+//! | [`registry_token`] | The tokens of the image registry (OCI distribution, Docker token authentication) |
+//! | [`webhook_signature`] | Whether a webhook is from somebody who has the secret |
 //! | [`rbac`] | Role-Based Access Control: `Role`, `RoleBinding`, `ResourcePolicy`, `RbacEngine` |
 //! | [`abac`] | Attribute-Based Access Control: policy engine, OPA-compatible policy format |
 //! | [`tokens`] | PAT + service-to-service token management |
@@ -20,6 +23,7 @@
 //! | [`okta`] | Okta Authorization Server client, group sync, SCIM 2.0 handlers |
 
 pub mod abac;
+pub mod access;
 pub mod admin_flows;
 pub mod admin_idp;
 pub mod audit;
@@ -44,11 +48,13 @@ pub mod persistence;
 #[cfg(unix)]
 pub mod private_file;
 pub mod rbac;
+pub mod registry_token;
 pub mod saml;
 pub mod signing_key;
 pub mod token_exchange;
 pub mod tokens;
 pub mod uma;
+pub mod webhook_signature;
 pub mod wsfed;
 
 use cave_core::config::AuthProvider;
