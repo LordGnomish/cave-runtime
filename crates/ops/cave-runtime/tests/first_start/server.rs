@@ -3,8 +3,8 @@
 //! The program, started and asked the way a person does it.
 
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Read};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
@@ -14,15 +14,21 @@ use std::time::Duration;
 /// Longer than any start takes, also on a computer that is busy.
 const PATIENCE: Duration = Duration::from_secs(120);
 
+/// A path that answers with 200 to every token the server accepts.
+pub const NEEDS_A_TOKEN: &str = "/api/v1/namespaces";
+
 /// The program with `home` as the home folder. Nothing in the environment of
 /// the tests says anything about the server.
 pub fn program(home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cave-runtime"));
-    command
-        .args(["--port", "0"])
-        .env("HOME", home)
-        .env("CAVE_JWT_SECRET", "x".repeat(32));
-    for name in ["CAVE_BIND", "CAVE_DATA_DIR", "CAVE_DEV_MODE", "RUST_LOG"] {
+    command.args(["--port", "0"]).env("HOME", home);
+    for name in [
+        "CAVE_BIND",
+        "CAVE_DATA_DIR",
+        "CAVE_DEV_MODE",
+        "CAVE_JWT_SECRET",
+        "RUST_LOG",
+    ] {
         command.env_remove(name);
     }
     command
@@ -43,6 +49,18 @@ impl Server {
         match Self::run(command) {
             Ok(server) => server,
             Err((code, output)) => panic!("it ended with {code:?}:\n{output}"),
+        }
+    }
+
+    /// Runs `command`, which has to end by itself with an error, and returns
+    /// all it wrote.
+    pub fn refused(command: Command) -> String {
+        match Self::run(command) {
+            Ok(server) => panic!("it listens on {}", server.address),
+            Err((code, output)) => {
+                assert_eq!(code, Some(1), "{output}");
+                output
+            }
         }
     }
 
@@ -96,6 +114,34 @@ impl Server {
         for reader in self.readers.drain(..) {
             let _ = reader.join();
         }
+    }
+
+    /// The status and the body of the answer to `GET path`, with `token` if
+    /// there is one.
+    pub fn get(&self, path: &str, token: Option<&str>) -> (u16, String) {
+        let token = token.map(|token| format!("Authorization: Bearer {token}\r\n"));
+        let (status, answer) = self.ask("GET", path, &token.unwrap_or_default(), "");
+        let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+        (status, body.to_owned())
+    }
+
+    /// The status and the whole answer to a request. `headers` are lines with
+    /// their ends, and `path` goes out as it stands here.
+    pub fn ask(&self, method: &str, path: &str, headers: &str, body: &str) -> (u16, String) {
+        let port = self.address.port();
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        stream.set_read_timeout(Some(PATIENCE)).unwrap();
+        let length = body.len();
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\
+             Content-Length: {length}\r\n{headers}\r\n{body}"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let status = answer.split(' ').nth(1).expect("an answer of HTTP");
+        (status.parse().unwrap(), answer)
     }
 }
 

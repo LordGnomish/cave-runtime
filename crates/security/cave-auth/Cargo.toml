@@ -91,6 +91,7 @@ kerberos-integration-tests = ["kerberos-gssapi"]
 
 [dev-dependencies]
 proptest = "1"
+tempfile = "3"
 urlencoding = "2"
 # Operating system RNG of the `rand_core` 0.10 generation: RSA key generation
 # in tests (`rsa` 0.10). Already in the lock file through `rsa`.
