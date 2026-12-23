@@ -974,6 +974,27 @@ mod tests {
         assert_eq!(r.full_reference(), "docker.io/library/nginx@sha256:abc");
     }
 
+    /// distribution `reference/normalize.go`: on Docker Hub a name without
+    /// an owner is one of the official images, with and without the host.
+    #[test]
+    fn a_short_name_on_docker_hub_is_an_official_image() {
+        for (reference, name) in [
+            ("busybox", "docker.io/library/busybox"),
+            ("docker.io/busybox", "docker.io/library/busybox"),
+            ("docker.io/busybox:1.36", "docker.io/library/busybox:1.36"),
+            ("index.docker.io/busybox", "index.docker.io/library/busybox"),
+            ("docker.io/library/busybox", "docker.io/library/busybox"),
+            ("docker.io/example/busybox", "docker.io/example/busybox"),
+            // Every other registry has the names it has.
+            ("quay.io/busybox", "quay.io/busybox"),
+            ("localhost:5000/busybox", "localhost:5000/busybox"),
+        ] {
+            let parsed = ImageReference::parse_checked(reference).unwrap();
+            assert_eq!(parsed.full_reference(), name, "{reference}");
+        }
+        assert!(ImageReference::parse_checked("docker.io/").is_err());
+    }
+
     // --- references from outside ---
 
     #[test]
