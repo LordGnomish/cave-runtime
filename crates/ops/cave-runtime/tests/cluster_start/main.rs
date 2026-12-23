@@ -7,6 +7,7 @@
 #[allow(dead_code)]
 #[path = "../first_start/server.rs"]
 mod server;
+mod status;
 
 use server::{Server, permissive, program};
 use std::fs::{self, Permissions};
@@ -15,14 +16,18 @@ use std::path::Path;
 use std::process::Command;
 use tempfile::TempDir;
 
-/// `cluster init` in `folder`, under a umask that takes no permission away.
-fn init(home: &Path, folder: &Path) {
+/// `cluster init` in `folder` for a node with the apiserver at `address`, under
+/// a umask that takes no permission away.
+fn init(home: &Path, folder: &Path, address: &str) {
     let mut command = program(home);
     command.args(["cluster", "init", "--cluster-name", "started"]);
-    command.args(["--advertise-address", "127.0.0.1:0", "--data-dir"]);
+    command.args(["--advertise-address", address, "--data-dir"]);
     let output = permissive(command.arg(folder)).output().unwrap();
     assert!(output.status.success(), "{output:?}");
 }
+
+/// Both ports are those the system picks.
+const ANY: &str = "127.0.0.1:0";
 
 /// The program on the data folder `folder`.
 fn on(home: &Path, folder: &Path) -> Command {
@@ -47,7 +52,7 @@ const SECRETS: [&str; 5] = [
 fn init_closes_what_it_makes_from_the_beginning() {
     let home = TempDir::new().unwrap();
     let folder = home.path().join("cluster");
-    init(home.path(), &folder);
+    init(home.path(), &folder, ANY);
     assert_eq!(mode(&folder), 0o700);
     for file in SECRETS {
         assert_eq!(mode(&folder.join(file)), 0o600, "{file}");
@@ -61,7 +66,7 @@ fn init_closes_what_it_makes_from_the_beginning() {
 fn what_was_open_to_others_is_closed_and_pointed_out() {
     let home = TempDir::new().unwrap();
     let folder = home.path().join("cluster");
-    init(home.path(), &folder);
+    init(home.path(), &folder, ANY);
     let output = Server::start(on(home.path(), &folder)).stop();
     let lines = |output: &str| {
         let about = |line: &&str| line.contains("WARN") && line.contains("open to other users");
@@ -114,7 +119,7 @@ fn a_cluster_that_cannot_open_its_ports_ends_the_program() {
     for (named, change) in cases {
         let home = TempDir::new().unwrap();
         let folder = home.path().join("cluster");
-        init(home.path(), &folder);
+        init(home.path(), &folder, ANY);
         change(&folder);
         let output = Server::refused(on(home.path(), &folder));
         assert!(output.contains(named), "{named} in {output}");
@@ -127,7 +132,7 @@ fn a_cluster_that_cannot_open_its_ports_ends_the_program() {
 #[test]
 fn the_folder_that_is_named_is_the_only_one() {
     let home = TempDir::new().unwrap();
-    init(home.path(), &home.path().join(".cave"));
+    init(home.path(), &home.path().join(".cave"), ANY);
     let detected = "production-mode cluster detected";
     let output = Server::start(program(home.path())).stop();
     assert!(output.contains(detected), "{output}");
