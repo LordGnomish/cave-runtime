@@ -5,9 +5,9 @@ to the other pods of the node, to the node and out to the internet, and ports
 of the node that lead to the pod. This page says what a node needs, what works
 and what does not work yet.
 
-The kubelet does not call the module yet. The rest of `cave-net` (policies,
-services, flows, the Cilium port) is a model in memory and changes nothing on
-the node.
+The kubelet does not call the module yet. The rest of `cave-net` (what
+`/api/net/policies` and `/api/net/services` store, flows, the Cilium port) is a
+model in memory and changes nothing on the node.
 
 ## What a node needs
 
@@ -16,6 +16,8 @@ the node.
   6.18.
 - The programs `ip` and `bridge` (package `iproute2`) and `nft` (package
   `nftables`). With CNI plugins only `ip` is needed, and what the plugins need.
+- Tested with `nft` 1.0.9. An earlier form of the rules was loaded with 0.9.8,
+  1.0.2, 1.0.6, 1.1.3 and 1.1.7 as well.
 - `conntrack` (package `conntrack`) is optional. Without it, a client that goes
   on sending datagrams to a mapped UDP port is not led to a pod that takes the
   place of another; `warnings` says so.
@@ -60,8 +62,9 @@ network.detach(&container_id).await?;
   `retain` does the same later on. When one pod cannot be removed, it goes on
   with the others and answers with the first error.
 - `repair` brings back the bridge, the settings of the kernel and the rules,
-  for example after `nft flush ruleset`. If somebody deleted the bridge itself,
-  call `attach` again for each pod afterwards.
+  for example after `nft flush ruleset`, and connects the pods again when
+  somebody has deleted the bridge. A pod that has lost its own interface is
+  named by `warnings`; `attach` gives it a new one.
 - `warnings` says in plain sentences what an operator should know.
 - `NetState::connect(network)` of `cave-net` makes `GET /api/net/pods` list the
   pods; until then it answers 503.
@@ -73,9 +76,12 @@ network.detach(&container_id).await?;
 | --- | --- |
 | Bridge, with the first address of each range | `cave0` |
 | Interface to a pod: the IPv4 address in hexadecimal | `cave0p0a2a0002` |
-| Rules for port mappings and masquerading | table `inet cave0_pods` |
+| Rules for port mappings, masquerading and policies | table `inet cave0_pods` |
 | Rules for what a pod may send | table `bridge cave0_pods` |
 | Addresses and what is attached | `pod-network.json` in the data folder |
+| Tunnel to nodes behind a router | `cave0x` |
+| Routes to other nodes | `proto 201` |
+| The last state of the cluster | `policies.json`, `nodes.json` there |
 
 Interfaces, routes and tables of others are not touched. These settings of the
 kernel are changed and stay changed after `remove`, because others may have
@@ -91,19 +97,87 @@ come to need them:
 
 The file is written before a pod hears of its address, so a restart gives
 nobody's address away. An address is free only when `detach` is finished, and
-an address that was just freed is not the next one to be used again. When the
-range is used up, `attach` says so. The range can be changed when no pod is
-left that has an address of the old one. While pods run, a new range is taken
-only when it has all their addresses and the same first one, which is their
-gateway. If the file is damaged, `open` refuses to go on and leaves it as it
-is. One process at a time can have the folder.
+an address that was just freed is mostly not the next one to be used again.
+When the range is used up, `attach` says so. The range can be changed when no
+pod is left that has an address of the old one. While pods run, a new range is
+taken only when it has all their addresses and the same first one, which is
+their gateway. If the file is damaged, `open` refuses to go on and leaves it as
+it is. One process at a time can have the folder, and the bridge belongs to one
+folder: a second program with another folder is refused. When a folder is gone
+for good, the error says how to take its bridge away.
 
 ### Between pods
 
-Pods reach each other directly over the bridge. The bridge knows the one
-hardware address of each pod and learns no others, so a pod gets the frames for
-itself and broadcasts, not what others send each other. A pod can only send
-from the addresses it was given.
+A pod reaches only the node, and the node passes on what is for another pod. So
+the rules for routed packets see everything pods send each other, and no pod
+gets frames of others, not even broadcasts. A pod can only send from the
+addresses it was given.
+
+### Network policies
+
+`apply_policies` takes the state of the cluster: the namespaces and pods with
+their labels, and the policies of `networking.k8s.io/v1`. The parts have the
+shape of the objects of Kubernetes. `follow_policies` does it for every state
+that a `PolicySource` tells; whoever watches the API server is that source.
+
+```rust
+let problems = network.apply_policies(state).await?;
+let verdict = network.check(connection).await?;
+```
+
+- Everything of the API is kept: ingress and egress, `podSelector`,
+  `namespaceSelector`, `ipBlock` with `except`, ports by number, by name and
+  with `endPort`, TCP, UDP and SCTP.
+- A change is loaded in one step. At no moment is a pod open that has been
+  closed before and after, or the other way round.
+- The node reaches its pods whatever a policy says, so probes work. What a pod
+  sends to the node is egress like any other; a pod with policies for egress
+  needs a rule for the DNS server it uses.
+- Policies see the pod behind a mapped port or a service, and the true client.
+- Connections that are open when a policy changes go on.
+- The state is kept in `policies.json`. After a restart the policies are there
+  before the API server has been asked. A pod that is attached before the state
+  names it is closed where its namespace has policies.
+- What makes no sense in a policy lets nothing through, and is in the answer of
+  `apply_policies`.
+- Until the first state is told, and for pods of CNI plugins, nothing is
+  filtered.
+
+`POST /api/net/check` answers from the rules that are loaded on the node, for
+each family of addresses. For a pod of another node it knows one half.
+
+With 100 pods and 50 policies a change took 45 ms on a machine with four cores,
+and the throughput of one connection was the same with and without policies
+(about 16 Gbit/s).
+
+### Several nodes
+
+`apply_nodes` takes the nodes of the cluster with their pod ranges
+(`spec.podCIDRs`) and addresses, and makes the way to their pods.
+`follow_nodes` does it for everything that a `NodeSource` tells.
+
+- Pods reach pods of other nodes with their own addresses, IPv4 and IPv6.
+- To a node that shares a network with this one leads a route. To a node behind
+  a router leads a VXLAN tunnel, since the router does not know the ranges of
+  the pods. `tunnel` in the settings can ask for the tunnel always or never.
+- Nothing is learned over the tunnel. Its hardware addresses follow from the
+  pod ranges, so the nodes need not tell them to each other. It uses UDP port
+  8474 (`tunnel_port`), which has to be open between the nodes and the same on
+  all of them. Packets for it are taken from known nodes only.
+- **The tunnel does not encrypt.** Who can read the network between the nodes
+  can read what pods send each other. With routes it is the same.
+- A pod that sends more than fits through the tunnel is told so by its own node
+  and sends less, so the MTU of the pods stays that of the network.
+- A node that cannot be used is named in the answer: its range overlaps with
+  another one, somebody else has a route to it, or there is no way. The others
+  are reached all the same, and a route of somebody else is not touched.
+- The routes stay while a node is away, and go when it leaves the cluster. The
+  nodes are kept in `nodes.json`, so a restart changes nothing.
+- The range of a node comes with the settings, as `podCIDRs` of its own node
+  object. When the cluster says something else later, the answer says so.
+
+On one machine with four cores, one connection moved about 14 Gbit/s between
+nodes over a route and 5 Gbit/s through the tunnel.
 
 ### To the outside and from there
 
@@ -112,19 +186,21 @@ networks that see the address of the pod. The MTU is that of the interface with
 the default route, unless `mtu` is set.
 
 A mapped port works from outside, from the node, from other pods and from the
-pod itself. From outside, the pod sees the true address of the client; a pod of
-the same node appears as the gateway. A mapped port goes before a program on the
-node that listens on the same port.
+pod itself. The pod sees the true address of the client. A mapped port goes
+before a program on the node that listens on the same port.
+
+A port that is not mapped is not closed to the outside: a machine that has a
+route to the pod range by way of this node reaches every port of a pod.
 
 ### Next to a firewall
 
 A packet has to pass the rules of everybody. When another program drops
 forwarded packets by default, as Docker does, rules of ours cannot let them
 through. Then pods do not reach the outside, mapped ports are not reached from
-there, and with the kernel module `br_netfilter`, which Docker loads, pods do
-not reach each other either. `warnings` names such a chain if it is in nftables,
-which includes `iptables-nft`; it does not see rules of `iptables-legacy`. The
-operator lets the bridge through, for example with Docker:
+there, and pods do not reach each other either. `warnings` names such a chain if
+it is in nftables, which includes `iptables-nft`; it does not see rules of
+`iptables-legacy`. The operator lets the bridge through, for example with
+Docker:
 
 ```bash
 iptables -I DOCKER-USER -i cave0 -j ACCEPT
@@ -146,15 +222,21 @@ the [CNI](https://github.com/containernetworking/cni) plugins it names, in
   and none is usable, `open` fails; it does not fall back to the bridge.
 - The folder is read once, in `open`. After a change, restart the program. When
   plugins have come since the last start, the bridge and its rules go.
-- Pods that run on the bridge then stay there until they are detached. If the
-  plugins would give out the pod range of the node, no new pod is attached until
-  the last of those is gone: `attach` says which they are.
+- Pods that run on the bridge then stay there until they are detached. While
+  there are some, `attach` refuses a pod to which the plugins give an address of
+  the pod range of the node, and says which pods hold it.
 - A plugin that takes longer than `program_timeout` is ended with everything it
   has started.
 - A pod stays with what it was attached by. The plugins get the configuration
   of the time of `attach` when the pod goes, also when the file has changed.
 - Versions 0.1.0 to 1.1.0 of the protocol. Plugins that ask for them get
   `portMappings` and `ipRanges` (the pod range of the node).
+- When the ports of a pod change, the plugins attach it anew, and it may get
+  another address. `warnings` names pods that ask for ports of the node when no
+  plugin takes `portMappings`.
+- Plugins that do not answer hold up `open` for one `program_timeout`, not for
+  one for each pod. The pods they did not take down stay in the list as
+  detaching; `retain` and `detach` try them again.
 - `CHECK`, `STATUS` and `GC` are not called, and there is one network for each
   pod.
 
@@ -178,9 +260,11 @@ before it cleans up.
 
 ## What does not work yet
 
-- **Several nodes.** A pod reaches pods of its own node only. The way to the
-  ranges of other nodes (routes or a tunnel) is missing.
-- **Network policies.** Nothing is filtered between pods.
+- **More than 1023 pods.** A bridge of Linux has no more ports; `attach` then
+  fails with what `ip` says (`Exchange full`).
+- **Encryption between nodes.** WireGuard would give it.
+- **Finding out what the cluster looks like.** Somebody has to tell the nodes,
+  pods and policies; there is no watch of the API server here.
 - **Services.** No cluster addresses and no node ports of services; no DNS.
 - **Mapped ports on `localhost`.** From the node, use one of its addresses. A
   mapping that asks for a loopback address is refused.

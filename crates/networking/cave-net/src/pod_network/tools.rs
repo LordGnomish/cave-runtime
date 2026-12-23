@@ -5,6 +5,7 @@
 
 use super::error::{NetworkError, Result};
 use rustix::fs::{flock, FlockOperation};
+use rustix::process::{pidfd_open, pidfd_send_signal, Pid, PidfdFlags, Signal};
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -64,24 +65,55 @@ impl Tools {
         }
     }
 
-    /// Whether rules can be loaded at all.
-    pub(crate) fn has_nft(&self) -> bool {
-        self.nft.is_some()
+    /// The families, of those asked for, in which a table of this name is.
+    pub(crate) fn tables_there<'a>(
+        &self,
+        name: &str,
+        families: &[&'a str],
+    ) -> Result<Vec<&'a str>> {
+        // Without the program nobody has made one with it.
+        if self.nft.is_none() {
+            return Ok(Vec::new());
+        }
+        let answer = self.ask_nft(&["-j", "list", "tables"])?;
+        let tables = answer["nftables"].as_array().cloned().unwrap_or_default();
+        let is_there = |family: &str| {
+            let mut tables = tables.iter().map(|t| &t["table"]);
+            tables.any(|t| t["family"] == family && t["name"] == name)
+        };
+        Ok(families.iter().copied().filter(|f| is_there(f)).collect())
+    }
+
+    pub(crate) fn nft_table(&self, family: &str, name: &str) -> Result<serde_json::Value> {
+        self.ask_nft(&["-j", "list", "table", family, name])
+    }
+
+    pub(crate) fn nft_ruleset(&self) -> Result<serde_json::Value> {
+        self.ask_nft(&["-j", "list", "ruleset"])
     }
 
     /// Asks `ip` something; the answer is JSON.
     pub(crate) fn ask_ip(&self, args: &[&str]) -> Result<Vec<serde_json::Value>> {
+        self.ask(&self.ip, args)
+    }
+
+    fn ask(&self, program: &Path, args: &[&str]) -> Result<Vec<serde_json::Value>> {
         let args: Vec<&str> = std::iter::once("-json")
             .chain(args.iter().copied())
             .collect();
-        let text = self.run(&self.ip, &args)?;
+        let text = self.run(program, &args)?;
         if text.trim().is_empty() {
             return Ok(Vec::new());
         }
         serde_json::from_str(&text).map_err(|e| NetworkError::Program {
-            command: describe(&self.ip, &args),
+            command: describe(program, &args),
             message: format!("the answer is not JSON ({e}); is this iproute2?"),
         })
+    }
+
+    /// Asks `bridge` something; the answer is JSON.
+    pub(crate) fn ask_bridge(&self, args: &[&str]) -> Result<Vec<serde_json::Value>> {
+        self.ask(self.bridge_program()?, args)
     }
 
     pub(crate) fn ip(&self, script: &str) -> Result<()> {
@@ -97,12 +129,11 @@ impl Tools {
         self.run_script(self.nft_program()?, &["-f", "-"], script)
     }
 
-    pub(crate) fn nft_chains(&self) -> Result<serde_json::Value> {
-        let args = ["-j", "list", "chains"];
+    fn ask_nft(&self, args: &[&str]) -> Result<serde_json::Value> {
         let nft = self.nft_program()?;
-        let text = self.run(nft, &args)?;
+        let text = self.run(nft, args)?;
         serde_json::from_str(&text).map_err(|e| NetworkError::Program {
-            command: describe(nft, &args),
+            command: describe(nft, args),
             message: format!("the answer is not JSON ({e})"),
         })
     }
@@ -196,14 +227,12 @@ impl Tools {
                 if e != rustix::io::Errno::WOULDBLOCK {
                     return Err(trouble(e.into()));
                 }
+                // It had its time when it was started, and now it had it again.
                 if start.elapsed() > self.timeout {
-                    return Err(NetworkError::ProgramTimeout {
-                        command: format!(
-                            "a program of an earlier run (it reads {})",
-                            path.display()
-                        ),
-                        seconds: self.timeout.as_secs(),
-                    });
+                    end_readers_of(&path);
+                }
+                if start.elapsed() > self.timeout + Duration::from_secs(1) {
+                    return Err(NetworkError::ProgramStillRuns(path));
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -233,6 +262,38 @@ impl RunError {
     }
 }
 
+/// Ends every process that has this file open. Only a program that was started
+/// with it can have: it is nobody else's, in a folder of our own.
+fn end_readers_of(path: &Path) {
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    let Ok(path) = path.canonicalize() else {
+        return;
+    };
+    for process in processes.flatten() {
+        let number = process.file_name().to_string_lossy().parse().ok();
+        let Some(pid) = number.and_then(Pid::from_raw) else {
+            continue;
+        };
+        if pid == rustix::process::getpid() {
+            continue;
+        }
+        // Held before it is looked at, so that it is the same one afterwards.
+        let Ok(held) = pidfd_open(pid, PidfdFlags::empty()) else {
+            continue;
+        };
+        let Ok(files) = std::fs::read_dir(process.path().join("fd")) else {
+            continue;
+        };
+        let mut files = files.flatten();
+        if files.any(|f| std::fs::read_link(f.path()).is_ok_and(|to| to == path)) {
+            tracing::warn!(%pid, "ended a program of an earlier run that did not come to its end");
+            let _ = pidfd_send_signal(held, Signal::KILL);
+        }
+    }
+}
+
 /// Runs a program to its end, or stops it, and all it has started, when that
 /// takes too long.
 fn output_within(mut command: Command, timeout: Duration) -> std::result::Result<Output, RunError> {
@@ -242,13 +303,13 @@ fn output_within(mut command: Command, timeout: Duration) -> std::result::Result
         .process_group(0)
         .spawn()
         .map_err(RunError::Start)?;
-    let pid = rustix::process::Pid::from_child(&child);
+    let pid = Pid::from_child(&child);
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || send.send(child.wait_with_output()));
     match receive.recv_timeout(timeout) {
         Ok(output) => output.map_err(RunError::Start),
         Err(_) => {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+            let _ = rustix::process::kill_process_group(pid, Signal::KILL);
             Err(RunError::Timeout(timeout))
         }
     }

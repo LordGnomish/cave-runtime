@@ -6,15 +6,21 @@ use super::bridge::Bridge;
 use super::cni::{self, Network, Record, Runner};
 use super::config::NodeNetworkConfig;
 use super::error::{NetworkError, Result};
-use super::ledger::{Entry, Ledger};
+use super::ledger::{read_whole, write_whole, Entry, Ledger};
 use super::netns::NetNs;
+use super::nodes::{ClusterNodes, NodeSource, Others, Plan};
+use super::policy::{
+    ClusterState, Compiled, Connection, LocalPod, Packet, PodRef, PolicySource, Verdict,
+};
 use super::rules;
 use super::tools::Tools;
-use super::types::{check_id, Attachment, AttachmentState, Pod, PortProtocol};
-use std::collections::{BTreeSet, HashMap};
+use super::types::{check_id, Attachment, AttachmentState, Pod, PortProtocol, Provider};
+use ipnet::IpNet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
+use std::time::Instant;
 
 /// The name of the interface in every pod.
 const INTERFACE: &str = "eth0";
@@ -40,11 +46,52 @@ struct Inner {
     /// What was found at the start that an operator should know.
     notes: Vec<String>,
     busy: Mutex<HashMap<String, Arc<Turns>>>,
-    /// The revision of the ledger that the loaded rules were made from.
-    rules: Mutex<u64>,
+    policies: Mutex<Policies>,
+    nodes: Mutex<Nodes>,
+    /// Held while the way to other nodes is made, which can take long.
+    connecting: Mutex<()>,
+    /// Other nodes that cannot be reached, and why.
+    node_problems: Mutex<Vec<String>>,
+    rules: Mutex<Loaded>,
+    /// Pods that are gone while their network is not, and why.
+    left_over: Mutex<BTreeMap<String, String>>,
     /// Calls hold it for reading; `remove` waits for them and sets it.
     removed: RwLock<bool>,
 }
+
+/// The last state of the cluster that somebody told us, and how many there
+/// were before it. It is kept in a file, so that after a restart the policies
+/// are there before anybody has asked the API server.
+#[derive(Debug, Default)]
+struct Policies {
+    path: PathBuf,
+    state: Arc<ClusterState>,
+    revision: u64,
+}
+
+/// The nodes somebody told us of, kept in a file for the same reason.
+#[derive(Debug, Default)]
+struct Nodes {
+    path: PathBuf,
+    cluster: ClusterNodes,
+    others: Arc<Others>,
+    revision: u64,
+}
+
+/// What the loaded rules were made from.
+#[derive(Debug, Default)]
+struct Loaded {
+    ledger: u64,
+    policies: u64,
+    nodes: u64,
+    text: String,
+    compiled: Arc<Compiled>,
+    /// When the program did not come to its end, and what was said of it.
+    hung: Option<(Instant, String, u64)>,
+}
+
+const POLICIES_FILE: &str = "policies.json";
+const NODES_FILE: &str = "nodes.json";
 
 impl NodeNetwork {
     /// Starts the network of this node. `running` are the container ids of
@@ -106,6 +153,83 @@ impl NodeNetwork {
         self.call(|inner| inner.ensure_node()).await
     }
 
+    /// Keeps the network policies of this state of the cluster from now on, in
+    /// one step. The answer names parts of policies that make no sense; they
+    /// let nothing through. Open connections go on.
+    ///
+    /// Until it is called for the first time every connection is let through.
+    pub async fn apply_policies(&self, state: ClusterState) -> Result<Vec<String>> {
+        self.call(move |inner| inner.apply_policies(state)).await
+    }
+
+    /// Applies every state a source tells, until it ends or the network is
+    /// removed. When the rules cannot be loaded, it tries again each second.
+    pub async fn follow_policies(&self, mut source: impl PolicySource) -> Result<()> {
+        while let Some(state) = source.next().await {
+            loop {
+                match self.apply_policies(state.clone()).await {
+                    Ok(problems) => {
+                        for problem in problems {
+                            tracing::warn!("{problem}");
+                        }
+                        break;
+                    }
+                    Err(NetworkError::Removed) => return Err(NetworkError::Removed),
+                    Err(error) => {
+                        tracing::error!(%error, "network policies were not applied");
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes the way to the pods of the other nodes, and takes away that to
+    /// nodes that are gone. The answer names nodes that cannot be reached, and
+    /// why; the others are.
+    pub async fn apply_nodes(&self, nodes: ClusterNodes) -> Result<Vec<String>> {
+        self.call(move |inner| inner.apply_nodes(nodes)).await
+    }
+
+    /// Applies the nodes each time a source tells them, until it ends or the
+    /// network is removed. What fails is tried again each minute, for a
+    /// network of the node may come up later.
+    pub async fn follow_nodes(&self, mut source: impl NodeSource) -> Result<()> {
+        const LATER: std::time::Duration = std::time::Duration::from_secs(60);
+        let mut last = None;
+        loop {
+            let mut next = std::pin::pin!(source.next());
+            let told = loop {
+                tokio::select! {
+                    told = &mut next => break told,
+                    () = tokio::time::sleep(LATER), if last.is_some() => {
+                        last = self.try_nodes(last.take()).await?;
+                    }
+                }
+            };
+            let Some(nodes) = told else { return Ok(()) };
+            last = self.try_nodes(Some(nodes)).await?;
+        }
+    }
+
+    /// Gives the nodes back when there is something to try again.
+    async fn try_nodes(&self, nodes: Option<ClusterNodes>) -> Result<Option<ClusterNodes>> {
+        let Some(nodes) = nodes else { return Ok(None) };
+        match self.apply_nodes(nodes.clone()).await {
+            Ok(problems) if problems.is_empty() => return Ok(None),
+            Ok(problems) => problems.iter().for_each(|p| tracing::warn!("{p}")),
+            Err(NetworkError::Removed) => return Err(NetworkError::Removed),
+            Err(error) => tracing::error!(%error, "the way to other nodes was not made"),
+        }
+        Ok(Some(nodes))
+    }
+
+    /// Whether the loaded rules let a pod begin this connection.
+    pub async fn check(&self, connection: Connection) -> Result<Verdict> {
+        self.call(move |inner| inner.check(&connection)).await
+    }
+
     /// What an operator should know, in plain sentences; empty when all is well.
     pub async fn warnings(&self) -> Vec<String> {
         self.call(|inner| Ok(inner.warnings()))
@@ -154,6 +278,11 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .unwrap_or_else(|e| Err(NetworkError::Internal(e.to_string())))
+}
+
+fn names(attachments: &[Attachment]) -> String {
+    let names: Vec<String> = attachments.iter().map(|a| a.pod.full_name()).collect();
+    names.join(", ")
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -217,25 +346,46 @@ impl Inner {
             cni.check(network)?;
             tracing::info!(network = %network.name, "new pods get their network from CNI plugins");
         }
-        let mut inner = Self {
-            ledger,
-            tools,
+        let path = config.data_dir.join(POLICIES_FILE);
+        let policies = Policies {
+            state: Arc::new(read_whole(&path)?.unwrap_or_default()),
+            path,
+            revision: 1,
+        };
+        let path = config.data_dir.join(NODES_FILE);
+        let nodes = Nodes {
+            cluster: read_whole(&path)?.unwrap_or_default(),
+            path,
+            others: Arc::default(),
+            revision: 1,
+        };
+        let inner = Self {
             bridge: Bridge {
+                owner: ledger.owner(),
                 name: config.bridge.clone(),
                 ranges,
                 mtu: config.mtu,
                 masquerade: config.masquerade,
                 no_masquerade_to: config.no_masquerade_to.clone(),
+                tunnel: config.tunnel,
+                tunnel_port: config.tunnel_port,
             },
+            ledger,
+            tools,
             cni,
             network: found.network,
             notes: found.skipped.iter().map(|e| e.to_string()).collect(),
             busy: Mutex::default(),
-            rules: Mutex::new(0),
+            policies: Mutex::new(policies),
+            nodes: Mutex::new(nodes),
+            connecting: Mutex::default(),
+            node_problems: Mutex::default(),
+            rules: Mutex::default(),
+            left_over: Mutex::default(),
             removed: RwLock::new(false),
         };
-        let notes = inner.remove_what_does_not_run(running)?;
-        inner.notes.extend(notes);
+        inner.bridge.check_owner(&inner.tools)?;
+        inner.remove_what_does_not_run(running)?;
         inner.check_ranges_of_entries()?;
         inner.ensure_node()?;
         for warning in inner.warnings() {
@@ -343,6 +493,13 @@ impl Inner {
                 if let Some(record) = &mut entry.cni {
                     record.result = Some(result);
                 }
+                // The plugins may know the range from a file of their own.
+                let ranges = &self.bridge.ranges;
+                let is_ours = |a: &IpNet| ranges.iter().any(|r| r.net().contains(&a.addr()));
+                let pods = self.on_bridge();
+                if !pods.is_empty() && addresses.iter().any(is_ours) {
+                    return Err(NetworkError::RangeOnBridge(names(&pods)));
+                }
                 entry.attachment.addresses = addresses;
                 entry.attachment.gateways = gateways;
                 entry.attachment.state = AttachmentState::Attached;
@@ -381,14 +538,16 @@ impl Inner {
         let entry = self
             .ledger
             .reserve(pod, ns.path(), INTERFACE, &self.bridge.ranges, None)?;
-        if let Err(error) = self.wire(&entry, had.is_some(), ns) {
+        let attached = self.wire(&entry, had.as_ref(), ns).and_then(|()| {
+            self.ledger
+                .update(id, |e| e.attachment.state = AttachmentState::Attached)
+        });
+        if let Err(error) = attached {
             if had.is_some() {
                 return Err(error);
             }
             return Err(self.undo(&entry, error));
         }
-        self.ledger
-            .update(id, |e| e.attachment.state = AttachmentState::Attached)?;
         tracing::info!(pod = %pod.full_name(), id = %id, addresses = ?entry.attachment.pod_ips(), "pod attached");
         Ok(Attachment {
             state: AttachmentState::Attached,
@@ -396,13 +555,18 @@ impl Inner {
         })
     }
 
-    fn wire(&self, entry: &Entry, known: bool, ns: &NetNs) -> Result<()> {
+    fn wire(&self, entry: &Entry, had: Option<&Entry>, ns: &NetNs) -> Result<()> {
         let attachment = &entry.attachment;
-        if known && self.bridge.is_wired(&self.tools, attachment, ns)? {
+        if had.is_some() && self.bridge.is_wired(&self.tools, attachment, ns)? {
             self.load_rules()?;
         } else {
             self.bridge
                 .wire(&self.tools, attachment, ns, || self.load_rules())?;
+        }
+        // Whoever sends to a port that the pod no longer has goes elsewhere now.
+        if let Some(had) = had.filter(|h| h.attachment.pod.ports != attachment.pod.ports) {
+            self.bridge
+                .forget_flows_to_pod(&self.tools, &had.attachment)?;
         }
         self.bridge.forget_flows_to_ports(&self.tools, attachment)
     }
@@ -417,13 +581,13 @@ impl Inner {
     /// The addresses are freed last, when nothing leads to them any more.
     fn detach_now(&self, entry: &Entry) -> Result<()> {
         let id = entry.id();
-        self.ledger
-            .update(id, |e| e.attachment.state = AttachmentState::Detaching)?;
+        self.ledger.mark_going(id);
         if entry.is_on_bridge() {
             self.load_rules()?;
         }
         self.take_down(entry)?;
         self.ledger.free(id)?;
+        lock(&self.left_over).remove(id);
         if entry.is_on_bridge() && !self.needs_bridge() {
             // The last pod from before the plugins.
             let _nobody_loads_rules = lock(&self.rules);
@@ -461,30 +625,38 @@ impl Inner {
     /// fails does not keep the node from starting: its pod stays in the list
     /// as detaching, and it is tried again with `retain`, `detach` or the
     /// next start.
-    fn remove_what_does_not_run(&self, running: &[String]) -> Result<Vec<String>> {
-        let mut notes = Vec::new();
+    ///
+    /// When one plugin does not answer at all, the others are not waited for.
+    fn remove_what_does_not_run(&self, running: &[String]) -> Result<()> {
+        let mut hangs = false;
         for entry in self.ledger.entries() {
             let id = entry.id();
             let half_gone = entry.attachment.state == AttachmentState::Detaching;
             if half_gone || !running.iter().any(|r| r == id) {
-                if let Err(error) = self.take_down(&entry) {
-                    if entry.is_on_bridge() {
-                        return Err(error);
+                let taken_down = if hangs && !entry.is_on_bridge() {
+                    Err("it was not tried, since the plugins do not answer".to_string())
+                } else {
+                    match self.take_down(&entry) {
+                        Err(error) if entry.is_on_bridge() => return Err(error),
+                        Err(error) => {
+                            hangs = matches!(error, NetworkError::ProgramTimeout { .. });
+                            Err(error.to_string())
+                        }
+                        Ok(()) => Ok(()),
                     }
-                    self.ledger
-                        .update(id, |e| e.attachment.state = AttachmentState::Detaching)?;
+                };
+                if let Err(reason) = taken_down {
+                    self.ledger.mark_going(id);
                     let pod = entry.attachment.pod.full_name();
-                    notes.push(format!(
-                        "pod {pod} is gone, but its network is not: {error}"
-                    ));
+                    let note = format!("pod {pod} is gone, but its network is not: {reason}");
+                    lock(&self.left_over).insert(id.into(), note);
                     continue;
                 }
                 self.ledger.free(id)?;
                 tracing::info!(pod = %entry.attachment.pod.full_name(), id = %id, "removed what was left of a pod");
             }
         }
-        self.remove_unknown_ports()?;
-        Ok(notes)
+        self.remove_unknown_ports()
     }
 
     fn remove_unknown_ports(&self) -> Result<()> {
@@ -541,9 +713,7 @@ impl Inner {
         if !network.uses_pod_range() {
             return String::new();
         }
-        let pods = self.on_bridge();
-        let pods: Vec<String> = pods.iter().map(|a| a.pod.full_name()).collect();
-        pods.join(", ")
+        names(&self.on_bridge())
     }
 
     fn needs_bridge(&self) -> bool {
@@ -555,40 +725,270 @@ impl Inner {
             // It may be there from a time before the plugins.
             return self.bridge.remove(&self.tools);
         }
-        self.bridge.ensure(&self.tools)?;
-        *lock(&self.rules) = 0;
-        self.load_rules()
+        self.bridge.ensure(&self.tools, self.network.is_none())?;
+        *lock(&self.rules) = Loaded::default();
+        // Without the way to other nodes the pods of this one would still reach
+        // each other, so it is no reason not to start.
+        if let Err(error) = self.connect_nodes(None) {
+            self.load_rules()?;
+            *lock(&self.node_problems) =
+                vec![format!("the way to other nodes was not made: {error}")];
+        }
+        self.bridge.reconnect(&self.tools, &self.on_bridge())
     }
 
-    /// Loads the rules for the pods as they are now, unless another call has
-    /// just done it: of many calls at the same time a few load for all.
+    fn apply_nodes(&self, cluster: ClusterNodes) -> Result<Vec<String>> {
+        if !self.needs_bridge() {
+            return Ok(vec!["the pods on this node have their network from CNI plugins, and those make the way to other nodes".into()]);
+        }
+        self.connect_nodes(Some(cluster))
+    }
+
+    /// First the rules, then the way: nothing comes through the tunnel before
+    /// it is known who may use it. Without new nodes the last ones count.
+    fn connect_nodes(&self, told: Option<ClusterNodes>) -> Result<Vec<String>> {
+        let _turn = lock(&self.connecting);
+        let cluster = {
+            let mut nodes = lock(&self.nodes);
+            if let Some(cluster) = told.filter(|c| *c != nodes.cluster) {
+                write_whole(&nodes.path, &cluster).map_err(NetworkError::io(format!(
+                    "write the nodes to {}",
+                    nodes.path.display()
+                )))?;
+                nodes.cluster = cluster;
+            }
+            nodes.cluster.clone()
+        };
+        let mut plan = Plan::new(&self.tools, &self.bridge, &cluster)?;
+        {
+            let mut nodes = lock(&self.nodes);
+            nodes.others = Arc::new(plan.others(&self.bridge));
+            nodes.revision += 1;
+        }
+        self.load_rules()?;
+        plan.carry_out(&self.tools, &self.bridge)?;
+        *lock(&self.node_problems) = plan.problems.clone();
+        Ok(plan.problems)
+    }
+
+    /// Loads the rules for the pods, policies and nodes as they are now,
+    /// unless another call has just done it: of many calls at the same time a
+    /// few load for all. When the program hangs, those who waited meanwhile do
+    /// not try it again.
     fn load_rules(&self) -> Result<()> {
-        let needed = self.ledger.revision();
+        let asked = Instant::now();
+        let nodes = lock(&self.nodes);
+        let needed = (self.ledger.revision(), lock(&self.policies).revision);
         let mut loaded = lock(&self.rules);
-        if *loaded >= needed {
+        if loaded.ledger >= needed.0
+            && loaded.policies >= needed.1
+            && loaded.nodes >= nodes.revision
+        {
             return Ok(());
         }
-        let (revision, entries) = self.ledger.snapshot();
+        let next = self.rules_now(&nodes);
+        self.exchange_loaded(&mut loaded, next, asked)
+    }
+
+    fn exchange_loaded(&self, loaded: &mut Loaded, next: Loaded, asked: Instant) -> Result<()> {
+        if let Some((when, command, seconds)) = &loaded.hung {
+            if *when > asked {
+                return Err(NetworkError::ProgramTimeout {
+                    command: command.clone(),
+                    seconds: *seconds,
+                });
+            }
+        }
+        match self.exchange_rules(&loaded.text, &next.text) {
+            Ok(()) => {
+                *loaded = next;
+                Ok(())
+            }
+            Err(error) => {
+                if let NetworkError::ProgramTimeout { command, seconds } = &error {
+                    loaded.hung = Some((Instant::now(), command.clone(), *seconds));
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Puts new rules in the place of those before, without a moment between.
+    fn exchange_rules(&self, before: &str, next: &str) -> Result<()> {
+        let bridge = &self.bridge.name;
+        let hangs = |e: &NetworkError| matches!(e, NetworkError::ProgramTimeout { .. });
+        // What is loaded is asked for when it is not known, or when somebody
+        // else has changed it, which shows by the first try failing.
+        if !before.is_empty() {
+            let empty = rules::empty(bridge, &rules::objects(before));
+            match self.tools.nft(&format!("{empty}{next}")) {
+                Err(error) if !hangs(&error) => {}
+                done => return done,
+            }
+        }
+        let table = rules::table_name(bridge);
+        let there = self.tools.tables_there(&table, &rules::FAMILIES)?;
+        let mut objects = Vec::new();
+        for family in &there {
+            let answer = self.tools.nft_table(family, &table)?;
+            objects.extend(rules::objects_loaded(bridge, &answer));
+        }
+        let empty = rules::empty(bridge, &objects);
+        match self.tools.nft(&format!("{empty}{next}")) {
+            Err(error) if !hangs(&error) => {}
+            done => return done,
+        }
+        // Another version of this program may have made other chains.
+        self.tools
+            .nft(&format!("{}{next}", rules::unload(bridge, &there)))
+    }
+
+    fn rules_now(&self, nodes: &Nodes) -> Loaded {
+        let (ledger, entries) = self.ledger.snapshot();
+        let (policies, state) = {
+            let policies = lock(&self.policies);
+            (policies.revision, policies.state.clone())
+        };
         let attachments: Vec<Attachment> = entries
             .into_iter()
             .filter(Entry::is_on_bridge)
             .map(|e| e.attachment)
             .collect();
-        self.bridge.load_rules(&self.tools, &attachments)?;
-        *loaded = revision;
-        Ok(())
+        let local: Vec<LocalPod> = attachments
+            .iter()
+            .filter(|a| a.state != AttachmentState::Detaching)
+            .map(|a| LocalPod {
+                namespace: a.pod.namespace.clone(),
+                name: a.pod.name.clone(),
+                ips: a.pod_ips(),
+            })
+            .collect();
+        let compiled = Compiled::new(&state, &local);
+        Loaded {
+            ledger,
+            policies,
+            nodes: nodes.revision,
+            text: self.bridge.rules(&attachments, &compiled, &nodes.others),
+            compiled: Arc::new(compiled),
+            hung: None,
+        }
+    }
+
+    fn apply_policies(&self, state: ClusterState) -> Result<Vec<String>> {
+        let asked = Instant::now();
+        let revision = {
+            let mut policies = lock(&self.policies);
+            if *policies.state != state {
+                write_whole(&policies.path, &state).map_err(NetworkError::io(format!(
+                    "write the policies to {}",
+                    policies.path.display()
+                )))?;
+                policies.state = Arc::new(state);
+                policies.revision += 1;
+            }
+            policies.revision
+        };
+        let nodes = lock(&self.nodes);
+        let mut loaded = lock(&self.rules);
+        if self.needs_bridge() && loaded.policies < revision {
+            let next = self.rules_now(&nodes);
+            // Most of what happens in a cluster changes nothing on a node.
+            if next.text == loaded.text {
+                *loaded = next;
+            } else {
+                self.exchange_loaded(&mut loaded, next, asked)?;
+            }
+        }
+        let mut problems = loaded.compiled.problems.clone();
+        if self.network.is_some() {
+            problems.push("the pods on this node have their network from CNI plugins, and only those can keep network policies".into());
+        }
+        Ok(problems)
+    }
+
+    fn check(&self, connection: &Connection) -> Result<Verdict> {
+        let state = lock(&self.policies).state.clone();
+        let attachments = self.attachments();
+        // The addresses of a pod, and whether it is on the bridge here.
+        let find = |pod: &PodRef| {
+            let name = format!("{}/{}", pod.namespace, pod.name);
+            if let Some(a) = attachments.iter().find(|a| a.pod.full_name() == name) {
+                return match a.provider {
+                    Provider::Bridge => Ok((a.pod_ips(), true)),
+                    Provider::Cni(_) => Err(NetworkError::NotAnswered(format!(
+                        "{name} has its network from CNI plugins"
+                    ))),
+                };
+            }
+            let mut pods = state.pods.iter();
+            match pods.find(|p| p.namespace == pod.namespace && p.name == pod.name) {
+                Some(p) if p.host_network => Err(NetworkError::NotAnswered(format!(
+                    "{name} is on the network of its node"
+                ))),
+                Some(p) if !p.ips.is_empty() => Ok((p.ips.clone(), false)),
+                _ => Err(NetworkError::UnknownPod(name)),
+            }
+        };
+        let (from, egress_checked) = find(&connection.from)?;
+        let (to, ingress_checked) = find(&connection.to)?;
+        if !egress_checked && !ingress_checked {
+            return Err(NetworkError::NotAnswered("neither is on it".into()));
+        }
+        let compiled = lock(&self.rules).compiled.clone();
+        let over = |ipv4: bool| {
+            let of_family = |ips: &[IpAddr]| ips.iter().copied().find(|ip| ip.is_ipv4() == ipv4);
+            Some(compiled.lets_through(&Packet {
+                from: of_family(&from)?,
+                to: of_family(&to)?,
+                protocol: connection.protocol,
+                port: connection.port,
+            }))
+        };
+        let (ipv4, ipv6) = (over(true), over(false));
+        if ipv4.is_none() && ipv6.is_none() {
+            return Err(NetworkError::NotAnswered(
+                "they have no addresses of the same family".into(),
+            ));
+        }
+        Ok(Verdict {
+            allowed: ipv4.unwrap_or(true) && ipv6.unwrap_or(true),
+            ipv4,
+            ipv6,
+            egress_checked,
+            ingress_checked,
+        })
     }
 
     fn warnings(&self) -> Vec<String> {
         let mut warnings = self.notes.clone();
+        warnings.extend(lock(&self.left_over).values().cloned());
+        warnings.extend(lock(&self.node_problems).iter().cloned());
         if let Some(network) = &self.network {
             let pods = self.pods_that_hold_the_range(network);
             if !pods.is_empty() {
                 warnings.push(NetworkError::RangeOnBridge(pods).to_string());
             }
+            let mut with_ports = self.attachments();
+            with_ports.retain(|a| a.provider != Provider::Bridge && !a.pod.ports.is_empty());
+            if !network.maps_ports() && !with_ports.is_empty() {
+                warnings.push(format!(
+                    "no plugin of the network {} maps ports of the node, and these pods ask for some: {}",
+                    network.name,
+                    names(&with_ports)
+                ));
+            }
         }
         if !self.needs_bridge() {
             return warnings;
+        }
+        let on_bridge = self.on_bridge();
+        match self.bridge.disconnected(&self.tools, &on_bridge) {
+            Ok(pods) if pods.is_empty() => {}
+            Ok(pods) => warnings.push(format!(
+                "these pods have lost their wire to the bridge, and get it back when they are attached again: {}",
+                pods.join(", ")
+            )),
+            Err(e) => warnings.push(format!("the bridge could not be looked at: {e}")),
         }
         match self.bridge.dropping_chains(&self.tools) {
             Ok(chains) => warnings.extend(chains),
@@ -600,7 +1000,8 @@ impl Inner {
         };
         if !self.tools.has_conntrack() && self.on_bridge().iter().any(has_udp_port) {
             warnings.push(
-                "the program conntrack is not installed: a client that goes on sending datagrams to                  a mapped port is not led to a pod that takes the place of another"
+                "the program conntrack is not installed: a client that goes on sending datagrams to \
+                 a mapped port is not led to a pod that takes the place of another"
                     .into(),
             );
         }

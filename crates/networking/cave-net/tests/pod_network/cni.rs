@@ -305,7 +305,7 @@ async fn files_that_cannot_be_used_do_not_lead_to_the_bridge(node: &Node) {
 }
 
 /// A plugin that is one line of shell, for each command.
-fn small_plugin(node: &Node, add: &str, del: &str, more: Value) -> NodeNetworkConfig {
+pub fn small_plugin(node: &Node, add: &str, del: &str, more: Value) -> NodeNetworkConfig {
     let plugins = Plugins::install(node, &["small"]);
     let script = format!(
         "#!/bin/sh\nid=$CNI_CONTAINERID\ncat > /dev/null\ncase $CNI_COMMAND in\nADD) {add} ;;\nDEL) {del} ;;\nesac\n"
@@ -321,8 +321,8 @@ fn small_plugin(node: &Node, add: &str, del: &str, more: Value) -> NodeNetworkCo
     node::config(&node.data_dir())
 }
 
-const ADD: &str = "ip link add name v$id type veth peer name eth0 netns $CNI_NETNS && echo '{\"cniVersion\":\"1.0.0\",\"ips\":[{\"address\":\"198.51.100.7/24\"}]}'";
-const DEL: &str = "ip link del v$id 2>/dev/null; true";
+pub const ADD: &str = "ip link add name v$id type veth peer name eth0 netns $CNI_NETNS && echo '{\"cniVersion\":\"1.0.0\",\"ips\":[{\"address\":\"198.51.100.7/24\"}]}'";
+pub const DEL: &str = "ip link del v$id 2>/dev/null; true";
 
 /// The usual order: a node starts, and the plugins are installed on it later.
 async fn the_bridge_goes_when_plugins_take_over(node: &Node) {
