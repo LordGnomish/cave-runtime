@@ -16,32 +16,37 @@
 //!   bootstrap-token-authenticated CSRs against the cluster CA),
 //! * persists an etcd snapshot on Ctrl-C / SIGTERM.
 //!
+//! Both ports know who is there by the certificate of the connection
+//! ([`crate::cluster_tls`]), and every request on them has a decision in front
+//! of it ([`crate::cluster_access`]).
+//!
 //! The unified runtime HTTP server on port 8080 (portal, admin endpoints,
 //! and the legacy merged routers) continues to run side-by-side.
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use axum_server::tls_rustls::RustlsConfig;
-use rustls::ServerConfig;
-use rustls_pemfile::{certs, pkcs8_private_keys};
+use cave_apiserver::access::{Access, NODES};
+use ring::{hmac, rand::SystemRandom};
 use serde::{Deserialize, Serialize};
-use std::io::BufReader;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::fs;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::cluster::ClusterManifest;
+use crate::cluster_tls::{Authority, Doorkeeper, NOBODYS_TIME, WithoutCertificate};
 use crate::raft_core::RaftCore;
 use crate::raft_driver::{self, RaftHandle};
 use crate::raft_transport::{
     Peer, PeerRegistry, RaftListenerState, election_timer_loop, handle_members,
     handle_raft_message, heartbeat_loop,
 };
+use crate::{cluster, cluster_access, cluster_defaults, cluster_files, cluster_tls};
 
 const ETCD_PORT: u16 = 2379;
 const APISERVER_PORT: u16 = 6443;
@@ -54,7 +59,8 @@ pub struct ClusterRuntime {
     pub etcd_store: Arc<cave_etcd::store::KvStore>,
     pub apiserver_store: Arc<cave_apiserver::store::ResourceStore>,
     pub bootstrap_tokens: Vec<String>,
-    pub ca_cert_pem: String,
+    /// Whose certificates count at the two ports.
+    pub authority: Authority,
     pub ca_key_pem: String,
     pub peer_registry: Arc<PeerRegistry>,
     /// Raft consensus state machine (shared via Mutex; the driver task
@@ -63,129 +69,143 @@ pub struct ClusterRuntime {
 }
 
 impl ClusterRuntime {
-    /// Locate `cluster.json` in (priority order):
-    /// 1. explicit `data_dir` arg
-    /// 2. `CAVE_DATA_DIR` env var
-    /// 3. `$HOME/.cave/`
-    /// Returns `Ok(None)` when no manifest is found — caller falls back to
-    /// development mode.
+    /// Loads the cluster in the data folder: the one that is named, or else
+    /// `$CAVE_DATA_DIR`, or else `$HOME/.cave` ([`cave_core::data_dir::find`]).
+    /// `Ok(None)` if there is no `cluster.json` in it — the caller goes on in
+    /// development mode then.
     pub async fn load(data_dir: Option<&Path>) -> Result<Option<Self>> {
-        let candidates = candidate_dirs(data_dir);
-        for dd in candidates {
-            let manifest_path = dd.join("cluster.json");
-            if !manifest_path.exists() {
-                continue;
-            }
-            let raw = fs::read_to_string(&manifest_path)
-                .await
-                .with_context(|| format!("read {}", manifest_path.display()))?;
-            let manifest: ClusterManifest =
-                serde_json::from_str(&raw).context("parse cluster.json")?;
+        let Some(dd) = cave_core::data_dir::find(data_dir) else {
+            return Ok(None);
+        };
+        let manifest_path = dd.join("cluster.json");
+        if !manifest_path.exists() {
+            return Ok(None);
+        }
+        let raw = fs::read_to_string(&manifest_path)
+            .await
+            .with_context(|| format!("read {}", manifest_path.display()))?;
+        let manifest: ClusterManifest = serde_json::from_str(&raw).context("parse cluster.json")?;
 
-            let etcd_store = restore_etcd_store(&dd).await?;
-            let apiserver_store = apiserver_persist::restore(&dd).await?;
-            let bootstrap_tokens = load_bootstrap_tokens(&dd).await.unwrap_or_default();
-
-            // Load the cluster CA so the CSR controller can sign kubelet leaves.
-            // The init step always writes pki/ca.{crt,key}; if either is
-            // missing we still come up, but the CSR endpoint will return 503.
-            let ca_cert_pem = fs::read_to_string(dd.join("pki/ca.crt"))
-                .await
-                .unwrap_or_default();
-            let ca_key_pem = fs::read_to_string(dd.join("pki/ca.key"))
-                .await
-                .unwrap_or_default();
-
-            info!(
+        // Before anything secret is read or written.
+        let open = cluster_files::close(&dd)?;
+        if !open.is_empty() {
+            warn!(
                 data_dir = %dd.display(),
-                cluster = %manifest.cluster_name,
-                tokens = bootstrap_tokens.len(),
-                ca_loaded = !ca_cert_pem.is_empty() && !ca_key_pem.is_empty(),
+                open = %open.join(", "),
+                "these files of the cluster were open to other users of this computer and are \
+                 closed now; if somebody else could have read them, a new `cave-runtime \
+                 cluster init` is the clean way"
+            );
+        }
+
+        // Without it nobody could be known at the ports, so there is no start
+        // without it.
+        let authority = Authority::read(&dd)?;
+
+        let etcd_store = restore_etcd_store(&dd).await?;
+        let apiserver_store = apiserver_persist::restore(&dd).await?;
+        // On the disk before a port opens, so whatever is changed later is
+        // changed after it. If that fails, the next start does it again.
+        if cluster_defaults::put_in(&apiserver_store, &dd, &manifest.cluster_name)? {
+            if let Err(e) = apiserver_persist::persist_snapshot(&dd, &apiserver_store).await {
+                warn!(error = %e, "apiserver snapshot failed after the first objects");
+            }
+        }
+        let bootstrap_tokens = load_bootstrap_tokens(&dd).await.unwrap_or_else(|e| {
+            warn!(
+                error = format!("{e:#}"),
+                "no tokens for new nodes, so none can join"
+            );
+            Vec::new()
+        });
+
+        // The CSR controller signs kubelet leaves with it and answers 503 if it
+        // is missing.
+        let ca_key_pem = fs::read_to_string(dd.join("pki/ca.key"))
+            .await
+            .unwrap_or_default();
+
+        info!(
+            data_dir = %dd.display(),
+            cluster = %manifest.cluster_name,
+            tokens = bootstrap_tokens.len(),
+            ca_loaded = !ca_key_pem.is_empty(),
+            bootstrap_strategy = %manifest.bootstrap_strategy,
+            peers = manifest.peers.len(),
+            "production-mode cluster runtime loaded"
+        );
+        // Honest multi-node note: peer transport + heartbeat + member
+        // registry are wired (this commit), but log replication and
+        // safe leader election are still scope-cut.
+        if manifest.bootstrap_strategy != "single" || !manifest.peers.is_empty() {
+            info!(
                 bootstrap_strategy = %manifest.bootstrap_strategy,
                 peers = manifest.peers.len(),
-                "production-mode cluster runtime loaded"
+                "multi-node cluster declared — heartbeat transport will fan out, but \
+                 log replication is not yet applied (see raft_transport docs)."
             );
-            // Honest multi-node note: peer transport + heartbeat + member
-            // registry are wired (this commit), but log replication and
-            // safe leader election are still scope-cut.
-            if manifest.bootstrap_strategy != "single" || !manifest.peers.is_empty() {
-                info!(
-                    bootstrap_strategy = %manifest.bootstrap_strategy,
-                    peers = manifest.peers.len(),
-                    "multi-node cluster declared — heartbeat transport will fan out, but \
-                     log replication is not yet applied (see raft_transport docs)."
-                );
-            }
-            let local_id = manifest.local_node_id.unwrap_or(1);
-            let local_url = format!("https://{}", manifest.advertise_address);
-            let peer_registry = Arc::new(PeerRegistry::new(local_id, local_url));
-            // Collect member ids for the Raft cluster (includes local).
-            let mut member_ids: Vec<u64> = vec![local_id];
-            for p in &manifest.peers {
-                if let Some((id_str, addr)) = parse_peer_entry(p) {
-                    if let Ok(id) = id_str.parse::<u64>() {
-                        peer_registry.add_peer(Peer {
-                            id,
-                            url: ensure_https(&addr),
-                        });
-                        if !member_ids.contains(&id) {
-                            member_ids.push(id);
-                        }
+        }
+        let local_id = manifest.local_node_id.unwrap_or(1);
+        let local_url = format!("https://{}", manifest.advertise_address);
+        let peer_registry = Arc::new(PeerRegistry::new(local_id, local_url));
+        // Collect member ids for the Raft cluster (includes local).
+        let mut member_ids: Vec<u64> = vec![local_id];
+        for p in &manifest.peers {
+            if let Some((id_str, addr)) = parse_peer_entry(p) {
+                if let Ok(id) = id_str.parse::<u64>() {
+                    peer_registry.add_peer(Peer {
+                        id,
+                        url: ensure_https(&addr),
+                    });
+                    if !member_ids.contains(&id) {
+                        member_ids.push(id);
                     }
                 }
             }
-            member_ids.sort();
-            let raft_core =
-                RaftCore::load_or_init(local_id, member_ids, &dd, std::time::Instant::now())
-                    .context("raft core init")?;
-            let raft = RaftHandle {
-                core: Arc::new(tokio::sync::Mutex::new(raft_core)),
-                registry: peer_registry.clone(),
-            };
-            return Ok(Some(Self {
-                manifest,
-                data_dir: dd,
-                etcd_store,
-                apiserver_store,
-                bootstrap_tokens,
-                ca_cert_pem,
-                ca_key_pem,
-                peer_registry,
-                raft,
-            }));
         }
-        Ok(None)
+        member_ids.sort();
+        let raft_core =
+            RaftCore::load_or_init(local_id, member_ids, &dd, std::time::Instant::now())
+                .context("raft core init")?;
+        let raft = RaftHandle {
+            core: Arc::new(tokio::sync::Mutex::new(raft_core)),
+            registry: peer_registry.clone(),
+        };
+        Ok(Some(Self {
+            manifest,
+            data_dir: dd,
+            etcd_store,
+            apiserver_store,
+            bootstrap_tokens,
+            authority,
+            ca_key_pem,
+            peer_registry,
+            raft,
+        }))
     }
 
-    /// Build the TLS-terminated etcd listener and the apiserver listener,
-    /// returning JoinHandles for each.
-    pub async fn spawn_listeners(self) -> Result<Vec<tokio::task::JoinHandle<Result<()>>>> {
-        // Install a process-wide rustls CryptoProvider once.
-        install_default_crypto_provider();
-
-        let etcd_cfg = load_rustls_config(
-            &self.data_dir.join("pki/etcd.crt"),
-            &self.data_dir.join("pki/etcd.key"),
-        )
-        .await?;
-        let api_cfg = load_rustls_config(
-            &self.data_dir.join("pki/apiserver.crt"),
-            &self.data_dir.join("pki/apiserver.key"),
-        )
-        .await?;
+    /// Opens the TLS listeners of etcd and of the apiserver and starts what
+    /// runs beside them. Returns where they are; nothing is open on an error.
+    pub async fn open_ports(self) -> Result<Ports> {
+        let tls =
+            |name, without| cluster_tls::server(&self.data_dir, name, &self.authority, without);
+        // etcd is like one with `--client-cert-auth`. At the apiserver a new
+        // node has no certificate yet, and neither has who looks after its
+        // health.
+        let etcd_tls = tls("etcd", WithoutCertificate::Refused)?;
+        let api_tls = tls("apiserver", WithoutCertificate::Nobody)?;
+        let to_peers = self.client_for_peers()?;
 
         let advertise_ip = parse_listen_ip(&self.manifest.advertise_address);
-        // Apiserver binds on the advertise_address's port. The etcd port
-        // is derived as `apiserver_port - 4064` so a single-host 3-node
-        // smoke test fits without colliding on 2379. The default
-        // (6443 → 2379) keeps single-node operators unchanged.
+        // Apiserver binds on the advertise_address's port.
         let advertise_port =
             parse_advertise_port(&self.manifest.advertise_address).unwrap_or(APISERVER_PORT);
-        let etcd_port = advertise_port
-            .checked_sub(APISERVER_PORT - ETCD_PORT)
-            .unwrap_or(ETCD_PORT);
-        let etcd_addr = SocketAddr::new(advertise_ip, etcd_port);
-        let api_addr = SocketAddr::new(advertise_ip, advertise_port);
+        let etcd = listen(SocketAddr::new(advertise_ip, etcd_port(advertise_port)))?;
+        let api = listen(SocketAddr::new(advertise_ip, advertise_port))?;
+        let ports = Ports {
+            apiserver: api.local_addr()?,
+            etcd: etcd.local_addr()?,
+        };
 
         // Multi-node mode: install a RaftBridge so write handlers
         // propose-and-wait through the Raft core. Single-node mode
@@ -234,34 +254,6 @@ impl ClusterRuntime {
                 );
                 Some(std::sync::Arc::new(bridge) as cave_etcd::raft_bridge::SharedRaftBridge)
             };
-        let etcd_router = etcd_router_with_bridge(self.etcd_store.clone(), raft_bridge);
-        let api_router = apiserver_router(
-            self.apiserver_store.clone(),
-            self.bootstrap_tokens.clone(),
-            self.ca_cert_pem.clone(),
-            self.ca_key_pem.clone(),
-            self.peer_registry.clone(),
-        )
-        // Mount the Raft-consensus routes (RPC + leader-info + propose).
-        // They live on the same TLS listener so a peer's CA-pinned reqwest
-        // client reaches them without a separate trust store.
-        .merge(crate::raft_driver::router(self.raft.clone()));
-
-        let etcd_handle = tokio::spawn(async move {
-            info!(addr = %etcd_addr, "cave-etcd TLS listener starting");
-            axum_server::bind_rustls(etcd_addr, etcd_cfg)
-                .serve(etcd_router.into_make_service())
-                .await
-                .map_err(|e| anyhow!("etcd listener: {e}"))
-        });
-        let api_handle = tokio::spawn(async move {
-            info!(addr = %api_addr, "cave-apiserver TLS listener starting");
-            axum_server::bind_rustls(api_addr, api_cfg)
-                .serve(api_router.into_make_service())
-                .await
-                .map_err(|e| anyhow!("apiserver listener: {e}"))
-        });
-
         // Background: cave-etcd WAL writer — subscribes to the store's
         // broadcast and appends every Put/Delete event to disk with fsync.
         let etcd_wal_path = self.data_dir.join("etcd/wal.log");
@@ -313,16 +305,12 @@ impl ClusterRuntime {
         });
 
         // Background: Raft heartbeat + election timer. Heartbeats run
-        // unconditionally (1s tick) — a single-node cluster just has no
-        // peers to send them to. The election timer is a no-op until
-        // peers exist.
-        let registry_for_hb = self.peer_registry.clone();
-        let ca_for_hb = self.ca_cert_pem.clone();
-        tokio::spawn(async move {
-            if let Err(e) = heartbeat_loop(registry_for_hb, ca_for_hb).await {
-                warn!(error = %e, "raft heartbeat loop ended");
-            }
-        });
+        // on every node that can show the others who it is (1s tick) — a
+        // single-node cluster just has no peers to send them to. The election
+        // timer is a no-op until peers exist.
+        if let Some(client) = to_peers.clone() {
+            tokio::spawn(heartbeat_loop(self.peer_registry.clone(), client));
+        }
         let registry_for_elect = self.peer_registry.clone();
         tokio::spawn(async move {
             // 2500ms election timeout: long enough that one missed
@@ -336,17 +324,60 @@ impl ClusterRuntime {
         // RequestVote / AppendEntries RPCs to peers, routes replies back.
         // Single-node clusters skip the driver entirely (no peers to talk
         // to); multi-node spawns it.
-        if self.manifest.peers.len() > 0 {
+        if let (Some(client), false) = (to_peers, self.manifest.peers.is_empty()) {
             let raft_handle = self.raft.clone();
-            let ca_for_raft = self.ca_cert_pem.clone();
             tokio::spawn(async move {
-                if let Err(e) = raft_driver::run_driver(raft_handle, ca_for_raft).await {
+                if let Err(e) = raft_driver::run_driver(raft_handle, client).await {
                     warn!(error = %e, "raft consensus driver ended");
                 }
             });
         }
 
-        Ok(vec![etcd_handle, api_handle])
+        // Last, so that the logs above hear of everything that comes in.
+        let etcd_routes = self.routes_of_etcd(raft_bridge);
+        let etcd_routes = cluster_access::etcd(etcd_routes, &self.manifest.cluster_name);
+        let access = Access::new(self.apiserver_store.clone());
+        let api_routes = cluster_access::apiserver(self.routes_of_the_apiserver(), access);
+        serve("cave-etcd", etcd, etcd_tls, etcd_routes)?;
+        serve("cave-apiserver", api, api_tls, api_routes)?;
+        Ok(ports)
+    }
+
+    /// The routes on port 2379. `cluster_access` stands in front of them.
+    pub(crate) fn routes_of_etcd(
+        &self,
+        bridge: Option<cave_etcd::raft_bridge::SharedRaftBridge>,
+    ) -> Router {
+        etcd_router_with_bridge(self.etcd_store.clone(), bridge)
+    }
+
+    /// The routes on port 6443. `cluster_access` stands in front of them.
+    pub(crate) fn routes_of_the_apiserver(&self) -> Router {
+        apiserver_router(
+            self.apiserver_store.clone(),
+            self.bootstrap_tokens.clone(),
+            self.authority.pem.clone(),
+            self.ca_key_pem.clone(),
+            self.peer_registry.clone(),
+        )
+        // Mount the Raft-consensus routes (RPC + leader-info + propose).
+        // They live on the same TLS listener so a peer's CA-pinned reqwest
+        // client reaches them without a separate trust store.
+        .merge(crate::raft_driver::router(self.raft.clone()))
+    }
+
+    /// What this node talks to the others with. A cluster of one node can do
+    /// without: it has nobody to talk to.
+    fn client_for_peers(&self) -> Result<Option<reqwest::Client>> {
+        let number = self.peer_registry.local_id;
+        match cluster::client_for_peers(&self.data_dir, &self.authority, number) {
+            Ok(client) => Ok(Some(client)),
+            Err(e) if self.manifest.peers.is_empty() => {
+                info!(reason = format!("{e:#}"), "no certificate for other nodes");
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Flush a final snapshot of both stores to disk. Called from the
@@ -357,20 +388,6 @@ impl ClusterRuntime {
         apiserver_persist::persist_snapshot(&self.data_dir, &self.apiserver_store).await?;
         Ok(())
     }
-}
-
-fn candidate_dirs(explicit: Option<&Path>) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
-    if let Some(p) = explicit {
-        out.push(p.to_path_buf());
-    }
-    if let Ok(env_dir) = std::env::var("CAVE_DATA_DIR") {
-        out.push(PathBuf::from(env_dir));
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        out.push(PathBuf::from(home).join(".cave"));
-    }
-    out
 }
 
 /// Parse a `cluster.json::peers` entry of the form `"<id>:<host:port>"` or
@@ -401,6 +418,19 @@ fn parse_advertise_port(advertise: &str) -> Option<u16> {
     advertise.rsplit(':').next().and_then(|p| p.parse().ok())
 }
 
+/// The port of etcd on a node whose apiserver has `port`: 4064 below it, so that
+/// a single-host 3-node smoke test fits without colliding on 2379. The default
+/// (6443 → 2379) keeps single-node operators unchanged. For 0 the system picks
+/// both.
+pub fn etcd_port(port: u16) -> u16 {
+    match port {
+        0 => 0,
+        port => port
+            .checked_sub(APISERVER_PORT - ETCD_PORT)
+            .unwrap_or(ETCD_PORT),
+    }
+}
+
 fn parse_listen_ip(advertise: &str) -> std::net::IpAddr {
     advertise
         .split(':')
@@ -409,43 +439,33 @@ fn parse_listen_ip(advertise: &str) -> std::net::IpAddr {
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)))
 }
 
-fn install_default_crypto_provider() {
-    use std::sync::Once;
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        // ring provider is selected by the `ring` feature in our rustls dep.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
+/// Where the two listeners are.
+#[derive(Debug, Clone, Copy)]
+pub struct Ports {
+    pub apiserver: SocketAddr,
+    pub etcd: SocketAddr,
 }
 
-async fn load_rustls_config(cert_path: &Path, key_path: &Path) -> Result<RustlsConfig> {
-    install_default_crypto_provider();
-    let cert_pem = fs::read(cert_path)
-        .await
-        .with_context(|| format!("read {}", cert_path.display()))?;
-    let key_pem = fs::read(key_path)
-        .await
-        .with_context(|| format!("read {}", key_path.display()))?;
+fn listen(address: SocketAddr) -> Result<TcpListener> {
+    TcpListener::bind(address).with_context(|| format!("cannot listen on {address}"))
+}
 
-    let cert_chain: Vec<_> = certs(&mut BufReader::new(&cert_pem[..]))
-        .collect::<std::io::Result<Vec<_>>>()
-        .context("parse cert PEM")?;
-    let mut keys: Vec<_> = pkcs8_private_keys(&mut BufReader::new(&key_pem[..]))
-        .collect::<std::io::Result<Vec<_>>>()
-        .context("parse key PEM")?;
-    if keys.is_empty() {
-        return Err(anyhow!(
-            "no PKCS#8 private key found in {}",
-            key_path.display()
-        ));
-    }
-    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(keys.remove(0));
-
-    let server_cfg = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(cert_chain, key)
-        .context("rustls ServerConfig build")?;
-    Ok(RustlsConfig::from_config(Arc::new(server_cfg)))
+/// Serves `routes` on `listener` for as long as the process runs, to those whom
+/// the TLS side lets in.
+fn serve(
+    name: &'static str,
+    listener: TcpListener,
+    tls: RustlsConfig,
+    routes: Router,
+) -> Result<()> {
+    info!(addr = %listener.local_addr()?, "{name} TLS listener starting");
+    let server = axum_server::from_tcp(listener).acceptor(Doorkeeper::new(tls, NOBODYS_TIME));
+    tokio::spawn(async move {
+        if let Err(e) = server.serve(routes.into_make_service()).await {
+            error!(error = %e, "{name} TLS listener ended");
+        }
+    });
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -515,13 +535,44 @@ pub async fn persist_etcd_snapshot(
 }
 
 async fn load_bootstrap_tokens(data_dir: &Path) -> Result<Vec<String>> {
-    let path = data_dir.join("bootstrap-tokens.json");
+    let path = data_dir.join(cluster_files::TOKENS);
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let raw = fs::read_to_string(&path).await?;
-    let parsed: BootstrapTokenFile = serde_json::from_str(&raw)?;
+    let failed = || format!("cannot read {}", path.display());
+    let raw = fs::read_to_string(&path).await.with_context(failed)?;
+    let parsed: BootstrapTokenFile = serde_json::from_str(&raw).with_context(failed)?;
     Ok(parsed.tokens.into_iter().map(|t| t.token).collect())
+}
+
+/// A token with fewer characters is none. `init` makes them with 32.
+const SHORTEST_TOKEN: usize = 16;
+
+/// The tokens for new nodes: what it takes to recognize one, and not the tokens
+/// themselves.
+pub struct JoinTokens {
+    key: hmac::Key,
+    tags: Vec<hmac::Tag>,
+}
+
+impl JoinTokens {
+    pub fn new(tokens: impl IntoIterator<Item = String>) -> Self {
+        let key = hmac::Key::generate(hmac::HMAC_SHA256, &SystemRandom::new())
+            .expect("the system has random numbers");
+        let tokens = tokens.into_iter().filter(|t| t.len() >= SHORTEST_TOKEN);
+        let tags = tokens.map(|t| hmac::sign(&key, t.as_bytes())).collect();
+        Self { key, tags }
+    }
+
+    /// Whether `given` is one of them. The time this takes says nothing about
+    /// how much of it is right or which one it is: it is compared with all of
+    /// them, and `hmac::verify` takes as long wherever two differ.
+    pub fn have(&self, given: &str) -> bool {
+        let same = |tag: &hmac::Tag| hmac::verify(&self.key, given.as_bytes(), tag.as_ref());
+        self.tags
+            .iter()
+            .fold(false, |found, tag| same(tag).is_ok() | found)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -557,10 +608,21 @@ fn etcd_router_with_bridge(
 #[derive(Clone)]
 struct ApiserverListenerState {
     resources: Arc<cave_apiserver::store::ResourceStore>,
-    bootstrap_tokens: Arc<Vec<String>>,
+    bootstrap_tokens: Arc<JoinTokens>,
     ca_cert_pem: Arc<String>,
     ca_key_pem: Arc<String>,
     csrs: Arc<dashmap::DashMap<String, CsrRecord>>,
+}
+
+impl ApiserverListenerState {
+    /// Every token that is none gets this answer, before anything else in the
+    /// request is looked at.
+    fn checks(&self, token: &str) -> Result<(), (StatusCode, String)> {
+        match self.bootstrap_tokens.have(token) {
+            true => Ok(()),
+            false => Err((StatusCode::UNAUTHORIZED, "invalid bootstrap token".into())),
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -582,7 +644,7 @@ fn apiserver_router(
 ) -> Router {
     let listener_state = ApiserverListenerState {
         resources: resources.clone(),
-        bootstrap_tokens: Arc::new(bootstrap_tokens),
+        bootstrap_tokens: Arc::new(JoinTokens::new(bootstrap_tokens)),
         ca_cert_pem: Arc::new(ca_cert_pem),
         ca_key_pem: Arc::new(ca_key_pem),
         csrs: Arc::new(dashmap::DashMap::new()),
@@ -644,11 +706,9 @@ async fn bootstrap_join(
     State(state): State<ApiserverListenerState>,
     Json(req): Json<BootstrapJoinRequest>,
 ) -> Result<Json<BootstrapJoinResponse>, (StatusCode, String)> {
-    if !state.bootstrap_tokens.iter().any(|t| t == &req.token) {
-        return Err((StatusCode::UNAUTHORIZED, "invalid bootstrap token".into()));
-    }
-    if req.node_name.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "node_name required".into()));
+    state.checks(&req.token)?;
+    if !is_node_name(&req.node_name) {
+        return Err((StatusCode::BAD_REQUEST, NO_NODE_NAME.into()));
     }
     // MVP: register the node via the resource store. A real implementation
     // would mint a per-node TLS leaf from the cluster CA here; today we
@@ -716,11 +776,9 @@ async fn submit_csr(
     State(state): State<ApiserverListenerState>,
     Json(req): Json<CsrRequest>,
 ) -> Result<Json<CsrResponse>, (StatusCode, String)> {
-    if !state.bootstrap_tokens.iter().any(|t| t == &req.token) {
-        return Err((StatusCode::UNAUTHORIZED, "invalid bootstrap token".into()));
-    }
-    if req.node_name.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "node_name required".into()));
+    state.checks(&req.token)?;
+    if !is_node_name(&req.node_name) {
+        return Err((StatusCode::BAD_REQUEST, NO_NODE_NAME.into()));
     }
     if req.usage != "kubelet-client" {
         return Err((
@@ -777,22 +835,22 @@ async fn get_csr(
         .ok_or((StatusCode::NOT_FOUND, format!("csr `{}` not found", name)))
 }
 
-/// Parse a PEM CSR, force the subject to `system:node:<node_name>` /
-/// `O=system:nodes`, sign with the cluster CA, and return the leaf cert PEM.
+/// Signs the key in a PEM CSR with the cluster CA, for the node `node_name`,
+/// and returns the leaf cert PEM.
 ///
-/// Forcing the subject means a worker cannot embed an arbitrary CN in its
-/// CSR and trick the cluster into issuing it — the token-holder only ever
-/// gets `system:node:<their declared node_name>`.
+/// Nothing but the key is taken over from the request, whose signature proves
+/// that the worker has it. The certificate says `system:node:<node_name>` in
+/// the group `system:nodes`, is for a client, and names no host: with a name in
+/// it or for a server it would pass for one of the ports of the cluster.
+/// Upstream: `pkg/apis/certificates/helpers.go::ValidateKubeletClientCSR`,
+/// which refuses a request that wants more.
 pub fn sign_kubelet_csr(
     ca_cert_pem: &str,
     ca_key_pem: &str,
     csr_pem: &str,
     node_name: &str,
 ) -> Result<String> {
-    use rcgen::{
-        CertificateParams, CertificateSigningRequestParams, DnType, ExtendedKeyUsagePurpose,
-        KeyPair, KeyUsagePurpose,
-    };
+    use rcgen::{CertificateParams, CertificateSigningRequestParams, KeyPair};
 
     let ca_kp = KeyPair::from_pem(ca_key_pem).context("parse CA private key")?;
     let ca_params = CertificateParams::from_ca_cert_pem(ca_cert_pem)
@@ -801,28 +859,31 @@ pub fn sign_kubelet_csr(
         .self_signed(&ca_kp)
         .context("reconstruct rcgen::Certificate from CA params")?;
 
-    let mut csr = CertificateSigningRequestParams::from_pem(csr_pem).context("parse CSR PEM")?;
-    csr.params.distinguished_name = rcgen::DistinguishedName::new();
-    csr.params
-        .distinguished_name
-        .push(DnType::CommonName, format!("system:node:{}", node_name));
-    csr.params
-        .distinguished_name
-        .push(DnType::OrganizationName, "system:nodes");
-    csr.params.not_before = time::OffsetDateTime::now_utc();
-    csr.params.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(365);
-    csr.params.key_usages = vec![
-        KeyUsagePurpose::DigitalSignature,
-        KeyUsagePurpose::KeyEncipherment,
-    ];
-    csr.params
-        .insert_extended_key_usage(ExtendedKeyUsagePurpose::ClientAuth);
-
-    let signed = csr
-        .signed_by(&ca_cert, &ca_kp)
+    let requested = CertificateSigningRequestParams::from_pem(csr_pem).context("parse CSR PEM")?;
+    let user = format!("system:node:{node_name}");
+    let signed = cluster::client_certificate(&user, NODES)
+        .signed_by(&requested.public_key, &ca_cert, &ca_kp)
         .context("CA sign of kubelet CSR")?;
     Ok(signed.pem())
 }
+
+/// Whether a node can have this name: what Kubernetes takes as one, a DNS name
+/// in lower case (`apimachinery/pkg/util/validation::IsDNS1123Subdomain`).
+pub fn is_node_name(name: &str) -> bool {
+    let word = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let part = |part: &str| match part.as_bytes() {
+        [] => false,
+        bytes => {
+            word(bytes[0])
+                && word(bytes[bytes.len() - 1])
+                && bytes.iter().all(|c| word(*c) || *c == b'-')
+        }
+    };
+    name.len() <= 253 && name.split('.').all(part)
+}
+
+const NO_NODE_NAME: &str =
+    "node_name has to be a DNS name in lower case: letters, digits, `-` and `.`";
 
 // ---------------------------------------------------------------------------
 // WAL
@@ -1813,7 +1874,7 @@ mod tests {
     fn test_listener_state(token: &str) -> ApiserverListenerState {
         ApiserverListenerState {
             resources: Arc::new(cave_apiserver::store::ResourceStore::new()),
-            bootstrap_tokens: Arc::new(vec![token.to_string()]),
+            bootstrap_tokens: Arc::new(JoinTokens::new([token.to_string()])),
             ca_cert_pem: Arc::new(String::new()),
             ca_key_pem: Arc::new(String::new()),
             csrs: Arc::new(dashmap::DashMap::new()),
@@ -1947,7 +2008,7 @@ mod tests {
         let (ca_pem, ca_key_pem) = mint_test_ca();
         let listener_state = ApiserverListenerState {
             resources: Arc::new(cave_apiserver::store::ResourceStore::new()),
-            bootstrap_tokens: Arc::new(vec!["good-token-1234567890".into()]),
+            bootstrap_tokens: Arc::new(JoinTokens::new(["good-token-1234567890".into()])),
             ca_cert_pem: Arc::new(ca_pem),
             ca_key_pem: Arc::new(ca_key_pem),
             csrs: Arc::new(dashmap::DashMap::new()),
@@ -1992,7 +2053,7 @@ mod tests {
         let (ca_pem, ca_key_pem) = mint_test_ca();
         let listener_state = ApiserverListenerState {
             resources: Arc::new(cave_apiserver::store::ResourceStore::new()),
-            bootstrap_tokens: Arc::new(vec!["good-token-1234567890".into()]),
+            bootstrap_tokens: Arc::new(JoinTokens::new(["good-token-1234567890".into()])),
             ca_cert_pem: Arc::new(ca_pem),
             ca_key_pem: Arc::new(ca_key_pem),
             csrs: Arc::new(dashmap::DashMap::new()),
@@ -2019,7 +2080,7 @@ mod tests {
         let (ca_pem, ca_key_pem) = mint_test_ca();
         let listener_state = ApiserverListenerState {
             resources: Arc::new(cave_apiserver::store::ResourceStore::new()),
-            bootstrap_tokens: Arc::new(vec!["good-token-1234567890".into()]),
+            bootstrap_tokens: Arc::new(JoinTokens::new(["good-token-1234567890".into()])),
             ca_cert_pem: Arc::new(ca_pem.clone()),
             ca_key_pem: Arc::new(ca_key_pem),
             csrs: Arc::new(dashmap::DashMap::new()),
@@ -2060,7 +2121,7 @@ mod tests {
         let (ca_pem, _) = mint_test_ca();
         let listener_state = ApiserverListenerState {
             resources: Arc::new(cave_apiserver::store::ResourceStore::new()),
-            bootstrap_tokens: Arc::new(vec!["tok-1234567890ab".into()]),
+            bootstrap_tokens: Arc::new(JoinTokens::new(["tok-1234567890ab".into()])),
             ca_cert_pem: Arc::new(ca_pem.clone()),
             ca_key_pem: Arc::new(String::new()),
             csrs: Arc::new(dashmap::DashMap::new()),

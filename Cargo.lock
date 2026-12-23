@@ -753,6 +753,7 @@ dependencies = [
  "cel-interpreter",
  "chrono",
  "jsonwebtoken",
+ "percent-encoding",
  "proptest",
  "reqwest",
  "ring",
@@ -761,6 +762,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 1.0.69",
  "tokio",
+ "tower",
  "uuid",
 ]
 
@@ -2283,6 +2285,7 @@ dependencies = [
  "pulldown-cmark",
  "rcgen",
  "reqwest",
+ "ring",
  "rustls",
  "rustls-pemfile",
  "serde",
@@ -2298,6 +2301,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]

@@ -37,6 +37,8 @@ the runtime hits `v1.0`.
     password (RFC 4513 5.1.2); exclusive C14N declares a prefix where it is
     first used (Exclusive XML Canonicalization 3).
 
+- `private_file` is public, for other crates that write files with a secret, and
+  has `close`, which takes a file or a folder away from everybody but its owner.
 - `signing_key` is where the key of the HS256 tokens comes from, those of
   `auth_routes`, of `keycloak::token_endpoint` and of the portal of
   cave-runtime: `current()` has the key that the program chose with `load` and
