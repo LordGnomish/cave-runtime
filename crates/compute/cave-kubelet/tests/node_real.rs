@@ -1075,6 +1075,8 @@ async fn pods_go_on_while_the_apiserver_does_not_answer() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     world.server.pause(false);
+    // The apiserver may close the connections it had before it stood still.
+    world.client = world.server.client("admin").await;
     let again = |pod: &Value| container(pod, 0)["restartCount"].as_i64() >= Some(2);
     world.until("crashes", "told about", again).await;
     world.end().await;

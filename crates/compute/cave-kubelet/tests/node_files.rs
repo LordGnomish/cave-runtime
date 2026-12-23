@@ -281,7 +281,10 @@ async fn an_empty_folder_in_memory_has_its_limit() {
     let pod = with_volume(source, json!({}));
     scene.prepare(&pod).await.unwrap();
     let place = scene.place("v");
-    assert_eq!(mounts::below(scene.dir.path()).unwrap(), [place.clone()]);
+    assert_eq!(
+        mounts::below(scene.dir.path()).unwrap(),
+        std::slice::from_ref(&place)
+    );
     std::fs::write(place.join("small"), vec![1; 512 * 1024]).unwrap();
     assert!(std::fs::write(place.join("large"), vec![1; 1024 * 1024]).is_err());
     scene.prepare(&pod).await.unwrap();
