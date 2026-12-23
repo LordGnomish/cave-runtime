@@ -101,7 +101,7 @@ Belgeli yanlışlar:
 
 **Hedef:** Fully featured sovereign self-healing multi-region HA+DR Cloud OS. Line-by-line TDD upstream parity.
 **Takım:** 1 kişi (Burak) + Claude orchestration + 1 Qwen3 amele.
-**Pace:** Son 24 saatte 9 commit (cave-runtime) + 5 (pipeline) + 0 (muleforge) = **14 commit/gün.**
+**Pace:** Son 24 saatte 9 commit (cave-runtime) + 5 (pipeline) = **14 commit/gün.**
 **Qwen3 rate:** son saatlerde compile_fail %100. Yani effective LLM output rate = 0.
 
 **Devil's advocate matematiği:**

@@ -260,7 +260,6 @@ pub fn embedded_ui() -> &'static str {
             <option value="all">All repos</option>
             <option value="cave-runtime">cave-runtime</option>
             <option value="pipeline-platform">pipeline-platform</option>
-            <option value="muleforge">muleforge</option>
           </select>
           <button onclick="loadContribution()"
                   class="text-xs px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300 transition-colors">
@@ -718,7 +717,6 @@ function renderLLMView() {
   // Map repo_path (full path or short name) → display label
   function repoLabel(r) {
     if (r === 'all') return 'All';
-    if (r.includes('muleforge')) return 'Muleforge';
     if (r.includes('pipeline')) return 'Pipeline';
     if (r.includes('cave-runtime')) return 'Cave Runtime';
     return r.split('/').pop() || r;
