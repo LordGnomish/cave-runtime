@@ -265,10 +265,14 @@ impl<S: Send + 'static> Accept<TcpStream, S> for Doorkeeper {
     type Future = Pin<Box<dyn Future<Output = io::Result<(Self::Stream, Self::Service)>> + Send>>;
 
     fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
+        let address = stream.peer_addr().ok();
         let accepted = self.tls.accept(stream, service);
         let nobodys_time = self.nobodys_time;
         Box::pin(async move {
-            let (stream, service) = accepted.await?;
+            let accepted = accepted.await;
+            let (stream, service) = accepted.inspect_err(|e| {
+                tracing::debug!(from = ?address, error = %e, "no connection");
+            })?;
             let (_, connection) = stream.get_ref();
             let caller = match connection.peer_certificates().and_then(<[_]>::first) {
                 Some(certificate) => Caller::with(certificate)?,
@@ -363,6 +367,18 @@ pub fn client(
         builder = builder.identity(identity);
     }
     builder.build().context("a client for the cluster")
+}
+
+/// Why a request had no answer, with what is behind it: a certificate that does
+/// not count, or a host that it does not name.
+pub fn reason(error: &reqwest::Error) -> String {
+    let mut details = error.to_string();
+    let mut current: &dyn std::error::Error = error;
+    while let Some(source) = current.source() {
+        details += &format!(": {source}");
+        current = source;
+    }
+    details
 }
 
 #[cfg(test)]

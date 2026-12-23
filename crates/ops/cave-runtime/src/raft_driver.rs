@@ -22,6 +22,7 @@
 //! ([`Peer`]).
 
 use crate::cluster_access::Peer;
+use crate::cluster_tls;
 use crate::raft_core::{
     AppendEntriesArgs, AppendEntriesReply, LogEntry, LogIndex, NodeId, OutboundCtx,
     OutboundMessage, ProposeError, RaftCore, RequestVoteArgs, RequestVoteReply, Role, Term,
@@ -317,21 +318,11 @@ pub async fn run_driver(handle: RaftHandle, client: reqwest::Client) -> Result<(
                         "raft rpc non-2xx"
                     ),
                     Err(e) => {
-                        // Walk the source chain so a TLS or hostname
-                        // rejection surfaces past reqwest's generic
-                        // "error sending request" wrapper.
-                        let mut details = format!("{e}");
-                        let mut cur: &dyn std::error::Error = &e;
-                        while let Some(src) = std::error::Error::source(cur) {
-                            details.push_str(" :: ");
-                            details.push_str(&src.to_string());
-                            cur = src;
-                        }
                         tracing::warn!(
                             target: "cave_runtime::raft::rpc",
                             event = "rpc_out_err",
                             endpoint,
-                            error = details.as_str(),
+                            error = cluster_tls::reason(&e),
                             "raft rpc send failed"
                         );
                     }

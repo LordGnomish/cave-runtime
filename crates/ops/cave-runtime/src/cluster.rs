@@ -7,7 +7,7 @@
 //! namespaces. The actual control-plane processes are started by
 //! `cave-runtime serve` against the same data dir.
 
-use crate::cluster_runtime::is_node_name;
+use crate::cluster_runtime::{etcd_port, is_node_name};
 use crate::cluster_tls::Authority;
 use crate::{cluster_defaults, cluster_files, cluster_tls};
 use anyhow::{Context, Result, anyhow};
@@ -821,59 +821,89 @@ fn hostname() -> Option<String> {
     })
 }
 
-pub async fn status(kubeconfig_path: &Path) -> Result<()> {
-    let raw = fs::read_to_string(kubeconfig_path)
-        .with_context(|| format!("read kubeconfig {}", kubeconfig_path.display()))?;
-    let yaml: serde_yaml::Value = serde_yaml::from_str(&raw).context("parse kubeconfig YAML")?;
-    let server = yaml
-        .get("clusters")
-        .and_then(|c| c.get(0))
-        .and_then(|c0| c0.get("cluster"))
-        .and_then(|c| c.get("server"))
-        .and_then(|s| s.as_str())
-        .ok_or_else(|| anyhow!("kubeconfig: clusters[0].cluster.server missing"))?
-        .to_string();
-    let cluster_name = yaml
-        .get("clusters")
-        .and_then(|c| c.get(0))
-        .and_then(|c0| c0.get("name"))
-        .and_then(|s| s.as_str())
-        .unwrap_or("<unknown>")
-        .to_string();
+/// What a kubeconfig says about its cluster and its user: those of the current
+/// context, or without one the first of each.
+struct Kubeconfig {
+    cluster: String,
+    server: String,
+    /// The authority of the cluster, in PEM.
+    authority: String,
+    /// The certificate of the user and its key, in PEM.
+    identity: Option<String>,
+}
 
-    println!("Cluster:    {}", cluster_name);
-    println!("Server:     {}", server);
+impl Kubeconfig {
+    fn read(file: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(file)?;
+        let yaml: serde_yaml::Value = serde_yaml::from_str(&raw)?;
+        let entry = |list: &str, name: &serde_yaml::Value| -> serde_yaml::Value {
+            let entries = yaml[list].as_sequence();
+            let mut entries = entries.into_iter().flatten();
+            let entry = match name {
+                serde_yaml::Value::Null => entries.next(),
+                name => entries.find(|entry| &entry["name"] == name),
+            };
+            entry.cloned().unwrap_or_default()
+        };
+        let context = entry("contexts", &yaml["current-context"]);
+        let cluster = entry("clusters", &context["context"]["cluster"]);
+        let user = &entry("users", &context["context"]["user"])["user"];
 
-    // Prefer the cluster's own CA from the kubeconfig's
-    // `certificate-authority-data` blob — that is the strongest pin we have
-    // when we're acting as the admin. Fall back to "no verification" only if
-    // the blob is missing so this command still tells you something useful
-    // for an out-of-band kubeconfig.
-    let ca_blob_b64 = yaml
-        .get("clusters")
-        .and_then(|c| c.get(0))
-        .and_then(|c0| c0.get("cluster"))
-        .and_then(|c| c.get("certificate-authority-data"))
-        .and_then(|s| s.as_str());
-    let client = match ca_blob_b64 {
-        Some(b64) => {
-            use base64::Engine as _;
-            let pem = base64::engine::general_purpose::STANDARD
-                .decode(b64)
-                .context("decode certificate-authority-data")?;
-            let cert = reqwest::Certificate::from_pem(&pem)
-                .context("parse certificate-authority-data as PEM")?;
-            reqwest::Client::builder()
-                .add_root_certificate(cert)
-                .danger_accept_invalid_hostnames(true)
-                .timeout(StdDuration::from_secs(3))
-                .build()?
-        }
-        None => reqwest::Client::builder()
-            .danger_accept_invalid_certs(true)
-            .timeout(StdDuration::from_secs(3))
-            .build()?,
+        let folder = file.parent().unwrap_or(Path::new(""));
+        let pem = |entry: &serde_yaml::Value, field| pem_in(entry, field, folder);
+        let authority = pem(&cluster["cluster"], "certificate-authority")?.ok_or_else(|| {
+            anyhow!(
+                "it has no authority (certificate-authority-data) for its cluster, so nobody \
+                 could tell whether a server that answers is the right one"
+            )
+        })?;
+        let identity = match (pem(user, "client-certificate")?, pem(user, "client-key")?) {
+            (Some(certificate), Some(key)) => Some(certificate + "\n" + &key),
+            _ => None,
+        };
+        let text = |value: &serde_yaml::Value| value.as_str().map(str::to_owned);
+        Ok(Self {
+            cluster: text(&cluster["name"]).unwrap_or_else(|| "<unknown>".into()),
+            server: text(&cluster["cluster"]["server"])
+                .ok_or_else(|| anyhow!("it has no server for its cluster"))?,
+            authority,
+            identity,
+        })
+    }
+}
+
+/// A PEM text in a kubeconfig: in base64 as `<field>-data`, or in the file that
+/// `<field>` names, seen from the folder of the kubeconfig.
+fn pem_in(entry: &serde_yaml::Value, field: &str, folder: &Path) -> Result<Option<String>> {
+    use base64::Engine as _;
+    if let Some(data) = entry[format!("{field}-data")].as_str() {
+        let pem = base64::engine::general_purpose::STANDARD.decode(data);
+        let pem = pem.map_err(anyhow::Error::from);
+        let pem = pem.and_then(|pem| Ok(String::from_utf8(pem)?));
+        return Ok(Some(pem.with_context(|| format!("{field}-data"))?));
+    }
+    let Some(file) = entry[field].as_str().map(|file| folder.join(file)) else {
+        return Ok(None);
     };
+    let pem = fs::read_to_string(&file);
+    Ok(Some(pem.with_context(|| format!("{}", file.display()))?))
+}
+
+pub async fn status(kubeconfig_path: &Path) -> Result<()> {
+    let config = Kubeconfig::read(kubeconfig_path)
+        .with_context(|| format!("cannot use the kubeconfig {}", kubeconfig_path.display()))?;
+    let server = config.server;
+    // The server has to be the one of the cluster, and is asked as the user of
+    // the kubeconfig: etcd answers nobody else, and neither does the list of
+    // the nodes.
+    let client = cluster_tls::client(
+        &config.authority,
+        config.identity.as_deref(),
+        StdDuration::from_secs(3),
+    )?;
+
+    println!("Cluster:    {}", config.cluster);
+    println!("Server:     {}", server);
 
     // apiserver /healthz
     let api_url = format!("{}/healthz", server.trim_end_matches('/'));
@@ -888,11 +918,11 @@ pub async fn status(kubeconfig_path: &Path) -> Result<()> {
             );
         }
         Err(e) => {
-            println!("apiserver:  UNREACHABLE — {}", e);
+            println!("apiserver:  UNREACHABLE — {}", cluster_tls::reason(&e));
         }
     }
 
-    // etcd /healthz on port 2379 of the same host.
+    // etcd on the same host.
     if let Some(etcd_url) = etcd_url_from_apiserver(&server) {
         match client.get(&etcd_url).send().await {
             Ok(resp) => {
@@ -905,7 +935,7 @@ pub async fn status(kubeconfig_path: &Path) -> Result<()> {
                 );
             }
             Err(e) => {
-                println!("etcd:       UNREACHABLE — {}", e);
+                println!("etcd:       UNREACHABLE — {}", cluster_tls::reason(&e));
             }
         }
     }
@@ -931,11 +961,12 @@ pub async fn status(kubeconfig_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Where etcd is on the node whose apiserver is `server`: for
+/// https://127.0.0.1:6443 on port 2379.
 fn etcd_url_from_apiserver(server: &str) -> Option<String> {
-    // server looks like https://127.0.0.1:6443 — swap the port for 2379.
-    let trimmed = server.trim_end_matches('/');
-    let (scheme_host, _port) = trimmed.rsplit_once(':')?;
-    Some(format!("{}:2379/api/etcd/health", scheme_host))
+    let (scheme_host, port) = server.trim_end_matches('/').rsplit_once(':')?;
+    let port = etcd_port(port.parse().ok()?);
+    Some(format!("{scheme_host}:{port}/api/etcd/health"))
 }
 
 pub fn destroy(data_dir: &Path, force: bool) -> Result<()> {
@@ -1050,6 +1081,46 @@ mod tests {
         assert!(!ca_b64.contains('\n'));
     }
 
+    /// The one of the current context, as `kubectl` has it, with the texts in
+    /// it or in files beside it.
+    #[test]
+    fn a_kubeconfig_is_read_by_its_current_context() {
+        use base64::Engine as _;
+        let tmp = TempDir::new().unwrap();
+        let encoded = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+        for (name, text) in [("ca.crt", "CA 2"), ("me.crt", "CRT 2"), ("me.key", "KEY 2")] {
+            fs::write(tmp.path().join(name), text).unwrap();
+        }
+        let config = |context: &str| {
+            let text = format!(
+                "{context}\ncontexts:\n- name: a\n  context: {{cluster: one, user: me}}\n\
+                 - name: b\n  context: {{cluster: two, user: you}}\nclusters:\n- name: one\n  \
+                 cluster:\n    server: https://192.0.2.1:6443\n    \
+                 certificate-authority-data: {}\n- name: two\n  cluster:\n    \
+                 server: https://192.0.2.2:6443\n    certificate-authority: ca.crt\nusers:\n\
+                 - name: you\n  user: {{client-certificate: me.crt, client-key: me.key}}\n\
+                 - name: me\n  user: {{client-certificate-data: {}, client-key-data: {}}}\n",
+                encoded("CA 1"),
+                encoded("CRT 1"),
+                encoded("KEY 1"),
+            );
+            let file = tmp.path().join("config");
+            fs::write(&file, text).unwrap();
+            let read = Kubeconfig::read(&file).unwrap();
+            [
+                read.cluster,
+                read.server,
+                read.authority,
+                read.identity.unwrap(),
+            ]
+        };
+        let one = ["one", "https://192.0.2.1:6443", "CA 1", "CRT 1\nKEY 1"];
+        assert_eq!(config("current-context: a"), one);
+        assert_eq!(config(""), one, "without a context the first of each");
+        let two = ["two", "https://192.0.2.2:6443", "CA 2", "CRT 2\nKEY 2"];
+        assert_eq!(config("current-context: b"), two);
+    }
+
     #[tokio::test]
     async fn join_rejects_short_token() {
         let tmp = TempDir::new().unwrap();
@@ -1096,6 +1167,9 @@ mod tests {
     fn etcd_url_swaps_port_to_2379() {
         let u = super::etcd_url_from_apiserver("https://10.0.0.5:6443").unwrap();
         assert_eq!(u, "https://10.0.0.5:2379/api/etcd/health");
+        let u = super::etcd_url_from_apiserver("https://192.0.2.5:6453/").unwrap();
+        assert_eq!(u, "https://192.0.2.5:2389/api/etcd/health");
+        assert_eq!(super::etcd_url_from_apiserver("https://192.0.2.5"), None);
     }
 
     #[test]

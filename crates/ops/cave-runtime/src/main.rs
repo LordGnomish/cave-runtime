@@ -520,8 +520,9 @@ async fn main() -> anyhow::Result<()> {
                 "production-mode cluster detected — starting dedicated TLS listeners"
             );
             let for_the_end = cluster.clone();
-            let ports = cluster.open_ports();
-            ports.await.context("the cluster does not start")?;
+            let ports = cluster.open_ports().await;
+            let ports = ports.context("the cluster does not start")?;
+            info!(apiserver = %ports.apiserver, etcd = %ports.etcd, "the ports of the cluster are open");
             tokio::spawn(async move {
                 if tokio::signal::ctrl_c().await.is_ok() {
                     info!("Ctrl-C received, persisting etcd snapshot");

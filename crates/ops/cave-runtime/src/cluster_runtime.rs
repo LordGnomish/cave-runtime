@@ -197,20 +197,10 @@ impl ClusterRuntime {
         let to_peers = self.client_for_peers()?;
 
         let advertise_ip = parse_listen_ip(&self.manifest.advertise_address);
-        // Apiserver binds on the advertise_address's port. The etcd port
-        // is derived as `apiserver_port - 4064` so a single-host 3-node
-        // smoke test fits without colliding on 2379. The default
-        // (6443 → 2379) keeps single-node operators unchanged. For 0 the
-        // system picks both.
+        // Apiserver binds on the advertise_address's port.
         let advertise_port =
             parse_advertise_port(&self.manifest.advertise_address).unwrap_or(APISERVER_PORT);
-        let etcd_port = match advertise_port {
-            0 => 0,
-            port => port
-                .checked_sub(APISERVER_PORT - ETCD_PORT)
-                .unwrap_or(ETCD_PORT),
-        };
-        let etcd = listen(SocketAddr::new(advertise_ip, etcd_port))?;
+        let etcd = listen(SocketAddr::new(advertise_ip, etcd_port(advertise_port)))?;
         let api = listen(SocketAddr::new(advertise_ip, advertise_port))?;
         let ports = Ports {
             apiserver: api.local_addr()?,
@@ -426,6 +416,19 @@ fn ensure_https(s: &str) -> String {
 
 fn parse_advertise_port(advertise: &str) -> Option<u16> {
     advertise.rsplit(':').next().and_then(|p| p.parse().ok())
+}
+
+/// The port of etcd on a node whose apiserver has `port`: 4064 below it, so that
+/// a single-host 3-node smoke test fits without colliding on 2379. The default
+/// (6443 → 2379) keeps single-node operators unchanged. For 0 the system picks
+/// both.
+pub fn etcd_port(port: u16) -> u16 {
+    match port {
+        0 => 0,
+        port => port
+            .checked_sub(APISERVER_PORT - ETCD_PORT)
+            .unwrap_or(ETCD_PORT),
+    }
 }
 
 fn parse_listen_ip(advertise: &str) -> std::net::IpAddr {

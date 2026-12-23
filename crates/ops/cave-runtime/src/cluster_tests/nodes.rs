@@ -6,7 +6,7 @@
 use super::{Running, code, get, message, send};
 use crate::cluster::join;
 use crate::cluster_runtime::is_node_name;
-use rcgen::{CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
+use rcgen::{CertificateParams, DnType, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose};
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::fs;
