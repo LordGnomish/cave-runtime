@@ -119,7 +119,7 @@ Everything else goes to the name servers in `/etc/resolv.conf` of the node, whic
 is read again when it changes. Each server has 1.5 seconds. One that is silent is
 asked last for a while. An answer that was cut is asked for again over TCP.
 Answers are kept for as long as they say, at most an hour, and at most 10,000 of
-them.
+them. A server that does not know EDNS is asked without it.
 
 The server does not ask itself. But it cannot see a circle over another program:
 if `/etc/resolv.conf` names a resolver of the node that asks this server for
@@ -127,9 +127,12 @@ everything, give the servers of the network in `upstream`.
 
 ### Limits
 
-A client is an address. It can have 200 connections and 500 questions that wait
-for a name server outside. A connection has 10 seconds for the next question. All
-of this can be changed in `limits`. Answers over UDP have at most 1232 bytes;
+A client is an address. It can have 100 of 200 connections, and 128 of 256
+questions that wait for a name server outside. A connection has 10 seconds for the
+next question, and it ends when the client leaves more than 4 MB of answers lying.
+All of this can be changed in `limits`. Every connection and every question that
+waits is an open file of the process: allow it more files than that, and more than
+the usual 1024 before you raise the limits. Answers over UDP have at most 1232 bytes;
 what does not fit comes over TCP.
 
 Whoever reaches the server can ask it. Listen on addresses of the cluster and not
@@ -162,6 +165,17 @@ What each kind of service does is what kube-proxy 1.36 does:
   ClusterIP that the service does not have. When a policy is node-local and the
   only endpoints are on other nodes, there is silence, as with kube-proxy.
 - A pod can reach itself through its service.
+
+A ClusterIP belongs to its service. When another service names it in `externalIPs`,
+that is left out, and when two services ask for the same outside address or node
+port, the first one by name has it. A warning says so.
+
+Limits: 500 endpoints of a service, and 4000 of all, can have session affinity;
+above that the service goes on without. A service whose rules `nft` does not take
+is left out until it changes, an error names it, and the others work.
+
+Each health port is an open file, and so is each of the 64 connections that all of
+them can have together. A connection has 5 seconds for its question.
 
 ### What is on the node
 
