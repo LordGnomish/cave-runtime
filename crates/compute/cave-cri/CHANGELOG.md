@@ -32,15 +32,28 @@ the runtime hits `v1.0`.
     attaching to a container, streams and checkpoints. `NetworkReady` is false.
   - Errors have a status that fits: 404 for a container that is not there, 409
     for what its state does not allow.
+  - A privileged container, and one with `add: [ALL]`, gets the capabilities
+    that cave-runtime has itself. They are for root: another user in it has none.
+  - A user or group that is a number is an id, also if the files of the image
+    have an entry with that number as its name.
 - Images: an index leads to the image for this computer, every registry can ask
   for a token, digests are checked on the whole way, blobs go to the disk while
   they are read, and the config of the image is used. Layers can be compressed
-  with zstd.
+  with zstd. `docker.io/busybox` is `docker.io/library/busybox`.
 - What a layer deletes from the ones below it is gone in the container. Layers
   are unpacked once and shared by all containers, with owner, mode and extended
   attributes.
 - The log of a container is in the format of the CRI, is rotated without losing a
-  line, and has a limit for its size.
+  line, and has a limit for its size. It is sent while it is read.
+  - `limit_bytes` ends the answer after so many bytes, as `limitBytes` of
+    Kubernetes does. Before, it left out the beginning.
+  - `ContainerEngine::log_stream` and `log_v2::LogReader` read a log a part at a
+    time. `ContainerEngine::logs` and `log_v2::read_logs` return up to 32 MiB and
+    an error for more.
+- No answer has a secret that was put in. `GET /api/cri/auth/credentials/{registry}`
+  has `registry`, `scheme` and `username`; before, it had everything. The values
+  in `spec.env` of a container are "(not shown)". What is wrong in a request with
+  credentials or an environment is named and not repeated.
 - Statistics are those of the cgroup, in both versions. `cpu_percent`,
   `memory_percent`, `usage_nano_cores`, `available_bytes` and
   `swap_available_bytes` are null when they are not known; before, they were

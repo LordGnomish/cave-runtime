@@ -50,27 +50,35 @@ an error.
 
 ## What works
 
-- **Images** from every registry that speaks the distribution specification,
-  with or without a token or a password: an index leads to the image for this
-  computer, all digests are checked, layers may be compressed with gzip or zstd.
-  Entrypoint, command, environment, user, working directory and stop signal of
-  the image are used.
+- **Images** from registries that speak the distribution specification, with or
+  without a token or a password (tried with Docker Hub, quay.io, ghcr.io and
+  mcr.microsoft.com): an index leads to the image for this computer, all digests
+  are checked, layers may be compressed with gzip or zstd. Entrypoint, command,
+  environment, user, working directory and stop signal of the image are used.
 - **The root file system**: the layers are unpacked once and shared by all
   containers of an image. What a layer deletes from the ones below is gone. What
   a container writes is its own.
 - **The container**: namespaces for processes, network, mounts, host name and
   IPC; the default seccomp profile and capabilities; user and groups by name or
-  number, `runAsNonRoot`, a root file system that can only be read, privileged
-  containers, added and dropped capabilities; mounts of folders and files, and
-  tmpfs; limits for memory, processors and processes; `/etc/hosts`,
+  number, where a number is always an id; `runAsNonRoot`; a root file system that
+  can only be read; added and dropped capabilities; privileged containers, which
+  get the capabilities that cave-runtime has itself; mounts of folders and files,
+  and tmpfs; limits for memory, processors and processes; `/etc/hosts`,
   `/etc/hostname` and `/etc/resolv.conf`.
 - **Its life**: create, start, stop, kill, pause, go on, remove; run a command in
   it; usage and processes; change its limits.
 - **Its log** in the format of the CRI, with rotation, at
-  `<state>/log/containers/<id>.log` or where the caller wants it.
+  `<state>/log/containers/<id>.log` or where the caller wants it. It is sent
+  while it is read, so its size does not matter; `tail`, `since_time`,
+  `until_time` and `limit_bytes` choose a part of it. Only an ordinary file is a
+  log. If a link or a pipe has its name, reading it is an error.
 - **Its end**: exit code or signal, start and end, and whether the kernel ended
   it because of memory.
 - **A restart of cave-runtime**: containers go on, and are found again.
+- **Secrets** that were put in are used and not shown. The answer about stored
+  credentials has the registry, the scheme and the user name, and a container is
+  shown with the names of its environment and without the values. Arguments of a
+  command are shown as they are.
 
 ## What does not work yet
 
@@ -86,6 +94,9 @@ an error.
 - Following a log while it grows.
 - Volumes that an image asks for with `VOLUME`: the folder is part of the
   container like any other.
+- Layers with the type `application/vnd.docker.image.rootfs.diff.tar.zstd`, and an
+  index in which something that is no image comes before the image for this
+  computer.
 - Removing layers and images from the disk. An image can be forgotten, its files
   stay. The list of images is empty after a restart; the next pull finds the
   files.
@@ -116,18 +127,19 @@ only root can read:
 | `container.json` | What it was made from. Written last: a folder without it is a container that was half made, and is removed at the next start. |
 | `bundle/config.json` | The specification for the OCI runtime. |
 | `merged`, `upper`, `work` | The root file system. `upper` has what the container wrote. |
-| `created.json`, `started.json`, `exit.json` | The process, the start and the end. |
+| `created.json`, `started.json`, `ended.json`, `exit.json` | The process, the start and the end; the last one when all output is in the log too. |
 | `failed.json`, `monitor.log` | Why a container was not created, and what the monitor had to say. |
 
-If something ends that should not:
+If something ends or stands still that should not:
 
-| What ends | What follows |
+| What | What follows |
 |---|---|
 | cave-runtime | Nothing for the containers. The next one finds them. A container that was just being made is removed then. |
 | the OCI runtime, while it creates a container | Creating fails with its error, and everything is removed. |
 | the OCI runtime, during another call | The call fails with its error. The state that is shown is asked for again every time. |
 | the monitor | The container goes on. Its state has a message that its output is not kept any more. When it ends, its state is `Stopped` without an exit code, and the message says that the end is unknown. A program that writes to an output nobody reads gets the signal `SIGPIPE`. |
 | the computer | The containers are `Stopped` after the next start. If the end was not written down before, it is unknown. |
+| the disk of a log | The container goes on, and waits when the pipe for its output is full. If it ends, it is shown as `Stopped` with its exit code after five seconds, and a message says that its last output is not yet in its log. After a minute that output is given up and counted as lost. The container can be removed when the disk goes on. |
 
 ## Trying it out
 
