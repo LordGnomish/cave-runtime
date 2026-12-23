@@ -62,6 +62,7 @@ pub mod session;
 pub mod tenant;
 pub mod token;
 pub mod webauthn;
+pub(crate) mod x509;
 
 /// RBAC engine + models.
 pub use rbac::{BindingScope, RbacEngine, ResourcePolicy, Role, RoleBinding};

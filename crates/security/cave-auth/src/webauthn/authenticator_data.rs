@@ -108,11 +108,31 @@ pub fn parse(raw: &[u8]) -> Result<AuthenticatorData, WebAuthnError> {
         None
     };
 
-    let extensions_raw = if flags.contains(AuthFlags::ED) && offset < raw.len() {
-        Some(raw[offset..].to_vec())
-    } else {
+    // The flag says whether one CBOR map of extensions follows; nothing
+    // else does.
+    let rest = &raw[offset..];
+    let extensions_raw = if flags.contains(AuthFlags::ED) {
+        if !matches!(cbor::decode(rest)?, ciborium::value::Value::Map(_)) {
+            return Err(WebAuthnError::AuthenticatorData(
+                "the extensions are not a map".into(),
+            ));
+        }
+        Some(rest.to_vec())
+    } else if rest.is_empty() {
         None
+    } else {
+        return Err(WebAuthnError::AuthenticatorData(format!(
+            "{} octets after the end",
+            rest.len()
+        )));
     };
+
+    // §6.1.3: a credential that is not eligible for backup is not backed up.
+    if flags.contains(AuthFlags::BS) && !flags.contains(AuthFlags::BE) {
+        return Err(WebAuthnError::AuthenticatorData(
+            "BS flag set without BE".into(),
+        ));
+    }
 
     Ok(AuthenticatorData {
         rp_id_hash,
