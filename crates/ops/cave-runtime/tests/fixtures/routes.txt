@@ -1472,7 +1472,6 @@ POST /api/v1/labels | reads | Reader
 GET /api/v1/limitranges | reads | Reader
 GET /api/v1/metadata | reads | Reader
 GET /api/v1/metrics/portfolio | reads | Reader
-DELETE /api/v1/namespaces | writes | PlatformAdmin
 GET /api/v1/namespaces | reads | Reader
 POST /api/v1/namespaces | writes | PlatformAdmin
 DELETE /api/v1/namespaces/{name} | writes | PlatformAdmin

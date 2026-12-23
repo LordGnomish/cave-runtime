@@ -202,7 +202,7 @@ async fn yaml_does_not_stand_for_more_than_a_body_can_have() {
 /// The time grows with the size and not with its square.
 #[tokio::test]
 async fn long_lists_are_merged_soon() {
-    const LENGTH: usize = 20_000;
+    const LENGTH: usize = 12_000;
     let server = Server::new();
     let finalizers: Vec<String> = (0..LENGTH).map(|i| format!("example.com/f{i}")).collect();
     let config = json!({

@@ -17,6 +17,7 @@ use axum::http::{Method, StatusCode};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use cave_apiserver::access::{Access, Decision, Identity, MASTERS, Refusal};
+use cave_apiserver::api::body::content_type;
 use std::sync::Arc;
 
 /// The size of the body that nobody can send. A request for a certificate, with
@@ -67,13 +68,20 @@ async fn before_the_apiserver(
                 Ok(read) => read,
                 Err(answer) => return answer,
             };
-            if let Err(refusal) = check.examine(&body) {
+            if let Err(refusal) = check.examine(content_type(request.headers()), &body) {
                 log(who, &request, &refusal);
                 return refusal.into_response();
             }
             request
         }
     };
+    let mut request = request;
+    if let Some(who) = who {
+        let no_create = access.no_create(who, request.method(), request.uri());
+        if let Some(answer) = no_create {
+            request.extensions_mut().insert(answer);
+        }
+    }
     next.run(request).await
 }
 

@@ -7,6 +7,7 @@
 //! kube-apiserver to a few hundred requests, and the test that this one gives
 //! the same.
 
+use super::body::{with_defaults, with_warnings, Validation};
 use super::json::{at, fields, items, set, text, version};
 use super::kinds::{Kind, KINDS};
 use super::managed_fields::{apply, track, Writer};
@@ -14,15 +15,16 @@ use super::refusal::Refusal;
 use super::schema::root;
 use super::table::{self, Include};
 use super::validate::{validate, validate_update, Errors};
-use super::{
-    base64, decode, defaults, discovery, json, network, patch, prepare, protobuf, strategic,
-};
+use super::{base64, body, decode, discovery, json, names, network, patch, prepare, strategic};
+use crate::access::{is_on, NoCreate};
 use crate::error::ApiError;
 use crate::selectors::{FieldOp, FieldSelector, LabelSelector};
-use crate::store::{Change, Deletion, Forgotten, Propagation, ResourceStore, WatchEventType};
+use crate::store::{
+    check_preconditions, Change, Deletion, Forgotten, Propagation, ResourceStore, WatchEventType,
+};
 use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, on, MethodFilter};
 use axum::{Json, Router};
@@ -36,10 +38,13 @@ type Store = Arc<ResourceStore>;
 type Result<T> = std::result::Result<T, Refusal>;
 type Parameters = HashMap<String, String>;
 
-/// The largest body the server reads, as in Kubernetes.
-const LARGEST_BODY: usize = 3 * 1024 * 1024;
+/// The largest object that is stored, as JSON: what etcd takes by itself
+/// (`--max-request-bytes`).
+const LARGEST_OBJECT: usize = 1536 * 1024;
 
-const BODIES: &str = "application/json, application/yaml, application/vnd.kubernetes.protobuf";
+/// The largest body the server reads, as in Kubernetes.
+pub const LARGEST_BODY: usize = 3 * 1024 * 1024;
+
 const ANSWERS: &str = "application/json, application/yaml, application/json;stream=watch";
 const PATCHES: &str = "application/json-patch+json, application/merge-patch+json, \
      application/strategic-merge-patch+json, application/apply-patch+yaml";
@@ -111,6 +116,11 @@ pub fn router() -> Router<Store> {
                 paths.push((format!("{one}/{below}"), below, methods));
             }
         }
+        // Kubernetes does not delete all namespaces at once.
+        let many = match kind.kind {
+            "Namespace" => MethodFilter::GET.or(MethodFilter::POST),
+            _ => many,
+        };
         paths.push((list, "", many));
         paths.push((one, "", view.or(MethodFilter::DELETE)));
         for (path, below, methods) in paths {
@@ -284,6 +294,8 @@ struct Call {
     parameters: Parameters,
     headers: HeaderMap,
     answer: Answer,
+    /// The answer to whoever may change an object but not make one.
+    no_create: Option<NoCreate>,
 }
 
 type Handler = std::pin::Pin<Box<dyn std::future::Future<Output = Response> + Send>>;
@@ -313,8 +325,13 @@ async fn handle(
     request: Request,
 ) -> Result<Response> {
     let (parts, body) = request.into_parts();
-    let Query(parameters) = Query::<Parameters>::try_from_uri(&parts.uri)
+    let Query(sent) = Query::<Vec<(String, String)>>::try_from_uri(&parts.uri)
         .map_err(|e| Refusal::bad_request(e.to_string()))?;
+    let mut parameters = Parameters::new();
+    for (name, value) in sent {
+        // The first one counts, as in Go.
+        parameters.entry(name).or_insert(value);
+    }
     let call = Call {
         store,
         kind,
@@ -323,32 +340,35 @@ async fn handle(
         subresource,
         parameters,
         answer: Answer::wanted(&parts.headers)?,
+        no_create: parts.extensions.get::<NoCreate>().cloned(),
         headers: parts.headers,
     };
     let body = to_bytes(body, LARGEST_BODY)
         .await
         .map_err(|_| Refusal::too_large())?;
-    let whole = call.kind.namespaced && call.namespace.is_empty();
-    match (parts.method, call.name.is_empty(), subresource) {
-        (Method::GET, true, _) => call.list_or_watch(),
-        (Method::POST, true, _) if !whole => call.create(&body),
-        (Method::DELETE, true, _) if !whole => call.delete_collection(&body),
-        (Method::GET, false, "" | "status" | "scale") => call.read(),
-        (Method::PUT, false, "" | "status" | "scale") => call.update(&body),
-        (Method::PATCH, false, "" | "status" | "scale") => call.patch(&body),
-        (Method::DELETE, false, "") => call.delete(&body),
-        (Method::POST, false, "binding") => call.bind(&body),
-        (Method::POST, false, "eviction") => call.evict(&body),
-        _ => Err(Refusal::method_not_allowed()),
-    }
+    // An object can be large, and what is done with it takes its time. The
+    // threads that wait for the network have others to serve.
+    let done = tokio::task::spawn_blocking(move || call.answer(&parts.method, &body)).await;
+    done.unwrap_or_else(|_| Err(Refusal::internal("the request could not be processed")))
 }
 
-/// How unknown fields are treated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Validation {
-    Ignore,
-    Warn,
-    Strict,
+impl Call {
+    fn answer(self, method: &Method, body: &Bytes) -> Result<Response> {
+        let call = self;
+        let whole = call.kind.namespaced && call.namespace.is_empty();
+        match (method, call.name.is_empty(), call.subresource) {
+            (&Method::GET, true, _) => call.list_or_watch(),
+            (&Method::POST, true, _) if !whole => call.create(body),
+            (&Method::DELETE, true, _) if !whole => call.delete_collection(body),
+            (&Method::GET, false, "" | "status" | "scale") => call.read(),
+            (&Method::PUT, false, "" | "status" | "scale") => call.update(body),
+            (&Method::PATCH, false, "" | "status" | "scale") => call.patch(body),
+            (&Method::DELETE, false, "") => call.delete(body),
+            (&Method::POST, false, "binding") => call.bind(body),
+            (&Method::POST, false, "eviction") => call.evict(body),
+            _ => Err(Refusal::method_not_allowed()),
+        }
+    }
 }
 
 /// The parameters that every write has.
@@ -356,29 +376,6 @@ struct Write {
     dry_run: bool,
     validation: Validation,
     manager: String,
-}
-
-fn warnings(fields: &[String], twice: &[String]) -> Vec<String> {
-    let unknown = fields
-        .iter()
-        .map(|field| format!("unknown field {field:?}"));
-    unknown
-        .chain(
-            twice
-                .iter()
-                .map(|field| format!("duplicate field {field:?}")),
-        )
-        .collect()
-}
-
-fn with_warnings(mut response: Response, warnings: &[String]) -> Response {
-    for warning in warnings {
-        let quoted = warning.replace('\\', "\\\\").replace('"', "\\\"");
-        if let Ok(value) = HeaderValue::from_str(&format!("299 - \"{quoted}\"")) {
-            response.headers_mut().append(header::WARNING, value);
-        }
-    }
-    response
 }
 
 impl Call {
@@ -465,94 +462,12 @@ impl Call {
     }
 
     fn content_type(&self) -> &str {
-        let value = self
-            .headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok());
-        value
-            .unwrap_or_default()
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
+        body::content_type(&self.headers)
     }
 
-    /// The JSON of a body, and the fields that are in it twice. `kind` is what
-    /// it should be, and `object` the type of that.
+    /// The JSON of a body, see [`body::parse`].
     fn parse(&self, body: &Bytes, kind: &str, object: &str) -> Result<(Value, Vec<String>)> {
-        match self.content_type() {
-            "" | "application/json" => json::parse(body).map_err(|e| {
-                Refusal::bad_request(format!(
-                    "the object provided is unrecognized (must be of type {kind}): couldn't get \
-                     version/kind; json parse error: {e}"
-                ))
-            }),
-            "application/yaml" => json::parse_yaml(body)
-                .map(|value| (decode::plain_scalars(value, &root(object)), Vec::new()))
-                .map_err(|e| Refusal::bad_request(format!("error converting YAML to JSON: {e}"))),
-            "application/vnd.kubernetes.protobuf" => protobuf::read(body, object)
-                .map(|value| (value, Vec::new()))
-                .map_err(Refusal::bad_request),
-            _ => Err(Refusal::unsupported_body(BODIES)),
-        }
-    }
-
-    /// Decodes an object of the type `object`: what the fields are, and what
-    /// the client is to be warned of.
-    fn decode(
-        &self,
-        sent: Value,
-        twice: Vec<String>,
-        (group, version, kind, object): (&str, &str, &str, &str),
-        validation: Validation,
-    ) -> Result<(Value, Vec<String>)> {
-        let expected = if group.is_empty() {
-            version.to_string()
-        } else {
-            format!("{group}/{version}")
-        };
-        let refused = |version: &str, why: String| {
-            Refusal::bad_request(format!(
-                "{kind} in version {version:?} cannot be handled as a {kind}: {why}"
-            ))
-        };
-        if !sent.is_object() {
-            return Err(Refusal::bad_request("the object provided is unrecognized"));
-        }
-        let (sent_version, sent_kind) = (text(&sent, &["apiVersion"]), text(&sent, &["kind"]));
-        if !sent_version.is_empty() && sent_version != expected {
-            let version = sent_version.rsplit('/').next().unwrap_or_default();
-            let why = format!("no kind {kind:?} is registered for version {sent_version:?}");
-            return Err(refused(version, why));
-        }
-        if !sent_kind.is_empty() && sent_kind != kind {
-            return Err(Refusal::bad_request(format!(
-                "{sent_kind} in version {version:?} cannot be handled as a {kind}: it is no {kind}"
-            )));
-        }
-        let node = root(object);
-        let mut unknown = Vec::new();
-        let mut decoded =
-            decode::decode(sent, &node, &mut unknown).map_err(|why| refused(version, why))?;
-        let found = warnings(&unknown, &twice);
-        if validation == Validation::Strict && !found.is_empty() {
-            return Err(refused(
-                version,
-                format!("strict decoding error: {}", found.join(", ")),
-            ));
-        }
-        let fields = fields(&mut decoded);
-        fields.insert("apiVersion".into(), expected.into());
-        fields.insert("kind".into(), kind.into());
-        decode::normalise(&mut decoded, &node);
-        Ok((
-            decoded,
-            if validation == Validation::Warn {
-                found
-            } else {
-                Vec::new()
-            },
-        ))
+        body::parse(self.content_type(), body, kind, object)
     }
 
     /// Decodes an object of the kind of this path, with its defaults.
@@ -562,22 +477,7 @@ impl Call {
         twice: Vec<String>,
         validation: Validation,
     ) -> Result<(Value, Vec<String>)> {
-        let kind = self.kind;
-        let names = (kind.group, kind.version, kind.kind, kind.object);
-        let version = text(&sent, &["metadata", "resourceVersion"]);
-        if !version.is_empty() && version.parse::<u64>().is_err() {
-            let mut errors = Errors::default();
-            let why = "strconv.ParseUint: parsing: invalid syntax";
-            errors.invalid("metadata.resourceVersion", &version.into(), why);
-            return Err(Refusal::invalid(
-                kind,
-                text(&sent, &["metadata", "name"]),
-                errors,
-            ));
-        }
-        let (mut object, warnings) = self.decode(sent, twice, names, validation)?;
-        with_defaults(&mut object, kind);
-        Ok((object, warnings))
+        body::decode_own(sent, twice, self.kind, validation)
     }
 
     fn stored(&self, name: &str) -> Result<Arc<Value>> {
@@ -624,7 +524,7 @@ impl Call {
 
     fn list_or_watch(self) -> Result<Response> {
         let filter = Filter::read(&self)?;
-        if self.flag("watch") {
+        if is_on(self.parameters.get("watch").map(String::as_str)) {
             return self.watch(filter);
         }
         let limit = self.number("limit")?.unwrap_or_default() as usize;
@@ -809,6 +709,7 @@ impl Call {
             if !errors.0.is_empty() {
                 return Err(Refusal::invalid(kind, &name, errors));
             }
+            check_size(&object, 0)?;
             let mut refused = None;
             let created = self
                 .store
@@ -841,7 +742,7 @@ impl Call {
         };
         let (sent, twice) = self.parse(body, self.kind.kind, object)?;
         if self.subresource == "scale" {
-            let (scale, warnings) = self.decode(sent, twice, SCALE, options.validation)?;
+            let (scale, warnings) = body::decode(sent, twice, SCALE, options.validation)?;
             self.check_names(&scale)?;
             let written = self.write_scale(&options, |_| Ok(scale.clone()))?;
             return Ok(with_warnings(
@@ -861,6 +762,9 @@ impl Call {
             && version(&object) == 0
             && self.stored(&self.name).is_err()
         {
+            if let Some(refusal) = &self.no_create {
+                return Ok(refusal.clone().into_response());
+            }
             let mut object = object;
             set(
                 &mut object,
@@ -889,7 +793,7 @@ impl Call {
     fn replace(
         &self,
         options: &Write,
-        change: impl FnOnce(&Arc<Value>, Writer<'_>) -> Result<(Value, bool)>,
+        mut change: impl FnMut(&Arc<Value>, Writer<'_>) -> Result<(Value, bool)>,
     ) -> Result<Arc<Value>> {
         let (kind, name) = (self.kind, self.name.as_str());
         let written = self.store.change_object(kind, &self.namespace, name, options.dry_run, |live, services| {
@@ -913,6 +817,7 @@ impl Call {
             if self.subresource == "status" {
                 new = prepare::for_status(live, &new, writer.at);
                 with_defaults(&mut new, kind);
+                check_size(&new, names::size(live))?;
                 return Ok(new);
             }
             prepare::for_update(live, &mut new, kind);
@@ -924,11 +829,11 @@ impl Call {
             if kind.kind == "Service" && errors.0.is_empty() {
                 errors = network::allocate(&mut new, services, stored_uid).err().unwrap_or_default();
             }
-            if errors.0.is_empty() {
-                Ok(new)
-            } else {
-                Err(Refusal::invalid(kind, name, errors))
+            if !errors.0.is_empty() {
+                return Err(Refusal::invalid(kind, name, errors));
             }
+            check_size(&new, names::size(live))?;
+            Ok(new)
         });
         written.map_err(self.refused(name))?
     }
@@ -984,14 +889,13 @@ impl Call {
         };
         if self.subresource == "scale" {
             let written = self.write_scale(&options, |live| {
-                Ok(self
-                    .decode(
-                        patched(&scale_of(live))?,
-                        Vec::new(),
-                        SCALE,
-                        options.validation,
-                    )?
-                    .0)
+                Ok(body::decode(
+                    patched(&scale_of(live))?,
+                    Vec::new(),
+                    SCALE,
+                    options.validation,
+                )?
+                .0)
             })?;
             return Ok(self.answer.write(StatusCode::OK, &scale_of(&written)));
         }
@@ -1065,6 +969,9 @@ impl Call {
             return Ok(self.answer.write(StatusCode::OK, &scale_of(&written)));
         }
         if self.stored(&self.name).is_err() && self.subresource.is_empty() && named.is_empty() {
+            if let Some(refusal) = &self.no_create {
+                return Ok(refusal.clone().into_response());
+            }
             let mut live = json!({
                 "apiVersion": expected, "kind": self.kind.kind, "metadata": { "name": self.name },
             });
@@ -1093,7 +1000,7 @@ impl Call {
     fn write_scale(
         &self,
         options: &Write,
-        change: impl FnOnce(&Value) -> Result<Value>,
+        mut change: impl FnMut(&Value) -> Result<Value>,
     ) -> Result<Arc<Value>> {
         self.replace(options, |live, _| {
             let scale = change(live)?;
@@ -1137,7 +1044,7 @@ impl Call {
             // Clients send them in the version of the group they delete from.
             set(&mut sent, &["apiVersion"], None);
             let names = ("", "v1", "DeleteOptions", OPTIONS);
-            options = self.decode(sent, twice, names, Validation::Ignore)?.0;
+            options = body::decode(sent, twice, names, Validation::Ignore)?.0;
         }
         for field in ["propagationPolicy", "gracePeriodSeconds", "dryRun"] {
             let value = self.parameter(field);
@@ -1264,7 +1171,7 @@ impl Call {
         let options = self.write_options("CreateOptions")?;
         let (sent, twice) = self.parse(body, "Binding", "io.k8s.api.core.v1.Binding")?;
         let names = ("", "v1", "Binding", "io.k8s.api.core.v1.Binding");
-        let (binding, _) = self.decode(sent, twice, names, options.validation)?;
+        let (binding, _) = body::decode(sent, twice, names, options.validation)?;
         self.check_names(&binding)?;
         let node = text(&binding, &["target", "name"]);
         let mut errors = Errors::default();
@@ -1328,7 +1235,7 @@ impl Call {
         let options = self.write_options("CreateOptions")?;
         let (sent, twice) = self.parse(body, "Eviction", "io.k8s.api.policy.v1.Eviction")?;
         let names = ("policy", "v1", "Eviction", "io.k8s.api.policy.v1.Eviction");
-        let (eviction, _) = self.decode(sent, twice, names, options.validation)?;
+        let (eviction, _) = body::decode(sent, twice, names, options.validation)?;
         self.check_names(&eviction)?;
         let wanted = at(&eviction, &["deleteOptions"])
             .cloned()
@@ -1344,9 +1251,12 @@ impl Call {
             dry_run: options.dry_run || !items(&wanted, &["dryRun"]).is_empty(),
             ..Deletion::default()
         };
+        let mut how = how;
         if !how.dry_run {
-            // Only a note for whoever looks at the pod while it ends.
+            // Only a note for whoever looks at the pod while it ends. It is for
+            // the pod that is meant, and what follows is about its next version.
             let noted = self.store.change_object(self.kind, &self.namespace, &self.name, false, |live, _| {
+                check_preconditions(live, &how).map_err(self.refused(&self.name))?;
                 let mut pod = Value::clone(live);
                 set_condition(&mut pod, json!({
                     "type": "DisruptionTarget", "status": "True", "reason": "EvictionByEvictionAPI",
@@ -1354,7 +1264,10 @@ impl Call {
                 }));
                 Ok::<_, Refusal>(pod)
             });
-            noted.map_err(self.refused(&self.name))??;
+            let noted = noted.map_err(self.refused(&self.name))??;
+            if how.version.is_some() {
+                how.version = Some(text(&noted, &["metadata", "resourceVersion"]).into());
+            }
         }
         self.store
             .delete_object(self.kind, &self.namespace, &self.name, &how, Utc::now())
@@ -1376,9 +1289,13 @@ fn set_condition(pod: &mut Value, mut condition: Value) {
     set(pod, &["status", "conditions"], Some(conditions.into()));
 }
 
-fn with_defaults(object: &mut Value, kind: &Kind) {
-    defaults::set_defaults(object, kind);
-    decode::normalise(object, &root(kind.object));
+/// Refuses an object that is too large to be stored. One that is there already
+/// can become smaller.
+fn check_size(object: &Value, before: usize) -> Result<()> {
+    if names::size(object) > LARGEST_OBJECT.max(before) {
+        return Err(Refusal::too_large());
+    }
+    Ok(())
 }
 
 /// What a patched object that cannot be decoded is answered with.

@@ -2045,7 +2045,9 @@ impl Resource {
     pub fn to_object(&self) -> Arc<Value> {
         let kind = self.api_kind();
         let now = self.fields();
+        // The metadata can be from an object of another kind.
         let whole = self.metadata().whole.0.as_ref();
+        let whole = whole.filter(|whole| json::text(whole, &["kind"]) == kind.kind);
         let mut object = match whole {
             Some(whole) => {
                 let before = Self::view(wire::without_nulls(whole), kind).map(|r| r.fields());
@@ -2067,20 +2069,17 @@ impl Resource {
         Arc::new(object)
     }
 
-    /// Reads an object of the kind `kind` from the JSON that a client sends:
-    /// like the routes, with the names the API has and no others.
-    pub(crate) fn from_body(body: &[u8], kind: &kinds::Kind) -> Result<Self, String> {
-        let (sent, _) = json::parse(body).map_err(|e| e.to_string())?;
-        if !sent.is_object() {
-            return Err("it is no object".into());
-        }
-        let node = schema::root(kind.object);
-        let mut object = decode::decode(sent, &node, &mut Vec::new())?;
-        json::fields(&mut object).insert("kind".into(), kind.kind.into());
-        decode::normalise(&mut object, &node);
-        defaults::set_defaults(&mut object, kind);
-        decode::normalise(&mut object, &node);
-        Self::from_object(Arc::new(object))
+    /// Gives a version to an object that says the same as a type and as the
+    /// whole that goes along, and returns that.
+    pub(crate) fn set_version(&mut self, version: u64) -> Arc<Value> {
+        let mut object = Value::clone(&self.to_object());
+        let text = version.to_string().into();
+        json::set(&mut object, &["metadata", "resourceVersion"], Some(text));
+        let object = Arc::new(object);
+        let metadata = self.metadata_mut();
+        metadata.resource_version = version;
+        metadata.whole = Whole(Some(object.clone()));
+        object
     }
 
     /// Reads the JSON of an object, in the form of Kubernetes or in the old

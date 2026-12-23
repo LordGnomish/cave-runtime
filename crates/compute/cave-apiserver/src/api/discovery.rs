@@ -28,6 +28,15 @@ const VERBS: [&str; 8] = [
     "watch",
 ];
 
+fn verbs(kind: &Kind) -> Vec<&'static str> {
+    let mut verbs = VERBS.to_vec();
+    if kind.kind == "Namespace" {
+        // `pkg/registry/core/namespace/storage` has no such verb.
+        verbs.retain(|verb| *verb != "deletecollection");
+    }
+    verbs
+}
+
 /// `/version`.
 pub fn version() -> Value {
     json!({
@@ -146,7 +155,7 @@ pub fn resource_list(api_version: &str) -> Option<Value> {
             "singularName": kind.singular,
             "namespaced": kind.namespaced,
             "kind": kind.kind,
-            "verbs": VERBS,
+            "verbs": verbs(kind),
             "storageVersionHash": storage_hash(kind),
         });
         if !kind.short.is_empty() {
@@ -202,7 +211,7 @@ pub fn aggregated(core: bool) -> Value {
                         "responseKind": response(own),
                         "scope": scope,
                         "singularResource": kind.singular,
-                        "verbs": VERBS,
+                        "verbs": verbs(kind),
                     });
                     if !kind.short.is_empty() {
                         resource["shortNames"] = json!(kind.short);
