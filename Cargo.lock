@@ -808,6 +808,7 @@ dependencies = [
  "cave-scan",
  "chrono",
  "ed25519-dalek",
+ "futures",
  "hex",
  "p256",
  "proptest",
@@ -816,8 +817,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tower",
  "tracing",
  "uuid",
@@ -979,6 +982,7 @@ dependencies = [
  "cave-acme",
  "chrono",
  "ed25519-dalek",
+ "ml-dsa",
  "proptest",
  "rand 0.8.8",
  "rcgen",
@@ -1073,6 +1077,7 @@ dependencies = [
  "serde_yaml",
  "thiserror 2.0.21",
  "tokio",
+ "tower",
  "tracing",
  "uuid",
 ]
@@ -1439,6 +1444,7 @@ dependencies = [
  "dashmap",
  "getrandom 0.4.4",
  "proptest",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",
@@ -1539,6 +1545,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
+ "tower",
  "tracing",
  "url",
  "uuid",
@@ -1647,6 +1654,7 @@ dependencies = [
  "jsonwebtoken",
  "proptest",
  "rand 0.8.8",
+ "rcgen",
  "regex",
  "ring",
  "serde",
@@ -1656,6 +1664,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
@@ -2671,6 +2680,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tower",
  "tracing",
  "uuid",
 ]
@@ -2796,6 +2806,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
+ "tower",
  "tracing",
  "uuid",
 ]

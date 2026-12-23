@@ -7,6 +7,10 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The second half of a hybrid signature is one of ML-DSA-65 (FIPS 204, crate
+  `ml-dsa`). `verify_dual` takes the public key that
+  `HybridKeyPair::pqc_public_key` returns. Composite signatures from before are
+  not accepted any more, and neither is one with bytes after its second half.
 - Ed25519 library: `ed25519-dalek` 2.2.0 -> 3.0.0. `pqc::HybridKeyPair`
   and `pqc::verify_dual` have the `SigningKey` and `VerifyingKey` of 3.0.0
   in their public fields and parameters. What they sign, accept and refuse

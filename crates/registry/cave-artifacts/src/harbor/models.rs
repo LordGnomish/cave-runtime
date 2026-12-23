@@ -131,29 +131,6 @@ pub struct ManifestEntry {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone)]
-pub struct UploadState {
-    pub uuid: String,
-    pub repository: String,
-    pub data: Vec<u8>,
-    pub started_at: DateTime<Utc>,
-}
-
-impl UploadState {
-    pub fn new(uuid: String, repository: String) -> Self {
-        Self {
-            uuid,
-            repository,
-            data: Vec::new(),
-            started_at: Utc::now(),
-        }
-    }
-
-    pub fn offset(&self) -> usize {
-        self.data.len()
-    }
-}
-
 // ── OCI error codes and response ─────────────────────────────────────────────
 
 pub const ERR_BLOB_UNKNOWN: &str = "BLOB_UNKNOWN";

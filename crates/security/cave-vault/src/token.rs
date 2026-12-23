@@ -6,6 +6,7 @@
 //! renewing, and revoking Vault tokens. It includes utilities for
 //! parsing TTL durations and generating secure token identifiers.
 
+use crate::api::middleware::is_in;
 use crate::error::{VaultError, VaultResult};
 use crate::response::AuthInfo;
 use base64::Engine as _;
@@ -13,6 +14,7 @@ use chrono::{DateTime, Duration, Utc};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr};
 
 /// Represents the type of a Vault token.
 ///
@@ -229,10 +231,22 @@ impl TokenStore {
         parent: Option<&VaultToken>,
     ) -> VaultResult<VaultToken> {
         let id = if let Some(ref custom_id) = params.id {
+            if custom_id.is_empty() || self.tokens.contains_key(custom_id) {
+                return Err(VaultError::InvalidRequest(
+                    "a token cannot have this id".into(),
+                ));
+            }
             custom_id.clone()
         } else {
             Self::gen_token_id()?
         };
+        for range in params.bound_cidrs.iter().flatten() {
+            if is_in(IpAddr::V4(Ipv4Addr::LOCALHOST), range).is_none() {
+                return Err(VaultError::InvalidRequest(format!(
+                    "`{range}` in bound_cidrs is not an address or a network"
+                )));
+            }
+        }
         let accessor = Self::gen_accessor()?;
 
         let mut policies = params.policies.clone().unwrap_or_default();
@@ -360,6 +374,28 @@ impl TokenStore {
         self.tokens.get(id).filter(|t| !t.is_expired())
     }
 
+    /// Takes one use of a token for a request from the address `from`.
+    ///
+    /// None if there is no such token, if it has expired or its uses are
+    /// spent, or if it is bound to addresses and `from` is not one of them.
+    pub fn use_token(&mut self, id: &str, from: Option<IpAddr>) -> Option<VaultToken> {
+        let token = self.tokens.get_mut(id).filter(|t| !t.is_expired())?;
+        if !token.bound_cidrs.is_empty() {
+            let from = from?;
+            let is_bound = |range: &String| is_in(from, range) == Some(true);
+            if !token.bound_cidrs.iter().any(is_bound) {
+                return None;
+            }
+        }
+        if token.num_uses > 0 {
+            if token.uses_remaining <= 0 {
+                return None;
+            }
+            token.uses_remaining -= 1;
+        }
+        Some(token.clone())
+    }
+
     /// Looks up a token by its accessor.
     ///
     /// Resolves the accessor to a token ID and returns the token
@@ -376,7 +412,11 @@ impl TokenStore {
     /// Adds the specified increment to the current expiration time,
     /// respecting the max TTL limit. Returns the renewed token.
     pub fn renew(&mut self, id: &str, increment_secs: i64) -> VaultResult<&VaultToken> {
-        let token = self.tokens.get_mut(id).ok_or(VaultError::TokenNotFound)?;
+        let token = self
+            .tokens
+            .get_mut(id)
+            .filter(|token| !token.is_expired())
+            .ok_or(VaultError::TokenNotFound)?;
         if !token.renewable {
             return Err(VaultError::InvalidRequest("token is not renewable".into()));
         }
