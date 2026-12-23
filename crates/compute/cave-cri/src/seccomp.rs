@@ -3,10 +3,11 @@
 //! The seccomp profile a container gets if it does not ask for another.
 //!
 //! It allows what programs need and answers `EPERM` to everything else.
-//! What is allowed is what the profiles of containerd
-//! (`contrib/seccomp/seccomp_default.go`) and Docker allow: system calls
-//! that reach beyond the container are tied to the capability the kernel
-//! asks for as well, so a container that got the capability can use it.
+//! Nothing is allowed that not both the profile of containerd
+//! (`contrib/seccomp/seccomp_default.go`) and the one of Docker
+//! (`seccomp/default.json` of `moby/profiles`) allow: system calls that
+//! reach beyond the container are tied to the capability the kernel asks
+//! for as well, so a container that got the capability can use it.
 //!
 //! A name the architecture or libseccomp does not know is ignored by the
 //! OCI runtimes, so one list serves all computers.
@@ -82,7 +83,10 @@ const ALWAYS: &[&str] = &[
     // Network.
     "accept", "accept4", "bind", "connect", "getpeername", "getsockname", "getsockopt",
     "listen", "recv", "recvfrom", "recvmmsg", "recvmmsg_time64", "recvmsg", "send", "sendmmsg",
-    "sendmsg", "sendto", "setsockopt", "shutdown", "socketcall", "socketpair",
+    "sendmsg", "sendto", "setsockopt", "shutdown",
+    // The one call for all of the above of 32-bit programs. Its arguments
+    // are in memory, where a filter does not see them.
+    "socketcall",
     // The computer.
     "getrandom", "sysinfo", "uname",
     // Of single architectures.
@@ -109,6 +113,9 @@ const WITH_CAPABILITY: &[(&str, &[&str])] = &[
             "fspick",
             "listmount",
             "lookup_dcookie",
+            "lsm_get_self_attr",
+            "lsm_list_modules",
+            "lsm_set_self_attr",
             "mount",
             "mount_setattr",
             "move_mount",
@@ -168,21 +175,38 @@ const PERSONALITIES: [u64; 5] = [0x0, 0x0008, 0x2_0000, 0x2_0008, 0xffff_ffff];
 /// `CLONE_NEWNS`, `NEWCGROUP`, `NEWUTS`, `NEWIPC`, `NEWUSER`, `NEWPID` and
 /// `NEWNET`.
 const NEW_NAMESPACES: u64 = 0x7e02_0000;
-const AF_VSOCK: u64 = 40;
+
+/// The address families a socket may have (`AF_*`), one by one, so that a
+/// new one is not allowed by itself. The ones to the cryptography of the
+/// kernel (`AF_ALG`, 38) and between a virtual machine and the computer it
+/// is on (`AF_VSOCK`, 40) are not among them, nor old ones such as IPX and
+/// AppleTalk, which Docker leaves out.
+#[rustfmt::skip]
+const SOCKETS: [u64; 31] = [
+    1, 2, 7, 8, 9, 10, 13, 14, 15, 16, 17, 18, 21, 22, 24, 26, 27, 28, 29, 30, 31, 32, 33, 35, 36,
+    39, 41, 42, 43, 44, 45,
+];
+
+/// The families that can make a pair of sockets: `AF_UNIX` and `AF_TIPC`.
+const SOCKET_PAIRS: [u64; 2] = [1, 30];
+
 const ENOSYS: u32 = 38;
 
 /// The profile for a container with `capabilities`.
 pub(crate) fn default_profile(capabilities: &[String]) -> OciSeccomp {
     let has = |capability: &str| capabilities.iter().any(|c| c == capability);
     let mut syscalls = vec![allow(ALWAYS, None)];
-    // Not the socket between a virtual machine and the computer it is on.
-    syscalls.push(allow(
-        &["socket"],
-        Some(argument(0, AF_VSOCK, 0, "SCMP_CMP_NE")),
-    ));
-    for value in PERSONALITIES {
-        let condition = argument(0, value, 0, "SCMP_CMP_EQ");
-        syscalls.push(allow(&["personality"], Some(condition)));
+    // Rules for one call are joined with "or", so each names one value.
+    let single: [(&str, &[u64]); 3] = [
+        ("socket", &SOCKETS),
+        ("socketpair", &SOCKET_PAIRS),
+        ("personality", &PERSONALITIES),
+    ];
+    for (name, values) in single {
+        for value in values {
+            let condition = argument(0, *value, 0, "SCMP_CMP_EQ");
+            syscalls.push(allow(&[name], Some(condition)));
+        }
     }
     for (capability, names) in WITH_CAPABILITY {
         if has(capability) {
@@ -365,6 +389,38 @@ mod tests {
         let profile = default_profile(&caps(&["CAP_SYS_ADMIN"]));
         assert!(allowed(&profile, "clone") && allowed(&profile, "clone3"));
         assert_eq!(rules(&profile, "clone3").len(), 1);
+    }
+
+    /// The address families that containerd and Docker both allow. The ones
+    /// between a virtual machine and its computer (`AF_VSOCK`, 40) and to
+    /// the cryptography of the kernel (`AF_ALG`, 38) are not among them.
+    #[test]
+    fn a_socket_has_one_of_the_ordinary_families() {
+        let profile = default_profile(&caps(&["CAP_NET_ADMIN", "CAP_NET_RAW"]));
+        let families = |name: &str| {
+            let rules = rules(&profile, name);
+            let values = rules.iter().map(|rule| {
+                assert_eq!(
+                    (rule.action.as_str(), rule.args.len()),
+                    ("SCMP_ACT_ALLOW", 1)
+                );
+                // The rules for one call are joined with "or", so each of
+                // them has to name what it allows.
+                let condition = &rule.args[0];
+                assert_eq!((condition.index, condition.op.as_str()), (0, "SCMP_CMP_EQ"));
+                condition.value
+            });
+            values.collect::<Vec<u64>>()
+        };
+        let sockets = families("socket");
+        // Unix, IPv4, IPv6, netlink, packets, CAN, TIPC, Bluetooth, XDP.
+        for family in [1, 2, 10, 16, 17, 29, 30, 31, 44] {
+            assert!(sockets.contains(&family), "{family}");
+        }
+        for family in [0, 3, 38, 40, 46, 255] {
+            assert!(!sockets.contains(&family), "{family}");
+        }
+        assert_eq!(families("socketpair"), [1, 30]);
     }
 
     #[test]

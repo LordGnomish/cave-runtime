@@ -778,6 +778,74 @@ async fn a_redirect_to_another_server_takes_no_token_along() {
     );
 }
 
+/// The other server may ask who is there. It is not the registry, so it is
+/// not told, neither directly nor through a token service of its own.
+#[tokio::test]
+async fn only_the_registry_is_told_who_asks() {
+    let account = AuthScheme::Basic {
+        username: "reader".into(),
+        password: "example".into(),
+    };
+    let known = account.authorization_header();
+    for access in [
+        Access::Basic {
+            authorization: known.clone().unwrap(),
+        },
+        Access::Token {
+            account: known,
+            without_scope: false,
+        },
+    ] {
+        let registry = registry_with_image().await;
+        let storage = TestRegistry::start().await;
+        storage.put_blob(REPOSITORY, LAYER);
+        storage.put_blob(REPOSITORY, config_for(&here()).to_string().as_bytes());
+        storage.set_access(access);
+        registry.redirect_blobs_to(&storage);
+        let cache = tempfile::tempdir().unwrap();
+        let client = RegistryClient::new(cache.path().to_path_buf());
+        let reference = registry.reference(REPOSITORY, "v1");
+
+        let why = message(client.pull_image_as(&reference, &account).await);
+
+        assert!(why.contains("401"), "{why}");
+        let seen = storage.seen();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0].authorization, None);
+    }
+}
+
+/// User name and password go to the token service, so the way there has to
+/// be a safe one.
+#[tokio::test]
+async fn a_token_service_without_https_is_not_asked() {
+    let registry = registry_with_image().await;
+    registry.set_access(Access::Token {
+        account: None,
+        without_scope: false,
+    });
+    registry.set_token_service("http://192.0.2.1/token");
+    let cache = tempfile::tempdir().unwrap();
+
+    let why = message(pull(&registry, cache.path()).await);
+
+    assert!(why.contains("without HTTPS"), "{why}");
+}
+
+/// Two servers that send each other the client do not keep it.
+#[tokio::test]
+async fn redirects_come_to_an_end() {
+    let registry = registry_with_image().await;
+    registry.redirect_blobs_to(&registry);
+    let cache = tempfile::tempdir().unwrap();
+
+    let why = message(pull(&registry, cache.path()).await);
+
+    assert!(why.contains("too many redirects"), "{why}");
+    let asked = registry.seen_below(&format!("/v2/{REPOSITORY}/blobs/"));
+    assert!(asked.len() < 10, "{}", asked.len());
+}
+
 /// The credentials that are stored for a registry are used for a pull from
 /// it, and a pull from another registry does not see them.
 #[tokio::test]

@@ -110,6 +110,42 @@ impl Layer {
         )
     }
 
+    /// An entry whose name and link name are in the archive as they are
+    /// given: `tar` leaves out a `/` at the start.
+    fn named(
+        mut self,
+        name: &str,
+        kind: tar::EntryType,
+        mode: u32,
+        data: &[u8],
+        link: &str,
+    ) -> Self {
+        let mut header = tar::Header::new_ustar();
+        header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+        header.as_old_mut().linkname[..link.len()].copy_from_slice(link.as_bytes());
+        header.set_entry_type(kind);
+        header.set_mode(mode);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_mtime(1_700_000_000);
+        header.set_size(data.len() as u64);
+        header.set_cksum();
+        self.0.append(&header, data).unwrap();
+        self
+    }
+
+    pub fn file_named(self, name: &str, content: &[u8]) -> Self {
+        self.named(name, tar::EntryType::Regular, 0o644, content, "")
+    }
+
+    pub fn dir_named(self, name: &str, mode: u32) -> Self {
+        self.named(name, tar::EntryType::Directory, mode, b"", "")
+    }
+
+    pub fn link_named(self, name: &str, target: &str) -> Self {
+        self.named(name, tar::EntryType::Link, 0o644, b"", target)
+    }
+
     /// The archive.
     pub fn tar(self) -> Vec<u8> {
         self.0.into_inner().unwrap()

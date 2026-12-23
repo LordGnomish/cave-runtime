@@ -340,7 +340,8 @@ impl ImageReference {
     pub fn parse_checked(reference: &str) -> CriResult<Self> {
         let refuse = |why: &str| {
             Err(CriError::Image(format!(
-                "{reference:?} is not an image reference: {why}"
+                "{:?} is not an image reference: {why}",
+                without_user(reference)
             )))
         };
         if reference.matches('@').count() > 1 {
@@ -392,30 +393,16 @@ impl ImageReference {
             (ref_without_digest, None)
         };
 
-        let (registry, repository) = if ref_without_tag.contains('/') {
-            let first_slash = ref_without_tag.find('/').unwrap();
-            let maybe_registry = &ref_without_tag[..first_slash];
-            if maybe_registry.contains('.')
-                || maybe_registry.contains(':')
-                || maybe_registry == "localhost"
-            {
-                (
-                    maybe_registry.to_string(),
-                    ref_without_tag[first_slash + 1..].to_string(),
-                )
-            } else {
-                ("docker.io".to_string(), ref_without_tag.to_string())
-            }
-        } else {
-            (
-                "docker.io".to_string(),
-                format!("library/{}", ref_without_tag),
-            )
+        let (registry, name) = match ref_without_tag.split_once('/') {
+            Some((host, name)) if host.contains(['.', ':']) || host == "localhost" => (host, name),
+            _ => ("docker.io", ref_without_tag),
         };
-
+        // The official images of Docker Hub have no owner in their name, with
+        // and without the host (distribution `reference/normalize.go`).
+        let official = matches!(registry, "docker.io" | "index.docker.io") && !name.contains('/');
         Self {
-            registry,
-            repository,
+            registry: registry.to_string(),
+            repository: format!("{}{name}", if official { "library/" } else { "" }),
             tag,
             digest,
         }
@@ -430,6 +417,22 @@ impl ImageReference {
             s.push_str(&format!("@{}", digest));
         }
         s
+    }
+}
+
+/// `reference` for a message. In the address of a web page a user can stand
+/// before an `@`, with a password. Before the one of a digest stands a name.
+fn without_user(reference: &str) -> String {
+    let digest = reference
+        .rfind('@')
+        .filter(|at| {
+            let algorithm = reference[at + 1..].split(':').next();
+            matches!(algorithm, Some("sha256" | "sha384" | "sha512"))
+        })
+        .unwrap_or(reference.len());
+    match reference[..digest].rfind('@') {
+        Some(at) => format!("...{}", &reference[at..]),
+        None => reference.to_string(),
     }
 }
 
@@ -974,6 +977,27 @@ mod tests {
         assert_eq!(r.full_reference(), "docker.io/library/nginx@sha256:abc");
     }
 
+    /// distribution `reference/normalize.go`: on Docker Hub a name without
+    /// an owner is one of the official images, with and without the host.
+    #[test]
+    fn a_short_name_on_docker_hub_is_an_official_image() {
+        for (reference, name) in [
+            ("busybox", "docker.io/library/busybox"),
+            ("docker.io/busybox", "docker.io/library/busybox"),
+            ("docker.io/busybox:1.36", "docker.io/library/busybox:1.36"),
+            ("index.docker.io/busybox", "index.docker.io/library/busybox"),
+            ("docker.io/library/busybox", "docker.io/library/busybox"),
+            ("docker.io/example/busybox", "docker.io/example/busybox"),
+            // Every other registry has the names it has.
+            ("quay.io/busybox", "quay.io/busybox"),
+            ("localhost:5000/busybox", "localhost:5000/busybox"),
+        ] {
+            let parsed = ImageReference::parse_checked(reference).unwrap();
+            assert_eq!(parsed.full_reference(), name, "{reference}");
+        }
+        assert!(ImageReference::parse_checked("docker.io/").is_err());
+    }
+
     // --- references from outside ---
 
     #[test]
@@ -1056,6 +1080,46 @@ mod tests {
                 }
                 other => panic!("{reference:?} must be refused, got {other:?}"),
             }
+        }
+    }
+
+    /// A reference is no address of a web page with a user in front of it. If
+    /// somebody writes one, it is not repeated.
+    #[test]
+    fn a_user_in_a_reference_is_not_repeated() {
+        let hex = "0123456789abcdef".repeat(4);
+        for (reference, shown) in [
+            (
+                "alice:word@registry.example.com/a",
+                "...@registry.example.com/a",
+            ),
+            (
+                "alice:word@registry.example.com:5000",
+                "...@registry.example.com:5000",
+            ),
+            (
+                "https://alice:word@registry.example.com/a",
+                "...@registry.example.com/a",
+            ),
+            (
+                &format!("alice:word@registry.example.com/a@sha256:{hex}"),
+                &format!("...@registry.example.com/a@sha256:{hex}"),
+            ),
+            (
+                "alice:wo@rd@registry.example.com/a",
+                "...@registry.example.com/a",
+            ),
+            // Nothing is hidden where nobody is named.
+            ("registry.example.com/A", "registry.example.com/A"),
+            ("a@sha256:abc", "a@sha256:abc"),
+        ] {
+            let why = ImageReference::parse_checked(reference)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                why.contains(&format!("{shown:?} is not an image reference")),
+                "{why}"
+            );
         }
     }
 

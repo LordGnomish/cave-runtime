@@ -20,6 +20,7 @@ use cave_cri::routes::CriState;
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use tokio::task::JoinHandle;
 use world::World;
 
 /// The HTTP interface in front of the engine of a [`World`].
@@ -27,7 +28,7 @@ struct Server {
     url: String,
     client: reqwest::Client,
     state: Arc<CriState>,
-    task: tokio::task::JoinHandle<()>,
+    task: JoinHandle<()>,
     // Dropped last: it looks whether anything is left.
     world: World,
 }
@@ -75,10 +76,15 @@ impl Server {
 
     /// Create a container that runs `script`, and return the path to it.
     async fn create(&self, script: &str) -> (String, Value) {
+        self.create_with(script, json!({})).await
+    }
+
+    /// The same with the environment `env`.
+    async fn create_with(&self, script: &str, env: Value) -> (String, Value) {
         let request = json!({
             "spec": {
                 "name": "c", "image": "test.example/shell", "command": [], "args": [script],
-                "env": {}, "mounts": [], "resources": {}, "labels": {}, "working_dir": null,
+                "env": env, "mounts": [], "resources": {}, "labels": {}, "working_dir": null,
                 "user": null, "hostname": null, "network_mode": "Bridge", "restart_policy": "Never"
             },
             "cgroup_parent": self.world.request("").cgroup_parent
@@ -149,6 +155,70 @@ async fn test_container_start() {
     assert_eq!(last.as_array().unwrap().len(), 1);
     // A second start is a conflict, not a second run.
     assert_eq!(server.post(&format!("{path}/start"), None).await.0, 409);
+}
+
+/// A log can be larger than what one wants to have in memory for everybody
+/// who reads it: it is sent while it is read.
+#[tokio::test]
+async fn a_long_log_is_sent_while_it_is_read() {
+    use cave_cri::log_v2::{LogWriter, Stream};
+    const LINES: usize = 20_000;
+    let Some(server) = Server::new("a_long_log_is_sent_while_it_is_read").await else {
+        return;
+    };
+    let (path, container) = server.create("exit 0").await;
+    let log = std::path::Path::new(container["log_path"].as_str().unwrap());
+    let mut writer = LogWriter::open(log, &Default::default()).unwrap();
+    let numbers: String = (0..LINES).map(|n| format!("{n}\n")).collect();
+    writer.write(Stream::Stdout, numbers.as_bytes());
+    writer.write(Stream::Stderr, b"no ");
+    writer.write(Stream::Stderr, b"end");
+
+    for (query, first, count) in [
+        ("", 0, LINES + 1),
+        ("?format=cri", 0, LINES + 2),
+        ("?tail=9", LINES - 7, 8),
+        ("?format=cri&tail=9", LINES - 7, 9),
+        // Five digits and the end of a line are six bytes.
+        ("?tail=9&limit_bytes=12", LINES - 7, 2),
+    ] {
+        let url = format!("{}{path}/logs{query}", server.url);
+        let answer = server.client.get(url).send().await.unwrap();
+        assert_eq!(answer.status(), 200);
+        assert_eq!(answer.headers()["content-type"], "application/json");
+        // Nobody knows its length before it is read.
+        assert_eq!(answer.content_length(), None, "{query}");
+        let entries: Vec<Value> = answer.json().await.unwrap();
+        assert_eq!(entries.len(), count, "{query}");
+        assert_eq!(entries[0]["message"], first.to_string());
+        assert_eq!(entries[0]["stream"], "stdout");
+        assert!(entries[0]["timestamp"].is_string());
+        let last = entries.last().unwrap();
+        match query {
+            "?tail=9&limit_bytes=12" => assert_eq!(last["message"], "19994"),
+            _ if query.contains("cri") => {
+                assert_eq!(
+                    (&last["message"], &last["tag"]),
+                    (&json!("end"), &json!("P"))
+                );
+            }
+            _ => assert_eq!(last["message"], "no end"),
+        }
+    }
+    let (status, nothing) = server
+        .get(&format!("{path}/logs?until_time=2020-01-01T00:00:00Z"))
+        .await;
+    assert_eq!((status, nothing), (200, json!([])));
+    // What cannot be read has a status that says so.
+    let elsewhere = server.world.dir.join("elsewhere.log");
+    std::fs::rename(log, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, log).unwrap();
+    let (status, why) = server.get(&format!("{path}/logs?tail=1")).await;
+    assert!(status >= 400, "{status}");
+    assert!(
+        why.as_str().unwrap().ends_with("it is no ordinary file"),
+        "{why}"
+    );
 }
 
 #[tokio::test]
@@ -273,6 +343,181 @@ async fn what_is_not_there_yet_is_an_error() {
     assert_eq!(by_kind("NetworkReady")["status"], false);
 }
 
+/// The interface alone, for what needs no container and so no root.
+async fn interface(dir: &std::path::Path) -> (String, reqwest::Client, JoinHandle<()>) {
+    let engine = cave_cri::runtime::ContainerEngine::new(world::options(dir));
+    let state = Arc::new(CriState::new(engine, dir.join("images")));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api/cri", listener.local_addr().unwrap());
+    let router = cave_cri::router(state);
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    (url, client, task)
+}
+
+/// Not for everybody who may look at containers and registries.
+const SECRET: &str = "a word for one";
+
+/// Credentials go in and are used. An answer says for whom they are.
+#[tokio::test]
+async fn an_answer_has_no_password_that_was_put_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, client, task) = interface(dir.path()).await;
+    for (credentials, name) in [
+        (
+            json!({"scheme": "Basic", "username": "alice", "password": SECRET}),
+            json!("alice"),
+        ),
+        (
+            json!({
+                "scheme": "Oauth2", "username": "alice", "password": SECRET, "scope": "",
+                "token_url": "https://auth.example.com/token", "service": "registry.example.com"
+            }),
+            json!("alice"),
+        ),
+        (json!({"scheme": "Bearer", "token": SECRET}), Value::Null),
+        (
+            json!({"scheme": "GcpGcr", "access_token": SECRET}),
+            Value::Null,
+        ),
+        (
+            json!({"scheme": "AzureAcr", "aad_access_token": SECRET, "tenant": "example"}),
+            Value::Null,
+        ),
+        (
+            json!({
+                "scheme": "AwsEcr", "access_key_id": "example", "secret_access_key": SECRET,
+                "region": "eu-central-1"
+            }),
+            Value::Null,
+        ),
+    ] {
+        let mut request = credentials.clone();
+        request["registry"] = json!("registry.example.com");
+        let stored = client.post(format!("{url}/auth/credentials"));
+        let stored = stored.json(&request).send().await.unwrap();
+        assert_eq!(stored.status(), 204);
+        let answer = client.get(format!("{url}/auth/credentials/registry.example.com"));
+        let answer: Value = answer.send().await.unwrap().json().await.unwrap();
+        let expected = json!({
+            "registry": "registry.example.com", "scheme": credentials["scheme"], "username": name
+        });
+        assert_eq!(answer, expected);
+    }
+    // As before: what would be tried where nothing is stored.
+    let answer = client.get(format!("{url}/auth/credentials/docker.io"));
+    let answer: Value = answer.send().await.unwrap().json().await.unwrap();
+    assert_eq!(
+        (&answer["scheme"], &answer["username"]),
+        (&json!("Oauth2"), &Value::Null)
+    );
+    task.abort();
+}
+
+/// Whoever sends something wrong is told where it is and what is expected.
+/// What was there is not repeated: it could be in the wrong place.
+#[tokio::test]
+async fn an_answer_does_not_repeat_what_is_wrong() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, client, task) = interface(dir.path()).await;
+    let credentials = "/auth/credentials";
+    let exec = format!("/containers/{}/exec", uuid::Uuid::nil());
+    let account = |password: Value| {
+        json!({
+            "registry": "registry.example.com", "scheme": "Basic", "username": "alice",
+            "password": password
+        })
+    };
+    for (path, body, help) in [
+        (credentials, account(json!(4711)), "expected a string"),
+        (credentials, account(json!([SECRET])), "expected a string"),
+        (
+            credentials,
+            json!({"registry": "r", "scheme": SECRET}),
+            "`Basic`",
+        ),
+        (credentials, json!(SECRET), "expected"),
+        // The value looks like the end of the message.
+        (
+            credentials,
+            json!(format!("x\", expected {SECRET}")),
+            "expected",
+        ),
+        (
+            "/containers",
+            json!({"spec": {"env": {"PIN": 4711}}}),
+            "spec.env.PIN",
+        ),
+        ("/containers", json!({"spec": {"env": SECRET}}), "spec.env"),
+        (
+            &exec,
+            json!({"command": ["true"], "env": {"PIN": 4711}}),
+            "env.PIN",
+        ),
+        (
+            "/images/pull",
+            json!({"reference": format!("alice:{SECRET}@registry.example.com/app")}),
+            "registry.example.com/app",
+        ),
+    ] {
+        let answer = client.post(format!("{url}{path}")).json(&body).send();
+        let answer = answer.await.unwrap();
+        assert!(
+            answer.status().is_client_error(),
+            "{path}: {}",
+            answer.status()
+        );
+        let text = answer.text().await.unwrap();
+        assert!(!text.contains(SECRET) && !text.contains("4711"), "{text}");
+        assert!(text.contains(help), "{text}");
+    }
+    task.abort();
+}
+
+/// Kubernetes puts secrets into the environment of a container. The program
+/// in it needs them, and nobody who looks at the container from outside.
+#[tokio::test]
+async fn the_values_of_an_environment_are_not_shown() {
+    let Some(server) = Server::new("the_values_of_an_environment_are_not_shown").await else {
+        return;
+    };
+    let env = json!({"PASSWORD": SECRET, "EMPTY": ""});
+    let script = "echo its length is ${#PASSWORD}; exec sleep 1000";
+    let (path, created) = server.create_with(script, env).await;
+    let hidden = json!({"PASSWORD": "(not shown)", "EMPTY": "(not shown)"});
+    assert_eq!(created["spec"]["env"], hidden);
+    server.post(&format!("{path}/start"), None).await;
+    let id = created["id"].as_str().unwrap().parse().unwrap();
+    server
+        .world
+        .until_line(id, &format!("its length is {}", SECRET.len()))
+        .await;
+
+    let labels = Some(json!({"labels": {"a": "b"}}));
+    let (status, updated) = server.call(Method::PUT, &path, labels).await;
+    assert_eq!((status, &updated["spec"]["env"]), (200, &hidden));
+    assert_eq!(server.get(&path).await.1["spec"]["env"], hidden);
+    assert_eq!(server.get("/containers").await.1[0]["spec"]["env"], hidden);
+    for path in [
+        "/events",
+        "/status",
+        "/stats",
+        "/metrics",
+        "/images",
+        "/stats/containers",
+        &format!("{path}/stats"),
+        &format!("{path}/processes"),
+        &format!("{path}/logs"),
+    ] {
+        let (status, answer) = server.get(path).await;
+        assert_eq!(status, 200, "{path}: {answer}");
+        assert!(!answer.to_string().contains(SECRET), "{path}: {answer}");
+    }
+    // The engine itself still knows them: a command gets them as well.
+    let engine = server.world.engine();
+    assert_eq!(engine.state(id).await.unwrap().spec.env["PASSWORD"], SECRET);
+}
+
 /// Without root or an OCI runtime the interface answers, and says so.
 #[tokio::test]
 async fn the_status_says_why_no_container_can_run() {
@@ -282,13 +527,7 @@ async fn the_status_says_why_no_container_can_run() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let engine = cave_cri::runtime::ContainerEngine::new(world::options(dir.path()));
-    let state = Arc::new(CriState::new(engine, dir.path().join("images")));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/api/cri", listener.local_addr().unwrap());
-    let router = cave_cri::router(state);
-    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let (url, client, task) = interface(dir.path()).await;
     let status = client.get(format!("{url}/status")).send().await.unwrap();
     let status: Value = status.json().await.unwrap();
     let ready = &status["conditions"][0];

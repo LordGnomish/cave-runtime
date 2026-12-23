@@ -21,13 +21,15 @@ flate2 = "1"
 tar = "0.4"
 xattr = "1"
 zstd = "0.13"
-rustix = { version = "1", features = ["net", "process"] }
+rustix = { version = "1", features = ["fs", "net", "process"] }
 thiserror = "1"
 dashmap = "6"
 async-trait = "0.1"
+# An answer that is sent while it is made (`axum::body::Body::from_stream`).
+futures-util = { version = "0.3", default-features = false }
 
 [dev-dependencies]
-futures-util = { version = "0.3", default-features = false }
+rustix = { version = "1", features = ["net"] }
 hex = "0.4"
 proptest = "1"
 tempfile = "3"

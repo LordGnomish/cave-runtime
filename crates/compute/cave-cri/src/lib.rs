@@ -76,6 +76,7 @@ pub mod content;
 pub mod criu;
 pub mod diff;
 pub mod error;
+mod files;
 pub mod health;
 mod image_user;
 pub mod introspection;

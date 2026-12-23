@@ -37,7 +37,7 @@ use crate::cgroup::CgroupPaths;
 use crate::error::{CriError, CriResult};
 use crate::image_user;
 use crate::layers::LayerStore;
-use crate::log_v2::{self, CriLogEntry, LogOptions};
+use crate::log_v2::{self, CriLogEntry, LogOptions, LogReader};
 use crate::models::*;
 use crate::monitor::{
     self, files, read_json, write_json, write_json_synced, ExecConfig, ExitRecord, MonitorConfig,
@@ -73,6 +73,11 @@ const CREATION: Duration = Duration::from_secs(120);
 /// How long the end of a container may take after it was killed. Only the
 /// kernel can hold it up, for example while a disk does not answer.
 const DEATH: Duration = Duration::from_secs(60);
+/// How long the monitor of a container that has ended may take to write down
+/// everything about it before somebody who asks gets an answer without that.
+/// Processes that are left behind and could still write something are given
+/// up earlier.
+const LAST_OUTPUT: Duration = Duration::from_secs(5);
 /// How much of each output of a command is kept, the limit of the other
 /// implementations of the CRI.
 const MAX_EXEC_OUTPUT: usize = 16 * 1024 * 1024;
@@ -141,6 +146,37 @@ struct Record {
     /// What asks it to end, as its image wants it.
     stop_signal: i32,
     boot: String,
+}
+
+/// A log that is being read ([`ContainerEngine::log_stream`]). Whoever does
+/// not want more of it drops it.
+pub struct LogStream {
+    reader: Option<LogReader>,
+    ended: bool,
+}
+
+impl LogStream {
+    /// The next entries, at least one, or `None` at the end.
+    pub async fn next(&mut self) -> CriResult<Option<Vec<CriLogEntry>>> {
+        while !self.ended {
+            let Some(mut reader) = self.reader.take() else {
+                let why = "the log cannot be read on: the last reading was broken off";
+                return Err(CriError::Runtime(why.into()));
+            };
+            let (reader, part) = blocking(move || {
+                let part = reader.next().transpose()?;
+                Ok((reader, part))
+            })
+            .await?;
+            self.reader = Some(reader);
+            match part {
+                Some(entries) if entries.is_empty() => {}
+                Some(entries) => return Ok(Some(entries)),
+                None => self.ended = true,
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// Run `work`, which waits for files or the kernel, where that holds up
@@ -321,11 +357,23 @@ impl ContainerEngine {
         Ok(pids.into_iter().filter_map(process).collect())
     }
 
-    /// What a container wrote, also after its end.
+    /// What a container wrote, also after its end. This is for as much as
+    /// one has in memory at once; more is an error.
     pub async fn logs(&self, id: Uuid, options: &LogOptions) -> CriResult<Vec<CriLogEntry>> {
         self.0.ready().await?;
         let (path, options) = (self.0.record(id)?.log_path, options.clone());
         blocking(move || log_v2::read_logs(&path, &options)).await
+    }
+
+    /// The same a part at a time, for logs of any size.
+    pub async fn log_stream(&self, id: Uuid, options: &LogOptions) -> CriResult<LogStream> {
+        self.0.ready().await?;
+        let (path, options) = (self.0.record(id)?.log_path, options.clone());
+        let reader = blocking(move || LogReader::open(&path, &options)).await?;
+        Ok(LogStream {
+            reader: Some(reader),
+            ended: false,
+        })
     }
 
     /// Change the limits and labels of a container. A limit that is not
@@ -683,17 +731,28 @@ impl Engine {
             // It ended while it was looked at.
         }
         // The monitor is writing down how it ended.
+        let begin = Instant::now();
         loop {
             // In this order: it writes the file and then ends.
             let lives = monitor_lives(&dir);
-            let end = read_json::<ExitRecord>(&dir.join(files::EXIT))?;
-            if end.is_some() || !lives {
-                let nobody_saw = end.is_none();
+            if let Some(end) = read_json::<ExitRecord>(&dir.join(files::EXIT))? {
+                container.end(Some(end));
+                return Ok(container);
+            }
+            let end = read_json::<ExitRecord>(&dir.join(files::ENDED));
+            let end = end.ok().flatten();
+            let since = end.as_ref().map(|end| Utc::now() - end.finished_at);
+            let since = since.and_then(|since| since.to_std().ok());
+            let late = begin.elapsed().max(since.unwrap_or_default()) > LAST_OUTPUT;
+            if late || !lives {
+                let message = match (&end, lives) {
+                    (Some(_), true) => "its last output is not yet in its log",
+                    (Some(_), false) => "its last output is lost: its monitor ended before",
+                    (None, true) => "its monitor has not yet said how it ended",
+                    (None, false) => "unknown: its monitor ended before it",
+                };
                 container.end(end);
-                if nobody_saw {
-                    let unknown = "unknown: its monitor ended before it";
-                    container.message = Some(unknown.into());
-                }
+                container.message = Some(message.into());
                 return Ok(container);
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -719,21 +778,22 @@ impl Engine {
     }
 
     async fn wait(&self, ready: &Ready, id: Uuid) -> CriResult<Container> {
-        let exit = self.dir(id).join(files::EXIT);
+        let dir = self.dir(id);
         let mut looked: Option<Instant> = None;
         loop {
-            // The file is there soon after the end, as long as somebody is
-            // there to write it. The OCI runtime is only asked otherwise:
+            // One of the files is there soon after the end, as long as somebody
+            // is there to write it. The OCI runtime is only asked otherwise:
             // that is a new process every time.
+            let ended = dir.join(files::ENDED).exists() || dir.join(files::EXIT).exists();
             let often = Duration::from_millis(500);
             let is_time = looked.is_none_or(|at| at.elapsed() > often);
-            if is_time && !exit.exists() && monitor_lives(&self.dir(id)) {
-                looked = Some(Instant::now());
-            } else if is_time || exit.exists() {
+            if ended || (is_time && !monitor_lives(&dir)) {
                 let container = self.look(ready, &self.record(id)?, None).await?;
                 if container.status == ContainerStatus::Stopped {
                     return Ok(container);
                 }
+            }
+            if is_time {
                 looked = Some(Instant::now());
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1111,9 +1171,7 @@ fn exec_process(dir: &Path, record: &Record, request: &ExecRequest) -> CriResult
     };
     process.args = request.command.clone();
     for (name, value) in &request.env {
-        if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
-            return refuse(format!("{name:?} cannot be an environment variable"));
-        }
+        names::variable(name, value)?;
         let start = format!("{name}=");
         process.env.retain(|entry| !entry.starts_with(&start));
         process.env.push(format!("{start}{value}"));
@@ -1483,7 +1541,8 @@ mod tests {
         for (name, value) in [("", "x"), ("A=B", "x"), ("A\0", "x"), ("A", "\0")] {
             let mut command = request(&["id"]);
             command.env.insert(name.into(), value.into());
-            refused(&record, command);
+            let why = refused(&record, command);
+            assert!(why.contains("environment") && !why.contains('B'), "{why}");
         }
         for folder in ["relative", "/a\0b"] {
             let mut command = request(&["id"]);

@@ -4,21 +4,22 @@
 //!
 //! 42 endpoints — 100% parity with containerd CRI.
 
-use crate::error::CriError;
+use crate::error::{CriError, CriResult};
+use crate::log_v2::{CriLogEntry, LogOptions, Stitcher};
 use crate::models::*;
 use crate::registry::RegistryClient;
-use crate::runtime::{ContainerEngine, ContainerRequest};
+use crate::runtime::{ContainerEngine, ContainerRequest, LogStream};
 use crate::runtime_handler::{RuntimeHandler, RuntimeHandlerRegistry};
 use crate::store::{ImageStore, SandboxStore, SnapshotStore};
 use axum::{
-    extract::{Path, Query, State},
+    extract::{FromRequest, Path, Query, Request, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
 };
 use dashmap::DashMap;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -70,6 +71,42 @@ fn refusal(error: CriError) -> Refusal {
         _ => StatusCode::BAD_REQUEST,
     };
     (status, error.to_string())
+}
+
+/// The body of a request that can have secrets in it. If it is not what is
+/// expected, the answer says where that is and what is expected, and does
+/// not repeat what was there: it could be a secret in the wrong place.
+struct Private<T>(T);
+
+impl<S: Send + Sync, T: serde::de::DeserializeOwned> FromRequest<S> for Private<T> {
+    type Rejection = Refusal;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Refusal> {
+        let body = Json::<T>::from_request(request, state).await;
+        body.map(|Json(body)| Self(body))
+            .map_err(|e| (e.status(), without_value(&e.body_text())))
+    }
+}
+
+/// A message of serde about a wrong value, such as "invalid type: integer
+/// `5`, expected a string at line 1 column 9", without the value.
+fn without_value(message: &str) -> String {
+    match message.rsplit_once(", expected") {
+        Some((found, expected)) => {
+            let found = found.split(['`', '"']).next().unwrap_or("").trim_end();
+            format!("{found}, expected{expected}")
+        }
+        None => message.to_string(),
+    }
+}
+
+/// A container as it is shown to others. The values of its environment are
+/// left out: that is where Kubernetes puts secrets.
+fn shown(mut container: Container) -> Container {
+    for value in container.spec.env.values_mut() {
+        *value = "(not shown)".into();
+    }
+    container
 }
 
 pub fn create_router(state: Arc<CriState>) -> Router {
@@ -373,17 +410,30 @@ struct SetCredentialReq {
 
 async fn set_credential(
     State(state): State<Arc<CriState>>,
-    Json(req): Json<SetCredentialReq>,
+    Private(req): Private<SetCredentialReq>,
 ) -> StatusCode {
     state.credentials.set(&req.registry, req.scheme);
     StatusCode::NO_CONTENT
 }
 
+/// What there is to say about credentials: for whom they are.
+#[derive(Serialize)]
+struct CredentialInfo {
+    registry: String,
+    scheme: &'static str,
+    username: Option<String>,
+}
+
 async fn get_credential(
     State(state): State<Arc<CriState>>,
     Path(registry): Path<String>,
-) -> Json<crate::auth::AuthScheme> {
-    Json(state.credentials.get(&registry))
+) -> Json<CredentialInfo> {
+    let credentials = state.credentials.get(&registry);
+    Json(CredentialInfo {
+        registry,
+        scheme: credentials.name(),
+        username: credentials.username().map(str::to_string),
+    })
 }
 
 async fn delete_credential(
@@ -521,12 +571,13 @@ async fn get_metrics(State(state): State<Arc<CriState>>) -> Response {
 async fn list_containers(
     State(state): State<Arc<CriState>>,
 ) -> Result<Json<Vec<Container>>, Refusal> {
-    state.engine.list().await.map(Json).map_err(refusal)
+    let containers = state.engine.list().await.map_err(refusal)?;
+    Ok(Json(containers.into_iter().map(shown).collect()))
 }
 
 async fn create_container(
     State(state): State<Arc<CriState>>,
-    Json(request): Json<ContainerRequest>,
+    Private(request): Private<ContainerRequest>,
 ) -> Result<(StatusCode, Json<Container>), Refusal> {
     // Before an image is pulled that nobody can use here.
     state.engine.check().await.map_err(refusal)?;
@@ -547,14 +598,15 @@ async fn create_container(
     let container = container.map_err(refusal)?;
     let id = container.id.to_string();
     emit_event(&state, "container.created", "container", &id).await;
-    Ok((StatusCode::CREATED, Json(container)))
+    Ok((StatusCode::CREATED, Json(shown(container))))
 }
 
 async fn inspect_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Container>, Refusal> {
-    state.engine.state(id).await.map(Json).map_err(refusal)
+    let container = state.engine.state(id).await;
+    container.map(shown).map(Json).map_err(refusal)
 }
 
 async fn update_container(
@@ -563,7 +615,7 @@ async fn update_container(
     Json(update): Json<ContainerUpdate>,
 ) -> Result<Json<Container>, Refusal> {
     let updated = state.engine.update(id, &update).await;
-    updated.map(Json).map_err(refusal)
+    updated.map(shown).map(Json).map_err(refusal)
 }
 
 async fn delete_container(
@@ -642,7 +694,7 @@ async fn unpause_container(
 async fn exec_in_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-    Json(req): Json<ExecRequest>,
+    Private(req): Private<ExecRequest>,
 ) -> Result<Json<ExecResult>, Refusal> {
     state.engine.exec(id, &req).await.map(Json).map_err(refusal)
 }
@@ -725,8 +777,8 @@ async fn restore_container(
 #[derive(Deserialize)]
 struct LogsQuery {
     tail: Option<usize>,
-    /// `cri` — return CRI tagged-line entries (with stream + tag) by reading
-    /// the container's log_path with the v2 reader. Default → JSON-line v1.
+    /// `cri` returns the entries as they are in the log, each with its tag.
+    /// Without it they are put together to lines.
     format: Option<String>,
     since_time: Option<chrono::DateTime<chrono::Utc>>,
     until_time: Option<chrono::DateTime<chrono::Utc>>,
@@ -738,32 +790,107 @@ async fn get_container_logs(
     Path(id): Path<Uuid>,
     Query(q): Query<LogsQuery>,
 ) -> Result<Response, Refusal> {
-    let options = crate::log_v2::LogOptions {
+    let options = LogOptions {
         tail_lines: q.tail,
         since_time: q.since_time,
         until_time: q.until_time,
         limit_bytes: q.limit_bytes,
         follow: false,
     };
-    let entries = state.engine.logs(id, &options).await.map_err(refusal)?;
-    if q.format.as_deref() == Some("cri") {
-        let entries = entries.into_iter().map(|e| {
-            serde_json::json!({
-                "timestamp": e.timestamp,
-                "stream": e.stream.as_str(),
-                "tag": e.tag.as_str(),
-                "message": e.message,
-            })
-        });
-        return Ok(Json(entries.collect::<Vec<_>>()).into_response());
-    }
-    let lines = crate::log_v2::stitch_partials(entries).into_iter();
-    let lines = lines.map(|e| ContainerLogEntry {
-        timestamp: e.timestamp,
-        stream: e.stream.as_str().into(),
-        message: e.message,
+    let log = state.engine.log_stream(id, &options).await;
+    let answer = LogAnswer {
+        log: log.map_err(refusal)?,
+        lines: match q.format.as_deref() {
+            Some("cri") => None,
+            _ => Some(Stitcher::up_to(LONGEST_LINE)),
+        },
+        begun: false,
+        ended: false,
+    };
+    let parts = futures_util::stream::try_unfold(answer, |mut answer| async move {
+        let part = answer.next().await?;
+        Ok::<_, CriError>(part.map(|part| (part, answer)))
     });
-    Ok(Json(lines.collect::<Vec<_>>()).into_response())
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    Ok((json, axum::body::Body::from_stream(parts)).into_response())
+}
+
+/// A line that is longer is answered in pieces, each like a line.
+const LONGEST_LINE: usize = 1024 * 1024;
+
+/// A log as a JSON array that is made while it is sent, so that its size
+/// does not matter.
+struct LogAnswer {
+    log: LogStream,
+    /// Puts entries together to lines, if lines are asked for.
+    lines: Option<Stitcher>,
+    begun: bool,
+    ended: bool,
+}
+
+/// An entry of a log as it is.
+#[derive(Serialize)]
+struct TaggedLogEntry {
+    timestamp: chrono::DateTime<chrono::Utc>,
+    stream: &'static str,
+    tag: &'static str,
+    message: String,
+}
+
+impl LogAnswer {
+    /// The next part of the answer, which is never an empty one.
+    async fn next(&mut self) -> CriResult<Option<Vec<u8>>> {
+        let mut part = Vec::new();
+        while part.is_empty() && !self.ended {
+            let entries = self.log.next().await?;
+            self.ended = entries.is_none();
+            let entries = entries.unwrap_or_default();
+            if let Some(stitcher) = &mut self.lines {
+                let mut lines = Vec::new();
+                for entry in entries {
+                    stitcher.add(entry, &mut lines);
+                }
+                if self.ended {
+                    lines.extend(stitcher.rest());
+                }
+                for line in lines {
+                    let line = ContainerLogEntry {
+                        timestamp: line.timestamp,
+                        stream: line.stream.as_str().into(),
+                        message: line.message,
+                    };
+                    self.add(&line, &mut part)?;
+                }
+            } else {
+                for CriLogEntry {
+                    timestamp,
+                    stream,
+                    tag,
+                    message,
+                } in entries
+                {
+                    let entry = TaggedLogEntry {
+                        timestamp,
+                        stream: stream.as_str(),
+                        tag: tag.as_str(),
+                        message,
+                    };
+                    self.add(&entry, &mut part)?;
+                }
+            }
+            if self.ended {
+                part.extend_from_slice(if self.begun { b"]" } else { b"[]" });
+            }
+        }
+        Ok(Some(part).filter(|part| !part.is_empty()))
+    }
+
+    /// Add an element of the array to `part`.
+    fn add(&mut self, element: &impl Serialize, part: &mut Vec<u8>) -> CriResult<()> {
+        part.push(if self.begun { b',' } else { b'[' });
+        self.begun = true;
+        serde_json::to_writer(part, element).map_err(|e| CriError::Io(e.into()))
+    }
 }
 
 async fn get_container_stats(

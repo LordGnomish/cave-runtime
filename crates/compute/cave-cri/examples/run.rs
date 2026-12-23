@@ -10,7 +10,8 @@
 //!
 //! It exits with the code of the container, like `docker run --rm`.
 
-use cave_cri::log_v2::{stitch_partials, LogOptions, Stream};
+use cave_cri::error::CriResult;
+use cave_cri::log_v2::{LogOptions, LogTag, Stream};
 use cave_cri::models::{ContainerSpec, NetworkMode, RestartPolicy};
 use cave_cri::registry::RegistryClient;
 use cave_cri::runtime::{ContainerEngine, EngineOptions};
@@ -50,19 +51,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         engine.wait(id).await
     };
     let ended = ended.await;
-    let entries = engine.logs(id, &LogOptions::default()).await;
+    let shown = show(&engine, id).await;
     engine.remove(id, true).await?;
-
-    // Lines of both outputs in the order in which they were written.
-    for line in stitch_partials(entries?) {
-        match line.stream {
-            Stream::Stdout => println!("{}", line.message),
-            Stream::Stderr => eprintln!("{}", line.message),
-        }
-    }
+    shown?;
     let ended = ended?;
     if let Some(message) = &ended.message {
         eprintln!("{message}");
     }
     std::process::exit(ended.exit_code.unwrap_or(255));
+}
+
+/// Show both outputs in the order in which they were written, a part at a
+/// time: a log can be larger than what one wants to have in memory.
+async fn show(engine: &ContainerEngine, id: uuid::Uuid) -> CriResult<()> {
+    let mut log = engine.log_stream(id, &LogOptions::default()).await?;
+    while let Some(entries) = log.next().await? {
+        for entry in entries {
+            let end = if entry.tag == LogTag::Full { "\n" } else { "" };
+            match entry.stream {
+                Stream::Stdout => print!("{}{end}", entry.message),
+                Stream::Stderr => eprint!("{}{end}", entry.message),
+            }
+        }
+    }
+    Ok(())
 }

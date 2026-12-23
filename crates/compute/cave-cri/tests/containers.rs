@@ -22,11 +22,13 @@ mod world;
 use cave_cri::error::CriError;
 use cave_cri::log_v2::Stream;
 use cave_cri::models::{
-    ContainerStatus, ContainerUpdate, Mount, MountType, NetworkMode, ResourceLimits,
+    Container, ContainerStatus, ContainerUpdate, Mount, MountType, NetworkMode, ResourceLimits,
     SecurityContext,
 };
 use cave_cri::runtime::ContainerEngine;
 use layer::Layer;
+use nix::sys::signal::{kill, Signal};
+use nix::unistd::Pid;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -214,6 +216,180 @@ async fn a_container_has_the_user_and_the_rights_it_is_given() {
     assert!(why.to_string().contains("root"), "{why}");
 }
 
+/// A pod and an image can say who a container runs as with a number. It is
+/// the number the kernel gets, whoever has it as a name in the image.
+#[tokio::test]
+async fn a_number_is_a_user_and_not_a_name() {
+    let Some(world) = World::new("a_number_is_a_user_and_not_a_name").await else {
+        return;
+    };
+    let engine = world.engine();
+    let files = || {
+        let passwd = b"root:x:0:0::/:/bin/sh\n1000:x:0:0::/:/bin/sh\n";
+        let group = b"root:x:0:\n2000:x:0:\n";
+        Layer::new()
+            .file("etc/passwd", passwd)
+            .file("etc/group", group)
+    };
+    let image = world.image(shell_config(), vec![files()]).await;
+    let mut config = shell_config();
+    config["User"] = json!("1000:2000");
+    let with_user = world.image(config, vec![files()]).await;
+
+    let mut request = world.request("id -u; id -g");
+    request.security.run_as_user = Some(1000);
+    assert_eq!(world.output(request, &image).await, ["1000", "0"]);
+    let request = world.request("id -u; id -g");
+    assert_eq!(world.output(request, &with_user).await, ["1000", "2000"]);
+
+    let id = world.start(world.request("exec sleep 1000"), &image).await;
+    let mut request = exec(&["sh", "-c", "id -u; id -g"]);
+    request.user = Some("1000:2000".into());
+    let result = engine.exec(id, &request).await.unwrap();
+    assert_eq!(result.stdout, "1000\n2000\n");
+}
+
+/// The mask of the capabilities that this program can give: those it has and
+/// is allowed to have.
+fn own_capabilities() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let mask = |name: &str| {
+        let line = status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .unwrap();
+        u64::from_str_radix(line.trim(), 16).unwrap()
+    };
+    mask("CapPrm:") & mask("CapBnd:")
+}
+
+/// A privileged container has what cave-runtime has itself, the devices of
+/// the computer, and no filter. That is for its root: another user in it is
+/// another user.
+#[tokio::test]
+async fn a_privileged_container_has_the_rights_of_this_program() {
+    let name = "a_privileged_container_has_the_rights_of_this_program";
+    let Some(world) = World::new(name).await else {
+        return;
+    };
+    let image = world.shell().await;
+    let script = "grep -E '^(Cap(Inh|Prm|Eff|Bnd|Amb)|NoNewPrivs|Seccomp):' /proc/self/status \
+                  | tr -d '\\t'; [ -c /dev/kmsg ] && echo has the devices; \
+                  [ -n \"$(head -c 9 /proc/interrupts)\" ] && echo sees the computer";
+    let own = format!("{:016x}", own_capabilities());
+    let none = "0".repeat(16);
+
+    let mut request = world.request(script);
+    request.security.privileged = true;
+    let lines = world.output(request.clone(), &image).await;
+    let expected = |has: &str| {
+        let mut lines = vec![
+            format!("CapInh:{none}"),
+            format!("CapPrm:{has}"),
+            format!("CapEff:{has}"),
+            format!("CapBnd:{own}"),
+            format!("CapAmb:{none}"),
+        ];
+        lines.extend(["NoNewPrivs:0", "Seccomp:0"].map(String::from));
+        if Path::new("/dev/kmsg").exists() {
+            lines.push("has the devices".into());
+        }
+        lines.push("sees the computer".into());
+        lines
+    };
+    assert_eq!(lines, expected(&own));
+
+    request.security.run_as_user = Some(1000);
+    let lines = world.output(request, &image).await;
+    assert_eq!(lines, expected(&none));
+}
+
+/// `ALL` is all that cave-runtime has, and nothing else of a privileged
+/// container.
+#[tokio::test]
+async fn all_capabilities_can_be_added() {
+    let Some(world) = World::new("all_capabilities_can_be_added").await else {
+        return;
+    };
+    let image = world.shell().await;
+    let mut request = world.request(
+        "grep -E '^(CapEff|Seccomp):' /proc/self/status | tr -d '\\t'; \
+         [ -c /dev/kmsg ] || echo no devices; \
+         [ -n \"$(head -c 9 /proc/interrupts)\" ] || echo does not see the computer",
+    );
+    request.security.capabilities_add = vec!["ALL".into()];
+    let lines = world.output(request.clone(), &image).await;
+    assert_eq!(lines[0], format!("CapEff:{:016x}", own_capabilities()));
+    assert_eq!(
+        lines[1..],
+        ["Seccomp:2", "no devices", "does not see the computer"]
+    );
+
+    // One by one they are all that is asked for.
+    request.security.capabilities_drop = vec!["ALL".into()];
+    request.security.capabilities_add = vec!["KILL".into()];
+    let lines = world.output(request, &image).await;
+    assert_eq!(lines[0], "CapEff:0000000000000020");
+}
+
+/// The folder of the log can be mounted in the container, which can put
+/// there what it wants.
+#[tokio::test]
+async fn only_an_ordinary_file_is_read_as_a_log() {
+    let name = "only_an_ordinary_file_is_read_as_a_log";
+    let Some(world) = World::new(name).await else {
+        return;
+    };
+    let (engine, image) = (world.engine(), world.shell().await);
+    let log = world.dir.join("c.log");
+    let mut request = world.request("echo here; exec sleep 1000");
+    request.log_path = Some(log.clone());
+    let id = world.start(request, &image).await;
+    world.until_line(id, "here").await;
+
+    std::fs::remove_file(&log).unwrap();
+    nix::unistd::mkfifo(&log, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let options = Default::default();
+    let read = tokio::time::timeout(Duration::from_secs(10), engine.logs(id, &options)).await;
+    if read.is_err() {
+        // Let go whoever waits for it, or this test does not end.
+        std::fs::write(&log, "").unwrap();
+    }
+    let why = read.expect("somebody waits").unwrap_err().to_string();
+    assert!(why.ends_with("it is no ordinary file"), "{why}");
+
+    // The container is no worse off.
+    engine.stop(id, Duration::ZERO).await.unwrap();
+    assert_eq!(engine.state(id).await.unwrap().signal, Some(9));
+}
+
+/// Names are looked up in files of the image. What is no ordinary file there
+/// is not even opened, because opening a device can do something.
+#[tokio::test]
+async fn a_device_in_the_place_of_a_file_of_the_image_is_not_opened() {
+    let name = "a_device_in_the_place_of_a_file_of_the_image_is_not_opened";
+    let Some(world) = World::new(name).await else {
+        return;
+    };
+    // Nothing on this computer has the number: opening it would say so.
+    let device = Layer::new().entry(
+        "etc/passwd",
+        tar::EntryType::Char,
+        0o644,
+        (0, 0),
+        b"",
+        Some("250:99"),
+        &[],
+    );
+    let image = world.image(shell_config(), vec![device]).await;
+    let mut request = world.request("id");
+    request.spec.user = Some("web".into());
+
+    let why = world.engine().create(request, &image).await.unwrap_err();
+
+    assert!(why.to_string().contains("ordinary file"), "{why}");
+}
+
 #[tokio::test]
 async fn a_container_gets_its_mounts() {
     let Some(world) = World::new("a_container_gets_its_mounts").await else {
@@ -294,7 +470,30 @@ async fn a_rust_program_runs_with_the_default_profile() {
 }
 
 async fn inside() {
+    use rustix::io::Errno;
+    use rustix::net::{socket, socketpair, AddressFamily, SocketFlags, SocketType};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // Sockets of the ordinary families, and none to the computer around a
+    // virtual machine or to the cryptography of the kernel.
+    let refused = |family: u16| {
+        let family = AddressFamily::from_raw(family);
+        socket(family, SocketType::SEQPACKET, None).err() == Some(Errno::PERM)
+    };
+    for family in [3, 4, 5, 6, 11, 12, 19, 20, 23, 25, 34, 37, 38, 40, 46, 255] {
+        assert!(refused(family), "{family}");
+    }
+    // Local, IPv4, IPv6 and netlink. The kernel may not have this kind of
+    // socket for them, but it was asked.
+    for family in [1, 2, 10, 16] {
+        assert!(!refused(family), "{family}");
+    }
+    let pair = |family| {
+        let flags = SocketFlags::empty();
+        socketpair(family, SocketType::STREAM, flags, None).map(drop)
+    };
+    assert_eq!(pair(AddressFamily::UNIX), Ok(()));
+    assert_eq!(pair(AddressFamily::VSOCK), Err(Errno::PERM));
+
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -990,6 +1189,154 @@ async fn what_is_left_of_a_half_made_container_is_cleaned_up() {
     assert_eq!(world.mounts().len(), 1, "{:?}", world.mounts());
 }
 
+/// A field of `/proc/<pid>/stat` behind the name: the state is the first.
+fn stat_field(pid: u32, number: usize) -> String {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let mut fields = stat.rsplit(')').next().unwrap().split_whitespace();
+    fields.nth(number).unwrap().to_string()
+}
+
+/// The monitor of a container is the parent of its first process.
+fn monitor_of(pid: u32) -> Pid {
+    Pid::from_raw(stat_field(pid, 1).parse().unwrap())
+}
+
+/// A container that ends with the code 3 as soon as [`let_go`] says so.
+const WAITS: &str = "echo ready; until [ -e /tmp/go ]; do sleep 0.02; done; echo last; exit 3";
+
+/// Let a container with the script [`WAITS`] end, and wait until it has.
+async fn let_go(world: &World, id: Uuid) {
+    let pid = world.engine().state(id).await.unwrap().pid.unwrap();
+    let touched = world.engine().exec(id, &exec(&["touch", "/tmp/go"])).await;
+    assert_eq!(touched.unwrap().exit_code, 0);
+    let process = format!("/proc/{pid}");
+    while Path::new(&process).exists() && stat_field(pid, 0) != "Z" {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Wait until everything is known about a container that has ended.
+async fn whole_end(world: &World, id: Uuid) -> Container {
+    let begin = Instant::now();
+    loop {
+        let ended = world.engine().wait(id).await.unwrap();
+        if ended.message.is_none() || begin.elapsed() > LONG {
+            return ended;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// How a container ended is written down by its monitor. If that takes
+/// longer than usual, the container is shown without it, and all others are
+/// shown as well.
+#[tokio::test]
+async fn a_monitor_that_stands_still_holds_up_nobody_else() {
+    let name = "a_monitor_that_stands_still_holds_up_nobody_else";
+    let Some(world) = World::new(name).await else {
+        return;
+    };
+    let (engine, image) = (world.engine(), world.shell().await);
+    let id = world.start(world.request(WAITS), &image).await;
+    let other = world.start(world.request("exec sleep 1000"), &image).await;
+    world.until_line(id, "ready").await;
+    let monitor = monitor_of(engine.state(id).await.unwrap().pid.unwrap());
+
+    kill(monitor, Signal::SIGSTOP).unwrap();
+    let_go(&world, id).await;
+    let found = tokio::time::timeout(LONG / 2, engine.list()).await;
+    kill(monitor, Signal::SIGCONT).unwrap();
+
+    let found = found.expect("everybody waits for one").unwrap();
+    let [late, running] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!((late.id, running.id), (id, other));
+    assert_eq!(late.status, ContainerStatus::Stopped);
+    assert_eq!((late.exit_code, late.pid), (None, None));
+    assert!(
+        late.message.as_ref().unwrap().contains("not yet"),
+        "{late:?}"
+    );
+    assert_eq!(running.status, ContainerStatus::Running);
+
+    let ended = whole_end(&world, id).await;
+    assert_eq!((ended.exit_code, ended.message), (Some(3), None));
+}
+
+/// The log of a container can be on a disk of its own, and that can stand
+/// still, like that of a server that is gone. The end of the container is
+/// known all the same.
+#[tokio::test]
+async fn a_log_that_stands_still_does_not_hide_the_end() {
+    /// Run a line of shell. Returns whether it worked.
+    fn shell(line: String) -> bool {
+        let call = std::process::Command::new("sh")
+            .args(["-c", &line])
+            .output();
+        call.unwrap().status.success()
+    }
+    /// A disk in a file, which stands still or not.
+    struct Disk(PathBuf);
+    impl Disk {
+        fn new(dir: &Path) -> Option<Self> {
+            let (image, disk) = (dir.join("image"), dir.join("disk"));
+            let (image, name) = (image.display(), disk.display());
+            shell(format!(
+                "command -v fsfreeze && truncate -s 32M {image} && mkfs.ext4 -q {image} \
+                 && mkdir {name} && mount -o loop {image} {name}"
+            ))
+            .then(|| Self(disk))
+        }
+        fn stands_still(&self, still: bool) -> bool {
+            let option = if still { "--freeze" } else { "--unfreeze" };
+            shell(format!("fsfreeze {option} {}", self.0.display()))
+        }
+    }
+    impl Drop for Disk {
+        fn drop(&mut self) {
+            self.stands_still(false);
+            assert!(shell(format!("umount {}", self.0.display())) || std::thread::panicking());
+        }
+    }
+
+    let name = "a_log_that_stands_still_does_not_hide_the_end";
+    let Some(world) = World::new(name).await else {
+        return;
+    };
+    let Some(disk) = Disk::new(&world.dir) else {
+        needs::left_out(
+            name,
+            "it needs a disk in a file that can be made to stand still",
+        );
+        return;
+    };
+    let (engine, image) = (world.engine(), world.shell().await);
+    let mut request = world.request(WAITS);
+    request.log_path = Some(disk.0.join("c.log"));
+    let id = world.start(request, &image).await;
+    world.until_line(id, "ready").await;
+
+    assert!(disk.stands_still(true));
+    let_go(&world, id).await;
+    let found = tokio::time::timeout(LONG / 2, engine.list()).await;
+    assert!(disk.stands_still(false));
+
+    let found = found.expect("everybody waits for one disk").unwrap();
+    let late = &found[0];
+    assert_eq!(late.status, ContainerStatus::Stopped);
+    assert_eq!((late.exit_code, late.signal), (Some(3), None));
+    assert!(
+        late.finished_at.is_some() && late.message.is_some(),
+        "{late:?}"
+    );
+
+    let ended = whole_end(&world, id).await;
+    assert_eq!((ended.exit_code, ended.message), (Some(3), None));
+    assert_eq!(world.lines(id, Stream::Stdout).await, ["ready", "last"]);
+    engine.remove(id, false).await.unwrap();
+}
+
 /// Without its monitor a container goes on, but nobody sees how it ends.
 /// That is said and not guessed.
 #[tokio::test]
@@ -1000,13 +1347,8 @@ async fn an_end_that_nobody_saw_is_said_to_be_unknown() {
     let engine = world.engine();
     let image = world.shell().await;
     let id = world.start(world.request("exec sleep 1000"), &image).await;
-    let monitor = nix::unistd::Pid::from_raw({
-        let state = engine.state(id).await.unwrap();
-        let stat = std::fs::read_to_string(format!("/proc/{}/stat", state.pid.unwrap())).unwrap();
-        let fields = stat.rsplit(')').next().unwrap();
-        fields.split_whitespace().nth(1).unwrap().parse().unwrap()
-    });
-    nix::sys::signal::kill(monitor, nix::sys::signal::Signal::SIGKILL).unwrap();
+    let monitor = monitor_of(engine.state(id).await.unwrap().pid.unwrap());
+    kill(monitor, Signal::SIGKILL).unwrap();
     while Path::new(&format!("/proc/{monitor}/exe")).exists() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }

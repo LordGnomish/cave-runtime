@@ -21,7 +21,7 @@ use crate::content::digest::{Digest, DigestAlgorithm};
 use crate::error::{CriError, CriResult};
 use crate::models::{OciImage, OciLayer};
 use crate::paths::private_dir;
-use crate::rootfs::unpack_layer;
+use crate::rootfs::{overlay_lower_dirs, unpack_layer};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -133,7 +133,7 @@ impl LayerStore {
             .layers
             .join(format!("{UNFINISHED}{}", uuid::Uuid::new_v4().simple()));
         // Topmost first, as overlayfs would look for a folder.
-        let lower: Vec<PathBuf> = below.iter().rev().map(|l| l.folder.clone()).collect();
+        let lower = overlay_lower_dirs(below);
         let done = (|| {
             private_dir(&new)?;
             let hides_lower = unpack_layer(blob, &new.join("fs"), &lower, diff_id)

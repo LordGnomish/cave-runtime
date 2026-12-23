@@ -16,6 +16,7 @@ use crate::models::{
     is_host_label, ContainerSpec, DnsConfig, LogConfig, Mount, MountPropagation, MountType,
     NetworkMode, OciImage, ResourceLimits, SeccompProfile, SecurityContext, SelinuxLabel,
 };
+use crate::names;
 use crate::oci_spec::{self, OciNamespace, OciResources, OciRlimit, OciSeccomp, OciSpec};
 use crate::pod_sandbox::{Namespace, PodNamespaces};
 use nix::sys::resource::{getrlimit, Resource};
@@ -118,7 +119,8 @@ pub(crate) fn prepare(
         ..spec.clone()
     };
     let mut made = oci_spec::generate(&effective, &place.rootfs.to_path_buf(), place.id);
-    oci_spec::apply_security_context(&mut made, security);
+    let capabilities = oci_spec::own_capabilities()?;
+    oci_spec::apply_security_context_with(&mut made, security, &capabilities);
 
     let user = spec.user.as_deref().or(image.config.user.as_deref());
     made.process.user = image_user::resolve(place.rootfs, user, security)?;
@@ -218,9 +220,7 @@ fn environment(
     let mut env: HashMap<String, String> = HashMap::new();
     env.insert("HOSTNAME".into(), hostname.into());
     for (name, value) in image.config.env.iter().chain(&spec.env) {
-        if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
-            return invalid(format!("{name:?} cannot be an environment variable"));
-        }
+        names::variable(name, value)?;
         env.insert(name.clone(), value.clone());
     }
     Ok(env)
@@ -670,6 +670,8 @@ mod tests {
             spec.env.insert(name.into(), "x".into());
             let why = refused(spec);
             assert!(why.contains("environment"), "{name:?}: {why}");
+            // What is behind the `=` was meant to be the value.
+            assert!(!why.contains('B'), "{why}");
         }
         let mut with_nul = spec();
         with_nul.env.insert("A".into(), "x\0y".into());
