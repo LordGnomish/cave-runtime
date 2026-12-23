@@ -7,6 +7,14 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The keys of a server are P-256 key pairs from the random source of the
+  operating system, and JWT-SVIDs are signed with ES256 as RFC 7518 has it:
+  any library checks them with the published key set. The bundle and the key
+  set have the coordinates of the key in `x` and `y`. The private key of an
+  X.509-SVID is a new P-256 key.
+- What an operator sees: tokens from before the update, and from before a
+  restart, are not accepted any more; workloads get new ones and relying
+  parties the new bundle.
 - The `p256` dependency is gone from the manifest; no code of the crate
   used it.
 

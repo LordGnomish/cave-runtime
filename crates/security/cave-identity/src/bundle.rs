@@ -7,6 +7,7 @@
 //! profile.
 
 use crate::error::{IdentityError, Result};
+use crate::keys;
 use crate::models::{Bundle, JwtAuthority, TrustDomain, X509Authority};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -68,13 +69,17 @@ pub fn marshal(b: &Bundle) -> BundleDoc {
         });
     }
     for j in &b.jwt_authorities {
+        // What is not a P-256 key is sent as it is, and nothing is accepted
+        // with it.
+        let whole = j.public_key_der.as_slice();
+        let (x, y) = keys::coordinates(whole).unwrap_or((whole, whole));
         keys.push(JwkEntry {
             kty: "EC".to_string(),
             key_use: "jwt-svid".to_string(),
             kid: j.key_id.clone(),
             crv: Some("P-256".to_string()),
-            x: Some(B64.encode(&j.public_key_der)),
-            y: Some(B64.encode(&j.public_key_der)),
+            x: Some(B64.encode(x)),
+            y: Some(B64.encode(y)),
             n: None,
             e: None,
             x5c: None,
@@ -111,12 +116,15 @@ pub fn unmarshal(td: &TrustDomain, doc: &BundleDoc) -> Result<Bundle> {
                 });
             }
             "jwt-svid" => {
-                let x =
-                    k.x.as_ref()
-                        .ok_or_else(|| IdentityError::Internal("jwt-svid missing x".into()))?;
-                let pk = B64
-                    .decode(x)
-                    .map_err(|e| IdentityError::Internal(format!("base64: {}", e)))?;
+                let part = |text: &Option<String>, name: &str| {
+                    let text = text.as_ref().ok_or_else(|| {
+                        IdentityError::Internal(format!("jwt-svid missing {name}"))
+                    })?;
+                    B64.decode(text)
+                        .map_err(|e| IdentityError::Internal(format!("base64: {}", e)))
+                };
+                let (x, y) = (part(&k.x, "x")?, part(&k.y, "y")?);
+                let pk = keys::from_coordinates(&x, &y).unwrap_or(x);
                 jwt_authorities.push(JwtAuthority {
                     key_id: k.kid.clone(),
                     public_key_der: pk,

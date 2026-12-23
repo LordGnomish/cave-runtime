@@ -15,6 +15,7 @@
 //!    without removal so downstream relays can rotate gracefully.
 
 use crate::error::{IdentityError, Result};
+use crate::keys;
 use crate::models::{Bundle, JwtAuthority, TrustDomain, X509Authority};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -22,8 +23,8 @@ use std::sync::{Arc, RwLock};
 
 /// Logical authority key handle — opaque DER bytes for cert + private key.
 ///
-/// Placeholder cryptographic material; real backend would delegate to
-/// [`cave_pki`] or a KMS.
+/// The keys are P-256 key pairs; the certificates are placeholders
+/// (`synth_cert_der`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaKey {
     pub key_id: String,
@@ -141,24 +142,9 @@ impl ServerCa {
     pub fn bootstrap(&self, now: DateTime<Utc>) -> Result<()> {
         let mut g = self.inner.write().expect("poisoned");
         let params = g.params.clone();
-        let root_key = synth_key(
-            "root-0",
-            SignatureAlgorithm::EcdsaP256Sha256,
-            now,
-            params.root_ttl,
-        );
-        let int_key = synth_key(
-            "int-0",
-            SignatureAlgorithm::EcdsaP256Sha256,
-            now,
-            params.intermediate_ttl,
-        );
-        let jwt_key = synth_key(
-            "jwt-0",
-            SignatureAlgorithm::EcdsaP256Sha256,
-            now,
-            params.jwt_key_ttl,
-        );
+        let root_key = new_key("root-0", now, params.root_ttl)?;
+        let int_key = new_key("int-0", now, params.intermediate_ttl)?;
+        let jwt_key = new_key("jwt-0", now, params.jwt_key_ttl)?;
         g.roots.insert(
             0,
             X509Authority2 {
@@ -198,12 +184,7 @@ impl ServerCa {
             .key
             .clone();
         let new_id = format!("int-{}", g.sequence_number);
-        let int_key = synth_key(
-            &new_id,
-            SignatureAlgorithm::EcdsaP256Sha256,
-            now,
-            params.intermediate_ttl,
-        );
+        let int_key = new_key(&new_id, now, params.intermediate_ttl)?;
         g.intermediates.insert(
             0,
             X509Authority2 {
@@ -224,12 +205,7 @@ impl ServerCa {
         let mut g = self.inner.write().expect("poisoned");
         let params = g.params.clone();
         let new_id = format!("jwt-{}", g.sequence_number);
-        let jwt_key = synth_key(
-            &new_id,
-            SignatureAlgorithm::EcdsaP256Sha256,
-            now,
-            params.jwt_key_ttl,
-        );
+        let jwt_key = new_key(&new_id, now, params.jwt_key_ttl)?;
         g.jwt_keys.insert(
             0,
             JwtAuthority2 {
@@ -307,25 +283,18 @@ impl ServerCa {
     }
 }
 
-/// Deterministic key synthesizer for the in-memory backend.
-///
-/// `public_key_der` is `SHA-256("pub:<id>:<algo>")` — sufficient for the JWKS
-/// `kid` mapping and bundle hashing without producing a real cryptographic
-/// key. Live deployments swap this for [`cave_pki`] or a KMS.
-fn synth_key(id: &str, algorithm: SignatureAlgorithm, now: DateTime<Utc>, ttl: Duration) -> CaKey {
-    use sha2::{Digest, Sha256};
-    let mut pub_h = Sha256::new();
-    pub_h.update(format!("pub:{}:{}", id, algorithm.as_str()).as_bytes());
-    let mut priv_h = Sha256::new();
-    priv_h.update(format!("priv:{}:{}", id, algorithm.as_str()).as_bytes());
-    CaKey {
+/// A new P-256 key with the name `id`. It is kept in memory: after a restart
+/// the server has other keys, and relying parties get them with the bundle.
+fn new_key(id: &str, now: DateTime<Utc>, ttl: Duration) -> Result<CaKey> {
+    let private_key = keys::generate()?;
+    Ok(CaKey {
         key_id: id.to_string(),
-        algorithm,
-        public_key_der: pub_h.finalize().to_vec(),
-        private_key_der: Some(priv_h.finalize().to_vec()),
+        algorithm: SignatureAlgorithm::EcdsaP256Sha256,
+        public_key_der: keys::public_key(&private_key)?,
+        private_key_der: Some(private_key),
         not_before: now,
         not_after: now + ttl,
-    }
+    })
 }
 
 /// Synthesises a placeholder X.509 cert DER as `SHA-256(subject||issuer)`.

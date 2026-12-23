@@ -9,6 +9,7 @@
 //! for traditional OIDC clients that need a JWKS URI.
 
 use crate::error::{IdentityError, Result};
+use crate::keys;
 use crate::models::Bundle;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -69,16 +70,20 @@ pub fn jwks_for_bundle(bundle: &Bundle) -> JwkSet {
             .jwt_authorities
             .iter()
             .filter(|a| !a.tainted)
-            .map(|a| JwkPublicKey {
-                kty: "EC".into(),
-                key_use: "sig".into(),
-                kid: a.key_id.clone(),
-                alg: "ES256".into(),
-                crv: "P-256".into(),
-                x: B64URL.encode(&a.public_key_der),
-                // P-256 keys need both x and y; reuse the bytes for the
-                // synthetic backend so verifiers can locate the kid.
-                y: B64URL.encode(&a.public_key_der),
+            .map(|a| {
+                // What is not a P-256 key is published as it is, and nothing
+                // is accepted with it.
+                let whole = a.public_key_der.as_slice();
+                let (x, y) = keys::coordinates(whole).unwrap_or((whole, whole));
+                JwkPublicKey {
+                    kty: "EC".into(),
+                    key_use: "sig".into(),
+                    kid: a.key_id.clone(),
+                    alg: "ES256".into(),
+                    crv: "P-256".into(),
+                    x: B64URL.encode(x),
+                    y: B64URL.encode(y),
+                }
             })
             .collect(),
     }
