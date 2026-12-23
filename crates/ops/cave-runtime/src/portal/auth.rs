@@ -208,6 +208,8 @@ fn issue_jwt_for(user: &DevUser) -> Result<String, SigningKeyError> {
         sub: user.email.to_string(),
         email: user.email.to_string(),
         roles: user.roles.iter().map(|r| r.to_string()).collect(),
+        // `*` is every tenant: the administrator of the platform.
+        tenant_id: Some(user.tenant.to_string()).filter(|tenant| tenant != "*"),
         exp,
     };
     signing_key::current()?.sign(&claims)

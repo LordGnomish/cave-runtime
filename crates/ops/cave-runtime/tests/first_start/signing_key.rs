@@ -18,6 +18,7 @@ fn token(key: &str) -> String {
         sub: "someone".into(),
         email: "someone@example.com".into(),
         roles: vec![],
+        tenant_id: None,
         exp: (chrono::Utc::now().timestamp() + 600) as usize,
     };
     let key = EncodingKey::from_secret(key.as_bytes());

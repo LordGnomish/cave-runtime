@@ -8,6 +8,118 @@
 //! roles in the tenant that the token names, and without a tenant they give
 //! nothing.
 
+use crate::jwt_middleware::JwtClaims;
+
+/// A role that means something to the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    PlatformAdmin,
+    /// Reads and writes in the modules, like a developer: a token does not say
+    /// which module it is for.
+    ModuleAdmin,
+    Developer,
+    Viewer,
+    Auditor,
+    TenantAdmin,
+    TenantDeveloper,
+    TenantViewer,
+}
+
+impl Role {
+    /// The role with this name; `None` is a name that gives nothing.
+    pub fn named(name: &str) -> Option<Self> {
+        if name == "CAVE_PLATFORM_ADMIN" {
+            return Some(Self::PlatformAdmin);
+        }
+        let name = name.replace('_', "-");
+        Some(match name.strip_prefix("cave-").unwrap_or(&name) {
+            "platform-admin" => Self::PlatformAdmin,
+            "module-admin" => Self::ModuleAdmin,
+            "developer" => Self::Developer,
+            "platform-viewer" | "viewer" => Self::Viewer,
+            "auditor" => Self::Auditor,
+            "tenant-admin" => Self::TenantAdmin,
+            "tenant-developer" => Self::TenantDeveloper,
+            "tenant-viewer" => Self::TenantViewer,
+            _ => return None,
+        })
+    }
+}
+
+/// Who may use a route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Access {
+    /// Everybody, without a token.
+    Everybody,
+    /// Whoever has a token that is good, with any role or none.
+    SignedIn,
+    /// Whoever reads in one tenant, and the readers of the platform.
+    TenantReader,
+    /// Whoever writes in one tenant, and the writers of the platform.
+    TenantWriter,
+    /// The administrator of a tenant, and the one of the platform.
+    TenantAdmin,
+    /// An auditor, and everybody who reads.
+    Auditor,
+    /// Whoever reads in the whole platform.
+    Reader,
+    /// Whoever writes in the modules of the platform.
+    Writer,
+    /// The administrator of the platform.
+    PlatformAdmin,
+}
+
+impl Access {
+    /// Whether one of the roles of `claims` is enough.
+    pub fn is_for(self, claims: Option<&JwtClaims>) -> bool {
+        if self == Self::Everybody {
+            return true;
+        }
+        let Some(claims) = claims else {
+            return false;
+        };
+        let has_tenant = claims.tenant_id.is_some();
+        let mut roles = claims.roles.iter().filter_map(|name| Role::named(name));
+        self == Self::SignedIn || roles.any(|role| self.is_for_role(role, has_tenant))
+    }
+
+    fn is_for_role(self, role: Role, has_tenant: bool) -> bool {
+        use Role::*;
+        let of_the_platform = match self {
+            Self::Everybody | Self::SignedIn => return true,
+            Self::PlatformAdmin | Self::TenantAdmin => role == PlatformAdmin,
+            Self::Writer | Self::TenantWriter => {
+                matches!(role, PlatformAdmin | ModuleAdmin | Developer)
+            }
+            Self::Reader | Self::TenantReader => {
+                matches!(role, PlatformAdmin | ModuleAdmin | Developer | Viewer)
+            }
+            Self::Auditor => {
+                matches!(
+                    role,
+                    PlatformAdmin | ModuleAdmin | Developer | Viewer | Auditor
+                )
+            }
+        };
+        let of_a_tenant = match self {
+            Self::TenantAdmin => role == TenantAdmin,
+            Self::TenantWriter => matches!(role, TenantAdmin | TenantDeveloper),
+            Self::TenantReader => matches!(role, TenantAdmin | TenantDeveloper | TenantViewer),
+            _ => false,
+        };
+        of_the_platform || (has_tenant && of_a_tenant)
+    }
+}
+
+/// The tenant that somebody is bound to: whoever reads in the whole platform
+/// is bound to none, and may name one.
+pub fn bound_to(claims: &JwtClaims) -> Option<&str> {
+    match Access::Reader.is_for(Some(claims)) {
+        true => None,
+        false => claims.tenant_id.as_deref(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

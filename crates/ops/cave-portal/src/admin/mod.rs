@@ -2420,6 +2420,7 @@ mod router_tests {
             sub: "platform-admin".into(),
             email: "admin@cave".into(),
             roles: vec!["platform_admin".into()],
+            tenant_id: None,
             exp: 9_999_999_999,
         };
         let mut req = Request::builder()
@@ -2458,6 +2459,7 @@ mod router_tests {
             sub: "platform-admin".into(),
             email: "admin@cave".into(),
             roles: vec!["platform_admin".into()],
+            tenant_id: None,
             exp: 9_999_999_999,
         };
         let mut req = Request::builder()
@@ -2489,6 +2491,7 @@ mod router_tests {
             sub: "tenant-admin".into(),
             email: "ta@cave".into(),
             roles: vec!["tenant_admin".into()],
+            tenant_id: None,
             exp: 9_999_999_999,
         };
         let mut req = Request::builder()
@@ -2507,6 +2510,7 @@ mod router_tests {
             sub: "platform-admin".into(),
             email: "admin@cave".into(),
             roles: vec!["platform_admin".into()],
+            tenant_id: None,
             exp: 9_999_999_999,
         };
         let mut req = Request::builder()

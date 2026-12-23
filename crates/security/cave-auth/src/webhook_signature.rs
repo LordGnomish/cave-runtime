@@ -6,6 +6,46 @@
 //! and the HMAC-SHA256 of the body in hexadecimal digits. GitLab sends the
 //! secret itself in `X-Gitlab-Token`.
 
+use axum::http::HeaderMap;
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+
+const SIGNATURE: &str = "x-hub-signature-256";
+const TOKEN: &str = "x-gitlab-token";
+
+/// Whether `headers` say anything about a secret.
+pub fn is_there(headers: &HeaderMap) -> bool {
+    headers.contains_key(SIGNATURE) || headers.contains_key(TOKEN)
+}
+
+/// Whether the request with `headers` and `body` is from somebody who has
+/// `secret`. An empty secret is none. If there is a signature, the token does
+/// not count.
+pub fn is_good(secret: &str, headers: &HeaderMap, body: &[u8]) -> bool {
+    if secret.is_empty() {
+        return false;
+    }
+    if let Some(signature) = headers.get(SIGNATURE) {
+        let signature = signature.to_str().ok();
+        let digits = signature.and_then(|text| text.strip_prefix("sha256="));
+        let signature = digits.and_then(|digits| hex::decode(digits).ok());
+        return signature.is_some_and(|bytes| mac(secret, body).verify_slice(&bytes).is_ok());
+    }
+    let Some(token) = headers.get(TOKEN) else {
+        return false;
+    };
+    // Compared by their HMACs, which takes as long for every token.
+    let expected = mac(secret, secret.as_bytes()).finalize().into_bytes();
+    mac(secret, token.as_bytes()).verify(&expected).is_ok()
+}
+
+fn mac(secret: &str, text: &[u8]) -> Hmac<Sha256> {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC takes a key of any length");
+    mac.update(text);
+    mac
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
