@@ -38,8 +38,9 @@ pub(super) fn known_to_the_snapshot<'a>(
     let last: HashMap<&[u8], usize> = changes.iter().map(|r| r.key).zip(0..).collect();
 
     let runs = runs(&changes);
-    let its_run = run_of(saved, revision, &changes, &runs);
-    let last_run = runs.last().map_or(0, |run| run.start);
+    // Without a sign it is the last one: it began with the keys of the snapshot
+    // if that is from an earlier one, so all that it has written is newer then.
+    let its_run = run_of(saved, revision, &changes, &runs, has_marks);
     let gap = its_run.as_ref().map(|run| {
         let up_to_it = changes[run.clone()].iter().map(|change| change.revision);
         last_gap(up_to_it.filter(|at| *at <= revision), revision)
@@ -52,17 +53,16 @@ pub(super) fn known_to_the_snapshot<'a>(
             Some(run) if at >= run.end => false,
             Some(run) if at >= run.start => match kv {
                 // The same change, if the revision is the same.
+                Some(kv) if change.revision <= revision => {
+                    kv.mod_revision >= change.revision || no_record_has(kv)
+                }
                 Some(kv) => kv.mod_revision >= change.revision,
                 None => change.op == PUT && gap > Some(change.revision),
             },
             Some(run) => kv.is_some_and(|kv| {
                 kv.mod_revision >= changes[run.start].revision || no_record_has(kv)
             }),
-            // A backup, or one from before a program that writes marks has gone
-            // through all of the log.
-            None if has_marks => false,
-            None if at >= last_run && change.revision > revision => false,
-            None => kv.is_some_and(no_record_has),
+            None => false,
         };
         let in_log = (change.op == PUT).then_some(change.value);
         let in_snapshot = kv.map(|kv| &kv.value[..]);
@@ -90,35 +90,44 @@ fn runs(changes: &[&Record]) -> Vec<Range<usize>> {
     starts.iter().zip(ends).map(|(s, e)| *s..e).collect()
 }
 
-/// The run that the snapshot is from: the one that agrees with most of it, if
-/// one does.
+/// The run that the snapshot is from: the one that agrees most with it, and the
+/// last one of those. If there are marks it has to agree more than it does not:
+/// the snapshot can be a backup, or one from before a program that writes marks
+/// has gone through all of the log.
 fn run_of(
     saved: &Saved,
     revision: u64,
     changes: &[&Record],
     runs: &[Range<usize>],
+    has_marks: bool,
 ) -> Option<Range<usize>> {
-    let (mut best, mut most) = (None, 0);
-    for run in runs {
-        let up_to_it = changes[run.clone()]
-            .iter()
-            .filter(|c| c.revision <= revision);
-        let last: HashMap<&[u8], &&Record> = up_to_it.map(|change| (change.key, change)).collect();
-        let agrees = |(key, change): (&&[u8], &&&Record)| {
-            let Some(kv) = saved.get(*key) else { return 0 };
-            match kv.mod_revision.cmp(&change.revision) {
-                std::cmp::Ordering::Equal if change.op == PUT && kv.value == change.value => 1,
-                // It has changed later, and the log does not have that.
-                std::cmp::Ordering::Greater => 0,
-                _ => -1,
+    let agreement = |run: &Range<usize>| -> i64 {
+        let changes = &changes[run.clone()];
+        let end = changes.last().map_or(0, |change| change.revision);
+        // What the snapshot says about a revision, and the run does, too.
+        let of_a_key = saved.values().map(|kv| {
+            let at = changes.partition_point(|change| change.revision < kv.mod_revision);
+            match changes.get(at) {
+                Some(change) if change.revision > kv.mod_revision => 0,
+                Some(change) if (change.op, change.key) != (PUT, &kv.key[..]) => -1,
+                Some(change) if change.value != kv.value => -1,
+                Some(_) => 1,
+                None if kv.mod_revision > end => -1,
+                None => 0,
             }
+        });
+        // What has changed in the run after the state that the snapshot has.
+        let up_to_it = changes.iter().filter(|change| change.revision <= revision);
+        let last: HashMap<&[u8], u64> = up_to_it.map(|c| (c.key, c.revision)).collect();
+        let is_before = |(key, at): (&&[u8], &u64)| {
+            let kv = saved.get(*key);
+            kv.is_some_and(|kv| kv.mod_revision < *at)
         };
-        let agree: i64 = last.iter().map(agrees).sum();
-        if agree > most {
-            (best, most) = (Some(run.clone()), agree);
-        }
-    }
-    best
+        let before = last.iter().filter(|last| is_before(*last)).count();
+        of_a_key.sum::<i64>() - before as i64
+    };
+    let best = runs.iter().max_by_key(|run| agreement(run))?;
+    (!has_marks || agreement(best) > 0).then(|| best.clone())
 }
 
 /// The highest number up to `end` that is not among `numbers`, which go up.

@@ -321,6 +321,62 @@ async fn a_value_that_only_the_snapshot_has_stays() {
     assert_eq!(kept(&folder, "snapshot.bin.kept"), [saved]);
 }
 
+/// Two runs of the older program. The second one loses changes on the way to its
+/// log until it writes its last snapshot, and ends by SIGKILL some time later.
+#[tokio::test]
+async fn whatever_an_older_log_lacks_every_key_has_its_last_value() {
+    let mut any = Numbers(38_790);
+    for number in 0..500 {
+        let mut now = BTreeMap::<String, (String, u64)>::new();
+        let mut log = Vec::new();
+        let mut deletions_lost = Vec::new();
+        let mut saved = Vec::new();
+        for run in 0..2 {
+            // It counts the keys that it finds, in the order of their changes.
+            let mut keys: Vec<_> = now.values_mut().collect();
+            keys.sort_by_key(|(_, at)| *at);
+            let mut revision = keys.len() as u64;
+            keys.into_iter().zip(1..).for_each(|((_, at), n)| *at = n);
+            let changes = 5 + any.below(30);
+            let snapshot_after = any.below(changes);
+            let mut losing = false;
+            for change in 0..changes {
+                revision += 1;
+                let key = format!("key/{}", any.below(8));
+                // The first change is written, because nothing waits yet, and the
+                // last ones before the snapshot, because the newest ones stay.
+                losing = run == 1 && change > 0 && change + 2 <= snapshot_after && {
+                    losing ^ (any.below(4) == 0)
+                };
+                if any.below(4) > 0 || !now.contains_key(&key) {
+                    let value = any.below(4).to_string();
+                    if !losing {
+                        log.extend(put(revision, &key, &value));
+                    }
+                    now.insert(key, (value, revision));
+                } else {
+                    match losing {
+                        true => deletions_lost.push(key.clone()),
+                        false => log.extend(delete(revision, &key)),
+                    }
+                    now.remove(&key);
+                }
+                if change == snapshot_after {
+                    let kvs = now.iter().map(|(k, (v, at))| (&k[..], &v[..], *at));
+                    saved = snapshot(revision, &kvs.collect::<Vec<_>>());
+                }
+            }
+        }
+        let folder = a_folder(Some(&saved), &log);
+        let (store, _log) = start(&folder).await;
+        let mut found = values(&store);
+        // Such a key can be back.
+        found.retain(|key, _| now.contains_key(key) || !deletions_lost.contains(key));
+        let now: Values = now.into_iter().map(|(k, (v, _))| (k, v)).collect();
+        assert_eq!(found, now, "log {number}");
+    }
+}
+
 /// Nothing is kept of a snapshot that has nothing else than the log.
 #[tokio::test]
 async fn a_snapshot_that_the_log_agrees_with_is_not_kept() {
