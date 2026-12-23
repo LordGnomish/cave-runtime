@@ -143,7 +143,7 @@ impl Running {
             .into_iter()
             .filter(|r| r["metadata"]["ownerReferences"][0]["name"] == d)
             .collect();
-        l.sort_by_key(|r| revision(r));
+        l.sort_by_key(revision);
         l
     }
 

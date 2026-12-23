@@ -357,14 +357,14 @@ async fn volumes_that_are_bound_say_where_the_pod_may_run() {
     r.server.create("pods", pod("a", "1", claim.clone()));
     r.waits_with(
         "a",
-        &format!("0/2 nodes are available: persistentvolumeclaim \"data\" not found."),
+        "0/2 nodes are available: persistentvolumeclaim \"data\" not found.",
     )
     .await;
     r.server.create("persistentvolumeclaims", json!({"metadata": {"name": "data"},
         "spec": {"accessModes": ["ReadWriteOnce"], "storageClassName": "", "resources": {"requests": {"storage": "1Gi"}}}}));
     r.waits_with(
         "a",
-        &format!("0/2 nodes are available: pod has unbound immediate PersistentVolumeClaims."),
+        "0/2 nodes are available: pod has unbound immediate PersistentVolumeClaims.",
     )
     .await;
     r.server.create(

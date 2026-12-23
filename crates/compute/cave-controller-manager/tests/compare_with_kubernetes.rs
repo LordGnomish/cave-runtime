@@ -63,7 +63,7 @@ fn api(c: &kube::Client, kind: &str) -> Api<DynamicObject> {
 }
 
 struct Cluster {
-    server: RealServer,
+    _server: RealServer,
     client: kube::Client,
     stop: CancellationToken,
 }
@@ -113,7 +113,7 @@ impl Cluster {
             nodes.create(&PostParams::default(), &n).await.unwrap();
         }
         let me = Cluster {
-            server,
+            _server: server,
             client: client.clone(),
             stop: stop.clone(),
         };

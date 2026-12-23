@@ -9,7 +9,8 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde_json::{Map, Value, json};
+use serde_json::json;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -364,7 +365,7 @@ impl FakeServer {
         } else {
             ""
         };
-        self.insert(r, &ns.to_string(), obj)
+        self.insert(r, ns, obj)
             .unwrap_or_else(|_| panic!("cannot create {resource}"))
     }
 
@@ -498,6 +499,7 @@ impl FakeServer {
         self.0.changed.send_replace(d.rv);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write(
         &self,
         req: &Seen,
