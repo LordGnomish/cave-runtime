@@ -39,7 +39,7 @@ Run again with 3.7.5, all in agreement but for what `CLIENTS.md` lists:
 - 91 calls of `etcdctl` 3.7.5, against etcd 3.7.5 and against `cave-runtime`;
 - some 530 single requests over gRPC, among them every call as nobody, as root
   and as two other users;
-- 52,500 requests put together by chance, of which one had another answer: the
+- 60,500 requests put together by chance, of which two had another answer: the
   order of more than twelve keys with the same version;
 - a snapshot with users and leases, restored with `etcdutl` 3.7.5;
 - `kube-apiserver` 1.38.0: 1,500 objects, a `kill -9` of `cave-runtime`, a
