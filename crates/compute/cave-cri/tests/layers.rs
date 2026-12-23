@@ -702,6 +702,14 @@ fn a_hard_link_is_another_name_of_the_same_entry() {
     let link = std::fs::read_link(rootfs.join("bin/link")).unwrap();
     assert_eq!(link, Path::new("/usr/bin/tool"));
 
+    // A layer that hides those below hides this, too.
+    let image = scene.image(vec![
+        Layer::new().file("file", b"x"),
+        Layer::new().file(".wh..wh..opq", b""),
+        Layer::new().link_named("second", "file"),
+    ]);
+    assert!(scene.error(&image).contains("second"));
+
     // What is in no layer has no other name.
     for (deleted, target) in [
         (".wh.gone", "gone/file"),
