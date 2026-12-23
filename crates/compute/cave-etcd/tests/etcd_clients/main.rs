@@ -7,6 +7,7 @@
 //! one that etcd gave.
 
 mod calls;
+mod http;
 mod keys;
 mod leases;
 mod maintenance;

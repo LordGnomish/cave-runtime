@@ -2156,13 +2156,13 @@ async fn what_raft_does_not_carry_is_refused() {
     let bridge = Arc::new(RecordingBridge::leader());
     let put = json!({"Put": {"key": b("k"), "value": b("x")}});
     let no_text = json!({"key": b64::encode(&[0xff]), "value": ""});
-    let end = json!({"key": b("a"), "range_end": b64::encode(&[0xff])});
+    let from = json!({"key": b64::encode(&[0xff]), "range_end": b64::encode(&[0])});
     for (path, body) in [
         ("kv/txn", json!({ "success": [put] })),
         ("lease/grant", json!({"TTL": 60})),
         ("lease/revoke", json!({"ID": 1})),
         ("kv/put", no_text),
-        ("kv/deleterange", end),
+        ("kv/deleterange", from),
     ] {
         let (status, _) = server.bridged(&bridge, NOBODY, path, body).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}");

@@ -8,16 +8,16 @@
 use crate::auth::{end_of, Caller, Judge};
 use crate::b64;
 use crate::error::{EtcdError, EtcdResult};
-use crate::kv;
 use crate::models::*;
 use crate::pb::{self, request_op::Request as Op};
 use crate::raft_bridge::{RaftBridgeError, SharedRaftBridge};
 use crate::store::{KvStore, Writer};
+use crate::{kv, through_raft};
 use axum::{
     extract::{FromRequestParts, Query, Request, State},
     http::{header, request::Parts, HeaderValue, Method, StatusCode},
     middleware::{from_fn_with_state, Next},
-    response::sse::{Event, Sse},
+    response::sse::{Event, KeepAlive, Sse},
     response::{IntoResponse, Response},
     routing::{get, post, MethodRouter},
     Extension, Json, Router,
@@ -25,7 +25,7 @@ use axum::{
 use std::convert::Infallible;
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
-use tokio_stream::wrappers::UnboundedReceiverStream;
+use tokio_stream::{wrappers::UnboundedReceiverStream, StreamExt};
 
 // ── Routes and who may use them ────────────────────────────────────────────
 
@@ -367,12 +367,6 @@ fn txn_of(reading: &mut Reading, req: &TxnRequest) -> pb::TxnRequest {
     }
 }
 
-/// What a bridge takes, which is text.
-fn text(bytes: Vec<u8>) -> EtcdResult<String> {
-    let what = "keys and values that are no text in UTF-8 do";
-    String::from_utf8(bytes).map_err(|_| EtcdError::OfOneNode(what))
-}
-
 /// Encode KeyValue fields to base64 for response.
 fn encode_kv(kv: &mut KeyValue) {
     kv.key = b64::encode(&kv.key).into_bytes();
@@ -410,6 +404,7 @@ async fn kv_range(
     Json(req): Json<RangeRequest>,
 ) -> Result<Response, ApiError> {
     let req = read(|reading| range_of(reading, &req))?;
+    kv::check_range(&req)?;
     let range = |store: &KvStore| store.range_of(&req);
     match store.read_as(&caller, |judge| judge.kv_range(&req), range) {
         Ok(mut resp) => {
@@ -476,7 +471,8 @@ async fn kv_put(
         let message = "ignore_value and ignore_lease are not supported";
         return (StatusCode::BAD_REQUEST, message).into_response();
     }
-    let req = match read(|reading| put_of(reading, &body.request)) {
+    let req = read(|reading| put_of(reading, &body.request));
+    let req = match req.and_then(|req| kv::check_put(&req).map(|()| req)) {
         Ok(req) => req,
         Err(e) => return ApiError::from(e).into_response(),
     };
@@ -484,16 +480,11 @@ async fn kv_put(
     // The apply daemon writes the key into the local KvStore on commit;
     // by the time the bridge returns Ok, this node has the entry.
     if let Some(Extension(b)) = bridge {
-        let lease = |store: &KvStore| store.lease_is_there(req.lease);
-        if let Err(e) = store.read_as(&caller, |judge| judge.kv_put(&req), lease) {
-            return ApiError::from(e).into_response();
-        }
-        let (key, value) = match (text(req.key), text(req.value)) {
-            (Ok(key), Ok(value)) => (key, value),
-            (Err(e), _) | (_, Err(e)) => return ApiError::from(e).into_response(),
+        let put = match through_raft::put(&store, &caller, req) {
+            Ok(put) => put,
+            Err(e) => return ApiError::from(e).into_response(),
         };
-        let lease = Some(req.lease).filter(|lease| *lease != 0);
-        match b.propose_put(key, value, lease).await {
+        match b.propose_put(put.key, put.value, put.lease).await {
             Ok(()) => {
                 // The bridge has already applied through the daemon.
                 let resp = PutResponse {
@@ -523,30 +514,23 @@ async fn kv_delete_range(
     caller: Caller,
     Json(req): Json<DeleteRangeRequest>,
 ) -> Response {
-    let req = match read(|reading| delete_of(reading, &req)) {
+    let req = read(|reading| delete_of(reading, &req));
+    let req = match req.and_then(|req| kv::check_delete_range(&req).map(|()| req)) {
         Ok(req) => req,
         Err(e) => return ApiError::from(e).into_response(),
     };
-    let decide = |judge: &Judge| judge.kv_delete_range(&req);
     // Multi-node Raft mode: propose-and-wait through the bridge.
     if let Some(Extension(b)) = bridge {
-        if let Err(e) = store.read_as(&caller, decide, |_| Ok(())) {
-            return ApiError::from(e).into_response();
-        }
-        let end = Some(req.range_end).filter(|end| !end.is_empty());
-        let (key, end) = match (text(req.key), end.map(text).transpose()) {
-            (Ok(key), Ok(end)) => (key, end),
-            (Err(e), _) | (_, Err(e)) => return ApiError::from(e).into_response(),
+        let delete = match through_raft::delete(&store, &caller, req) {
+            Ok(delete) => delete,
+            Err(e) => return ApiError::from(e).into_response(),
         };
-        match b.propose_delete(key, end).await {
+        match b.propose_delete(delete.key, delete.end).await {
             Ok(()) => {
-                // The bridge has already applied through the daemon;
-                // return an empty response shaped like the direct
-                // path so clients see header.revision and an empty
-                // prev_kvs slice.
+                // The bridge has already applied through the daemon.
                 let resp = DeleteRangeResponse {
-                    header: ResponseHeader::default(),
-                    deleted: 0,
+                    header: store.header(),
+                    deleted: delete.count.unsigned_abs(),
                     prev_kvs: Vec::new(),
                 };
                 return Json(resp).into_response();
@@ -555,6 +539,7 @@ async fn kv_delete_range(
         }
     }
     // Single-node mode: direct apply.
+    let decide = |judge: &Judge| judge.kv_delete_range(&req);
     let delete = |writer: &Writer| writer.delete_of(&req);
     let mut resp = match store.write_as(&caller, decide, delete) {
         Ok(resp) => resp,
@@ -622,7 +607,7 @@ async fn watch_stream(
     State(store): State<Arc<KvStore>>,
     caller: Caller,
     Query(params): Query<WatchStreamQuery>,
-) -> Result<Sse<UnboundedReceiverStream<Result<Event, Infallible>>>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     let config = match params.watch_id {
         Some(id) => Some(
             store
@@ -646,7 +631,7 @@ async fn watch_stream(
     let (tx, events) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         let send = |event: WatchEvent| match Event::default().json_data(&event) {
-            Ok(event) => tx.send(Ok(event)).is_ok(),
+            Ok(event) => tx.send(event).is_ok(),
             Err(_) => true,
         };
         match history {
@@ -658,7 +643,7 @@ async fn watch_stream(
                 }
             }
             Err(e) => {
-                let _ = tx.send(Ok(canceled(params.watch_id, &e)));
+                let _ = tx.send(canceled(params.watch_id, &e));
                 return;
             }
         }
@@ -679,7 +664,7 @@ async fn watch_stream(
                 Some(_) => reader.may_go_on(&store),
             };
             if let Err(e) = decision {
-                let _ = tx.send(Ok(canceled(params.watch_id, &e)));
+                let _ = tx.send(canceled(params.watch_id, &e));
                 return;
             }
             let Some(mut event) = event else { continue };
@@ -697,7 +682,10 @@ async fn watch_stream(
         }
     });
 
-    Ok(Sse::new(UnboundedReceiverStream::new(events)))
+    // A comment every 15 seconds: a client that is gone is noticed when
+    // something is sent to it.
+    let stream = UnboundedReceiverStream::new(events).map(Ok::<_, Infallible>);
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
 /// The last event of a watch that may not go on, or starts too early.

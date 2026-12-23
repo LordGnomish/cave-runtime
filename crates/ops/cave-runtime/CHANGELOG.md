@@ -9,6 +9,8 @@ the runtime hits `v1.0`.
 
 - The TLS ports of a cluster send an answer at once (`TCP_NODELAY`). One that
   takes more than one packet came about 40 ms later before.
+- The ports of a cluster ask a client over HTTP/2 once a minute whether it is
+  there, and let it go when it does not answer for 20 seconds.
 - The apiserver on port 8080 and on the ports of a cluster has the objects, the
   patches and the subresources of Kubernetes 1.34, see the changelog of
   cave-apiserver. Who reads may read the schemas below `/openapi`; every write

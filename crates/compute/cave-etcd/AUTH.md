@@ -103,10 +103,8 @@ as `token` or as `authorization`.
 - Keys and ends are base-64 text with the standard alphabet and its padding; what
   is not is refused with 400. The other requests may have plain text instead,
   but not both in one request, which is 400 as well.
-- The HTTP routes read keys as text in UTF-8. A range that starts or ends at
-  other bytes starts or ends at the first text behind them; a permission for one
-  key that is no text is refused with 400. Over gRPC keys are any bytes, and a
-  permission whose key or end is no text is refused.
+- Keys, and the keys and ends of permissions, are any bytes, over HTTP as over
+  gRPC.
 - A comparison in a transaction asks for the permission to read all of its range.
 - A request is decided and carried out in one step, once its body is there: what
   is answered after a change of users or roles is decided by the new ones. With a Raft bridge the
@@ -141,6 +139,10 @@ The body is that of etcd's gateway, `{"code": 7, "message": "etcdserver: …"}`.
 | too large lease TTL | 11 | 400 |
 | required revision has been compacted, or is a future revision | 11 | 400 |
 | bytes that are not base-64, or only some of them | 3 | 400 |
+| key is not provided | 3 | 400 |
+| duplicate key given in txn request, too many operations in txn request | 3 | 400 |
+| request is too large | 3 | 400 |
+| what does not go through Raft yet | 12 | 501 |
 | too many requests | 8 | 429 |
 
 ## A data folder

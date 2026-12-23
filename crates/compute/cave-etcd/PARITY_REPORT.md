@@ -53,7 +53,7 @@ Run again with 3.7.5, all in agreement but for what `CLIENTS.md` lists:
 | skipped (Go-toolchain / client library / v2-only) | 32 |
 | unmapped | 0 |
 | `honest_ratio` (mapped + partial) / total | 0.5152 |
-| `#[test]` + `#[tokio::test]` that run | 1,164 |
+| `#[test]` + `#[tokio::test]` that run | 1,172 |
 
 The sections below are those of 2026-05 and describe that state.
 

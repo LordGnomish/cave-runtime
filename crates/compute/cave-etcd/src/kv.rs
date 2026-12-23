@@ -111,6 +111,30 @@ fn execute_range(
     req: &pb::RangeRequest,
     with_total: bool,
 ) -> EtcdResult<pb::RangeResponse> {
+    let (kvs, mut resp) = found(keys, now, req, with_total)?;
+    let copy = |kv: &Arc<KeyValue>| match req.keys_only {
+        true => pb::KeyValue {
+            // `FastKeysOnly`: the index of etcd does not have the leases, and it
+            // looks further only to sort by value.
+            lease: match req.sort_target() {
+                pb::range_request::SortTarget::Value => kv.lease.unwrap_or(0),
+                _ => 0,
+            },
+            ..without_value(kv)
+        },
+        false => key_value(kv),
+    };
+    resp.kvs = kvs.into_iter().map(copy).collect();
+    Ok(resp)
+}
+
+/// What a range answers with, and the rest of the answer.
+fn found<'a>(
+    keys: &'a Mvcc,
+    now: u64,
+    req: &'a pb::RangeRequest,
+    with_total: bool,
+) -> EtcdResult<(Vec<&'a Arc<KeyValue>>, pb::RangeResponse)> {
     let revision = revision_of(keys, now, req)?;
     let wanted = Keys::new(&req.key, &req.range_end);
     let found: Box<dyn Iterator<Item = &Arc<KeyValue>>> = if revision == now {
@@ -124,7 +148,7 @@ fn execute_range(
     };
     if req.count_only {
         resp.count = found.count() as i64;
-        return Ok(resp);
+        return Ok((Vec::new(), resp));
     }
 
     let limit = usize::try_from(req.limit).ok().filter(|limit| *limit > 0);
@@ -158,20 +182,7 @@ fn execute_range(
         resp.more = kvs.len() > limit;
         kvs.truncate(limit);
     }
-    let copy = |kv: &Arc<KeyValue>| match req.keys_only {
-        true => pb::KeyValue {
-            // `FastKeysOnly`: the index of etcd does not have the leases, and it
-            // looks further only to sort by value.
-            lease: match req.sort_target() {
-                pb::range_request::SortTarget::Value => kv.lease.unwrap_or(0),
-                _ => 0,
-            },
-            ..without_value(kv)
-        },
-        false => key_value(kv),
-    };
-    resp.kvs = kvs.into_iter().map(copy).collect();
-    Ok(resp)
+    Ok((kvs, resp))
 }
 
 /// `IsDefaultOrdering`.
@@ -332,26 +343,47 @@ pub(crate) fn events(
 
 // ── Transactions ───────────────────────────────────────────────────────────
 
+/// So many bytes one transaction may read, or all that there is once if that is
+/// more.
+const MOST_READ: u64 = 64 * 1024 * 1024;
+
+/// What a transaction may still read.
+struct Budget(u64);
+
+impl Budget {
+    /// For each key that is looked at, whatever the answer has of it.
+    const LOOK: u64 = 8;
+
+    fn spend(&mut self, bytes: u64) -> EtcdResult<()> {
+        let left = self.0.checked_sub(bytes);
+        self.0 = left.ok_or(EtcdError::RequestTooLarge)?;
+        Ok(())
+    }
+}
+
 /// `applyCompare`: it has to be so for every key there is in the range.
-fn compare(keys: &Mvcc, compare: &pb::Compare) -> bool {
+fn compare(keys: &Mvcc, compare: &pb::Compare, budget: &mut Budget) -> EtcdResult<bool> {
     let mut found = keys
         .live(Keys::new(&compare.key, &compare.range_end))
         .peekable();
     if found.peek().is_none() {
         // A key that is not there has version and revisions 0, which makes
         // "create it if it does not exist" possible, and no value at all.
-        return compare.target() != pb::compare::CompareTarget::Value
-            && is_so(compare, &pb::KeyValue::default());
+        return Ok(compare.target() != pb::compare::CompareTarget::Value
+            && is_so(compare, &pb::KeyValue::default(), b""));
     }
-    found.all(|kv| match compare.target() {
-        pb::compare::CompareTarget::Value => is_so(compare, &key_value(kv)),
-        _ => is_so(compare, &without_value(kv)),
-    })
+    for kv in found {
+        budget.spend(Budget::LOOK)?;
+        if !is_so(compare, &without_value(kv), &kv.value) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// `compareKV`. A field that is for another target than the one that is named
 /// does not count.
-fn is_so(compare: &pb::Compare, kv: &pb::KeyValue) -> bool {
+fn is_so(compare: &pb::Compare, kv: &pb::KeyValue, own_value: &[u8]) -> bool {
     use pb::compare::{CompareResult, CompareTarget, TargetUnion};
     let field = compare.target_union.as_ref();
     let order = match compare.target() {
@@ -360,7 +392,7 @@ fn is_so(compare: &pb::Compare, kv: &pb::KeyValue) -> bool {
                 Some(TargetUnion::Value(value)) => value.as_slice(),
                 _ => &[],
             };
-            kv.value.as_slice().cmp(value)
+            own_value.cmp(value)
         }
         CompareTarget::Version => kv.version.cmp(&match field {
             Some(TargetUnion::Version(n)) => *n,
@@ -401,22 +433,27 @@ enum Step<'a> {
     Txn(Taken<'a>),
 }
 
-fn taken<'a>(keys: &Mvcc, req: &'a pb::TxnRequest) -> Taken<'a> {
-    let succeeded = req.compare.iter().all(|c| compare(keys, c));
+fn taken<'a>(keys: &Mvcc, req: &'a pb::TxnRequest, budget: &mut Budget) -> EtcdResult<Taken<'a>> {
+    let mut succeeded = true;
+    for c in &req.compare {
+        succeeded = succeeded && compare(keys, c, budget)?;
+    }
     let ops = if succeeded {
         &req.success
     } else {
         &req.failure
     };
     let ops = ops.iter().filter_map(|op| op.request.as_ref());
-    let step = |op: &'a Request| match op {
-        Request::RequestRange(range) => Step::Range(range),
-        Request::RequestPut(put) => Step::Put(put),
-        Request::RequestDeleteRange(delete) => Step::DeleteRange(delete),
-        Request::RequestTxn(txn) => Step::Txn(taken(keys, txn)),
+    let step = |op: &'a Request| {
+        Ok(match op {
+            Request::RequestRange(range) => Step::Range(range),
+            Request::RequestPut(put) => Step::Put(put),
+            Request::RequestDeleteRange(delete) => Step::DeleteRange(delete),
+            Request::RequestTxn(txn) => Step::Txn(taken(keys, txn, budget)?),
+        })
     };
-    let ops = ops.map(step).collect();
-    Taken { succeeded, ops }
+    let ops = ops.map(step).collect::<EtcdResult<_>>()?;
+    Ok(Taken { succeeded, ops })
 }
 
 // ── Changing ───────────────────────────────────────────────────────────────
@@ -522,22 +559,66 @@ impl<'a> Change<'a> {
 
     /// `txn.Txn`. If something in it cannot be done, nothing is.
     pub fn txn(&mut self, req: &pb::TxnRequest, checked: bool) -> EtcdResult<pb::TxnResponse> {
-        let taken = taken(&self.keys, req);
+        let mut budget = Budget(match checked {
+            // An entry has 64 bytes at least, so an eighth is for looking at all.
+            true => (self.keys.size() + self.keys.size() / 8).max(MOST_READ),
+            false => u64::MAX,
+        });
+        let taken = taken(&self.keys, req, &mut budget)?;
         if checked {
-            self.check(&taken)?;
+            self.check(&taken, &mut Vec::new(), &mut budget)?;
         }
         let mut resp = self.carry_out(taken);
         resp.header = at_revision(self.revision());
         Ok(resp)
     }
 
-    fn check(&self, taken: &Taken) -> EtcdResult<()> {
-        taken.ops.iter().try_for_each(|op| match op {
-            Step::Range(range) => revision_of(&self.keys, self.before, range).map(|_| ()),
-            Step::Put(put) => self.check_put(put),
-            Step::DeleteRange(_) => Ok(()),
-            Step::Txn(txn) => self.check(txn),
-        })
+    /// Whether all of it can be done. `puts` has what is put before.
+    fn check<'t>(
+        &self,
+        taken: &Taken<'t>,
+        puts: &mut Vec<&'t pb::PutRequest>,
+        budget: &mut Budget,
+    ) -> EtcdResult<()> {
+        for op in &taken.ops {
+            match op {
+                Step::Range(range) => self.check_range(range, puts, budget)?,
+                Step::Put(put) => {
+                    self.check_put(put)?;
+                    puts.push(put);
+                }
+                Step::DeleteRange(_) => {}
+                Step::Txn(txn) => self.check(txn, puts, budget)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds up what the range will answer, without a copy of it.
+    fn check_range(
+        &self,
+        req: &pb::RangeRequest,
+        puts: &[&pb::PutRequest],
+        budget: &mut Budget,
+    ) -> EtcdResult<()> {
+        let (kvs, resp) = found(&self.keys, self.before, req, true)?;
+        budget.spend(resp.count.unsigned_abs() * Budget::LOOK)?;
+        let size = |key: &[u8], value: &[u8]| match (req.count_only, req.keys_only) {
+            (true, _) => 0,
+            (_, true) => key.len() as u64 + 64,
+            _ => (key.len() + value.len()) as u64 + 64,
+        };
+        for kv in kvs {
+            budget.spend(size(&kv.key, &kv.value))?;
+        }
+        let wanted = Keys::new(&req.key, &req.range_end);
+        for put in puts {
+            budget.spend(Budget::LOOK)?;
+            if wanted.contains(&put.key) {
+                budget.spend(size(&put.key, &put.value))?;
+            }
+        }
+        Ok(())
     }
 
     fn carry_out(&mut self, taken: Taken) -> pb::TxnResponse {
