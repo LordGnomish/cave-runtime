@@ -706,7 +706,7 @@ async fn after_a_restart_nothing_is_started_twice() {
     let before = scene.status();
     scene.restart().await;
     scene.pods.update(pod.clone()).await;
-    scene.pods.synced(&[pod.clone()]).await;
+    scene.pods.synced(std::slice::from_ref(&pod)).await;
     tokio::time::sleep(Duration::from_secs(600)).await;
     assert_eq!(scene.engine.count("start a"), 1);
     assert_eq!(scene.engine.count("sandbox"), 1);

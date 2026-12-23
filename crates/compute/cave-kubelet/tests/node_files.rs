@@ -626,10 +626,11 @@ fn a_pull_secret_is_used_for_its_registry_only() {
         username: user.into(),
         password: "word".into(),
     };
-    // `anna:word`
+    use base64::Engine;
+    let auth = base64::engine::general_purpose::STANDARD.encode("anna:word");
     let file = json!({"auths": {
         "https://index.docker.io/v1/": {"username": "hub", "password": "word"},
-        "registry.example.com": {"auth": "YW5uYTp3b3Jk"},
+        "registry.example.com": {"auth": auth},
         "registry.example.com/team": {"username": "team", "password": "word"},
         "*.example.net:5000": {"username": "many", "password": "word"}
     }});

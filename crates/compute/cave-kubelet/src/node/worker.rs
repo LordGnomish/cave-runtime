@@ -299,7 +299,7 @@ impl Worker {
         }
         let mut found_containers = found.containers;
         let known: BTreeSet<Uuid> = found_containers.iter().map(|seen| seen.id).collect();
-        found_containers.sort_by_key(|seen| attempt_of(seen));
+        found_containers.sort_by_key(attempt_of);
         for seen in found_containers {
             self.take_container(seen).await;
         }
@@ -885,12 +885,12 @@ impl Worker {
                 self.state.container(name).started = true;
                 self.begin_probes(name, id, since);
             }
-            (ProbeKind::Startup | ProbeKind::Liveness, ProbeOutcome::Failure) => {
-                if self.ending.is_none() {
-                    let what = format!("{kind:?}").to_lowercase();
-                    let why = format!("Container {name} failed {what} probe, will be restarted");
-                    self.stop_one(name, id, grace, why);
-                }
+            (ProbeKind::Startup | ProbeKind::Liveness, ProbeOutcome::Failure)
+                if self.ending.is_none() =>
+            {
+                let what = format!("{kind:?}").to_lowercase();
+                let why = format!("Container {name} failed {what} probe, will be restarted");
+                self.stop_one(name, id, grace, why);
             }
             _ => {}
         }
@@ -983,12 +983,11 @@ impl Worker {
     /// Do what is to be done now, as far as nothing else goes on.
     fn act(&mut self) {
         let now = self.now();
-        if self.ending.is_none() && self.state.end.is_none() {
-            if deadline(&self.site.pod, &self.state).is_some_and(|deadline| deadline <= now) {
-                let why = "Pod was active on the node longer than the specified deadline";
-                self.state.end = Some(PodEnd::new("DeadlineExceeded", why));
-                self.warn("DeadlineExceeded", why.into());
-            }
+        let is_late = deadline(&self.site.pod, &self.state).is_some_and(|at| at <= now);
+        if is_late && self.ending.is_none() && self.state.end.is_none() {
+            let why = "Pod was active on the node longer than the specified deadline";
+            self.state.end = Some(PodEnd::new("DeadlineExceeded", why));
+            self.warn("DeadlineExceeded", why.into());
         }
         if self.ending.is_none() {
             self.go_on(now);
