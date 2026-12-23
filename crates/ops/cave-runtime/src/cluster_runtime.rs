@@ -1389,6 +1389,47 @@ mod apiserver_persist {
             assert_eq!(restored.count("Namespace"), 7);
             assert!(restored.get("Namespace", "", "ns-3").is_ok());
         }
+
+        // ── Versions over a restart ───────────────────────────────────────
+
+        /// Everything in the store, in one order.
+        fn held(store: &ResourceStore) -> serde_json::Value {
+            let mut objects = store.list_all();
+            objects.sort_by_key(|o| (o.kind().to_string(), o.name().to_string()));
+            serde_json::to_value(objects).unwrap()
+        }
+
+        /// A committed entry is a change like any other: the log has it.
+        #[tokio::test]
+        async fn what_raft_applies_is_there_after_a_restart() {
+            use crate::raft_apply::{ApplyMetrics, ApplyTargets, apply_one};
+            let tmp = tempfile::TempDir::new().unwrap();
+            let targets = ApplyTargets {
+                kv: Arc::default(),
+                resources: Arc::default(),
+            };
+            let log = tmp.path().join("apiserver/wal.log");
+            let log = tokio::spawn(run_wal_writer(log, targets.resources.subscribe()));
+            for (index, phase) in [(1, "Active"), (2, "Terminating")] {
+                let mut resource = serde_json::to_value(ns_resource("applied")).unwrap();
+                resource["status"]["phase"] = phase.into();
+                let command = crate::raft_command::RaftCommand::ApiserverUpsert { resource };
+                let command = command.encode().unwrap();
+                let entry = crate::raft_core::LogEntry {
+                    term: 1,
+                    index,
+                    command,
+                };
+                apply_one(&entry, &targets, &ApplyMetrics::default()).unwrap();
+            }
+            let before = held(&targets.resources);
+            assert_eq!(before[0]["status"]["phase"], "Terminating");
+            drop(targets);
+            log.await.unwrap().unwrap();
+
+            let restored = restore(tmp.path()).await.unwrap();
+            assert_eq!(held(&restored), before);
+        }
     }
 }
 

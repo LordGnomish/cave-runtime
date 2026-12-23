@@ -552,6 +552,7 @@ pub async fn run_apply_loop_with_notifier(
 mod tests {
     use super::*;
     use crate::raft_core::{LogEntry, Term};
+    use cave_apiserver::store::WatchEventType;
 
     fn mk_entry(index: u64, term: Term, cmd: &RaftCommand) -> LogEntry {
         LogEntry {
@@ -734,6 +735,56 @@ mod tests {
             "upsert must replace, not duplicate"
         );
         assert_eq!(m.snapshot().apiserver_upserts, 2);
+    }
+
+    /// The log and the watchers of a replica live on the events of its store.
+    #[test]
+    fn apply_apiserver_upsert_tells_the_watchers() {
+        let (t, m) = targets();
+        let mut watch = t.resources.subscribe();
+        let resource = full_configmap_json("demo", "default");
+        for index in 1..=2 {
+            let resource = resource.clone();
+            let entry = mk_entry(index, 1, &RaftCommand::ApiserverUpsert { resource });
+            apply_one(&entry, &t, &m).unwrap();
+        }
+        let first = watch.try_recv().unwrap().expect("the first entry is told");
+        assert!(matches!(first.event_type, WatchEventType::Added));
+        let second = watch.try_recv().unwrap().expect("and the second one");
+        assert!(matches!(second.event_type, WatchEventType::Modified));
+        let versions = [first, second].map(|e| e.resource.metadata().resource_version);
+        assert!(versions[0] < versions[1], "{versions:?}");
+    }
+
+    /// The command carries the whole object, and the last one wins: its status
+    /// too, which other writes of the main resource leave alone.
+    #[test]
+    fn apply_apiserver_upsert_replaces_the_status_too() {
+        use cave_apiserver::resources::{ObjectMeta, Pod, PodSpec, PodStatus};
+        let (t, m) = targets();
+        for (index, node, phase) in [(1, "node-a", "Pending"), (2, "node-b", "Running")] {
+            let pod = Resource::Pod(Pod {
+                api_version: "v1".into(),
+                kind: "Pod".into(),
+                metadata: ObjectMeta::new("web", "default"),
+                spec: PodSpec {
+                    node_name: Some(node.into()),
+                    ..PodSpec::default()
+                },
+                status: PodStatus {
+                    phase: phase.into(),
+                    ..PodStatus::default()
+                },
+            });
+            let resource = serde_json::to_value(pod).unwrap();
+            let entry = mk_entry(index, 1, &RaftCommand::ApiserverUpsert { resource });
+            apply_one(&entry, &t, &m).unwrap();
+            let Resource::Pod(pod) = t.resources.get("Pod", "default", "web").unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(pod.spec.node_name.as_deref(), Some(node));
+            assert_eq!(pod.status.phase, phase);
+        }
     }
 
     #[test]
