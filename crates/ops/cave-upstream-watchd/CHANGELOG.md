@@ -21,6 +21,10 @@ the runtime hits `v1.0`.
 - `cave-tdd-check --tests-pass` takes `true` or `false` (`--tests-pass=false`);
   alone it means `true`, as before. `--soft` is known and changes nothing. The CI
   job "TDD-strict gate" uses both, and ended with a usage error.
+- The TDD analyzer counts a merge commit for what it changes itself (`git show
+  --remerge-diff`, git 2.35 or newer). It took all that the merge brings for one
+  commit with tests and code together, and the job is given such a commit for
+  every pull request.
 
 ## [0.1.0] — 2026-05-22
 
