@@ -471,6 +471,9 @@ async fn until_it_is_kept(
 }
 
 #[cfg(test)]
+mod older_logs;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use cave_etcd::snap_db::save_from_store;

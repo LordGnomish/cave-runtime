@@ -1520,6 +1520,129 @@ mod apiserver_persist {
             }
         }
 
+        /// A record as the program from before the store gave versions wrote it
+        /// (d2a5a714), for an object with this phase.
+        fn old_record(op: u8, name: &str, phase: &str) -> Vec<u8> {
+            let object = serde_json::to_vec(&phased(name, phase)).unwrap();
+            let mut record = (5 + object.len() as u32).to_le_bytes().to_vec();
+            record.push(op);
+            record.extend((object.len() as u32).to_le_bytes());
+            record.extend(object);
+            record
+        }
+
+        fn phased(name: &str, phase: &str) -> Resource {
+            let mut namespace = serde_json::to_value(ns_resource(name)).unwrap();
+            namespace["metadata"]["uid"] = uuid::Uuid::nil().to_string().into();
+            namespace["metadata"]["creation_timestamp"] = "2026-12-01T00:00:00Z".into();
+            namespace["status"]["phase"] = phase.into();
+            serde_json::from_value(namespace).unwrap()
+        }
+
+        /// A folder with a snapshot in the old form, an array, and a log.
+        fn old_folder(saved: &[(&str, &str)], log: &[u8]) -> (tempfile::TempDir, Vec<u8>) {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let dir = tmp.path().join("apiserver");
+            std::fs::create_dir_all(&dir).unwrap();
+            let saved: Vec<Resource> = saved.iter().map(|(n, p)| phased(n, p)).collect();
+            let saved = serde_json::to_vec(&saved).unwrap();
+            std::fs::write(dir.join("snapshot.json"), &saved).unwrap();
+            std::fs::write(dir.join("wal.log"), log).unwrap();
+            (tmp, saved)
+        }
+
+        fn phases(store: &ResourceStore) -> Vec<(String, String)> {
+            let held = held(store);
+            let text = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
+            let held = held.as_array().unwrap().iter();
+            held.map(|o| (text(&o["metadata"]["name"]), text(&o["status"]["phase"])))
+                .collect()
+        }
+
+        fn these(phases: &[(&str, &str)]) -> Vec<(String, String)> {
+            let owned = phases.iter().map(|(n, p)| (n.to_string(), p.to_string()));
+            owned.collect()
+        }
+
+        /// The old program went on writing behind a part of a record.
+        #[tokio::test]
+        async fn a_part_of_a_record_in_an_old_log_hides_nothing_behind_it() {
+            let before = [
+                old_record(OP_ADDED, "k", "before it"),
+                old_record(OP_ADDED, "gone", "x"),
+            ];
+            let cut = old_record(OP_ADDED, "part", "x");
+            let later = [
+                old_record(OP_MODIFIED, "k", "a day later"),
+                old_record(OP_DELETED, "gone", "x"),
+                old_record(OP_ADDED, "new", "x"),
+            ];
+            let expected = [("k", "a day later"), ("new", "x")];
+            for place in 1..cut.len() {
+                let log = [&before.concat(), &cut[..place], &later.concat()].concat();
+                let (tmp, _) = old_folder(&expected, &log);
+                for start in 0..2 {
+                    let store = Arc::into_inner(restore(tmp.path()).await.unwrap()).unwrap();
+                    assert_eq!(phases(&store), these(&expected), "cut at {place}, {start}");
+                    logged(tmp.path(), store, async |_| {}).await;
+                }
+            }
+        }
+
+        /// The files whose names begin with `name`.
+        fn kept(tmp: &tempfile::TempDir, name: &str) -> Vec<Vec<u8>> {
+            let files = std::fs::read_dir(tmp.path().join("apiserver")).unwrap();
+            let files = files.map(|file| file.unwrap());
+            let files = files.filter(|f| f.file_name().to_string_lossy().starts_with(name));
+            files.map(|f| std::fs::read(f.path()).unwrap()).collect()
+        }
+
+        /// More changes were waiting than the old program could hold: its log
+        /// lacks some that its snapshot has.
+        #[tokio::test]
+        async fn what_an_old_log_lacks_comes_from_the_snapshot() {
+            let log = [
+                old_record(OP_ADDED, "changed", "old"),
+                old_record(OP_ADDED, "logged", "1"),
+                old_record(OP_MODIFIED, "logged", "2"),
+                // Behind the snapshot.
+                old_record(OP_MODIFIED, "logged", "3"),
+                old_record(OP_MODIFIED, "later", "last"),
+            ];
+            let saved = [
+                ("changed", "new"),
+                ("later", "lost"),
+                ("logged", "2"),
+                ("never", "x"),
+            ];
+            let (tmp, saved) = old_folder(&saved, &log.concat());
+            let expected = these(&[
+                ("changed", "new"),
+                ("later", "last"),
+                ("logged", "3"),
+                ("never", "x"),
+            ]);
+            for _ in 0..2 {
+                let store = restore(tmp.path()).await.unwrap();
+                assert_eq!(phases(&store), expected);
+            }
+            assert_eq!(kept(&tmp, "snapshot.json.kept"), [saved]);
+        }
+
+        /// What a start cuts off the log is in a file beside it.
+        #[tokio::test]
+        async fn what_a_start_cuts_off_is_kept() {
+            let (tmp, _) = old_folder(&[], &old_record(OP_ADDED, "whole", "x"));
+            let end = &old_record(OP_ADDED, "part", "x")[..40];
+            let log = tmp.path().join("apiserver/wal.log");
+            let whole = std::fs::read(&log).unwrap();
+            std::fs::write(&log, [&whole, end].concat()).unwrap();
+            let store = Arc::into_inner(restore(tmp.path()).await.unwrap()).unwrap();
+            logged(tmp.path(), store, async |_| {}).await;
+            assert_eq!(std::fs::read(&log).unwrap(), whole);
+            assert_eq!(kept(&tmp, "wal.log.cut"), [end]);
+        }
+
         /// The log is never cut: the old records stay in front of the new ones.
         #[tokio::test]
         async fn old_records_do_not_come_back_once_there_is_a_new_snapshot() {
