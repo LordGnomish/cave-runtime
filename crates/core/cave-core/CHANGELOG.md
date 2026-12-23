@@ -17,6 +17,11 @@ the runtime hits `v1.0`.
   fails when a key, password, salt or seed is written there. What it looks for
   is in `rules.rs`; a value that only looks like one goes on the list in
   `main.rs`, with the reason.
+- `config::ServerConfig::default()` has the host `127.0.0.1`; it was `0.0.0.0`.
+- `data_dir::find` names the data folder of a server, for `cave-runtime` and
+  `cavectl`: the one that is given, `$CAVE_DATA_DIR` or `$HOME/.cave`.
+  `data_dir::local_token` names the file there with the token for the server at
+  one address and one port.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 
