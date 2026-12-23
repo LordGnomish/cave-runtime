@@ -88,6 +88,31 @@ const SIGNED: [Signed; 4] = [
     },
 ];
 
+/// A payload for which the digest ECDSA works on, the SHA-256 digest of
+/// `digest`, is a number above the order of the group: ffffffff97cef064....
+/// That is so for one payload in 2^32; this one was found by counting.
+///
+/// RFC 6979 section 3.2 draws the nonce from the digest modulo the order.
+/// The first signature has that nonce, the second one a nonce drawn from the
+/// digest as it is. Both are signatures under the key of the RFC. They were
+/// computed as the ones of [`SIGNED`].
+const DIGEST_ABOVE_THE_ORDER: [Signed; 2] = [
+    Signed {
+        payload: b"cave-sign pin 100291304579",
+        digest: "42306dc600ed062cc6be273a16a45d2374ed62f5fe7b59a7407e919049418419",
+        r: "696f2f9ab808e6b667b1cda1fc990a493451a35a697a9df498543e36d6774b36",
+        s: "00b47d11b669f622789e814cdb53b0a52d7d5d6ad40b8044105bb690eb3c7fc6",
+        octets: 70,
+    },
+    Signed {
+        payload: b"cave-sign pin 100291304579",
+        digest: "42306dc600ed062cc6be273a16a45d2374ed62f5fe7b59a7407e919049418419",
+        r: "a0af584a40f83eeb1a9311e6ef194f836231f841829e5ad498fcea39c772349c",
+        s: "10cadb45b4b2e072410a1a1c547341214738712c9161b4daa9f6f6359916576c",
+        octets: 71,
+    },
+];
+
 /// The verdict of a call that returned `Ok`.
 const ACCEPTED: &str = "accepted";
 /// The signature is not the one of payload and key.
@@ -266,6 +291,21 @@ fn the_signature_of_a_payload_is_the_one_of_its_sha_256_digest_in_der() {
         let signature = key.sign(signed.payload).expect("a signature");
         assert_eq!(signature, whole(signed));
         assert_eq!(signature.len(), signed.octets);
+    }
+}
+
+#[test]
+fn sign_with_a_digest_above_the_order() {
+    let [reduced, as_it_is] = &DIGEST_ABOVE_THE_ORDER;
+    assert_eq!(sha256_digest(reduced.payload), bytes(reduced.digest));
+    let signature = keypair().sign(reduced.payload).expect("a signature");
+    assert_eq!(signature, whole(reduced));
+    assert_eq!(signature.len(), reduced.octets);
+    for signed in [reduced, as_it_is] {
+        assert_eq!(
+            verdict(&public_key(), signed.payload, &whole(signed)),
+            ACCEPTED
+        );
     }
 }
 
