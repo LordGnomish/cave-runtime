@@ -7,6 +7,10 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `git2` 0.22.0 (libgit2 2.0.0) in place of 0.21.0, for RUSTSEC-2026-0706. The
+  affected function, `DiffBinaryFile::data()`, is not used here. The history
+  scan reads repositories with SHA-256 object names now, which 0.21 refused to
+  open; the findings in other repositories are the same.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 
