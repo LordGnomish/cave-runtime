@@ -6,6 +6,7 @@
 //! All responses use Kong-compatible JSON format.
 
 use crate::models::*;
+use crate::plugins::check_config;
 use crate::store::SharedStore;
 use axum::{
     Json, Router,
@@ -895,15 +896,26 @@ async fn create_jwt(
         id: Uuid::new_v4(),
         consumer_id: consumer.id,
         algorithm: body.algorithm.unwrap_or(JwtAlgorithm::HS256),
-        key: key.clone(),
+        key,
         rsa_public_key: body.rsa_public_key,
         secret: Some(secret),
         tags: body.tags.unwrap_or_default(),
         created_at: Utc::now(),
     };
-
-    store.jwt_creds.insert(cred.id, cred.clone());
-    store.jwt_key_idx.insert(key, cred.id);
+    if cred.key.is_empty() {
+        return bad_request("the key is empty");
+    }
+    // Written in base64 or not is a setting of the plugin.
+    if crate::plugins::jwt::key_of(&cred, false).is_none() {
+        return bad_request(
+            "an HS algorithm needs a secret, and the others a rsa_public_key: a public key of \
+             their type as PEM",
+        );
+    }
+    if !store.insert_jwt_credential(cred.clone()) {
+        let message = json!({"message": "another credential has this key"});
+        return (StatusCode::CONFLICT, Json(message)).into_response();
+    }
 
     (
         StatusCode::CREATED,
@@ -916,8 +928,7 @@ async fn delete_jwt(
     State(store): State<AdminState>,
     Path((_, cred_id)): Path<(String, Uuid)>,
 ) -> impl IntoResponse {
-    if let Some((_, cred)) = store.jwt_creds.remove(&cred_id) {
-        store.jwt_key_idx.remove(&cred.key);
+    if store.delete_jwt_credential(&cred_id) {
         StatusCode::NO_CONTENT.into_response()
     } else {
         not_found("jwt credential")
@@ -1143,6 +1154,9 @@ async fn create_plugin(
         body.name,
         body.config.unwrap_or(Value::Object(Default::default())),
     );
+    if let Err(reason) = check_config(&plugin.name, &plugin.config) {
+        return bad_request(&reason);
+    }
     plugin.service_id = body.service.as_ref().and_then(|r| r.id);
     plugin.route_id = body.route.as_ref().and_then(|r| r.id);
     plugin.consumer_id = body.consumer.as_ref().and_then(|r| r.id);
@@ -1174,6 +1188,9 @@ async fn update_plugin(
         None => return not_found("plugin"),
     };
     if let Some(c) = body.config {
+        if let Err(reason) = check_config(&plugin.name, &c) {
+            return bad_request(&reason);
+        }
         plugin.config = c;
     }
     if let Some(e) = body.enabled {
@@ -1442,6 +1459,10 @@ async fn get_entity_schema(Path(entity): Path<String>) -> Json<Value> {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+fn bad_request(message: &str) -> axum::response::Response {
+    (StatusCode::BAD_REQUEST, Json(json!({"message": message}))).into_response()
+}
 
 fn not_found(entity: &str) -> axum::response::Response {
     (

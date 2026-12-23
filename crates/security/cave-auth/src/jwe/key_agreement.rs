@@ -15,9 +15,11 @@ use rsa::pkcs1v15::SigningKey; // not used here but proves the crate compiles fo
 // `PublicKey` is the P-256 key of the ECDH-ES half of this file.
 use rsa::{PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 // SHA-1 of the `digest` 0.11 generation, the one `rsa` 0.10 is built on.
+use rsa::traits::PublicKeyParts;
 use sha1::Sha1;
 use sha2::Sha256;
 use thiserror::Error;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::header::EphemeralPublicKey;
 
@@ -53,7 +55,16 @@ impl Eq for KeyAgreementError {}
 // hash and for MGF1, and draws from the operating system RNG: for the OAEP
 // seed in `oaep_encrypt`, for blinding in `oaep_decrypt`.
 
+/// RFC 7518 section 4.3: a key of 2048 bits or more has to be used.
+fn check_modulus(key: &impl PublicKeyParts) -> Result<(), KeyAgreementError> {
+    if crate::jwks::bits(&key.n_bytes()) < crate::jwks::RSA_MIN_MODULUS_BITS {
+        return Err(KeyAgreementError::Rsa("modulus too small".into()));
+    }
+    Ok(())
+}
+
 pub fn wrap_rsa_oaep(pub_key: &RsaPublicKey, cek: &[u8]) -> Result<WrappedKey, KeyAgreementError> {
+    check_modulus(pub_key)?;
     let encrypted = pub_key
         .oaep_encrypt::<Sha1>(cek)
         .map_err(|e| KeyAgreementError::Rsa(e.to_string()))?;
@@ -67,6 +78,7 @@ pub fn unwrap_rsa_oaep(
     priv_key: &RsaPrivateKey,
     encrypted_key: &[u8],
 ) -> Result<Vec<u8>, KeyAgreementError> {
+    check_modulus(priv_key)?;
     priv_key
         .oaep_decrypt::<Sha1>(encrypted_key)
         .map_err(|e| KeyAgreementError::Rsa(e.to_string()))
@@ -118,6 +130,11 @@ pub fn unwrap_ecdh_es_a256kw(
     wrapped: &[u8],
 ) -> Result<Vec<u8>, KeyAgreementError> {
     use base64::Engine;
+    if epk.kty != "EC" || epk.crv != "P-256" {
+        return Err(KeyAgreementError::Ecdh(
+            "epk is not a key on the curve of the receiver, P-256".into(),
+        ));
+    }
     let x = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(&epk.x)
         .map_err(|e| KeyAgreementError::Ecdh(e.to_string()))?;
@@ -139,9 +156,10 @@ pub fn unwrap_ecdh_es_a256kw(
 
 // ── ConcatKDF (RFC 7518 §4.6.2, NIST SP 800-56A §5.8.1) ─────────────────────
 
-fn concat_kdf_sha256(z: &[u8], alg_id: &[u8], key_len: usize) -> Vec<u8> {
+fn concat_kdf_sha256(z: &[u8], alg_id: &[u8], key_len: usize) -> Zeroizing<Vec<u8>> {
     use sha2::Digest;
-    let mut out = Vec::with_capacity(key_len);
+    // Whole blocks are appended before the end is cut off.
+    let mut out = Zeroizing::new(Vec::with_capacity(key_len.next_multiple_of(32)));
     let mut counter: u32 = 1;
     let other_info = build_other_info(alg_id);
     while out.len() < key_len {
@@ -253,10 +271,12 @@ fn aes_key_unwrap(kek: &[u8], wrapped: &[u8]) -> Result<Vec<u8>, KeyAgreementErr
             ri.copy_from_slice(&block[8..]);
         }
     }
-    if a != IV_KW {
+    let mut key = Zeroizing::new(r.concat());
+    r.iter_mut().for_each(Zeroize::zeroize);
+    if !crate::checks::ct_eq(&a, &IV_KW) {
         return Err(KeyAgreementError::Kw("integrity check failed".into()));
     }
-    Ok(r.into_iter().flatten().collect())
+    Ok(std::mem::take(&mut *key))
 }
 
 #[allow(dead_code)]

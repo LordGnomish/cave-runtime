@@ -28,7 +28,7 @@ pub struct StoredCredential {
     pub user_handle: Vec<u8>,
     pub public_key: CoseKey,
     pub public_key_raw: Vec<u8>,
-    /// Signature counter — monotonically non-decreasing per W3C §6.1.1.
+    /// Signature counter — goes up with every assertion, or stays 0 (§6.1.1).
     pub sign_count: u32,
     /// AAGUID of the registering authenticator.
     pub aaguid: [u8; 16],
@@ -42,10 +42,21 @@ pub struct StoredCredential {
 
 /// Persistence trait. Implementations may be in-memory, etcd-backed, RDBMS.
 pub trait CredentialStore: Send + Sync {
+    /// Stores a new credential. An ID that is stored already is an error, in
+    /// one step with the insertion.
     fn put(&self, cred: StoredCredential) -> Result<(), WebAuthnError>;
     fn get(&self, credential_id: &[u8]) -> Result<Option<StoredCredential>, WebAuthnError>;
     fn list_by_user(&self, user_handle: &[u8]) -> Result<Vec<StoredCredential>, WebAuthnError>;
+    /// Sets the counter. One that is not higher than the stored one is an
+    /// error, in one step with the update, so that of two assertions with
+    /// the same counter one is accepted.
     fn update_sign_count(&self, credential_id: &[u8], new_count: u32) -> Result<(), WebAuthnError>;
+    /// Sets the backup state (BS) that an assertion has shown.
+    fn update_backup_state(
+        &self,
+        credential_id: &[u8],
+        backup_state: bool,
+    ) -> Result<(), WebAuthnError>;
     fn delete(&self, credential_id: &[u8]) -> Result<(), WebAuthnError>;
 }
 
@@ -68,9 +79,16 @@ impl InMemoryCredentialStore {
 
 impl CredentialStore for InMemoryCredentialStore {
     fn put(&self, cred: StoredCredential) -> Result<(), WebAuthnError> {
-        let mut g = self.lock()?;
-        g.insert(cred.credential_id.clone(), cred);
-        Ok(())
+        use std::collections::hash_map::Entry;
+        match self.lock()?.entry(cred.credential_id.clone()) {
+            Entry::Occupied(_) => Err(WebAuthnError::Registration(
+                "credential id is registered already".into(),
+            )),
+            Entry::Vacant(place) => {
+                place.insert(cred);
+                Ok(())
+            }
+        }
     }
 
     fn get(&self, credential_id: &[u8]) -> Result<Option<StoredCredential>, WebAuthnError> {
@@ -91,13 +109,26 @@ impl CredentialStore for InMemoryCredentialStore {
         let entry = g
             .get_mut(credential_id)
             .ok_or_else(|| WebAuthnError::CredentialNotFound(hex::encode(credential_id)))?;
-        if new_count < entry.sign_count {
+        if new_count <= entry.sign_count {
             return Err(WebAuthnError::Authentication(format!(
-                "sign_count regressed: stored={} incoming={}",
+                "sign_count did not go up: stored={} incoming={}",
                 entry.sign_count, new_count
             )));
         }
         entry.sign_count = new_count;
+        Ok(())
+    }
+
+    fn update_backup_state(
+        &self,
+        credential_id: &[u8],
+        backup_state: bool,
+    ) -> Result<(), WebAuthnError> {
+        let mut g = self.lock()?;
+        let entry = g
+            .get_mut(credential_id)
+            .ok_or_else(|| WebAuthnError::CredentialNotFound(hex::encode(credential_id)))?;
+        entry.backup_state = backup_state;
         Ok(())
     }
 

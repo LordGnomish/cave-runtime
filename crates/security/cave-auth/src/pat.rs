@@ -50,10 +50,11 @@ impl PersonalAccessToken {
 
     pub fn has_scope(&self, required: &str) -> bool {
         self.scopes.iter().any(|s| {
+            // `module:*` stands for everything behind `module:`.
             s == required
                 || s == "*"
-                || s.ends_with(":*")
-                    && required.starts_with(s.trim_end_matches('*').trim_end_matches(':'))
+                || s.strip_suffix('*')
+                    .is_some_and(|prefix| prefix.ends_with(':') && required.starts_with(prefix))
         })
     }
 }

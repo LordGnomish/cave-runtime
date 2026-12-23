@@ -43,8 +43,8 @@ impl<S: CredentialStore> AuthenticationManager<S> {
             .clone();
 
         // Sanity-check: stored credential's user_handle MUST match the
-        // user_handle the client returned. Prevents a hostile authenticator
-        // from spoofing identity.
+        // user_handle the client returned: the account that is signed in is
+        // the owner of the credential.
         let stored = self
             .store
             .get(&resp.credential_id)?

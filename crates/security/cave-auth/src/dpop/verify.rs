@@ -6,24 +6,24 @@
 //! After `proof::DpopProof::parse()` succeeds the receiver MUST:
 //!   1. Verify the proof's signature using the `jwk` embedded in the header.
 //!   2. Check `htm` matches the HTTP method.
-//!   3. Check `htu` matches the request URL (case-insensitive scheme/host;
-//!      fragment+query stripped per §4.3 step 7).
+//!   3. Check `htu` matches the request URL, after the normalization of
+//!      RFC 3986 and without query and fragment.
 //!   4. Check `iat` is within the configured clock-skew window.
-//!   5. Check `jti` is unique within the window.
-//!   6. If the request carries a DPoP-bound access token, check
+//!   5. If the request carries a DPoP-bound access token, check
 //!      `cnf.jkt == jkt_thumbprint(jwk)` and `ath == SHA-256(access_token)`.
+//!   6. Check `jti` is unique for as long as `iat` is accepted. This comes
+//!      last, so that a proof that is refused does not use up a `jti`.
 //!
-//! Cryptographic signature verification is gated on the `verify_signature`
-//! flag — tests that only exercise the spec-text checks (steps 2-6) can run
-//! without spinning up a real signer.
+//! [`verify_proof`] does all of them.
 
 use base64::Engine;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use super::binding::jkt_thumbprint;
+use super::binding::{Jwk, jkt_thumbprint};
 use super::proof::DpopProof;
 use super::replay_guard::{ReplayGuard, ReplayResult};
+use crate::checks::ct_eq;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum DpopVerifyError {
@@ -45,6 +45,8 @@ pub enum DpopVerifyError {
     UnexpectedAth,
     #[error("Access-token has cnf.jkt but the proof carries no `ath` claim")]
     MissingAth,
+    #[error("an access token was supplied without the cnf.jkt it is bound to")]
+    MissingJkt,
 }
 
 #[derive(Clone, Debug)]
@@ -57,23 +59,24 @@ pub struct VerifyConfig<'a> {
     pub now_seconds: i64,
     /// Maximum allowed `|now - iat|` in seconds. RFC 9449 default is 60.
     pub clock_skew_seconds: i64,
-    /// If `Some`, the proof MUST bind to this access-token's `cnf.jkt` and
-    /// carry an `ath` claim equal to `b64u(SHA-256(access_token))`.
+    /// If `Some`, the proof MUST bind to this access-token's `cnf.jkt`, which
+    /// is `expected_jkt`, and carry an `ath` claim equal to
+    /// `b64u(SHA-256(access_token))`.
     pub bound_access_token: Option<&'a str>,
     /// If `Some`, MUST equal `jkt_thumbprint(proof.header.jwk)`.
     pub expected_jkt: Option<&'a str>,
 }
 
-/// Verifies a DPoP proof against the request context.
-///
-/// Cryptographic signature verification is delegated to [`verify_signature`]
-/// — callers that don't want to wire a signer (e.g. unit tests for the
-/// spec-text checks) can call this function directly.
+/// Verifies a DPoP proof against the request context: its signature, the
+/// request it was made for, its time, the access token, and that it is used
+/// once.
 pub fn verify_proof(
     proof: &DpopProof,
     cfg: &VerifyConfig<'_>,
     replay: &ReplayGuard,
 ) -> Result<(), DpopVerifyError> {
+    // Step 1: the signature
+    verify_signature(proof)?;
     // Step 2: htm
     if !proof.payload.htm.eq_ignore_ascii_case(cfg.http_method) {
         return Err(DpopVerifyError::HtmMismatch {
@@ -82,52 +85,98 @@ pub fn verify_proof(
         });
     }
     // Step 3: htu
-    let normalised_expected = normalise_htu(cfg.http_uri);
-    let normalised_actual = normalise_htu(&proof.payload.htu);
-    if normalised_expected != normalised_actual {
+    let expected = normalise_htu(cfg.http_uri);
+    let actual = normalise_htu(&proof.payload.htu);
+    if expected.is_none() || expected != actual {
         return Err(DpopVerifyError::HtuMismatch {
-            expected: normalised_expected,
-            actual: normalised_actual,
+            expected: cfg.http_uri.to_string(),
+            actual: proof.payload.htu.clone(),
         });
     }
     // Step 4: iat
-    if (cfg.now_seconds - proof.payload.iat).abs() > cfg.clock_skew_seconds {
+    let distance = i128::from(cfg.now_seconds) - i128::from(proof.payload.iat);
+    if distance.abs() > i128::from(cfg.clock_skew_seconds) {
         return Err(DpopVerifyError::IatOutOfWindow {
             iat: proof.payload.iat,
             now: cfg.now_seconds,
             skew: cfg.clock_skew_seconds,
         });
     }
-    // Step 5: jti uniqueness
-    if replay.record_or_replay(&proof.payload.jti, cfg.now_seconds) == ReplayResult::Replayed {
-        return Err(DpopVerifyError::ReplayedJti(proof.payload.jti.clone()));
-    }
-    // Step 6: cnf.jkt + ath
+    // Step 5: cnf.jkt + ath
     if let Some(jkt) = cfg.expected_jkt {
-        if jkt != jkt_thumbprint(&proof.header.jwk) {
+        if !ct_eq(jkt.as_bytes(), jkt_thumbprint(&proof.header.jwk).as_bytes()) {
             return Err(DpopVerifyError::JktMismatch);
         }
     }
     match (cfg.bound_access_token, &proof.payload.ath) {
         (Some(token), Some(ath_in_proof)) => {
-            let hash = Sha256::digest(token.as_bytes());
-            let want = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash);
-            if &want != ath_in_proof {
+            if !ct_eq(expected_ath(token).as_bytes(), ath_in_proof.as_bytes()) {
                 return Err(DpopVerifyError::AthMismatch);
+            }
+            if cfg.expected_jkt.is_none() {
+                return Err(DpopVerifyError::MissingJkt);
             }
         }
         (Some(_), None) => return Err(DpopVerifyError::MissingAth),
         (None, Some(_)) => return Err(DpopVerifyError::UnexpectedAth),
         (None, None) => {}
     }
+    // Step 6: jti uniqueness, for as long as step 4 accepts the proof
+    let until = proof.payload.iat.saturating_add(cfg.clock_skew_seconds);
+    if replay.record_until(&proof.payload.jti, cfg.now_seconds, until) == ReplayResult::Replayed {
+        return Err(DpopVerifyError::ReplayedJti(proof.payload.jti.clone()));
+    }
     Ok(())
 }
 
-fn normalise_htu(uri: &str) -> String {
-    // RFC 9449 §4.3 step 7: strip fragment + query before comparison.
-    let no_frag = uri.split('#').next().unwrap_or(uri);
-    let no_query = no_frag.split('?').next().unwrap_or(no_frag);
-    no_query.to_string()
+/// Verifies the signature of the proof with the key in its header: ES256
+/// with a point of P-256, RS256 with a modulus of 2048 bits or more.
+fn verify_signature(proof: &DpopProof) -> Result<(), DpopVerifyError> {
+    let message = proof.signing_input.as_bytes();
+    let valid = match (proof.header.alg.as_str(), &proof.header.jwk) {
+        ("ES256", Jwk::Ec { crv, x, y }) if crv == "P-256" => es256(x, y)
+            .zip(p256::ecdsa::Signature::from_slice(&proof.signature).ok())
+            .is_some_and(|(key, signature)| {
+                use p256::ecdsa::signature::Verifier as _;
+                key.verify(message, &signature).is_ok()
+            }),
+        ("RS256", Jwk::Rsa { n, e }) => decode(n).zip(decode(e)).is_some_and(|(n, e)| {
+            use ring::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
+            // `ring` refuses zero octets in front: they would give one key
+            // several thumbprints.
+            RsaPublicKeyComponents { n, e }
+                .verify(&RSA_PKCS1_2048_8192_SHA256, message, &proof.signature)
+                .is_ok()
+        }),
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(DpopVerifyError::BadSignature)
+    }
+}
+
+fn es256(x: &str, y: &str) -> Option<p256::ecdsa::VerifyingKey> {
+    let coordinate = |text| <[u8; 32]>::try_from(decode(text)?).ok();
+    let (x, y) = (coordinate(x)?, coordinate(y)?);
+    let point = p256::Sec1Point::from_affine_coordinates(&x.into(), &y.into(), false);
+    p256::ecdsa::VerifyingKey::from_sec1_point(&point).ok()
+}
+
+fn decode(text: &str) -> Option<Vec<u8>> {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(text)
+        .ok()
+}
+
+/// `uri` without query and fragment, with the scheme and the host in lower
+/// case and without a default port (RFC 9449 section 4.3).
+fn normalise_htu(uri: &str) -> Option<String> {
+    let mut uri = reqwest::Url::parse(uri).ok()?;
+    uri.set_fragment(None);
+    uri.set_query(None);
+    Some(uri.into())
 }
 
 /// Computes the value the proof's `ath` claim must carry for the given token.
@@ -140,22 +189,30 @@ mod tests {
     use super::super::proof::b64url_encode;
     use super::*;
 
+    /// A proof with these claims, signed with a new key.
     fn build_proof(htm: &str, htu: &str, iat: i64, jti: &str, ath: Option<&str>) -> DpopProof {
-        let h = r#"{"alg":"ES256","typ":"dpop+jwt","jwk":{"kty":"EC","crv":"P-256","x":"AAAA","y":"BBBB"}}"#;
-        let p = match ath {
-            None => format!(r#"{{"jti":"{jti}","htm":"{htm}","htu":"{htu}","iat":{iat}}}"#),
-            Some(a) => {
-                format!(r#"{{"jti":"{jti}","htm":"{htm}","htu":"{htu}","iat":{iat},"ath":"{a}"}}"#)
-            }
-        };
-        let sig = b64url_encode(&[0u8; 64]);
-        let raw = format!(
-            "{}.{}.{}",
-            b64url_encode(h.as_bytes()),
-            b64url_encode(p.as_bytes()),
-            sig
+        use p256::ecdsa::signature::Signer as _;
+        use p256::elliptic_curve::Generate as _;
+        let key = p256::ecdsa::SigningKey::generate();
+        let point = key.verifying_key().to_sec1_point(false);
+        let h = serde_json::json!({
+            "alg": "ES256", "typ": "dpop+jwt",
+            "jwk": {
+                "kty": "EC", "crv": "P-256",
+                "x": b64url_encode(point.x().unwrap()), "y": b64url_encode(point.y().unwrap()),
+            },
+        });
+        let mut p = serde_json::json!({"jti": jti, "htm": htm, "htu": htu, "iat": iat});
+        if let Some(ath) = ath {
+            p["ath"] = ath.into();
+        }
+        let input = format!(
+            "{}.{}",
+            b64url_encode(h.to_string().as_bytes()),
+            b64url_encode(p.to_string().as_bytes())
         );
-        DpopProof::parse(&raw).unwrap()
+        let signature: p256::ecdsa::Signature = key.sign(input.as_bytes());
+        DpopProof::parse(&format!("{input}.{}", b64url_encode(&signature.to_bytes()))).unwrap()
     }
 
     fn cfg<'a>(
@@ -244,12 +301,10 @@ mod tests {
         let ath = expected_ath(token);
         let proof = build_proof("POST", "https://r/x", 1000, "j", Some(&ath));
         let guard = ReplayGuard::with_default_window();
-        verify_proof(
-            &proof,
-            &cfg("POST", "https://r/x", 1000, Some(token)),
-            &guard,
-        )
-        .unwrap();
+        let jkt = jkt_thumbprint(&proof.header.jwk);
+        let mut c = cfg("POST", "https://r/x", 1000, Some(token));
+        c.expected_jkt = Some(&jkt);
+        verify_proof(&proof, &c, &guard).unwrap();
     }
 
     #[test]

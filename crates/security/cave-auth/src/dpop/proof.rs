@@ -78,7 +78,17 @@ pub enum DpopProofError {
     BadTyp(String),
     #[error("DPoP proof header alg {0:?} is not in the allowed list {1:?}")]
     UnsupportedAlg(String, &'static [&'static str]),
+    #[error("DPoP proof header alg {0:?} does not belong to the type of its jwk")]
+    AlgKeyMismatch(String),
+    #[error("DPoP proof header jwk contains a private key")]
+    PrivateKey,
+    #[error("DPoP proof header has critical parameters, and none is supported")]
+    CriticalHeader,
 }
+
+/// Members of a JWK that only a private key has (RFC 7518 sections 6.2.2 and
+/// 6.3.2).
+const PRIVATE_MEMBERS: [&str; 7] = ["d", "p", "q", "dp", "dq", "qi", "oth"];
 
 impl DpopProof {
     /// Parses a `DPoP` header value into typed components.
@@ -93,6 +103,21 @@ impl DpopProof {
         let header_bytes = b64url_decode("header", parts[0])?;
         let payload_bytes = b64url_decode("payload", parts[1])?;
         let signature = b64url_decode("signature", parts[2])?;
+
+        // What `DpopHeader` has no field for.
+        let raw: serde_json::Value =
+            serde_json::from_slice(&header_bytes).map_err(|e| DpopProofError::Json {
+                segment: "header",
+                detail: e.to_string(),
+            })?;
+        if raw.get("crit").is_some() {
+            return Err(DpopProofError::CriticalHeader);
+        }
+        if let Some(jwk) = raw.get("jwk") {
+            if PRIVATE_MEMBERS.iter().any(|name| jwk.get(name).is_some()) {
+                return Err(DpopProofError::PrivateKey);
+            }
+        }
 
         let header: DpopHeader =
             serde_json::from_slice(&header_bytes).map_err(|e| DpopProofError::Json {
@@ -110,6 +135,12 @@ impl DpopProof {
         }
         if !SUPPORTED_ALGS.contains(&header.alg.as_str()) {
             return Err(DpopProofError::UnsupportedAlg(header.alg, SUPPORTED_ALGS));
+        }
+        if !matches!(
+            (header.alg.as_str(), &header.jwk),
+            ("ES256", Jwk::Ec { .. }) | ("RS256", Jwk::Rsa { .. })
+        ) {
+            return Err(DpopProofError::AlgKeyMismatch(header.alg));
         }
 
         let signing_input = format!("{}.{}", parts[0], parts[1]);
@@ -224,7 +255,13 @@ mod tests {
 
     #[test]
     fn rs256_is_supported() {
-        let proof = DpopProof::parse(&sample_proof("dpop+jwt", "RS256")).unwrap();
+        // RFC 7518 section 3.1: the key is an RSA key.
+        let header =
+            r#"{"alg":"RS256","typ":"dpop+jwt","jwk":{"kty":"RSA","n":"AAAA","e":"AQAB"}}"#;
+        let ec = sample_proof("dpop+jwt", "ES256");
+        let (_, rest) = ec.split_once('.').unwrap();
+        let proof =
+            DpopProof::parse(&format!("{}.{rest}", b64url_encode(header.as_bytes()))).unwrap();
         assert_eq!(proof.header.alg, "RS256");
     }
 }

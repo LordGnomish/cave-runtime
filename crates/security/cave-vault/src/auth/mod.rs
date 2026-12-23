@@ -6,5 +6,6 @@ pub mod jwt;
 pub mod kubernetes;
 pub mod ldap;
 pub mod oidc;
+mod outside_token;
 pub mod token;
 pub mod userpass;

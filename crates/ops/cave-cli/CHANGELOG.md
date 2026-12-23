@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- An error that the server answers in JSON with a `message`, as the etcd API
+  does, is shown as that message.
 - Without `--token` or `CAVE_TOKEN` a server on the same computer gets the token
   that `cave-runtime` keeps for it in its data folder, `$CAVE_DATA_DIR` or
   `$HOME/.cave`. The file is named for one address and one port, and what is at
