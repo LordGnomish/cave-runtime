@@ -64,6 +64,8 @@ struct Content {
     /// Blobs are answered with a redirect to this address.
     blobs_at: Option<String>,
     access: Access,
+    /// Where tokens are said to be; `None`: here.
+    token_service: Option<String>,
     tokens_given: u32,
     /// How many requests a token is good for; `None`: any number.
     token_uses: Option<u32>,
@@ -113,6 +115,11 @@ impl TestRegistry {
 
     pub fn set_access(&self, access: Access) {
         self.content().access = access;
+    }
+
+    /// Say that tokens are at `url`.
+    pub fn set_token_service(&self, url: &str) {
+        self.content().token_service = Some(url.into());
     }
 
     pub fn set_token_uses(&self, uses: u32) {
@@ -282,8 +289,9 @@ fn refused(
                 .split("/blobs/")
                 .next()
                 .unwrap();
-            let mut challenge =
-                format!(r#"Bearer realm="http://{address}/token",service="test registry""#);
+            let here = format!("http://{address}/token");
+            let realm = content.token_service.as_ref().unwrap_or(&here);
+            let mut challenge = format!(r#"Bearer realm="{realm}",service="test registry""#);
             if !without_scope {
                 challenge.push_str(&format!(r#",scope="repository:{repository}:pull""#));
             }

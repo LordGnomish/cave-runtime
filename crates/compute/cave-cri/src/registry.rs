@@ -1308,6 +1308,69 @@ mod tests {
         assert_ne!(computed, "sha256:wrongdigest");
     }
 
+    fn url(text: &str) -> Url {
+        Url::parse(text).unwrap()
+    }
+
+    /// Every step may be to another server, but not to one that is asked
+    /// without HTTPS after one with it. What comes back is checked against
+    /// its digest, but what is asked for is seen on the way.
+    #[test]
+    fn a_redirect_does_not_lead_from_https_to_http() {
+        let (safe, open) = (
+            url("https://a.example.com/x"),
+            url("http://a.example.com/x"),
+        );
+        assert_eq!(
+            may_follow(&[safe.clone()], &url("https://b.example.net/y")),
+            Ok(())
+        );
+        assert_eq!(may_follow(&[open.clone()], &open), Ok(()));
+        assert_eq!(may_follow(&[open.clone()], &safe), Ok(()));
+        let why = may_follow(&[safe.clone()], &open).unwrap_err();
+        assert!(why.contains("https to http"), "{why}");
+        // The last step counts, wherever it began.
+        may_follow(&[open.clone(), safe.clone()], &open).unwrap_err();
+        for other in ["ftp://a.example.com/x", "http://127.0.0.1/x"] {
+            may_follow(&[safe.clone()], &url(other)).unwrap_err();
+        }
+
+        let steps = |number: usize| vec![safe.clone(); number];
+        assert_eq!(may_follow(&steps(MAX_REDIRECTS), &safe), Ok(()));
+        let why = may_follow(&steps(MAX_REDIRECTS + 1), &safe).unwrap_err();
+        assert!(why.contains("too many"), "{why}");
+    }
+
+    /// HTTP is for a registry on this computer whose token service is on
+    /// this computer as well.
+    #[test]
+    fn a_token_service_is_asked_with_https() {
+        let (registry, local) = (
+            url("https://r.example.com/v2/"),
+            url("http://127.0.0.1:5000/v2/"),
+        );
+        for (service, from_registry, from_local) in [
+            ("https://auth.example.com/token", true, true),
+            ("http://auth.example.com/token", false, false),
+            ("http://192.0.2.1/token", false, false),
+            ("http://localhost:5001/token", false, true),
+            ("http://[::1]:5001/token", false, true),
+            ("http://localhost.example.com/token", false, false),
+            ("ftp://127.0.0.1/token", false, false),
+        ] {
+            assert_eq!(
+                may_ask_for_token(&url(service), &registry),
+                from_registry,
+                "{service}"
+            );
+            assert_eq!(
+                may_ask_for_token(&url(service), &local),
+                from_local,
+                "{service}"
+            );
+        }
+    }
+
     #[test]
     fn test_image_reference_full_roundtrip_in_url() {
         // Verify reference parsing produces correct URL components
