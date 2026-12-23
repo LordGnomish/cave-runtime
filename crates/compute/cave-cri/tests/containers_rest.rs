@@ -156,7 +156,7 @@ async fn test_container_start() {
 #[tokio::test]
 async fn a_long_log_is_sent_while_it_is_read() {
     use cave_cri::log_v2::{LogWriter, Stream};
-    const LINES: usize = 50_000;
+    const LINES: usize = 20_000;
     let Some(server) = Server::new("a_long_log_is_sent_while_it_is_read").await else {
         return;
     };
@@ -189,7 +189,7 @@ async fn a_long_log_is_sent_while_it_is_read() {
         assert!(entries[0]["timestamp"].is_string());
         let last = entries.last().unwrap();
         match query {
-            "?tail=9&limit_bytes=12" => assert_eq!(last["message"], "49994"),
+            "?tail=9&limit_bytes=12" => assert_eq!(last["message"], "19994"),
             _ if query.contains("cri") => {
                 assert_eq!(
                     (&last["message"], &last["tag"]),

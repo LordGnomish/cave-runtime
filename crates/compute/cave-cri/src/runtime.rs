@@ -37,7 +37,7 @@ use crate::cgroup::CgroupPaths;
 use crate::error::{CriError, CriResult};
 use crate::image_user;
 use crate::layers::LayerStore;
-use crate::log_v2::{self, CriLogEntry, LogOptions};
+use crate::log_v2::{self, CriLogEntry, LogOptions, LogReader};
 use crate::models::*;
 use crate::monitor::{
     self, files, read_json, write_json, write_json_synced, ExecConfig, ExitRecord, MonitorConfig,
@@ -138,6 +138,37 @@ struct Record {
     /// What asks it to end, as its image wants it.
     stop_signal: i32,
     boot: String,
+}
+
+/// A log that is being read ([`ContainerEngine::log_stream`]). Whoever does
+/// not want more of it drops it.
+pub struct LogStream {
+    reader: Option<LogReader>,
+    ended: bool,
+}
+
+impl LogStream {
+    /// The next entries, at least one, or `None` at the end.
+    pub async fn next(&mut self) -> CriResult<Option<Vec<CriLogEntry>>> {
+        while !self.ended {
+            let Some(mut reader) = self.reader.take() else {
+                let why = "the log cannot be read on: the last reading was broken off";
+                return Err(CriError::Runtime(why.into()));
+            };
+            let (reader, part) = blocking(move || {
+                let part = reader.next().transpose()?;
+                Ok((reader, part))
+            })
+            .await?;
+            self.reader = Some(reader);
+            match part {
+                Some(entries) if entries.is_empty() => {}
+                Some(entries) => return Ok(Some(entries)),
+                None => self.ended = true,
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// Run `work`, which waits for files or the kernel, where that holds up
@@ -317,11 +348,23 @@ impl ContainerEngine {
         Ok(pids.into_iter().filter_map(process).collect())
     }
 
-    /// What a container wrote, also after its end.
+    /// What a container wrote, also after its end. This is for as much as
+    /// one has in memory at once; more is an error.
     pub async fn logs(&self, id: Uuid, options: &LogOptions) -> CriResult<Vec<CriLogEntry>> {
         self.0.ready().await?;
         let (path, options) = (self.0.record(id)?.log_path, options.clone());
         blocking(move || log_v2::read_logs(&path, &options)).await
+    }
+
+    /// The same a part at a time, for logs of any size.
+    pub async fn log_stream(&self, id: Uuid, options: &LogOptions) -> CriResult<LogStream> {
+        self.0.ready().await?;
+        let (path, options) = (self.0.record(id)?.log_path, options.clone());
+        let reader = blocking(move || LogReader::open(&path, &options)).await?;
+        Ok(LogStream {
+            reader: Some(reader),
+            ended: false,
+        })
     }
 
     /// Change the limits and labels of a container. A limit that is not

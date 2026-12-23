@@ -21,18 +21,22 @@
 //! This module:
 //! - Encodes/decodes the tagged-line format.
 //! - Writes the output of a container as it comes ([`LogWriter`]).
-//! - Reads filtered tails honouring `LogOptions { follow, since_time,
-//!   until_time, tail_lines, limit_bytes }`.
-//! - Composes with `crate::logs::rotate` so rotated logs are streamed in
-//!   chronological order.
+//! - Reads what `LogOptions` ask for, a part at a time ([`LogReader`]).
+//! - Composes with `crate::logs::rotate`: rotated files are read first, so
+//!   the entries come in the order they were written.
+//!
+//! The folder of a log can be mounted in its container. So a file counts for
+//! what it is and not for its name: only ordinary ones are opened.
 
 use crate::error::{CriError, CriResult};
+use crate::files::open_ordinary;
 use crate::logs;
 use crate::models::LogConfig;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::{BufRead, Write};
+use std::io::Write;
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 /// Stream tag.
@@ -100,7 +104,8 @@ pub struct CriLogEntry {
 /// - `tail_lines`  — return at most N entries from the tail.
 /// - `since_time`  — drop entries older than this.
 /// - `until_time`  — drop entries newer than this (cave extension; not in CRI).
-/// - `limit_bytes` — return at most N bytes total (truncate from the head).
+/// - `limit_bytes` — end after N bytes of what the others chose, counted as
+///   the container wrote them, with the ends of lines. The last line is cut.
 /// - `follow`      — block waiting for new entries (handled by the caller).
 #[derive(Debug, Clone, Default)]
 pub struct LogOptions {
@@ -177,11 +182,7 @@ pub fn write_log_line(
         }
     }
 
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(CriError::Io)?;
+    let mut file = open_log(path).map_err(CriError::Io)?.file;
 
     let bytes = message.as_bytes();
     if bytes.len() <= MAX_LINE_BYTES {
@@ -351,7 +352,6 @@ impl LogWriter {
     }
 
     fn flush(&mut self) {
-        use std::os::unix::fs::MetadataExt;
         if self.pending.is_empty() {
             return;
         }
@@ -382,23 +382,25 @@ impl LogWriter {
     }
 }
 
-/// Open a log to add to it. Only an ordinary file is one: not what a link
-/// leads to, and nothing that waits for a reader.
+/// Open a log to add to it, or begin it.
 fn open_log(path: &Path) -> std::io::Result<OpenLog> {
-    use nix::libc::{O_NOCTTY, O_NOFOLLOW, O_NONBLOCK};
-    use std::os::unix::fs::{FileExt, OpenOptionsExt};
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .append(true)
-        .create(true)
-        .mode(0o640)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_NOCTTY)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(std::io::Error::other("it is no file"));
+    use std::io::ErrorKind::{AlreadyExists, NotFound};
+    let mut there = std::fs::OpenOptions::new();
+    there.read(true).append(true);
+    // A new one must not be there, or it could be anything.
+    let mut new = there.clone();
+    new.create_new(true).mode(0o640);
+    let mut opened = open_ordinary(path, &there);
+    for _ in 0..10 {
+        match &opened {
+            Err(e) if e.kind() == NotFound => opened = new.open(path),
+            // Somebody else was quicker.
+            Err(e) if e.kind() == AlreadyExists => opened = open_ordinary(path, &there),
+            _ => break,
+        }
     }
-    let mut size = meta.len();
+    let mut file = opened?;
+    let mut size = file.metadata()?.len();
     // Whoever wrote before may have been cut off in the middle of a line.
     let mut last = *b"\n";
     if size > 0 && file.read_at(&mut last, size - 1)? == 1 && last != *b"\n" {
@@ -436,103 +438,256 @@ fn piece_length(line: &[u8]) -> usize {
         .unwrap_or(MAX_LINE_BYTES)
 }
 
+/// How much of a file is read at a time.
+const PART: usize = 64 * 1024;
+
+/// An entry with a time, a stream, a tag and [`MAX_LINE_BYTES`] of output is
+/// not as long as this.
+const MAX_ENTRY_BYTES: usize = MAX_LINE_BYTES + 128;
+
+/// How much of a log [`read_logs`] returns.
+const MAX_AT_ONCE: usize = 32 * 1024 * 1024;
+
+/// Reads a log from its oldest entry to its newest. Each item is a part of
+/// it, and not more is in memory, however large the log is. A part can be
+/// empty.
+///
+/// The log is what it was when it was opened. What is written later is not
+/// read, so the reading comes to an end.
+pub struct LogReader {
+    /// The oldest first, each with its size.
+    files: Vec<(File, u64)>,
+    /// The next bytes to read: which file, and where in it.
+    next: (usize, u64),
+    /// The beginning of an entry whose end is still to come, or `None` if it
+    /// is too long to be one.
+    begun: Option<Vec<u8>>,
+    options: LogOptions,
+    pass: Pass,
+}
+
+/// The last entries are found by reading twice.
+enum Pass {
+    /// Find out how many entries there are.
+    Count(usize),
+    /// Leave out so many, and return the others.
+    Read(usize),
+}
+
+impl LogReader {
+    /// Open the log at `path` with the files it was rotated to. One that is
+    /// not there is empty.
+    ///
+    /// The files are opened from the newest to the oldest, which is the way
+    /// they move. One that moves meanwhile is met again and left out the
+    /// second time, and none is missed.
+    pub fn open(path: &Path, options: &LogOptions) -> CriResult<Self> {
+        let mut files = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for name in names(path) {
+            if let Some((file, meta)) = open_to_read(&name)? {
+                if seen.insert((meta.dev(), meta.ino())) {
+                    files.push((file, meta.len()));
+                }
+            }
+        }
+        files.reverse();
+        Ok(Self::of(files, options))
+    }
+
+    fn of(files: Vec<(File, u64)>, options: &LogOptions) -> Self {
+        Self {
+            files,
+            next: (0, 0),
+            begun: Some(Vec::new()),
+            options: options.clone(),
+            pass: match options.tail_lines {
+                Some(_) => Pass::Count(0),
+                None => Pass::Read(0),
+            },
+        }
+    }
+
+    /// Everything that is still to be read, if it takes no more memory than
+    /// about `limit` bytes.
+    fn at_once(self, limit: usize) -> CriResult<Vec<CriLogEntry>> {
+        let mut all = Vec::new();
+        let mut size = 0;
+        for part in self {
+            for entry in part? {
+                size += entry.message.len() + size_of::<CriLogEntry>();
+                all.push(entry);
+            }
+            if size > limit {
+                return Err(CriError::Runtime(format!(
+                    "the log is larger than the {limit} bytes that are returned at once; \
+                     ask for less with tail_lines, since_time, until_time or limit_bytes, \
+                     or read a part at a time"
+                )));
+            }
+        }
+        Ok(all)
+    }
+
+    /// Read the next bytes. `None` is the end of everything.
+    fn part(&mut self) -> std::io::Result<Option<Vec<CriLogEntry>>> {
+        let (number, at) = self.next;
+        let Some((file, size)) = self.files.get(number) else {
+            let Pass::Count(entries) = self.pass else {
+                return Ok(None);
+            };
+            let last = self.options.tail_lines.unwrap_or(entries);
+            self.pass = Pass::Read(entries.saturating_sub(last));
+            self.next = (0, 0);
+            return Ok(Some(vec![]));
+        };
+        let mut bytes = vec![0; size.saturating_sub(at).min(PART as u64) as usize];
+        let read = match file.read_at(&mut bytes, at) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return Ok(Some(vec![])),
+            read => read?,
+        };
+        if read == 0 {
+            // An entry without its end is still being written, or never got
+            // one. The next file begins with a new one.
+            self.begun = Some(Vec::new());
+            self.next = (number + 1, 0);
+            return Ok(Some(vec![]));
+        }
+        self.next.1 += read as u64;
+        let mut entries = self.entries(&bytes[..read]);
+        self.choose(&mut entries);
+        Ok(Some(entries))
+    }
+
+    /// The entries that end in `bytes`. What does not have their form is
+    /// left out.
+    fn entries(&mut self, bytes: &[u8]) -> Vec<CriLogEntry> {
+        let mut entries = Vec::new();
+        for piece in bytes.split_inclusive(|byte| *byte == b'\n') {
+            let (piece, ended) = match piece.strip_suffix(b"\n") {
+                Some(piece) => (piece, true),
+                None => (piece, false),
+            };
+            let begun = self.begun.take();
+            let begun = begun.filter(|begun| begun.len() + piece.len() <= MAX_ENTRY_BYTES);
+            self.begun = begun.map(|mut begun| {
+                begun.extend_from_slice(piece);
+                begun
+            });
+            if ended {
+                let line = self.begun.replace(Vec::new());
+                let text = line.as_deref().map(String::from_utf8_lossy);
+                entries.extend(text.and_then(|text| parse_line(&text).ok()));
+            }
+        }
+        entries
+    }
+
+    /// Keep of `entries` what the options ask for.
+    fn choose(&mut self, entries: &mut Vec<CriLogEntry>) {
+        let (since, until) = (self.options.since_time, self.options.until_time);
+        entries.retain(|entry| {
+            since.is_none_or(|since| entry.timestamp >= since)
+                && until.is_none_or(|until| entry.timestamp <= until)
+        });
+        match &mut self.pass {
+            Pass::Count(number) => {
+                *number += entries.len();
+                entries.clear();
+            }
+            Pass::Read(left_out) => {
+                let now = entries.len().min(*left_out);
+                entries.drain(..now);
+                *left_out -= now;
+                if let Some(left) = &mut self.options.limit_bytes {
+                    cut(entries, left);
+                    if *left == 0 {
+                        self.next = (self.files.len(), 0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Iterator for LogReader {
+    type Item = CriResult<Vec<CriLogEntry>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let part = self.part();
+        if part.is_err() {
+            // The next one would be an error as well.
+            (self.next, self.pass) = ((self.files.len(), 0), Pass::Read(0));
+        }
+        part.map_err(CriError::Io).transpose()
+    }
+}
+
+/// End `entries` after `left` bytes, and take what there is from `left`.
+fn cut(entries: &mut Vec<CriLogEntry>, left: &mut usize) {
+    let mut whole = 0;
+    for entry in entries.iter_mut() {
+        if entry.message.len() > *left {
+            let mut end = *left;
+            while !entry.message.is_char_boundary(end) {
+                end -= 1;
+            }
+            entry.message.truncate(end);
+            // Its end is somewhere else now.
+            entry.tag = LogTag::Partial;
+            whole += usize::from(end > 0);
+            *left = 0;
+            break;
+        }
+        if *left == 0 {
+            break;
+        }
+        whole += 1;
+        let end_of_line = usize::from(entry.tag == LogTag::Full);
+        *left = left.saturating_sub(entry.message.len() + end_of_line);
+    }
+    entries.truncate(whole);
+}
+
+/// Open a file of a log to read it. `None` if it is not there.
+fn open_to_read(path: &Path) -> CriResult<Option<(File, std::fs::Metadata)>> {
+    let opened = open_ordinary(path, std::fs::OpenOptions::new().read(true));
+    match opened.and_then(|file| file.metadata().map(|meta| (file, meta))) {
+        Ok(opened) => Ok(Some(opened)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => {
+            let why = format!("the log {} cannot be read: {e}", path.display());
+            Err(CriError::Io(std::io::Error::new(e.kind(), why)))
+        }
+    }
+}
+
+/// A log and what it was rotated to, the newest first.
+fn names(path: &Path) -> impl Iterator<Item = PathBuf> {
+    let stem = path.to_string_lossy().into_owned();
+    let rotated = (1..=MAX_ROTATED).map(move |i| PathBuf::from(format!("{stem}.{i}")));
+    std::iter::once(path.to_path_buf()).chain(rotated)
+}
+
 /// Read the tagged log lines from a single file with no filtering. A file
 /// that is not there has none.
 pub fn read_file(path: &Path) -> CriResult<Vec<CriLogEntry>> {
-    match File::open(path) {
-        Ok(file) => read_entries(file),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(e) => Err(e.into()),
-    }
-}
-
-fn read_entries(file: File) -> CriResult<Vec<CriLogEntry>> {
-    let mut reader = std::io::BufReader::new(file);
-    let mut out = Vec::new();
-    let mut line = Vec::new();
-    while reader.read_until(b'\n', &mut line)? > 0 {
-        // Without its end a line is still being written.
-        if line.pop() != Some(b'\n') {
-            break;
-        }
-        // Best-effort: skip lines that do not parse cleanly.
-        if let Ok(entry) = parse_line(&String::from_utf8_lossy(&line)) {
-            out.push(entry);
-        }
-        line.clear();
-    }
-    Ok(out)
-}
-
-/// Read all rotated and active logs for `path` in chronological order.
-///
-/// The files are opened from the newest to the oldest, which is the way
-/// they move. One that moves meanwhile is met again and left out the second
-/// time, and none is missed.
-fn read_rotated_chain(path: &Path) -> CriResult<Vec<CriLogEntry>> {
-    use std::os::unix::fs::MetadataExt;
-    let stem = path.to_string_lossy();
-    let names = (1..=MAX_ROTATED).map(|i| PathBuf::from(format!("{stem}.{i}")));
-    let mut opened: Vec<File> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for name in std::iter::once(path.to_path_buf()).chain(names) {
-        match File::open(&name) {
-            Ok(file) => {
-                let meta = file.metadata()?;
-                if seen.insert((meta.dev(), meta.ino())) {
-                    opened.push(file);
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-    }
-    let mut all = Vec::new();
-    for file in opened.into_iter().rev() {
-        all.extend(read_entries(file)?);
-    }
-    Ok(all)
-}
-
-/// Apply `LogOptions` filters to an in-memory entry list.
-fn apply_filters(mut entries: Vec<CriLogEntry>, opts: &LogOptions) -> Vec<CriLogEntry> {
-    if let Some(since) = opts.since_time {
-        entries.retain(|e| e.timestamp >= since);
-    }
-    if let Some(until) = opts.until_time {
-        entries.retain(|e| e.timestamp <= until);
-    }
-    if let Some(n) = opts.tail_lines {
-        let len = entries.len();
-        if n < len {
-            entries = entries.split_off(len - n);
-        }
-    }
-    if let Some(limit) = opts.limit_bytes {
-        // Truncate from the head: keep the *latest* bytes.
-        let mut total: usize = entries.iter().map(|e| e.message.len()).sum();
-        while total > limit && !entries.is_empty() {
-            total -= entries.first().map(|e| e.message.len()).unwrap_or(0);
-            entries.remove(0);
-        }
-    }
-    entries
+    let files = open_to_read(path)?.map(|(file, meta)| (file, meta.len()));
+    LogReader::of(files.into_iter().collect(), &LogOptions::default()).at_once(MAX_AT_ONCE)
 }
 
 /// Read tagged logs honouring `LogOptions`. `follow` is *not* implemented
 /// here — the route layer is responsible for streaming in that mode.
+///
+/// This is for as much as one has in memory at once; more is an error. A
+/// [`LogReader`] reads a log of any size.
 pub fn read_logs(path: &Path, opts: &LogOptions) -> CriResult<Vec<CriLogEntry>> {
-    let entries = read_rotated_chain(path)?;
-    Ok(apply_filters(entries, opts))
+    LogReader::open(path, opts)?.at_once(MAX_AT_ONCE)
 }
 
-/// Stitch consecutive `Partial` entries back into single logical lines for
-/// presentation (kubelet does this when serving `kubectl logs`).
 /// Remove a log together with the files it was rotated to.
 pub(crate) fn remove_logs(path: &Path) -> CriResult<()> {
-    let stem = path.to_string_lossy();
-    let names = (1..=MAX_ROTATED).map(|i| PathBuf::from(format!("{stem}.{i}")));
-    for name in std::iter::once(path.to_path_buf()).chain(names) {
+    for name in names(path) {
         match std::fs::remove_file(&name) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
@@ -541,44 +696,58 @@ pub(crate) fn remove_logs(path: &Path) -> CriResult<()> {
     Ok(())
 }
 
+/// Stitch consecutive `Partial` entries back into single logical lines for
+/// presentation (kubelet does this when serving `kubectl logs`).
 pub fn stitch_partials(entries: Vec<CriLogEntry>) -> Vec<CriLogEntry> {
-    let mut out: Vec<CriLogEntry> = Vec::with_capacity(entries.len());
-    let mut buf: Option<CriLogEntry> = None;
-    for e in entries {
-        match buf.take() {
-            None => {
-                if e.tag == LogTag::Full {
-                    out.push(e);
-                } else {
-                    buf = Some(e);
-                }
-            }
-            Some(mut prev) => {
-                if prev.stream == e.stream {
-                    prev.message.push_str(&e.message);
-                    prev.timestamp = e.timestamp;
-                    prev.tag = e.tag;
-                    if e.tag == LogTag::Full {
-                        out.push(prev);
-                    } else {
-                        buf = Some(prev);
-                    }
-                } else {
-                    // Stream switched mid-partial — emit prev as-is.
-                    out.push(prev);
-                    if e.tag == LogTag::Full {
-                        out.push(e);
-                    } else {
-                        buf = Some(e);
-                    }
-                }
-            }
+    let mut stitcher = Stitcher::up_to(usize::MAX);
+    let mut lines = Vec::with_capacity(entries.len());
+    for entry in entries {
+        stitcher.add(entry, &mut lines);
+    }
+    lines.extend(stitcher.rest());
+    lines
+}
+
+/// [`stitch_partials`] for entries that come one after the other.
+pub(crate) struct Stitcher {
+    /// Pieces are not put together to a line that is longer than this.
+    longest: usize,
+    /// A line whose end is still to come.
+    begun: Option<CriLogEntry>,
+}
+
+impl Stitcher {
+    pub(crate) fn up_to(longest: usize) -> Self {
+        Self {
+            longest,
+            begun: None,
         }
     }
-    if let Some(b) = buf {
-        out.push(b);
+
+    /// Add `entry`, and to `lines` what is complete with it.
+    pub(crate) fn add(&mut self, mut entry: CriLogEntry, lines: &mut Vec<CriLogEntry>) {
+        if let Some(mut line) = self.begun.take() {
+            let length = line.message.len() + entry.message.len();
+            if line.stream == entry.stream && length <= self.longest {
+                line.message.push_str(&entry.message);
+                line.timestamp = entry.timestamp;
+                line.tag = entry.tag;
+                entry = line;
+            } else {
+                // It has no end of its own.
+                lines.push(line);
+            }
+        }
+        match entry.tag {
+            LogTag::Full => lines.push(entry),
+            LogTag::Partial => self.begun = Some(entry),
+        }
     }
-    out
+
+    /// The line whose end never came.
+    pub(crate) fn rest(&mut self) -> Option<CriLogEntry> {
+        self.begun.take()
+    }
 }
 
 #[cfg(test)]
