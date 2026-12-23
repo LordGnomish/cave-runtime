@@ -16,7 +16,8 @@ use crate::models::{
     is_host_label, ContainerSpec, DnsConfig, LogConfig, Mount, MountPropagation, MountType,
     NetworkMode, OciImage, ResourceLimits, SeccompProfile, SecurityContext, SelinuxLabel,
 };
-use crate::oci_spec::{self, OciResources, OciRlimit, OciSeccomp, OciSpec};
+use crate::oci_spec::{self, OciNamespace, OciResources, OciRlimit, OciSeccomp, OciSpec};
+use crate::pod_sandbox::{Namespace, PodNamespaces};
 use nix::sys::resource::{getrlimit, Resource};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -52,6 +53,9 @@ pub struct ContainerRequest {
     /// The pod sandbox the container belongs to.
     #[serde(default)]
     pub sandbox_id: Option<Uuid>,
+    /// The namespaces it shares with others, see [`crate::pod_sandbox`].
+    #[serde(default)]
+    pub namespaces: PodNamespaces,
 }
 
 impl From<ContainerSpec> for ContainerRequest {
@@ -65,6 +69,7 @@ impl From<ContainerSpec> for ContainerRequest {
             cgroup_parent: None,
             oom_score_adj: 0,
             sandbox_id: None,
+            namespaces: PodNamespaces::default(),
         }
     }
 }
@@ -91,7 +96,7 @@ pub(crate) fn prepare(
 ) -> CriResult<OciSpec> {
     let spec = &request.spec;
     let security = &request.security;
-    let hostname = hostname(spec, place.id)?;
+    let hostname = hostname(request, place.id)?;
     let mut mounts = checked_mounts(&spec.mounts)?;
     let working_dir = spec
         .working_dir
@@ -140,6 +145,20 @@ pub(crate) fn prepare(
         made.linux.seccomp = Some(seccomp_from_file(Path::new(path))?);
     }
     made.linux.cgroups_path = place.cgroups_path.clone();
+    share_namespaces(&mut made, &request.namespaces)?;
+    if let Some(shm) = &request.namespaces.shm {
+        let shm = Mount {
+            source: shm.clone(),
+            destination: "/dev/shm".into(),
+            read_only: false,
+            mount_type: MountType::Bind,
+            propagation: MountPropagation::Private,
+        };
+        // What the pod itself mounts there counts more.
+        if !mounts.iter().any(|m| m.destination == shm.destination) {
+            mounts.push(shm);
+        }
+    }
     made.linux.resources.memory.swap = made
         .linux
         .resources
@@ -209,15 +228,53 @@ fn environment(
 
 /// The name of the container: the one it is given, that of the computer if
 /// it shares its network, or the start of its id.
-fn hostname(spec: &ContainerSpec, id: &str) -> CriResult<String> {
+fn hostname(request: &ContainerRequest, id: &str) -> CriResult<String> {
+    let spec = &request.spec;
     match &spec.hostname {
         Some(name) if name.len() <= 64 && name.split('.').all(is_host_label) => Ok(name.clone()),
         Some(name) => invalid(format!("{name:?} is no host name")),
-        None if matches!(spec.network_mode, NetworkMode::Host) => nix::unistd::gethostname()
+        None if shares_network(request) => nix::unistd::gethostname()
             .map(|name| name.to_string_lossy().into_owned())
             .map_err(|e| CriError::Runtime(format!("this computer has no name: {e}"))),
         None => Ok(id.chars().take(12).collect()),
     }
+}
+
+/// Whether the container has the network of the computer.
+fn shares_network(request: &ContainerRequest) -> bool {
+    matches!(request.spec.network_mode, NetworkMode::Host)
+        || request.namespaces.network == Namespace::Host
+}
+
+/// Put the container into the namespaces its pod has already.
+fn share_namespaces(made: &mut OciSpec, shared: &PodNamespaces) -> CriResult<()> {
+    for (kind, namespace) in [
+        ("network", &shared.network),
+        ("ipc", &shared.ipc),
+        ("uts", &shared.uts),
+        ("pid", &shared.pid),
+    ] {
+        let namespaces = &mut made.linux.namespaces;
+        match namespace {
+            Namespace::Own => {}
+            Namespace::Host => namespaces.retain(|n| n.kind != kind),
+            Namespace::At(path) => {
+                let Some(path) = path.to_str().filter(|path| path.starts_with('/')) else {
+                    return invalid(format!("{path:?} is no namespace"));
+                };
+                namespaces.retain(|n| n.kind != kind);
+                namespaces.push(OciNamespace {
+                    kind: kind.into(),
+                    path: Some(path.into()),
+                });
+            }
+        }
+    }
+    if shared.uts != Namespace::Own {
+        // The computer or the pod has its name already.
+        made.hostname.clear();
+    }
+    Ok(())
 }
 
 /// Write the files a container has its own of, and return the mounts for
@@ -228,7 +285,7 @@ fn own_files(
     dir: &Path,
     read_only: bool,
 ) -> CriResult<Vec<Mount>> {
-    let shares_network = matches!(request.spec.network_mode, NetworkMode::Host);
+    let shares_network = shares_network(request);
     let of_this_computer = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
     let hosts = if shares_network {
         of_this_computer("/etc/hosts")

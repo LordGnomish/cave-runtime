@@ -39,6 +39,18 @@ pub struct UnpackedLayer {
     pub hides_lower: bool,
 }
 
+/// The name of a layer together with the ones below it (image-spec,
+/// config.md, "Layer ChainID").
+fn chain_id(below: Option<&Digest>, diff_id: &Digest) -> Digest {
+    match below {
+        None => diff_id.clone(),
+        Some(below) => {
+            let both = format!("{below} {diff_id}");
+            Digest::compute(DigestAlgorithm::Sha256, both.as_bytes())
+        }
+    }
+}
+
 /// The unpacked layers below one folder.
 #[derive(Debug)]
 pub struct LayerStore {
@@ -72,19 +84,13 @@ impl LayerStore {
             )));
         }
         let mut ready: Vec<UnpackedLayer> = Vec::new();
-        let mut chain_id: Option<Digest> = None;
+        let mut below: Option<Digest> = None;
         for (layer, diff_id) in image.layers.iter().zip(diff_ids) {
             let diff_id = Digest::parse(diff_id)
                 .map_err(|e| CriError::Rootfs(format!("invalid diff_id {diff_id:?}: {e}")))?;
-            let id = match &chain_id {
-                None => diff_id.clone(),
-                Some(below) => {
-                    let both = format!("{below} {diff_id}");
-                    Digest::compute(DigestAlgorithm::Sha256, both.as_bytes())
-                }
-            };
+            let id = chain_id(below.as_ref(), &diff_id);
             ready.push(self.layer(&id, &diff_id, layer, &ready)?);
-            chain_id = Some(id);
+            below = Some(id);
         }
         Ok(ready)
     }
@@ -169,6 +175,56 @@ impl LayerStore {
             "{} is taken by something else than the layer {id}",
             self.names.join(id.hex()).display()
         )))
+    }
+
+    /// Remove every layer that no image in `images` needs and whose short
+    /// name is not in `used`. Nobody may prepare an image meanwhile.
+    pub fn remove_except(&self, images: &[OciImage], used: &[PathBuf]) -> CriResult<()> {
+        let mut kept: Vec<PathBuf> = Vec::new();
+        for image in images {
+            let mut below: Option<Digest> = None;
+            for diff_id in &image.config.diff_ids {
+                let diff_id = Digest::parse(diff_id)
+                    .map_err(|e| CriError::Rootfs(format!("invalid diff_id {diff_id:?}: {e}")))?;
+                let id = chain_id(below.as_ref(), &diff_id);
+                kept.push(self.layers.join(id.algorithm().as_str()).join(id.hex()));
+                below = Some(id);
+            }
+        }
+        let place_of = |name: &Path| {
+            let target = std::fs::read_link(name).ok()?;
+            // `../layers/<algorithm>/<id>/fs`
+            let below = target.strip_prefix("../layers").ok()?.parent()?;
+            Some(self.layers.join(below))
+        };
+        kept.extend(used.iter().filter_map(|name| place_of(name)));
+        let entries = |dir: &Path| -> CriResult<Vec<PathBuf>> {
+            match std::fs::read_dir(dir) {
+                Ok(found) => Ok(found
+                    .map(|e| Ok(e?.path()))
+                    .collect::<std::io::Result<_>>()?),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+                Err(e) => Err(e.into()),
+            }
+        };
+        // The short names first: one without its layer would be taken.
+        for name in entries(&self.names)? {
+            if place_of(&name).is_none_or(|place| !kept.contains(&place)) {
+                std::fs::remove_file(&name)?;
+            }
+        }
+        for algorithm in ["sha256", "sha512"] {
+            for place in entries(&self.layers.join(algorithm))? {
+                if !kept.contains(&place) {
+                    // Half a layer must not look like a whole one.
+                    let new = format!("{UNFINISHED}{}", uuid::Uuid::new_v4().simple());
+                    let new = self.layers.join(new);
+                    std::fs::rename(&place, &new)?;
+                    std::fs::remove_dir_all(&new)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Remove what an unpacking that was cut short left behind. Nothing may

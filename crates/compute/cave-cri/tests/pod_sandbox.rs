@@ -53,11 +53,13 @@ impl Pods {
 
     /// A container of the pod that runs `script`.
     fn request(&self, pod: &PodSandbox, script: &str) -> ContainerRequest {
-        ContainerRequest {
-            sandbox_id: Some(pod.id),
-            namespaces: pod.namespaces(),
-            ..self.world.request(script)
+        let mut request = self.world.request(script);
+        request.sandbox_id = Some(pod.id);
+        request.namespaces = pod.namespaces();
+        if !pod.request.host_network {
+            request.spec.hostname = Some(pod.request.hostname.clone());
         }
+        request
     }
 
     async fn output(&self, pod: &PodSandbox, image: &OciImage, script: &str) -> Vec<String> {
@@ -94,7 +96,11 @@ async fn containers_of_a_pod_share_network_ipc_and_name_but_not_processes() {
     };
     let image = pods.world.shell().await;
     let pod = pods.create(sandbox("web-0")).await;
-    let first = pods.output(&pod, &image, NAMESPACES).await;
+    // At the same time: the number of a namespace that is gone is used again.
+    let long = pods.request(&pod, &format!("{NAMESPACES}; echo done; sleep 1000"));
+    let long = pods.world.start(long, &image).await;
+    pods.world.until_line(long, "done").await;
+    let first = pods.world.lines(long, Stream::Stdout).await;
     let second = pods.output(&pod, &image, NAMESPACES).await;
     assert_eq!(first[..3], second[..3]);
     assert_ne!(first[3], second[3], "each has its own processes");
@@ -193,7 +199,12 @@ async fn what_a_container_leaves_running_in_a_shared_namespace_can_be_ended() {
             .filter(|line| line.ends_with(b"sleep\x001001\0"))
             .count()
     };
-    assert_eq!(running(), 1);
+    // It is a moment before it has its own name.
+    let begin = Instant::now();
+    while running() != 1 {
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     pods.world.engine().end_leftovers(ended.id).await.unwrap();
     assert_eq!(running(), 0);
     pods.end(&pod).await;
@@ -353,10 +364,11 @@ async fn a_command_in_a_container_is_in_the_namespaces_of_the_pod() {
     assert!(matches!(request.namespaces.network, Namespace::At(_)));
     let id = pods.world.start(request, &image).await;
     let engine = pods.world.engine();
-    let seen = engine.exec(id, &exec(&["readlink", "/proc/self/ns/net"]));
+    let command = exec(&["readlink", "/proc/self/ns/net"]);
+    let seen = engine.exec(id, &command);
     let netns = pod.network_namespace().unwrap();
     let expected = format!("net:[{}]\n", number_of(&netns));
-    assert_eq!(seen.await.unwrap().stdout, expected.as_bytes());
+    assert_eq!(seen.await.unwrap().stdout, expected);
     pods.end(&pod).await;
 }
 

@@ -628,6 +628,36 @@ pub fn cleanup_rootfs(container_dir: &Path) -> CriResult<()> {
     }
 }
 
+/// The folders of layers that the root file systems in `containers` are made
+/// of, as they were named when they were mounted.
+#[cfg(target_os = "linux")]
+pub(crate) fn layers_in_use(containers: &Path) -> CriResult<Vec<PathBuf>> {
+    let mut used = Vec::new();
+    for line in std::fs::read_to_string("/proc/self/mountinfo")?.lines() {
+        // `… <place> … - <type> <source> <options>`
+        let Some((mount, kind)) = line.split_once(" - ") else {
+            continue;
+        };
+        let place = mount.split(' ').nth(4).unwrap_or_default();
+        if !kind.starts_with("overlay ") || !Path::new(place).starts_with(containers) {
+            continue;
+        }
+        let options = kind.rsplit(' ').next().unwrap_or_default();
+        for option in options.split(',') {
+            let lower = option.strip_prefix("lowerdir=");
+            if let Some(lower) = lower.or_else(|| option.strip_prefix("lowerdir+=")) {
+                used.extend(lower.split(':').map(PathBuf::from));
+            }
+        }
+    }
+    Ok(used)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn layers_in_use(_containers: &Path) -> CriResult<Vec<PathBuf>> {
+    Ok(vec![])
+}
+
 /// A place in `dir` where something is mounted.
 #[cfg(target_os = "linux")]
 fn mount_below(dir: &Path) -> CriResult<Option<String>> {
