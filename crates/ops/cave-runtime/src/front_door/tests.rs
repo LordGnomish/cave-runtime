@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 
 use super::routes::routes;
-use super::table::{GROUPS, ONE_BY_ONE, decided};
+use super::table::{GROUPS, ONE_BY_ONE, decided, who_may_use};
 use super::{Settings, before};
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
@@ -723,7 +723,7 @@ fn what_is_about_people_and_keys_is_for_the_administrator() {
             "/api/v2.0/projects/{project_name}/robots",
             "/api/v2.0/projects/{project_name}/robots/{robot_id}",
         ] {
-            let access = table::who_may_use(&method, path);
+            let access = who_may_use(&method, path);
             assert_eq!(access, Access::PlatformAdmin, "{method} {path}");
         }
     }
