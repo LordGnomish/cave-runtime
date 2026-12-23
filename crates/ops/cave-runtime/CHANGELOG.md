@@ -7,6 +7,26 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A cluster has the last value of every key of its etcd after a restart, after a
+  `kill -9` as well. Before, a restart could bring an older value of a key back,
+  or a key that was deleted. There is nothing to do for an update: the first
+  start goes through the whole log once, and the last values are there again.
+  More is in `docs/runbook/04-kubernetes-infrastructure.md`, section 4.13.
+  - The revisions and versions of the keys go on where they were. They began
+    anew at every start, and they decided what was repeated from the log.
+  - 2379 answers a change when it is on the disk, and with a 500 that says so if
+    it cannot be written there. Before, the answer came first, so the last
+    changes before a `kill -9` could be missing, and most of a few thousand at
+    once.
+  - `etcd/wal.log` has a mark in front of every snapshot. It says from where on
+    the revisions of the log can be compared. What an older version has written
+    behind it is repeated in its order. An older version can read the log.
+  - A snapshot that cannot be read ends the start, that of etcd and that of the
+    apiserver. The message names the file and what to do. Before, the cluster
+    went on without what was in it.
+  - The snapshot of every minute and the one at the end are written one after
+    the other. They had the same draft, and one could take away what the other
+    one had begun.
 - **Every route on port 8080 is for somebody.** `src/front_door/table.rs` says
   for whom: everybody, whoever is signed in, whoever reads or writes, the
   administrator of a tenant, or the administrator of the platform, who is also
@@ -122,8 +142,6 @@ the runtime hits `v1.0`.
     snapshot. Before, it repeated all of them, which could bring back an older
     state of an object whose later records were missing.
   - Versions jump by a million at every start.
-  - A snapshot that cannot be read is moved to
-    `snapshot.json.unreadable-<time>`; before, the next one replaced it.
   - An `ApiserverUpsert` that Raft applies gets a version, is told to the
     watchers and is in the log; before, it was gone after a restart.
 
