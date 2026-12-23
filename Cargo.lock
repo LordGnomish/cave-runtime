@@ -752,7 +752,7 @@ dependencies = [
  "axum",
  "chrono",
  "hex",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "proptest",
  "regex",
  "serde",
@@ -851,7 +851,7 @@ dependencies = [
  "p256",
  "p384",
  "p521",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "proptest",
  "quick-xml",
  "rand 0.8.8",
@@ -1596,7 +1596,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "hex",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "proptest",
  "regex",
  "reqwest",
@@ -1731,7 +1731,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "chrono",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "proptest",
  "rand 0.8.8",
  "reqwest",
@@ -1837,7 +1837,7 @@ dependencies = [
  "chrono",
  "dashmap",
  "futures",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "proptest",
  "reqwest",
  "serde",
@@ -1905,7 +1905,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "lz4_flex",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "proptest",
  "prost 0.13.5",
  "regex",
@@ -1947,7 +1947,7 @@ dependencies = [
  "axum",
  "cave-core",
  "chrono",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "proptest",
  "prost 0.13.5",
  "regex",
@@ -2368,7 +2368,7 @@ dependencies = [
  "cave-db",
  "chrono",
  "dashmap",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "proptest",
  "regex",
  "serde",
@@ -2633,7 +2633,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "proptest",
  "reqwest",
  "serde",
@@ -2735,7 +2735,7 @@ dependencies = [
  "hex",
  "jsonwebtoken",
  "ml-kem",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "proptest",
  "rand 0.8.8",
  "rcgen",
@@ -2802,7 +2802,7 @@ dependencies = [
  "clap",
  "colored",
  "httpmock",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "proptest",
  "reqwest",
  "serde",
@@ -3397,7 +3397,7 @@ dependencies = [
  "cfg-if",
  "crossbeam-utils",
  "hashbrown 0.14.5",
- "lock_api",
+ "lock_api 0.4.14",
  "once_cell",
  "parking_lot_core 0.9.12",
 ]
@@ -5346,6 +5346,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lock_api"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
+dependencies = [
+ "scopeguard",
+]
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5851,7 +5860,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d17b78036a60663b797adeaee46f5c9dfebb86948d1255007a1d6be0271ff99"
 dependencies = [
  "instant",
- "lock_api",
+ "lock_api 0.4.14",
  "parking_lot_core 0.8.6",
 ]
 
@@ -5861,8 +5870,18 @@ version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
 dependencies = [
- "lock_api",
+ "lock_api 0.4.14",
  "parking_lot_core 0.9.12",
+]
+
+[[package]]
+name = "parking_lot"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
+dependencies = [
+ "lock_api 0.5.0",
+ "parking_lot_core 0.10.0",
 ]
 
 [[package]]
@@ -5888,6 +5907,18 @@ dependencies = [
  "cfg-if",
  "libc",
  "redox_syscall 0.5.18",
+ "smallvec",
+ "windows-link",
+]
+
+[[package]]
+name = "parking_lot_core"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
+dependencies = [
+ "libc",
+ "redox_syscall 0.9.5",
  "smallvec",
  "windows-link",
 ]
@@ -6662,6 +6693,15 @@ name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
+dependencies = [
+ "bitflags 2.13.2",
+]
+
+[[package]]
+name = "redox_syscall"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags 2.13.2",
 ]
