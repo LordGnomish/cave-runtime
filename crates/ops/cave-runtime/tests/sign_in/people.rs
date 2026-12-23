@@ -291,7 +291,7 @@ fn without_a_data_folder_nobody_signs_in_and_the_page_says_why() {
 fn whoever_has_the_first_password_is_led_to_another_one() {
     let (_home, server, password) = first_start();
     let admin = sign_in(&server, "admin", &password);
-    let html = format!("{admin}Accept: text/html\r\n");
+    let html = format!("{admin}Accept: text/html,*/*;q=0.8\r\n");
     for path in ["/", "/admin/people"] {
         let (status, answer) = server.ask("GET", path, &html, "");
         assert_eq!(status, 303, "{path}");
@@ -317,7 +317,7 @@ fn whoever_has_the_first_password_is_led_to_another_one() {
     assert_eq!(status, 303);
     for (name, password) in [("admin", ANOTHER), ("ada", PASSWORD)] {
         let who = sign_in(&server, name, password);
-        let html = format!("{who}Accept: text/html\r\n");
+        let html = format!("{who}Accept: text/html,*/*;q=0.8\r\n");
         assert_eq!(
             crate::status(&server, "/admin/people", &html),
             200,

@@ -57,6 +57,9 @@ const WEBHOOKS: [&str; 2] = ["/api/deploy/webhook", "/api/triggers/webhook"];
 /// The longest webhook GitHub sends has 25 MB.
 const LONGEST_WEBHOOK: usize = 25 * 1024 * 1024;
 
+/// The page where somebody changes their password.
+const CHANGE_PASSWORD: &str = "/account/password";
+
 /// The header the logs and the traces take the tenant from.
 const TENANT: &str = "x-scope-orgid";
 
@@ -173,6 +176,17 @@ async fn let_in(
             Some(_) => not_enough(access),
         };
     }
+    // Whoever has the password that is in a file is led to another one first.
+    let leads_on = is_for_a_person(&request)
+        && table::is_a_page(route)
+        && !["/login", CHANGE_PASSWORD].contains(&route)
+        && holder.as_ref().is_some_and(|holder| {
+            let people = settings.gate().people();
+            people.is_some_and(|people| people.has_first_password(holder))
+        });
+    if leads_on {
+        return Redirect::to(CHANGE_PASSWORD).into_response();
+    }
     if let Some(claims) = claims {
         if let Some(tenant) = bound_to(&claims) {
             let Ok(tenant) = HeaderValue::from_str(tenant) else {
@@ -191,14 +205,19 @@ async fn let_in(
     next.run(request).await
 }
 
+/// Whether a browser shows the answer.
+fn is_for_a_person(request: &Request) -> bool {
+    let accepts = request.headers().get(header::ACCEPT);
+    let html = accepts
+        .and_then(|accepts| accepts.to_str().ok())
+        .is_some_and(|accepts| accepts.contains("text/html"));
+    html && request.method() == Method::GET
+}
+
 /// The answer to somebody without a token that counts (RFC 6750, section 3).
 /// A browser that shows the answer goes to the page for signing in.
 fn sign_in(request: &Request, wrong_token: bool) -> Response {
-    let accepts = request.headers().get(header::ACCEPT);
-    let for_a_person = accepts
-        .and_then(|accepts| accepts.to_str().ok())
-        .is_some_and(|accepts| accepts.contains("text/html"));
-    if for_a_person && request.method() == Method::GET {
+    if is_for_a_person(request) {
         return Redirect::to("/login").into_response();
     }
     let (challenge, error) = match wrong_token {

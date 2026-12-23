@@ -106,6 +106,7 @@ pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
     ("POST", super::registry::TOKEN_PATH, Everybody),
     // ── Whoever is signed in ──
     ("GET", "/api/auth/me", SignedIn),
+    ("GET", "/api/auth/metrics", Reader),
     // Their own password and sessions.
     ("GET", "/account/password", SignedIn),
     ("POST", "/account/password", SignedIn),

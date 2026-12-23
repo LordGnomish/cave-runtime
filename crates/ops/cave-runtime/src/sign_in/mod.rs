@@ -5,12 +5,14 @@
 //! - this has what the sign-in page, the registry and the change of a password
 //!   have in common: who it is, at the pace that [`cave_auth::pace`] allows;
 //! - [`api`] is for programs, `cavectl user` first of all;
+//! - [`numbers`] is for whoever watches the server;
 //! - [`pages`] is the same for the portal.
 //!
 //! The people themselves are in [`cave_auth::people`]. In developer mode there
 //! are none, and the sign-in page has the two users of that mode.
 
 mod api;
+mod numbers;
 mod pages;
 
 use crate::front_door::Allowed;
@@ -20,6 +22,7 @@ use axum::{Extension, Router, extract::FromRequestParts};
 use cave_auth::pace::{LONGEST, Pace, TooMany};
 use cave_auth::people::{Gate, Kind, People, PeopleError, SignedIn};
 use cave_auth::signing_key::SigningKey;
+use numbers::Counts;
 use serde_json::json;
 use std::convert::Infallible;
 use std::net::IpAddr;
@@ -29,6 +32,7 @@ use std::time::Duration;
 pub struct SignIn {
     pub gate: Gate,
     pace: Pace,
+    counts: Counts,
     origins: Allowed,
 }
 
@@ -70,6 +74,7 @@ impl SignIn {
         Self {
             gate: Gate::new(key, people),
             pace: Pace::default(),
+            counts: Counts::default(),
             origins,
         }
     }
@@ -96,6 +101,12 @@ impl SignIn {
         password: &str,
         from: Address,
     ) -> Result<SignedIn, Refused> {
+        let looked = self.look(name, password, from).await;
+        self.counts.count(looked.as_ref().err());
+        looked
+    }
+
+    async fn look(&self, name: &str, password: &str, from: Address) -> Result<SignedIn, Refused> {
         let people = self.gate.people().ok_or(Refused::Nobody)?;
         let signed_in = async {
             people
@@ -115,17 +126,12 @@ impl SignIn {
         new: &str,
         from: Address,
     ) -> Result<(), Problem> {
+        // The place is free when this comes back: the change can take longer.
+        let signed_in = self.look(name, present, from).await?;
         let people = self.gate.people().ok_or(Refused::Nobody)?;
-        let one = self.pace.begin(from.0).await.map_err(Refused::from)?;
-        let changed = people.change_own_password(name, present, new).await;
-        match &changed {
-            Err(PeopleError::Wrong) => log_wrong(from),
-            _ => one.right(),
-        }
-        if changed.is_ok() {
-            tracing::info!("a person has changed their password");
-        }
-        Ok(changed?)
+        people.replace_password(&signed_in, present, new).await?;
+        tracing::info!("a person has changed their password");
+        Ok(())
     }
 
     /// Begins a session for somebody whose password was right.
@@ -254,6 +260,9 @@ impl From<Refused> for Problem {
                         folder, or the log says why";
             return Self(StatusCode::CONFLICT, text.into());
         }
+        if matches!(refused, Refused::Wrong) {
+            return PeopleError::Wrong.into();
+        }
         Self(refused.status(), refused.text())
     }
 }
@@ -286,6 +295,7 @@ type Mine = Option<Extension<cave_auth::people::Holder>>;
 pub fn router(sign_in: Arc<SignIn>) -> Router {
     Router::new()
         .merge(api::router())
+        .merge(numbers::router())
         .merge(pages::router())
         .with_state(sign_in)
 }

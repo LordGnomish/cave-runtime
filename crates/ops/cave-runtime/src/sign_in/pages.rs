@@ -13,7 +13,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
 use cave_auth::jwt_middleware::JwtClaims;
-use cave_auth::people::{Kind, NewPerson, PeopleError};
+use cave_auth::people::{Holder, Kind, NewPerson, PeopleError};
 use cave_portal::admin::account::{password, sessions};
 use cave_portal::admin::people::page as people_page;
 use cave_portal::admin::session::of_whoever_is_signed_in as context;
@@ -146,12 +146,17 @@ fn done(
 
 // ── Whoever is signed in ────────────────────────────────────────────────────
 
-async fn show_password(claims: JwtClaims, mine: Mine) -> Html<String> {
+async fn show_password(State(server): Server, claims: JwtClaims, mine: Mine) -> Html<String> {
     let ctx = context(&claims);
     Html(match mine {
-        Some(_) => password::page(&ctx, None),
+        Some(Extension(holder)) => password::page(&ctx, has_first(&server, &holder), None),
         None => sessions::page_for_a_program(&ctx, CHANGE_IT),
     })
+}
+
+fn has_first(server: &SignIn, holder: &Holder) -> bool {
+    let people = server.gate.people();
+    people.is_some_and(|people| people.has_first_password(holder))
 }
 
 #[derive(Deserialize)]
@@ -190,7 +195,8 @@ async fn change_password(
                 StatusCode::UNPROCESSABLE_ENTITY => StatusCode::BAD_REQUEST,
                 status => status,
             };
-            let page = password::page(&context(&claims), Some(&text));
+            let first = mine.is_some_and(|Extension(holder)| has_first(&server, &holder));
+            let page = password::page(&context(&claims), first, Some(&text));
             (status, Html(page)).into_response()
         }
     }

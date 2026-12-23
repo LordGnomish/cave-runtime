@@ -127,7 +127,7 @@ impl Access {
 
 /// The names under which the logs, the traces and the metrics keep what is of
 /// no tenant.
-const NO_TENANTS: [&str; 3] = ["anonymous", "default", "fake"];
+pub(crate) const NO_TENANTS: [&str; 3] = ["anonymous", "default", "fake"];
 
 /// The tenant in the token. An empty name, one with blanks around it or a
 /// character that cannot be in a header, and a reserved one are none.

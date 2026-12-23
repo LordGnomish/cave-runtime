@@ -345,6 +345,7 @@ DELETE /api/auth/keys/{id} | writes | PlatformAdmin
 POST /api/auth/login | writes | Everybody
 POST /api/auth/logout | writes | Everybody
 GET /api/auth/me | reads | SignedIn
+GET /api/auth/metrics | reads | Reader
 POST /api/auth/password | writes | Everybody
 DELETE /api/auth/sessions | writes | SignedIn
 GET /api/auth/sessions | reads | SignedIn

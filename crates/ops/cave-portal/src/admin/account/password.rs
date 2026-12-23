@@ -12,6 +12,13 @@ use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_of};
 use cave_auth::people::LEAST_CHARACTERS;
 
+/// Why somebody is led to this page.
+const FIRST: &str = r#"<p class="rounded border border-amber-300 bg-amber-50 px-4 py-3 mb-3">
+  The server has made your password at its first start and written it into the file
+  <code>first-admin.password</code> in its data folder. Choose one that only you know; the file
+  goes away then.
+</p>"#;
+
 /// Password policy hints shown next to the input, with the settings of
 /// Keycloak's `passwordPolicy`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,11 +72,12 @@ impl PasswordPolicy {
 
 pub fn render(ctx: &RequestCtx) -> Result<String, AccountError> {
     require_account_user(ctx)?;
-    Ok(page(ctx, None))
+    Ok(page(ctx, false, None))
 }
 
 /// The page for whoever is signed in, with what went wrong with the last try.
-pub fn page(ctx: &RequestCtx, wrong: Option<&str>) -> String {
+/// `has_first` is for whoever has the password of the first start.
+pub fn page(ctx: &RequestCtx, has_first: bool, wrong: Option<&str>) -> String {
     let policy = PasswordPolicy::of_the_server();
     let hints_html: String = policy
         .hints()
@@ -78,6 +86,7 @@ pub fn page(ctx: &RequestCtx, wrong: Option<&str>) -> String {
         .collect();
     let body = format!(
         r#"{nav}
+{first}
 {wrong}
 <section>
   <h2 class="text-lg font-semibold mb-2">Signing in · Change password</h2>
@@ -109,6 +118,7 @@ pub fn page(ctx: &RequestCtx, wrong: Option<&str>) -> String {
   </form>
 </section>"#,
         nav = render_account_nav_for(ctx.persona, "/account/password"),
+        first = if has_first { FIRST } else { "" },
         wrong = wrong.map(problem).unwrap_or_default(),
         hints = hints_html,
         min = policy.min_length,
@@ -157,7 +167,7 @@ mod tests {
     fn the_page_says_what_was_wrong_to_whoever_is_signed_in() {
         let mut ctx = RequestCtx::developer_as("acme", &[], Persona::Anonymous);
         ctx.principal = "ada".into();
-        let html = page(&ctx, Some("<wrong>"));
+        let html = page(&ctx, false, Some("<wrong>"));
         assert!(html.contains("&lt;wrong&gt;"));
         assert!(html.contains(">ada<"));
         // Only the pages that are for everybody.
