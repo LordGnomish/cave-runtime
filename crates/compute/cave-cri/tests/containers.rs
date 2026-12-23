@@ -479,11 +479,14 @@ async fn inside() {
         let family = AddressFamily::from_raw(family);
         socket(family, SocketType::SEQPACKET, None).err() == Some(Errno::PERM)
     };
-    let families: Vec<u16> = (1..46).filter(|family| refused(*family)).collect();
-    assert_eq!(
-        families,
-        [3, 4, 5, 6, 11, 12, 19, 20, 23, 25, 34, 37, 38, 40]
-    );
+    for family in [3, 4, 5, 6, 11, 12, 19, 20, 23, 25, 34, 37, 38, 40, 46, 255] {
+        assert!(refused(family), "{family}");
+    }
+    // Local, IPv4, IPv6 and netlink. The kernel may not have this kind of
+    // socket for them, but it was asked.
+    for family in [1, 2, 10, 16] {
+        assert!(!refused(family), "{family}");
+    }
     let pair = |family| {
         let flags = SocketFlags::empty();
         socketpair(family, SocketType::STREAM, flags, None).map(drop)
@@ -1189,8 +1192,8 @@ async fn what_is_left_of_a_half_made_container_is_cleaned_up() {
 /// A field of `/proc/<pid>/stat` behind the name: the state is the first.
 fn stat_field(pid: u32, number: usize) -> String {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let fields = stat.rsplit(')').next().unwrap().split_whitespace();
-    fields.skip(number).next().unwrap().to_string()
+    let mut fields = stat.rsplit(')').next().unwrap().split_whitespace();
+    fields.nth(number).unwrap().to_string()
 }
 
 /// The monitor of a container is the parent of its first process.

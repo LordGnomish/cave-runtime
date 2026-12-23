@@ -991,9 +991,10 @@ mod tests {
         let cut = |text: &str| (text.to_string(), Partial);
         assert_eq!(limited(0, None), []);
         assert_eq!(limited(4, None), [cut("firs")]);
-        assert_eq!(limited(10, None), [first.clone()]);
+        let only_first = vec![first.clone()];
+        assert_eq!(limited(10, None), only_first);
         // The end of a line is one byte.
-        assert_eq!(limited(11, None), [first.clone()]);
+        assert_eq!(limited(11, None), only_first);
         assert_eq!(limited(15, None), [first.clone(), cut("seco")]);
         assert_eq!(limited(30, None), [first, second.clone(), cut("the thi")]);
         assert_eq!(limited(15, Some(2)), [second, cut("the")]);

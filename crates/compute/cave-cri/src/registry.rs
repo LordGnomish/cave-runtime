@@ -1327,27 +1327,24 @@ mod tests {
     /// its digest, but what is asked for is seen on the way.
     #[test]
     fn a_redirect_does_not_lead_from_https_to_http() {
-        let (safe, open) = (
-            url("https://a.example.com/x"),
-            url("http://a.example.com/x"),
-        );
-        assert_eq!(
-            may_follow(&[safe.clone()], &url("https://b.example.net/y")),
-            Ok(())
-        );
-        assert_eq!(may_follow(&[open.clone()], &open), Ok(()));
-        assert_eq!(may_follow(&[open.clone()], &safe), Ok(()));
-        let why = may_follow(&[safe.clone()], &open).unwrap_err();
+        let (safe, open) = ("https://a.example.com/x", "http://a.example.com/x");
+        let follow = |previous: &[&str], next: &str| {
+            let previous: Vec<Url> = previous.iter().map(|text| url(text)).collect();
+            may_follow(&previous, &url(next))
+        };
+        assert_eq!(follow(&[safe], "https://b.example.net/y"), Ok(()));
+        assert_eq!(follow(&[open], open), Ok(()));
+        assert_eq!(follow(&[open], safe), Ok(()));
+        let why = follow(&[safe], open).unwrap_err();
         assert!(why.contains("https to http"), "{why}");
         // The last step counts, wherever it began.
-        may_follow(&[open.clone(), safe.clone()], &open).unwrap_err();
+        follow(&[open, safe], open).unwrap_err();
         for other in ["ftp://a.example.com/x", "http://127.0.0.1/x"] {
-            may_follow(&[safe.clone()], &url(other)).unwrap_err();
+            follow(&[safe], other).unwrap_err();
         }
 
-        let steps = |number: usize| vec![safe.clone(); number];
-        assert_eq!(may_follow(&steps(MAX_REDIRECTS), &safe), Ok(()));
-        let why = may_follow(&steps(MAX_REDIRECTS + 1), &safe).unwrap_err();
+        assert_eq!(follow(&[safe; MAX_REDIRECTS], safe), Ok(()));
+        let why = follow(&[safe; MAX_REDIRECTS + 1], safe).unwrap_err();
         assert!(why.contains("too many"), "{why}");
     }
 

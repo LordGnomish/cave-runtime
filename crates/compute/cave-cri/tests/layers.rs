@@ -507,13 +507,14 @@ impl Outside {
     }
 
     /// Names, times, modes and marks of the two folders.
-    fn look(&self) -> Vec<(Vec<String>, i64, u32, Option<Vec<u8>>)> {
+    fn look(&self) -> Vec<String> {
         [self.0.path().to_path_buf(), self.0.path().join("sub")]
             .iter()
             .map(|folder| {
                 let meta = std::fs::metadata(folder).unwrap();
                 let mark = xattr::get(folder, "trusted.overlay.opaque").unwrap();
-                (tree(folder), meta.mtime(), meta.mode(), mark)
+                let (names, time, mode) = (tree(folder), meta.mtime(), meta.mode());
+                format!("{names:?} {time} {mode:o} {mark:?}")
             })
             .collect()
     }
