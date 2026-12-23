@@ -1552,4 +1552,26 @@ mod tests {
         assert_ne!(other, expected);
         assert!(KeycloakTokenService::decode_refresh_token_raw(&other).is_none());
     }
+
+    #[tokio::test]
+    async fn a_session_whose_time_is_over_goes_with_the_next_one() {
+        let store = OidcSessionStore::new();
+        let session = |exp: i64| SessionEntry {
+            realm: "r".into(),
+            sub: "s".into(),
+            username: "u".into(),
+            email: None,
+            client_id: "c".into(),
+            scope: "openid".into(),
+            changes: 0,
+            refreshed: 0,
+            exp: Utc::now().timestamp() + exp,
+        };
+        let over = store.open(session(0)).await;
+        let good = store.open(session(60)).await;
+        store.open(session(60)).await;
+        assert_eq!(store.inner.read().await.open.len(), 2);
+        assert!(store.get(session_name(&over).0).await.is_none());
+        assert!(store.get(session_name(&good).0).await.is_some());
+    }
 }

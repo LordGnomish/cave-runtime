@@ -607,3 +607,77 @@ fn role_name(role: &CaveRole) -> Option<String> {
     let name = serde_json::to_value(role).ok()?;
     name.as_str().map(str::to_owned)
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn file(store: &TokenStore) -> &KeptFile<Tokens> {
+        match &*store.place {
+            Place::Folder(file) => file,
+            Place::Memory(_) => panic!("a store in a folder"),
+        }
+    }
+
+    /// Many requests come with one token at the same moment, and to more than
+    /// one server.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_use_of_many_at_once_is_noted() {
+        let folder = tempfile::TempDir::new().expect("a folder");
+        let open = || TokenStore::in_folder(folder.path()).expect("a store");
+        let stores = [open(), open()];
+        let roles = vec![CaveRole::Developer];
+        let token = stores[0]
+            .create_pat(Uuid::nil(), "t", roles, PATScope::Full, 1)
+            .await
+            .expect("a token");
+        let running: Vec<_> = (0..300)
+            .map(|n| {
+                let (store, token) = (stores[n % 2].clone(), token.clone());
+                tokio::spawn(async move { store.read(&token).await.is_some() })
+            })
+            .collect();
+        for one in running {
+            assert!(one.await.expect("an answer"));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let writes: usize = stores.iter().map(|store| file(store).writes()).sum();
+        // The token, and one use.
+        assert_eq!(writes, 2);
+    }
+
+    #[tokio::test]
+    async fn what_was_written_is_not_read_again() {
+        let folder = tempfile::TempDir::new().expect("a folder");
+        let store = TokenStore::in_folder(folder.path()).expect("a store");
+        for _ in 0..3 {
+            let token = store.create_service_token("s", vec![], 1).await;
+            assert!(store.read(&token.expect("a token")).await.is_some());
+        }
+        assert_eq!(file(&store).reads(), 0);
+    }
+
+    #[tokio::test]
+    async fn in_memory_an_entry_goes_too() {
+        let store = TokenStore::new(b"");
+        store
+            .create_service_token("s", vec![], 1)
+            .await
+            .expect("a token");
+        let long_ago = Utc::now() - KEPT_AFTER_THE_END - Duration::days(1);
+        store
+            .change(move |tokens| {
+                for entry in tokens.service.values_mut() {
+                    entry.expires_at = long_ago;
+                }
+                ((), true)
+            })
+            .await
+            .expect("changed");
+        store
+            .create_service_token("s", vec![], 1)
+            .await
+            .expect("a token");
+        assert_eq!(store.now().expect("tokens").service.len(), 1);
+    }
+}
