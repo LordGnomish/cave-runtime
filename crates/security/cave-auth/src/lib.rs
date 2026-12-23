@@ -29,6 +29,7 @@ pub mod admin_idp;
 pub mod audit;
 pub mod auth_middleware;
 pub mod auth_routes;
+pub(crate) mod checks;
 pub mod claims;
 pub mod dpop;
 pub mod email_listener;
@@ -75,6 +76,7 @@ pub mod session;
 pub mod tenant;
 pub mod token;
 pub mod webauthn;
+pub(crate) mod x509;
 
 /// RBAC engine + models.
 pub use rbac::{BindingScope, RbacEngine, ResourcePolicy, Role, RoleBinding};

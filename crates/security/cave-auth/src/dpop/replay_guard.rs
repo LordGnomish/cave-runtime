@@ -6,12 +6,16 @@
 //! Per RFC 9449 §11.1, a server MUST reject a DPoP proof whose `jti` has been
 //! seen within the acceptance window. This implementation:
 //!
-//!   - Uses a `HashMap<String, i64>` of `jti -> first-seen-iat`.
+//!   - Keeps for every `jti` the time until which it is remembered. The
+//!     key is the SHA-256 digest of the `jti`, so that an entry has the same
+//!     size for every length of it.
 //!   - Garbage-collects expired entries on each `record_or_replay()` call.
 //!   - Default window of 60 seconds, matching Keycloak's `dpop.lifespan`.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+
+use sha2::{Digest, Sha256};
 
 /// Result of attempting to record a `jti` against the replay window.
 #[derive(Debug, PartialEq, Eq)]
@@ -22,13 +26,12 @@ pub enum ReplayResult {
     Replayed,
 }
 
-/// In-memory replay guard.
-///
-/// `clock_skew_seconds` defines both the acceptance window (we reject proofs
-/// older than `clock_skew_seconds` AND any seen-jti within the window).
+/// In-memory replay guard. `window_seconds` is the least time a `jti` is
+/// remembered.
 pub struct ReplayGuard {
     window_seconds: i64,
-    seen: Mutex<HashMap<String, i64>>,
+    /// Digest of the `jti`, and the last second it is remembered in.
+    seen: Mutex<HashMap<[u8; 32], i64>>,
 }
 
 impl ReplayGuard {
@@ -50,13 +53,21 @@ impl ReplayGuard {
     /// `now_seconds` is taken explicitly so tests can drive a deterministic
     /// clock — production callers pass `chrono::Utc::now().timestamp()`.
     pub fn record_or_replay(&self, jti: &str, now_seconds: i64) -> ReplayResult {
+        self.record_until(jti, now_seconds, now_seconds)
+    }
+
+    /// Like [`Self::record_or_replay`], and remembers a new `jti` up to and
+    /// including the second `until`, if that is later than the end of the
+    /// window. `until` is the last second a proof is accepted in.
+    pub fn record_until(&self, jti: &str, now_seconds: i64, until: i64) -> ReplayResult {
+        let key: [u8; 32] = Sha256::digest(jti.as_bytes()).into();
         let mut guard = self.seen.lock().expect("ReplayGuard mutex poisoned");
-        // GC: drop any entry whose first-seen-iat is older than the window.
-        guard.retain(|_, iat| now_seconds - *iat <= self.window_seconds);
-        if guard.contains_key(jti) {
+        guard.retain(|_, until| now_seconds <= *until);
+        if guard.contains_key(&key) {
             return ReplayResult::Replayed;
         }
-        guard.insert(jti.to_string(), now_seconds);
+        let window = now_seconds.saturating_add(self.window_seconds);
+        guard.insert(key, until.max(window));
         ReplayResult::Fresh
     }
 
@@ -64,7 +75,7 @@ impl ReplayGuard {
     #[cfg(test)]
     pub fn len(&self, now_seconds: i64) -> usize {
         let mut guard = self.seen.lock().unwrap();
-        guard.retain(|_, iat| now_seconds - *iat <= self.window_seconds);
+        guard.retain(|_, until| now_seconds <= *until);
         guard.len()
     }
 }

@@ -30,9 +30,6 @@ pub enum EtcdError {
     #[error("auth not enabled")]
     AuthNotEnabled,
 
-    #[error("auth already enabled")]
-    AuthAlreadyEnabled,
-
     #[error("user already exists: {0}")]
     UserAlreadyExists(String),
 
@@ -45,8 +42,44 @@ pub enum EtcdError {
     #[error("role not found: {0}")]
     RoleNotFound(String),
 
-    #[error("invalid password")]
+    /// The name or the password is wrong; which one is not said.
+    #[error("authentication failed, invalid user ID or password")]
     InvalidPassword,
+
+    #[error("password is longer than 72 bytes")]
+    PasswordTooLong,
+
+    #[error("root user does not exist")]
+    RootUserNotExist,
+
+    #[error("root user does not have root role")]
+    RootRoleNotExist,
+
+    /// Users and roles do not go through Raft yet.
+    #[error("users and roles are kept by one node: authentication cannot be enabled in a cluster")]
+    AuthOfOneNode,
+
+    #[error("too many requests")]
+    TooManyRequests,
+
+    /// Bytes in a request that cannot be read; the text says which.
+    #[error("{0}")]
+    InvalidBytes(&'static str),
+
+    #[error("user name is empty")]
+    UserEmpty,
+
+    #[error("role name is empty")]
+    RoleEmpty,
+
+    #[error("invalid auth management")]
+    InvalidAuthMgmt,
+
+    #[error("revision of auth store is old")]
+    AuthOldRevision,
+
+    #[error("permission is not granted to the role")]
+    PermissionNotGranted,
 
     #[error("permission denied")]
     PermissionDenied,
@@ -56,9 +89,6 @@ pub enum EtcdError {
 
     #[error("invalid token")]
     InvalidToken,
-
-    #[error("permission already granted")]
-    PermissionAlreadyGranted,
 
     #[error("role not granted to user")]
     RoleNotGranted,
@@ -88,6 +118,9 @@ pub enum EtcdError {
 
     #[error("lease already exists: {0}")]
     LeaseAlreadyExists(i64),
+
+    #[error("lease ttl too large: {0}")]
+    LeaseTtlTooLarge(i64),
 
     // ── v3.6: compaction ─────────────────────────────────────────────────────
     #[error("compaction revision {requested} exceeds current revision {current}")]
@@ -122,3 +155,103 @@ pub enum EtcdError {
 }
 
 pub type EtcdResult<T> = Result<T, EtcdError>;
+
+/// The gRPC status codes etcd answers with here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrpcCode {
+    InvalidArgument = 3,
+    NotFound = 5,
+    PermissionDenied = 7,
+    ResourceExhausted = 8,
+    FailedPrecondition = 9,
+    OutOfRange = 11,
+    Unauthenticated = 16,
+}
+
+impl GrpcCode {
+    /// The name, as Go's `codes.Code` prints it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::InvalidArgument => "InvalidArgument",
+            Self::NotFound => "NotFound",
+            Self::PermissionDenied => "PermissionDenied",
+            Self::ResourceExhausted => "ResourceExhausted",
+            Self::FailedPrecondition => "FailedPrecondition",
+            Self::OutOfRange => "OutOfRange",
+            Self::Unauthenticated => "Unauthenticated",
+        }
+    }
+
+    /// `HTTPStatusFromCode` in `runtime/errors.go` of grpc-gateway v2
+    /// (BSD-3-Clause), which is in front of etcd's HTTP API.
+    pub fn http_status(self) -> u16 {
+        match self {
+            Self::InvalidArgument | Self::FailedPrecondition | Self::OutOfRange => 400,
+            Self::Unauthenticated => 401,
+            Self::PermissionDenied => 403,
+            Self::NotFound => 404,
+            Self::ResourceExhausted => 429,
+        }
+    }
+}
+
+impl EtcdError {
+    /// Code and text of an error of users, permissions, leases and compacted
+    /// revisions, from `api/v3rpc/rpctypes/error.go` of etcd v3.6.10. The other
+    /// errors have none of etcd's yet.
+    pub fn grpc(&self) -> Option<(GrpcCode, &'static str)> {
+        use GrpcCode::*;
+        Some(match self {
+            Self::RootUserNotExist => (FailedPrecondition, "etcdserver: root user does not exist"),
+            Self::RootRoleNotExist => (
+                FailedPrecondition,
+                "etcdserver: root user does not have root role",
+            ),
+            Self::UserAlreadyExists(_) => {
+                (FailedPrecondition, "etcdserver: user name already exists")
+            }
+            Self::UserEmpty => (InvalidArgument, "etcdserver: user name is empty"),
+            Self::UserNotFound(_) => (FailedPrecondition, "etcdserver: user name not found"),
+            Self::RoleAlreadyExists(_) => {
+                (FailedPrecondition, "etcdserver: role name already exists")
+            }
+            Self::RoleNotFound(_) => (FailedPrecondition, "etcdserver: role name not found"),
+            Self::RoleEmpty => (InvalidArgument, "etcdserver: role name is empty"),
+            Self::InvalidPassword => (
+                InvalidArgument,
+                "etcdserver: authentication failed, invalid user ID or password",
+            ),
+            Self::PermissionDenied => (PermissionDenied, "etcdserver: permission denied"),
+            Self::RoleNotGranted => (
+                FailedPrecondition,
+                "etcdserver: role is not granted to the user",
+            ),
+            Self::PermissionNotGranted => (
+                FailedPrecondition,
+                "etcdserver: permission is not granted to the role",
+            ),
+            Self::AuthNotEnabled => (
+                FailedPrecondition,
+                "etcdserver: authentication is not enabled",
+            ),
+            Self::InvalidToken => (Unauthenticated, "etcdserver: invalid auth token"),
+            Self::InvalidAuthMgmt => (InvalidArgument, "etcdserver: invalid auth management"),
+            Self::AuthOldRevision => (InvalidArgument, "etcdserver: revision of auth store is old"),
+            Self::LeaseNotFound(_) => (NotFound, "etcdserver: requested lease not found"),
+            Self::LeaseAlreadyExists(_) => (FailedPrecondition, "etcdserver: lease already exists"),
+            Self::LeaseTtlTooLarge(_) => (OutOfRange, "etcdserver: too large lease TTL"),
+            Self::TooManyRequests => (ResourceExhausted, "etcdserver: too many requests"),
+            Self::RevisionCompacted { .. } => (
+                OutOfRange,
+                "etcdserver: mvcc: required revision has been compacted",
+            ),
+            Self::CompactionFutureRevision { .. } => (
+                OutOfRange,
+                "etcdserver: mvcc: required revision is a future revision",
+            ),
+            // What etcd's gateway says there is about Go's decoder.
+            Self::InvalidBytes(text) => (InvalidArgument, text),
+            _ => return None,
+        })
+    }
+}

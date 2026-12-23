@@ -7,6 +7,52 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A store from `snap_db::restore_into_store` is as it was saved: every key has
+  its revisions and its version, and the next change comes after the revision of
+  the snapshot. What is older than the snapshot counts as compacted. Before, the
+  revisions began anew.
+- `snap_db::save_from_store` saves what there is at one moment, while others
+  write, and every key; those from U+FFFF on were missing.
+- `KvStore` has functions for whoever repeats a log: `restore_key`,
+  `restore_put`, `restore_deletion` and `continue_after`.
+- Signing in and permissions are those of etcd v3.6.10; `AUTH.md` has the rule
+  of every route, the errors and what differs from etcd.
+  - Authentication is enabled once there is a user `root` with the role `root`,
+    and only the root role administers users, roles, members and maintenance.
+    `authenticate` is an error while authentication is off.
+  - Permissions are checked for the whole of a request: ranges, both branches
+    of a transaction, the keys of a lease, a watch. A watch is checked again
+    when users or roles change.
+  - Tokens end five minutes after they were last used, with the password or the
+    account of their user, and when authentication is disabled.
+  - Errors have the code, the text and the HTTP status of etcd's gateway.
+  - The key and the `range_end` in `role/grant` and `role/revoke` are base-64
+    text, and plain text is refused with 400. What an operator sees: a script
+    that sends them in plain text has to encode them, and the permissions it
+    made before are to be looked at once with `role/get`.
+  - A user can be added with `options.no_password`; nobody signs in as that user.
+    `hashedPassword` is refused with 400.
+  - `auth/enable` is refused with 400 where writes go through Raft: users and
+    roles are kept by one node.
+  - Of the requests with a password 128 may wait, and 10 of one name; the next
+    one is answered with 429.
+  - Keys in a transaction are base-64 text, as in the other requests, and a
+    transaction can have transactions in it.
+  - A snapshot keeps users and roles, in version 2 of `snap_db`. Without users
+    it is still written in version 1.
+- A lease ID that is taken is refused, and so is a put to a lease that is not
+  there, also where writes go through Raft. A lease has 2 seconds at least.
+- The stream of a watch starts where the watch was made, has each event once,
+  leaves `prev_kv` out unless it was asked for, and is 404 for an unknown watch.
+  Keys that one request deletes have an event each, in the order of the keys.
+- A watch that starts before the compacted revision ends with an event `canceled`,
+  the error of etcd and `compact_revision`. A compaction at a revision that is
+  still to come is refused with 400.
+- A comparison in a transaction can have a `range_end`, and has to be so for
+  every key in the range. Values are compared with `Greater` and `Less` too, and
+  a comparison of the value of a key that is not there fails.
+- Bytes in one request that are partly base-64 and partly plain text are refused
+  with 400. A range may start at bytes that are no text.
 - The HTTP API takes a request without the fields that etcd lets a request
   leave out (`rpc.proto` and `auth.proto` of etcd v3.6.10); most of them were
   required, and a request without them was answered with 422.

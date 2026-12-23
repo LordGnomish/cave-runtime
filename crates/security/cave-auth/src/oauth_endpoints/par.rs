@@ -13,11 +13,14 @@
 //! ```
 //! The client then redirects the user agent to `/auth?request_uri=<uri>`
 //! and the authorize endpoint resolves it via `ParStore::take`.
+//!
+//! The client authenticates (§2.1), and the redirect address has to be one
+//! of its registered ones.
 
 use axum::{
     Json, Router,
     extract::{Form, Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
     routing::post,
 };
@@ -25,7 +28,7 @@ use chrono::Utc;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{OAuthEndpointsState, ParRecord, authz_request::validate};
+use super::{OAuthEndpointsState, ParRecord, authz_request::validate, client_auth::authenticate};
 
 const PAR_TTL: i64 = 60;
 const PAR_URI_PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
@@ -44,29 +47,35 @@ pub struct ParForm {
     pub max_age: Option<i64>,
     pub login_hint: Option<String>,
     pub response_mode: Option<String>,
+    pub client_secret: Option<String>,
 }
 
 pub async fn par_request(
     State(state): State<OAuthEndpointsState>,
     Path(realm): Path<String>,
+    headers: HeaderMap,
     Form(form): Form<ParForm>,
 ) -> impl IntoResponse {
-    if state.realms.get(&realm).await.is_none() {
+    if !state.has_realm(&realm).await {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error":"invalid_request"})),
         )
             .into_response();
     }
-    if state
-        .clients
-        .get_by_client_id(&realm, &form.client_id)
-        .await
-        .is_none()
-    {
+    let client_id = Some(form.client_id.as_str());
+    let secret = form.client_secret.as_deref();
+    let client = match authenticate(&state.clients, &realm, &headers, client_id, secret).await {
+        Ok(client) => client,
+        Err(refused) => return refused.into_response(),
+    };
+
+    if !client.redirect_uris.contains(&form.redirect_uri) {
         return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error":"invalid_client"})),
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "invalid_request", "error_description": "redirect_uri not allowed",
+            })),
         )
             .into_response();
     }
@@ -87,7 +96,9 @@ pub async fn par_request(
         request_uri: None,
         response_mode: form.response_mode.clone(),
     };
-    if let Err(e) = validate(req) {
+    let checked = validate(req)
+        .and_then(|validated| super::authz_request::require_challenge(&client, &validated));
+    if let Err(e) = checked {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": e.error, "error_description": e.error_description})),
@@ -232,7 +243,7 @@ mod tests {
         let (app, state) = setup().await;
         let resp = app.oneshot(Request::builder().method("POST").uri("/realms/r/protocol/openid-connect/ext/par/request")
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(Body::from("client_id=pc&redirect_uri=https://app/cb&response_type=code&scope=openid&state=abc")).unwrap()).await.unwrap();
+            .body(Body::from("client_id=pc&redirect_uri=https://app/cb&response_type=code&scope=openid&state=abc&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256")).unwrap()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);
         let b = body(resp).await;
         let uri = b["request_uri"].as_str().unwrap();

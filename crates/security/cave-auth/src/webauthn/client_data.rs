@@ -25,6 +25,10 @@ pub struct CollectedClientData {
     /// (per L2 §5.8.1.2). Servers usually reject `true`.
     #[serde(rename = "crossOrigin", default)]
     pub cross_origin: bool,
+    /// Origin of the page around a frame of another origin (Level 3,
+    /// §5.8.1). Only there in a cross-origin request, which is refused.
+    #[serde(rename = "topOrigin", default)]
+    pub top_origin: Option<String>,
     /// Optional `tokenBinding` block — rarely used in practice.
     #[serde(rename = "tokenBinding", default)]
     pub token_binding: Option<TokenBinding>,
@@ -76,12 +80,13 @@ pub fn verify(
             expected_type.as_str()
         )));
     }
-    // Step 12/13 — challenge.
+    // Step 12/13 — challenge: the base64url text of the one that was sent.
     use base64::Engine as _;
-    let got =
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(cd.challenge.trim_end_matches('='));
-    let got = got.map_err(|e| WebAuthnError::ClientData(format!("challenge b64: {e}")))?;
-    if got != expected_challenge {
+    if expected_challenge.is_empty() {
+        return Err(WebAuthnError::ClientData("no challenge was issued".into()));
+    }
+    let expected = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(expected_challenge);
+    if !crate::checks::ct_eq(expected.as_bytes(), cd.challenge.as_bytes()) {
         return Err(WebAuthnError::ClientData("challenge mismatch".into()));
     }
     // Step 13/14 — origin.
@@ -92,7 +97,7 @@ pub fn verify(
         )));
     }
     // Step 14/15 — cross-origin guard.
-    if cd.cross_origin {
+    if cd.cross_origin || cd.top_origin.is_some() {
         return Err(WebAuthnError::ClientData("cross-origin not allowed".into()));
     }
     Ok(())

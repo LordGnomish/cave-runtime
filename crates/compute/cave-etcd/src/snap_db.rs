@@ -21,19 +21,25 @@
 //!   ...     32B trailing crc32+sha256 mix (HASH)
 //! ```
 //!
+//! Version 2 has the users and roles between the entries and the hash, as
+//! `<len:u32 BE | JSON>`. It is written only when there are any, so that a
+//! folder without them stays readable for a server that knows version 1.
+//!
 //! Mirrors etcd v3.6.10
 //!   `server/etcdserver/snap/db.go` (file layout),
 //!   `server/etcdserver/server.go#applySnapshot` (restore-from-snapshot
 //!   startup path).
 
+use crate::auth::AuthSnapshot;
 use crate::error::{EtcdError, EtcdResult};
 use crate::models::KeyValue;
-use crate::models::PutRequest;
 use crate::store::KvStore;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SNAP_MAGIC: u32 = 0x534E_4150; // "SNAP"
 pub const SNAP_VERSION: u16 = 1;
+/// The version of a snapshot with users and roles.
+pub const SNAP_VERSION_AUTH: u16 = 2;
 pub const HASH_LEN: usize = 32;
 
 /// Snapshot metadata header — read directly from `snap.db`.
@@ -54,12 +60,16 @@ pub struct SnapHeader {
 pub struct ParsedSnap {
     pub header: SnapHeader,
     pub entries: Vec<KeyValue>,
+    /// Users and roles; `None` when there are none.
+    pub auth: Option<AuthSnapshot>,
 }
 
 /// Builder for the `[entries]` section of a snap.db.
 pub struct SnapBuilder {
     header: SnapHeader,
     entries: Vec<KeyValue>,
+    /// Users and roles as JSON.
+    auth: Option<Vec<u8>>,
 }
 
 impl SnapBuilder {
@@ -79,7 +89,19 @@ impl SnapBuilder {
                 entry_count: 0,
             },
             entries: Vec::new(),
+            auth: None,
         }
+    }
+
+    pub fn with_auth(mut self, auth: Option<&AuthSnapshot>) -> Self {
+        // Better no snapshot than one that has lost them.
+        let json = |auth| serde_json::to_vec(auth).expect("users and roles are plain data");
+        self.auth = auth.map(json);
+        self.header.version = match self.auth {
+            Some(_) => SNAP_VERSION_AUTH,
+            None => SNAP_VERSION,
+        };
+        self
     }
 
     pub fn with_raft(mut self, term: u64, index: u64) -> Self {
@@ -125,6 +147,10 @@ impl SnapBuilder {
             out.extend_from_slice(&kv.create_revision.to_be_bytes());
             out.extend_from_slice(&kv.version.to_be_bytes());
         }
+        if let Some(auth) = &self.auth {
+            out.extend_from_slice(&(auth.len() as u32).to_be_bytes());
+            out.extend_from_slice(auth);
+        }
         let hash = snap_hash(&out);
         out.extend_from_slice(&hash);
         out
@@ -157,7 +183,7 @@ pub fn parse_snap(buf: &[u8]) -> EtcdResult<ParsedSnap> {
     }
     let version = u16::from_be_bytes(body[p..p + 2].try_into().unwrap());
     p += 2;
-    if version != SNAP_VERSION {
+    if version != SNAP_VERSION && version != SNAP_VERSION_AUTH {
         return Err(EtcdError::SnapshotDecode(format!(
             "unsupported version {version}"
         )));
@@ -212,6 +238,18 @@ pub fn parse_snap(buf: &[u8]) -> EtcdResult<ParsedSnap> {
             lease: None,
         });
     }
+    let mut auth = None;
+    if version == SNAP_VERSION_AUTH {
+        let truncated = || EtcdError::SnapshotDecode("users and roles truncated".into());
+        let rest = body.get(p..).unwrap_or_default();
+        let (len, rest) = rest.split_first_chunk::<4>().ok_or_else(truncated)?;
+        let len = u32::from_be_bytes(*len) as usize;
+        let json = rest.get(..len).ok_or_else(truncated)?;
+        let saved = serde_json::from_slice(json)
+            .map_err(|e| EtcdError::SnapshotDecode(format!("users and roles: {e}")))?;
+        auth = Some(saved);
+        p += 4 + len;
+    }
     if p != body.len() {
         return Err(EtcdError::SnapshotDecode(format!(
             "trailing {} bytes after entries",
@@ -231,12 +269,19 @@ pub fn parse_snap(buf: &[u8]) -> EtcdResult<ParsedSnap> {
             entry_count,
         },
         entries,
+        auth,
     })
 }
 
 /// Drive a snapshot save out of a [`KvStore`].  Reads the current state +
-/// raft term/index/revision and produces a snap.db buffer.
+/// raft term/index/revision and produces a snap.db buffer.  It has the keys
+/// there are at its revision and nothing else.
 pub fn save_from_store(store: &KvStore, cluster_id: u64) -> Vec<u8> {
+    // A request takes the users first and the keys then, and waits for the keys
+    // with the users in its hand. So nobody may ask for the users while they
+    // have the keys.
+    let auth = store.auth_snapshot();
+    let nobody_else = store.writer();
     let member_id = store.local_member_id();
     let term = store.current_term();
     let index = store.current_revision();
@@ -244,7 +289,8 @@ pub fn save_from_store(store: &KvStore, cluster_id: u64) -> Vec<u8> {
     let entries: Vec<KeyValue> = store
         .range(&crate::models::RangeRequest {
             key: "".into(),
-            range_end: Some("\u{ffff}".into()),
+            // No end: `\0` is what etcd writes for it.
+            range_end: Some("\0".into()),
             limit: None,
             revision: None,
             keys_only: false,
@@ -252,33 +298,32 @@ pub fn save_from_store(store: &KvStore, cluster_id: u64) -> Vec<u8> {
         })
         .map(|r| r.kvs)
         .unwrap_or_default();
+    drop(nobody_else);
 
     let mut b = SnapBuilder::new(cluster_id, member_id)
         .with_raft(term, index)
-        .with_revision(revision);
+        .with_revision(revision)
+        .with_auth(auth.as_ref());
     b.extend_entries(entries);
     b.encode()
 }
 
-/// Restore-from-snap.db startup path.  Parses, verifies, and writes every
-/// entry into a fresh [`KvStore`] in revision order.
+/// Restore-from-snap.db startup path.  Parses, verifies, and puts every entry
+/// into a fresh [`KvStore`] as it was, with its revisions and its version, and
+/// the users and roles.  The store goes on after the revision of the snapshot;
+/// what is older is compacted.
 pub fn restore_into_store(buf: &[u8]) -> EtcdResult<(KvStore, SnapHeader)> {
     let parsed = parse_snap(buf)?;
     let store = KvStore::new();
 
-    // Replay in revision order so the new store ends up with a sensible
-    // current_revision.
-    let mut entries = parsed.entries.clone();
-    entries.sort_by_key(|e| e.mod_revision);
-    for kv in entries.iter() {
-        // Re-issue PUTs to rebuild MVCC state.  This bumps the store's
-        // revision counter naturally.
-        store.put(&PutRequest {
-            key: String::from_utf8_lossy(&kv.key).into_owned(),
-            value: String::from_utf8_lossy(&kv.value).into_owned(),
-            lease: None,
-            prev_kv: false,
-        });
+    for kv in &parsed.entries {
+        store.restore_key(kv.clone());
+    }
+    store.continue_after(parsed.header.revision);
+    store.begins_at(parsed.header.revision);
+
+    if let Some(auth) = parsed.auth {
+        store.restore_auth(auth)?;
     }
 
     Ok((store, parsed.header))
@@ -427,6 +472,30 @@ mod tests {
                 assert_ne!(expected, actual)
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_snap_users_that_cannot_be_read_are_an_error() {
+        // A server must not start without the users it had.
+        let auth = AuthSnapshot {
+            enabled: true,
+            revision: 4,
+            users: Vec::new(),
+            roles: Vec::new(),
+        };
+        let good = SnapBuilder::new(1, 1).with_auth(Some(&auth)).encode();
+        let saved = parse_snap(&good).unwrap().auth.unwrap();
+        assert!(saved.enabled && saved.revision == 4);
+        let body = &good[..good.len() - HASH_LEN];
+        for cut in [1, 10, body.len() - 62] {
+            let mut bad = body[..body.len() - cut].to_vec();
+            let hash = snap_hash(&bad);
+            bad.extend_from_slice(&hash);
+            assert!(matches!(
+                parse_snap(&bad),
+                Err(EtcdError::SnapshotDecode(_))
+            ));
         }
     }
 

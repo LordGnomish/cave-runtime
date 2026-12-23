@@ -80,3 +80,34 @@ async fn every_verb_reports_an_answer_that_is_not_2xx() {
     assert!(!lines.is_empty());
     assert!(silent.is_empty(), "\n{}", silent.join("\n"));
 }
+
+/// etcd's gateway answers with JSON; what a person needs of it is the message.
+#[tokio::test]
+async fn the_message_of_an_error_in_json_is_what_is_shown() {
+    for (body, shown) in [
+        (
+            r#"{"code":5,"message":"etcdserver: requested lease not found"}"#,
+            "HTTP 404 Not Found: etcdserver: requested lease not found",
+        ),
+        // Without such a message the answer is shown as it is.
+        (
+            r#"{"code":5,"message":""}"#,
+            r#"HTTP 404 Not Found: {"code":5,"message":""}"#,
+        ),
+        (
+            r#"{"error":"none"}"#,
+            r#"HTTP 404 Not Found: {"error":"none"}"#,
+        ),
+        ("no JSON", "HTTP 404 Not Found: no JSON"),
+    ] {
+        let app = Router::new().fallback(move || async move { (StatusCode::NOT_FOUND, body) });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let line = [
+            "cavectl", "--server", &url, "etcd", "put", "k", "v", "--lease", "7",
+        ];
+        let error = run(Cli::try_parse_from(line).unwrap()).await.unwrap_err();
+        assert_eq!(error.to_string(), shown);
+    }
+}

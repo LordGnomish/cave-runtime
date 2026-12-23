@@ -5,14 +5,17 @@
 //! Implements etcd's multi-version concurrency control model:
 //! every write creates a new revision, reads can target specific revisions.
 
+use crate::auth::AuthStore;
 use crate::error::{EtcdError, EtcdResult};
 use crate::models::*;
 use chrono::Utc;
 use dashmap::DashMap;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use tokio::sync::{broadcast, mpsc};
+
+mod restore;
 
 /// Maximum lease TTL accepted by `lease_grant`.  Matches the etcd v3.6
 /// client default of 9000s (`clientv3/lease.go: defaultTTL`).
@@ -41,11 +44,6 @@ pub const READ_INDEX_TIMEOUT_MS: u64 = 5_000;
 /// two can diverge without surprising upstream consumers.
 pub const SNAPSHOT_SENDER_CHUNK_SIZE: usize = SNAPSHOT_CHUNK_SIZE;
 
-#[cfg(test)]
-const BCRYPT_COST: u32 = 4;
-#[cfg(not(test))]
-const BCRYPT_COST: u32 = 12;
-
 /// Whether `key` is in the range from `start` to `end`, which is not in it.
 /// An end of `\0` is none: the range goes on to the last key there is
 /// (`RangeRequest.range_end` in etcd's rpc.proto).
@@ -53,12 +51,113 @@ fn in_range(key: &[u8], start: &[u8], end: &[u8]) -> bool {
     key >= start && (end == b"\0" || key < end)
 }
 
+/// The version or the revision a comparison names, 0 if it names none.
+fn compared_number(compare: &Compare) -> u64 {
+    let number = match compare.target {
+        CompareTarget::Version => compare.version,
+        _ => compare.mod_revision,
+    };
+    number.unwrap_or(0)
+}
+
+fn is_so(result: &CompareResult, order: std::cmp::Ordering) -> bool {
+    match result {
+        CompareResult::Equal => order.is_eq(),
+        CompareResult::NotEqual => order.is_ne(),
+        CompareResult::Greater => order.is_gt(),
+        CompareResult::Less => order.is_lt(),
+    }
+}
+
+/// The longest TTL etcd grants a lease (`MaxLeaseTTL` in `lessor.go`).
+const MAX_LEASE_TTL: i64 = 9_000_000_000;
+
+/// The shortest one, in seconds: a lease that asks for less gets this. It is
+/// what etcd has with its default election timeout (`minLeaseTTL`).
+const MIN_LEASE_TTL: i64 = 2;
+
+/// The one who changes the store. There is one at a time, as etcd applies one
+/// request after another: what a writer has looked at stays so until it is
+/// dropped.
+pub struct Writer<'a> {
+    store: &'a KvStore,
+    _only: MutexGuard<'a, ()>,
+}
+
+impl Writer<'_> {
+    pub fn put(&self, req: &PutRequest) -> PutResponse {
+        self.store.write_put(req)
+    }
+
+    /// `txn.Put`: a put to a lease needs the lease.
+    pub fn put_checked(&self, req: &PutRequest) -> EtcdResult<PutResponse> {
+        self.store.lease_is_there(req)?;
+        Ok(self.put(req))
+    }
+
+    pub fn delete_range(&self, req: &DeleteRangeRequest) -> DeleteRangeResponse {
+        self.store.write_delete_range(req)
+    }
+
+    pub fn txn(&self, req: &TxnRequest) -> TxnResponse {
+        let mut ops = Vec::new();
+        let succeeded = self.store.taken(req, &mut ops);
+        self.store.write_ops(&ops, succeeded)
+    }
+
+    /// `checkPut` in txn.go: the leases are looked for before anything is done.
+    pub fn txn_checked(&self, req: &TxnRequest) -> EtcdResult<TxnResponse> {
+        let mut ops = Vec::new();
+        let succeeded = self.store.taken(req, &mut ops);
+        for op in &ops {
+            if let RequestOp::Put(put) = op {
+                self.store.lease_is_there(put)?;
+            }
+        }
+        Ok(self.store.write_ops(&ops, succeeded))
+    }
+
+    /// `lessor.Grant`: an ID that is taken is refused, and the server does not
+    /// choose one that is.
+    pub fn lease_grant(&self, req: &LeaseGrantRequest) -> EtcdResult<LeaseGrantResponse> {
+        if req.ttl > MAX_LEASE_TTL {
+            return Err(EtcdError::LeaseTtlTooLarge(req.ttl));
+        }
+        let mut req = req.clone();
+        req.ttl = req.ttl.max(MIN_LEASE_TTL);
+        match req.id.filter(|id| *id != 0) {
+            Some(id) if self.store.leases.contains_key(&id) => {
+                return Err(EtcdError::LeaseAlreadyExists(id));
+            }
+            Some(_) => {}
+            None => {
+                let next = || self.store.lease_counter.fetch_add(1, Ordering::SeqCst) as i64 + 1;
+                let mut id = next();
+                while self.store.leases.contains_key(&id) {
+                    id = next();
+                }
+                req.id = Some(id);
+            }
+        }
+        Ok(self.store.lease_grant(&req))
+    }
+
+    pub fn lease_revoke(&self, lease_id: i64) -> EtcdResult<()> {
+        self.store.write_lease_revoke(lease_id)
+    }
+
+    /// The store, for what needs no writer.
+    pub fn store(&self) -> &KvStore {
+        self.store
+    }
+}
+
 /// MVCC key-value store.
 pub struct KvStore {
     /// Current live key-value pairs.
     current: DashMap<Vec<u8>, KeyValue>,
-    /// Revision history: revision -> (key, event_type, kv).
-    history: RwLock<BTreeMap<u64, (Vec<u8>, EventType, KeyValue)>>,
+    /// What each revision has changed. A delete changes several keys at once.
+    history: RwLock<BTreeMap<u64, Vec<(EventType, KeyValue)>>>,
     /// Per-key revision index: key -> sorted list of revisions (puts and deletes).
     key_index: DashMap<Vec<u8>, Vec<u64>>,
     /// Monotonically increasing revision counter.
@@ -76,14 +175,8 @@ pub struct KvStore {
     lease_counter: AtomicU64,
     /// Compacted revision (history before this is deleted).
     compacted_revision: AtomicU64,
-    /// Whether auth is enabled.
-    auth_enabled: AtomicBool,
-    /// Auth users: name -> AuthUser.
-    users: DashMap<String, AuthUser>,
-    /// Auth roles: name -> AuthRole.
-    roles: DashMap<String, AuthRole>,
-    /// Auth tokens: token -> username.
-    auth_tokens: DashMap<String, String>,
+    /// Users, roles and tokens.
+    pub(crate) auth: AuthStore,
     /// Active alarms.
     alarms: RwLock<Vec<AlarmMember>>,
     /// Cluster members.
@@ -92,8 +185,8 @@ pub struct KvStore {
     joint: RwLock<Option<JointConfig>>,
     /// Watch ID counter.
     watch_counter: AtomicU64,
-    /// Serialises transactions (compare-then-execute must be atomic).
-    txn_lock: Mutex<()>,
+    /// Held by whoever changes keys and leases: see [`Writer`].
+    write_lock: Mutex<()>,
 
     // ── deeper-002: raft / read consistency ──────────────────────────────
     /// Raft role of the local node.
@@ -159,15 +252,12 @@ impl KvStore {
             leases: DashMap::new(),
             lease_counter: AtomicU64::new(1),
             compacted_revision: AtomicU64::new(0),
-            auth_enabled: AtomicBool::new(false),
-            users: DashMap::new(),
-            roles: DashMap::new(),
-            auth_tokens: DashMap::new(),
+            auth: AuthStore::new(),
             alarms: RwLock::new(Vec::new()),
             members: RwLock::new(initial_members),
             joint: RwLock::new(None),
             watch_counter: AtomicU64::new(0),
-            txn_lock: Mutex::new(()),
+            write_lock: Mutex::new(()),
 
             // deeper-002 defaults: solo-leader, all indices at 0.
             role: RwLock::new(RaftRole::Leader),
@@ -188,6 +278,15 @@ impl KvStore {
         }
     }
 
+    /// Waits for the others who change the store, and keeps them out.
+    pub fn writer(&self) -> Writer<'_> {
+        let only = self.write_lock.lock();
+        Writer {
+            store: self,
+            _only: only.unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+
     pub fn current_revision(&self) -> u64 {
         self.revision.load(Ordering::SeqCst)
     }
@@ -196,7 +295,7 @@ impl KvStore {
         self.revision.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    fn header(&self) -> ResponseHeader {
+    pub(crate) fn header(&self) -> ResponseHeader {
         ResponseHeader {
             cluster_id: 1,
             member_id: 1,
@@ -212,6 +311,14 @@ impl KvStore {
         self.key_index.entry(key.to_vec()).or_default().push(rev);
     }
 
+    /// Keep what a revision has done to a key.
+    fn remember(&self, rev: u64, event_type: EventType, kv: &KeyValue) {
+        if let Ok(mut history) = self.history.write() {
+            let changes = history.entry(rev).or_default();
+            changes.push((event_type, kv.clone()));
+        }
+    }
+
     /// Reconstruct the state of a single key at the given revision.
     /// Returns None if the key did not exist at that revision.
     fn get_at_revision(&self, key: &[u8], target_rev: u64) -> Option<KeyValue> {
@@ -219,7 +326,8 @@ impl KvStore {
         // find largest revision <= target_rev
         let &rev = revs.iter().rev().find(|&&r| r <= target_rev)?;
         let history = self.history.read().unwrap();
-        let (_, event_type, kv) = history.get(&rev)?;
+        let changes = history.get(&rev)?.iter();
+        let (event_type, kv) = changes.rev().find(|(_, kv)| kv.key == key)?;
         if matches!(event_type, EventType::Delete) {
             None
         } else {
@@ -236,25 +344,33 @@ impl KvStore {
         }
     }
 
-    /// Collect historical watch events since `from_rev` matching config.
+    /// The events for a watch from `from_rev` on, of those there still are: see
+    /// [`KvStore::events_since`].
     pub fn get_historical_events(&self, config: &WatchConfig, from_rev: u64) -> Vec<WatchEvent> {
-        let compacted = self.compacted_revision.load(Ordering::SeqCst);
-        let start = from_rev.max(compacted + 1);
         let history = self.history.read().unwrap();
         history
-            .range(start..)
-            .filter_map(|(_, (key, event_type, kv))| {
-                if Self::key_matches_watch(key, config) {
-                    Some(WatchEvent {
-                        event_type: event_type.clone(),
-                        kv: kv.clone(),
-                        prev_kv: None,
-                    })
-                } else {
-                    None
-                }
+            .range(from_rev..)
+            .flat_map(|(_, changes)| changes)
+            .filter(|(_, kv)| Self::key_matches_watch(&kv.key, config))
+            .map(|(event_type, kv)| WatchEvent {
+                event_type: event_type.clone(),
+                kv: kv.clone(),
+                prev_kv: None,
             })
             .collect()
+    }
+
+    /// The same, and an error if some of them are not there any more
+    /// (`syncWatchers` in etcd's `watchable_store.go`).
+    pub fn events_since(&self, config: &WatchConfig, from_rev: u64) -> EtcdResult<Vec<WatchEvent>> {
+        let compacted = self.compaction_revision();
+        if from_rev < compacted {
+            return Err(EtcdError::RevisionCompacted {
+                requested: from_rev,
+                compacted,
+            });
+        }
+        Ok(self.get_historical_events(config, from_rev))
     }
 
     /// Retrieve a watch config by ID.
@@ -297,6 +413,10 @@ impl KvStore {
 
     /// PUT a key-value pair.
     pub fn put(&self, req: &PutRequest) -> PutResponse {
+        self.writer().put(req)
+    }
+
+    fn write_put(&self, req: &PutRequest) -> PutResponse {
         let key = req.key.as_bytes().to_vec();
         let rev = self.next_revision();
 
@@ -328,9 +448,7 @@ impl KvStore {
         self.current.insert(key.clone(), kv.clone());
         self.index_push(&key, rev);
 
-        if let Ok(mut history) = self.history.write() {
-            history.insert(rev, (key.clone(), EventType::Put, kv.clone()));
-        }
+        self.remember(rev, EventType::Put, &kv);
 
         // Associate key with lease.
         if let Some(lease_id) = req.lease {
@@ -482,6 +600,10 @@ impl KvStore {
 
     /// DELETE a key or range of keys.
     pub fn delete_range(&self, req: &DeleteRangeRequest) -> DeleteRangeResponse {
+        self.writer().delete_range(req)
+    }
+
+    fn write_delete_range(&self, req: &DeleteRangeRequest) -> DeleteRangeResponse {
         let key_bytes = req.key.as_bytes().to_vec();
         let mut deleted = 0u64;
         let mut prev_kvs = Vec::new();
@@ -489,22 +611,21 @@ impl KvStore {
 
         if let Some(ref range_end) = req.range_end {
             let end_bytes = range_end.as_bytes().to_vec();
-            let keys_to_delete: Vec<Vec<u8>> = self
+            let mut keys_to_delete: Vec<Vec<u8>> = self
                 .current
                 .iter()
                 .filter(|e| in_range(e.key(), &key_bytes, &end_bytes))
                 .map(|e| e.key().clone())
                 .collect();
 
+            keys_to_delete.sort();
             for key in keys_to_delete {
                 if let Some((_, kv)) = self.current.remove(&key) {
                     deleted += 1;
                     self.remove_key_from_lease(&key, kv.lease);
                     let delete_kv = make_delete_kv(&kv, rev);
                     self.index_push(&key, rev);
-                    if let Ok(mut history) = self.history.write() {
-                        history.insert(rev, (key.clone(), EventType::Delete, delete_kv.clone()));
-                    }
+                    self.remember(rev, EventType::Delete, &delete_kv);
                     self.dispatch_event(WatchEvent {
                         event_type: EventType::Delete,
                         kv: delete_kv,
@@ -520,9 +641,7 @@ impl KvStore {
             self.remove_key_from_lease(&key_bytes, kv.lease);
             let delete_kv = make_delete_kv(&kv, rev);
             self.index_push(&key_bytes, rev);
-            if let Ok(mut history) = self.history.write() {
-                history.insert(rev, (key_bytes, EventType::Delete, delete_kv.clone()));
-            }
+            self.remember(rev, EventType::Delete, &delete_kv);
             self.dispatch_event(WatchEvent {
                 event_type: EventType::Delete,
                 kv: delete_kv,
@@ -550,85 +669,86 @@ impl KvStore {
 
     // ── Transaction ───────────────────────────────────────────────────────
 
-    /// Atomic compare-and-swap transaction.
-    /// Holds txn_lock for the full compare + execute cycle.
+    /// Atomic compare-and-swap transaction: nothing else changes the store
+    /// between the comparisons and the last operation.
     pub fn txn(&self, req: &TxnRequest) -> TxnResponse {
-        let _guard = self.txn_lock.lock().unwrap();
+        self.writer().txn(req)
+    }
 
-        let mut succeeded = true;
-        for cmp in &req.compare {
-            let kv = self
-                .range(&RangeRequest {
-                    key: cmp.key.clone(),
-                    range_end: None,
-                    limit: None,
-                    revision: None,
-                    keys_only: false,
-                    count_only: false,
-                })
-                .ok()
-                .and_then(|r| r.kvs.into_iter().next());
+    /// Whether what a transaction compares is so.
+    fn compares(&self, req: &TxnRequest) -> bool {
+        req.compare.iter().all(|compare| self.compare(compare))
+    }
 
-            // Upstream etcd: a nonexistent key is treated as version=create_rev=mod_rev=0
-            // (see etcd/server/etcdserver/txn/util.go applyCompare). This makes the
-            // "create-if-not-exists" CAS pattern work via Compare(Create, Equal, 0).
-            let kv_version = kv.as_ref().map(|k| k.version).unwrap_or(0);
-            let kv_create = kv.as_ref().map(|k| k.create_revision).unwrap_or(0);
-            let kv_mod = kv.as_ref().map(|k| k.mod_revision).unwrap_or(0);
-            let cmp_version = cmp.version.unwrap_or(0);
-            let cmp_mod_or_create = cmp.mod_revision.unwrap_or(0);
-
-            let pass = match (&cmp.target, &cmp.result) {
-                (CompareTarget::Version, CompareResult::Equal) => kv_version == cmp_version,
-                (CompareTarget::Version, CompareResult::Greater) => kv_version > cmp_version,
-                (CompareTarget::Version, CompareResult::Less) => kv_version < cmp_version,
-                (CompareTarget::Version, CompareResult::NotEqual) => kv_version != cmp_version,
-                (CompareTarget::Create, CompareResult::Equal) => kv_create == cmp_mod_or_create,
-                (CompareTarget::Create, CompareResult::Greater) => kv_create > cmp_mod_or_create,
-                (CompareTarget::Create, CompareResult::Less) => kv_create < cmp_mod_or_create,
-                (CompareTarget::Create, CompareResult::NotEqual) => kv_create != cmp_mod_or_create,
-                (CompareTarget::Mod, CompareResult::Equal) => kv_mod == cmp_mod_or_create,
-                (CompareTarget::Mod, CompareResult::Greater) => kv_mod > cmp_mod_or_create,
-                (CompareTarget::Mod, CompareResult::Less) => kv_mod < cmp_mod_or_create,
-                (CompareTarget::Mod, CompareResult::NotEqual) => kv_mod != cmp_mod_or_create,
-                (CompareTarget::Value, CompareResult::Equal) => {
-                    kv.as_ref().map(|k| k.value_str()) == cmp.value.clone()
-                }
-                (CompareTarget::Value, CompareResult::NotEqual) => {
-                    kv.as_ref().map(|k| k.value_str()) != cmp.value.clone()
-                }
-                _ => true,
+    /// `applyCompare` in etcd's `server/etcdserver/txn/txn.go`: it has to be so
+    /// for every key there is in the range.
+    fn compare(&self, compare: &Compare) -> bool {
+        let range = self.range(&RangeRequest {
+            key: compare.key.clone(),
+            range_end: compare.range_end.clone(),
+            limit: None,
+            revision: None,
+            keys_only: false,
+            count_only: false,
+        });
+        let kvs = range.map(|range| range.kvs).unwrap_or_default();
+        if kvs.is_empty() {
+            // A key that is not there has version and revisions 0, which makes
+            // "create it if it does not exist" possible, and no value at all.
+            return match compare.target {
+                CompareTarget::Value => false,
+                _ => is_so(&compare.result, 0.cmp(&compared_number(compare))),
             };
-            if !pass {
-                succeeded = false;
-                break;
-            }
         }
+        kvs.iter().all(|kv| {
+            let number = compared_number(compare);
+            let order = match compare.target {
+                CompareTarget::Version => kv.version.cmp(&number),
+                CompareTarget::Create => kv.create_revision.cmp(&number),
+                CompareTarget::Mod => kv.mod_revision.cmp(&number),
+                CompareTarget::Value => {
+                    let value = compare.value.as_deref().unwrap_or_default();
+                    kv.value.as_slice().cmp(value.as_bytes())
+                }
+            };
+            is_so(&compare.result, order)
+        })
+    }
 
-        let ops = if succeeded {
+    /// Adds the operations of the branches that are taken, those of the
+    /// transactions within included, and says which branch that is here
+    /// (`compareToPath` in etcd's `server/etcdserver/txn/txn.go`).
+    fn taken<'a>(&self, req: &'a TxnRequest, ops: &mut Vec<&'a RequestOp>) -> bool {
+        let succeeded = self.compares(req);
+        for op in if succeeded {
             &req.success
         } else {
             &req.failure
-        };
+        } {
+            match op {
+                RequestOp::Txn(txn) => {
+                    self.taken(txn, ops);
+                }
+                op => ops.push(op),
+            }
+        }
+        succeeded
+    }
+
+    fn write_ops(&self, ops: &[&RequestOp], succeeded: bool) -> TxnResponse {
         for op in ops {
             match op {
                 RequestOp::Put(put) => {
-                    self.put(put);
+                    self.write_put(put);
                 }
                 RequestOp::DeleteRange(del) => {
-                    self.delete_range(del);
+                    self.write_delete_range(del);
                 }
-                RequestOp::Range(_) => {}
+                RequestOp::Range(_) | RequestOp::Txn(_) => {}
             }
         }
-
         TxnResponse {
-            header: ResponseHeader {
-                cluster_id: 1,
-                member_id: 1,
-                revision: self.current_revision(),
-                raft_term: 1,
-            },
+            header: self.header(),
             succeeded,
         }
     }
@@ -662,23 +782,29 @@ impl KvStore {
             watch_id,
             key: req.key.as_bytes().to_vec(),
             range_end: req.range_end.as_ref().map(|s| s.as_bytes().to_vec()),
-            start_revision: req.start_revision,
+            // "No start_revision is now" (rpc.proto): the stream that is opened
+            // later has what happens until then.
+            start_revision: req.start_revision.or(Some(self.current_revision() + 1)),
             prev_kv: req.prev_kv,
         };
 
         // Replay historical events when start_revision is given.
-        let events = req
-            .start_revision
-            .map(|start_rev| self.get_historical_events(&config, start_rev))
-            .unwrap_or_default();
+        let start = req.start_revision;
+        let replayed = start.map_or(Ok(Vec::new()), |start| self.events_since(&config, start));
 
+        // Also one that has ended already: its stream says why.
         self.watch_configs.insert(watch_id, config);
 
         WatchResponse {
             header: self.header(),
             watch_id,
             created: true,
-            events,
+            canceled: replayed.is_err(),
+            compact_revision: match replayed {
+                Err(_) => self.compaction_revision(),
+                Ok(_) => 0,
+            },
+            events: replayed.unwrap_or_default(),
         }
     }
 
@@ -703,8 +829,26 @@ impl KvStore {
         }
     }
 
+    /// `checkPut` in etcd's txn.go: a put to a lease needs the lease.
+    pub(crate) fn lease_is_there(&self, req: &PutRequest) -> EtcdResult<()> {
+        match req.lease {
+            Some(id) if !self.leases.contains_key(&id) => Err(EtcdError::LeaseNotFound(id)),
+            _ => Ok(()),
+        }
+    }
+
+    /// The keys that are attached to a lease; none if there is no such lease.
+    pub(crate) fn lease_keys(&self, lease_id: i64) -> Vec<String> {
+        let lease = self.leases.get(&lease_id);
+        lease.map(|lease| lease.keys.clone()).unwrap_or_default()
+    }
+
     /// Revoke a lease and delete all associated keys (with watch events).
     pub fn lease_revoke(&self, lease_id: i64) -> EtcdResult<()> {
+        self.writer().lease_revoke(lease_id)
+    }
+
+    fn write_lease_revoke(&self, lease_id: i64) -> EtcdResult<()> {
         let lease = self
             .leases
             .remove(&lease_id)
@@ -717,9 +861,7 @@ impl KvStore {
                 let rev = self.next_revision();
                 let delete_kv = make_delete_kv(&kv, rev);
                 self.index_push(&key, rev);
-                if let Ok(mut history) = self.history.write() {
-                    history.insert(rev, (key.clone(), EventType::Delete, delete_kv.clone()));
-                }
+                self.remember(rev, EventType::Delete, &delete_kv);
                 self.dispatch_event(WatchEvent {
                     event_type: EventType::Delete,
                     kv: delete_kv,
@@ -757,7 +899,7 @@ impl KvStore {
         let elapsed = Utc::now()
             .signed_duration_since(lease.granted_at)
             .num_seconds();
-        let remaining = (lease.ttl - elapsed).max(0);
+        let remaining = lease.ttl.saturating_sub(elapsed).max(0);
         let keys = if req.keys {
             lease.keys.iter().map(|k| k.as_bytes().to_vec()).collect()
         } else {
@@ -828,274 +970,12 @@ impl KvStore {
         }
     }
 
-    // ── Auth ──────────────────────────────────────────────────────────────
-
-    pub fn auth_enable(&self) -> EtcdResult<AuthEnableResponse> {
-        if self.auth_enabled.swap(true, Ordering::SeqCst) {
-            return Err(EtcdError::AuthAlreadyEnabled);
-        }
-        Ok(AuthEnableResponse {
+    /// The same for a client, which may not name a revision that is still to come.
+    pub fn compaction_checked(&self, req: &CompactionRequest) -> EtcdResult<CompactionResponse> {
+        self.compact_v2(req.revision)?;
+        Ok(CompactionResponse {
             header: self.header(),
         })
-    }
-
-    pub fn auth_disable(&self) -> EtcdResult<AuthDisableResponse> {
-        if !self.auth_enabled.swap(false, Ordering::SeqCst) {
-            return Err(EtcdError::AuthNotEnabled);
-        }
-        Ok(AuthDisableResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn authenticate(&self, req: &AuthenticateRequest) -> EtcdResult<AuthenticateResponse> {
-        if self.auth_enabled.load(Ordering::SeqCst) {
-            let user = self
-                .users
-                .get(&req.name)
-                .ok_or_else(|| EtcdError::UserNotFound(req.name.clone()))?;
-            let valid = bcrypt::verify(&req.password, &user.password)
-                .map_err(|e| EtcdError::Internal(e.to_string()))?;
-            if !valid {
-                return Err(EtcdError::InvalidPassword);
-            }
-        }
-        let token = uuid::Uuid::new_v4().to_string();
-        self.auth_tokens.insert(token.clone(), req.name.clone());
-        Ok(AuthenticateResponse {
-            header: self.header(),
-            token,
-        })
-    }
-
-    pub fn user_add(&self, req: &AuthUserAddRequest) -> EtcdResult<AuthUserAddResponse> {
-        if self.users.contains_key(&req.name) {
-            return Err(EtcdError::UserAlreadyExists(req.name.clone()));
-        }
-        let hashed = bcrypt::hash(&req.password, BCRYPT_COST)
-            .map_err(|e| EtcdError::Internal(e.to_string()))?;
-        self.users.insert(
-            req.name.clone(),
-            AuthUser {
-                name: req.name.clone(),
-                password: hashed,
-                roles: vec![],
-            },
-        );
-        Ok(AuthUserAddResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn user_delete(&self, req: &AuthUserDeleteRequest) -> EtcdResult<AuthUserDeleteResponse> {
-        self.users
-            .remove(&req.name)
-            .ok_or_else(|| EtcdError::UserNotFound(req.name.clone()))?;
-        Ok(AuthUserDeleteResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn user_get(&self, req: &AuthUserGetRequest) -> EtcdResult<AuthUserGetResponse> {
-        let user = self
-            .users
-            .get(&req.name)
-            .ok_or_else(|| EtcdError::UserNotFound(req.name.clone()))?;
-        Ok(AuthUserGetResponse {
-            header: self.header(),
-            roles: user.roles.clone(),
-        })
-    }
-
-    pub fn user_list(&self) -> AuthUserListResponse {
-        let mut users: Vec<String> = self.users.iter().map(|e| e.key().clone()).collect();
-        users.sort();
-        AuthUserListResponse {
-            header: self.header(),
-            users,
-        }
-    }
-
-    pub fn user_change_password(
-        &self,
-        req: &AuthUserChangePasswordRequest,
-    ) -> EtcdResult<AuthUserChangePasswordResponse> {
-        let mut user = self
-            .users
-            .get_mut(&req.name)
-            .ok_or_else(|| EtcdError::UserNotFound(req.name.clone()))?;
-        let hashed = bcrypt::hash(&req.password, BCRYPT_COST)
-            .map_err(|e| EtcdError::Internal(e.to_string()))?;
-        user.password = hashed;
-        Ok(AuthUserChangePasswordResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn user_grant_role(
-        &self,
-        req: &AuthUserGrantRoleRequest,
-    ) -> EtcdResult<AuthUserGrantRoleResponse> {
-        // Ensure role exists.
-        if !self.roles.contains_key(&req.role) {
-            return Err(EtcdError::RoleNotFound(req.role.clone()));
-        }
-        let mut user = self
-            .users
-            .get_mut(&req.user)
-            .ok_or_else(|| EtcdError::UserNotFound(req.user.clone()))?;
-        if !user.roles.contains(&req.role) {
-            user.roles.push(req.role.clone());
-        }
-        Ok(AuthUserGrantRoleResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn user_revoke_role(
-        &self,
-        req: &AuthUserRevokeRoleRequest,
-    ) -> EtcdResult<AuthUserRevokeRoleResponse> {
-        let mut user = self
-            .users
-            .get_mut(&req.name)
-            .ok_or_else(|| EtcdError::UserNotFound(req.name.clone()))?;
-        if !user.roles.contains(&req.role) {
-            return Err(EtcdError::RoleNotGranted);
-        }
-        user.roles.retain(|r| r != &req.role);
-        Ok(AuthUserRevokeRoleResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn role_add(&self, req: &AuthRoleAddRequest) -> EtcdResult<AuthRoleAddResponse> {
-        if self.roles.contains_key(&req.name) {
-            return Err(EtcdError::RoleAlreadyExists(req.name.clone()));
-        }
-        self.roles.insert(
-            req.name.clone(),
-            AuthRole {
-                name: req.name.clone(),
-                key_permission: vec![],
-            },
-        );
-        Ok(AuthRoleAddResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn role_delete(&self, req: &AuthRoleDeleteRequest) -> EtcdResult<AuthRoleDeleteResponse> {
-        self.roles
-            .remove(&req.role)
-            .ok_or_else(|| EtcdError::RoleNotFound(req.role.clone()))?;
-        Ok(AuthRoleDeleteResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn role_get(&self, req: &AuthRoleGetRequest) -> EtcdResult<AuthRoleGetResponse> {
-        let role = self
-            .roles
-            .get(&req.role)
-            .ok_or_else(|| EtcdError::RoleNotFound(req.role.clone()))?;
-        Ok(AuthRoleGetResponse {
-            header: self.header(),
-            name: role.name.clone(),
-            perm: role.key_permission.clone(),
-        })
-    }
-
-    pub fn role_list(&self) -> AuthRoleListResponse {
-        let mut roles: Vec<String> = self.roles.iter().map(|e| e.key().clone()).collect();
-        roles.sort();
-        AuthRoleListResponse {
-            header: self.header(),
-            roles,
-        }
-    }
-
-    pub fn role_grant_permission(
-        &self,
-        req: &AuthRoleGrantPermissionRequest,
-    ) -> EtcdResult<AuthRoleGrantPermissionResponse> {
-        let mut role = self
-            .roles
-            .get_mut(&req.name)
-            .ok_or_else(|| EtcdError::RoleNotFound(req.name.clone()))?;
-        // Replace existing permission for same key if present.
-        role.key_permission
-            .retain(|p| !(p.key == req.perm.key && p.range_end == req.perm.range_end));
-        role.key_permission.push(req.perm.clone());
-        Ok(AuthRoleGrantPermissionResponse {
-            header: self.header(),
-        })
-    }
-
-    pub fn role_revoke_permission(
-        &self,
-        req: &AuthRoleRevokePermissionRequest,
-    ) -> EtcdResult<AuthRoleRevokePermissionResponse> {
-        let mut role = self
-            .roles
-            .get_mut(&req.role)
-            .ok_or_else(|| EtcdError::RoleNotFound(req.role.clone()))?;
-        let before = role.key_permission.len();
-        role.key_permission
-            .retain(|p| !(p.key == req.key && p.range_end == req.range_end));
-        if role.key_permission.len() == before {
-            return Err(EtcdError::PermissionAlreadyGranted);
-        }
-        Ok(AuthRoleRevokePermissionResponse {
-            header: self.header(),
-        })
-    }
-
-    /// Validate a token and check whether the caller has the required permission.
-    /// Returns Ok when auth is disabled (no-op).
-    pub fn check_auth_token(
-        &self,
-        token: Option<&str>,
-        key: &[u8],
-        perm: PermType,
-    ) -> EtcdResult<()> {
-        if !self.auth_enabled.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        let token = token.ok_or(EtcdError::InvalidToken)?;
-        let entry = self.auth_tokens.get(token).ok_or(EtcdError::InvalidToken)?;
-        let username = entry.clone();
-        drop(entry);
-
-        // Root always has full access.
-        if username == "root" {
-            return Ok(());
-        }
-
-        let user = self
-            .users
-            .get(&username)
-            .ok_or_else(|| EtcdError::UserNotFound(username.clone()))?;
-
-        for role_name in &user.roles {
-            if let Some(role) = self.roles.get(role_name) {
-                for p in &role.key_permission {
-                    let covers = p.perm_type == perm || p.perm_type == PermType::Readwrite;
-                    if !covers {
-                        continue;
-                    }
-                    let key_match = if let Some(ref range_end) = p.range_end {
-                        key >= p.key.as_bytes() && key < range_end.as_bytes()
-                    } else {
-                        key == p.key.as_bytes()
-                    };
-                    if key_match {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-        Err(EtcdError::PermissionDenied)
     }
 
     // ── Maintenance ───────────────────────────────────────────────────────
@@ -1669,8 +1549,8 @@ impl KvStore {
             .and_then(|x| serde_json::from_value(x.clone()).ok())
             .unwrap_or_default();
 
-        // Reset state.  Holding the txn_lock keeps writers out for the swap.
-        let _guard = self.txn_lock.lock().unwrap();
+        // Reset state.  Being the writer keeps the others out for the swap.
+        let _writer = self.writer();
         self.current.clear();
         self.key_index.clear();
         self.history.write().unwrap().clear();
@@ -2369,6 +2249,13 @@ mod tests {
 
     // ── Helpers ────────────────────────────────────────────────────────────
 
+    /// Enables authentication the way etcd asks for it: with a root user that
+    /// has the root role (`AuthEnable` in `server/auth/store.go`).
+    fn enable_auth(store: &KvStore) {
+        crate::rbac_deeper::auto_create_root_user_role(store, "root").unwrap();
+        store.auth_enable().unwrap();
+    }
+
     fn put(store: &KvStore, key: &str, value: &str) -> PutResponse {
         store.put(&PutRequest {
             key: key.into(),
@@ -2624,28 +2511,25 @@ mod tests {
     #[test]
     fn test_auth_enable_disable() {
         let store = KvStore::new();
-        assert!(store.auth_enable().is_ok());
         assert!(matches!(
             store.auth_enable(),
-            Err(EtcdError::AuthAlreadyEnabled)
+            Err(EtcdError::RootUserNotExist)
         ));
+        enable_auth(&store);
+        // Again is no error (`AuthEnable`, `AuthDisable` in store.go).
+        assert!(store.auth_enable().is_ok());
         assert!(store.auth_disable().is_ok());
-        assert!(matches!(
-            store.auth_disable(),
-            Err(EtcdError::AuthNotEnabled)
-        ));
+        assert!(store.auth_disable().is_ok());
     }
 
     #[test]
     fn test_authenticate_no_auth() {
         let store = KvStore::new();
-        let resp = store
-            .authenticate(&AuthenticateRequest {
-                name: "anyone".into(),
-                password: "anything".into(),
-            })
-            .unwrap();
-        assert!(!resp.token.is_empty());
+        let resp = store.authenticate(&AuthenticateRequest {
+            name: "anyone".into(),
+            password: "anything".into(),
+        });
+        assert!(matches!(resp, Err(EtcdError::AuthNotEnabled)));
     }
 
     #[test]
@@ -2657,7 +2541,7 @@ mod tests {
                 password: "secret".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
 
         let ok = store.authenticate(&AuthenticateRequest {
             name: "root".into(),
@@ -2745,7 +2629,7 @@ mod tests {
                 password: "new".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
         assert!(store
             .authenticate(&AuthenticateRequest {
                 name: "u1".into(),
@@ -3284,6 +3168,7 @@ mod tests {
         let result = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "txn_key".into(),
+                range_end: None,
                 target: CompareTarget::Value,
                 result: CompareResult::Equal,
                 value: Some("initial".into()),
@@ -3316,6 +3201,7 @@ mod tests {
         let result = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "txn_key2".into(),
+                range_end: None,
                 target: CompareTarget::Value,
                 result: CompareResult::Equal,
                 value: Some("wrong".into()),
@@ -3349,6 +3235,7 @@ mod tests {
         let result = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "v_key".into(),
+                range_end: None,
                 target: CompareTarget::Version,
                 result: CompareResult::Equal,
                 value: None,
@@ -3376,6 +3263,7 @@ mod tests {
         let result = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "c_key".into(),
+                range_end: None,
                 target: CompareTarget::Create,
                 result: CompareResult::Equal,
                 value: None,
@@ -3402,6 +3290,7 @@ mod tests {
         let result = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "m_key".into(),
+                range_end: None,
                 target: CompareTarget::Mod,
                 result: CompareResult::Equal,
                 value: None,
@@ -3447,7 +3336,7 @@ mod tests {
                 password: "plaintext".into(),
             })
             .unwrap();
-        let user = store.users.get("u").unwrap();
+        let user = store.auth_user("u").unwrap();
         // bcrypt hashes start with "$2" and are never equal to the original.
         assert_ne!(user.password, "plaintext");
         assert!(user.password.starts_with('$'));
@@ -3462,7 +3351,7 @@ mod tests {
                 password: "correct".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
 
         assert!(store
             .authenticate(&AuthenticateRequest {
@@ -3494,9 +3383,9 @@ mod tests {
                 password: "p".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
         let err = store.check_auth_token(None, b"k", PermType::Read);
-        assert!(matches!(err, Err(EtcdError::InvalidToken)));
+        assert!(matches!(err, Err(EtcdError::UserEmpty)));
     }
 
     #[test]
@@ -3508,7 +3397,7 @@ mod tests {
                 password: "pass".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
         let auth = store
             .authenticate(&AuthenticateRequest {
                 name: "root".into(),
@@ -3536,7 +3425,7 @@ mod tests {
                 password: "pw".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
 
         let auth = store
             .authenticate(&AuthenticateRequest {
@@ -3585,7 +3474,7 @@ mod tests {
                 role: "write_role".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
 
         let auth = store
             .authenticate(&AuthenticateRequest {
@@ -3897,6 +3786,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "counter".into(),
+                range_end: None,
                 target: CompareTarget::Version,
                 result: CompareResult::Equal,
                 value: None,
@@ -3941,6 +3831,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "x".into(),
+                range_end: None,
                 target: CompareTarget::Version,
                 result: CompareResult::Equal,
                 value: None,
@@ -4001,7 +3892,7 @@ mod tests {
                 role: "readonly".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
 
         // Authenticate
         let resp = store
@@ -4012,15 +3903,12 @@ mod tests {
             .unwrap();
         let token = &resp.token;
 
-        // Put data first (as root bypass since no root user — disable auth for this)
-        store.auth_disable().unwrap();
         store.put(&PutRequest {
             key: "/public/key".into(),
             value: "v".into(),
             lease: None,
             prev_kv: false,
         });
-        store.auth_enable().unwrap();
 
         // Read /public/key should work
         let check = store.check_auth_token(Some(token), b"/public/key", PermType::Read);
@@ -4125,6 +4013,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "k".into(),
+                range_end: None,
                 target: CompareTarget::Mod,
                 result: CompareResult::Equal,
                 value: None,
@@ -4152,6 +4041,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "k".into(),
+                range_end: None,
                 target: CompareTarget::Mod,
                 result: CompareResult::Greater,
                 value: None,
@@ -4176,6 +4066,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "k".into(),
+                range_end: None,
                 target: CompareTarget::Value,
                 result: CompareResult::Equal,
                 value: Some("hello".into()),
@@ -4201,6 +4092,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "k".into(),
+                range_end: None,
                 target: CompareTarget::Value,
                 result: CompareResult::Equal,
                 value: Some("goodbye".into()),
@@ -4234,6 +4126,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "new".into(),
+                range_end: None,
                 target: CompareTarget::Create,
                 result: CompareResult::Equal,
                 value: None,
@@ -4280,6 +4173,7 @@ mod tests {
             compare: vec![
                 Compare {
                     key: "a".into(),
+                    range_end: None,
                     target: CompareTarget::Value,
                     result: CompareResult::Equal,
                     value: Some("1".into()),
@@ -4288,6 +4182,7 @@ mod tests {
                 },
                 Compare {
                     key: "b".into(),
+                    range_end: None,
                     target: CompareTarget::Value,
                     result: CompareResult::Equal,
                     value: Some("99".into()),
@@ -6638,6 +6533,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "k".into(),
+                range_end: None,
                 target: CompareTarget::Value,
                 result: CompareResult::Equal,
                 value: Some("expected".into()),
@@ -6669,6 +6565,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "k".into(),
+                range_end: None,
                 target: CompareTarget::Value,
                 result: CompareResult::Equal,
                 value: Some("v".into()),
@@ -6699,6 +6596,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "k".into(),
+                range_end: None,
                 target: CompareTarget::Value,
                 result: CompareResult::NotEqual,
                 value: Some("xyz".into()),
@@ -6722,6 +6620,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "missing".into(),
+                range_end: None,
                 target: CompareTarget::Version,
                 result: CompareResult::Equal,
                 value: None,
@@ -6759,6 +6658,7 @@ mod tests {
                 let resp = s.txn(&TxnRequest {
                     compare: vec![Compare {
                         key: "ctr".into(),
+                        range_end: None,
                         target: CompareTarget::Value,
                         result: CompareResult::Equal,
                         value: Some("0".into()),
@@ -7069,7 +6969,7 @@ mod tests {
                 password: "p1".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
         let t1 = store
             .authenticate(&AuthenticateRequest {
                 name: "u".into(),
@@ -7078,9 +6978,10 @@ mod tests {
             .unwrap()
             .token;
         store.auth_disable().unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
         let denied = store.check_auth_token(Some(&t1), b"k", PermType::Write);
-        assert!(matches!(denied, Err(EtcdError::PermissionDenied)));
+        // `tokenSimple.disable` in simple_token.go ends every token.
+        assert!(matches!(denied, Err(EtcdError::InvalidToken)));
     }
 
     #[test]
@@ -7137,7 +7038,7 @@ mod tests {
             key: "k".into(),
             range_end: None,
         });
-        assert!(matches!(res, Err(EtcdError::PermissionAlreadyGranted)));
+        assert!(matches!(res, Err(EtcdError::PermissionNotGranted)));
     }
 
     #[test]
@@ -7203,7 +7104,7 @@ mod tests {
                 role: "rw_role".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
         let auth = store
             .authenticate(&AuthenticateRequest {
                 name: "rw".into(),
@@ -7227,7 +7128,7 @@ mod tests {
                 password: "old".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
         store
             .user_change_password(&AuthUserChangePasswordRequest {
                 name: "u".into(),

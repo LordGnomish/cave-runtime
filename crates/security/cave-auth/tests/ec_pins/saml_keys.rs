@@ -927,3 +927,50 @@ fn a_private_key_is_a_number_from_1_to_the_order_minus_1() {
     }
     assert_cases(&cases);
 }
+
+/// `publicKey` of `OneAsymmetricKey` (RFC 5958 section 2) is "the public key
+/// associated with the private key", as the one inside `ECPrivateKey` is.
+#[test]
+fn a_public_key_behind_the_private_key_is_the_one_of_it() {
+    for curve in CURVES {
+        let (x, y) = (bytes(curve.x), bytes(curve.y));
+        let negative = minus(&bytes(curve.prime), &y);
+        let read = |public: &[u8]| {
+            let key = ec_private_key(1, &bytes(curve.private), &[]);
+            let behind = outer_public_key_field(public);
+            let info = private_key_info(1, &named_curve(curve.oid), &key, &behind);
+            read_private(curve, &pem(PRIVATE, &info))
+        };
+        assert_eq!(read(&uncompressed(&x, &y)), ACCEPTED);
+        assert_eq!(read(&compressed(&x, &y)), ACCEPTED);
+        for public in [
+            uncompressed(&x, &negative),
+            compressed(&x, &negative),
+            point(next(curve)),
+            vec![],
+            [&[0x02], &x[..], &y].concat(),
+        ] {
+            assert_ne!(read(&public), ACCEPTED, "{:?}", curve.curve);
+        }
+    }
+}
+
+/// RFC 5915 section 3: the private key is an octet string of the length of
+/// the order, so a number with a zero octet in front is written with it.
+#[test]
+fn a_private_key_has_the_length_of_the_order() {
+    for curve in CURVES {
+        let length = curve.curve.scalar_len();
+        let mut small = vec![0; length];
+        small[length - 1] = 5;
+        let read = |private: &[u8]| {
+            let key = ec_private_key(1, private, &[]);
+            let info = private_key_info(0, &named_curve(curve.oid), &key, &[]);
+            read_private(curve, &pem(PRIVATE, &info))
+        };
+        assert_eq!(read(&small), ACCEPTED);
+        for shorter in [1, 2, length - 24, length - 1] {
+            assert_ne!(read(&small[length - shorter..]), ACCEPTED, "{shorter}");
+        }
+    }
+}
