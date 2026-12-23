@@ -3,7 +3,10 @@
 //! What the server tells about its parts is what they are.
 
 use crate::parts::Parts;
-use crate::{Local, api_controller_manager_status, health, ready};
+use crate::{
+    DEFAULT_LOG, Local, api_controller_manager_controllers, api_controller_manager_status,
+    api_health, health, ready,
+};
 use axum::extract::State;
 use axum::response::IntoResponse;
 use std::time::Duration;
@@ -62,4 +65,75 @@ async fn a_part_that_fails_is_told_and_why_only_to_those_who_may_know() {
     assert_eq!(told["status"], "failed");
     assert_eq!(told["why"], "nobody answers at 192.0.2.7");
     parts.stop().await;
+}
+
+/// The two that the apiserver does itself are in the list, and do not count as
+/// running here.
+#[tokio::test]
+async fn the_controllers_that_are_told_are_those_that_run() {
+    let list = api_controller_manager_controllers().await.0;
+    let names = |key: &str| -> Vec<String> {
+        let all = list[key].as_array().unwrap().iter();
+        all.map(|name| name.as_str().unwrap().into()).collect()
+    };
+    assert_eq!(
+        names("controllers"),
+        cave_controller_manager::run::CONTROLLERS
+    );
+    let by_server = names("done_by_the_apiserver");
+    assert_eq!(
+        by_server,
+        ["generic-garbage-collector", "namespace-controller"]
+    );
+
+    let board = Local::default().board;
+    let told = api_health(State(board.clone())).await.0;
+    let status = |told: &serde_json::Value, name: &str| told["modules"][name]["status"].clone();
+    assert_eq!(status(&told, "controller-manager"), "not running");
+    assert_eq!(status(&told, "cloud-controller-manager"), "not running");
+
+    let mut parts = Parts::new(board.clone());
+    parts.begin("controllers", |run| async move {
+        run.ready();
+        run.stop.cancelled().await;
+        Ok(())
+    });
+    until("the controllers are ready", || board.is_ready()).await;
+    let told = api_health(State(board.clone())).await.0;
+    assert_eq!(status(&told, "controller-manager"), "healthy");
+    assert_eq!(status(&told, "cloud-controller-manager"), "not running");
+    let told = api_controller_manager_status(State(board)).await.0;
+    assert_eq!(told["controllers_active"], 14);
+    parts.stop().await;
+}
+
+/// What goes wrong in a part is in the log with nothing set.
+#[test]
+fn the_log_has_the_warnings_of_every_part() {
+    #[derive(Clone, Default)]
+    struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let lines = Lines::default();
+    let to = lines.clone();
+    let log = tracing_subscriber::fmt()
+        .with_env_filter(DEFAULT_LOG)
+        .with_writer(move || to.clone())
+        .finish();
+    tracing::subscriber::with_default(log, || {
+        tracing::warn!(target: "cave_net::policy", "not applied");
+        tracing::error!(target: "cave_kube_proxy", "no rules");
+        tracing::info!(target: "cave_runtime::node", "begins");
+        tracing::info!(target: "cave_net::policy", "looked");
+    });
+    let log = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    let has = ["not applied", "no rules", "begins", "looked"].map(|text| log.contains(text));
+    assert_eq!(has, [true, true, true, false], "{log}");
 }
