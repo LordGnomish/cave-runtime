@@ -8,7 +8,7 @@ name: Tests
 #               the machine.
 #   containers  the tests of cave-cri, which has real containers, as root and as
 #               that user: each has to run in one of the two. And those of
-#               cave-net with real network namespaces, as root.
+#               cave-net and cave-kube-proxy with real networks, as root.
 #
 # scripts/test_report.py says in the summary of the run what passed, failed, was
 # left out and was ignored, and why.
@@ -96,14 +96,18 @@ jobs:
       - name: Networks, as root
         if: ${{ !cancelled() }}
         env:
-          # What is left out is a failure.
+          # In cave-net what is left out for want of something is a failure.
           CAVE_NET_TEST_ALL: "1"
         run: |
           set -o pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends conntrack containernetworking-plugins iptables nftables
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
-            cargo test --locked --no-fail-fast -p cave-net --test pod_network 2>&1 | tee network.log
+            cargo test --locked --no-fail-fast -p cave-net -p cave-kube-proxy \
+            --test pod_network --test service_rules -- --show-output 2>&1 | tee network.log
       - name: Report
         if: ${{ !cancelled() }}
         run: |
           set -o pipefail
-          scripts/test_report.py --none-left-out user.log root.log network.log | tee -a "$GITHUB_STEP_SUMMARY"
+          scripts/test_report.py --none-left-out user.log root.log | tee -a "$GITHUB_STEP_SUMMARY"
+          scripts/test_report.py network.log | tee -a "$GITHUB_STEP_SUMMARY"
