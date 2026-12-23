@@ -21,7 +21,10 @@ pub mod manifest;
 pub mod types;
 
 pub use calculator::{FsResolver, ParityCalculator};
-pub use discover::{DiscoveredReport, discover_workspace};
+pub use discover::{
+    DiscoveredReport, ManifestProblem, WorkspaceParity, crate_dirs, discover_workspace,
+    find_crate_dir, scan_workspace,
+};
 pub use manifest::ParityManifest;
 pub use types::{GapItem, GapKind, ParityMetric, ParityReport};
 

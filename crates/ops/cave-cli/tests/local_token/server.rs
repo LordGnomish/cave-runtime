@@ -9,7 +9,8 @@ use crate::asked::{cavectl, run};
 use cave_auth::jwt_middleware::{AuthState, make_auth_middleware};
 use cave_auth::local_token::LocalToken;
 use cave_auth::signing_key::{SigningKey, in_folder};
-use std::path::Path;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -17,8 +18,8 @@ use tokio::runtime::Runtime;
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
-/// Serves cave-etcd to whoever has a token of `key`.
-fn serve(runtime: &Runtime, key: &SigningKey) -> String {
+/// Serves cave-etcd to whoever has a token of `key`, and returns where.
+fn serve(runtime: &Runtime, key: &SigningKey) -> SocketAddr {
     let state = Arc::new(AuthState {
         jwt_secret: key.as_str().into(),
         bypass_paths: vec![],
@@ -27,16 +28,18 @@ fn serve(runtime: &Runtime, key: &SigningKey) -> String {
         let app = cave_etcd::router(cave_etcd::new_state())
             .layer(axum::middleware::from_fn(make_auth_middleware(state)));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
+        let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await });
-        url
+        address
     })
 }
 
-/// Writes the token that a server writes at the time `now`.
-fn write_token(key: &SigningKey, folder: &Path, now: i64) {
-    let mut token = LocalToken::new(key.clone(), folder, HOUR);
+/// Writes the token that the server at `address` writes at the time `now`, and
+/// returns the file it is in.
+fn write_token(key: &SigningKey, folder: &Path, address: SocketAddr, now: i64) -> PathBuf {
+    let mut token = LocalToken::new(key.clone(), folder, address, HOUR);
     token.keep(now).unwrap();
+    token.file().to_owned()
 }
 
 #[test]
@@ -45,10 +48,11 @@ fn what_the_server_writes_is_what_cavectl_reads() {
     let home = TempDir::new().unwrap();
     let folder = home.path().join(".cave");
     let (key, _) = in_folder(&folder).unwrap();
-    let server = serve(&runtime, &key);
+    let address = serve(&runtime, &key);
+    let server = format!("http://{address}");
     let now = chrono::Utc::now().timestamp();
 
-    write_token(&key, &folder, now);
+    write_token(&key, &folder, address, now);
     let put = run(
         &mut cavectl(home.path(), &server),
         &["etcd", "put", "/hello", "world"],
@@ -66,14 +70,13 @@ fn what_the_server_writes_is_what_cavectl_reads() {
     let elsewhere = TempDir::new().unwrap();
     let (earlier, _) = in_folder(elsewhere.path()).unwrap();
     for (key, time) in [(&key, now - 2 * 3600), (&earlier, now)] {
-        write_token(key, &folder, time);
+        let file = write_token(key, &folder, address, time);
         let get = run(
             &mut cavectl(home.path(), &server),
             &["etcd", "get", "/hello"],
         );
         assert_eq!(get.status.code(), Some(3), "{get:?}");
         let message = String::from_utf8(get.stderr).unwrap();
-        let file = folder.join("local-admin.token");
         assert!(message.contains(file.to_str().unwrap()), "{message}");
     }
 }

@@ -8,13 +8,21 @@ the runtime hits `v1.0`.
 ## [Unreleased]
 
 - Without `--token` or `CAVE_TOKEN` a server on the same computer gets the token
-  that `cave-runtime` keeps in its data folder, `$CAVE_DATA_DIR` or
-  `$HOME/.cave`. That is for the addresses 127.0.0.0/8 and `::1` and the name
-  `localhost`, which is 127.0.0.1 whatever a name server says. A `CAVE_TOKEN`
-  that is empty counts as none.
+  that `cave-runtime` keeps for it in its data folder, `$CAVE_DATA_DIR` or
+  `$HOME/.cave`. The file is named for one address and one port, and what is at
+  another one does not get the token. `localhost` is 127.0.0.1 whatever a name
+  server says, or `::1` if only that one has a file. A `CAVE_TOKEN` that is
+  empty counts as none.
 - A token goes only to the scheme, the host and the port in `--server`. Before,
   it also went to the address a server named as the leader of its cluster
   (503 with a `Location`); the request goes there without it now.
+- An answer that sends a request on to another server (3xx with a `Location`)
+  is an error that names that server. Before, the request went there. Within
+  the server that was named it still goes on, ten times at most.
+- A user and a password in the address of `--server` are the only thing a
+  request has to show: neither `CAVE_TOKEN` nor the token of the server goes
+  along with them. Before, a request with both had two `Authorization` headers.
+  They are not in the messages of `cavectl` any more.
 - A request to the same computer does not go through the proxy that
   `HTTP_PROXY` or `ALL_PROXY` names.
 - After a 401 the message says which file has no token, cannot be read or has
@@ -31,8 +39,9 @@ the runtime hits `v1.0`.
 - `parity init` with an upstream that is not `org/repo`, or an output it
   cannot write, and `local-llm daemon start` with a daemon that fails end
   with 1; it was 0.
-- `--server` defaults to `http://localhost:8080`, the port `cave-runtime`
-  listens on by default. It was port 3000, where nothing of this project is.
+- `--server` defaults to `http://127.0.0.1:8080`, where `cave-runtime` listens
+  by default. It was port 3000 of `localhost`, where nothing of this project
+  is.
 - `etcd get` shows the keys and their values. The table was a count of them;
   in JSON and YAML each was a list of numbers, now it is the base-64 text
   that etcd's JSON API has.

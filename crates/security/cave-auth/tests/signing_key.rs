@@ -34,13 +34,14 @@ fn with_key() -> (TempDir, PathBuf, SigningKey) {
     (folder, file, key)
 }
 
-/// Why the key in `folder` is not taken. The reason names the file and shows
-/// nothing of what is in it, and the file stays as it is.
+/// Why the key in `folder` is not taken. The reason names the file, says what
+/// always helps and shows nothing of what is in the file, which stays as it is.
 fn refusal(folder: &Path) -> String {
     let file = folder.join("jwt.key");
     let before = fs::read(&file).ok();
     let reason = in_folder(folder).unwrap_err().to_string();
     assert!(reason.contains(file.to_str().unwrap()), "{reason}");
+    assert!(reason.contains("CAVE_JWT_SECRET"), "{reason}");
     assert_eq!(fs::read(&file).ok(), before, "{reason}");
     if let Some(text) = before.and_then(|text| String::from_utf8(text).ok()) {
         let start = text.trim().get(..8);
@@ -140,6 +141,72 @@ fn a_key_of_another_user_is_refused() {
     }
 }
 
+/// Whoever has the folder decides what is in it, whatever the permissions of a
+/// file say. Only root can give one away here.
+#[test]
+fn a_folder_of_another_user_is_refused() {
+    let (with_key, file, _) = with_key();
+    let empty = TempDir::new().unwrap();
+    for folder in [with_key.path(), empty.path()] {
+        if chown(folder, Some(12345), None).is_err() {
+            return;
+        }
+        let before = names(folder);
+        let reason = in_folder(folder).unwrap_err().to_string();
+        let name = folder.to_str().unwrap();
+        for part in [name, "12345", "--data-dir", "CAVE_JWT_SECRET"] {
+            assert!(reason.contains(part), "{reason}");
+        }
+        assert_eq!(names(folder), before);
+    }
+    chown(with_key.path(), Some(0), None).unwrap();
+    assert!(file.exists() && in_folder(with_key.path()).is_ok());
+}
+
+/// Some file systems give a new file to another user than the one who makes it,
+/// as NFS does with the files of root. The next start would refuse such a key,
+/// so this one does, and there is no key in the file at any time.
+///
+/// Here the kernel does the same for one thread, if root asks for it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_key_that_would_belong_to_another_user_is_not_made() {
+    use nix::unistd::{Uid, setfsuid};
+    // That user has to get there.
+    let folder = TempDir::new_in("/tmp").unwrap();
+    set_mode(folder.path(), 0o777);
+    let before = setfsuid(Uid::from_raw(12345));
+    let made = in_folder(folder.path());
+    let changed = setfsuid(before) == Uid::from_raw(12345);
+    if changed {
+        let reason = made.unwrap_err().to_string();
+        let file = folder.path().join("jwt.key");
+        for part in [
+            file.to_str().unwrap(),
+            "12345",
+            "--data-dir",
+            "CAVE_JWT_SECRET",
+        ] {
+            assert!(reason.contains(part), "{reason}");
+        }
+        assert!(names(folder.path()).is_empty());
+    }
+}
+
+#[test]
+fn where_no_key_can_be_made_there_is_a_way_out() {
+    let home = TempDir::new().unwrap();
+    let no_folder = home.path().join("a file");
+    fs::write(&no_folder, "").unwrap();
+    for folder in [no_folder.join("data"), no_folder] {
+        let reason = in_folder(&folder).unwrap_err().to_string();
+        let name = folder.to_str().unwrap();
+        for part in [name, "--data-dir", "CAVE_JWT_SECRET"] {
+            assert!(reason.contains(part), "{reason}");
+        }
+    }
+}
+
 #[test]
 fn a_damaged_key_is_refused() {
     let (folder, file, key) = with_key();
@@ -180,6 +247,19 @@ fn what_is_no_file_is_refused() {
     symlink("nowhere", folder.path().join("jwt.key")).unwrap();
     refusal(folder.path());
     assert_eq!(names(folder.path()), ["jwt.key"]);
+}
+
+/// Whatever is signed with it is worth nothing with the first one, and the
+/// other way round.
+#[test]
+fn developer_mode_has_a_key_of_its_own() {
+    let (_one, _, first) = with_key();
+    let (_two, _, second) = with_key();
+    let key = first.for_dev_mode();
+    assert_ne!(key.as_str(), first.as_str());
+    assert_eq!(key.as_str(), first.for_dev_mode().as_str());
+    assert_ne!(key.as_str(), second.for_dev_mode().as_str());
+    assert_eq!(key.as_str().len(), 64);
 }
 
 /// What holds a key can end up in a log, in full or in a panic.

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 use anyhow::{Context, Result};
+use cave_core::config::ServerConfig;
 use cave_core::data_dir;
 use clap::ValueEnum;
 use colored::Colorize;
-use reqwest::{Client, Method, StatusCode, Url, header};
+use reqwest::{Client, Method, StatusCode, Url, header, redirect};
 use serde_json::Value;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fmt, fs, io};
@@ -21,33 +22,46 @@ pub enum Format {
     Yaml,
 }
 
-/// The server to ask when neither `--server` nor `CAVE_SERVER` names one: this
-/// machine, on the port `cave-runtime` listens on without `--port`.
+/// The server to ask when neither `--server` nor `CAVE_SERVER` names one: where
+/// `cave-runtime` listens without `--bind` and `--port`.
 pub fn default_server() -> String {
-    let port = cave_core::config::ServerConfig::default().port;
-    format!("http://localhost:{port}")
+    let listens = ServerConfig::default();
+    format!("http://{}:{}", listens.host, listens.port)
 }
 
-/// Whether `server` has an address that only this computer has.
+/// The addresses of this computer that `server` stands for: two for
+/// `localhost`, and none if other computers have the address.
 ///
-/// Of the names only `localhost` is one. What another name stands for is up to
-/// a name server, and can be something else the next time it is asked.
-pub fn is_this_computer(server: &str) -> bool {
+/// Of the names only `localhost` is one of this computer. What another name
+/// stands for is up to a name server, and can be something else the next time
+/// it is asked.
+fn addresses_here(server: &str) -> Vec<SocketAddr> {
     let Ok(url) = Url::parse(server) else {
-        return false;
+        return vec![];
+    };
+    let Some(port) = url.port_or_known_default() else {
+        return vec![];
     };
     let host = url.host_str().unwrap_or_default();
     // Brackets are around an IPv6 address.
-    match host.trim_matches(['[', ']']).parse::<IpAddr>() {
-        Ok(address) => address.to_canonical().is_loopback(),
-        Err(_) => host == "localhost",
-    }
+    let ips = match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        Ok(ip) if ip.to_canonical().is_loopback() => vec![ip.to_canonical()],
+        Err(_) if host == "localhost" => vec![LOCALHOST, Ipv6Addr::LOCALHOST.into()],
+        _ => vec![],
+    };
+    let at_port = |ip| SocketAddr::new(ip, port);
+    ips.into_iter().map(at_port).collect()
 }
 
-/// What `localhost` is here, whatever a name server says: where the server
-/// listens, and not `::1` as well, where something else could. The port is the
-/// one in the URL.
-const LOCALHOST: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+/// Whether `server` has an address that only this computer has.
+pub fn is_this_computer(server: &str) -> bool {
+    !addresses_here(server).is_empty()
+}
+
+/// What `localhost` is here, whatever a name server says, unless there is a
+/// token for `::1`: where the server listens that is told nothing else.
+/// Somebody else can have the port on the other one.
+const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
 /// Whether two URLs have the scheme, the host and the port in common.
 fn same_server(one: &str, other: &str) -> bool {
@@ -55,6 +69,32 @@ fn same_server(one: &str, other: &str) -> bool {
         (Ok(one), Ok(other)) => one.origin() == other.origin(),
         _ => false,
     }
+}
+
+/// Follows an answer that sends a request on within the server that has given
+/// it, ten times at most. Another server is one that nobody has named: neither
+/// what is in the request nor what goes along with it is for that one.
+fn within_one_server() -> redirect::Policy {
+    let limited = redirect::Policy::limited(10);
+    redirect::Policy::custom(move |attempt| match attempt.previous().first() {
+        Some(asked) if same_server(asked.as_str(), attempt.url().as_str()) => {
+            limited.redirect(attempt)
+        }
+        _ => attempt.stop(),
+    })
+}
+
+/// A client for `server`, with `localhost` as the address that name stands for.
+fn client(server: &str, localhost: IpAddr) -> Client {
+    let mut client = Client::builder().redirect(within_one_server());
+    if is_this_computer(server) {
+        // For a proxy this address is one of its own. The port is the one in
+        // the URL.
+        client = client
+            .no_proxy()
+            .resolve("localhost", SocketAddr::new(localhost, 0));
+    }
+    client.build().expect("an HTTP client")
 }
 
 /// An answer of the server that is not 2xx.
@@ -113,6 +153,10 @@ fn leader_origin(raw: &str) -> Option<String> {
 /// The way to a token that is always open.
 const GIVE_A_TOKEN: &str = "set CAVE_TOKEN or --token";
 
+/// What the token of a server on this computer is found by.
+const NAME_THE_SERVER: &str = "name the address of cave-runtime with --server, and its data \
+                               folder, if it has another one, in CAVE_DATA_DIR";
+
 /// The token in `file`, if there is one.
 fn token_in(file: &Path) -> io::Result<Option<String>> {
     let text = match fs::read_to_string(file) {
@@ -125,10 +169,47 @@ fn token_in(file: &Path) -> io::Result<Option<String>> {
     Ok(is_one.then(|| token.to_owned()))
 }
 
+/// What a request has to show. All of it goes into one header, so it is one
+/// thing.
+enum Credentials {
+    None,
+    Token(String),
+    /// The address that was named, with a user, a password or both in it.
+    InAddress(Url),
+}
+
+/// `server` without a user and a password, and the whole address if it has
+/// any.
+fn without_password(server: String) -> (String, Option<Url>) {
+    let Ok(whole) = Url::parse(&server) else {
+        return (server, None);
+    };
+    if whole.username().is_empty() && whole.password().is_none() {
+        return (server, None);
+    }
+    let mut bare = whole.clone();
+    // An address with a user can also be without one.
+    let _ = bare.set_username("");
+    let _ = bare.set_password(None);
+    // What it is asked for starts with a slash.
+    let bare = bare.as_str().trim_end_matches('/').to_owned();
+    (bare, Some(whole))
+}
+
+/// `url` for a message. In one that is no address, what stands before an `@` can
+/// be a password that was not written as it has to be.
+fn shown(url: &str) -> &str {
+    match url.rsplit_once('@') {
+        Some((_, rest)) if Url::parse(url).is_err() => rest,
+        _ => url,
+    }
+}
+
 pub struct ApiClient {
     client: Client,
+    /// The address without what is secret in it.
     base_url: String,
-    token: Option<String>,
+    credentials: Credentials,
     /// What to do when the server wants a token, or another one.
     advice: String,
     format: Format,
@@ -136,68 +217,101 @@ pub struct ApiClient {
 
 impl ApiClient {
     /// A client for the server at `base_url`, with the token somebody gave for
-    /// it. One that is empty is none.
+    /// it. One that is empty is none. A user and a password in the address come
+    /// first.
     pub fn new(base_url: String, token: Option<String>, format: Format) -> Self {
-        let mut client = Client::builder();
-        if is_this_computer(&base_url) {
-            // For a proxy this address is one of its own.
-            client = client.no_proxy().resolve("localhost", LOCALHOST);
-        }
+        let (base_url, with_password) = without_password(base_url);
+        let token = token.filter(|token| !token.is_empty());
+        let (credentials, advice) = match (with_password, token) {
+            (Some(address), _) => {
+                let reason = "the user and the password in the address go to the server, and no \
+                              token beside them: take them out";
+                let advice = format!("{reason}, and {GIVE_A_TOKEN}");
+                (Credentials::InAddress(address), advice)
+            }
+            (None, Some(token)) => (Credentials::Token(token), GIVE_A_TOKEN.into()),
+            (None, None) => (Credentials::None, GIVE_A_TOKEN.into()),
+        };
         Self {
-            client: client.build().expect("an HTTP client"),
+            client: client(&base_url, LOCALHOST),
             base_url,
-            token: token.filter(|token| !token.is_empty()),
-            advice: GIVE_A_TOKEN.into(),
+            credentials,
+            advice,
             format,
         }
     }
 
     /// Takes the token that `cave-runtime` keeps in `data_dir` for whoever is
-    /// at the same computer, if none was given. It is only for a server on
-    /// this computer.
+    /// at the same computer, if nothing else was given. It is for one address
+    /// and one port: what is at another one can be somebody else's.
     pub fn or_local_token(mut self, data_dir: Option<PathBuf>) -> Self {
-        let file = match data_dir {
-            Some(folder) if self.token.is_none() => folder.join(data_dir::LOCAL_TOKEN),
+        let folder = match data_dir {
+            Some(folder) if matches!(self.credentials, Credentials::None) => folder,
             _ => return self,
         };
-        const OTHER_FOLDER: &str =
-            "if cave-runtime has another data folder, name that one in CAVE_DATA_DIR, or ";
-        let name = file.display();
-        let (reason, way_out) = if !is_this_computer(&self.base_url) {
-            let reason = format!("a token in {name} is only for a server on this computer");
-            (reason, "")
-        } else {
+        let mut unreadable = None;
+        let mut missing = vec![];
+        for address in addresses_here(&self.base_url) {
+            let file = folder.join(data_dir::local_token(address));
+            let name = file.display();
             match token_in(&file) {
                 Ok(Some(token)) => {
-                    self.token = Some(token);
-                    let reason = format!("the server does not take the token in {name}");
-                    (reason, OTHER_FOLDER)
+                    self.advice = format!(
+                        "the server does not take the token in {name}: {NAME_THE_SERVER}, or \
+                         {GIVE_A_TOKEN}"
+                    );
+                    self.credentials = Credentials::Token(token);
+                    self.client = client(&self.base_url, address.ip());
+                    return self;
                 }
-                Ok(None) => (format!("there is no token in {name}"), OTHER_FOLDER),
+                Ok(None) => missing.push(name.to_string()),
                 Err(e) => {
-                    let reason = format!("cannot read the token in {name} ({e})");
-                    (reason, "run cavectl as the user who runs cave-runtime, or ")
+                    unreadable.get_or_insert(format!(
+                        "cannot read the token in {name} ({e}): run cavectl as the user who runs \
+                         cave-runtime, or {GIVE_A_TOKEN}"
+                    ));
                 }
             }
+        }
+        self.advice = if let Some(unreadable) = unreadable {
+            unreadable
+        } else if missing.is_empty() {
+            let folder = folder.display();
+            format!("a token in {folder} is only for a server on this computer: {GIVE_A_TOKEN}")
+        } else {
+            let missing = missing.join(" or ");
+            format!("there is no token in {missing}: {NAME_THE_SERVER}, or {GIVE_A_TOKEN}")
         };
-        self.advice = format!("{reason}: {way_out}{GIVE_A_TOKEN}");
         self
     }
 
-    /// A request to `url`. The token is for the server that was named, and for
-    /// no other address that one sends a request on to.
+    /// A request to `url`. What this has to show is for the server that was
+    /// named, and for no other address that one sends a request on to.
     fn request(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
-        let request = self.client.request(method, url);
-        match &self.token {
-            Some(token) if same_server(url, &self.base_url) => request.bearer_auth(token),
-            _ => request,
+        let mut address = match Url::parse(url) {
+            Ok(address) if same_server(url, &self.base_url) => address,
+            // One that is no address is an error that the request has.
+            _ => return self.client.request(method, url),
+        };
+        match &self.credentials {
+            Credentials::None => self.client.request(method, address),
+            Credentials::Token(token) => self.client.request(method, address).bearer_auth(token),
+            Credentials::InAddress(named) => {
+                let _ = address.set_username(named.username());
+                let _ = address.set_password(named.password());
+                // This makes a header of them, and takes them out again.
+                self.client.request(method, address)
+            }
         }
     }
 
-    /// What to do about an answer with `status` from `url`.
-    fn advice(&self, status: StatusCode, url: &Url) -> Option<String> {
-        match status {
-            StatusCode::UNAUTHORIZED if !same_server(url.as_str(), &self.base_url) => {
+    /// What to do about an answer that is not 2xx.
+    fn advice(&self, resp: &reqwest::Response) -> Option<String> {
+        let url = resp.url();
+        match resp.status() {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+                if !same_server(url.as_str(), &self.base_url) =>
+            {
                 let server = url.origin().ascii_serialization();
                 Some(format!(
                     "the request was sent on to {server}, where no token goes: ask that one with \
@@ -205,7 +319,19 @@ impl ApiClient {
                 ))
             }
             StatusCode::UNAUTHORIZED => Some(self.advice.clone()),
-            StatusCode::FORBIDDEN => Some(GIVE_A_TOKEN.into()),
+            StatusCode::FORBIDDEN => Some(match self.credentials {
+                Credentials::InAddress(_) => self.advice.clone(),
+                _ => GIVE_A_TOKEN.into(),
+            }),
+            status if status.is_redirection() => {
+                let next = resp.headers().get(header::LOCATION)?.to_str().ok()?;
+                let next = url.join(next).ok()?;
+                let server = next.origin().ascii_serialization();
+                let elsewhere = next.has_host() && !same_server(url.as_str(), next.as_str());
+                elsewhere.then(|| {
+                    format!("the server sends this on to {server}: ask that one with --server")
+                })
+            }
             _ => None,
         }
     }
@@ -216,7 +342,7 @@ impl ApiClient {
         if status.is_success() {
             return resp.text().await.context("Failed to read response body");
         }
-        let advice = self.advice(status, resp.url());
+        let advice = self.advice(&resp);
         let path = resp.url().path().to_owned();
         // The page the server has for a path it does not know is for browsers.
         let is_page = resp
@@ -255,7 +381,7 @@ impl ApiClient {
             .request(Method::GET, &url)
             .send()
             .await
-            .with_context(|| format!("Failed to connect to {url}"))?;
+            .with_context(|| format!("Failed to connect to {}", shown(&url)))?;
         self.finish(resp).await
     }
 
@@ -306,7 +432,7 @@ impl ApiClient {
     /// retry. After [`RAFT_LEADER_REDIRECT_MAX_RETRIES`] hops the
     /// last response is returned unchanged so `finish` can surface
     /// it as a normal error. A leader at another address than the one
-    /// that was named does not get the token.
+    /// that was named does not get what the client has to show.
     async fn send_with_leader_redirect(
         &self,
         method: Method,
@@ -327,7 +453,7 @@ impl ApiClient {
             let resp = req
                 .send()
                 .await
-                .with_context(|| format!("Failed to connect to {url}"))?;
+                .with_context(|| format!("Failed to connect to {}", shown(&url)))?;
             // Only redirect on 503 + a parseable Location header.
             if resp.status() == StatusCode::SERVICE_UNAVAILABLE
                 && attempt < RAFT_LEADER_REDIRECT_MAX_RETRIES
@@ -502,6 +628,60 @@ mod tests {
         // Higher attempts hit the 2s cap.
         assert_eq!(raft_backoff_delay(5), Duration::from_secs(2));
         assert_eq!(raft_backoff_delay(99), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_server_here_is_one_address_and_localhost_is_two() {
+        for (server, expected) in [
+            ("http://127.0.0.1:8080", "127.0.0.1:8080"),
+            ("http://127.0.0.1", "127.0.0.1:80"),
+            ("https://127.0.0.2/below", "127.0.0.2:443"),
+            ("http://127.1:8080", "127.0.0.1:8080"),
+            ("http://[::1]:8080", "[::1]:8080"),
+            ("http://[::ffff:127.0.0.1]:8080", "127.0.0.1:8080"),
+            ("http://localhost:8080", "127.0.0.1:8080 [::1]:8080"),
+            ("http://server.example.com:8080", ""),
+            ("http://0.0.0.0:8080", ""),
+            ("127.0.0.1:8080", ""),
+        ] {
+            let here = addresses_here(server);
+            let here: Vec<_> = here.iter().map(SocketAddr::to_string).collect();
+            assert_eq!(here.join(" "), expected, "{server}");
+        }
+    }
+
+    /// No test has a server that speaks TLS, so this is asked here.
+    #[test]
+    fn a_server_is_a_scheme_a_host_and_a_port() {
+        let server = "https://cave.example.com:8443/below?a=b";
+        for same in [
+            "https://cave.example.com:8443",
+            "https://CAVE.example.com:8443/elsewhere",
+            "https://user:password@cave.example.com:8443",
+        ] {
+            assert!(same_server(server, same), "{same}");
+        }
+        for other in [
+            "http://cave.example.com:8443",
+            "https://cave.example.com",
+            "https://cave.example.com:443",
+            "https://www.cave.example.com:8443",
+            "https://example.com:8443",
+            "/below",
+            "",
+        ] {
+            assert!(!same_server(server, other), "{other}");
+            assert!(!same_server(other, server), "{other}");
+        }
+        assert!(same_server(
+            "https://a.example.com",
+            "https://a.example.com:443"
+        ));
+        assert!(!same_server("http://127.0.0.1:8080", "http://[::1]:8080"));
+        assert!(!same_server(
+            "http://127.0.0.1:8080",
+            "http://localhost:8080"
+        ));
     }
 
     #[test]

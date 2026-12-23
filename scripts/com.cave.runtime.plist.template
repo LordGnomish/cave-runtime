@@ -19,6 +19,11 @@
   After installation, restart the daemon any time with:
     ./scripts/cave-runtime-rebuild-restart.sh
 
+  launchd reads this file only when it loads it. After a change run the script
+  above, or, without a new build:
+    launchctl bootout gui/$(id -u)/com.cave.runtime
+  and then step 4 again.
+
   Verify:
     launchctl print gui/$(id -u)/com.cave.runtime
     tail -F ~/Library/Logs/cave-runtime.log

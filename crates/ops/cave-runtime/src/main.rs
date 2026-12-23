@@ -11,11 +11,15 @@ use axum::{
     response::{Html, IntoResponse},
     routing::get,
 };
-use cave_auth::local_token::LocalToken;
+use cave_auth::local_token::{self, LocalToken};
 use cave_auth::signing_key;
 use cave_core::config::ServerConfig;
 use clap::{Parser, Subcommand};
 use cluster_runtime::ClusterRuntime;
+use futures::future::join_all;
+use socket2::SockRef;
+use std::convert::Infallible;
+use std::future::{IntoFuture, pending};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,14 +42,17 @@ mod raft_command;
 mod raft_core;
 mod raft_driver;
 mod raft_transport;
+mod stop;
 
 static PORTAL_HTML: &str = include_str!("portal_index.html");
 
 /// How long a token for the administrator at this computer is good for. The
-/// next one is written when half of it is over.
-const LOCAL_TOKEN_LIFETIME: Duration = Duration::from_secs(60 * 60);
-/// How often the server looks whether the next one is due.
-const LOCAL_TOKEN_PERIOD: Duration = Duration::from_secs(30);
+/// next one is written when half of it is over. A server that is killed leaves
+/// one behind, so it is not longer than a server under load needs.
+const LOCAL_TOKEN_LIFETIME: Duration = Duration::from_secs(2 * 60);
+/// How often the server looks whether the next one is due: also how long it
+/// takes after the computer has woken up. A look is one question to the disk.
+const LOCAL_TOKEN_PERIOD: Duration = Duration::from_secs(1);
 
 #[derive(Parser)]
 #[command(
@@ -120,8 +127,13 @@ async fn main() -> anyhow::Result<()> {
     info!(version = env!("CARGO_PKG_VERSION"), config = %cli.config, "Starting CAVE Unified Runtime");
 
     let data_dir = cave_core::data_dir::find(cli.data_dir.as_deref());
-    let (signing_key, origin) = signing_key::load(data_dir.as_deref())?;
-    info!(from = %origin, "signing key");
+    let (mut signing_key, origin) = signing_key::load(data_dir.as_deref())?;
+    let dev_mode = portal::auth::dev_mode_enabled();
+    if dev_mode {
+        // Everybody who asks gets a token then. It ends with this mode.
+        signing_key = signing_key.for_dev_mode();
+    }
+    info!(from = %origin, dev_mode, "signing key");
     signing_key::install(signing_key.clone());
 
     // Phase 1 states
@@ -512,23 +524,16 @@ async fn main() -> anyhow::Result<()> {
     let cluster = ClusterRuntime::load(cli.data_dir.as_deref())
         .await
         .context("the cluster does not start")?;
-    match cluster {
+    match &cluster {
         Some(cluster) => {
             info!(
                 cluster = %cluster.manifest.cluster_name,
                 data_dir = %cluster.data_dir.display(),
                 "production-mode cluster detected — starting dedicated TLS listeners"
             );
-            let for_the_end = cluster.clone();
-            let ports = cluster.open_ports().await;
+            let ports = cluster.clone().open_ports().await;
             let ports = ports.context("the cluster does not start")?;
             info!(apiserver = %ports.apiserver, etcd = %ports.etcd, "the ports of the cluster are open");
-            tokio::spawn(async move {
-                if tokio::signal::ctrl_c().await.is_ok() {
-                    info!("Ctrl-C received, persisting etcd snapshot");
-                    let _ = for_the_end.shutdown_persist().await;
-                }
-            });
         }
         None => info!("no cluster.json found — development mode (unified listener only)"),
     }
@@ -537,18 +542,29 @@ async fn main() -> anyhow::Result<()> {
     let port = cli.port.unwrap_or_else(|| ServerConfig::default().port);
     let listener = tokio::net::TcpListener::bind((cli.bind, port))
         .await
-        .with_context(|| format!("cannot listen on {} port {port}", cli.bind))?;
+        .with_context(|| {
+            let address = cli.bind;
+            format!("cannot listen on {address} port {port} (--bind and --port name others)")
+        })?;
     let address = listener.local_addr()?;
-    // Only the server that has the port writes the file: another one, which
-    // ends above, leaves it alone.
-    match data_dir {
-        Some(folder) => {
-            keep_local_token(LocalToken::new(signing_key, &folder, LOCAL_TOKEN_LIFETIME))
-        }
-        None => tracing::warn!("no data dir, so no token for the administrator at this computer"),
+    // Before there is anything that the server has to take along when it ends.
+    let mut requests = stop::Requests::listen()?;
+    // Only the server that has the port writes a file for it: another one,
+    // which ends above, leaves it alone.
+    let here = local_token::addresses_here(address, takes_ipv4_too(&listener));
+    let mut tokens = match data_dir {
+        Some(folder) => first_local_tokens(&signing_key, &folder, &here),
+        None => vec![],
+    };
+    if tokens.is_empty() {
+        let why = match here.is_empty() {
+            true => "the server is not at a loopback address",
+            false => "there is no data folder",
+        };
+        tracing::warn!("no token for the administrator at this computer: {why}");
     }
     if !address.ip().to_canonical().is_loopback() {
-        tracing::warn!("{}", for_others(portal::auth::dev_mode_enabled()));
+        tracing::warn!("{}", for_others(dev_mode));
     }
     info!(%address, "CAVE Runtime listening");
     // `into_make_service_with_connect_info::<SocketAddr>()` is required by
@@ -557,27 +573,81 @@ async fn main() -> anyhow::Result<()> {
     // 500 "Missing request extension: ConnectInfo<SocketAddr>" — the
     // 2026-05-26 /api/parity bug that made the portal compliance page
     // un-loadable.
-    axum::serve(
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .await?;
-    Ok(())
+    );
+    // The files are looked after here and not where requests are answered: a
+    // disk can be slow.
+    let serving = tokio::spawn(server.into_future());
+    let ended = tokio::select! {
+        served = serving => Err(served),
+        signal = requests.next() => Ok(signal),
+        never = look_after(&mut tokens) => match never {},
+    };
+    // The port is still taken. When it is free, whoever takes it could get a
+    // token that is still there.
+    for token in &mut tokens {
+        if let Err(e) = token.remove() {
+            let file = token.file().display();
+            tracing::warn!(%file, error = %e, "the token stays behind");
+        }
+    }
+    if let Some(cluster) = cluster {
+        info!("persisting the snapshots of the cluster");
+        if let Err(e) = cluster.shutdown_persist().await {
+            tracing::warn!(error = %e, "the snapshots are not written");
+        }
+    }
+    match ended {
+        Ok(signal) => {
+            info!(%signal, "CAVE Runtime ends");
+            stop::end_by(signal)
+        }
+        Err(served) => Ok(served??),
+    }
 }
 
-/// Writes the token for the administrator at this computer, and keeps it good
-/// for as long as the server runs. The server does without it if it has to.
-fn keep_local_token(mut token: LocalToken) {
-    let file = token.file().display().to_string();
-    let failed = {
-        let file = file.clone();
-        move |e| tracing::warn!(%file, error = %e, "no token for the administrator at this computer")
-    };
-    match token.keep(chrono::Utc::now().timestamp()) {
-        Ok(()) => info!(%file, "token for the administrator at this computer"),
-        Err(e) => failed(e),
+/// Whether a server on `[::]` also gets what is sent to an IPv4 address. That
+/// is up to the system, and to how somebody has set it up.
+fn takes_ipv4_too(listener: &tokio::net::TcpListener) -> bool {
+    let only_ipv6 = SockRef::from(listener).only_v6();
+    only_ipv6.is_ok_and(|only_ipv6| !only_ipv6)
+}
+
+/// Writes a token for the administrator at this computer for each address where
+/// a program finds the server here. The server does without it if it has to.
+fn first_local_tokens(
+    key: &signing_key::SigningKey,
+    folder: &std::path::Path,
+    here: &[std::net::SocketAddr],
+) -> Vec<LocalToken> {
+    let new = |at: &_| LocalToken::new(key.clone(), folder, *at, LOCAL_TOKEN_LIFETIME);
+    let mut tokens: Vec<_> = here.iter().map(new).collect();
+    for token in &mut tokens {
+        let kept = token.keep(chrono::Utc::now().timestamp());
+        let file = token.file().display();
+        match kept {
+            Ok(()) => info!(%file, "token for the administrator at this computer"),
+            Err(e) => no_local_token(&file, &e),
+        }
     }
-    tokio::spawn(token.look_after(LOCAL_TOKEN_PERIOD, failed));
+    tokens
+}
+
+fn no_local_token(file: &impl std::fmt::Display, e: &std::io::Error) {
+    tracing::warn!(%file, error = %e, "no token for the administrator at this computer");
+}
+
+/// Keeps a good token in each file, for as long as somebody waits for this.
+async fn look_after(tokens: &mut [LocalToken]) -> Infallible {
+    join_all(tokens.iter_mut().map(|token| {
+        let file = token.file().display().to_string();
+        token.look_after(LOCAL_TOKEN_PERIOD, move |e| no_local_token(&file, &e))
+    }))
+    .await;
+    // Without a token there is nothing to do.
+    pending().await
 }
 
 /// What it means to listen on an address that is not for this computer alone.

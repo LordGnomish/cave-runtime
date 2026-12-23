@@ -5,7 +5,8 @@
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::path::Path;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{JoinHandle, spawn};
@@ -17,11 +18,18 @@ const PATIENCE: Duration = Duration::from_secs(120);
 /// A path that answers with 200 to every token the server accepts.
 pub const NEEDS_A_TOKEN: &str = "/api/v1/namespaces";
 
-/// The program with `home` as the home folder. Nothing in the environment of
-/// the tests says anything about the server.
+/// The program with `home` as the home folder, on a port the system picks.
+/// Nothing in the environment of the tests says anything about the server.
 pub fn program(home: &Path) -> Command {
+    program_on(0, home)
+}
+
+/// The same on `port`.
+pub fn program_on(port: u16, home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cave-runtime"));
-    command.args(["--port", "0"]).env("HOME", home);
+    command
+        .args(["--port", &port.to_string()])
+        .env("HOME", home);
     for name in [
         "CAVE_BIND",
         "CAVE_DATA_DIR",
@@ -118,7 +126,26 @@ impl Server {
         }
     }
 
-    /// Ends the server and returns all it wrote.
+    /// The file with the token for this server below the data folder `folder`.
+    pub fn token_file(&self, folder: &Path) -> PathBuf {
+        let port = self.address.port();
+        folder.join(format!("local-admin-127.0.0.1-{port}.token"))
+    }
+
+    /// Sends `signal` ("TERM") to the server, which has to end by it, and
+    /// returns all it wrote.
+    pub fn end_by(mut self, signal: &str, number: i32) -> String {
+        let id = self.child.id().to_string();
+        let sent = Command::new("kill").args(["-s", signal, &id]).status();
+        assert!(sent.unwrap().success());
+        let ended = self.child.wait().unwrap();
+        let output = self.stop();
+        assert_eq!(ended.signal(), Some(number), "{ended}:\n{output}");
+        output
+    }
+
+    /// Ends the server at once, without a chance for it to do anything, and
+    /// returns all it wrote.
     pub fn stop(mut self) -> String {
         self.end();
         std::mem::take(&mut *self.output.lock().unwrap())

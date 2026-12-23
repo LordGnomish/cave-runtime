@@ -8,8 +8,8 @@
 #
 # The server gets an empty home folder and a port the system picks, nothing of
 # the caller's environment counts, and all of it is gone afterwards. It takes a
-# few seconds and needs curl. A line that is not on the page is not run: the
-# page and this script have to change together.
+# few seconds and needs curl and jq. A line that is not on the page is not run:
+# the page and this script have to change together.
 #
 # Exit 0 = it is as the page says, 1 = it is not, 2 = it could not be tried.
 
@@ -23,7 +23,9 @@ case $# in
   2) SERVER=$1; CAVECTL=$2 ;;
   *) echo "usage: $0 [<cave-runtime> <cavectl>]" >&2; exit 2 ;;
 esac
-command -v curl >/dev/null || { echo "missing: curl" >&2; exit 2; }
+for tool in curl jq; do
+  command -v "$tool" >/dev/null || { echo "missing: $tool" >&2; exit 2; }
+done
 for program in "$SERVER" "$CAVECTL"; do
   [ -x "$program" ] || { echo "missing: $program (cargo build --release)" >&2; exit 2; }
 done
@@ -60,8 +62,8 @@ page() {
   shift
   on_the_page "$line"
   line=${line//.\/target\/release\/cavectl/\"\$CAVECTL\"}
-  line=${line//localhost:8080/localhost:$PORT}
-  output=$("${CLEAN[@]}" CAVE_SERVER="http://localhost:$PORT" bash -c "$line" 2>&1) || code=$?
+  line=${line//127.0.0.1:8080/127.0.0.1:$PORT}
+  output=$("${CLEAN[@]}" CAVE_SERVER="http://127.0.0.1:$PORT" bash -c "$line" 2>&1) || code=$?
   [ "$code" -eq 0 ] || fail "it ended with $code: $output"
   for text in "$@"; do
     case "$output" in
@@ -88,10 +90,20 @@ PORT=${ADDRESS##*:}
 [ "$ADDRESS" = "127.0.0.1:$PORT" ] || fail "it listens on $ADDRESS"
 
 # ── ask ────────────────────────────────────────────────────────────────────
-page 'curl -s --retry 9 --retry-connrefused http://localhost:8080/healthz' 'ok'
+page "curl -s --noproxy '*' --retry 9 --retry-connrefused --retry-max-time 30 http://127.0.0.1:8080/healthz" 'ok'
 page './target/release/cavectl --help' 'Usage: cavectl'
 page './target/release/cavectl etcd put /hello world'
 page './target/release/cavectl etcd get /hello' '/hello' 'world'
+# The page says that there is no module in it yet.
+page "curl -s --noproxy '*' http://127.0.0.1:8080/api/portal/parity | jq" '"modules"' '"total": 0'
+# With the file that the page names, for another program than cavectl.
+TOKEN=local-admin-127.0.0.1-8080.token
+grep -qF "cat ~/.cave/$TOKEN" "$PAGE" || fail "docs/quickstart.md does not name $TOKEN"
+TOKEN=$WORK/home/.cave/${TOKEN/8080/$PORT}
+[ -s "$TOKEN" ] || fail "there is no $TOKEN"
+echo "Authorization: Bearer $(cat "$TOKEN")" |
+  curl -sf --noproxy '*' -H @- -o /dev/null "http://127.0.0.1:$PORT/api/v1/namespaces" ||
+  fail "the server does not take the token in $TOKEN"
 
 # ── nobody else can ────────────────────────────────────────────────────────
 # Every other address this computer has. On Linux 127.0.0.2 is one, too.
@@ -118,5 +130,6 @@ PID=""
 if curl -s --noproxy '*' --max-time 5 -o /dev/null "http://127.0.0.1:$PORT/healthz"; then
   fail "something still answers on $ADDRESS"
 fi
+[ ! -e "$TOKEN" ] || fail "the server has left $TOKEN behind"
 
 echo "PASS — the quickstart works as it is written"

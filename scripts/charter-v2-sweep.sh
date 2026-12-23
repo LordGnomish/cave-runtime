@@ -30,11 +30,12 @@ OUT="docs/charter-v2-sweep.md"
 } > "$OUT"
 
 # Cache cavectl mapping greps
-CAVECTL_HITS=$(grep -roh 'cavectl [a-z-]\+' crates/cave-cli/ 2>/dev/null | sort -u || true)
+CAVECTL_HITS=$(grep -roh 'cavectl [a-z-]\+' crates/ops/cave-cli/ 2>/dev/null | sort -u || true)
 
 bad_g1=0; bad_g2=0; bad_g4=0; bad_g5=0; bad_g8=0; total=0
 
-for d in crates/cave-*/; do
+# One folder per area below crates/, and the crates in those.
+for d in crates/*/cave-*/; do
     [ -d "$d" ] || continue
     crate=$(basename "$d")
     total=$((total + 1))

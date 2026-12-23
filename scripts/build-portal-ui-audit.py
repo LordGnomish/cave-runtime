@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Generate `docs/parity/portal-ui-audit-2026-05-12.md` — a quick classification
-pass over `crates/cave-portal/src/admin/<x>.rs` to flag which admin pages are
+pass over `crates/ops/cave-portal/src/admin/<x>.rs` to flag which admin pages are
 real upstream-UI re-implementations versus structural scaffolds.
 
 Heuristics (data-driven, NOT a substitute for hand-review):
@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-ADMIN_DIR = REPO / "crates" / "cave-portal" / "src" / "admin"
+ADMIN_DIR = REPO / "crates" / "ops" / "cave-portal" / "src" / "admin"
 PARITY_INDEX = REPO / "docs" / "parity" / "parity-index.json"
 OUT = REPO / "docs" / "parity" / "portal-ui-audit-2026-05-12.md"
 
@@ -169,7 +169,7 @@ def main() -> int:
     out_lines.append("re-implementations of the upstream UI versus a `page_shell + table()`")
     out_lines.append("scaffold? This audit gives a first-pass answer.")
     out_lines.append("")
-    out_lines.append("**Method.** Each `crates/cave-portal/src/admin/<x>.rs` is classified")
+    out_lines.append("**Method.** Each `crates/ops/cave-portal/src/admin/<x>.rs` is classified")
     out_lines.append("by source size + DOM-element density:")
     out_lines.append("")
     out_lines.append("- **substantial** — `>8 KB` source with multiple forms / tables / inputs.")

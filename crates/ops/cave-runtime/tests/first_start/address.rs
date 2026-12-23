@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Who can reach the server.
 
-use crate::server::{Server, program};
+use crate::server::{NEEDS_A_TOKEN, Server, program, program_on};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -14,7 +14,7 @@ fn answers_on(ip: IpAddr, server: &Server) -> bool {
 
 /// The address this computer has for others, if it has one: the one it would
 /// send from. Nothing is sent to find out.
-fn address_for_others() -> Option<IpAddr> {
+pub fn address_for_others() -> Option<IpAddr> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("192.0.2.1:9").ok()?;
     let ip = socket.local_addr().ok()?.ip();
@@ -91,5 +91,52 @@ fn an_address_for_others_is_pointed_out_in_the_log() {
         assert_eq!(warnings.len(), 1, "{output}");
         assert!(warnings[0].contains("--bind 127.0.0.1"), "{output}");
         assert_eq!(warnings[0].contains("CAVE_DEV_MODE"), dev_mode, "{output}");
+    }
+}
+
+/// It ends with what to do. The file with a token is for the server that has
+/// the port: it stays, also when the other one has another key.
+#[test]
+fn a_port_that_is_taken_ends_the_start() {
+    let home = TempDir::new().unwrap();
+    let server = Server::start(program(home.path()));
+    let port = server.address.port();
+    let mut command = program_on(port, home.path());
+    command.env("CAVE_JWT_SECRET", "x".repeat(32));
+    let output = Server::refused(command);
+    for part in [&port.to_string(), "--port", "--bind"] {
+        assert!(output.contains(part), "{output}");
+    }
+    let file = server.token_file(&home.path().join(".cave"));
+    let token = std::fs::read_to_string(file).unwrap();
+    assert_eq!(server.get(NEEDS_A_TOKEN, Some(token.trim_end())).0, 200);
+}
+
+/// The image gives the program its settings in the `Dockerfile`: other
+/// arguments after its name take the place of the ones there, and a variable
+/// that is set for a container counts.
+#[test]
+fn the_image_listens_for_others_unless_it_is_told_otherwise() {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../Dockerfile");
+    let text = std::fs::read_to_string(file).unwrap();
+    let setting = |name| text.lines().find_map(|line| line.strip_prefix(name));
+    let arguments: Vec<String> = serde_json::from_str(setting("CMD ").unwrap()).unwrap();
+    let bind = setting("ENV CAVE_BIND=").unwrap();
+    let everywhere = IpAddr::from(Ipv4Addr::UNSPECIFIED);
+    let here = IpAddr::from(Ipv4Addr::LOCALHOST);
+    let own = ["serve", "--data-dir"].map(str::to_owned).to_vec();
+    for (arguments, bind, expected) in [
+        (&arguments, bind, everywhere),
+        (&own, bind, everywhere),
+        (&arguments, "127.0.0.1", here),
+    ] {
+        let home = TempDir::new().unwrap();
+        let mut command = program(home.path());
+        command.args(arguments).env("CAVE_BIND", bind);
+        if arguments.last().is_some_and(|last| last == "--data-dir") {
+            command.arg(home.path().join("data"));
+        }
+        let server = Server::start(command);
+        assert_eq!(server.address.ip(), expected, "{arguments:?} {bind}");
     }
 }

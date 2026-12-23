@@ -36,7 +36,7 @@ struct Cli {
     format: Format,
 
     /// Bearer authentication token. Without one, a server on this computer gets
-    /// the one cave-runtime keeps in its data folder: $CAVE_DATA_DIR, or else
+    /// the one it keeps for that in its data folder: $CAVE_DATA_DIR, or else
     /// $HOME/.cave
     #[arg(long, global = true, env = "CAVE_TOKEN", hide_env_values = true)]
     token: Option<String>,

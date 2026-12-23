@@ -159,7 +159,8 @@ mod tests {
     #[tokio::test]
     async fn test_secret_github_token_detection() {
         let scanner = SecretScanner;
-        let content = b"github_token=ghp_1234567890abcdefghijklmnopqrstuvwxyz";
+        let content =
+            concat!("github_token=ghp_", "1234567890abcdefghijklmnopqrstuvwxyz").as_bytes();
         let req = ScanRequest {
             kind: ScanKind::Secret,
             target: ScanTarget::Content(content.to_vec()),

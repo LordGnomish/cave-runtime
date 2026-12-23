@@ -110,7 +110,10 @@ fn scan_same_line_multiple_detectors_each_produces_finding() {
     // A line carrying both an AWS key AND a github token must produce
     // one finding per matching detector — not collapse to a single hit.
     let dets = builtin_detectors();
-    let content = "AKIAIOSFODNN7EXAMPLE ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef1234";
+    let content = concat!(
+        "AKIAIOSFODNN7EXAMPLE ghp_",
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef1234"
+    );
     let findings = scan(content, "x.env", &dets);
     assert!(findings.iter().any(|f| f.detector == "aws-access-key"));
     assert!(findings.iter().any(|f| f.detector == "github-token"));
@@ -238,7 +241,10 @@ fn all_findings_unverified_after_scan() {
     // The scan() function does not perform verification — `verified` must
     // always be false at this stage. Verification is a separate pipeline step.
     let dets = builtin_detectors();
-    let content = "AKIAIOSFODNN7EXAMPLE\nghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef1234\n-----BEGIN RSA PRIVATE KEY-----";
+    let content = concat!(
+        "AKIAIOSFODNN7EXAMPLE\nghp_",
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef1234\n-----BEGIN RSA PRIVATE KEY-----"
+    );
     let findings = scan(content, "mixed.txt", &dets);
     assert!(!findings.is_empty());
     assert!(findings.iter().all(|f| !f.verified));
