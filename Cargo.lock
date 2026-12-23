@@ -1606,6 +1606,7 @@ dependencies = [
  "jsonwebtoken",
  "proptest",
  "rand 0.8.8",
+ "rcgen",
  "regex",
  "ring",
  "serde",
@@ -1615,6 +1616,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
