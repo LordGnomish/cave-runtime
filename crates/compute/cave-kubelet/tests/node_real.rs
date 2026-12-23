@@ -654,10 +654,11 @@ async fn a_pod_has_its_time_and_keeps_its_end() {
     let Some(world) = World::new("a_pod_has_its_time").await else {
         return;
     };
-    let limit = json!({"activeDeadlineSeconds": 2});
+    let limit = json!({"activeDeadlineSeconds": 10});
     world
         .create("late", with(one("echo here; sleep 100000"), limit))
         .await;
+    world.until_running("late").await;
     let pod = world.until_phase("late", "Failed").await;
     assert_eq!(pod["status"]["reason"], "DeadlineExceeded");
     assert_eq!(world.output("late", "a").await, "here\n");

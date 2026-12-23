@@ -9,6 +9,12 @@ the runtime hits `v1.0`.
 
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
+- A pod that is given to a node runs there. `node::run` is the kubelet, and
+  `docs/pods.md` says what it needs, what works and what does not yet. The
+  program `cave-kubelet` is there to try it out. `cave-runtime` does not start it
+  yet.
+- `/api/kubelet` has no made-up pods any more. The calls that made, started,
+  stopped and removed them answer 501, and the status is measured.
 
 ## [0.1.0] — 2026-05-22
 

@@ -78,17 +78,17 @@ an error.
   nothing but a loopback interface, or the network of the computer
   (`network_mode: "Host"`). `NetworkReady` is false, and attaching a container
   to a network is an error.
-- Pod sandboxes that really exist: namespaces that the containers of a pod
-  share.
 - Terminals, input for a container or a command, attaching to a running
   container, and streams over a connection that stays open. A command that runs
   to its end works.
 - Following a log while it grows.
 - Volumes that an image asks for with `VOLUME`: the folder is part of the
   container like any other.
-- Removing layers and images from the disk. An image can be forgotten, its files
-  stay. The list of images is empty after a restart; the next pull finds the
-  files.
+- Pod sandboxes through `/api/cri`. Those of the kubelet are real, see
+  [Pods](pods.md), and are not shown there.
+- Removing layers and images from the disk through `/api/cri`. An image can be
+  forgotten, its files stay. The kubelet removes those it does not need. The
+  list of images is empty after a restart; the next pull finds the files.
 - Checkpoints: they need CRIU, and nothing calls it.
 - User namespaces, a default profile for AppArmor, systemd as the owner of the
   cgroups.
