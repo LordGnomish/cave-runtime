@@ -12,10 +12,11 @@ the runtime hits `v1.0`.
 - The versions of the objects of the apiserver go on after a restart, above
   every version that was given before, also after a sudden end. For that:
   - `<data_dir>/apiserver/snapshot.json` has the form `{"resource_version": …,
-    "highest_version": …, "items": […]}` and is written at every start, too. The
-    form before, the array of the objects alone, is still read. A program from
-    before this change does not read the new form: it starts from `wal.log`
-    alone, so it needs the whole log.
+    "highest_version": …, "items": […]}`. It is written at every start, too,
+    before the ports are opened, and synced to the disk. The form before, the
+    array of the objects alone, is still read. A program from before this
+    change does not read the new form: it starts from `wal.log` alone, so it
+    needs the whole log.
   - A start repeats only the records of the log that are newer than the
     snapshot. Before, it repeated all of them, which could bring back an older
     state of an object whose later records were missing.

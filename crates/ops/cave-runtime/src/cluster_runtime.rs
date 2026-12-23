@@ -1229,7 +1229,8 @@ mod apiserver_persist {
         }
     }
 
-    /// Write `<data_dir>/apiserver/snapshot.json` atomically.
+    /// Write `<data_dir>/apiserver/snapshot.json` atomically, and return when
+    /// it is on the disk.
     pub async fn persist_snapshot(data_dir: &Path, store: &ResourceStore) -> Result<()> {
         let dir = data_dir.join("apiserver");
         tokio::fs::create_dir_all(&dir).await.ok();
@@ -1237,8 +1238,16 @@ mod apiserver_persist {
         let bytes = serde_json::to_vec(&snapshot).context("encode apiserver snapshot")?;
         let snap_path = dir.join("snapshot.json");
         let tmp_path = dir.join("snapshot.json.tmp");
-        tokio::fs::write(&tmp_path, &bytes).await?;
+        // What a start has noted has to be there after a power cut, too.
+        let mut file = tokio::fs::File::create(&tmp_path).await?;
+        file.write_all(&bytes).await?;
+        file.flush().await?;
+        file.sync_all().await?;
         tokio::fs::rename(&tmp_path, &snap_path).await?;
+        // The new name is in the directory. Not every file system can sync one.
+        if let Ok(dir) = tokio::fs::File::open(&dir).await {
+            let _ = dir.sync_all().await;
+        }
         info!(
             count = snapshot.items.len(),
             resource_version = snapshot.resource_version,
