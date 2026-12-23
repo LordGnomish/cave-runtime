@@ -370,7 +370,7 @@ class Workflows(unittest.TestCase):
         for path in REPO.glob("crates/*/*/tests/**/*.rs"):
             crate, program = path.relative_to(REPO).parts[2], path.relative_to(REPO).parts[4]
             text = path.read_text()
-            if crate == "cave-cri" or "fn root(" in text:
+            if crate == "cave-cri" or "fn root(" in text or program == "common":
                 continue  # or the helper that the programs ask
             if re.search(r"needs::root\(|it needs root|\"netns\"|in_new_namespaces\(|programs_for\(\"|programs_for\(test|RealApi::start|ApiServer::shared", text):
                 found.add(program.removesuffix(".rs"))
