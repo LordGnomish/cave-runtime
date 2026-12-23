@@ -94,7 +94,13 @@ impl<'de> Visitor<'de> for Seed<'_> {
 
 /// Reads YAML as the JSON it stands for. What `0644` and `yes` are depends on
 /// the field, see [`super::decode::plain_scalars`].
+///
+/// A body that is JSON is read as such, so that it is the same object under
+/// both names: `<<` merges in YAML only.
 pub fn parse_yaml(yaml: &[u8]) -> Result<Value, String> {
+    if let Some((value, _)) = parse(yaml).ok().filter(|(_, twice)| twice.is_empty()) {
+        return Ok(value);
+    }
     let document = serde_yaml::Deserializer::from_slice(yaml)
         .next()
         .ok_or_else(|| "the document is empty".to_string())?;
@@ -214,6 +220,14 @@ mod tests {
         let read = parse_yaml(yaml).unwrap();
         assert_eq!(read["a"], 1);
         assert_eq!(read["b"][0]["c"], "2");
+    }
+
+    #[test]
+    fn json_says_the_same_when_it_is_called_yaml() {
+        let body = br#"{ "a": 1, "<<": { "b": 2 } }"#;
+        assert_eq!(parse_yaml(body).unwrap(), parse(body).unwrap().0);
+        assert_eq!(parse_yaml(b"a: 1\n<<: { b: 2 }").unwrap(), json!({ "a": 1, "b": 2 }));
+        assert!(parse_yaml(br#"{ "a": 1, "a": 2 }"#).is_err());
     }
 
     #[test]

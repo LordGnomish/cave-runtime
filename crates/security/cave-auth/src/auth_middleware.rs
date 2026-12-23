@@ -53,6 +53,7 @@ use crate::{
     audit::{AuditEvent, AuditLogger},
     claims::RawClaims,
     jwks::JwksCache,
+    signing_key::{self, SigningKey},
     tokens::{PatClaims, TokenStore},
 };
 
@@ -152,10 +153,8 @@ impl AuthLayer {
     pub fn new(config: AuthLayerConfig) -> Self {
         let jwks_cache = Arc::new(JwksCache::new(config.jwks_uri));
         jwks_cache.clone().start_background_refresh();
-        let secret = std::env::var("CAVE_JWT_SECRET")
-            .expect("CAVE_JWT_SECRET must be set (use any string for dev)")
-            .into_bytes();
-        let token_store = Arc::new(TokenStore::new(&secret));
+        let key = signing_key::current().expect("a signing key, see CAVE_JWT_SECRET");
+        let token_store = Arc::new(TokenStore::new(key.as_str().as_bytes()));
         let audit = Arc::new(AuditLogger::new());
 
         Self {
@@ -174,10 +173,10 @@ impl AuthLayer {
     /// Injects a platform-admin `AuthContext` without any JWT validation.
     pub fn dev_bypass() -> Self {
         let jwks_cache = Arc::new(JwksCache::new("http://localhost/jwks".to_string()));
-        let secret = std::env::var("CAVE_JWT_SECRET")
-            .unwrap_or_else(|_| "dev-secret".to_string())
-            .into_bytes();
-        let token_store = Arc::new(TokenStore::new(&secret));
+        // Nothing is checked here, so it does without a key.
+        let key = signing_key::current().ok();
+        let key = key.as_ref().map_or("", SigningKey::as_str);
+        let token_store = Arc::new(TokenStore::new(key.as_bytes()));
         let audit = Arc::new(AuditLogger::new());
 
         Self {

@@ -6,6 +6,7 @@
 //! [`api::kinds`]: [`api`] is what a client sees, [`store`] is where objects
 //! are kept, and [`resources`] are the types the program itself works with.
 
+pub mod access;
 pub mod admission;
 pub mod admission_initializer;
 pub mod aggregated_apiserver;

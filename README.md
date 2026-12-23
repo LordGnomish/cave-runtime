@@ -141,11 +141,15 @@ Architecture deep-dive: [ARCHITECTURE.md](ARCHITECTURE.md) and
 git clone https://github.com/LordGnomish/cave-runtime && cd cave-runtime
 cargo build --workspace --release
 cargo test  --workspace
-CAVE_JWT_SECRET=dev ./target/release/cave-runtime    # portal at http://localhost:8080
+./target/release/cave-runtime                         # portal at http://127.0.0.1:8080
 ./target/release/cavectl --help                       # the command line
 ```
 
-Prerequisites: Rust 1.85+, protoc, Docker (for integration tests),
+The server listens for this computer only and needs no setting: it makes its
+signing key at the first start, and `cavectl` on the same computer finds a
+token by itself.
+
+Prerequisites: Rust 1.89+, protoc, Docker (for integration tests),
 Ollama (optional, for `cave-hermes` / local-LLM workflows).
 
 For a 10-line deployment recipe (single-node dev → sovereign multi-node

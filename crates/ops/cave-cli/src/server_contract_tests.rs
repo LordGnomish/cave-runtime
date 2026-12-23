@@ -578,12 +578,12 @@ fn the_quickstart_names_commands_cavectl_has() {
 }
 
 #[test]
-fn without_an_address_cavectl_asks_the_port_the_server_listens_on() {
+fn without_an_address_cavectl_asks_where_the_server_listens() {
     let cli = Cli::command();
     let server = cli.get_arguments().find(|a| a.get_id() == "server");
-    let port = cave_core::config::ServerConfig::default().port;
+    let listens = cave_core::config::ServerConfig::default();
     assert_eq!(
         server.unwrap().get_default_values(),
-        [format!("http://localhost:{port}").as_str()]
+        [format!("http://{}:{}", listens.host, listens.port).as_str()]
     );
 }

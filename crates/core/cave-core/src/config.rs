@@ -88,7 +88,7 @@ impl ProfileSelector {
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct ServerConfig {
-    /// Listen address (default: 0.0.0.0)
+    /// Listen address (default: 127.0.0.1, which only this computer reaches)
     pub host: String,
     /// Listen port (default: 8080)
     pub port: u16,
@@ -191,7 +191,7 @@ pub struct ModuleConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            host: "0.0.0.0".into(),
+            host: "127.0.0.1".into(),
             port: 8080,
             metrics_port: 9090,
         }
@@ -273,6 +273,13 @@ mod tests {
     fn test_profile_resolve_invalid() {
         let sel = ProfileSelector::Name("invalid".to_string());
         assert!(sel.resolve().is_err());
+    }
+
+    /// Other computers reach the server only where somebody says so.
+    #[test]
+    fn the_default_address_is_for_this_computer_only() {
+        let host: std::net::IpAddr = ServerConfig::default().host.parse().unwrap();
+        assert!(host.is_loopback(), "{host}");
     }
 
     #[test]

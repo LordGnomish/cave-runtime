@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-Pure-Python mirror of crates/cave-kernel/src/parity/calculator.rs.
+Pure-Python mirror of crates/core/cave-kernel/src/parity/calculator.rs as it was
+in wave 3 (2026-05-02). Since then that one also looks for tests in `tests/`, and
+takes the ratio of a manifest that has one for the overall score.
 
-Walks crates/*/parity.manifest.toml and reports the same scores the Rust
-calculator would produce. Used to prove pre/post deltas without spinning up a
-Cargo build.
+Reads the parity.manifest.toml of every crate and reports the scores. Used to
+prove pre/post deltas without spinning up a Cargo build.
 """
 from __future__ import annotations
 
@@ -18,7 +19,8 @@ except ImportError:  # pragma: no cover
     import tomli as tomllib  # type: ignore
 
 ROOT = Path(__file__).resolve().parents[2]
-CRATES = ROOT / 'crates'
+sys.path.insert(0, str(ROOT / 'scripts'))
+from crate_dirs import crate_dirs  # noqa: E402
 
 
 def file_exists(crate_root: Path, rel: str) -> bool:
@@ -116,11 +118,8 @@ def calc_one(crate_root: Path) -> dict:
 
 
 def discover() -> list[dict]:
-    out = []
-    for d in sorted(CRATES.iterdir()):
-        if d.is_dir() and d.name.startswith('cave-'):
-            out.append(calc_one(d))
-    return out
+    dirs = [d for d in crate_dirs(ROOT) if d.name.startswith('cave-')]
+    return [calc_one(d) for d in sorted(dirs, key=lambda d: d.name)]
 
 
 if __name__ == '__main__':

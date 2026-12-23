@@ -18,6 +18,7 @@
 //! (live from the workspace) against those.
 
 use async_trait::async_trait;
+use cave_kernel::parity::find_crate_dir;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Command;
@@ -108,11 +109,13 @@ impl CharterV2Gate {
     /// when the manifest exists but no ratio is set (honest 0.0 is
     /// returned as `Ok(Some(0.0))`).
     pub fn read_fill_ratio(&self, crate_name: &str) -> Result<Option<f64>, GateError> {
-        let path = self
-            .workspace_root
-            .join("crates")
-            .join(crate_name)
-            .join("parity.manifest.toml");
+        let Some(crate_dir) = find_crate_dir(&self.workspace_root, crate_name) else {
+            return Err(GateError::NoManifest(format!(
+                "no crate {crate_name} in {}",
+                self.workspace_root.join("crates").display()
+            )));
+        };
+        let path = crate_dir.join("parity.manifest.toml");
         if !path.is_file() {
             return Err(GateError::NoManifest(path.display().to_string()));
         }
@@ -147,8 +150,8 @@ impl CharterV2Gate {
         Ok(None)
     }
 
-    /// Count stubs across the workspace. Pure text scan over
-    /// `crates/*/src/**/*.rs`; cheap and deterministic. We DO NOT
+    /// Count stubs across the workspace. Pure text scan over the
+    /// sources below `crates`; cheap and deterministic. We DO NOT
     /// count occurrences inside `#[cfg(test)]` blocks because tests
     /// legitimately use `todo!()` as a placeholder; the workspace
     /// stub count we care about is production code.

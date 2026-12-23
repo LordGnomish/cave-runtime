@@ -10,12 +10,13 @@ pub mod describe;
 pub mod kinds;
 pub mod manifest;
 
-use crate::client::{Format, HttpError};
+use crate::client::{ApiClient, Format, HttpError};
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use kinds::{Kind, encode};
 use manifest::Manifest;
-use reqwest::{Method, RequestBuilder, StatusCode, header};
+use reqwest::header::{self, HeaderName};
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -98,13 +99,8 @@ pub struct DeleteArgs {
     pub no_wait: bool,
 }
 
-/// The API server, and how to show what it answers.
-pub struct Kube {
-    client: reqwest::Client,
-    server: String,
-    token: Option<String>,
-    format: Format,
-}
+/// The API server.
+pub struct Kube<'a>(pub &'a ApiClient);
 
 /// The rows, in columns with three spaces in between.
 fn columns<const N: usize>(rows: &[[String; N]]) -> String {
@@ -158,50 +154,39 @@ impl Failures {
     }
 }
 
-impl Kube {
-    pub fn new(server: String, token: Option<String>, format: Format) -> Self {
-        Self {
-            client: reqwest::Client::new(),
-            server: server.trim_end_matches('/').into(),
-            token,
-            format,
-        }
-    }
-
-    fn request(&self, method: Method, path: &str) -> RequestBuilder {
-        let request = self
-            .client
-            .request(method, format!("{}{path}", self.server));
-        match &self.token {
-            Some(token) => request.bearer_auth(token),
-            None => request,
-        }
-    }
-
+impl Kube<'_> {
     /// The JSON of the answer. One that is not 2xx is an [`HttpError`] with the
     /// message of the `Status` that Kubernetes sends.
-    async fn send(&self, request: RequestBuilder) -> Result<Value> {
-        let answer = request
-            .send()
-            .await
-            .with_context(|| format!("Failed to connect to {}", self.server))?;
-        let status = answer.status();
-        let path = answer.url().path().to_string();
-        let body = answer.text().await.context("Failed to read the answer")?;
-        let json = serde_json::from_str::<Value>(&body);
-        if status.is_success() {
-            return json.context("The answer is not JSON");
-        }
-        let message = json
-            .ok()
-            .and_then(|it| Some(it["message"].as_str()?.to_string()));
-        let message = match (message, body.trim()) {
-            (Some(message), _) => message,
-            (None, "") => path,
-            (None, body) if body.starts_with('<') => path,
-            (None, body) => body.into(),
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        headers: &[(HeaderName, &str)],
+        body: Option<String>,
+    ) -> Result<Value> {
+        let text = match self.0.send(method, path, headers, body).await {
+            Ok(text) => text,
+            Err(error) => {
+                let mut refused = error.downcast::<HttpError>()?;
+                let status = serde_json::from_str::<Value>(&refused.message);
+                if let Some(message) = status
+                    .ok()
+                    .and_then(|it| Some(it["message"].as_str()?.to_string()))
+                {
+                    refused.message = message;
+                }
+                return Err(refused.into());
+            }
         };
-        Err(HttpError { status, message }.into())
+        serde_json::from_str(&text).context("The answer is not JSON")
+    }
+
+    async fn read(&self, path: &str) -> Result<Value> {
+        self.send(Method::GET, path, &[], None).await
+    }
+
+    fn shows_text(&self) -> bool {
+        matches!(self.0.format(), Format::Table)
     }
 
     pub async fn apply(&self, args: &ApplyArgs) -> Result<()> {
@@ -209,7 +194,7 @@ impl Kube {
         let mut failures = Failures::default();
         for one in manifest::read(&args.filename, args.namespace.as_deref())? {
             match self.apply_one(&one, args).await {
-                Ok(_) if matches!(self.format, Format::Table) => {
+                Ok(_) if self.shows_text() => {
                     let end = if args.dry_run {
                         " (server dry run)"
                     } else {
@@ -233,11 +218,9 @@ impl Kube {
             args.force_conflicts,
             if args.dry_run { "&dryRun=All" } else { "" },
         );
-        let request = self
-            .request(Method::PATCH, &path)
-            .header(header::CONTENT_TYPE, "application/apply-patch+yaml")
-            .body(serde_yaml::to_string(&one.object)?);
-        self.send(request).await
+        let kind = [(header::CONTENT_TYPE, "application/apply-patch+yaml")];
+        let body = serde_yaml::to_string(&one.object)?;
+        self.send(Method::PATCH, &path, &kind, Some(body)).await
     }
 
     pub async fn get(&self, args: &GetArgs) -> Result<()> {
@@ -255,12 +238,12 @@ impl Kube {
         if let Some(selector) = &args.selector {
             path = format!("{path}?labelSelector={}", encode(selector));
         }
-        let request = self.request(Method::GET, &path);
-        if !matches!(self.format, Format::Table) {
-            return self.print(&self.send(request).await?);
+        if !self.shows_text() {
+            return self.print(&self.read(&path).await?);
         }
         let accept = "application/json;as=Table;v=v1;g=meta.k8s.io, application/json";
-        let answer = self.send(request.header(header::ACCEPT, accept)).await?;
+        let headers = [(header::ACCEPT, accept)];
+        let answer = self.send(Method::GET, &path, &headers, None).await?;
         let with_namespace = args.all_namespaces && kind.namespaced;
         match table(&answer, args.wide, with_namespace) {
             Some(text) => print!("{text}"),
@@ -274,13 +257,14 @@ impl Kube {
         let kind = Kind::named(&args.resource)?;
         let namespace = args.namespace.as_deref().unwrap_or("default");
         let path = kind.path_of(namespace, &args.name);
-        let object = self.send(self.request(Method::GET, &path)).await?;
+        let object = self.read(&path).await?;
         let uid = object["metadata"]["uid"].as_str().unwrap_or_default();
         // An object without a namespace has its events in any.
         let events = Kind::named("events")?.path(kind.namespaced.then_some(namespace));
         let selector = encode(&format!("involvedObject.uid={uid}"));
-        let request = self.request(Method::GET, &format!("{events}?fieldSelector={selector}"));
-        let events = self.send(request).await?;
+        let events = self
+            .read(&format!("{events}?fieldSelector={selector}"))
+            .await?;
         let events = events["items"].as_array().map_or(&[][..], Vec::as_slice);
         print!("{}", describe::describe(&object, events));
         Ok(())
@@ -306,15 +290,13 @@ impl Kube {
         let mut failures = Failures::default();
         let mut waiting = Vec::new();
         for one in &objects {
-            let mut request = self.request(Method::DELETE, &one.path());
-            if let Some(seconds) = args.grace_period {
-                request = request.json(&json!({
-                    "apiVersion": "v1", "kind": "DeleteOptions", "gracePeriodSeconds": seconds,
-                }));
-            }
-            match self.send(request).await {
+            let path = match args.grace_period {
+                Some(seconds) => format!("{}?gracePeriodSeconds={seconds}", one.path()),
+                None => one.path(),
+            };
+            match self.send(Method::DELETE, &path, &[], None).await {
                 Ok(answer) => {
-                    if matches!(self.format, Format::Table) {
+                    if self.shows_text() {
                         println!("{}", deleted(one));
                     }
                     // A `Status` says that it is gone.
@@ -327,7 +309,7 @@ impl Kube {
                 Err(error) => failures.add(error.context(one.title()))?,
             }
         }
-        if !matches!(self.format, Format::Table) {
+        if !self.shows_text() {
             self.print_all(answers)?;
         }
         if !args.no_wait {
@@ -342,7 +324,7 @@ impl Kube {
     /// same name that came after it is another.
     async fn wait_until_gone(&self, one: &Manifest, uid: &str) -> Result<()> {
         loop {
-            match self.send(self.request(Method::GET, &one.path())).await {
+            match self.read(&one.path()).await {
                 Ok(object) if object["metadata"]["uid"] == uid => {}
                 Ok(_) => return Ok(()),
                 Err(error) if is_not_found(&error) => return Ok(()),
@@ -362,7 +344,7 @@ impl Kube {
     }
 
     fn print(&self, value: &Value) -> Result<()> {
-        match self.format {
+        match self.0.format() {
             Format::Yaml => print!("{}", serde_yaml::to_string(value)?),
             Format::Json | Format::Table => println!("{}", serde_json::to_string_pretty(value)?),
         }

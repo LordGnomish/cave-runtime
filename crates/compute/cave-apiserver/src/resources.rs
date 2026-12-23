@@ -1305,6 +1305,14 @@ pub struct PolicyRule {
     pub verbs: Vec<String>,
     #[serde(alias = "resource_names", skip_serializing_if = "Vec::is_empty")]
     pub resource_names: Vec<String>,
+    /// Paths that are no resource, `nonResourceURLs` in Kubernetes. An object
+    /// from before this field has none.
+    #[serde(
+        rename = "nonResourceURLs",
+        alias = "non_resource_urls",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub non_resource_urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2719,6 +2727,7 @@ mod tests_fields {
             resources: vec!["pods".into()],
             verbs: vec!["get".into(), "list".into(), "watch".into()],
             resource_names: vec![],
+            non_resource_urls: vec![],
         };
         assert!(rule.verbs.contains(&"get".to_string()));
         assert!(rule.verbs.contains(&"list".to_string()));
@@ -2741,6 +2750,7 @@ mod tests_fields {
                 "delete".into(),
             ],
             resource_names: vec![],
+            non_resource_urls: vec![],
         };
         assert_eq!(rule.verbs.len(), 7);
         assert_eq!(rule.api_groups[0], "apps");

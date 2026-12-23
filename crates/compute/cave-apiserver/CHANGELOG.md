@@ -35,6 +35,20 @@ the runtime hits `v1.0`.
     changes and writes loses nothing. The store has `object`, `create_object`,
     `change_object`, `delete_object`, `list_objects` and `changes_since` for
     whole objects.
+- `access` decides who may do what: `Access::decide` takes who sends a request,
+  its method and its address, and answers with "goes on", "goes on if the object
+  in the body is one the sender may write", or a `Status` of 401, 403 or 404. It
+  refuses what it does not know, so a new route needs a decision there;
+  `tests/access.rs` walks the routes. cave-runtime puts it in front of the
+  routes on the ports of a cluster; `router` is the routes alone, as before.
+- `rbac` does what Kubernetes documents: `*/status` is the status of every
+  resource, and `pods/*` is none; `subresources` are those of the resources in
+  the same rule; a path needs a binding for the whole cluster; a binding that is
+  written again replaces the one before; a service account without a namespace is
+  one of the namespace of its binding. New are `RbacAuthorizer::from_store`,
+  `rules_for` and `not_covered`.
+- A `PolicyRule` has `non_resource_urls`, the `nonResourceURLs` of Kubernetes.
+  It can be left out, and is not in objects from before.
 - A namespaced resource can be listed for all namespaces, under the path
   without `namespaces/<name>` that Kubernetes has for it: `GET /api/v1/pods`,
   `GET /apis/apps/v1/deployments` and so on for the 20 of them. These paths

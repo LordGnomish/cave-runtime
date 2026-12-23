@@ -101,7 +101,7 @@ unmapped modules :
    * forbidden: `unimplemented!()`, `todo!()`, `#[ignore = "impl pending"]`
    * every public function must have at least one deterministic test
 3. Tests must be hermetic — no live network / cluster / fs-outside-tempdir.
-4. Update `crates/{crate_name}/parity.manifest.toml`:
+4. Update `crates/<area>/{crate_name}/parity.manifest.toml`:
    * flip the chosen `[[unmapped]]` block to `[[mapped]]` with `local_files`.
    * bump `mapped_count`, `unmapped_count`, `fill_ratio`, `last_audit`.
 5. Push the branch — TWO commits required (see TDD STRICT MODE below).

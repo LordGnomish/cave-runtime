@@ -137,7 +137,8 @@ fn differences(path: &str, theirs: &Value, ours: &Value, out: &mut Vec<String>) 
 async fn the_answers_are_the_ones_of_kubernetes() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let app = cave_apiserver::router(cave_apiserver::new_state());
+    let app = cave_apiserver::router(cave_apiserver::new_state())
+        .fallback(cave_apiserver::api::serve::no_such_path);
     tokio::spawn(async move { axum::serve(listener, app).await });
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
 

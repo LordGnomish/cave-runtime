@@ -24,7 +24,7 @@ use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{get, on, MethodFilter};
 use axum::{Json, Router};
 use chrono::Utc;
 use serde_json::{json, Value};
@@ -85,36 +85,50 @@ pub fn router() -> Router<Store> {
     }
     for kind in KINDS {
         let (root, plural) = (kind.root(), kind.plural);
-        let at = |path: String, below: &'static str| (path, any(handler(kind, below)));
-        let mut paths = vec![at(format!("{root}/{plural}"), "")];
+        let mut paths = Vec::new();
+        let everywhere = format!("{root}/{plural}");
         let list = if kind.namespaced {
-            let list = format!("{root}/namespaces/{{ns}}/{plural}");
-            paths.push(at(list.clone(), ""));
-            list
+            // Of all namespaces there is only a list.
+            paths.push((everywhere, "", MethodFilter::GET));
+            format!("{root}/namespaces/{{ns}}/{plural}")
         } else {
-            format!("{root}/{plural}")
+            everywhere
         };
-        paths.push(at(format!("{list}/{{name}}"), ""));
-        if kind.status {
-            paths.push(at(format!("{list}/{{name}}/status"), "status"));
+        let one = format!("{list}/{{name}}");
+        let view = MethodFilter::GET
+            .or(MethodFilter::PUT)
+            .or(MethodFilter::PATCH);
+        let many = MethodFilter::GET
+            .or(MethodFilter::POST)
+            .or(MethodFilter::DELETE);
+        for (there, below, methods) in [
+            (kind.status, "status", view),
+            (kind.scale, "scale", view),
+            (kind.kind == "Pod", "binding", MethodFilter::POST),
+            (kind.kind == "Pod", "eviction", MethodFilter::POST),
+        ] {
+            if there {
+                paths.push((format!("{one}/{below}"), below, methods));
+            }
         }
-        if kind.scale {
-            paths.push(at(format!("{list}/{{name}}/scale"), "scale"));
-        }
-        if kind.kind == "Pod" {
-            paths.push(at(format!("{list}/{{name}}/binding"), "binding"));
-            paths.push(at(format!("{list}/{{name}}/eviction"), "eviction"));
-        }
-        for (path, method) in paths {
-            router = router.route(&path, method);
+        paths.push((list, "", many));
+        paths.push((one, "", view.or(MethodFilter::DELETE)));
+        for (path, below, methods) in paths {
+            let route = on(methods, handler(kind, below)).fallback(no_such_method);
+            router = router.route(&path, route);
         }
     }
-    // What is below a namespace and nothing above.
-    router.route("/api/v1/namespaces/{ns}/{resource}", any(no_such_path))
+    router
 }
 
-async fn no_such_path() -> Refusal {
+/// The answer for a path that there is not. [`router`] leaves these to the
+/// program, which has other paths, too, and one fallback for all.
+pub async fn no_such_path() -> Refusal {
     Refusal::no_such_path()
+}
+
+async fn no_such_method() -> Refusal {
+    Refusal::method_not_allowed()
 }
 
 /// Creates the namespaces that every cluster has, unless they are there.
