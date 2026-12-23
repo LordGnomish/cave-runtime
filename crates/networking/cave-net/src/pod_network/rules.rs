@@ -6,6 +6,7 @@
 //! frames of the bridge. They are always loaded whole and in one step, so
 //! what is loaded never depends on what was there before.
 
+use super::policy::Compiled;
 use super::range::Range;
 use super::types::{Attachment, AttachmentState};
 use ipnet::IpNet;
@@ -89,13 +90,17 @@ fn link_local(ips: &[IpAddr]) -> Ipv6Addr {
 
 /// Both tables. Naming a table before it is deleted makes the deletion work
 /// also when it is not there.
-pub(crate) fn load(settings: &RuleSettings<'_>, attachments: &[Attachment]) -> String {
+pub(crate) fn load(
+    settings: &RuleSettings<'_>,
+    attachments: &[Attachment],
+    policies: &Compiled,
+) -> String {
     let attachments: Vec<&Attachment> = attachments
         .iter()
         .filter(|a| a.state != AttachmentState::Detaching)
         .collect();
     let mut text = unload(settings.bridge);
-    routed(&mut text, settings, &attachments);
+    routed(&mut text, settings, &attachments, policies);
     bridged(&mut text, settings, &attachments);
     text
 }
@@ -112,7 +117,12 @@ pub(crate) fn unload(bridge: &str) -> String {
     text
 }
 
-fn routed(text: &mut String, settings: &RuleSettings<'_>, attachments: &[&Attachment]) {
+fn routed(
+    text: &mut String,
+    settings: &RuleSettings<'_>,
+    attachments: &[&Attachment],
+    policies: &Compiled,
+) {
     let bridge = settings.bridge;
     let _ = write!(
         text,
@@ -165,12 +175,13 @@ fn routed(text: &mut String, settings: &RuleSettings<'_>, attachments: &[&Attach
             "		{family} saddr {range} {family} daddr != {range} oifname != \"{bridge}\" masquerade"
         );
     }
+    text.push_str("	}\n");
+    policies.write(text, bridge);
     // Every packet between pods leaves by the interface it came in by, and the
     // kernel would tell the sender to go there directly.
     let _ = write!(
         text,
-        "	}}
-	chain redirects {{
+        "	chain redirects {{
 		type filter hook output priority 0; policy accept;
 		oifname \"{bridge}\" icmp type redirect drop
 		oifname \"{bridge}\" icmpv6 type nd-redirect drop
@@ -293,7 +304,7 @@ mod tests {
             masquerade: true,
             no_masquerade_to,
         };
-        load(&settings, attachments)
+        load(&settings, attachments, &Compiled::default())
     }
 
     #[test]

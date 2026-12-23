@@ -15,6 +15,7 @@
 
 use super::error::{NetworkError, Result};
 use super::netns::NetNs;
+use super::policy::Compiled;
 use super::range::Range;
 use super::rules::{self, RuleSettings};
 use super::tools::Tools;
@@ -349,14 +350,14 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn load_rules(&self, tools: &Tools, attachments: &[Attachment]) -> Result<()> {
+    pub(crate) fn rules(&self, attachments: &[Attachment], policies: &Compiled) -> String {
         let settings = RuleSettings {
             bridge: &self.name,
             ranges: &self.ranges,
             masquerade: self.masquerade,
             no_masquerade_to: &self.no_masquerade_to,
         };
-        tools.nft(&rules::load(&settings, attachments))
+        rules::load(&settings, attachments, policies)
     }
 
     /// A client that keeps sending datagrams keeps its flow, and with it the

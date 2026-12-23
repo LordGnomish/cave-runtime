@@ -20,6 +20,7 @@ mod error;
 mod ledger;
 mod netns;
 mod node;
+mod policy;
 mod range;
 mod rules;
 mod tools;
@@ -33,4 +34,9 @@ mod policy_tests;
 pub use config::NodeNetworkConfig;
 pub use error::{NetworkError, Result};
 pub use node::NodeNetwork;
+pub use policy::{
+    ClusterState, Connection, ContainerPort, EgressRule, IngressRule, IpBlock, LabelExpression,
+    LabelSelector, NamespaceInfo, NetworkPolicy, NetworkPolicyPeer, NetworkPolicyPort,
+    NetworkPolicySpec, PodInfo, PodRef, PolicyName, PolicySource, PortName, Protocol, Verdict,
+};
 pub use types::{Attachment, AttachmentState, Pod, PortMapping, PortProtocol, Provider};

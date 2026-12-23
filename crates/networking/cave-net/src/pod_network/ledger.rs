@@ -232,7 +232,7 @@ impl Ledger {
         let mut next = contents.clone();
         let answer = work(&mut next)?;
         next.revision += 1;
-        write(&self.path, &next).map_err(NetworkError::io(format!(
+        write_whole(&self.path, &next).map_err(NetworkError::io(format!(
             "write the addresses to {}",
             self.path.display()
         )))?;
@@ -279,6 +279,21 @@ fn lock_soon(file: &File) -> rustix::io::Result<()> {
     flock(file, FlockOperation::NonBlockingLockExclusive)
 }
 
+/// Reads a file that `write_whole` has written; nothing when there is none.
+pub(crate) fn read_whole<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    let bad = |reason: String| NetworkError::BadFile {
+        path: path.into(),
+        reason,
+    };
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|e| bad(e.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(bad(e.to_string())),
+    }
+}
+
 fn read(path: &Path) -> Result<Contents> {
     let bad = |reason: String| NetworkError::BadFile {
         path: path.into(),
@@ -309,7 +324,8 @@ fn read(path: &Path) -> Result<Contents> {
     Ok(contents)
 }
 
-fn write(path: &Path, contents: &Contents) -> std::io::Result<()> {
+/// Puts a new file in the place of the old one, in one step.
+pub(crate) fn write_whole(path: &Path, contents: &impl Serialize) -> std::io::Result<()> {
     let new = path.with_extension("json.new");
     let mut file = OpenOptions::new()
         .create(true)
