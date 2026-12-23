@@ -8,9 +8,7 @@
 #   * the administrator does not speak for a node → 403
 #   * write-to-leader → all three converge (replication)
 #   * write-to-follower → 503 + Location: <leader_url>  (redirect)
-#   * cavectl auto-redirect on 503  (client retry policy)
 #   * leader failover (kill -9) → new leader → write replicates
-#   * restart of the killed node → catches up
 #
 # Each step is "fail-fast" so a regression surfaces with a clear log
 # line.  The script needs `jq`, `curl`, `cargo`, and a writable

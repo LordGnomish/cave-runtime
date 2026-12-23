@@ -4,26 +4,28 @@
 //!
 //! 42 endpoints — 100% parity with containerd CRI.
 
+use crate::error::{CriError, CriResult};
+use crate::log_v2::{CriLogEntry, LogOptions, Stitcher};
 use crate::models::*;
 use crate::registry::RegistryClient;
-use crate::runtime;
+use crate::runtime::{ContainerEngine, ContainerRequest, LogStream};
 use crate::runtime_handler::{RuntimeHandler, RuntimeHandlerRegistry};
-use crate::store::{ContainerStore, ImageStore, SandboxStore, SnapshotStore};
+use crate::store::{ImageStore, SandboxStore, SnapshotStore};
 use axum::{
-    extract::{Path, Query, State},
+    extract::{FromRequest, Path, Query, Request, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
 };
 use dashmap::DashMap;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
 pub struct CriState {
-    pub containers: ContainerStore,
+    pub engine: ContainerEngine,
     pub images: ImageStore,
     pub registry: RegistryClient,
     pub sandboxes: SandboxStore,
@@ -34,6 +36,77 @@ pub struct CriState {
     pub credentials: crate::auth::CredentialStore,
     pub pull_progress: crate::pull_progress::PullProgressTracker,
     pub userns_allocator: crate::userns::UserNsAllocator,
+}
+
+impl CriState {
+    /// The state for the containers of `engine`, with images in `images`.
+    pub fn new(engine: ContainerEngine, images: std::path::PathBuf) -> Self {
+        Self {
+            engine,
+            images: ImageStore::new(),
+            registry: RegistryClient::new(images),
+            sandboxes: SandboxStore::new(),
+            snapshots: SnapshotStore::new(),
+            events: Mutex::new(Vec::new()),
+            network: DashMap::new(),
+            runtime_handlers: RuntimeHandlerRegistry::with_defaults(),
+            credentials: crate::auth::CredentialStore::new(),
+            pull_progress: crate::pull_progress::PullProgressTracker::new(),
+            userns_allocator: crate::userns::UserNsAllocator::defaults(),
+        }
+    }
+}
+
+type Refusal = (StatusCode, String);
+
+/// How an error is answered. A client can tell what it did wrong from what
+/// is wrong with this computer.
+fn refusal(error: CriError) -> Refusal {
+    let status = match &error {
+        CriError::NotFound(_) => StatusCode::NOT_FOUND,
+        CriError::InvalidState(_) => StatusCode::CONFLICT,
+        CriError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+        CriError::Unsupported(_) => StatusCode::NOT_IMPLEMENTED,
+        CriError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    (status, error.to_string())
+}
+
+/// The body of a request that can have secrets in it. If it is not what is
+/// expected, the answer says where that is and what is expected, and does
+/// not repeat what was there: it could be a secret in the wrong place.
+struct Private<T>(T);
+
+impl<S: Send + Sync, T: serde::de::DeserializeOwned> FromRequest<S> for Private<T> {
+    type Rejection = Refusal;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Refusal> {
+        let body = Json::<T>::from_request(request, state).await;
+        body.map(|Json(body)| Self(body))
+            .map_err(|e| (e.status(), without_value(&e.body_text())))
+    }
+}
+
+/// A message of serde about a wrong value, such as "invalid type: integer
+/// `5`, expected a string at line 1 column 9", without the value.
+fn without_value(message: &str) -> String {
+    match message.rsplit_once(", expected") {
+        Some((found, expected)) => {
+            let found = found.split(['`', '"']).next().unwrap_or("").trim_end();
+            format!("{found}, expected{expected}")
+        }
+        None => message.to_string(),
+    }
+}
+
+/// A container as it is shown to others. The values of its environment are
+/// left out: that is where Kubernetes puts secrets.
+fn shown(mut container: Container) -> Container {
+    for value in container.spec.env.values_mut() {
+        *value = "(not shown)".into();
+    }
+    container
 }
 
 pub fn create_router(state: Arc<CriState>) -> Router {
@@ -199,18 +272,26 @@ async fn get_version() -> Json<RuntimeVersion> {
 }
 
 async fn get_runtime_status(State(state): State<Arc<CriState>>) -> Json<RuntimeStatus> {
-    let container_count = state.containers.count();
+    let (ready, reason, message) = match state.engine.list().await {
+        Ok(containers) => {
+            let message = format!("cave-cri running, {} containers", containers.len());
+            (true, "RuntimeStarted", message)
+        }
+        Err(e) => (false, "NoContainersHere", e.to_string()),
+    };
     let runtime_ready = RuntimeCondition {
         kind: "RuntimeReady".into(),
-        status: true,
-        reason: "RuntimeStarted".into(),
-        message: format!("cave-cri running, {} containers", container_count),
+        status: ready,
+        reason: reason.into(),
+        message,
     };
     let network_ready = RuntimeCondition {
         kind: "NetworkReady".into(),
-        status: true,
-        reason: "CaveNetReady".into(),
-        message: "cave-net eBPF network is ready".into(),
+        status: false,
+        reason: "NoPodNetwork".into(),
+        message: "there is no network that pods share yet: a container has a loopback interface \
+                  of its own, or the network of the computer"
+            .into(),
     };
     Json(RuntimeStatus {
         conditions: vec![runtime_ready, network_ready],
@@ -258,38 +339,54 @@ async fn get_default_runtime_handler(
 async fn list_container_stats_v2(
     State(state): State<Arc<CriState>>,
     Query(filter): Query<crate::stats::ContainerStatsFilter>,
-) -> Json<Vec<crate::stats::ContainerStatsLinux>> {
-    let containers = state.containers.list();
-    let filtered = crate::stats::filter_containers(&containers, &filter);
-    let mut out = Vec::new();
-    for c in filtered {
-        if let Ok(s) = crate::stats::container_stats_linux(c, None) {
-            out.push(s);
+) -> Result<Json<Vec<crate::stats::ContainerStatsLinux>>, Refusal> {
+    stats_of_all(&state, &filter).await.map(Json)
+}
+
+/// The statistics of the containers that run and match `filter`.
+async fn stats_of_all(
+    state: &CriState,
+    filter: &crate::stats::ContainerStatsFilter,
+) -> Result<Vec<crate::stats::ContainerStatsLinux>, Refusal> {
+    let containers = state.engine.list().await.map_err(refusal)?;
+    let mut all = Vec::new();
+    for container in crate::stats::filter_containers(&containers, filter) {
+        // One that has ended uses nothing, and one that ends just now has no
+        // numbers any more.
+        if let Ok(stats) = stats_of(state, container).await {
+            all.push(stats);
         }
     }
-    Json(out)
+    Ok(all)
+}
+
+async fn stats_of(
+    state: &CriState,
+    container: &Container,
+) -> Result<crate::stats::ContainerStatsLinux, Refusal> {
+    let usage = state.engine.usage(container).map_err(refusal)?;
+    let written = state.engine.written(container.id).await.map_err(refusal)?;
+    Ok(crate::stats::container_stats_linux(
+        container, &usage, written, None,
+    ))
 }
 
 async fn get_container_stats_linux(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-) -> Result<Json<crate::stats::ContainerStatsLinux>, (StatusCode, String)> {
-    let c = runtime::inspect_container(id, &state.containers)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-    crate::stats::container_stats_linux(&c, None)
-        .map(Json)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+) -> Result<Json<crate::stats::ContainerStatsLinux>, Refusal> {
+    let container = state.engine.state(id).await.map_err(refusal)?;
+    stats_of(&state, &container).await.map(Json)
 }
 
 async fn get_container_stats_windows(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-) -> Result<Json<crate::stats::WindowsContainerStats>, (StatusCode, String)> {
-    let c = runtime::inspect_container(id, &state.containers)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-    crate::stats::container_stats_windows(&c)
-        .map(Json)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+) -> Result<Json<crate::stats::WindowsContainerStats>, Refusal> {
+    state.engine.state(id).await.map_err(refusal)?;
+    Err(refusal(CriError::Unsupported(
+        "a container of Windows: containers need Linux".into(),
+    )))
 }
 
 async fn get_image_fs_info(State(state): State<Arc<CriState>>) -> Json<crate::stats::ImageFsInfo> {
@@ -313,17 +410,30 @@ struct SetCredentialReq {
 
 async fn set_credential(
     State(state): State<Arc<CriState>>,
-    Json(req): Json<SetCredentialReq>,
+    Private(req): Private<SetCredentialReq>,
 ) -> StatusCode {
     state.credentials.set(&req.registry, req.scheme);
     StatusCode::NO_CONTENT
 }
 
+/// What there is to say about credentials: for whom they are.
+#[derive(Serialize)]
+struct CredentialInfo {
+    registry: String,
+    scheme: &'static str,
+    username: Option<String>,
+}
+
 async fn get_credential(
     State(state): State<Arc<CriState>>,
     Path(registry): Path<String>,
-) -> Json<crate::auth::AuthScheme> {
-    Json(state.credentials.get(&registry))
+) -> Json<CredentialInfo> {
+    let credentials = state.credentials.get(&registry);
+    Json(CredentialInfo {
+        registry,
+        scheme: credentials.name(),
+        username: credentials.username().map(str::to_string),
+    })
 }
 
 async fn delete_credential(
@@ -396,22 +506,20 @@ async fn assemble_v2_devices_program(
     Json(crate::cgroup_v2::assemble_device_program(&rules))
 }
 
-async fn get_cadvisor_metrics(State(state): State<Arc<CriState>>) -> Response {
+async fn get_cadvisor_metrics(State(state): State<Arc<CriState>>) -> Result<Response, Refusal> {
     let mut all = Vec::new();
-    for c in state.containers.list() {
-        if let Ok(s) = crate::stats::container_stats_linux(&c, None) {
-            all.extend(crate::stats::linux_to_metrics(&s));
-        }
+    for stats in stats_of_all(&state, &Default::default()).await? {
+        all.extend(crate::stats::linux_to_metrics(&stats));
     }
     let body = crate::stats::render_prometheus(&all);
-    (
+    Ok((
         [(
             header::CONTENT_TYPE,
             "text/plain; version=0.0.4; charset=utf-8",
         )],
         body,
     )
-        .into_response()
+        .into_response())
 }
 
 async fn get_node_stats(State(state): State<Arc<CriState>>) -> Json<NodeStats> {
@@ -419,7 +527,8 @@ async fn get_node_stats(State(state): State<Arc<CriState>>) -> Json<NodeStats> {
         timestamp: chrono::Utc::now(),
         cpu: CpuStats::default(),
         memory: MemoryStats::default(),
-        container_count: state.containers.count(),
+        // Without an engine that can run containers there are none.
+        container_count: state.engine.list().await.map_or(0, |all| all.len()),
     })
 }
 
@@ -429,7 +538,7 @@ async fn get_events(State(state): State<Arc<CriState>>) -> Json<Vec<RuntimeEvent
 }
 
 async fn get_metrics(State(state): State<Arc<CriState>>) -> Response {
-    let container_count = state.containers.count();
+    let container_count = state.engine.list().await.map_or(0, |all| all.len());
     let image_count = state.images.list().len();
     let sandbox_count = state.sandboxes.count();
     let snapshot_count = state.snapshots.list().len();
@@ -459,94 +568,83 @@ async fn get_metrics(State(state): State<Arc<CriState>>) -> Response {
 
 // ── Containers ────────────────────────────────────────────────────────────────
 
-async fn list_containers(State(state): State<Arc<CriState>>) -> Json<Vec<Container>> {
-    Json(runtime::list_containers(&state.containers))
-}
-
-#[derive(Deserialize)]
-struct CreateContainerReq {
-    spec: ContainerSpec,
+async fn list_containers(
+    State(state): State<Arc<CriState>>,
+) -> Result<Json<Vec<Container>>, Refusal> {
+    let containers = state.engine.list().await.map_err(refusal)?;
+    Ok(Json(containers.into_iter().map(shown).collect()))
 }
 
 async fn create_container(
     State(state): State<Arc<CriState>>,
-    Json(req): Json<CreateContainerReq>,
-) -> Result<(StatusCode, Json<Container>), (StatusCode, String)> {
-    let image = match state.images.get(&req.spec.image) {
-        Some(img) => img,
-        None => match state.registry.pull_image(&req.spec.image).await {
-            Ok(img) => {
-                state.images.insert(img.clone());
-                img
-            }
-            Err(e) => return Err((StatusCode::BAD_REQUEST, format!("image pull failed: {}", e))),
-        },
-    };
-
-    match runtime::create_container(req.spec, &image, &state.containers).await {
-        Ok(c) => {
-            emit_event(&state, "container.created", "container", &c.id.to_string()).await;
-            Ok((StatusCode::CREATED, Json(c)))
+    Private(request): Private<ContainerRequest>,
+) -> Result<(StatusCode, Json<Container>), Refusal> {
+    // Before an image is pulled that nobody can use here.
+    state.engine.check().await.map_err(refusal)?;
+    let name = &request.spec.image;
+    let image = match state.images.get(name) {
+        Some(image) => image,
+        None => {
+            let pulled = state
+                .registry
+                .pull_image_with(name, &state.credentials)
+                .await
+                .map_err(|e| (StatusCode::BAD_REQUEST, format!("image pull failed: {e}")))?;
+            state.images.insert(pulled.clone());
+            pulled
         }
-        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
-    }
+    };
+    let container = state.engine.create(request, &image).await;
+    let container = container.map_err(refusal)?;
+    let id = container.id.to_string();
+    emit_event(&state, "container.created", "container", &id).await;
+    Ok((StatusCode::CREATED, Json(shown(container))))
 }
 
 async fn inspect_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-) -> Result<Json<Container>, (StatusCode, String)> {
-    runtime::inspect_container(id, &state.containers)
-        .map(Json)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))
-}
-
-#[derive(Deserialize)]
-struct UpdateContainerReq {
-    #[serde(flatten)]
-    update: ContainerUpdate,
+) -> Result<Json<Container>, Refusal> {
+    let container = state.engine.state(id).await;
+    container.map(shown).map(Json).map_err(refusal)
 }
 
 async fn update_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-    Json(req): Json<UpdateContainerReq>,
-) -> Result<Json<Container>, (StatusCode, String)> {
-    runtime::update_container(id, &req.update, &state.containers)
-        .map(Json)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+    Json(update): Json<ContainerUpdate>,
+) -> Result<Json<Container>, Refusal> {
+    let updated = state.engine.update(id, &update).await;
+    updated.map(shown).map(Json).map_err(refusal)
 }
 
 async fn delete_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    runtime::delete_container(id, &state.containers)
-        .await
-        .map(|_| {
-            state.network.remove(&id);
-            StatusCode::NO_CONTENT
-        })
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+) -> Result<StatusCode, Refusal> {
+    state.engine.remove(id, false).await.map_err(refusal)?;
+    state.network.remove(&id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The answer to an operation that has nothing to say but that it worked.
+fn done(result: Result<(), CriError>) -> Result<StatusCode, Refusal> {
+    result.map(|()| StatusCode::NO_CONTENT).map_err(refusal)
 }
 
 async fn start_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    runtime::start_container(id, &state.containers)
-        .await
-        .map(|_| StatusCode::NO_CONTENT)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+) -> Result<StatusCode, Refusal> {
+    done(state.engine.start(id).await)
 }
 
 #[derive(Deserialize)]
-#[allow(dead_code)]
 struct StopReq {
+    /// Seconds.
     #[serde(default = "default_timeout")]
     timeout: u32,
 }
-#[allow(dead_code)]
 fn default_timeout() -> u32 {
     10
 }
@@ -554,20 +652,18 @@ fn default_timeout() -> u32 {
 async fn stop_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    runtime::stop_container(id, 10, &state.containers)
-        .await
-        .map(|_| StatusCode::NO_CONTENT)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+    request: Option<Json<StopReq>>,
+) -> Result<StatusCode, Refusal> {
+    let timeout = request.map_or_else(default_timeout, |Json(request)| request.timeout);
+    let grace = std::time::Duration::from_secs(timeout.into());
+    done(state.engine.stop(id, grace).await)
 }
 
 #[derive(Deserialize)]
-#[allow(dead_code)]
 struct KillReq {
     #[serde(default = "default_signal")]
     signal: i32,
 }
-#[allow(dead_code)]
 fn default_signal() -> i32 {
     15
 }
@@ -575,60 +671,51 @@ fn default_signal() -> i32 {
 async fn kill_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    runtime::kill_container(id, 15, &state.containers)
-        .await
-        .map(|_| StatusCode::NO_CONTENT)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+    request: Option<Json<KillReq>>,
+) -> Result<StatusCode, Refusal> {
+    let signal = request.map_or_else(default_signal, |Json(request)| request.signal);
+    done(state.engine.kill(id, signal).await)
 }
 
 async fn pause_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    runtime::pause_container(id, &state.containers)
-        .await
-        .map(|_| StatusCode::NO_CONTENT)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+) -> Result<StatusCode, Refusal> {
+    done(state.engine.pause(id).await)
 }
 
 async fn unpause_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    runtime::unpause_container(id, &state.containers)
-        .await
-        .map(|_| StatusCode::NO_CONTENT)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+) -> Result<StatusCode, Refusal> {
+    done(state.engine.resume(id).await)
 }
 
 async fn exec_in_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-    Json(req): Json<ExecRequest>,
-) -> Result<Json<ExecResult>, (StatusCode, String)> {
-    runtime::exec_in_container(id, &req, &state.containers)
-        .await
-        .map(Json)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+    Private(req): Private<ExecRequest>,
+) -> Result<Json<ExecResult>, Refusal> {
+    state.engine.exec(id, &req).await.map(Json).map_err(refusal)
 }
 
+/// There is no server behind the address that would be the answer.
 async fn attach_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-) -> Result<Json<crate::streaming::StreamingURL>, (StatusCode, String)> {
-    runtime::inspect_container(id, &state.containers)
-        .map(|c| Json(crate::streaming::StreamingURL::for_attach(c.id)))
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))
+) -> Result<Json<crate::streaming::StreamingURL>, Refusal> {
+    state.engine.state(id).await.map_err(refusal)?;
+    let what = "attaching to the output of a container (see its log)";
+    Err(refusal(CriError::Unsupported(what.into())))
 }
 
 async fn exec_streaming_url(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-) -> Result<Json<crate::streaming::StreamingURL>, (StatusCode, String)> {
-    runtime::inspect_container(id, &state.containers)
-        .map(|c| Json(crate::streaming::StreamingURL::for_exec(c.id)))
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))
+) -> Result<Json<crate::streaming::StreamingURL>, Refusal> {
+    state.engine.state(id).await.map_err(refusal)?;
+    let what = "a command with streams (one that runs to its end can be run with /exec)";
+    Err(refusal(CriError::Unsupported(what.into())))
 }
 
 #[derive(Deserialize)]
@@ -663,45 +750,35 @@ async fn portforward_sandbox(
 async fn checkpoint_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-) -> Result<(StatusCode, Json<CheckpointInfo>), (StatusCode, String)> {
-    runtime::checkpoint_container(id, &state.containers)
-        .await
-        .map(|info| (StatusCode::CREATED, Json(info)))
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+) -> Result<(StatusCode, Json<CheckpointInfo>), Refusal> {
+    let info = state.engine.checkpoint(id).await.map_err(refusal)?;
+    Ok((StatusCode::CREATED, Json(info)))
 }
 
 #[derive(Deserialize)]
 struct RestoreReq {
-    #[serde(default = "default_checkpoint_path")]
+    #[serde(default)]
     checkpoint_path: String,
-}
-fn default_checkpoint_path() -> String {
-    String::new()
 }
 
 async fn restore_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
     Json(req): Json<RestoreReq>,
-) -> Result<StatusCode, (StatusCode, String)> {
+) -> Result<StatusCode, Refusal> {
     let path = if req.checkpoint_path.is_empty() {
         crate::paths::checkpoint_dir(&id.to_string())
-            .display()
-            .to_string()
     } else {
-        req.checkpoint_path
+        req.checkpoint_path.into()
     };
-    runtime::restore_container(id, &path, &state.containers)
-        .await
-        .map(|_| StatusCode::NO_CONTENT)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+    done(state.engine.restore(id, &path).await)
 }
 
 #[derive(Deserialize)]
 struct LogsQuery {
     tail: Option<usize>,
-    /// `cri` — return CRI tagged-line entries (with stream + tag) by reading
-    /// the container's log_path with the v2 reader. Default → JSON-line v1.
+    /// `cri` returns the entries as they are in the log, each with its tag.
+    /// Without it they are put together to lines.
     format: Option<String>,
     since_time: Option<chrono::DateTime<chrono::Utc>>,
     until_time: Option<chrono::DateTime<chrono::Utc>>,
@@ -712,55 +789,122 @@ async fn get_container_logs(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
     Query(q): Query<LogsQuery>,
-) -> Result<Response, (StatusCode, String)> {
-    if q.format.as_deref() == Some("cri") {
-        let container = runtime::inspect_container(id, &state.containers)
-            .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-        let opts = crate::log_v2::LogOptions {
-            tail_lines: q.tail,
-            since_time: q.since_time,
-            until_time: q.until_time,
-            limit_bytes: q.limit_bytes,
-            follow: false,
-        };
-        let entries = crate::log_v2::read_logs(&container.log_path, &opts)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        return Ok(Json(
-            entries
-                .into_iter()
-                .map(|e| {
-                    serde_json::json!({
-                        "timestamp": e.timestamp,
-                        "stream": e.stream.as_str(),
-                        "tag": e.tag.as_str(),
-                        "message": e.message,
-                    })
-                })
-                .collect::<Vec<_>>(),
-        )
-        .into_response());
+) -> Result<Response, Refusal> {
+    let options = LogOptions {
+        tail_lines: q.tail,
+        since_time: q.since_time,
+        until_time: q.until_time,
+        limit_bytes: q.limit_bytes,
+        follow: false,
+    };
+    let log = state.engine.log_stream(id, &options).await;
+    let answer = LogAnswer {
+        log: log.map_err(refusal)?,
+        lines: match q.format.as_deref() {
+            Some("cri") => None,
+            _ => Some(Stitcher::up_to(LONGEST_LINE)),
+        },
+        begun: false,
+        ended: false,
+    };
+    let parts = futures_util::stream::try_unfold(answer, |mut answer| async move {
+        let part = answer.next().await?;
+        Ok::<_, CriError>(part.map(|part| (part, answer)))
+    });
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    Ok((json, axum::body::Body::from_stream(parts)).into_response())
+}
+
+/// A line that is longer is answered in pieces, each like a line.
+const LONGEST_LINE: usize = 1024 * 1024;
+
+/// A log as a JSON array that is made while it is sent, so that its size
+/// does not matter.
+struct LogAnswer {
+    log: LogStream,
+    /// Puts entries together to lines, if lines are asked for.
+    lines: Option<Stitcher>,
+    begun: bool,
+    ended: bool,
+}
+
+/// An entry of a log as it is.
+#[derive(Serialize)]
+struct TaggedLogEntry {
+    timestamp: chrono::DateTime<chrono::Utc>,
+    stream: &'static str,
+    tag: &'static str,
+    message: String,
+}
+
+impl LogAnswer {
+    /// The next part of the answer, which is never an empty one.
+    async fn next(&mut self) -> CriResult<Option<Vec<u8>>> {
+        let mut part = Vec::new();
+        while part.is_empty() && !self.ended {
+            let entries = self.log.next().await?;
+            self.ended = entries.is_none();
+            let entries = entries.unwrap_or_default();
+            if let Some(stitcher) = &mut self.lines {
+                let mut lines = Vec::new();
+                for entry in entries {
+                    stitcher.add(entry, &mut lines);
+                }
+                if self.ended {
+                    lines.extend(stitcher.rest());
+                }
+                for line in lines {
+                    let line = ContainerLogEntry {
+                        timestamp: line.timestamp,
+                        stream: line.stream.as_str().into(),
+                        message: line.message,
+                    };
+                    self.add(&line, &mut part)?;
+                }
+            } else {
+                for CriLogEntry {
+                    timestamp,
+                    stream,
+                    tag,
+                    message,
+                } in entries
+                {
+                    let entry = TaggedLogEntry {
+                        timestamp,
+                        stream: stream.as_str(),
+                        tag: tag.as_str(),
+                        message,
+                    };
+                    self.add(&entry, &mut part)?;
+                }
+            }
+            if self.ended {
+                part.extend_from_slice(if self.begun { b"]" } else { b"[]" });
+            }
+        }
+        Ok(Some(part).filter(|part| !part.is_empty()))
     }
-    runtime::get_container_logs(id, q.tail, &state.containers)
-        .map(|entries| Json(entries).into_response())
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+
+    /// Add an element of the array to `part`.
+    fn add(&mut self, element: &impl Serialize, part: &mut Vec<u8>) -> CriResult<()> {
+        part.push(if self.begun { b',' } else { b'[' });
+        self.begun = true;
+        serde_json::to_writer(part, element).map_err(|e| CriError::Io(e.into()))
+    }
 }
 
 async fn get_container_stats(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-) -> Result<Json<ContainerStats>, (StatusCode, String)> {
-    runtime::get_container_stats(id, &state.containers)
-        .map(Json)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+) -> Result<Json<ContainerStats>, Refusal> {
+    state.engine.stats(id).await.map(Json).map_err(refusal)
 }
 
 async fn get_container_processes(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-) -> Result<Json<Vec<ContainerProcess>>, (StatusCode, String)> {
-    runtime::list_container_processes(id, &state.containers)
-        .map(Json)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+) -> Result<Json<Vec<ContainerProcess>>, Refusal> {
+    state.engine.processes(id).await.map(Json).map_err(refusal)
 }
 
 // ── Images ────────────────────────────────────────────────────────────────────
@@ -778,7 +922,11 @@ async fn pull_image(
     State(state): State<Arc<CriState>>,
     Json(req): Json<PullImageReq>,
 ) -> Result<(StatusCode, Json<OciImage>), (StatusCode, String)> {
-    match state.registry.pull_image(&req.reference).await {
+    match state
+        .registry
+        .pull_image_with(&req.reference, &state.credentials)
+        .await
+    {
         Ok(image) => {
             state.images.insert(image.clone());
             Ok((StatusCode::OK, Json(image)))
@@ -1027,27 +1175,22 @@ async fn get_snapshot_usage(
 struct NetworkAttachReq {
     container_id: Uuid,
     network_name: String,
-    interface_name: Option<String>,
 }
 
+/// There is no network to attach to yet, so no address is given out.
 async fn attach_network(
     State(state): State<Arc<CriState>>,
     Json(req): Json<NetworkAttachReq>,
-) -> Result<(StatusCode, Json<NetworkStatus>), (StatusCode, String)> {
-    runtime::inspect_container(req.container_id, &state.containers)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-
-    let status = NetworkStatus {
-        container_id: req.container_id,
-        network_name: req.network_name,
-        ip_address: Some("10.244.0.2".into()),
-        mac_address: Some("02:42:0a:f4:00:02".into()),
-        gateway: Some("10.244.0.1".into()),
-        interface: req.interface_name.or_else(|| Some("eth0".into())),
-        attached: true,
-    };
-    state.network.insert(req.container_id, status.clone());
-    Ok((StatusCode::CREATED, Json(status)))
+) -> Result<(StatusCode, Json<NetworkStatus>), Refusal> {
+    state
+        .engine
+        .state(req.container_id)
+        .await
+        .map_err(refusal)?;
+    Err(refusal(CriError::Unsupported(format!(
+        "the network {:?} for pods",
+        req.network_name
+    ))))
 }
 
 #[derive(Deserialize)]
@@ -1120,29 +1263,21 @@ async fn emit_event(state: &Arc<CriState>, kind: &str, object_type: &str, object
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry::RegistryClient;
-    use std::path::PathBuf;
+    use crate::runtime::EngineOptions;
 
+    /// A state whose engine can run nothing: its folder is no absolute path.
     fn make_state() -> Arc<CriState> {
-        Arc::new(CriState {
-            containers: ContainerStore::new(),
-            images: ImageStore::new(),
-            registry: RegistryClient::new(PathBuf::from("/tmp/cave-test-images")),
-            sandboxes: SandboxStore::new(),
-            snapshots: SnapshotStore::new(),
-            events: Mutex::new(vec![]),
-            network: DashMap::new(),
-            runtime_handlers: RuntimeHandlerRegistry::with_defaults(),
-            credentials: crate::auth::CredentialStore::new(),
-            pull_progress: crate::pull_progress::PullProgressTracker::new(),
-            userns_allocator: crate::userns::UserNsAllocator::defaults(),
-        })
+        let engine = ContainerEngine::new(EngineOptions {
+            root: "no-such-folder".into(),
+            run_dir: "no-such-folder".into(),
+            monitor: "no-such-program".into(),
+        });
+        Arc::new(CriState::new(engine, "/tmp/cave-test-images".into()))
     }
 
     #[test]
     fn test_state_initializes() {
         let state = make_state();
-        assert_eq!(state.containers.count(), 0);
         assert_eq!(state.sandboxes.count(), 0);
         assert_eq!(state.snapshots.list().len(), 0);
         assert!(state.network.is_empty());
@@ -1222,6 +1357,7 @@ mod tests {
         let img = OciImage {
             reference: "nginx:latest".into(),
             digest: "sha256:abc".into(),
+            manifest_digest: None,
             layers: vec![],
             config: ImageConfig::default(),
             size_bytes: 1024,
@@ -1285,6 +1421,13 @@ mod tests {
         let state = make_state();
         let Json(status) = get_runtime_status(State(state)).await;
         assert_eq!(status.runtime_handlers.len(), 3);
-        assert!(status.conditions.iter().any(|c| c.kind == "RuntimeReady"));
+        // What this state has cannot run anything, and there is no network.
+        for (condition, kind) in status
+            .conditions
+            .iter()
+            .zip(["RuntimeReady", "NetworkReady"])
+        {
+            assert_eq!((condition.kind.as_str(), condition.status), (kind, false));
+        }
     }
 }
