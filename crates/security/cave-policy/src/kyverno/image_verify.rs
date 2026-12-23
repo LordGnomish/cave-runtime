@@ -2,10 +2,11 @@
 // Copyright 2026 Cave Runtime contributors
 //! Kyverno image verification engine.
 //!
-//! Supports: cosign, notary, attestations, image references, mutateDigest.
-//! Full cryptographic verification requires access to a signing infrastructure;
-//! this implementation provides the framework with real image reference parsing
-//! and digest mutation, plus stubs for actual signature verification.
+//! Image references are matched, digests are asked for (`verifyDigest`) and
+//! written (`mutateDigest`). Signatures and attestations cannot be checked
+//! here: an image that a rule wants one for is not verified, and the rule says
+//! so. `required: false` does not change that, as in Kyverno, where it is about
+//! images that no rule has verified.
 
 use super::models::*;
 use crate::error::PolicyError;
@@ -55,64 +56,22 @@ fn verify_single_image(
         });
     }
 
-    // Check if image reference matches any of the imageReferences patterns
-    let matches = spec
-        .image_references
-        .iter()
-        .any(|pattern| image_ref_matches(image_ref, pattern));
-
-    if !matches {
-        return Ok(ImageVerificationResult {
-            image: image_ref.to_string(),
-            verified: true, // Not in scope of this rule
-            digest: parsed.digest,
-            error: None,
-        });
-    }
-
-    // Attestor verification (stub — real implementation requires cosign/notary)
-    if !spec.attestors.is_empty() {
-        let verification_type = spec.verification_type.as_deref().unwrap_or("Cosign");
-        tracing::debug!(
-            target: "kyverno.image_verify",
-            image = image_ref,
-            verification_type,
-            "image signature verification (stub — not cryptographically verified)"
-        );
-
-        // In a full implementation, we would:
-        // 1. Pull the image manifest
-        // 2. Verify cosign/notary signatures against attestor keys
-        // 3. Check attestations (SBOM, vulnerability scan results, etc.)
-        // For now, if `required` is true, we fail-safe (mark as unverified)
-        if spec.required {
-            return Ok(ImageVerificationResult {
-                image: image_ref.to_string(),
-                verified: false,
-                digest: parsed.digest,
-                error: Some(format!(
-                    "image '{}' signature verification not available (requires cosign/notary infrastructure)",
-                    image_ref
-                )),
-            });
-        }
-    }
-
-    // Check attestations
-    for attestation in &spec.attestations {
-        tracing::debug!(
-            target: "kyverno.image_verify",
-            image = image_ref,
-            attestation_type = attestation.attestation_type,
-            "checking image attestation (stub)"
-        );
-    }
-
+    let missing = if spec.image_references.is_empty() {
+        Some("the rule has no imageReferences")
+    } else if !spec.attestors.is_empty() {
+        Some("its signature cannot be checked: this server has nothing to do it with")
+    } else if !spec.attestations.is_empty() {
+        Some("its attestations cannot be checked: this server has nothing to do it with")
+    } else if spec.required {
+        Some("it has to be verified, and the rule has no attestors to do it with")
+    } else {
+        None
+    };
     Ok(ImageVerificationResult {
         image: image_ref.to_string(),
-        verified: true,
+        verified: false,
         digest: parsed.digest,
-        error: None,
+        error: missing.map(|reason| format!("image '{image_ref}' is not verified: {reason}")),
     })
 }
 

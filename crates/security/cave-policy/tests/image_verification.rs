@@ -41,7 +41,7 @@ fn evaluate(rule: Value, image: &str) -> PolicyEvalResult {
 #[test]
 fn what_cannot_be_verified_is_not_verified_and_not_allowed() {
     let attestors = json!([{"entries": [{"keyless": {}}]}]);
-    let attestations = json!([{"type": "https://slsa.dev/provenance/v1"}]);
+    let attestations = json!([{"type": "https://slsa.dev/provenance/v1", "conditions": []}]);
     for (what, rule) in [
         ("attestors", json!({"attestors": attestors})),
         (
