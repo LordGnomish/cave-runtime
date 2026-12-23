@@ -12,6 +12,7 @@ use cave_etcd::models::{
     LeaseKeepAliveRequest, LeaseTTLRequest, PutRequest, RangeRequest, RequestOp, TxnRequest,
     WatchCreateRequest,
 };
+use cave_etcd::rbac_deeper::auto_create_root_user_role;
 use cave_etcd::store::KvStore;
 use std::collections::HashSet;
 
@@ -577,16 +578,17 @@ fn lease_leases_lists_active() {
 // Auth
 // ---------------------------------------------------------------------------
 
+/// `AuthEnable` and `AuthDisable` in etcd's `server/auth/store.go`: enabling
+/// needs a root user, and doing either again is ignored.
 #[test]
 fn auth_enable_disable_state_machine() {
     let s = KvStore::new();
+    assert!(matches!(s.auth_enable(), Err(EtcdError::RootUserNotExist)));
+    auto_create_root_user_role(&s, "root").unwrap();
     assert!(s.auth_enable().is_ok());
-    assert!(matches!(
-        s.auth_enable(),
-        Err(EtcdError::AuthAlreadyEnabled)
-    ));
+    assert!(s.auth_enable().is_ok());
     assert!(s.auth_disable().is_ok());
-    assert!(matches!(s.auth_disable(), Err(EtcdError::AuthNotEnabled)));
+    assert!(s.auth_disable().is_ok());
 }
 
 #[test]
@@ -636,27 +638,28 @@ fn auth_user_list_sorted() {
     assert_eq!(resp.users, vec!["alice", "bob", "charlie"]);
 }
 
+/// `Authenticate` in store.go: `ErrAuthNotEnabled`.
 #[test]
-fn auth_authenticate_without_enable_issues_token() {
+fn auth_authenticate_without_enable_is_refused() {
     let s = KvStore::new();
-    let resp = s
-        .authenticate(&AuthenticateRequest {
-            name: "anon".into(),
-            password: "any".into(),
-        })
-        .unwrap();
-    assert!(!resp.token.is_empty());
+    let res = s.authenticate(&AuthenticateRequest {
+        name: "anon".into(),
+        password: "any".into(),
+    });
+    assert!(matches!(res, Err(EtcdError::AuthNotEnabled)));
 }
 
 #[test]
 fn auth_authenticate_after_enable_requires_user() {
     let s = KvStore::new();
+    auto_create_root_user_role(&s, "root").unwrap();
     s.auth_enable().unwrap();
     let res = s.authenticate(&AuthenticateRequest {
         name: "ghost".into(),
         password: "x".into(),
     });
-    assert!(matches!(res, Err(EtcdError::UserNotFound(_))));
+    // `ErrAuthFailed`, as for a wrong password.
+    assert!(matches!(res, Err(EtcdError::InvalidPassword)));
 }
 
 // ---------------------------------------------------------------------------

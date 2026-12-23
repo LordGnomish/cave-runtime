@@ -983,7 +983,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_auth_enable_disable_endpoints() {
-        let app = test_app();
+        let store = Arc::new(KvStore::new());
+        crate::rbac_deeper::auto_create_root_user_role(&store, "root").unwrap();
+        let app = create_router(store.clone());
         let resp = post_json(
             app.clone(),
             "/api/etcd/v3/auth/enable",
@@ -991,8 +993,10 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::OK);
+        // It is root that disables it (`needAdminPermission` in etcd's
+        // `server/etcdserver/apply/apply_auth.go`).
         let resp2 = post_json(app, "/api/etcd/v3/auth/disable", serde_json::json!({})).await;
-        assert_eq!(resp2.status(), StatusCode::OK);
+        assert_eq!(resp2.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -1003,7 +1007,8 @@ mod tests {
             serde_json::json!({"name": "user", "password": "pass"}),
         )
         .await;
-        assert_eq!(resp.status(), StatusCode::OK);
+        // `ErrGRPCAuthNotEnabled`: there is nothing to sign in to.
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

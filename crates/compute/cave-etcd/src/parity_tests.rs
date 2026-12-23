@@ -296,16 +296,23 @@ fn test_lease_revoke() {
 
 // ── Auth ────────────────────────────────────────────────────────────────────
 
-/// Mirrors etcd `TestV3AuthEnable`: AuthEnable succeeds the first time and
-/// returns AuthAlreadyEnabled on a second invocation.
+/// Enables authentication with the root user that etcd asks for.
+fn enable_auth(store: &KvStore) {
+    crate::rbac_deeper::auto_create_root_user_role(store, "root").unwrap();
+    store.auth_enable().unwrap();
+}
+
+/// Mirrors `AuthEnable` of etcd's `server/auth/store.go`: it needs a root user,
+/// and a second invocation is ignored.
 #[test]
 fn test_auth_enable() {
     let store = KvStore::new();
-    assert!(store.auth_enable().is_ok());
     assert!(matches!(
         store.auth_enable(),
-        Err(EtcdError::AuthAlreadyEnabled)
+        Err(EtcdError::RootUserNotExist)
     ));
+    enable_auth(&store);
+    assert!(store.auth_enable().is_ok());
     // Disable so other tests starting from a fresh store still see deterministic state.
     store.auth_disable().unwrap();
 }
@@ -382,7 +389,7 @@ fn test_auth_permission() {
             role: "ro".into(),
         })
         .unwrap();
-    store.auth_enable().unwrap();
+    enable_auth(&store);
 
     let auth = store
         .authenticate(&AuthenticateRequest {

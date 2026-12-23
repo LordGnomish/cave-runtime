@@ -2369,6 +2369,13 @@ mod tests {
 
     // ── Helpers ────────────────────────────────────────────────────────────
 
+    /// Enables authentication the way etcd asks for it: with a root user that
+    /// has the root role (`AuthEnable` in `server/auth/store.go`).
+    fn enable_auth(store: &KvStore) {
+        crate::rbac_deeper::auto_create_root_user_role(store, "root").unwrap();
+        store.auth_enable().unwrap();
+    }
+
     fn put(store: &KvStore, key: &str, value: &str) -> PutResponse {
         store.put(&PutRequest {
             key: key.into(),
@@ -2624,28 +2631,25 @@ mod tests {
     #[test]
     fn test_auth_enable_disable() {
         let store = KvStore::new();
-        assert!(store.auth_enable().is_ok());
         assert!(matches!(
             store.auth_enable(),
-            Err(EtcdError::AuthAlreadyEnabled)
+            Err(EtcdError::RootUserNotExist)
         ));
+        enable_auth(&store);
+        // Again is no error (`AuthEnable`, `AuthDisable` in store.go).
+        assert!(store.auth_enable().is_ok());
         assert!(store.auth_disable().is_ok());
-        assert!(matches!(
-            store.auth_disable(),
-            Err(EtcdError::AuthNotEnabled)
-        ));
+        assert!(store.auth_disable().is_ok());
     }
 
     #[test]
     fn test_authenticate_no_auth() {
         let store = KvStore::new();
-        let resp = store
-            .authenticate(&AuthenticateRequest {
-                name: "anyone".into(),
-                password: "anything".into(),
-            })
-            .unwrap();
-        assert!(!resp.token.is_empty());
+        let resp = store.authenticate(&AuthenticateRequest {
+            name: "anyone".into(),
+            password: "anything".into(),
+        });
+        assert!(matches!(resp, Err(EtcdError::AuthNotEnabled)));
     }
 
     #[test]
@@ -2657,7 +2661,7 @@ mod tests {
                 password: "secret".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
 
         let ok = store.authenticate(&AuthenticateRequest {
             name: "root".into(),
@@ -2745,7 +2749,7 @@ mod tests {
                 password: "new".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
         assert!(store
             .authenticate(&AuthenticateRequest {
                 name: "u1".into(),
@@ -3447,7 +3451,7 @@ mod tests {
                 password: "plaintext".into(),
             })
             .unwrap();
-        let user = store.users.get("u").unwrap();
+        let user = store.auth_user("u").unwrap();
         // bcrypt hashes start with "$2" and are never equal to the original.
         assert_ne!(user.password, "plaintext");
         assert!(user.password.starts_with('$'));
@@ -3462,7 +3466,7 @@ mod tests {
                 password: "correct".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
 
         assert!(store
             .authenticate(&AuthenticateRequest {
@@ -3494,9 +3498,9 @@ mod tests {
                 password: "p".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
         let err = store.check_auth_token(None, b"k", PermType::Read);
-        assert!(matches!(err, Err(EtcdError::InvalidToken)));
+        assert!(matches!(err, Err(EtcdError::UserEmpty)));
     }
 
     #[test]
@@ -3508,7 +3512,7 @@ mod tests {
                 password: "pass".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
         let auth = store
             .authenticate(&AuthenticateRequest {
                 name: "root".into(),
@@ -3536,7 +3540,7 @@ mod tests {
                 password: "pw".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
 
         let auth = store
             .authenticate(&AuthenticateRequest {
@@ -3585,7 +3589,7 @@ mod tests {
                 role: "write_role".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
 
         let auth = store
             .authenticate(&AuthenticateRequest {
@@ -4001,7 +4005,7 @@ mod tests {
                 role: "readonly".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
 
         // Authenticate
         let resp = store
@@ -4012,15 +4016,12 @@ mod tests {
             .unwrap();
         let token = &resp.token;
 
-        // Put data first (as root bypass since no root user — disable auth for this)
-        store.auth_disable().unwrap();
         store.put(&PutRequest {
             key: "/public/key".into(),
             value: "v".into(),
             lease: None,
             prev_kv: false,
         });
-        store.auth_enable().unwrap();
 
         // Read /public/key should work
         let check = store.check_auth_token(Some(token), b"/public/key", PermType::Read);
@@ -7069,7 +7070,7 @@ mod tests {
                 password: "p1".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
         let t1 = store
             .authenticate(&AuthenticateRequest {
                 name: "u".into(),
@@ -7078,9 +7079,10 @@ mod tests {
             .unwrap()
             .token;
         store.auth_disable().unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
         let denied = store.check_auth_token(Some(&t1), b"k", PermType::Write);
-        assert!(matches!(denied, Err(EtcdError::PermissionDenied)));
+        // `tokenSimple.disable` in simple_token.go ends every token.
+        assert!(matches!(denied, Err(EtcdError::InvalidToken)));
     }
 
     #[test]
@@ -7137,7 +7139,7 @@ mod tests {
             key: "k".into(),
             range_end: None,
         });
-        assert!(matches!(res, Err(EtcdError::PermissionAlreadyGranted)));
+        assert!(matches!(res, Err(EtcdError::PermissionNotGranted)));
     }
 
     #[test]
@@ -7203,7 +7205,7 @@ mod tests {
                 role: "rw_role".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
         let auth = store
             .authenticate(&AuthenticateRequest {
                 name: "rw".into(),
@@ -7227,7 +7229,7 @@ mod tests {
                 password: "old".into(),
             })
             .unwrap();
-        store.auth_enable().unwrap();
+        enable_auth(&store);
         store
             .user_change_password(&AuthUserChangePasswordRequest {
                 name: "u".into(),

@@ -215,7 +215,8 @@ mod tests {
 
     #[test]
     fn test_permission_matches_prefix_with_zero_byte() {
-        // cite: etcd v3.6.10 (range_end == "\0" → prefix)
+        // cite: etcd v3.6.10 range_perm_cache.go rule b3: a range_end of "\0"
+        // is no end, so the keys with the prefix are in the range.
         let tenant_id = "rb-004";
         let perm = Permission {
             perm_type: PermType::Readwrite,
@@ -307,7 +308,8 @@ mod tests {
             "data-r",
             PermType::Read,
             dt(tenant_id, "data/"),
-            Some("\0".into()),
+            // The end of the prefix; "\0" is no end (range_perm_cache.go b3).
+            Some(dt(tenant_id, "data0")),
         )
         .unwrap();
         store

@@ -11,7 +11,7 @@
 //! `api/v3rpc/rpctypes/error.go`, and `runtime/errors.go` of grpc-gateway v2.
 
 use crate::b64;
-use crate::routes::create_router;
+use crate::routes::{create_router, decisions, Rule};
 use crate::store::KvStore;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
@@ -1311,4 +1311,114 @@ async fn a_folder_without_users_keeps_its_format() {
     ok(server.put(NOBODY, "k").await);
     ok(server.admin(NOBODY, "enable", json!({})).await);
     ok(server.put(&server.root().await, "k").await);
+}
+
+// ── Tokens ────────────────────────────────────────────────────────────────
+
+/// `simpleTokenTTLKeeper` in simple_token.go: use renews a token, time ends it.
+#[tokio::test]
+async fn a_token_lives_as_long_as_it_is_used() {
+    let server = Server::guarded().await;
+    server.0.set_auth_token_ttl(Duration::from_millis(600));
+    let (used, unused) = (server.root().await, server.root().await);
+    for _ in 0..6 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        ok(server.put(&used, "k").await);
+    }
+    refused(server.put(&unused, "k").await, BAD_TOKEN);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    refused(server.put(&used, "k").await, BAD_TOKEN);
+}
+
+// ── Every route ───────────────────────────────────────────────────────────
+
+/// A request that needs a permission which only root has, for each route that
+/// decides by the request.
+fn request_for_root(path: &str) -> Value {
+    let secret = keys("secret", "");
+    match path {
+        "v3/kv/range" | "v3/kv/deleterange" | "v3/kv/put" | "v3/watch" => secret,
+        "v3/kv/txn" => json!({"compare": [secret]}),
+        "v3/watch/stream" | "v3/lease/leases" => json!({}),
+        "v3/lease/revoke" | "v3/lease/keepalive" | "v3/lease/timetolive" => {
+            json!({"ID": 7, "keys": true})
+        }
+        "v3/auth/user/get" => json!({"name": "root"}),
+        "v3/auth/role/get" => json!({"role": "root"}),
+        "v3/maintenance/alarm" => json!({"action": "Activate"}),
+        _ => panic!("{path} decides by the request: which one is for root only?"),
+    }
+}
+
+/// Each route has a rule, and the server keeps to it.
+#[tokio::test]
+async fn every_route_has_a_decision_and_keeps_to_it() {
+    let source = include_str!("routes.rs");
+    let (source, _) = source.split_once("#[cfg(test)]").unwrap();
+    assert_eq!(
+        source.matches(".route(").count(),
+        1,
+        "routes come from the table"
+    );
+    let table = include_str!("../AUTH.md");
+    let decisions = decisions();
+    assert!(decisions.len() > 40);
+
+    for (method, path, rule) in decisions {
+        let row = format!("| `{method} {path}` | {rule} |");
+        assert!(table.contains(&row), "AUTH.md has no row {row}");
+        let path = path.strip_prefix("/api/etcd/").unwrap();
+
+        let server = Server::guarded().await;
+        let (root, foo) = (server.root().await, server.foo().await);
+        let lease = json!({"TTL": 90, "ID": 7});
+        ok(server.post(&root, "lease/grant", lease).await);
+        ok(server.put_with_lease(&root, "secret", 7).await);
+
+        let body = match rule {
+            Rule::Request => request_for_root(path),
+            _ => json!({}),
+        };
+        let call = |token: &str| {
+            let request = Request::builder()
+                .method(&method)
+                .uri(format!("/api/etcd/{path}"))
+                .header("content-type", "application/json");
+            let request = match token {
+                NOBODY => request,
+                token => request.header("Authorization", token),
+            };
+            let request = request.body(Body::from(body.to_string())).unwrap();
+            let app = create_router(server.0.clone());
+            async move {
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                // What is no refusal may be a stream without an end.
+                if status == StatusCode::OK {
+                    return (status, Value::Null);
+                }
+                let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                (status, serde_json::from_slice(&bytes).unwrap_or_default())
+            }
+        };
+        let passes = |(_, body): Answer| {
+            let message = body["message"].as_str().unwrap_or_default();
+            for refusal in [USER_EMPTY, BAD_TOKEN, DENIED] {
+                assert_ne!(message, refusal.2, "{path}");
+            }
+        };
+        println!("{path}");
+        if rule == Rule::Open {
+            passes(call(NOBODY).await);
+            passes(call("x").await);
+            continue;
+        }
+        refused(call(NOBODY).await, USER_EMPTY);
+        refused(call("x").await, BAD_TOKEN);
+        match rule {
+            Rule::SignedIn => passes(call(&foo).await),
+            _ => refused(call(&foo).await, DENIED),
+        }
+        passes(call(&root).await);
+    }
 }
