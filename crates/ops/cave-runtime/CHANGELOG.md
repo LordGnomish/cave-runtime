@@ -9,9 +9,21 @@ the runtime hits `v1.0`.
 
 - A cluster has the last value of every key of its etcd after a restart, after a
   `kill -9` as well. Before, a restart could bring an older value of a key back,
-  or a key that was deleted. There is nothing to do for an update: the first
-  start goes through the whole log once, and the last values are there again.
-  More is in `docs/runbook/04-kubernetes-infrastructure.md`, section 4.13.
+  or a key that was deleted. **Make a copy of the data folder before the first
+  start of this version.** That start goes through the whole log once, and the last
+  values are there again. More is in
+  `docs/runbook/04-kubernetes-infrastructure.md`, section 4.13.
+  - The log of an older version can have a part of a record in its middle, after a
+    full disk or a power cut, and it can lack changes that the snapshot has. The
+    first start leaves the one out and takes the others from the snapshot, for
+    etcd and for the apiserver. If a key is different afterwards from what it was
+    in the snapshot, that stays as `snapshot.bin.kept-1` or
+    `snapshot.json.kept-1`, and a line names it.
+  - What a start cuts off the end of a log stays as `wal.log.cut-1`.
+  - The log of etcd gets the changes of a moment with more than 4096 of them, or
+    with a full disk, afterwards. If somebody empties it while the server runs, it
+    goes on and gets every key. Before, it was filled with zeros, and what came
+    behind them could not be read.
   - The revisions and versions of the keys go on where they were. They began
     anew at every start, and they decided what was repeated from the log.
   - 2379 answers a change when it is on the disk, and with a 500 that says so if
