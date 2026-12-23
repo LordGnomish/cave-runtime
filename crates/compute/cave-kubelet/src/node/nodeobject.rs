@@ -332,10 +332,15 @@ impl NodeObject {
         let seconds = self.pods.shared().parts.config.lease_seconds.max(4);
         let period = Duration::from_secs(seconds as u64) / 4;
         loop {
-            if let Err(why) = self.renew(seconds).await {
-                tracing::warn!("the lease of this node is not renewed: {why}");
-            }
-            tokio::time::sleep(period).await;
+            let pause = match self.renew(seconds).await {
+                Ok(()) => period,
+                Err(why) => {
+                    tracing::warn!("the lease of this node is not renewed: {why}");
+                    // At the start the node itself is not there yet.
+                    Duration::from_secs(1)
+                }
+            };
+            tokio::time::sleep(pause).await;
         }
     }
 

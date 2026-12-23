@@ -8,6 +8,7 @@
 //! container. So the containers of a pod start one after the other, and
 //! nothing is started twice.
 
+use super::logs::{self, Wanted};
 use super::pods::Shared;
 use super::probing::Target;
 use super::record::Record;
@@ -21,7 +22,6 @@ use super::steps::{self, find, probe_spec, Site, Start, Stop};
 use super::writer::Writer;
 use super::{record, request};
 use crate::probe::{ProbeKind, ProbeOutcome, ProbeResult, ProbeSpec, ProbeWorkerState};
-use cave_cri::log_v2::{self, LogOptions};
 use chrono::{DateTime, Duration, Utc};
 use k8s_openapi::api::core::v1::{Container, Pod, Probe};
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,7 +39,7 @@ const LONGEST_RETRY: i64 = 60;
 /// The most of a last word that is shown, and of a log that stands in for it.
 const MAX_MESSAGE: usize = 4096;
 const MAX_LOG_MESSAGE: usize = 2048;
-const MAX_LOG_LINES: usize = 80;
+const MAX_LOG_LINES: u64 = 80;
 
 /// What a worker hears.
 pub enum Message {
@@ -141,6 +141,9 @@ pub struct Worker {
     probes: BTreeMap<(Uuid, ProbeKind), Watched>,
     /// Containers that are being stopped while the pod goes on.
     stopping: BTreeMap<Uuid, JoinHandle<()>>,
+    /// Containers that were to be removed. Whether they are is made sure of
+    /// at the end.
+    old: Vec<Uuid>,
     /// Everything else that was started for the pod.
     helpers: tokio::task::JoinSet<()>,
     /// What was written down last.
@@ -202,6 +205,7 @@ impl Worker {
             gives_all: false,
             probes: BTreeMap::new(),
             stopping: BTreeMap::new(),
+            old: Vec::new(),
             helpers: Default::default(),
             written: Vec::new(),
             refresh_at: now + sync,
@@ -579,6 +583,7 @@ impl Worker {
                 };
                 self.set_state(name, id, InstanceState::Ended(end));
                 // It waits to be started, and nobody will.
+                self.old.push(id);
                 let site = self.site.clone();
                 self.helpers.spawn(async move {
                     let runtime = &site.shared.parts.runtime;
@@ -723,13 +728,20 @@ impl Worker {
             return None;
         }
         let log = request::log_file(config, &self.site.pod, name, attempt);
-        let options = LogOptions {
-            tail_lines: Some(MAX_LOG_LINES),
+        let wanted = Wanted {
+            tail: Some(MAX_LOG_LINES),
             ..Default::default()
         };
-        let entries = log_v2::read_logs(&log, &options).ok()?;
-        let lines = log_v2::stitch_partials(entries).into_iter();
-        let text = lines.map(|line| line.message + "\n").collect::<String>();
+        // Only the end is shown, so only so much is kept.
+        let mut text = Vec::new();
+        let mut keep = |piece: Vec<u8>| {
+            text.extend(piece);
+            let old = text.len().saturating_sub(MAX_LOG_MESSAGE);
+            text.drain(..old);
+            true
+        };
+        logs::read(&log, &wanted, &|| true, &mut keep).ok()?;
+        let text = String::from_utf8_lossy(&text).into_owned();
         let skip = text.len().saturating_sub(MAX_LOG_MESSAGE);
         let skip = (skip..text.len()).find(|at| text.is_char_boundary(*at));
         Some(text[skip.unwrap_or(0)..].to_string())
@@ -764,6 +776,7 @@ impl Worker {
 
     fn remove(&mut self, old: Vec<Instance>) {
         for instance in old {
+            self.old.push(instance.id);
             let site = self.site.clone();
             self.helpers.spawn(async move {
                 if let Err(why) = site.shared.parts.runtime.remove(instance.id).await {
@@ -1070,7 +1083,9 @@ impl Worker {
             watched.task.abort();
         }
         let all = self.state.containers.values().flat_map(|c| &c.instances);
-        let containers = all.map(|instance| instance.id).collect();
+        let mut containers: Vec<Uuid> = all.map(|instance| instance.id).collect();
+        // A pod can live for years, and long ago is long done.
+        containers.extend(self.old.iter().rev().take(20));
         self.gives_all = self.delete;
         let sandbox = self.state.sandbox;
         let work = steps::give_back(self.site.clone(), sandbox, containers, self.delete);

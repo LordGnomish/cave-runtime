@@ -55,6 +55,8 @@ pub struct ServerConfig {
 const YES: Duration = Duration::from_secs(120);
 const NO: Duration = Duration::from_secs(10);
 const HANDSHAKE: Duration = Duration::from_secs(10);
+/// How long a connection may wait for its next request.
+const SILENCE: Duration = Duration::from_secs(60);
 /// Connections at the same time, and logs that are read.
 const CONNECTIONS: usize = 1000;
 const LOGS: usize = 256;
@@ -184,10 +186,13 @@ pub async fn serve(open: Open, client: Client, pods: Arc<Pods>, stop: Cancellati
             let service = hyper_util::service::TowerToHyperService::new(service);
             let io = hyper_util::rt::TokioIo::new(stream);
             let executor = hyper_util::rt::TokioExecutor::new();
-            hyper_util::server::conn::auto::Builder::new(executor)
-                .serve_connection(io, service)
-                .await
-                .ok();
+            let mut builder = hyper_util::server::conn::auto::Builder::new(executor);
+            // Whoever says nothing does not keep a place.
+            let timer = hyper_util::rt::TokioTimer::new;
+            builder.http1().timer(timer()).header_read_timeout(SILENCE);
+            let mut http2 = builder.http2();
+            http2.timer(timer()).keep_alive_interval(SILENCE);
+            builder.serve_connection(io, service).await.ok();
         });
     }
 }

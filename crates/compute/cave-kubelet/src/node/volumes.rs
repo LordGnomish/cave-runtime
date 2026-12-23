@@ -116,8 +116,18 @@ impl Volumes {
     /// Bring all volumes of `pod` to what they should be now. It can be
     /// called again at any time, and is, to update what is mounted.
     pub async fn prepare(&self, pod: &Pod, around: &Surroundings) -> Result<(), String> {
+        let turn = self.turn(uid(pod)).await;
+        self.prepare_in(turn, pod, around).await
+    }
+
+    async fn prepare_in(
+        &self,
+        turn: OwnedMutexGuard<()>,
+        pod: &Pod,
+        around: &Surroundings,
+    ) -> Result<(), String> {
         // The work on the files keeps its turn if the caller goes away.
-        let turn = Arc::new(self.turn(uid(pod)).await);
+        let turn = Arc::new(turn);
         for volume in volumes(pod) {
             let done = self.volume(pod, volume, around, turn.clone()).await;
             done.map_err(|why| format!("volume {:?}: {why}", volume.name))?;
@@ -128,10 +138,11 @@ impl Volumes {
     /// [`prepare`](Self::prepare) for a pod that runs. If its folder is gone
     /// it has ended, and nothing is made.
     pub async fn refresh(&self, pod: &Pod, around: &Surroundings) -> Result<(), String> {
+        let turn = self.turn(uid(pod)).await;
         if !self.folder(uid(pod)).join("volumes").exists() {
             return Ok(());
         }
-        self.prepare(pod, around).await
+        self.prepare_in(turn, pod, around).await
     }
 
     async fn volume(
