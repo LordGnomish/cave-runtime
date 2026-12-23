@@ -112,10 +112,15 @@ impl PodsNetwork {
         Ok(())
     }
 
-    /// Returns when the network is open.
-    pub async fn opened(&self) {
+    /// The network, when it is open.
+    pub async fn opened(&self) -> NodeNetwork {
         let mut is_open = self.is_open.subscribe();
-        is_open.wait_for(|is_open| *is_open).await.ok();
+        loop {
+            is_open.wait_for(|is_open| *is_open).await.ok();
+            if let Some(network) = self.network.read().await.as_ref() {
+                return network.clone();
+            }
+        }
     }
 
     /// The ranges of the pods of this node: what the cluster says, or else
@@ -165,7 +170,7 @@ impl PodsNetwork {
 }
 
 /// The ranges the cluster has given to a node.
-fn ranges_of(node: &Node) -> Result<Vec<IpNet>, String> {
+pub(super) fn ranges_of(node: &Node) -> Result<Vec<IpNet>, String> {
     let spec = node.spec.as_ref();
     let all = spec.and_then(|spec| spec.pod_cidrs.clone()).or_else(|| {
         let one = spec?.pod_cidr.clone()?;

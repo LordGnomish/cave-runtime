@@ -2,10 +2,10 @@
 // Copyright 2026 Cave Runtime contributors
 //! Who the parts of this program are at the apiserver.
 //!
-//! They have one certificate, which is made at each start and only in memory,
-//! and it may do everything. The apiserver of this repository has no rights
-//! for a kubelet yet (a node may change its own Node and nothing else) and no
-//! roles for the controllers. All of them are in this program, which has the
+//! Each has a certificate with a name of its own, which is made at each start
+//! and only in memory. All of them may do everything: the apiserver has no
+//! rights for a kubelet yet (a node may change its own Node and nothing else)
+//! and no roles for the others. They are all in this program, which has the
 //! key of the authority.
 
 use crate::cluster;
@@ -16,14 +16,12 @@ use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::{Client, Config};
 use rcgen::KeyPair;
 
-const NAME: &str = "system:cave-runtime";
-
-/// A client that asks the apiserver of `cluster` at `address`.
-pub fn client(cluster: &ClusterRuntime, address: &str) -> Result<Client> {
+/// A client that asks the apiserver of `cluster` at `address` as `user`.
+pub fn client(cluster: &ClusterRuntime, address: &str, user: &str) -> Result<Client> {
     let authority = &cluster.authority.pem;
     let (ca, ca_key) = cluster::signing_authority(&cluster.data_dir, authority)?;
     let key = KeyPair::generate().map_err(|e| anyhow!("a key: {e}"))?;
-    let mut certificate = cluster::client_certificate(NAME, MASTERS);
+    let mut certificate = cluster::client_certificate(user, MASTERS);
     // It ends with the program, which can run longer than a year.
     certificate.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(3650);
     let certificate = certificate.signed_by(&key, &ca, &ca_key);

@@ -120,6 +120,15 @@ struct NodeOptions {
         default_value = "10.42.0.0/24"
     )]
     pod_cidr: ipnet::IpNet,
+    /// The addresses of the pods of all nodes together.
+    #[arg(
+        long,
+        global = true,
+        env = "CAVE_CLUSTER_CIDR",
+        value_name = "RANGE",
+        default_value = "10.42.0.0/16"
+    )]
+    cluster_cidr: ipnet::IpNet,
 }
 
 fn default_address() -> IpAddr {
@@ -200,13 +209,36 @@ async fn main() -> anyhow::Result<()> {
     // Before the modules, because they need room there too.
     let files = temporary_files(&std::env::temp_dir())?;
     let data_folder = cli.data_dir.as_deref();
-    let local = Local::default();
+    let node = node_to_be(&cli.node, data_dir.as_deref())?;
+    let cluster = ClusterRuntime::load(data_folder)
+        .await
+        .context("the cluster does not start")?;
+    let mut local = Local::default();
+    if let Some(cluster) = &cluster {
+        // What is written on one port is there on the other.
+        local.objects = cluster.apiserver_store.clone();
+    }
     let app = modules(&signing_key, data_folder, files.path(), settings, &local).await;
-    serve(cli, app, local, signing_key, data_dir, dev_mode, files).await
+    let started = Started {
+        node,
+        cluster,
+        local,
+    };
+    serve(cli, app, started, signing_key, data_dir, dev_mode, files).await
+}
+
+/// What there is before the ports open.
+struct Started {
+    /// The name of this node, if it is to be one.
+    node: Option<String>,
+    cluster: Option<ClusterRuntime>,
+    local: Local,
 }
 
 /// What the parts of a node have in common with the routes.
 struct Local {
+    /// The objects of Kubernetes, those of the cluster if there is one.
+    objects: Arc<cave_apiserver::store::ResourceStore>,
     net: Arc<cave_net::dataplane::NetState>,
     kubelet: Arc<cave_kubelet::agent::KubeletState>,
     cri: Arc<cave_cri::routes::CriState>,
@@ -216,6 +248,7 @@ struct Local {
 impl Default for Local {
     fn default() -> Self {
         Self {
+            objects: cave_apiserver::new_state(),
             net: cave_net::new_state(),
             kubelet: cave_kubelet::new_state(),
             cri: cave_cri::new_state(),
@@ -299,7 +332,7 @@ async fn modules(
     let net_state = local.net.clone();
     let kubelet_state = local.kubelet.clone();
     let scheduler_state = cave_scheduler::new_state();
-    let apiserver_state = cave_apiserver::new_state();
+    let apiserver_state = local.objects.clone();
     let etcd_state = cave_etcd::new_state();
     let cri_state = local.cri.clone();
     let secrets_state = Arc::new(cave_secrets::SecretsState::default());
@@ -613,7 +646,7 @@ async fn modules(
 async fn serve(
     cli: Cli,
     app: Router,
-    local: Local,
+    started: Started,
     signing_key: SigningKey,
     data_dir: Option<std::path::PathBuf>,
     dev_mode: bool,
@@ -623,10 +656,11 @@ async fn serve(
     // 2379 for etcd and 6443 for the apiserver, with TLS. One that cannot open
     // them as they should be ends the program and says why: there is no way to
     // go on without the check who is there.
-    let node = node_to_be(&cli.node, data_dir.as_deref())?;
-    let cluster = ClusterRuntime::load(cli.data_dir.as_deref())
-        .await
-        .context("the cluster does not start")?;
+    let Started {
+        node,
+        cluster,
+        local,
+    } = started;
     let mut opened = None;
     match &cluster {
         Some(cluster) => {
@@ -676,8 +710,8 @@ async fn serve(
     let parts = match (node, &cluster, &opened) {
         (Some(name), Some(cluster), Some(ports)) => {
             info!(node = %name, "this computer runs pods");
-            let range = cli.node.pod_cidr;
-            Some(node::begin(&name, range, cluster, ports, &local)?)
+            let (range, all) = (cli.node.pod_cidr, cli.node.cluster_cidr);
+            Some(node::begin(&name, range, all, cluster, ports, &local)?)
         }
         _ => None,
     };

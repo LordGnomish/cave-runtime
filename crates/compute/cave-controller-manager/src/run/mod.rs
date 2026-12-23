@@ -83,6 +83,9 @@ pub struct ControllerManagerConfig {
     /// quotas are counted anew.
     pub discovery_period: Duration,
     pub quota_period: Duration,
+    /// `generic-garbage-collector` and `namespace-controller`, if the apiserver
+    /// does their work itself.
+    pub without: Vec<&'static str>,
 }
 
 impl Default for ControllerManagerConfig {
@@ -102,6 +105,7 @@ impl Default for ControllerManagerConfig {
             lost_node_grace: s(40),
             discovery_period: s(30),
             quota_period: s(300),
+            without: vec![],
         }
     }
 }
@@ -306,11 +310,7 @@ pub async fn run_as(
         .collect();
 
     // Each registers what it wants to know before anything is read.
-    let work: Vec<(&str, Work)> = vec![
-        (
-            "garbage collector",
-            gc::start(&own["generic-garbage-collector"]),
-        ),
+    let mut work: Vec<(&str, Work)> = vec![
         (
             "ReplicaSets",
             replicaset::start(&own["replicaset-controller"]),
@@ -328,7 +328,6 @@ pub async fn run_as(
             "endpoint slices",
             endpoints::start(&own["endpointslice-controller"]),
         ),
-        ("namespaces", namespace::start(&own["namespace-controller"])),
         (
             "DaemonSets",
             daemonset::start(&own["daemon-set-controller"]),
@@ -363,6 +362,15 @@ pub async fn run_as(
         ),
         ("quotas", quota::start(&own["resourcequota-controller"])),
     ];
+    let is_ours = |name| !ctx.config.without.contains(&name);
+    if is_ours("generic-garbage-collector") {
+        let gc = gc::start(&own["generic-garbage-collector"]);
+        work.push(("garbage collector", gc));
+    }
+    if is_ours("namespace-controller") {
+        let namespaces = namespace::start(&own["namespace-controller"]);
+        work.push(("namespaces", namespaces));
+    }
     ctx.s.follow(&client, &end);
     let ended = async {
         tokio::select! {
