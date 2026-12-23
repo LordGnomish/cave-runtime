@@ -27,8 +27,8 @@
 //! the same; the reason is in the log at the level `debug`.
 //!
 //! Where it is stricter than Kong: without `claims_to_verify`, `exp` and `nbf`
-//! are checked if the token has them (an empty list turns that off); a name
-//! other than the two in the list refuses every token; and a token whose
+//! are checked if the token has them (an empty list turns that off); and a
+//! token whose
 //! registered claims do not have their shape, or that has an `aud`, is
 //! refused (`UnverifiedClaims`). `ES512` is not supported.
 
@@ -56,8 +56,86 @@ const CONSUMER_USERNAME: &str = "x-consumer-username";
 const CREDENTIAL_IDENTIFIER: &str = "x-credential-identifier";
 const ANONYMOUS_CONSUMER: &str = "x-anonymous-consumer";
 
+/// Set in [`PluginCtx::ctx`] while the consumer is the one of `anonymous`.
+const IS_ANONYMOUS: &str = "is_anonymous";
+
 pub struct JwtPlugin {
     store: SharedStore,
+}
+
+/// The settings, with the defaults of Kong. What is not here, or has another
+/// shape, is refused: a rule that cannot be read is not one that is off.
+#[derive(Debug, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Settings {
+    header_names: Vec<String>,
+    uri_param_names: Vec<String>,
+    cookie_names: Vec<String>,
+    key_claim_name: String,
+    secret_is_base64: bool,
+    claims_to_verify: Option<Vec<TimeClaim>>,
+    maximum_expiration: f64,
+    run_on_preflight: bool,
+    anonymous: Option<String>,
+    realm: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TimeClaim {
+    Exp,
+    Nbf,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            header_names: vec!["authorization".into()],
+            uri_param_names: vec!["jwt".into()],
+            cookie_names: Vec::new(),
+            key_claim_name: "iss".into(),
+            secret_is_base64: false,
+            claims_to_verify: None,
+            maximum_expiration: 0.0,
+            run_on_preflight: true,
+            anonymous: None,
+            realm: None,
+        }
+    }
+}
+
+impl Settings {
+    /// 365 days, as in Kong.
+    const LONGEST_EXPIRATION: f64 = 31_536_000.0;
+
+    fn read(config: &Value) -> Result<Self, String> {
+        // A list would be taken for the fields in their order.
+        if !config.is_object() {
+            return Err("the settings are an object".into());
+        }
+        let settings = Self::deserialize(config).map_err(|e| e.to_string())?;
+        if settings.key_claim_name.is_empty() {
+            return Err("key_claim_name is empty".into());
+        }
+        if !(0.0..=Self::LONGEST_EXPIRATION).contains(&settings.maximum_expiration) {
+            return Err("maximum_expiration is between 0 and 31536000".into());
+        }
+        // It is written between quotes in a header.
+        let is_plain = |c: char| (c == ' ' || c.is_ascii_graphic()) && c != '"' && c != '\\';
+        if settings
+            .realm
+            .as_ref()
+            .is_some_and(|realm| !realm.chars().all(is_plain))
+        {
+            return Err("realm has a character that cannot be in the header".into());
+        }
+        Ok(settings)
+    }
+}
+
+/// Why `config` cannot be the settings of this plugin, if so.
+pub fn check_config(config: &Value) -> Result<(), String> {
+    Settings::read(config).map(|_| ())
 }
 
 /// A token that has passed every check, and who it belongs to.
@@ -98,40 +176,30 @@ pub enum Refusal {
     NotYetValid,
     #[error("`exp` is later than maximum_expiration allows")]
     LivesTooLong,
-    #[error("claims_to_verify has something else than `exp` and `nbf`")]
-    UnknownClaimToVerify,
+    #[error("the settings of the plugin cannot be read")]
+    Settings,
     #[error("the credential has no consumer")]
     NoConsumer,
 }
 
-/// The texts of a list in the configuration, or `default` if there is none.
-fn names<'a>(setting: &'a Value, default: &[&'a str]) -> Vec<&'a str> {
-    match setting.as_array() {
-        Some(list) => list.iter().filter_map(Value::as_str).collect(),
-        None => default.to_vec(),
-    }
-}
-
 /// Every token in the request, each once.
-fn tokens(ctx: &PluginCtx, config: &Value) -> BTreeSet<String> {
+fn tokens(ctx: &PluginCtx, settings: &Settings) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
 
-    let parameters = names(&config["uri_param_names"], &["jwt"]);
     for (name, value) in url::form_urlencoded::parse(ctx.query.as_bytes()) {
-        if parameters.contains(&name.as_ref()) {
+        if settings.uri_param_names.iter().any(|one| *one == name) {
             found.insert(value.into_owned());
         }
     }
 
-    let cookies = names(&config["cookie_names"], &[]);
     let header = ctx.headers.get("cookie").map_or("", String::as_str);
     for (name, value) in header.split(';').filter_map(|pair| pair.split_once('=')) {
-        if cookies.contains(&name.trim()) {
+        if settings.cookie_names.iter().any(|one| one == name.trim()) {
             found.insert(value.trim().to_owned());
         }
     }
 
-    for name in names(&config["header_names"], &["authorization"]) {
+    for name in &settings.header_names {
         // The names in `headers` are in lower case.
         let header = ctx.headers.get(&name.to_ascii_lowercase());
         let words = header.and_then(|value| value.trim().split_once(char::is_whitespace));
@@ -165,7 +233,7 @@ fn algorithm_of(credential: &JwtCredential) -> Algorithm {
 
 /// What a signature of this credential is checked with: the secret for HMAC,
 /// the public key for everything else, and never the one for the other.
-fn key_of(credential: &JwtCredential, secret_is_base64: bool) -> Option<DecodingKey> {
+pub(crate) fn key_of(credential: &JwtCredential, secret_is_base64: bool) -> Option<DecodingKey> {
     let secret = || credential.secret.as_deref();
     let public = || credential.rsa_public_key.as_deref().map(str::as_bytes);
     match algorithm_of(credential) {
@@ -195,28 +263,24 @@ fn key_of(credential: &JwtCredential, secret_is_base64: bool) -> Option<Decoding
 
 /// Whether the token is in its time. For the claims of a token whose signature
 /// has been checked.
-fn check_times(claims: &Map<String, Value>, config: &Value) -> Result<(), Refusal> {
-    let asked_for = config["claims_to_verify"].as_array();
-    let is_asked_for = |name: &str| asked_for.is_some_and(|list| list.iter().any(|v| v == name));
-    if asked_for.is_some_and(|list| list.iter().any(|v| v != "exp" && v != "nbf")) {
-        return Err(Refusal::UnknownClaimToVerify);
-    }
+fn check_times(claims: &Map<String, Value>, settings: &Settings) -> Result<(), Refusal> {
+    let asked_for = settings.claims_to_verify.as_deref();
+    let is_asked_for = |claim| asked_for.is_some_and(|list| list.contains(&claim));
     // `None` is a claim that is not looked at.
-    let time = |name: &'static str| match claims.get(name).and_then(Value::as_f64) {
-        None if is_asked_for(name) => Err(Refusal::MissingClaim(name)),
-        time => Ok(time.filter(|_| asked_for.is_none() || is_asked_for(name))),
+    let time = |claim, name: &'static str| match claims.get(name).and_then(Value::as_f64) {
+        None if is_asked_for(claim) => Err(Refusal::MissingClaim(name)),
+        time => Ok(time.filter(|_| asked_for.is_none() || is_asked_for(claim))),
     };
     let now = Utc::now().timestamp() as f64;
-    if time("exp")?.is_some_and(|exp| exp <= now) {
+    if time(TimeClaim::Exp, "exp")?.is_some_and(|exp| exp <= now) {
         return Err(Refusal::Expired);
     }
-    if time("nbf")?.is_some_and(|nbf| nbf > now) {
+    if time(TimeClaim::Nbf, "nbf")?.is_some_and(|nbf| nbf > now) {
         return Err(Refusal::NotYetValid);
     }
-    let longest = config["maximum_expiration"].as_f64().unwrap_or(0.0);
-    if longest > 0.0 {
+    if settings.maximum_expiration > 0.0 {
         let exp = claims.get("exp").and_then(Value::as_f64);
-        if exp.ok_or(Refusal::MissingClaim("exp"))? - now > longest {
+        if exp.ok_or(Refusal::MissingClaim("exp"))? - now > settings.maximum_expiration {
             return Err(Refusal::LivesTooLong);
         }
     }
@@ -231,7 +295,12 @@ impl JwtPlugin {
 
     /// Whose token the request has, if it has a good one.
     pub fn authenticate(&self, ctx: &PluginCtx, config: &Value) -> Result<Accepted, Refusal> {
-        let mut tokens = tokens(ctx, config).into_iter();
+        let settings = Settings::read(config).map_err(|_| Refusal::Settings)?;
+        self.check(ctx, &settings)
+    }
+
+    fn check(&self, ctx: &PluginCtx, settings: &Settings) -> Result<Accepted, Refusal> {
+        let mut tokens = tokens(ctx, settings).into_iter();
         let token = match (tokens.next(), tokens.next()) {
             (Some(token), None) => token,
             (None, _) => return Err(Refusal::NoToken),
@@ -249,7 +318,7 @@ impl JwtPlugin {
             .map_err(|_| Refusal::UnreadableClaims)?
             .claims
             .0;
-        let name = config["key_claim_name"].as_str().unwrap_or("iss");
+        let name = &settings.key_claim_name;
         let parameters = serde_json::to_value(&header).unwrap_or_default();
         let key = claims.get(name).or_else(|| parameters.get(name));
         let key = key
@@ -265,8 +334,7 @@ impl JwtPlugin {
         if header.alg != algorithm {
             return Err(Refusal::AnotherAlgorithm);
         }
-        let secret_is_base64 = config["secret_is_base64"].as_bool().unwrap_or(false);
-        let decoding_key = key_of(&credential, secret_is_base64).ok_or(Refusal::NoKey)?;
+        let decoding_key = key_of(&credential, settings.secret_is_base64).ok_or(Refusal::NoKey)?;
         let mut validation = Validation::new(algorithm);
         // The signature only. The claims are the ones that were read above.
         validation.required_spec_claims.clear();
@@ -275,7 +343,7 @@ impl JwtPlugin {
         validation.validate_aud = false;
         decode::<IgnoredAny>(&token, &decoding_key, &validation)
             .map_err(|_| Refusal::InvalidSignature)?;
-        check_times(&claims, config)?;
+        check_times(&claims, settings)?;
 
         let consumer = self
             .store
@@ -306,6 +374,10 @@ impl JwtPlugin {
         set(CREDENTIAL_IDENTIFIER, credential.map(str::to_owned));
         let anonymous = credential.is_none().then(|| "true".to_owned());
         set(ANONYMOUS_CONSUMER, anonymous);
+        ctx.ctx.remove(IS_ANONYMOUS);
+        if credential.is_none() {
+            ctx.ctx.insert(IS_ANONYMOUS.to_owned(), Value::Bool(true));
+        }
         ctx.consumer_id = Some(consumer.id);
         ctx.consumer_username = consumer.username.clone();
         let groups = self.store.groups_of_consumer(&consumer.id);
@@ -313,24 +385,23 @@ impl JwtPlugin {
     }
 }
 
-/// Takes away what the client says about the consumer.
+/// Takes away what the client says about the consumer, also where it is written
+/// with underscores: CGI and what follows it do not tell the two apart.
 fn remove_consumer_headers(ctx: &mut PluginCtx) {
-    for name in [
+    let names = [
         CONSUMER_ID,
         CONSUMER_CUSTOM_ID,
         CONSUMER_USERNAME,
         CREDENTIAL_IDENTIFIER,
         ANONYMOUS_CONSUMER,
-    ] {
-        ctx.headers.remove(name);
-    }
+    ];
+    ctx.headers
+        .retain(|name, _| !names.contains(&name.replace('_', "-").as_str()));
 }
 
-fn unauthorized(refusal: &Refusal, config: &Value) -> Response {
+fn unauthorized(refusal: &Refusal, realm: Option<&str>) -> Response {
     let mut challenge = "Bearer".to_owned();
-    // A realm that would end the quoted text is left out.
-    let realm = config["realm"].as_str();
-    if let Some(realm) = realm.filter(|realm| !realm.contains(['"', '\\'])) {
+    if let Some(realm) = realm {
         challenge += &format!(" realm=\"{realm}\"");
     }
     if *refusal != Refusal::NoToken {
@@ -352,21 +423,26 @@ impl GatewayPlugin for JwtPlugin {
     }
 
     async fn access(&self, ctx: &mut PluginCtx, config: &Value) -> PluginResult {
-        // Set by an instance of this plugin that has run before.
-        let authenticated = ctx.ctx.contains_key("jwt_token");
+        // By this plugin or by another one that has run before.
+        let authenticated = ctx.consumer_id.is_some() && !ctx.ctx.contains_key(IS_ANONYMOUS);
         if !authenticated {
             remove_consumer_headers(ctx);
         }
-        let on_preflight = config["run_on_preflight"].as_bool().unwrap_or(true);
-        if !on_preflight && ctx.method.eq_ignore_ascii_case("OPTIONS") {
+        let settings = match Settings::read(config) {
+            Ok(settings) => settings,
+            Err(reason) => {
+                tracing::error!(plugin = "jwt", route = ?ctx.route_id, %reason, "settings");
+                return PluginResult::Halt(unauthorized(&Refusal::Settings, None));
+            }
+        };
+        if !settings.run_on_preflight && ctx.method.eq_ignore_ascii_case("OPTIONS") {
             return PluginResult::Continue;
         }
-        let anonymous = config["anonymous"].as_str();
-        if anonymous.is_some() && authenticated {
+        if settings.anonymous.is_some() && authenticated {
             return PluginResult::Continue;
         }
 
-        let refusal = match self.authenticate(ctx, config) {
+        let refusal = match self.check(ctx, &settings) {
             Ok(accepted) => {
                 self.set_consumer(ctx, &accepted.consumer, Some(&accepted.key));
                 let algorithm = format!("{:?}", accepted.algorithm);
@@ -381,7 +457,7 @@ impl GatewayPlugin for JwtPlugin {
             }
             Err(refusal) => refusal,
         };
-        if let Some(name) = anonymous {
+        if let Some(name) = &settings.anonymous {
             if let Some(consumer) = self.store.get_consumer_by_id_or_name(name) {
                 self.set_consumer(ctx, &consumer, None);
                 return PluginResult::Continue;
@@ -389,7 +465,7 @@ impl GatewayPlugin for JwtPlugin {
             tracing::warn!(plugin = "jwt", "there is no consumer `{name}`");
         }
         tracing::debug!(plugin = "jwt", route = ?ctx.route_id, reason = %refusal, "refused");
-        PluginResult::Halt(unauthorized(&refusal, config))
+        PluginResult::Halt(unauthorized(&refusal, settings.realm.as_deref()))
     }
 }
 

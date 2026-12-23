@@ -13,10 +13,15 @@ the runtime hits `v1.0`.
   checked, and then the consumer is looked up. The service gets
   `X-Consumer-ID`, `X-Consumer-Username`, `X-Consumer-Custom-ID` and
   `X-Credential-Identifier` from the gateway alone, and the `acl` plugin the
-  groups of the consumer.
+  groups that the store has for the consumer.
 - New settings: `claims_to_verify`, `maximum_expiration`, `run_on_preflight`,
   `secret_is_base64`, `anonymous` (the id or name of a consumer) and `realm`.
   New algorithms: `PS256`, `PS384`, `PS512` and `EdDSA`.
+- The admin API refuses settings of the `jwt` plugin that it does not know or
+  that have another shape (400), a credential whose key another one has (409),
+  and one that can check nothing (400). Deleting a consumer deletes their `jwt`
+  credentials.
+- Plugins run in the order of Kong's priorities. `acl` comes after `jwt`.
 - What an operator sees: on a route with the plugin every request needs a
   token of a credential under `/admin/v1/consumers/<name>/jwt`, and a route
   whose consumers have none answers 401. The answer to every refusal is
