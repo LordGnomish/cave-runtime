@@ -88,26 +88,34 @@ pub static KINDS: &[Kind] = kinds! {
     "" "v1" "PersistentVolumeClaim" "persistentvolumeclaims" "persistentvolumeclaim" &["pvc"], NONE, [namespaced status], "io.k8s.api.core.v1.PersistentVolumeClaim";
     "" "v1" "PersistentVolume" "persistentvolumes" "persistentvolume" &["pv"], NONE, [status], "io.k8s.api.core.v1.PersistentVolume";
     "" "v1" "Pod" "pods" "pod" &["po"], ALL, [namespaced status generation], "io.k8s.api.core.v1.Pod";
+    "" "v1" "ReplicationController" "replicationcontrollers" "replicationcontroller" &["rc"], ALL, [namespaced status scale generation], "io.k8s.api.core.v1.ReplicationController";
     "" "v1" "ResourceQuota" "resourcequotas" "resourcequota" &["quota"], NONE, [namespaced status], "io.k8s.api.core.v1.ResourceQuota";
     "" "v1" "Secret" "secrets" "secret" NONE, NONE, [namespaced], "io.k8s.api.core.v1.Secret";
     "" "v1" "ServiceAccount" "serviceaccounts" "serviceaccount" &["sa"], NONE, [namespaced], "io.k8s.api.core.v1.ServiceAccount";
     "" "v1" "Service" "services" "service" &["svc"], ALL, [namespaced status], "io.k8s.api.core.v1.Service";
+    "apps" "v1" "ControllerRevision" "controllerrevisions" "controllerrevision" NONE, NONE, [namespaced], "io.k8s.api.apps.v1.ControllerRevision";
     "apps" "v1" "DaemonSet" "daemonsets" "daemonset" &["ds"], ALL, [namespaced status generation], "io.k8s.api.apps.v1.DaemonSet";
     "apps" "v1" "Deployment" "deployments" "deployment" &["deploy"], ALL, [namespaced status scale generation], "io.k8s.api.apps.v1.Deployment";
     "apps" "v1" "ReplicaSet" "replicasets" "replicaset" &["rs"], ALL, [namespaced status scale generation], "io.k8s.api.apps.v1.ReplicaSet";
     "apps" "v1" "StatefulSet" "statefulsets" "statefulset" &["sts"], ALL, [namespaced status scale generation], "io.k8s.api.apps.v1.StatefulSet";
+    "events.k8s.io" "v1" "Event" "events" "event" &["ev"], NONE, [namespaced], "io.k8s.api.events.v1.Event";
     "batch" "v1" "CronJob" "cronjobs" "cronjob" &["cj"], ALL, [namespaced status generation], "io.k8s.api.batch.v1.CronJob";
     "batch" "v1" "Job" "jobs" "job" NONE, ALL, [namespaced status generation], "io.k8s.api.batch.v1.Job";
     "networking.k8s.io" "v1" "Ingress" "ingresses" "ingress" &["ing"], NONE, [namespaced status generation], "io.k8s.api.networking.v1.Ingress";
     "networking.k8s.io" "v1" "NetworkPolicy" "networkpolicies" "networkpolicy" &["netpol"], NONE, [namespaced generation], "io.k8s.api.networking.v1.NetworkPolicy";
+    "policy" "v1" "PodDisruptionBudget" "poddisruptionbudgets" "poddisruptionbudget" &["pdb"], NONE, [namespaced status generation], "io.k8s.api.policy.v1.PodDisruptionBudget";
     "rbac.authorization.k8s.io" "v1" "ClusterRoleBinding" "clusterrolebindings" "clusterrolebinding" NONE, NONE, [], "io.k8s.api.rbac.v1.ClusterRoleBinding";
     "rbac.authorization.k8s.io" "v1" "ClusterRole" "clusterroles" "clusterrole" NONE, NONE, [], "io.k8s.api.rbac.v1.ClusterRole";
     "rbac.authorization.k8s.io" "v1" "RoleBinding" "rolebindings" "rolebinding" NONE, NONE, [namespaced], "io.k8s.api.rbac.v1.RoleBinding";
     "rbac.authorization.k8s.io" "v1" "Role" "roles" "role" NONE, NONE, [namespaced], "io.k8s.api.rbac.v1.Role";
+    "storage.k8s.io" "v1" "CSINode" "csinodes" "csinode" NONE, NONE, [], "io.k8s.api.storage.v1.CSINode";
     "storage.k8s.io" "v1" "StorageClass" "storageclasses" "storageclass" &["sc"], NONE, [], "io.k8s.api.storage.v1.StorageClass";
+    "coordination.k8s.io" "v1" "Lease" "leases" "lease" NONE, NONE, [namespaced], "io.k8s.api.coordination.v1.Lease";
+    "discovery.k8s.io" "v1" "EndpointSlice" "endpointslices" "endpointslice" NONE, NONE, [namespaced generation], "io.k8s.api.discovery.v1.EndpointSlice";
 };
 
-/// The kind with this name, as the JSON or as the store has it.
+/// The kind with this name, as the JSON or as the store has it. For an event
+/// it is the one of the core group, which is the one that is stored.
 pub fn by_kind(name: &str) -> Option<&'static Kind> {
     KINDS.iter().find(|k| k.kind == name || k.stored == name)
 }

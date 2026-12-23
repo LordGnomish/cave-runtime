@@ -198,14 +198,15 @@ evict("a pod without a budget", "free")
 R = f"{ns('more', APPS)}/controllerrevisions"
 OWNER = [{"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "db", "controller": True, "blockOwnerDeletion": True,
           "uid": "00000000-0000-4000-8000-000000000002"}]
-post("a revision", R, {"apiVersion": "apps/v1", "kind": "ControllerRevision", "metadata": {"name": "db-1",
-     "labels": {"app": "db"}, "ownerReferences": OWNER}, "revision": 1,
-     "data": {"spec": {"template": {"$patch": "replace", "spec": {"containers": [{"image": "a", "name": "c"}]}}}}})
+REVISION = {"apiVersion": "apps/v1", "kind": "ControllerRevision", "metadata": {"name": "db-1",
+            "labels": {"app": "db"}, "ownerReferences": OWNER}, "revision": 1,
+            "data": {"spec": {"template": {"$patch": "replace", "spec": {"containers": [{"image": "a", "name": "c"}]}}}}}
+post("a revision", R, REVISION)
 post("a revision of nobody", R, obj("apps/v1", "ControllerRevision", "alone", revision=0, data={}))
 post("a revision without data", R, obj("apps/v1", "ControllerRevision", "x", revision=1))
 post("a revision with other data", R, obj("apps/v1", "ControllerRevision", "x", revision=1, data=[1]))
 post("a revision below nothing", R, obj("apps/v1", "ControllerRevision", "x", revision=-1, data={}))
-patch("a revision gets another number", f"{R}/db-1", MERGE, {"revision": 3})
+put("a revision gets another number", f"{R}/db-1", {**REVISION, "revision": 3})
 patch("its data cannot change", f"{R}/db-1", MERGE, {"data": {"a": "b"}}, differs="the message has a Go struct")
 get("the revisions", R)
 get("the revisions as a table", R, accept=TABLE)

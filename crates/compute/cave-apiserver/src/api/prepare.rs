@@ -84,6 +84,7 @@ pub fn for_create(object: &mut Value, kind: &Kind, namespace: &str, now: DateTim
     } else {
         metadata.remove("namespace");
     }
+    drop_fields(object, kind);
     match kind.kind {
         "Pod" => {
             let class = qos_class(object);
@@ -113,6 +114,25 @@ pub fn for_create(object: &mut Value, kind: &Kind, namespace: &str, now: DateTim
             name_the_pods_of_a_job(object, &uid);
         }
         _ if kind.status => set(object, &["status"], None),
+        _ => {}
+    }
+}
+
+/// Takes away what an object cannot have here: the fields of a feature that
+/// Kubernetes 1.34 has switched off, and those that only older versions wrote.
+fn drop_fields(object: &mut Value, kind: &Kind) {
+    match kind.kind {
+        "Lease" => {
+            for field in ["strategy", "preferredHolder"] {
+                set(object, &["spec", field], None);
+            }
+        }
+        "EndpointSlice" => {
+            let endpoints = object.get_mut("endpoints").and_then(Value::as_array_mut);
+            for endpoint in endpoints.into_iter().flatten() {
+                set(endpoint, &["deprecatedTopology"], None);
+            }
+        }
         _ => {}
     }
 }
@@ -181,6 +201,7 @@ pub fn for_update(old: &Value, new: &mut Value, kind: &Kind) {
     if kind.status {
         set(new, &["status"], old.get("status").cloned());
     }
+    drop_fields(new, kind);
     match kind.kind {
         "DaemonSet" => {
             let path = [

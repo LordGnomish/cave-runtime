@@ -131,6 +131,14 @@ const PATHS: &[&str] = &[
     "/apis/rbac.authorization.k8s.io/v1",
     "/apis/storage.k8s.io",
     "/apis/storage.k8s.io/v1",
+    "/apis/coordination.k8s.io",
+    "/apis/coordination.k8s.io/v1",
+    "/apis/discovery.k8s.io",
+    "/apis/discovery.k8s.io/v1",
+    "/apis/events.k8s.io",
+    "/apis/events.k8s.io/v1",
+    "/apis/policy",
+    "/apis/policy/v1",
     "/openapi/v3",
     "/openapi/v3/api/v1",
     "/openapi/v3/apis/apps/v1",
@@ -138,6 +146,10 @@ const PATHS: &[&str] = &[
     "/openapi/v3/apis/networking.k8s.io/v1",
     "/openapi/v3/apis/rbac.authorization.k8s.io/v1",
     "/openapi/v3/apis/storage.k8s.io/v1",
+    "/openapi/v3/apis/coordination.k8s.io/v1",
+    "/openapi/v3/apis/discovery.k8s.io/v1",
+    "/openapi/v3/apis/events.k8s.io/v1",
+    "/openapi/v3/apis/policy/v1",
     "/api/apiserver/health",
     "/api/apiserver/parity",
     // Of the ports of a cluster, in cave-runtime.
@@ -191,7 +203,7 @@ const STATUS: &[&str] = &["status"];
 const AND_SCALE: &[&str] = &["status", "scale"];
 
 const RESOURCES: &[ResourcePath] = &[
-    of_the_cluster("", "namespaces", STATUS),
+    of_the_cluster("", "namespaces", &["status", "finalize"]),
     of_the_cluster("", "nodes", STATUS),
     of_the_cluster("", "persistentvolumes", STATUS),
     // This one is in cave-runtime, for the port of a cluster.
@@ -206,15 +218,22 @@ const RESOURCES: &[ResourcePath] = &[
     in_namespaces("", "persistentvolumeclaims", STATUS),
     in_namespaces("", "resourcequotas", STATUS),
     in_namespaces("", "limitranges", &[]),
+    in_namespaces("", "replicationcontrollers", AND_SCALE),
     in_namespaces("apps", "deployments", AND_SCALE),
     in_namespaces("apps", "statefulsets", AND_SCALE),
     in_namespaces("apps", "daemonsets", STATUS),
     in_namespaces("apps", "replicasets", AND_SCALE),
+    in_namespaces("apps", "controllerrevisions", &[]),
     in_namespaces("batch", "jobs", STATUS),
     in_namespaces("batch", "cronjobs", STATUS),
     in_namespaces("networking.k8s.io", "ingresses", STATUS),
     in_namespaces("networking.k8s.io", "networkpolicies", &[]),
     of_the_cluster("storage.k8s.io", "storageclasses", &[]),
+    of_the_cluster("storage.k8s.io", "csinodes", &[]),
+    in_namespaces("coordination.k8s.io", "leases", &[]),
+    in_namespaces("discovery.k8s.io", "endpointslices", &[]),
+    in_namespaces("events.k8s.io", "events", &[]),
+    in_namespaces("policy", "poddisruptionbudgets", STATUS),
     in_namespaces(RBAC, "roles", &[]),
     in_namespaces(RBAC, "rolebindings", &[]),
     of_the_cluster(RBAC, "clusterroles", &[]),
@@ -255,8 +274,8 @@ pub fn asked(method: &Method, uri: &Uri) -> Option<Asked> {
     };
     let (namespace, plural, parts) = match parts {
         // A namespace is in itself: what is bound in it can be about it.
-        // `status` below it is its own, and no resource in it.
-        ["namespaces", name] | ["namespaces", name, "status"] => {
+        // `status` and `finalize` below it are its own, and no resources in it.
+        ["namespaces", name] | ["namespaces", name, "status" | "finalize"] => {
             (Some(*name), "namespaces", &parts[1..])
         }
         ["namespaces", namespace, plural, parts @ ..] => (Some(*namespace), *plural, parts),

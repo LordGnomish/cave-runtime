@@ -56,7 +56,31 @@ fn columns(kind: &Kind) -> Vec<Column> {
             number("Ready"),
             AGE,
         ]),
+        "ReplicationController" => with_template(&[
+            NAME,
+            number("Desired"),
+            number("Current"),
+            number("Ready"),
+            AGE,
+        ]),
         "StatefulSet" => vec![NAME, column("Ready"), AGE, TEMPLATE[0], TEMPLATE[1]],
+        "Lease" => vec![NAME, column("Holder"), AGE],
+        "EndpointSlice" => vec![
+            NAME,
+            column("AddressType"),
+            column("Ports"),
+            column("Endpoints"),
+            AGE,
+        ],
+        "PodDisruptionBudget" => vec![
+            NAME,
+            column("Min Available"),
+            column("Max Unavailable"),
+            number("Allowed Disruptions"),
+            AGE,
+        ],
+        "ControllerRevision" => vec![NAME, column("Controller"), column("Revision"), AGE],
+        "CSINode" => vec![NAME, number("Drivers"), AGE],
         "DaemonSet" => with_template(&[
             NAME,
             number("Desired"),
@@ -344,6 +368,16 @@ fn cells(kind: &Kind, object: &Value, now: DateTime<Utc>) -> Vec<Value> {
             row.push(age.into());
             row.extend(template(&["spec"]));
         }
+        "ReplicationController" => {
+            row.extend([
+                int(object, &["spec", "replicas"]).into(),
+                status("replicas").into(),
+                status("readyReplicas").into(),
+                age.into(),
+            ]);
+            row.extend(template(&["spec"]).into_iter().take(2));
+            row.push(labels(object, &["spec", "selector"]).into());
+        }
         "StatefulSet" => {
             let ready = format!(
                 "{}/{}",
@@ -545,7 +579,59 @@ fn cells(kind: &Kind, object: &Value, now: DateTime<Utc>) -> Vec<Value> {
             ]);
         }
         "Role" | "ClusterRole" => row.push(text(object, &["metadata", "creationTimestamp"]).into()),
+        "Event" if kind.group == super::events::GROUP => {
+            let core = super::events::to_stored(object.clone(), kind);
+            return event(&core, now);
+        }
         "Event" => return event(object, now),
+        "Lease" => row.extend([spec("holderIdentity").into(), age.into()]),
+        "EndpointSlice" => {
+            let ports = items(object, &["ports"]).iter().map(|port| {
+                let number = port.get("port").filter(|port| !port.is_null());
+                number.map_or_else(|| text(port, &["name"]).to_string(), Value::to_string)
+            });
+            let addresses = items(object, &["endpoints"])
+                .iter()
+                .flat_map(|endpoint| items(endpoint, &["addresses"]))
+                .map(|address| address.as_str().unwrap_or_default().to_string());
+            row.extend([
+                text(object, &["addressType"]).into(),
+                first_three(ports.collect()).into(),
+                first_three(addresses.collect()).into(),
+                age.into(),
+            ]);
+        }
+        "PodDisruptionBudget" => {
+            let limit = |field: &str| match at(object, &["spec", field]) {
+                Some(Value::String(share)) => share.clone(),
+                Some(number) if !number.is_null() => number.to_string(),
+                _ => "N/A".into(),
+            };
+            row.extend([
+                limit("minAvailable").into(),
+                limit("maxUnavailable").into(),
+                status("disruptionsAllowed").into(),
+                age.into(),
+            ]);
+        }
+        "ControllerRevision" => {
+            let owner = items(object, &["metadata", "ownerReferences"])
+                .iter()
+                .find(|owner| owner["controller"] == true);
+            let owner = owner.map(|owner| {
+                let version = text(owner, &["apiVersion"]);
+                let group = version.split_once('/').map_or("", |(group, _)| group);
+                let kind = text(owner, &["kind"]).to_lowercase();
+                let kind = joined([kind.as_str(), group], ".");
+                format!("{kind}/{}", text(owner, &["name"]))
+            });
+            row.extend([
+                owner.unwrap_or_else(|| "<none>".into()).into(),
+                int(object, &["revision"]).into(),
+                age.into(),
+            ]);
+        }
+        "CSINode" => row.extend([items(object, &["spec", "drivers"]).len().into(), age.into()]),
         "ResourceQuota" => {
             let part = |limits: bool| {
                 let hard = entries(object, &["status", "hard"]);
@@ -629,6 +715,15 @@ fn endpoints(object: &Value) -> String {
         .collect();
     match all.len() {
         0 => "<none>".into(),
+        1..=3 => all.join(","),
+        more => format!("{} + {} more...", all[..3].join(","), more - 3),
+    }
+}
+
+/// The first three of a list, and how many more there are.
+fn first_three(all: Vec<String>) -> String {
+    match all.len() {
+        0 => "<unset>".into(),
         1..=3 => all.join(","),
         more => format!("{} + {} more...", all[..3].join(","), more - 3),
     }

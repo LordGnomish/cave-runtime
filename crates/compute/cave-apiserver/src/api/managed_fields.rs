@@ -256,6 +256,12 @@ fn updated(
     writer: Writer<'_>,
     mut entries: Vec<Entry>,
 ) -> Vec<Entry> {
+    if kind.kind == "Event" {
+        // What an entry of the other form of an event is about has other names
+        // here. Kubernetes forgets it, too.
+        let version = kind.api_version();
+        entries.retain(|entry| entry.api_version == version);
+    }
     let node = root(kind.object);
     let live = if live.is_null() {
         empty(kind)

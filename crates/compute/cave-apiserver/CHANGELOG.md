@@ -7,6 +7,10 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The kinds that the controllers, the scheduler and a kubelet ask for: Lease,
+  EndpointSlice, PodDisruptionBudget, ControllerRevision, ReplicationController,
+  CSINode, the events of `events.k8s.io`, and `namespaces/<name>/finalize`. An
+  eviction asks the disruption budget of the pod.
 - The server takes and returns the objects of Kubernetes 1.34, for the 26 kinds
   it has. A manifest that works there works here, and comes back with the
   names, the defaults and the forms Kubernetes gives it. Before, the fields had
