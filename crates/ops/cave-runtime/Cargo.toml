@@ -144,11 +144,15 @@ base64 = { workspace = true }
 axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", features = ["ring"] }
 rustls-pemfile = "2"
+# Reads the name and the groups in the certificate of a client. rcgen has it
+# in the tree already.
+x509-parser = "0.16"
+tower = { workspace = true }
 dashmap = "6"
 thiserror = "1"
 async-trait = { workspace = true }
 
 [dev-dependencies]
-tower = { workspace = true }
+tower = { workspace = true, features = ["util"] }
 http-body-util = "0.1"
 tempfile = "3"

@@ -16,7 +16,12 @@
 //! The transport choice is the same JSON-over-TLS reqwest client the
 //! rest of cave-cluster uses; on a 3-node single-host smoke this means
 //! https://127.0.0.1:6443/raft/rpc and friends.
+//!
+//! An RPC and a proposal come from a node of the control plane, which shows
+//! its certificate, and the number in an RPC is the one in that certificate
+//! ([`Peer`]).
 
+use crate::cluster_access::Peer;
 use crate::raft_core::{
     AppendEntriesArgs, AppendEntriesReply, LogEntry, LogIndex, NodeId, OutboundCtx,
     OutboundMessage, ProposeError, RaftCore, RequestVoteArgs, RequestVoteReply, Role, Term,
@@ -25,6 +30,7 @@ use crate::raft_transport::PeerRegistry;
 use anyhow::Result;
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -94,9 +100,18 @@ pub fn router(handle: RaftHandle) -> Router {
 }
 
 async fn handle_raft_rpc(
+    peer: Peer,
     State(handle): State<RaftHandle>,
     Json(rpc): Json<RaftRpc>,
-) -> Result<Json<RaftRpcReply>, (StatusCode, String)> {
+) -> Result<Json<RaftRpcReply>, Response> {
+    let from = match &rpc {
+        RaftRpc::RequestVote(args) => args.candidate_id,
+        RaftRpc::AppendEntries(args) => args.leader_id,
+    };
+    peer.speaks_for(from).map_err(IntoResponse::into_response)?;
+    let failed = |what, e: anyhow::Error| {
+        (StatusCode::INTERNAL_SERVER_ERROR, format!("{what}: {e}")).into_response()
+    };
     let now = Instant::now();
     let mut core = handle.core.lock().await;
     match rpc {
@@ -114,7 +129,7 @@ async fn handle_raft_rpc(
             handle.registry.note_heartbeat(args.candidate_id);
             let reply = core
                 .handle_request_vote(args, now)
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("vote: {e}")))?;
+                .map_err(|e| failed("vote", e))?;
             tracing::info!(
                 target: "cave_runtime::raft::rpc",
                 event = "rpc_out_vote_reply",
@@ -139,7 +154,7 @@ async fn handle_raft_rpc(
             handle.registry.note_heartbeat(args.leader_id);
             let reply = core
                 .handle_append_entries(args, now)
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("append: {e}")))?;
+                .map_err(|e| failed("append", e))?;
             Ok(Json(RaftRpcReply::AppendEntries(reply)))
         }
     }
@@ -162,6 +177,7 @@ async fn handle_leader_info(State(handle): State<RaftHandle>) -> Json<LeaderInfo
 }
 
 async fn handle_propose(
+    _: Peer,
     State(handle): State<RaftHandle>,
     Json(req): Json<ProposeRequest>,
 ) -> Result<Json<ProposeResponse>, (StatusCode, String)> {
@@ -191,28 +207,10 @@ async fn handle_propose(
 /// Driver task: ticks the core, fans outbound RPCs to peers, routes
 /// replies back. Runs forever (until the process exits). The host
 /// spawns one per process.
-pub async fn run_driver(handle: RaftHandle, ca_pem: String) -> Result<()> {
-    use anyhow::Context;
-    // Build an HTTP client pinned to the cluster CA (same shape as the
-    // legacy heartbeat path in raft_transport).
-    let pinned_cert = if ca_pem.is_empty() {
-        None
-    } else {
-        Some(
-            reqwest::Certificate::from_pem(ca_pem.as_bytes())
-                .context("parse pinned CA for raft driver client")?,
-        )
-    };
-    let mut builder = reqwest::Client::builder()
-        .danger_accept_invalid_hostnames(true)
-        .timeout(Duration::from_secs(2));
-    if let Some(c) = pinned_cert {
-        builder = builder.add_root_certificate(c);
-    } else {
-        builder = builder.danger_accept_invalid_certs(true);
-    }
-    let client = builder.build().context("build raft driver http client")?;
-
+///
+/// `client` shows the certificate of this node and checks that the other side
+/// is the host in the address of the peer (`cluster_tls::client`).
+pub async fn run_driver(handle: RaftHandle, client: reqwest::Client) -> Result<()> {
     let mut tick = tokio::time::interval(Duration::from_millis(50));
     tick.tick().await; // skip immediate first tick
     loop {
@@ -387,6 +385,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let handle = make_handle(1, vec![1, 2, 3], tmp.path());
         let resp = handle_raft_rpc(
+            Peer::number(2),
             State(handle.clone()),
             Json(RaftRpc::RequestVote(RequestVoteArgs {
                 term: 5,
@@ -425,7 +424,12 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let handle = make_handle(1, vec![1, 2, 3], tmp.path());
         let b64 = base64::engine::general_purpose::STANDARD.encode(b"x");
-        let resp = handle_propose(State(handle), Json(ProposeRequest { command_b64: b64 })).await;
+        let resp = handle_propose(
+            Peer::number(2),
+            State(handle),
+            Json(ProposeRequest { command_b64: b64 }),
+        )
+        .await;
         match resp {
             Err((status, body)) => {
                 assert_eq!(status, StatusCode::CONFLICT);
@@ -449,6 +453,7 @@ mod tests {
         }
         let b64 = base64::engine::general_purpose::STANDARD.encode(b"hello");
         let resp = handle_propose(
+            Peer::number(2),
             State(handle.clone()),
             Json(ProposeRequest { command_b64: b64 }),
         )

@@ -7,8 +7,11 @@
 //! namespaces. The actual control-plane processes are started by
 //! `cave-runtime serve` against the same data dir.
 
-use crate::{cluster_defaults, cluster_files};
+use crate::cluster_runtime::is_node_name;
+use crate::cluster_tls::Authority;
+use crate::{cluster_defaults, cluster_files, cluster_tls};
 use anyhow::{Context, Result, anyhow};
+use cave_apiserver::access::{PEERS, peer_user};
 use cave_auth::private_file;
 use clap::Subcommand;
 use rcgen::{
@@ -205,28 +208,20 @@ pub fn init(
     // validate in a multi-node setup (each peer must trust a common
     // root). When the flag is unset, behaviour is unchanged.
     let root_cn = format!("cave-runtime root CA ({})", cluster_name);
-    let (ca_cert_pem, ca_key_pem, ca_cert, ca_key) = if reuse_existing_ca
+    let (ca_cert_pem, ca_cert, ca_key) = if reuse_existing_ca
         && pki_dir.join("ca.crt").exists()
         && pki_dir.join("ca.key").exists()
     {
         let ca_cert_pem = fs::read_to_string(pki_dir.join("ca.crt"))
             .with_context(|| format!("read {}", pki_dir.join("ca.crt").display()))?;
-        let ca_key_pem = fs::read_to_string(pki_dir.join("ca.key"))
-            .with_context(|| format!("read {}", pki_dir.join("ca.key").display()))?;
-        let ca_key =
-            KeyPair::from_pem(&ca_key_pem).map_err(|e| anyhow!("parse existing ca.key: {e}"))?;
-        let params = CertificateParams::from_ca_cert_pem(&ca_cert_pem)
-            .map_err(|e| anyhow!("parse existing ca.crt: {e}"))?;
-        let ca_cert = params
-            .self_signed(&ca_key)
-            .map_err(|e| anyhow!("re-derive existing CA: {e}"))?;
+        let (ca_cert, ca_key) = signing_authority(data_dir, &ca_cert_pem)?;
         info!("cluster init: reusing existing CA from pki/ca.crt");
-        (ca_cert_pem, ca_key_pem, ca_cert, ca_key)
+        (ca_cert_pem, ca_cert, ca_key)
     } else {
-        let g = generate_root_ca(&root_cn)?;
-        fs::write(pki_dir.join("ca.crt"), &g.0)?;
-        write_secret(&pki_dir.join("ca.key"), &g.1)?;
-        g
+        let (ca_cert_pem, ca_key_pem, ca_cert, ca_key) = generate_root_ca(&root_cn)?;
+        fs::write(pki_dir.join("ca.crt"), &ca_cert_pem)?;
+        write_secret(&pki_dir.join("ca.key"), &ca_key_pem)?;
+        (ca_cert_pem, ca_cert, ca_key)
     };
 
     let advertise_host = advertise_address
@@ -240,6 +235,8 @@ pub fn init(
         fs::write(pki_dir.join(format!("{}.crt", component)), &leaf_cert)?;
         write_secret(&pki_dir.join(format!("{}.key", component)), &leaf_key)?;
     }
+
+    make_peer_certificate(data_dir, &ca_cert, &ca_key, node_id)?;
 
     let sa_key = KeyPair::generate().map_err(|e| anyhow!("sa keypair: {e}"))?;
     write_secret(&pki_dir.join("sa.key"), &sa_key.serialize_pem())?;
@@ -431,6 +428,105 @@ fn generate_leaf(
     Ok((cert.pem(), key.serialize_pem()))
 }
 
+/// The authority of the cluster in `folder` with its key, to sign with.
+/// `certificate` is `pki/ca.crt`.
+fn signing_authority(folder: &Path, certificate: &str) -> Result<(rcgen::Certificate, KeyPair)> {
+    let file = folder.join("pki/ca.key");
+    let key = fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
+    let key = KeyPair::from_pem(&key).map_err(|e| anyhow!("parse {}: {e}", file.display()))?;
+    let params = CertificateParams::from_ca_cert_pem(certificate)
+        .map_err(|e| anyhow!("parse existing ca.crt: {e}"))?;
+    let certificate = params
+        .self_signed(&key)
+        .map_err(|e| anyhow!("re-derive existing CA: {e}"))?;
+    Ok((certificate, key))
+}
+
+// ── The certificate of a node of the control plane ───────────────────────────
+
+/// How long before its end a node makes itself a new one, if it can.
+const PEER_MARGIN: StdDuration = StdDuration::from_secs(30 * 24 * 60 * 60);
+
+fn peer_files(folder: &Path) -> [PathBuf; 2] {
+    ["peer.crt", "peer.key"].map(|name| folder.join("pki").join(name))
+}
+
+/// Makes the certificate that node `number` of the control plane shows to the
+/// others, `pki/peer.crt`, with its key. It is for clients only, and says no
+/// more than which node this is. Returns both in PEM.
+fn make_peer_certificate(
+    folder: &Path,
+    ca_cert: &rcgen::Certificate,
+    ca_key: &KeyPair,
+    number: u64,
+) -> Result<String> {
+    let key = KeyPair::generate().map_err(|e| anyhow!("peer keypair: {e}"))?;
+    let certificate = client_certificate(&peer_user(number), PEERS)
+        .signed_by(&key, ca_cert, ca_key)
+        .map_err(|e| anyhow!("peer sign: {e}"))?;
+    let [certificate_file, key_file] = peer_files(folder);
+    let (certificate, key) = (certificate.pem(), key.serialize_pem());
+    write_secret(&key_file, &key)?;
+    fs::write(&certificate_file, &certificate)
+        .with_context(|| format!("write {}", certificate_file.display()))?;
+    Ok(certificate + &key)
+}
+
+/// A certificate for a client that is `user` in `group`, and nothing else.
+pub fn client_certificate(user: &str, group: &str) -> CertificateParams {
+    let mut params = CertificateParams::default();
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params.distinguished_name.push(DnType::CommonName, user);
+    params
+        .distinguished_name
+        .push(DnType::OrganizationName, group);
+    // The clock of the other side can be behind this one, as Kubernetes has it
+    // (`pkg/controller/certificates/signer/signer.go`, `backdate`).
+    params.not_before = OffsetDateTime::now_utc() - Duration::minutes(5);
+    params.not_after = OffsetDateTime::now_utc() + Duration::days(365);
+    params.is_ca = IsCa::ExplicitNoCa;
+    params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyEncipherment,
+    ];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    params
+}
+
+/// What node `number` talks to the other nodes of the control plane with: it
+/// shows them the certificate in `pki/peer.crt`.
+///
+/// If there is none that they would take for this node, because the cluster is
+/// from before there were any or because it is about to end, one is made. That
+/// takes `pki/ca.key`, which every node of the control plane has.
+pub fn client_for_peers(
+    folder: &Path,
+    authority: &Authority,
+    number: u64,
+) -> Result<reqwest::Client> {
+    let client = |pem: &str| {
+        let timeout = StdDuration::from_secs(2);
+        cluster_tls::client(&authority.pem, Some(pem), timeout)
+    };
+    let there = || {
+        let [certificate, key] = peer_files(folder).map(|file| fs::read_to_string(file).ok());
+        let pem = certificate? + &key?;
+        let who = authority.recognizes(&pem, PEER_MARGIN).ok()?;
+        // The client looks whether the key is the one of the certificate.
+        let fits = who.peer_number() == Some(number);
+        fits.then(|| client(&pem).ok()).flatten()
+    };
+    if let Some(client) = there() {
+        return Ok(client);
+    }
+    let made = signing_authority(folder, &authority.pem)
+        .and_then(|(certificate, key)| make_peer_certificate(folder, &certificate, &key, number))
+        .context("cannot make the certificate that this node shows to the others")?;
+    let [file, _] = peer_files(folder);
+    info!(file = %file.display(), number, "made the certificate of this node for the others");
+    client(&made)
+}
+
 pub fn render_kubeconfig(
     cluster_name: &str,
     advertise_address: &str,
@@ -471,10 +567,20 @@ pub async fn join(
     }
     cluster_files::close(data_dir)?;
     let resolved_node_name = if node_name.is_empty() {
-        hostname().unwrap_or_else(|| format!("cave-worker-{}", uuid::Uuid::new_v4().simple()))
+        // In lower case, as the kubelet has it (`pkg/util/node::GetHostname`).
+        hostname()
+            .map(|name| name.to_lowercase())
+            .unwrap_or_else(|| format!("cave-worker-{}", uuid::Uuid::new_v4().simple()))
     } else {
         node_name.to_string()
     };
+    // The master would refuse it, but the token would be with it by then.
+    if !is_node_name(&resolved_node_name) {
+        return Err(anyhow!(
+            "{resolved_node_name:?} cannot be the name of a node: it has to be a DNS name in \
+             lower case; name another one with --node-name"
+        ));
+    }
 
     let base = if master_address.starts_with("http://") || master_address.starts_with("https://") {
         master_address.to_string()
@@ -488,13 +594,10 @@ pub async fn join(
     let (ca_pem, pin_source) = resolve_master_ca(&base, ca_bundle, &cached_ca_path).await?;
     info!(source = pin_source, "master CA pinned");
 
-    let pinned_cert = reqwest::Certificate::from_pem(ca_pem.as_bytes())
-        .context("parse pinned master CA as reqwest::Certificate")?;
-    let client = reqwest::Client::builder()
-        .add_root_certificate(pinned_cert)
-        .danger_accept_invalid_hostnames(true) // self-signed leaf may not have a matching SAN for the operator's address
-        .timeout(StdDuration::from_secs(10))
-        .build()?;
+    // The token goes to the master and to nobody else: the other side has a
+    // certificate of this CA that names the host in the address, which is the
+    // one the master advertises.
+    let client = cluster_tls::client(&ca_pem, None, StdDuration::from_secs(10))?;
 
     // ── Step 2: bootstrap-token POST ─────────────────────────────────────
     let join_url = format!("{}/api/v1/bootstrap/join", base);
