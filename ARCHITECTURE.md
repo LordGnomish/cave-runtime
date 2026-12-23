@@ -78,20 +78,30 @@ An entry of `bypass_paths` that ends with a slash stands for everything below
 it, and any other for that one path.
 
 JWT tokens use HS256. Claims include `sub`, `email`, `roles`, `exp`. One key
-signs and checks all of them; every place in the code gets it from
+signs and checks all of them, the tokens of the realms in
+`cave_auth::keycloak` as well; every place in the code gets it from
 `cave_auth::signing_key::current()`. It is the value of `CAVE_JWT_SECRET` (at
 least 32 bytes, RFC 7518 section 3.2), or else the file `jwt.key` in the data
 folder, which the first start makes. The data folder is `--data-dir`,
-`$CAVE_DATA_DIR` or `$HOME/.cave`.
+`$CAVE_DATA_DIR` or `$HOME/.cave`. It has to belong to the user the server
+runs as, or to root, and a file with a secret has to be that user's own and
+closed to everybody else: `cave_auth::private_file` looks before the secret is
+in it.
 
 Who gets a token:
-- The administrator at the same computer: while the server runs it keeps
-  `local-admin.token` beside the key, with the role `platform_admin`, good for
-  an hour and renewed when half of that is over. `cavectl` finds it there and
-  sends it only to a loopback address.
+- The administrator at the same computer: while the server runs it keeps a
+  token with the role `platform_admin` beside the key. It is for one address
+  and one port, and the file is named for them:
+  `local-admin-127.0.0.1-8080.token`. There is one when the server listens on
+  a loopback address or on all addresses. The token is good for two minutes
+  and renewed when half of that is over, and the server takes the file away
+  when it ends by SIGINT or SIGTERM. `cavectl` sends it to that address and
+  that port only.
 - With `CAVE_DEV_MODE=true`, which is off by default, everyone:
   `POST /api/auth/token` signs a token for any name and any role without a
   password, and the sign-in page takes the two users that are shown on it.
+  In this mode the key is another one, made from the one above, so that what
+  it gives out does not count after a start without it.
 
 ## Module Pattern
 
