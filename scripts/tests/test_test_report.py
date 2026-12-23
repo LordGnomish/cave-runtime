@@ -16,7 +16,7 @@ AS_USER = """
      Running tests/containers.rs (target/debug/deps/containers-0123456789abcdef)
 
 running 3 tests
-LEFT OUT a_container_runs: it needs root
+LEFT OUT a_container_runs: it needs roottest only_for_users ... 
 pod_network: over_ipv6: left out: this kernel has no IPv6
 test over_ipv6 ... ok
 test a_container_runs ... ok
@@ -36,6 +36,8 @@ test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; fini
 """
 FAILED = """
      Running unittests src/lib.rs (target/debug/deps/cave_x-0123456789abcdef)
+test one::breaks ... FAILED
+one::breaks printed this, from itself in another namespace:
 test one::breaks ... FAILED
 test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 error: test failed, to rerun pass `-p cave-x --lib`
@@ -59,7 +61,7 @@ class Report(unittest.TestCase):
         result = self.report(AS_USER)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("1 passed, 0 failed, 2 left out, 1 ignored", result.stdout)
-        self.assertIn("a_container_runs: it needs root", result.stdout)
+        self.assertIn("a_container_runs: it needs root\n", result.stdout)
         self.assertIn("over_ipv6: this kernel has no IPv6", result.stdout)
         self.assertIn("impl pending: 1", result.stdout)
 
@@ -69,6 +71,21 @@ class Report(unittest.TestCase):
         self.assertIn("5 passed, 1 failed", result.stdout)
         self.assertIn("cave_x: one::breaks", result.stdout)
         self.assertIn("cargo test -p cave-x --lib", result.stdout)
+
+    def test_a_test_that_fails_because_it_is_left_out_is_counted_once(self):
+        text = FAILED.replace("test one::breaks", "pod_network: one::breaks: left out: no tool\ntest one::breaks", 1)
+        self.assertIn("5 passed, 1 failed, 0 left out", self.report(text).stdout)
+        # Some name the test without its variant.
+        text = text.replace("test one::breaks", "test one::breaks::ipv6")
+        self.assertIn("5 passed, 1 failed, 0 left out", self.report(text).stdout)
+
+    def test_a_result_that_another_line_has_cut_in_two_is_found(self):
+        cut = "test a_container_runs ... LEFT OUT only_for_users: it needs an ordinary user\nok\n"
+        text = AS_ROOT.replace("test a_container_runs ... ok\n", cut).replace("\nLEFT OUT", "\n", 1)
+        result = self.report(AS_USER.replace("over_ipv6", "a_container_runs"), text, options=["--none-left-out"])
+        self.assertEqual(result.returncode, 0, result.stdout)
+        text = FAILED.replace("one::breaks ... FAILED", "one::breaks ... LEFT OUT x: no tool\nFAILED")
+        self.assertIn("cave_x: one::breaks", self.report(text).stdout)
 
     def test_with_the_option_every_test_has_to_run_in_one_of_the_logs(self):
         option = ["--none-left-out"]

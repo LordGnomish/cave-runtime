@@ -27,13 +27,22 @@ def read(path):
     that run again what has failed."""
     results, left_out, again, program = [], {}, [], "?"
     counted = 0
+    # The harness writes `test <name> ... ` first and the result later, and what a
+    # test writes itself may come between the two.
+    waiting = None
     for line in path.read_text(errors="replace").splitlines():
+        if waiting and re.match(r"(ok|FAILED|ignored(, .*)?)$", line):
+            line = f"test {waiting} ... {line}"
+        if found := re.search(r"test (\S+) \.\.\. (?!(ok|FAILED|ignored(, .*)?)$)", line):
+            waiting = found[1]
         if found := re.match(r"\s+Running .*\(.*/(.+?)-[0-9a-f]{16}\)", line):
             program = found[1]
         elif found := re.match(r"\s+Doc-tests (\S+)", line):
             program = f"{found[1]} (documentation)"
         elif found := re.search(r"LEFT OUT (\S+): (.*)|^pod_network: (.+): left out: (.*)", line):
-            left_out[(program, found[1] or found[3])] = found[2] or found[4]
+            # The harness may write to the same line.
+            reason = re.sub(r"test \S+ \.\.\. $", "", found[2] or found[4])
+            left_out[(program, found[1] or found[3])] = reason
         elif found := re.match(r"test (.+) \.\.\. (FAILED|ignored)(?:, (.*))?$", line):
             results.append((program, found[1], found[2], found[3]))
         elif found := re.match(r"test (\S+) \.\.\. ok$", line):
@@ -56,6 +65,10 @@ def main():
     for log in options.logs:
         results, left_out, commands, counted = read(log)
         again += commands
+        broken = {(program, name) for program, name, result, _ in results if result == "FAILED"}
+        for program, name in list(left_out):
+            if any(p == program and (n == name or n.startswith(f"{name}::")) for p, n in broken):
+                del left_out[(program, name)]
         passed += counted - len(left_out)
         skipped.update(left_out)
         if not results:
@@ -67,6 +80,7 @@ def main():
                 ignored[reason or "no reason given"] += 1
             elif (program, name) not in left_out:
                 ran.add((program, name))
+    failed = sorted(set(failed))
     if options.none_left_out:
         skipped = {key: reason for key, reason in skipped.items() if key not in ran}
 
