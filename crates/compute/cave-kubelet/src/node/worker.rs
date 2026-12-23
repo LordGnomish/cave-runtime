@@ -336,6 +336,7 @@ impl Worker {
             if Some(one.id) == sandbox && one.ready {
                 self.sandbox = Some(one);
             } else if self.ending.is_none() {
+                self.end_those_in(one.id).await;
                 self.release(one.id).await;
             } else {
                 self.state.sandbox.get_or_insert(one.id);
@@ -374,6 +375,27 @@ impl Worker {
         for (name, id, since) in running {
             self.await_end(id);
             self.begin_probes(&name, id, since);
+        }
+    }
+
+    /// What still runs in a sandbox that is lost does not run beside what is
+    /// started in the next one.
+    async fn end_those_in(&mut self, sandbox: Uuid) {
+        let runtime = self.site.shared.parts.runtime.clone();
+        for (name, id, _) in self.running() {
+            let current = self.state.get(&name).and_then(|c| c.current());
+            if current.is_none_or(|instance| instance.sandbox != sandbox) {
+                continue;
+            }
+            if let Err(why) = runtime.stop(id, steps::LEAST_GRACE).await {
+                tracing::warn!(container = %name, "in a sandbox that is lost: {why}");
+            }
+            match runtime.state(id).await {
+                Ok(seen) if matches!(seen.phase, SeenPhase::Ended { .. }) => {
+                    self.note_end(&name, &seen);
+                }
+                _ => {}
+            }
         }
     }
 

@@ -134,6 +134,23 @@ impl PodSandbox {
         (!self.request.host_network).then(|| self.folder.join("ns/net"))
     }
 
+    /// Whether its files stand for namespaces. They are mounted, and mounts can
+    /// go while the computer runs.
+    fn is_mounted(&self) -> bool {
+        use nix::sys::statfs::{statfs, NSFS_MAGIC};
+        let PodNamespaces {
+            network,
+            ipc,
+            uts,
+            pid,
+            ..
+        } = self.namespaces();
+        [network, ipc, uts, pid].iter().all(|one| match one {
+            Namespace::At(file) => statfs(file).is_ok_and(|fs| fs.filesystem_type() == NSFS_MAGIC),
+            Namespace::Own | Namespace::Host => true,
+        })
+    }
+
     /// What a container of this pod has to be created with.
     pub fn namespaces(&self) -> PodNamespaces {
         let place = |host: bool, kind: &str| match host {
@@ -350,14 +367,16 @@ impl Inner {
 impl Record {
     fn look(self, folder: &Path, boot: &str) -> PodSandbox {
         let init_lives = self.init.is_none_or(|pid| is_init(pid, folder));
-        PodSandbox {
-            ready: self.boot == boot && init_lives,
+        let mut sandbox = PodSandbox {
+            ready: false,
             id: self.id,
             request: self.request,
             created_at: self.created_at,
             init: self.init,
             folder: folder.to_path_buf(),
-        }
+        };
+        sandbox.ready = self.boot == boot && init_lives && sandbox.is_mounted();
+        sandbox
     }
 }
 
