@@ -887,6 +887,19 @@ async fn alarms_are_seen_by_users_and_ended_by_root() {
     ok(server.post(&root, path, alarm("Deactivate")).await);
 }
 
+/// `authMaintenanceServer.Status`: how the server is, for everyone who has
+/// signed in.
+#[tokio::test]
+async fn the_status_is_for_users() {
+    let server = Server::guarded().await;
+    let foo = server.foo().await;
+    for (method, path) in [("GET", "status"), ("POST", "v3/maintenance/status")] {
+        let ask = |token| server.send(token, method, path, json!({}));
+        refused(ask(NOBODY).await, USER_EMPTY);
+        ok(ask(&foo).await);
+    }
+}
+
 /// `TestAuthMemberList`: the members are for everyone who has signed in.
 #[tokio::test]
 async fn members_are_listed_for_users_and_changed_by_root() {

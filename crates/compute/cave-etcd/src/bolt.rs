@@ -388,6 +388,9 @@ mod tests {
         let meta = |name: &str| found["meta"][name.as_bytes()].clone();
         assert_eq!(meta("finishedCompactRev"), keys[1]);
         assert_eq!(meta("consistent_index"), 5_u64.to_be_bytes());
+        let version = store.version().etcdcluster.into_bytes();
+        assert_eq!(meta("storageVersion"), version);
+        assert_eq!(found["cluster"][&b"clusterVersion"[..]], version);
         assert_eq!(found["auth"][&b"authEnabled"[..]], [0]);
         assert_eq!(found["members"].len(), 1);
     }

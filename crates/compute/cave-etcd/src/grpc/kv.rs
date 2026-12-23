@@ -7,6 +7,7 @@ use crate::auth::Caller;
 use crate::error::EtcdError;
 use crate::kv;
 use crate::pb::{self, kv_server::Kv};
+use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
 #[tonic::async_trait]
@@ -19,6 +20,12 @@ impl Kv for Server {
         let mut resp = self.store.read_as(&caller, |j| j.kv_range(&req), range)?;
         resp.header = self.header(resp.header);
         Ok(Response::new(resp))
+    }
+
+    type RangeStreamStream = ReceiverStream<Result<pb::RangeStreamResponse, Status>>;
+
+    async fn range_stream(&self, _: Request<pb::RangeRequest>) -> Answer<Self::RangeStreamStream> {
+        Err(Status::unimplemented(""))
     }
 
     async fn put(&self, req: Request<pb::PutRequest>) -> Answer<pb::PutResponse> {

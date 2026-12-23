@@ -5,7 +5,7 @@
 use super::*;
 use cave_etcd::models::Member;
 
-/// The numbers are those of etcd 3.6.10 after the same requests.
+/// The numbers are those of etcd after the same requests.
 #[tokio::test]
 async fn the_hash_of_the_keys_is_the_one_of_etcd() {
     let server = Server::new();
@@ -41,8 +41,12 @@ async fn the_status_is_that_of_a_leader_of_one() {
     let own = status.header.unwrap().member_id;
     assert_eq!((status.leader, revision(&status.header)), (own, 2));
     // Kubernetes looks at the version to know what it can ask for.
-    assert!(status.version.starts_with("3.6."));
-    assert_eq!(status.storage_version, "3.6.0");
+    // It is the release in the manifest, which is the only place that names it.
+    let release = status.version.strip_suffix("-cave").unwrap();
+    let pin = format!("[upstream]\norg        = \"etcd-io\"\nrepo       = \"etcd\"\nversion    = \"v{release}\"\n");
+    assert!(include_str!("../../parity.manifest.toml").contains(&pin));
+    let (series, _) = release.rsplit_once('.').unwrap();
+    assert_eq!(status.storage_version, format!("{series}.0"));
     assert!(status.db_size >= empty.db_size + 5000);
     assert!(status.db_size_in_use > 0 && status.raft_index > 0);
     assert_eq!(status.errors, [""; 0]);
@@ -126,9 +130,10 @@ async fn a_snapshot_comes_with_its_checksum() {
     let stream = server.maintenance().snapshot(pb::SnapshotRequest {}).await;
     let mut stream = ok(stream);
     let mut parts = Vec::new();
+    let status = ok(server.maintenance().status(pb::StatusRequest {}).await);
     while let Some(part) = stream.message().await.unwrap() {
         assert!(part.blob.len() <= 32 * 1024);
-        assert_eq!(part.version, "3.6.0");
+        assert_eq!(part.version, status.storage_version);
         parts.push(part);
     }
     let sum = parts.pop().unwrap();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The messages and services of `api/etcdserverpb/rpc.proto` in etcd v3.6.10
+// The messages and services of `api/etcdserverpb/rpc.proto`
 // (https://github.com/etcd-io/etcd, Copyright The etcd Authors), without the
 // comments and without the options for Go and for the HTTP gateway.
 
@@ -13,6 +13,7 @@ import "auth.proto";
 
 service KV {
   rpc Range(RangeRequest) returns (RangeResponse) {}
+  rpc RangeStream(RangeRequest) returns (stream RangeStreamResponse) {}
   rpc Put(PutRequest) returns (PutResponse) {}
   rpc DeleteRange(DeleteRangeRequest) returns (DeleteRangeResponse) {}
   rpc Txn(TxnRequest) returns (TxnResponse) {}
@@ -619,4 +620,8 @@ message AuthRoleGrantPermissionResponse {
 
 message AuthRoleRevokePermissionResponse {
   ResponseHeader header = 1;
+}
+
+message RangeStreamResponse {
+  RangeResponse range_response = 1;
 }

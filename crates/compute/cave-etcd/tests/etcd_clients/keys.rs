@@ -71,11 +71,20 @@ async fn a_range_can_be_limited_counted_and_sorted() {
     ] {
         let found = sorted(target, order, 0).await;
         assert_eq!(texts(&found.kvs), expected, "{target:?} {order:?}");
-        // The limit counts after the order.
+        // The limit counts after the order. If none is said, one key more than
+        // the limit is read and only those are sorted (`rangeLimit`).
         let first = sorted(target, order, 1).await;
-        assert_eq!(texts(&first.kvs), expected[..1], "{target:?} {order:?}");
+        let expected = if order == Unsaid {
+            &["b=0"]
+        } else {
+            &expected[..1]
+        };
+        assert_eq!(texts(&first.kvs), expected, "{target:?} {order:?}");
         assert!(first.more);
     }
+    // What is alike stays in the order of the keys, downwards too.
+    let alike = sorted(SortTarget::Version, Descend, 0).await;
+    assert_eq!(texts(&alike.kvs), ["a=9", "b=0", "c=2"]);
 
     // What the revisions leave out is still counted.
     let found = ask(|req| (req.min_mod_revision, req.max_create_revision) = (5, 2)).await;
@@ -90,6 +99,48 @@ async fn a_range_can_be_limited_counted_and_sorted() {
     );
     let found = ask(|req| req.min_create_revision = 4).await;
     assert_eq!(texts(&found.kvs), ["c=2"]);
+}
+
+/// `FastKeysOnly`: only a list in the order of the values looks at more than
+/// the names, and has the leases too.
+#[tokio::test]
+async fn the_names_of_keys_come_without_their_leases() {
+    let server = Server::new();
+    let lease = pb::LeaseGrantRequest { ttl: 600, id: 7 };
+    ok(server.lease().lease_grant(lease).await);
+    let attached = pb::PutRequest {
+        lease: 7,
+        ..put("a", "1")
+    };
+    ok(server.kv().put(attached).await);
+    server.put("b", "2").await;
+    for (target, lease) in [
+        (SortTarget::Key, 0),
+        (SortTarget::Mod, 0),
+        (SortTarget::Value, 7),
+    ] {
+        let names = pb::RangeRequest {
+            keys_only: true,
+            sort_target: target.into(),
+            sort_order: SortOrder::Ascend.into(),
+            ..all()
+        };
+        let in_a_transaction = pb::TxnRequest {
+            success: vec![op(Op::RequestRange(names.clone()))],
+            ..Default::default()
+        };
+        let mut done = ok(server.kv().txn(in_a_transaction).await);
+        let Some(Done::ResponseRange(done)) = done.responses.remove(0).response else {
+            panic!("a range is answered with a range");
+        };
+        for found in [server.range(names).await, done] {
+            let first = &found.kvs[0];
+            assert_eq!((first.value.len(), first.lease), (0, lease), "{target:?}");
+            assert_eq!((first.create_revision, first.version), (2, 1));
+            assert_eq!((found.kvs.len(), found.count), (2, 2));
+        }
+    }
+    assert_eq!(server.range(all()).await.kvs[0].lease, 7);
 }
 
 /// Kubernetes reads a long list in parts, all of the revision of the first.
