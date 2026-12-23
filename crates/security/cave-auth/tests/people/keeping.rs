@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! What is in the folder, and who may do what with it.
+
+use crate::{ANOTHER, PASSWORD, people, somebody};
+use cave_auth::people::{FIRST_PASSWORD, NewPerson, PEOPLE, People, PeopleError};
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt;
+use tempfile::TempDir;
+
+#[tokio::test]
+async fn the_first_start_makes_an_administrator() {
+    let folder = TempDir::new().unwrap();
+    let (people, made) = People::open(folder.path()).await.unwrap();
+    let file = made.expect("the file with the password");
+    assert_eq!(file, folder.path().join(FIRST_PASSWORD));
+    let password = fs::read_to_string(&file).unwrap();
+    let admin = people.sign_in("admin", password.trim_end()).await.unwrap();
+    assert_eq!(admin.unwrap().claims.roles, ["platform_admin"]);
+    for name in [FIRST_PASSWORD, PEOPLE] {
+        let mode = fs::metadata(folder.path().join(name)).unwrap();
+        assert_eq!(mode.permissions().mode() & 0o777, 0o600, "{name}");
+    }
+    // What is kept is not the password.
+    let kept = fs::read_to_string(folder.path().join(PEOPLE)).unwrap();
+    assert!(!kept.contains(password.trim_end()));
+    assert!(kept.contains("$argon2id$"));
+
+    // The next start makes nobody.
+    let (people, made) = People::open(folder.path()).await.unwrap();
+    assert!(made.is_none());
+    assert_eq!(people.list().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn starts_at_the_same_moment_make_one_administrator() {
+    let folder = TempDir::new().unwrap();
+    let starts = (0..4).map(|_| People::open(folder.path()));
+    let started = futures::future::join_all(starts).await;
+    let made = started.iter().filter(|s| s.as_ref().unwrap().1.is_some());
+    assert_eq!(made.count(), 1);
+    let password = fs::read_to_string(folder.path().join(FIRST_PASSWORD)).unwrap();
+    for start in started {
+        let signed_in = start.unwrap().0.sign_in("admin", password.trim_end()).await;
+        assert!(signed_in.unwrap().is_some());
+    }
+}
+
+/// The file is good for as long as its password is.
+#[tokio::test]
+async fn the_file_with_the_first_password_goes_when_there_is_another() {
+    let folder = TempDir::new().unwrap();
+    let people = people(&folder).await;
+    let file = folder.path().join(FIRST_PASSWORD);
+    people.add(somebody("ada", "viewer")).await.unwrap();
+    people.set_password("ada", ANOTHER).await.unwrap();
+    assert!(file.exists());
+    people.set_password("admin", ANOTHER).await.unwrap();
+    assert!(!file.exists());
+}
+
+#[tokio::test]
+async fn a_person_is_added_and_signs_in() {
+    let folder = TempDir::new().unwrap();
+    let people = people(&folder).await;
+    let ada = NewPerson {
+        tenant: Some("acme".into()),
+        ..somebody("ada", "tenant_admin")
+    };
+    people.add(ada).await.unwrap();
+    // Another start has them as well.
+    let (again, _) = People::open(folder.path()).await.unwrap();
+    for people in [people, again] {
+        let claims = people.sign_in("ada", PASSWORD).await.unwrap().unwrap();
+        let claims = claims.claims;
+        assert_eq!(claims.sub, "ada");
+        assert_eq!(claims.email, "ada@example.com");
+        assert_eq!(claims.roles, ["tenant_admin"]);
+        assert_eq!(claims.tenant_id.as_deref(), Some("acme"));
+        for (name, password) in [
+            ("ada", ANOTHER),
+            ("ada", ""),
+            ("nobody", PASSWORD),
+            ("", PASSWORD),
+        ] {
+            let signed_in = people.sign_in(name, password).await.unwrap();
+            assert!(signed_in.is_none(), "{name} {password}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_name_is_taken_once() {
+    let folder = TempDir::new().unwrap();
+    let people = people(&folder).await;
+    people.add(somebody("ada", "viewer")).await.unwrap();
+    for name in ["ada", "Ada", "admin"] {
+        let taken = people.add(somebody(name, "viewer")).await;
+        assert!(matches!(taken, Err(PeopleError::NameTaken)), "{name}");
+    }
+    // The name is one however it is written.
+    assert!(people.sign_in("ADA", PASSWORD).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn what_cannot_be_is_refused_with_the_reason() {
+    let folder = TempDir::new().unwrap();
+    let people = people(&folder).await;
+    let long = "a".repeat(65);
+    let with = |change: &dyn Fn(&mut NewPerson)| {
+        let mut person = somebody("ada", "viewer");
+        change(&mut person);
+        person
+    };
+    for (person, reason) in [
+        (with(&|p| p.name = String::new()), "name"),
+        (with(&|p| p.name = "a b".into()), "name"),
+        (with(&|p| p.name = "a:b".into()), "name"),
+        (with(&|p| p.name = "a/b".into()), "name"),
+        (with(&|p| p.name = "-a".into()), "name"),
+        (with(&|p| p.name = "local-admin".into()), "name"),
+        (with(&|p| p.name = long.clone()), "name"),
+        (with(&|p| p.email = "a\nb".into()), "address"),
+        (with(&|p| p.roles = vec![]), "role"),
+        (with(&|p| p.roles = vec!["root".into()]), "root"),
+        (with(&|p| p.roles = vec!["tenant_admin".into()]), "tenant"),
+        (with(&|p| p.tenant = Some("a b".into())), "tenant"),
+        (with(&|p| p.password = "fourteen chars".into()), "15"),
+        (with(&|p| p.password = "ADA-ada-ADA-ada".into()), "name"),
+    ] {
+        let refused = people.add(person).await.unwrap_err();
+        assert!(matches!(refused, PeopleError::Invalid(_)), "{refused}");
+        let text = refused.to_string();
+        assert!(text.contains(reason), "{reason}: {text}");
+    }
+    assert_eq!(people.list().unwrap().len(), 1);
+}
+
+/// Without one, nobody could add another.
+#[tokio::test]
+async fn there_is_always_an_administrator() {
+    let folder = TempDir::new().unwrap();
+    let people = people(&folder).await;
+    let viewer = || vec!["viewer".to_owned()];
+    let last = |done: Result<(), PeopleError>| matches!(done, Err(PeopleError::LastAdministrator));
+    assert!(last(people.remove("admin").await));
+    assert!(last(people.set_disabled("admin", true).await));
+    assert!(last(people.set_roles("admin", viewer(), None).await));
+
+    people.add(somebody("ada", "platform_admin")).await.unwrap();
+    people.set_disabled("ada", true).await.unwrap();
+    // One that is disabled does not count.
+    assert!(last(people.remove("admin").await));
+    people.set_disabled("ada", false).await.unwrap();
+    people.remove("admin").await.unwrap();
+    assert!(last(people.remove("ada").await));
+}
+
+#[tokio::test]
+async fn who_is_not_there_is_not_changed() {
+    let folder = TempDir::new().unwrap();
+    let people = people(&folder).await;
+    let nobody = |done: Result<(), PeopleError>| matches!(done, Err(PeopleError::NoSuchPerson));
+    assert!(nobody(people.remove("ada").await));
+    assert!(nobody(people.set_disabled("ada", true).await));
+    assert!(nobody(people.set_password("ada", PASSWORD).await));
+    let viewer = vec!["viewer".into()];
+    assert!(nobody(people.set_roles("ada", viewer, None).await));
+}
+
+#[tokio::test]
+async fn a_person_changes_their_own_password() {
+    let folder = TempDir::new().unwrap();
+    let people = people(&folder).await;
+    people.add(somebody("ada", "viewer")).await.unwrap();
+    let change = |name: &'static str, from: &'static str, to: &'static str| {
+        let people = people.clone();
+        async move { people.change_own_password(name, from, to).await }
+    };
+    for (name, from) in [("ada", ANOTHER), ("nobody", PASSWORD)] {
+        let refused = change(name, from, ANOTHER).await;
+        assert!(matches!(refused, Err(PeopleError::Wrong)), "{name}");
+    }
+    let same = change("ada", PASSWORD, PASSWORD).await;
+    assert!(matches!(same, Err(PeopleError::Invalid(_))));
+    change("ada", PASSWORD, ANOTHER).await.unwrap();
+    assert!(people.sign_in("ada", PASSWORD).await.unwrap().is_none());
+    assert!(people.sign_in("ada", ANOTHER).await.unwrap().is_some());
+    people.set_disabled("ada", true).await.unwrap();
+    let disabled = change("ada", ANOTHER, PASSWORD).await;
+    assert!(matches!(disabled, Err(PeopleError::Wrong)));
+}
+
+/// An empty list in the place of one that cannot be read would let the next
+/// start make a new administrator.
+#[tokio::test]
+async fn a_file_that_is_not_as_it_should_be_ends_the_start() {
+    let folder = TempDir::new().unwrap();
+    drop(people(&folder).await);
+    let file = folder.path().join(PEOPLE);
+    let good = fs::read_to_string(&file).unwrap();
+    let later = good.replacen("\"version\":1", "\"version\":2", 1);
+    assert_ne!(good, later);
+    for (text, mode, reason) in [
+        ("", 0o600, "damaged"),
+        (&good[..good.len() / 2], 0o600, "damaged"),
+        (&later, 0o600, "newer"),
+        (&good, 0o644, "0644"),
+    ] {
+        fs::write(&file, text).unwrap();
+        fs::set_permissions(&file, Permissions::from_mode(mode)).unwrap();
+        let refused = People::open(folder.path()).await.err().unwrap();
+        let refused = refused.to_string();
+        assert!(refused.contains(reason), "{refused}");
+        assert!(refused.contains(PEOPLE), "{refused}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+/// Every change puts a whole file in the place of the last one, so whoever
+/// reads meanwhile, or starts after the power was gone, has one of the two.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_reads_during_a_change_reads_all_of_one_state() {
+    let folder = TempDir::new().unwrap();
+    let people = people(&folder).await;
+    people.add(somebody("ada", "viewer")).await.unwrap();
+    let file = folder.path().join(PEOPLE);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| {
+            let mut reads = 0;
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let text = fs::read_to_string(&file).unwrap();
+                serde_json::from_str::<serde_json::Value>(&text).unwrap();
+                reads += 1;
+            }
+            reads
+        });
+        let handle = tokio::runtime::Handle::current();
+        let changes = scope.spawn(move || {
+            for turn in 0..40 {
+                handle
+                    .block_on(people.set_disabled("ada", turn % 2 == 0))
+                    .unwrap();
+            }
+        });
+        changes.join().unwrap();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(read.join().unwrap() > 0);
+    });
+    let left = fs::read_dir(folder.path()).unwrap();
+    let mut left: Vec<_> = left.map(|f| f.unwrap().file_name()).collect();
+    left.sort();
+    assert_eq!(left, [FIRST_PASSWORD, PEOPLE, "people.lock"]);
+}
+
+/// Two servers can have one data folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_servers_on_one_folder_lose_nothing_of_each_other() {
+    let folder = TempDir::new().unwrap();
+    let one = people(&folder).await;
+    let (other, _) = People::open(folder.path()).await.unwrap();
+    let adds = (0..8).map(|number| {
+        let people = if number % 2 == 0 { &one } else { &other };
+        people.add(somebody(&format!("person{number}"), "viewer"))
+    });
+    for added in futures::future::join_all(adds).await {
+        added.unwrap();
+    }
+    for people in [&one, &other] {
+        assert_eq!(people.list().unwrap().len(), 9);
+    }
+}
