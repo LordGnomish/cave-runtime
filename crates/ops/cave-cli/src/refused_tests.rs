@@ -17,7 +17,7 @@ const LOCAL: &[&str] = &["bench", "falco", "local-llm", "parity init"];
 /// A value the verb takes for an argument it cannot do without.
 fn value_for(arg: &Arg) -> String {
     match arg.get_id().as_str() {
-        "file" => concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").into(),
+        "file" | "password_file" => concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").into(),
         "json" => "{}".into(),
         "resource" => "pods".into(),
         _ => "1".into(),
@@ -35,8 +35,10 @@ fn command_lines(command: &Command, path: &[String], lines: &mut Vec<Vec<String>
     }
     let mut line = path.to_vec();
     for arg in command.get_arguments() {
-        // `--content` is one of two, and the verb wants either.
-        if !arg.is_required_set() && arg.get_id() != "content" {
+        // `--content` is one of two, and the verb wants either. So is a password
+        // from a file: the other way is to type it.
+        let is_one_of_two = ["content", "password_file"].contains(&arg.get_id().as_str());
+        if !arg.is_required_set() && !is_one_of_two {
             continue;
         }
         if let Some(long) = arg.get_long() {

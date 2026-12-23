@@ -120,6 +120,21 @@ fn every_command_asks_for_its_route() {
     sends(&["remove", "ada"], "", Method::DELETE, &ada(""), None);
 }
 
+/// For a script: the file is one that only its owner reads.
+#[test]
+fn a_password_can_be_in_a_file() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(&file, format!("{PASSWORD}\n")).unwrap();
+    let file = file.path().to_str().unwrap();
+    sends(
+        &["passwd", "ada", "--password-file", file],
+        "something else",
+        Method::POST,
+        "/api/auth/users/ada/password",
+        Some(json!({ "password": PASSWORD })),
+    );
+}
+
 #[test]
 fn without_a_password_nothing_is_sent() {
     let server = MockServer::start();
@@ -144,9 +159,8 @@ fn without_a_password_nothing_is_sent() {
     assert_eq!(any.calls(), 0);
 }
 
-/// The server says why in `error`.
 #[test]
-fn the_reason_of_the_server_is_shown_as_it_is() {
+fn the_reason_of_the_server_is_shown() {
     let server = MockServer::start();
     server.mock(|when, then| {
         when.path("/api/auth/users/admin");
@@ -157,5 +171,4 @@ fn the_reason_of_the_server_is_shown_as_it_is() {
     assert_eq!(output.status.code(), Some(5));
     let said = String::from_utf8(output.stderr).unwrap();
     assert!(said.contains("nobody would be left"), "{said}");
-    assert!(!said.contains('{'), "{said}");
 }

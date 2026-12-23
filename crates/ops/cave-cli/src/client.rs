@@ -251,6 +251,11 @@ impl ApiClient {
         }
     }
 
+    /// The address of the server, without what is secret in it.
+    pub fn server(&self) -> &str {
+        &self.base_url
+    }
+
     /// Takes the token that `cave-runtime` keeps in `data_dir` for whoever is
     /// at the same computer, if nothing else was given. It is for one address
     /// and one port: what is at another one can be somebody else's.

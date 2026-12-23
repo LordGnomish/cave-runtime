@@ -7,6 +7,12 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `cavectl user list|add|passwd|roles|disable|enable|sign-out|remove` is for the
+  people who can sign in to the server. `passwd NAME --own` changes one's own
+  password and needs no token. A password is typed at the terminal without
+  being shown, or comes on standard input or from `--password-file`, and never
+  stands in the command line. New dependency of this crate: `nix`, for the
+  terminal.
 - An error that the server answers in JSON with a `message`, as the etcd API
   does, is shown as that message.
 - Without `--token` or `CAVE_TOKEN` a server on the same computer gets the token

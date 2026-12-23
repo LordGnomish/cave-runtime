@@ -2802,6 +2802,7 @@ dependencies = [
  "clap",
  "colored",
  "httpmock",
+ "nix",
  "parking_lot 0.12.5",
  "proptest",
  "reqwest",
