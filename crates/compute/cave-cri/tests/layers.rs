@@ -491,3 +491,259 @@ fn the_layers_are_out_of_reach_for_other_users() {
         assert_eq!(mode & 0o777, 0o700, "{dir}");
     }
 }
+
+/// A folder besides the layers, with a folder in it, and what it is like.
+struct Outside(tempfile::TempDir);
+
+impl Outside {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &str {
+        self.0.path().to_str().unwrap()
+    }
+
+    /// Names, times, modes and marks of the two folders.
+    fn look(&self) -> Vec<(Vec<String>, i64, u32, Option<Vec<u8>>)> {
+        [self.0.path().to_path_buf(), self.0.path().join("sub")]
+            .iter()
+            .map(|folder| {
+                let meta = std::fs::metadata(folder).unwrap();
+                let mark = xattr::get(folder, "trusted.overlay.opaque").unwrap();
+                (tree(folder), meta.mtime(), meta.mode(), mark)
+            })
+            .collect()
+    }
+}
+
+/// What a layer deletes is noted and marked when all of it is unpacked. By
+/// then something else can have the name of a folder that was noted. What
+/// was noted for the folder is gone with it.
+#[test]
+fn a_mark_stays_below_the_folder_of_its_layer() {
+    if !needs::root("a_mark_stays_below_the_folder_of_its_layer") {
+        return;
+    }
+    let mut scene = Scene::new();
+    let outside = Outside::new();
+    let before = outside.look();
+    let noted = || {
+        Layer::new()
+            .dir("a", 0o755)
+            .file("a/.wh.one", b"")
+            .file("a/.wh..wh..opq", b"")
+            .dir("a/sub", 0o755)
+            .file("a/sub/.wh.two", b"")
+            .file("a/sub/.wh..wh..opq", b"")
+    };
+
+    // The folder itself becomes a link.
+    let image = scene.image(vec![noted().symlink("a", outside.path())]);
+    let rootfs = scene.mount(&image);
+    assert_eq!(tree(&rootfs), ["a"]);
+    assert_eq!(outside.look(), before);
+
+    // A folder further up does.
+    let deeper = Layer::new()
+        .dir("top", 0o755)
+        .dir("top/sub", 0o755)
+        .file("top/sub/.wh.one", b"")
+        .file("top/sub/.wh..wh..opq", b"")
+        .symlink("top", outside.path());
+    let image = scene.image(vec![deeper]);
+    let rootfs = scene.mount(&image);
+    assert_eq!(tree(&rootfs), ["top"]);
+    assert_eq!(outside.look(), before);
+
+    // And it becomes a file.
+    let image = scene.image(vec![noted().file("a", b"x")]);
+    let rootfs = scene.mount(&image);
+    assert_eq!(tree(&rootfs), ["a"]);
+}
+
+/// A folder that is there again is a new one. What is deleted in it is what
+/// the layer says after that.
+#[test]
+fn a_folder_that_is_made_again_begins_without_marks() {
+    if !needs::root("a_folder_that_is_made_again_begins_without_marks") {
+        return;
+    }
+    let mut scene = Scene::new();
+    let outside = Outside::new();
+    let before = outside.look();
+    let base = Layer::new()
+        .dir("a", 0o755)
+        .file("a/one", b"1")
+        .file("a/two", b"2")
+        .dir("b", 0o755)
+        .file("b/old", b"old");
+    let upper = Layer::new()
+        .dir("a", 0o755)
+        .file("a/.wh.one", b"")
+        .symlink("a", outside.path())
+        .dir("a", 0o755)
+        .file("a/.wh.two", b"")
+        .file("a/three", b"3")
+        // This one says that `b` is deleted, whatever has the name later.
+        .file("b", b"x")
+        .file(".wh.b", b"")
+        .dir("b", 0o755)
+        .file("b/new", b"new");
+    let image = scene.image(vec![base, upper]);
+
+    let rootfs = scene.mount(&image);
+
+    assert_eq!(tree(&rootfs), ["a/", "a/one", "a/three", "b/", "b/new"]);
+    assert_eq!(outside.look(), before);
+}
+
+/// Some tools write names with a `/` at the start. That is the top of the
+/// root file system, as for every process in the container.
+#[test]
+fn a_name_that_begins_with_a_slash_is_below_the_top() {
+    if !needs::root("a_name_that_begins_with_a_slash_is_below_the_top") {
+        return;
+    }
+    let mut scene = Scene::new();
+    let base = Layer::new().dir("etc", 0o755).file("etc/old", b"old");
+    let upper = Layer::new()
+        .dir_named("/", 0o755)
+        .dir_named("/app/", 0o750)
+        .file_named("/app/run", b"run")
+        .link_named("/app/again", "/app/run")
+        .link_named("app/third", "/app/run")
+        .file_named("/etc/.wh.old", b"")
+        .file_named("//srv/deep/file", b"x");
+    let image = scene.image(vec![base, upper]);
+
+    let rootfs = scene.mount(&image);
+
+    assert_eq!(
+        tree(&rootfs),
+        [
+            "app/",
+            "app/again",
+            "app/run",
+            "app/third",
+            "etc/",
+            "srv/",
+            "srv/deep/",
+            "srv/deep/file"
+        ]
+    );
+    let run = std::fs::metadata(rootfs.join("app/run")).unwrap();
+    for name in ["app/again", "app/third"] {
+        let other = std::fs::metadata(rootfs.join(name)).unwrap();
+        assert_eq!((other.ino(), other.nlink()), (run.ino(), 3), "{name}");
+    }
+    let mode = std::fs::metadata(rootfs.join("app")).unwrap().mode();
+    assert_eq!(mode & 0o7777, 0o750);
+}
+
+/// A hard link is another name of the same entry, also if that is a link
+/// which leads nowhere here.
+#[test]
+fn a_hard_link_is_another_name_of_the_same_entry() {
+    if !needs::root("a_hard_link_is_another_name_of_the_same_entry") {
+        return;
+    }
+    use tar::EntryType::{Fifo, Regular};
+    let mut scene = Scene::new();
+    let base = Layer::new()
+        .dir("opt", 0o755)
+        .entry(
+            "opt/tool",
+            Regular,
+            0o4711,
+            (7, 8),
+            b"tool",
+            None,
+            &[("user.note", b"kept")],
+        )
+        .symlink("opt/link", "/usr/bin/tool")
+        .dir("gone", 0o755)
+        .file("gone/file", b"x");
+    let upper = Layer::new()
+        .symlink("one", "/usr/bin/tool")
+        .link_named("two", "one")
+        .symlink("lost", "no/such/file")
+        .link_named("lost-too", "lost")
+        .entry("fifo", Fifo, 0o600, (0, 0), b"", None, &[])
+        .link_named("fifo-too", "fifo")
+        // Only a layer below has these.
+        .link_named("bin/tool", "opt/tool")
+        .link_named("bin/link", "opt/link");
+    let image = scene.image(vec![base, upper]);
+
+    let rootfs = scene.mount(&image);
+
+    for (first, second, to) in [
+        ("one", "two", "/usr/bin/tool"),
+        ("lost", "lost-too", "no/such/file"),
+    ] {
+        let (first, second) = (rootfs.join(first), rootfs.join(second));
+        assert_eq!(std::fs::read_link(&second).unwrap(), Path::new(to));
+        let ino = |path: &Path| std::fs::symlink_metadata(path).unwrap().ino();
+        assert_eq!(ino(&first), ino(&second));
+    }
+    let fifo = std::fs::symlink_metadata(rootfs.join("fifo-too")).unwrap();
+    assert!(fifo.file_type().is_fifo() && fifo.nlink() == 2);
+    let tool = rootfs.join("bin/tool");
+    let meta = std::fs::metadata(&tool).unwrap();
+    assert_eq!(
+        (meta.uid(), meta.gid(), meta.mode() & 0o7777),
+        (7, 8, 0o4711)
+    );
+    assert_eq!((meta.len(), meta.mtime()), (4, 1_700_000_000));
+    assert_eq!(xattr::get(&tool, "user.note").unwrap().unwrap(), b"kept");
+    let link = std::fs::read_link(rootfs.join("bin/link")).unwrap();
+    assert_eq!(link, Path::new("/usr/bin/tool"));
+
+    // What is in no layer has no other name.
+    for (deleted, target) in [
+        (".wh.gone", "gone/file"),
+        ("gone/.wh..wh..opq", "gone/file"),
+        ("x", "nowhere"),
+        ("x", "opt"),
+    ] {
+        let base = Layer::new()
+            .dir("opt", 0o755)
+            .dir("gone", 0o755)
+            .file("gone/file", b"x");
+        let upper = Layer::new()
+            .dir("opt", 0o755)
+            .file(deleted, b"")
+            .link_named("second", target);
+        let why = scene.error(&scene.image(vec![base, upper]));
+        assert!(why.contains("second"), "{target}: {why}");
+    }
+}
+
+/// Deleting the folder of a container would go into what is mounted there,
+/// the folder of a volume for example.
+#[test]
+fn a_folder_with_a_mount_in_it_is_not_deleted() {
+    if !needs::root("a_folder_with_a_mount_in_it_is_not_deleted") {
+        return;
+    }
+    use nix::mount::{mount, umount2, MntFlags, MsFlags};
+    let dir = tempfile::tempdir().unwrap();
+    let volume = dir.path().join("container/with space/volume");
+    std::fs::create_dir_all(&volume).unwrap();
+    let (kind, flags) = (Some("tmpfs"), MsFlags::empty());
+    mount(kind, &volume, kind, flags, None::<&str>).unwrap();
+    std::fs::write(volume.join("data"), b"precious").unwrap();
+
+    let refused = cleanup_rootfs(&dir.path().join("container"));
+    let data = std::fs::read(volume.join("data"));
+    umount2(&volume, MntFlags::MNT_DETACH).unwrap();
+
+    let why = refused.unwrap_err().to_string();
+    assert!(why.contains("with space/volume"), "{why}");
+    assert_eq!(data.unwrap(), b"precious");
+    cleanup_rootfs(&dir.path().join("container")).unwrap();
+    assert!(!dir.path().join("container").exists());
+}

@@ -1175,18 +1175,43 @@ mod tests {
         assert!(!scratch.layer.join("hostname").exists());
     }
 
+    /// A `/` at the start of a name is the top of the layer, as it is the
+    /// top of the root file system in a container.
     #[test]
-    fn extract_layer_rejects_absolute_members() {
+    fn extract_layer_takes_absolute_members_below_the_layer() {
         for target in ["sentinel.txt", "created.txt", "keep/created.txt"] {
             let scratch = Scratch::new();
+            let before = scratch.snapshot_outside();
             let name = scratch.outside_path(target);
-            assert_escape_rejected(&scratch, &[file(&name, b"from the layer")], &name);
+            let members = [
+                file(&name, b"from the layer"),
+                hard_link("/again", &name),
+                hard_link("third", &name),
+            ];
+            extract_layer(&raw_layer(&scratch, &members), &scratch.layer).unwrap();
+            for name in [name.trim_start_matches('/'), "again", "third"] {
+                let content = std::fs::read(scratch.layer.join(name)).unwrap();
+                assert_eq!(content, b"from the layer", "{name}");
+            }
+            assert_eq!(scratch.snapshot_outside(), before);
         }
         let scratch = Scratch::new();
+        let before = scratch.snapshot_outside();
         let name = scratch.outside_path("keep");
         let mut member = dir(&name);
         member.mode = 0o700;
-        assert_escape_rejected(&scratch, &[member], &name);
+        extract_layer(&raw_layer(&scratch, &[member]), &scratch.layer).unwrap();
+        let made = scratch.layer.join(name.trim_start_matches('/'));
+        assert_eq!(std::fs::metadata(made).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(scratch.snapshot_outside(), before);
+
+        // A `..` is refused after a `/` as well.
+        for name in ["/../outside/created.txt", "/etc/../../outside/x"] {
+            let scratch = Scratch::new();
+            assert_escape_rejected(&scratch, &[file(name, b"from the layer")], name);
+            let link = hard_link("second", name);
+            assert_escape_rejected(&scratch, &[link], "second");
+        }
     }
 
     /// A symlink member may point anywhere: it is data. What must not happen
@@ -1238,15 +1263,78 @@ mod tests {
         );
         assert!(std::fs::symlink_metadata(scratch.layer.join("sub/stolen")).is_err());
 
-        // Link name that is a symlink inside the layer, pointing outside.
+        // Link name whose folder is a symlink that points outside.
         let scratch = Scratch::new();
-        let target = scratch.outside_path("sentinel.txt");
+        let target = scratch.outside_path("");
         assert_escape_rejected(
             &scratch,
-            &[symlink("peek", &target), hard_link("stolen", "peek")],
-            "stolen",
+            &[
+                symlink("dir", &target),
+                hard_link("second", "dir/sentinel.txt"),
+            ],
+            "second",
         );
-        assert!(std::fs::symlink_metadata(scratch.layer.join("stolen")).is_err());
+        assert!(std::fs::symlink_metadata(scratch.layer.join("second")).is_err());
+
+        // A symlink inside the layer that points outside gets a second name.
+        // What it points to is not touched.
+        let scratch = Scratch::new();
+        let before = scratch.snapshot_outside();
+        let target = scratch.outside_path("sentinel.txt");
+        let members = [symlink("peek", &target), hard_link("second", "peek")];
+        extract_layer(&raw_layer(&scratch, &members), &scratch.layer).unwrap();
+        let second = std::fs::read_link(scratch.layer.join("second")).unwrap();
+        assert_eq!(second, Path::new(&target));
+        assert_eq!(std::fs::metadata(&target).unwrap().nlink(), 1);
+        assert_eq!(scratch.snapshot_outside(), before);
+    }
+
+    /// The second of two safeguards: even if a note were left of a folder
+    /// that is a link by now, or has one further up, nothing is done there.
+    #[test]
+    fn what_is_noted_is_not_done_through_a_link() {
+        let scratch = Scratch::new();
+        let before = scratch.snapshot_outside();
+        std::fs::create_dir_all(scratch.layer.join("dir")).unwrap();
+        let outside = scratch.outside_path("");
+        std::os::unix::fs::symlink(&outside, scratch.layer.join("link")).unwrap();
+        std::os::unix::fs::symlink("../../outside", scratch.layer.join("dir/up")).unwrap();
+        let layer = scratch.layer.canonicalize().unwrap();
+        let time = |path: &Path| std::fs::metadata(path).unwrap().mtime();
+        let kept = Path::new(&outside).join("keep");
+        let times = (time(Path::new(&outside)), time(&kept));
+        for folder in ["link", "link/keep", "dir/up", "dir/up/keep", "dir/../link"] {
+            let place = layer.join(folder);
+            for noted in [
+                Unpacked {
+                    whiteouts: vec![place.join("sentinel.txt")],
+                    ..Default::default()
+                },
+                Unpacked {
+                    whiteouts: vec![place.join("created.txt")],
+                    ..Default::default()
+                },
+                Unpacked {
+                    opaque: vec![place.clone()],
+                    ..Default::default()
+                },
+                Unpacked {
+                    folders: vec![(place.clone(), 1)],
+                    ..Default::default()
+                },
+            ] {
+                assert!(finish_layer(&layer, &noted).is_err(), "{noted:?}");
+            }
+        }
+        assert_eq!(scratch.snapshot_outside(), before);
+        assert_eq!((time(Path::new(&outside)), time(&kept)), times);
+        // In a real folder it is.
+        let noted = Unpacked {
+            folders: vec![(layer.join("dir"), 1_700_000_000), (layer.clone(), 5)],
+            ..Default::default()
+        };
+        assert!(!finish_layer(&layer, &noted).unwrap());
+        assert_eq!((time(&layer.join("dir")), time(&layer)), (1_700_000_000, 5));
     }
 
     #[test]
