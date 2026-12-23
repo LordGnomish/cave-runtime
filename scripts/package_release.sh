@@ -29,16 +29,21 @@ for file in "${FILES[@]}"; do
 done
 
 NAME=cave-runtime-$TAG-$TARGET
-WORK=$(mktemp -d)
+mkdir -p "$OUT"
+# In the output folder, so that the last step is a change of name.
+WORK=$(mktemp -d "$OUT/.packing.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 mkdir "$WORK/$NAME"
 cp "${FILES[@]}" "$WORK/$NAME/"
 chmod 755 "$WORK/$NAME/cave-runtime" "$WORK/$NAME/cavectl"
 
-mkdir -p "$OUT"
-tar -C "$WORK" -czf "$OUT/$NAME.tar.gz" "$NAME"
-cd "$OUT"
-# macOS has shasum only.
+# The files of an archive belong to root. macOS has another tar, and shasum only.
+if tar --version | grep -q GNU; then owner=(--owner=0 --group=0); else owner=(--uid 0 --gid 0); fi
 if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
-"${sum[@]}" "$NAME.tar.gz" >"$NAME.tar.gz.sha256"
-cat "$NAME.tar.gz.sha256"
+(
+  cd "$WORK"
+  tar "${owner[@]}" --numeric-owner -czf "$NAME.tar.gz" "$NAME"
+  "${sum[@]}" "$NAME.tar.gz" >"$NAME.tar.gz.sha256"
+)
+mv "$WORK/$NAME.tar.gz" "$WORK/$NAME.tar.gz.sha256" "$OUT/"
+cat "$OUT/$NAME.tar.gz.sha256"

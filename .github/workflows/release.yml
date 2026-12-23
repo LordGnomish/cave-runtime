@@ -23,12 +23,15 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "scripts/quickstart_smoke.sh"
+      - "scripts/check_release_version.sh"
       - "scripts/package_release.sh"
+      - "scripts/draft_release.sh"
       - ".github/workflows/release.yml"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release (e.g. v0.2.0). It has to exist, without a release."
+        description: "Tag to release (e.g. v0.2.0). It has to exist, without a release or a draft."
         required: true
 
 permissions:
@@ -41,7 +44,7 @@ env:
 
 concurrency:
   # One release at a time per tag.
-  group: release-${{ inputs.tag || github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -78,6 +81,9 @@ jobs:
         run: test "$(rustc -vV | sed -n 's/^host. //p')" = "${{ matrix.target }}"
       - name: Build
         run: cargo build --release --locked -p cave-runtime -p cavectl --bins
+      - name: The programs say the version of the tag
+        if: github.event_name != 'pull_request'
+        run: scripts/check_release_version.sh "$TAG" target/release/cave-runtime target/release/cavectl
       - name: The quickstart
         run: scripts/quickstart_smoke.sh
       - name: List the parts
@@ -123,6 +129,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -131,13 +140,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          cd dist
-          files=()
-          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin; do
-            archive=cave-runtime-$TAG-$target.tar.gz
-            sha256sum -c "$archive.sha256"
-            files+=("$archive" "$archive.sha256")
-          done
-          gh release create "$TAG" --verify-tag --draft --generate-notes --title "Cave Runtime $TAG" "${files[@]}"
+        run: scripts/draft_release.sh "$TAG" dist
