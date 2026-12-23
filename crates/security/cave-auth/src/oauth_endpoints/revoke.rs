@@ -4,25 +4,23 @@
 //! RFC 7009 — OAuth 2.0 Token Revocation.
 //!
 //! `POST /realms/{realm}/protocol/openid-connect/revoke` accepts a token
-//! and optional `token_type_hint`. Per §2.2 the endpoint MUST return 200
-//! for unknown tokens to prevent token-scanning attacks, but it MUST
-//! return 400 with `unsupported_token_type` for hints it doesn't grok.
+//! and optional `token_type_hint`. Per §2.2 the answer is 200 for an unknown
+//! token as well; a hint of another kind is answered with 400 and
+//! `unsupported_token_type`.
 //!
-//! Authentication of the client is required (RFC 7009 §2.1) but we accept
-//! `client_id` in the form body (public client) or HTTP Basic (confidential
-//! client) — same as Keycloak's TokenRevocationEndpoint.
+//! The client authenticates (§2.1), see `client_auth`. Whether the token was
+//! issued to this client is not checked: the list has the texts of tokens.
 
 use axum::{
     Json, Router,
     extract::{Form, Path, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
     routing::post,
 };
-use base64::Engine as _;
 use serde::Deserialize;
 
-use super::OAuthEndpointsState;
+use super::{OAuthEndpointsState, client_auth::authenticate};
 
 #[derive(Debug, Deserialize)]
 pub struct RevokeForm {
@@ -38,7 +36,7 @@ pub async fn revoke(
     headers: HeaderMap,
     Form(form): Form<RevokeForm>,
 ) -> impl IntoResponse {
-    if state.realms.get(&realm).await.is_none() {
+    if !state.has_realm(&realm).await {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error":"invalid_request"})),
@@ -55,56 +53,15 @@ pub async fn revoke(
                 .into_response();
         }
     }
-    // Resolve client_id from form or Basic auth (RFC 6749 §2.3.1).
-    let (client_id, client_secret) = match resolve_client_auth(&headers, &form) {
-        Some(pair) => pair,
-        None => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error":"invalid_client"})),
-            )
-                .into_response();
-        }
-    };
-    let client = match state.clients.get_by_client_id(&realm, &client_id).await {
-        Some(c) => c,
-        None => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error":"invalid_client"})),
-            )
-                .into_response();
-        }
-    };
-    if !client.public_client {
-        let expect = client.secret.as_deref().unwrap_or("");
-        if expect != client_secret.as_deref().unwrap_or("") {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error":"invalid_client"})),
-            )
-                .into_response();
-        }
+    let client_id = form.client_id.as_deref();
+    let secret = form.client_secret.as_deref();
+    if let Err(refused) = authenticate(&state, &realm, &headers, client_id, secret).await {
+        return refused.into_response();
     }
 
     // Add to revocation list. RFC 7009: 200 even on unknown token.
     state.revocations.revoke(&form.token).await;
     (StatusCode::OK, Json(serde_json::json!({}))).into_response()
-}
-
-fn resolve_client_auth(headers: &HeaderMap, form: &RevokeForm) -> Option<(String, Option<String>)> {
-    // HTTP Basic.
-    if let Some(auth) = headers.get(header::AUTHORIZATION) {
-        let s = auth.to_str().ok()?;
-        if let Some(b64) = s.strip_prefix("Basic ") {
-            let decoded = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
-            let s = String::from_utf8(decoded).ok()?;
-            let (id, secret) = s.split_once(':')?;
-            return Some((id.to_string(), Some(secret.to_string())));
-        }
-    }
-    let cid = form.client_id.clone()?;
-    Some((cid, form.client_secret.clone()))
 }
 
 pub fn router(state: OAuthEndpointsState) -> Router {
@@ -124,7 +81,11 @@ mod tests {
         realm::{RealmRequest, RealmStore},
         user::UserStore,
     };
-    use axum::{body::Body, http::Request};
+    use axum::{
+        body::Body,
+        http::{Request, header},
+    };
+    use base64::Engine as _;
     use tower::ServiceExt;
 
     async fn setup() -> (Router, OAuthEndpointsState) {

@@ -21,6 +21,8 @@ pub mod grant;
 pub mod policy;
 pub mod subject_token;
 
-pub use grant::{ExchangeError, ExchangeRequest, ExchangeResponse, TokenExchanger};
+pub use grant::{
+    ExchangeError, ExchangeRequest, ExchangeResponse, SubjectTokenVerifier, TokenExchanger,
+};
 pub use policy::{ExchangePolicy, PolicyDecision};
 pub use subject_token::{SubjectToken, SubjectTokenType};

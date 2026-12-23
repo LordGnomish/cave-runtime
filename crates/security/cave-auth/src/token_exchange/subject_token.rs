@@ -5,6 +5,9 @@
 //!
 //! The subject token is the credential presented by the client representing
 //! the principal whose authority is being exchanged.
+//!
+//! This module reads the claims. Verifying the token is the part of
+//! [`super::SubjectTokenVerifier`].
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};

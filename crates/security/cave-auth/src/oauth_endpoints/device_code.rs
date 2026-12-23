@@ -20,7 +20,7 @@
 use axum::{
     Json, Router,
     extract::{Form, Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
     routing::post,
 };
@@ -29,7 +29,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{DeviceAuthorization, DeviceStatus, OAuthEndpointsState};
+use super::{DeviceAuthorization, DeviceStatus, OAuthEndpointsState, client_auth::authenticate};
 
 const DEVICE_CODE_TTL: i64 = 600;
 const DEFAULT_INTERVAL: i64 = 5;
@@ -37,6 +37,7 @@ const DEFAULT_INTERVAL: i64 = 5;
 #[derive(Debug, Deserialize)]
 pub struct DeviceAuthForm {
     pub client_id: String,
+    pub client_secret: Option<String>,
     pub scope: Option<String>,
 }
 
@@ -53,26 +54,20 @@ pub struct DeviceAuthResponse {
 pub async fn device_auth(
     State(state): State<OAuthEndpointsState>,
     Path(realm): Path<String>,
+    headers: HeaderMap,
     Form(form): Form<DeviceAuthForm>,
 ) -> impl IntoResponse {
-    if state.realms.get(&realm).await.is_none() {
+    if !state.has_realm(&realm).await {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error":"invalid_request"})),
         )
             .into_response();
     }
-    if state
-        .clients
-        .get_by_client_id(&realm, &form.client_id)
-        .await
-        .is_none()
-    {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error":"invalid_client"})),
-        )
-            .into_response();
+    let client_id = Some(form.client_id.as_str());
+    let secret = form.client_secret.as_deref();
+    if let Err(refused) = authenticate(&state, &realm, &headers, client_id, secret).await {
+        return refused.into_response();
     }
 
     let device_code = Uuid::new_v4().to_string();
@@ -137,27 +132,20 @@ pub async fn device_approve(
         )
             .into_response();
     }
-    let user = match state.users.get_by_username(&realm, &form.username).await {
-        Some(u) => u,
-        None => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error":"invalid_credentials"})),
-            )
-                .into_response();
-        }
-    };
-    if !state
-        .users
-        .verify_password(&realm, user.id, &form.password)
-        .await
-    {
+    if auth.status != DeviceStatus::Pending || Utc::now().timestamp() > auth.exp_unix {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"expired_token"})),
+        )
+            .into_response();
+    }
+    let Some(user) = state.sign_in(&realm, &form.username, &form.password).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error":"invalid_credentials"})),
         )
             .into_response();
-    }
+    };
     auth.status = DeviceStatus::Approved;
     auth.approved_user_sub = Some(user.id.to_string());
     state.devices.update(auth).await;
@@ -169,6 +157,7 @@ pub struct DeviceTokenForm {
     pub grant_type: String,
     pub device_code: String,
     pub client_id: String,
+    pub client_secret: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -184,6 +173,7 @@ pub struct DevicePollErrorBody {
 pub async fn device_token(
     State(state): State<OAuthEndpointsState>,
     Path(realm): Path<String>,
+    headers: HeaderMap,
     Form(form): Form<DeviceTokenForm>,
 ) -> impl IntoResponse {
     if form.grant_type != "urn:ietf:params:oauth:grant-type:device_code" {
@@ -192,6 +182,11 @@ pub async fn device_token(
             Json(serde_json::json!({"error":"unsupported_grant_type"})),
         )
             .into_response();
+    }
+    let client_id = Some(form.client_id.as_str());
+    let secret = form.client_secret.as_deref();
+    if let Err(refused) = authenticate(&state, &realm, &headers, client_id, secret).await {
+        return refused.into_response();
     }
     let mut auth = match state.devices.get_by_device(&form.device_code).await {
         Some(a) => a,
@@ -254,7 +249,17 @@ pub async fn device_token(
             // string in this MVP; production wiring delegates to
             // `KeycloakTokenService::make_token_pair` once we plumb the
             // service through OAuthEndpointsState.
-            let sub = auth.approved_user_sub.clone().unwrap_or_default();
+            //
+            // The device code is used up (RFC 8628 §3.5): of two requests
+            // one gets the token.
+            let taken = state.devices.take(&auth.device_code).await;
+            let Some(sub) = taken.and_then(|auth| auth.approved_user_sub) else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error":"invalid_grant"})),
+                )
+                    .into_response();
+            };
             let body = serde_json::json!({
                 "access_token": format!("dev.{}.{}", auth.device_code, sub),
                 "token_type": "Bearer",

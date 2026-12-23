@@ -12,7 +12,15 @@
 //! - authentication via a simple `username=&password=` POST body (the
 //!   browser login form normally proxied through Keycloak themes); the
 //!   real upstream allows any registered `AuthenticationFlow` here
-//! - redirect-back with `code`+`state` for confidential clients
+//! - redirect-back with `code`+`state`
+//!
+//! Both methods check the same things in the same order: realm, pushed
+//! request, client, redirect address, and then the parameters. Nothing is
+//! sent to an address before it is known to be one of the client.
+//!
+//! Not supported: the implicit and the hybrid flow and `response_type=none`
+//! (answered with `unsupported_response_type`), request objects (`request`,
+//! and a `request_uri` that is not a pushed one).
 //!
 //! Browser-rendered themes / cookie-based session resume are
 //! intentionally out of scope (Keycloak's `themes/` package is
@@ -21,7 +29,7 @@
 use axum::{
     Router,
     extract::{Form, Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{StatusCode, header},
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
@@ -31,7 +39,7 @@ use uuid::Uuid;
 
 use super::{
     AuthorizationCode, OAuthEndpointsState,
-    authz_request::{AuthzError, AuthzRequest, ResponseKind, validate},
+    authz_request::{AuthzError, AuthzRequest, ResponseKind, ValidatedAuthzRequest, validate},
 };
 
 const PAR_URI_PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
@@ -80,6 +88,73 @@ pub struct AuthorizeForm {
     pub password: Option<String>,
 }
 
+fn refused(reason: &'static str) -> Response {
+    (StatusCode::BAD_REQUEST, reason).into_response()
+}
+
+/// Checks a request up to the point where the user signs in. The error is
+/// the answer: a page for what concerns the client or the address, a
+/// redirect for the rest (RFC 6749 section 4.1.2.1).
+async fn check(
+    state: &OAuthEndpointsState,
+    realm: &str,
+    mut req: AuthzRequest,
+) -> Result<ValidatedAuthzRequest, Response> {
+    if !state.has_realm(realm).await {
+        return Err((StatusCode::NOT_FOUND, "realm_not_found").into_response());
+    }
+
+    // PAR (RFC 9126 section 4): the stored request takes the place of this
+    // one. It is good for one use, for its realm and for its client.
+    if let Some(uri) = &req.request_uri {
+        if !uri.starts_with(PAR_URI_PREFIX) {
+            return Err(refused("request_uri is not supported"));
+        }
+        let pushed = state
+            .par
+            .take(uri)
+            .await
+            .filter(|record| record.realm == realm && Utc::now().timestamp() <= record.exp_unix)
+            .filter(|record| req.client_id.is_empty() || req.client_id == record.client_id)
+            .and_then(|record| Some((merge_par(&record.stored_request)?, record.client_id)))
+            .filter(|(stored, client_id)| stored.client_id == *client_id);
+        match pushed {
+            Some((stored, _)) => req = stored,
+            None => return Err(refused("unknown or expired request_uri")),
+        }
+    }
+
+    let client = state
+        .clients
+        .get_by_client_id(realm, &req.client_id)
+        .await
+        .filter(|client| client.enabled)
+        .ok_or_else(|| refused("unknown client_id"))?;
+    if !client_allows_redirect(&client.redirect_uris, &req.redirect_uri) {
+        return Err(refused("redirect_uri not allowed"));
+    }
+
+    let validated = validate(req).map_err(authz_error_response)?;
+    if validated.response_kinds != [ResponseKind::Code] {
+        return Err(error_redirect(
+            "unsupported_response_type",
+            "response_type has to be code",
+            &validated.raw,
+        ));
+    }
+    // There is no session to resume, so without a prompt nobody is signed
+    // in.
+    let prompt = validated.raw.prompt.as_deref().unwrap_or_default();
+    if prompt.split_whitespace().any(|value| value == "none") {
+        return Err(error_redirect(
+            "login_required",
+            "no session",
+            &validated.raw,
+        ));
+    }
+    Ok(validated)
+}
+
 /// `GET /realms/{realm}/protocol/openid-connect/auth`
 ///
 /// With no session this returns a `200` HTML stub indicating the
@@ -90,63 +165,10 @@ pub async fn authorize_get(
     Path(realm): Path<String>,
     Query(q): Query<AuthorizeQuery>,
 ) -> Response {
-    // Realm sanity.
-    if state.realms.get(&realm).await.is_none() {
-        return (StatusCode::NOT_FOUND, "realm_not_found").into_response();
-    }
-
-    let mut req = q.into_authz_request();
-
-    // PAR (RFC 9126): if request_uri is set, take and substitute.
-    if let Some(uri) = req.request_uri.clone() {
-        if uri.starts_with(PAR_URI_PREFIX) {
-            match state.par.take(&uri).await {
-                Some(rec) => {
-                    if Utc::now().timestamp() > rec.exp_unix {
-                        return error_redirect("invalid_request_uri", "request_uri expired", &req)
-                            .into_response();
-                    }
-                    // Decode the stored urlencoded query string and overlay.
-                    if let Some(merged) = merge_par(&rec.stored_request) {
-                        req = merged;
-                    }
-                }
-                None => {
-                    return error_redirect("invalid_request_uri", "unknown request_uri", &req)
-                        .into_response();
-                }
-            }
-        }
-    }
-
-    let validated = match validate(req) {
-        Ok(v) => v,
-        Err(e) => return authz_error_response(e).into_response(),
+    let validated = match check(&state, &realm, q.into_authz_request()).await {
+        Ok(validated) => validated,
+        Err(answer) => return answer,
     };
-
-    // prompt=none with no session shortcut.
-    if validated
-        .raw
-        .prompt
-        .as_deref()
-        .map(|p| p.split_whitespace().any(|t| t == "none"))
-        .unwrap_or(false)
-    {
-        return error_redirect("login_required", "no session", &validated.raw).into_response();
-    }
-
-    // Client must exist & redirect_uri must be allowed.
-    let client = match state
-        .clients
-        .get_by_client_id(&realm, &validated.raw.client_id)
-        .await
-    {
-        Some(c) => c,
-        None => return (StatusCode::BAD_REQUEST, "unknown client_id").into_response(),
-    };
-    if !client_allows_redirect(&client.redirect_uris, &validated.raw.redirect_uri) {
-        return (StatusCode::BAD_REQUEST, "redirect_uri not allowed").into_response();
-    }
 
     // Browser would render the login form here; we return a tiny HTML form
     // pointing back at the POST endpoint so user agents *and* curl smoke
@@ -183,23 +205,25 @@ pub async fn authorize_get(
 
 /// `POST /realms/{realm}/protocol/openid-connect/auth`
 ///
-/// Credentials POST that returns the redirect-back response with
-/// `code` (and optionally `id_token`/`access_token` for hybrid).
+/// Credentials POST that returns the redirect-back response with `code`.
+///
+/// The parameters come back from the form of the GET request, through the
+/// browser, and are checked like new ones. That holds for a pushed request
+/// too, which the GET request has used up: what the user agent changes in
+/// the form is not compared with what the client had pushed.
 pub async fn authorize_post(
     State(state): State<OAuthEndpointsState>,
     Path(realm): Path<String>,
     Query(q): Query<AuthorizeQuery>,
     Form(form): Form<std::collections::HashMap<String, String>>,
 ) -> Response {
-    if state.realms.get(&realm).await.is_none() {
-        return (StatusCode::NOT_FOUND, "realm_not_found").into_response();
-    }
-
     // Hidden form fields override the (often empty) query string.
     let mut q = q.into_authz_request();
     if let Some(v) = form.get("client_id") {
         if !v.is_empty() {
             q.client_id = v.clone();
+            // The form has the parameters of the pushed request.
+            q.request_uri = None;
         }
     }
     if let Some(v) = form.get("redirect_uri") {
@@ -221,32 +245,25 @@ pub async fn authorize_post(
     if let Some(v) = form.get("nonce") {
         q.nonce = Some(v.clone());
     }
-    if let Some(v) = form.get("code_challenge") {
+    // The form has an empty field for a parameter that was not there.
+    if let Some(v) = form.get("code_challenge").filter(|v| !v.is_empty()) {
         q.code_challenge = Some(v.clone());
     }
-    if let Some(v) = form.get("code_challenge_method") {
+    if let Some(v) = form.get("code_challenge_method").filter(|v| !v.is_empty()) {
         q.code_challenge_method = Some(v.clone());
     }
 
-    let validated = match validate(q) {
-        Ok(v) => v,
-        Err(e) => return authz_error_response(e).into_response(),
+    let validated = match check(&state, &realm, q).await {
+        Ok(validated) => validated,
+        Err(answer) => return answer,
     };
 
     // Authenticate user.
     let username = form.get("username").cloned().unwrap_or_default();
     let password = form.get("password").cloned().unwrap_or_default();
-    let user = match state.users.get_by_username(&realm, &username).await {
-        Some(u) => u,
-        None => return (StatusCode::UNAUTHORIZED, "invalid_credentials").into_response(),
-    };
-    if !state
-        .users
-        .verify_password(&realm, user.id, &password)
-        .await
-    {
+    let Some(user) = state.sign_in(&realm, &username, &password).await else {
         return (StatusCode::UNAUTHORIZED, "invalid_credentials").into_response();
-    }
+    };
 
     // Mint authorization code.
     let code = Uuid::new_v4().to_string();
@@ -273,11 +290,7 @@ pub async fn authorize_post(
         .await;
 
     // Build redirect URI.
-    let separator = if matches!(validated.response_kinds.first(), Some(ResponseKind::Code)) {
-        '?'
-    } else {
-        '#' // implicit/hybrid → fragment
-    };
+    let separator = separator(&validated.raw.redirect_uri);
     let mut params = vec![format!("code={}", urlencoding::encode(&code))];
     if let Some(st) = validated.raw.state.as_deref() {
         params.push(format!("state={}", urlencoding::encode(st)));
@@ -289,6 +302,12 @@ pub async fn authorize_post(
         params.join("&")
     );
     Redirect::to(&redirect).into_response()
+}
+
+/// What stands between an address and the parameters added to it: a query
+/// the address has is kept (RFC 6749 section 3.1.2).
+fn separator(address: &str) -> char {
+    if address.contains('?') { '&' } else { '?' }
 }
 
 fn html_escape(s: &str) -> String {
@@ -308,15 +327,9 @@ fn merge_par(stored_query: &str) -> Option<AuthzRequest> {
     Some(parsed.into_authz_request())
 }
 
+/// An error for the client. The address of `req` has to be checked before.
 fn error_redirect(error: &'static str, desc: &str, req: &AuthzRequest) -> Response {
-    if req.redirect_uri.is_empty() {
-        return (StatusCode::BAD_REQUEST, format!("{}: {}", error, desc)).into_response();
-    }
-    let separator = if req.redirect_uri.contains('?') {
-        '&'
-    } else {
-        '?'
-    };
+    let separator = separator(&req.redirect_uri);
     let mut params = vec![
         format!("error={}", urlencoding::encode(error)),
         format!("error_description={}", urlencoding::encode(desc)),
@@ -329,7 +342,6 @@ fn error_redirect(error: &'static str, desc: &str, req: &AuthzRequest) -> Respon
 }
 
 fn authz_error_response(e: AuthzError) -> Response {
-    let _ = HeaderMap::new();
     (
         StatusCode::BAD_REQUEST,
         axum::Json(serde_json::json!({

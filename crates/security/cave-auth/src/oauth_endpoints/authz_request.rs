@@ -21,7 +21,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::pkce::PkceMethod;
+use super::pkce::{PkceMethod, is_valid_verifier};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthzRequest {
@@ -122,11 +122,12 @@ pub fn validate(req: AuthzRequest) -> Result<ValidatedAuthzRequest, AuthzError> 
                     AuthzError::new("invalid_request", "invalid code_challenge_method")
                 })?,
             };
-            let len = ch.len();
-            if !(43..=128).contains(&len) {
+            // A challenge has the grammar of a verifier (RFC 7636 section
+            // 4.2).
+            if !is_valid_verifier(ch) {
                 return Err(AuthzError::new(
                     "invalid_request",
-                    "code_challenge length 43..=128",
+                    "code_challenge is 43..=128 unreserved characters",
                 ));
             }
             Some((ch.clone(), m))

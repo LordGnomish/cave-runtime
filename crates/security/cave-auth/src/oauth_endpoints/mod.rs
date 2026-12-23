@@ -22,6 +22,7 @@
 pub mod authorize;
 pub mod authz_request;
 pub mod ciba;
+mod client_auth;
 pub mod device_code;
 pub mod par;
 pub mod pkce;
@@ -35,7 +36,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use crate::keycloak::{client::ClientStore, realm::RealmStore, user::UserStore};
+use crate::keycloak::{
+    client::ClientStore,
+    realm::RealmStore,
+    user::{KeycloakUser, UserStore},
+};
 
 // ─── Authorization code store ────────────────────────────────────────────────
 
@@ -55,6 +60,17 @@ pub struct AuthorizationCode {
     pub exp_unix: i64,
 }
 
+/// What a client sends to exchange a code, and the client and realm it was
+/// sent for.
+#[derive(Debug, Clone, Copy)]
+pub struct CodeRedemption<'a> {
+    pub code: &'a str,
+    pub realm: &'a str,
+    pub client_id: &'a str,
+    pub redirect_uri: &'a str,
+    pub code_verifier: Option<&'a str>,
+}
+
 #[derive(Clone, Default)]
 pub struct AuthorizationCodeStore {
     inner: Arc<RwLock<HashMap<String, AuthorizationCode>>>,
@@ -69,8 +85,46 @@ impl AuthorizationCodeStore {
         self.inner.write().await.insert(code.code.clone(), code);
     }
 
+    /// Removes a code without any check. [`Self::redeem`] is what a token
+    /// endpoint needs.
     pub async fn take(&self, code: &str) -> Option<AuthorizationCode> {
         self.inner.write().await.remove(code)
+    }
+
+    /// Redeems a code (RFC 6749 section 4.1.3, RFC 7636 section 4.6): it has
+    /// to be issued in this realm to this client for this address, before
+    /// its end, and the verifier has to belong to the challenge. A verifier
+    /// for a code without a challenge is refused too: its challenge did not
+    /// arrive.
+    ///
+    /// The code is used up in any case. The caller has authenticated the
+    /// client. The error is the `error` of the token response.
+    pub async fn redeem(
+        &self,
+        redemption: &CodeRedemption<'_>,
+        now_unix: i64,
+    ) -> Result<AuthorizationCode, &'static str> {
+        const REFUSED: &str = "invalid_grant";
+        let code = self.take(redemption.code).await.ok_or(REFUSED)?;
+        if now_unix >= code.exp_unix
+            || code.realm != redemption.realm
+            || code.client_id != redemption.client_id
+            || code.redirect_uri != redemption.redirect_uri
+        {
+            return Err(REFUSED);
+        }
+        match (
+            &code.code_challenge,
+            code.code_challenge_method,
+            redemption.code_verifier,
+        ) {
+            (Some(challenge), Some(method), Some(verifier)) => {
+                pkce::verify(verifier, challenge, method)?;
+            }
+            (None, None, None) => {}
+            _ => return Err(REFUSED),
+        }
+        Ok(code)
     }
 
     pub async fn len(&self) -> usize {
@@ -174,6 +228,14 @@ impl DeviceCodeStore {
         self.get_by_device(&dc).await
     }
 
+    /// Removes an authorization, so that it is used once. `None` if another
+    /// request was first.
+    pub async fn take(&self, device_code: &str) -> Option<DeviceAuthorization> {
+        let auth = self.by_device.write().await.remove(device_code)?;
+        self.by_user.write().await.remove(&auth.user_code);
+        Some(auth)
+    }
+
     pub async fn update(&self, auth: DeviceAuthorization) {
         self.by_device
             .write()
@@ -226,6 +288,12 @@ impl CibaStore {
 
     pub async fn get(&self, id: &str) -> Option<CibaRequest> {
         self.inner.read().await.get(id).cloned()
+    }
+
+    /// Removes a request, so that it is used once. `None` if another call
+    /// was first.
+    pub async fn take(&self, id: &str) -> Option<CibaRequest> {
+        self.inner.write().await.remove(id)
     }
 
     pub async fn update(&self, r: CibaRequest) {
@@ -288,6 +356,23 @@ impl OAuthEndpointsState {
             ciba: CibaStore::new(),
             revocations: RevocationStore::new(),
         }
+    }
+}
+
+impl OAuthEndpointsState {
+    /// Whether there is a realm of this name that is enabled.
+    async fn has_realm(&self, realm: &str) -> bool {
+        self.realms
+            .get(realm)
+            .await
+            .is_some_and(|realm| realm.enabled)
+    }
+
+    /// The user with this name and password, if the account is enabled.
+    async fn sign_in(&self, realm: &str, username: &str, password: &str) -> Option<KeycloakUser> {
+        let user = self.users.get_by_username(realm, username).await?;
+        let known = self.users.verify_password(realm, user.id, password).await;
+        (known && user.enabled).then_some(user)
     }
 }
 

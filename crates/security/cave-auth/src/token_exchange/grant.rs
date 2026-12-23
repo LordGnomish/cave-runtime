@@ -3,6 +3,8 @@
 //
 //! `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` request/response.
 
+use std::sync::Arc;
+
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -81,14 +83,32 @@ pub enum ExchangeError {
     Audience(#[from] AudienceError),
     #[error("exchange policy denied client {0:?} -> audience {1:?}")]
     PolicyDenied(String, String),
+    /// The reason is for the log.
+    #[error("subject or actor token is not verified: {0}")]
+    NotVerified(String),
     #[error("requested_token_type is not supported: {0:?}")]
     UnsupportedRequestedType(String),
+}
+
+/// Verifies the tokens of a request: signature, issuer, time, revocation
+/// (RFC 8693 section 2.1: the server performs "the appropriate validation
+/// procedures" for the type of token). The error is the reason for the log.
+///
+/// The parsers of this module read the claims and verify nothing.
+pub trait SubjectTokenVerifier: Send + Sync {
+    fn verify(
+        &self,
+        token: &str,
+        token_type: SubjectTokenType,
+        now: DateTime<Utc>,
+    ) -> Result<(), String>;
 }
 
 /// The exchanger — wires the parsers + policy + audience into the issuance path.
 pub struct TokenExchanger {
     pub issuer: String,
     pub default_lifespan_seconds: i64,
+    verifier: Option<Arc<dyn SubjectTokenVerifier>>,
 }
 
 impl TokenExchanger {
@@ -96,9 +116,35 @@ impl TokenExchanger {
         Self {
             issuer: issuer.into(),
             default_lifespan_seconds: lifespan_seconds,
+            verifier: None,
         }
     }
 
+    /// Sets what verifies subject and actor tokens. Without this no token is
+    /// exchanged.
+    pub fn with_verifier(mut self, verifier: Arc<dyn SubjectTokenVerifier>) -> Self {
+        self.verifier = Some(verifier);
+        self
+    }
+
+    fn verify(
+        &self,
+        token: &str,
+        token_type: SubjectTokenType,
+        now: DateTime<Utc>,
+    ) -> Result<(), ExchangeError> {
+        match &self.verifier {
+            Some(verifier) => verifier.verify(token, token_type, now),
+            None => Err("no verifier is configured".to_string()),
+        }
+        .map_err(ExchangeError::NotVerified)
+    }
+
+    /// Exchanges the subject token of `req`, for the client that has
+    /// authenticated as `req.client_id`.
+    ///
+    /// Not checked: whether the requested scopes are among the ones of the
+    /// subject token, and its `may_act` claim (section 4.4).
     pub fn exchange(
         &self,
         req: ExchangeRequest,
@@ -144,8 +190,9 @@ impl TokenExchanger {
         )
         .map_err(ExchangeError::Audience)?;
 
-        // Policy: every audience must be allowed for this client.
-        for aud in &aud_req.audiences {
+        // Policy: every audience and every resource must be allowed for this
+        // client.
+        for aud in aud_req.audiences.iter().chain(&aud_req.resources) {
             if policy.decide(&req.client_id, aud) == PolicyDecision::Deny {
                 return Err(ExchangeError::PolicyDenied(req.client_id, aud.clone()));
             }
@@ -153,10 +200,17 @@ impl TokenExchanger {
 
         // Actor token (optional)
         let act = match (req.actor_token.as_deref(), req.actor_token_type.as_deref()) {
-            (Some(token), Some(t)) => Some(parse_actor(token, t).map_err(ExchangeError::Actor)?),
+            (Some(token), Some(t)) => {
+                let actor = parse_actor(token, t).map_err(ExchangeError::Actor)?;
+                let token_type = t.parse().map_err(ExchangeError::Subject)?;
+                self.verify(token, token_type, now)?;
+                Some(actor)
+            }
             (Some(_), None) => return Err(ExchangeError::Actor(ActorTokenError::TypeRequired)),
             _ => None,
         };
+
+        self.verify(&req.subject_token, subject_type, now)?;
 
         let lifespan = self.default_lifespan_seconds;
         let claims = ExchangedClaims {
