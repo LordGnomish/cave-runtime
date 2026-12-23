@@ -16,7 +16,7 @@ chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 thiserror = "1"
 dashmap = "6"
-ipnet = "2"
+ipnet = { version = "2", features = ["serde"] }
 
 # Safe wrappers for the few kernel calls that no program can do for us: a lock
 # on the data folder and a thread that enters the network namespace of a pod.
