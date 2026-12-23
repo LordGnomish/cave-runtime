@@ -774,3 +774,11 @@ async fn the_credentials_of_a_consumer_go_with_it() {
     assert!(store.hmac_auth.is_empty() && store.hmac_auth_idx.is_empty());
     assert!(store.acl_groups.is_empty());
 }
+
+#[tokio::test]
+async fn what_is_left_of_a_path_stays_a_path() {
+    let gateway = Gateway::new().await;
+    for path in ["/", "/a", "/a/b", "/@a.example.com/", "/:1/"] {
+        assert_eq!(gateway.get(path, &[]).await.0, 200, "{path}");
+    }
+}
