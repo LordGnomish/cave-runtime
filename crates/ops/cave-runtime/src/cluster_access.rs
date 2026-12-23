@@ -92,22 +92,32 @@ async fn before_etcd(State(group): State<Arc<str>>, request: Request, next: Next
     refusal.into_response()
 }
 
-fn is_grpc(request: &Request) -> bool {
+/// Whether a client of etcd sends this, which looks for the status in another
+/// place than that of HTTP.
+pub fn is_grpc(request: &Request) -> bool {
     let kind = request.headers().get(CONTENT_TYPE);
     kind.is_some_and(|kind| kind.as_bytes().starts_with(b"application/grpc"))
 }
 
-/// A refusal where a client of etcd looks for it: the status of a call is not
-/// that of HTTP, and an answer without a body has it among its headers.
 fn refused_to_grpc(refusal: &Refusal) -> Response {
-    let (status, message) = match refusal.code() {
-        StatusCode::UNAUTHORIZED => ("16", "the certificate is nobody's"),
-        _ => ("7", "etcdserver: permission denied"),
-    };
+    match refusal.code() {
+        StatusCode::UNAUTHORIZED => grpc_error(16, "the certificate is nobody's"),
+        _ => grpc_error(7, "etcdserver: permission denied"),
+    }
+}
+
+/// An error for a client of etcd. An answer without a body has the status of
+/// gRPC among its headers, and the message in ASCII ("Responses" in gRPC's
+/// PROTOCOL-HTTP2.md).
+pub fn grpc_error(status: u8, message: &str) -> Response {
+    let encoded = message.bytes().map(|byte| match byte {
+        b' '..=b'~' if byte != b'%' => char::from(byte).to_string(),
+        _ => format!("%{byte:02X}"),
+    });
     let headers = [
-        ("content-type", "application/grpc"),
-        ("grpc-status", status),
-        ("grpc-message", message),
+        ("content-type", "application/grpc".to_owned()),
+        ("grpc-status", status.to_string()),
+        ("grpc-message", encoded.collect()),
     ];
     headers.into_response()
 }

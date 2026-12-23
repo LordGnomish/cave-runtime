@@ -24,7 +24,7 @@ answers were compared.
 | `put` with `--prev-kv`, `--ignore-value`, `--ignore-lease`, `--lease`; `del` | as in etcd, for any bytes |
 | `txn` | as in etcd |
 | `watch` with `--prefix`, `--rev`, `--prev-kv`, `--progress-notify`, and `progress` | as in etcd |
-| `lease grant`, `revoke`, `timetolive`, `list`, `keep-alive` | as in etcd |
+| `lease grant`, `revoke`, `timetolive`, `list`, `keep-alive` | as in etcd, until a restart: see below |
 | `lock`, `elect` | as in etcd: the client makes them out of leases and transactions |
 | `compact` | as in etcd |
 | `defrag` | answered; there are no pages to free, the keys are in memory |
@@ -45,8 +45,14 @@ What is refused has the code `Unimplemented`.
 
 `kube-apiserver` 1.34.2 runs on it with `--etcd-servers`, `--etcd-cafile`,
 `--etcd-certfile` and `--etcd-keyfile`: it gets ready, lists in parts, watches and
-compacts. That it goes on after a restart of `cave-runtime` is not part of this
-yet, so keep nothing there that has to last.
+compacts. It goes on after a restart of `cave-runtime`, after a `kill -9` as
+well, with the same objects and versions.
+
+## After a restart
+
+Every key is there with its bytes, its revisions and its version. The leases are
+not: a key that had one has none any more and stays until somebody deletes it.
+That is so for the lock of `etcdctl lock` and for the events of Kubernetes.
 
 ## Several nodes
 

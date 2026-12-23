@@ -10,7 +10,8 @@ the runtime hits `v1.0`.
 - **etcd's own clients can use port 2379 of a cluster.** The port speaks HTTP/2
   when a client asks for it, and `etcdctl` and `kube-apiserver` find the gRPC
   services of etcd there, with a client certificate as before. The members are
-  the nodes in `cluster.json` with their addresses. Which commands work is in
+  the nodes in `cluster.json` with their addresses. In a cluster of one node the
+  keys of a lease go when its time is over. Which commands work is in
   `crates/compute/cave-etcd/CLIENTS.md`.
 - A cluster has the last value of every key of its etcd after a restart, after a
   `kill -9` as well. Before, a restart could bring an older value of a key back,

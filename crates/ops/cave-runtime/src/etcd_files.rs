@@ -34,6 +34,7 @@
 //!                    written; it does not mind it when it reads the log)
 //! ```
 
+use crate::cluster_access::{grpc_error, is_grpc};
 use crate::cluster_files;
 use crate::cluster_runtime::persist_etcd_snapshot;
 use anyhow::{Context, Result, anyhow, bail};
@@ -457,6 +458,7 @@ async fn until_it_is_kept(
     next: Next,
 ) -> Response {
     let before = store.current_revision();
+    let is_grpc = is_grpc(&request);
     let response = next.run(request).await;
     if store.current_revision() == before {
         return response;
@@ -464,8 +466,12 @@ async fn until_it_is_kept(
     match log.is_kept().await {
         Ok(()) => response,
         Err(e) => {
-            let message = format!("this has changed, but it is not on the disk: {e:#}\n");
-            (StatusCode::INTERNAL_SERVER_ERROR, message).into_response()
+            let message = format!("this has changed, but it is not on the disk: {e:#}");
+            if is_grpc {
+                // Internal.
+                return grpc_error(13, &message);
+            }
+            (StatusCode::INTERNAL_SERVER_ERROR, message + "\n").into_response()
         }
     }
 }

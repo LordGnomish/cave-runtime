@@ -1102,6 +1102,9 @@ A cluster has the last value of every key in etcd after a restart, after a
 `kill -9` as well: 2379 answers a change when it is on the disk. If it cannot be
 written there, the answer is a 500 that says so.
 
+The leases of etcd are not on the disk: a key that had one stays until somebody
+deletes it, that of an `etcdctl lock` too.
+
 | File | What is in it |
 |---|---|
 | `etcd/snapshot.bin` | every key, and the users and roles of etcd; written at every start, every minute and at the end |

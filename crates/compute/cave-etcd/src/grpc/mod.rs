@@ -23,6 +23,10 @@ use crate::error::EtcdError;
 use crate::pb;
 use crate::raft_bridge::{RaftBridgeError, SharedRaftBridge};
 use crate::store::KvStore;
+use axum::extract::Request;
+use axum::http::{header::CONTENT_TYPE, StatusCode, Version};
+use axum::middleware::{from_fn, Next};
+use axum::response::IntoResponse;
 use axum::routing::post_service;
 use axum::Router;
 use prost::Message;
@@ -94,7 +98,7 @@ impl Server {
         let router = route!(router, LeaseServer);
         let router = route!(router, ClusterServer);
         let router = route!(router, MaintenanceServer);
-        route!(router, AuthServer)
+        route!(router, AuthServer).route_layer(from_fn(only_grpc))
     }
 
     /// `header.fill`: the last revision, where the answer names no other.
@@ -118,6 +122,18 @@ impl Server {
             ))),
         }
     }
+}
+
+/// `grpcHandlerFunc` in `server/embed/serve.go`: a call is gRPC over HTTP/2.
+async fn only_grpc(request: Request, next: Next) -> axum::response::Response {
+    let kind = request.headers().get(CONTENT_TYPE);
+    let kind = kind.and_then(|kind| kind.as_bytes().strip_prefix(b"application/grpc"));
+    // The name of an encoding can follow, or a parameter.
+    let is_grpc = kind.is_some_and(|rest| matches!(rest.first(), None | Some(b'+' | b';')));
+    if !is_grpc || request.version() != Version::HTTP_2 {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    next.run(request).await
 }
 
 type Answer<T> = Result<Response<T>, Status>;

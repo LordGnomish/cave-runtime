@@ -606,22 +606,18 @@ impl KvStore {
     /// Expire leases whose TTL has elapsed; delete their keys and fire watch events.
     /// Called periodically by the background task.
     pub fn expire_leases(&self) {
-        let now = Utc::now();
-        let expired_ids: Vec<i64> = self
-            .leases
-            .iter()
-            .filter(|e| {
-                let elapsed = now
-                    .signed_duration_since(e.value().granted_at)
-                    .num_seconds();
-                elapsed >= e.value().ttl
-            })
-            .map(|e| *e.key())
-            .collect();
-
-        for id in expired_ids {
-            // lease_revoke handles deletion + watch events.
-            let _ = self.lease_revoke(id);
+        let is_over = |lease: &Lease| {
+            let elapsed = Utc::now().signed_duration_since(lease.granted_at);
+            elapsed.num_seconds() >= lease.ttl
+        };
+        let over = self.leases.iter().filter(|lease| is_over(lease));
+        let over: Vec<i64> = over.map(|lease| *lease.key()).collect();
+        for id in over {
+            // Somebody can have renewed it since. Nobody does it now.
+            let writer = self.writer();
+            if self.leases.get(&id).is_some_and(|lease| is_over(&lease)) {
+                let _ = writer.lease_revoke(id);
+            }
         }
     }
 
