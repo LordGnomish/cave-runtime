@@ -34,7 +34,7 @@ RUN find crates tools -name '*.rs' -exec touch {} + \
     && rm -rf target
 
 # Runtime image
-FROM alpine:3.24
+FROM alpine:3.25
 
 # The program runs as a user of its own. The user's home is the data folder,
 # the only place it may write to. The number is fixed: a folder of the host that
