@@ -481,6 +481,36 @@ mod tests {
         );
     }
 
+    /// A layer comes in one request, and most have more than the 2 MB that a
+    /// handler takes when nobody says otherwise.
+    #[tokio::test]
+    async fn a_layer_of_some_megabytes_is_pushed_and_pulled() {
+        use axum::http::Request;
+        use tower::ServiceExt;
+        let app = router(make_state());
+        let layer = Bytes::from(vec![7; 5 * 1024 * 1024]);
+        let digest = compute_digest(&layer);
+        let ask = |method: &str, path: &str, body: Bytes| {
+            let request = Request::builder().method(method).uri(path);
+            app.clone()
+                .oneshot(request.body(axum::body::Body::from(body)).unwrap())
+        };
+        let begun = ask("POST", "/v2/a/b/blobs/uploads/", Bytes::new()).await;
+        let place = begun.unwrap().headers()[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let sent = ask("PATCH", &place, layer.clone()).await.unwrap();
+        assert_eq!(sent.status(), StatusCode::ACCEPTED);
+        let end = format!("{place}?digest={digest}");
+        let ended = ask("PUT", &end, Bytes::new()).await.unwrap();
+        assert_eq!(ended.status(), StatusCode::CREATED);
+        let path = format!("/v2/a/b/blobs/{digest}");
+        let pulled = ask("GET", &path, Bytes::new()).await.unwrap();
+        let pulled = axum::body::to_bytes(pulled.into_body(), usize::MAX).await;
+        assert!(pulled.unwrap() == layer);
+    }
+
     #[tokio::test]
     async fn catalog_empty() {
         let state = make_state();
