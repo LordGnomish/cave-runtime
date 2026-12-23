@@ -78,15 +78,18 @@ An entry of `bypass_paths` that ends with a slash stands for everything below
 it, and any other for that one path.
 
 JWT tokens use HS256. Claims include `sub`, `email`, `roles`, `exp`. One key
-signs and checks all of them, the tokens of the realms in
-`cave_auth::keycloak` as well; every place in the code gets it from
-`cave_auth::signing_key::current()`. It is the value of `CAVE_JWT_SECRET` (at
-least 32 bytes, RFC 7518 section 3.2), or else the file `jwt.key` in the data
-folder, which the first start makes. The data folder is `--data-dir`,
-`$CAVE_DATA_DIR` or `$HOME/.cave`. It has to belong to the user the server
-runs as, or to root, and a file with a secret has to be that user's own and
-closed to everybody else: `cave_auth::private_file` looks before the secret is
-in it.
+signs and checks all of them, and the tokens of the realms in
+`cave_auth::keycloak` as well; every place that does gets it from
+`cave_auth::signing_key::current()`. The tokens of service accounts, and those
+that the gateway and the mesh check for the services behind them, are other
+tokens with other keys.
+
+The key is the value of `CAVE_JWT_SECRET` (at least 32 bytes, RFC 7518 section
+3.2), or else the file `jwt.key` in the data folder, which the first start
+makes. The data folder is `--data-dir`, `$CAVE_DATA_DIR` or `$HOME/.cave`. It
+has to belong to the user the server runs as, or to root, and a file with a
+secret has to be that user's own and closed to everybody else:
+`cave_auth::private_file` looks before the secret is in it.
 
 Who gets a token:
 - The administrator at the same computer: while the server runs it keeps a

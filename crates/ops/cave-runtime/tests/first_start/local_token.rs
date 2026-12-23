@@ -145,8 +145,8 @@ fn a_server_that_ends_takes_it_along() {
             assert!(file.exists());
             let address = (std::net::Ipv4Addr::LOCALHOST, server.address.port());
             std::thread::scope(|scope| {
-                // Somebody else can have the port as soon as it is free, and no
-                // sooner is the file gone.
+                // Somebody else can have the port as soon as it is free. The
+                // file is gone by then.
                 let gone_first = scope.spawn(|| {
                     while TcpStream::connect(address).is_ok() {}
                     !file.exists()

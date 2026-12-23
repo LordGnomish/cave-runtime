@@ -153,6 +153,10 @@ fn leader_origin(raw: &str) -> Option<String> {
 /// The way to a token that is always open.
 const GIVE_A_TOKEN: &str = "set CAVE_TOKEN or --token";
 
+/// What the token of a server on this computer is found by.
+const NAME_THE_SERVER: &str = "name the address of cave-runtime with --server, and its data \
+                               folder, if it has another one, in CAVE_DATA_DIR";
+
 /// The token in `file`, if there is one.
 fn token_in(file: &Path) -> io::Result<Option<String>> {
     let text = match fs::read_to_string(file) {
@@ -244,8 +248,8 @@ impl ApiClient {
             match token_in(&file) {
                 Ok(Some(token)) => {
                     self.advice = format!(
-                        "the server does not take the token in {name}: if cave-runtime has \
-                         another data folder, name that one in CAVE_DATA_DIR, or {GIVE_A_TOKEN}"
+                        "the server does not take the token in {name}: {NAME_THE_SERVER}, or \
+                         {GIVE_A_TOKEN}"
                     );
                     self.credentials = Credentials::Token(token);
                     self.client = client(&self.base_url, address.ip());
@@ -267,10 +271,7 @@ impl ApiClient {
             format!("a token in {folder} is only for a server on this computer: {GIVE_A_TOKEN}")
         } else {
             let missing = missing.join(" or ");
-            format!(
-                "there is no token in {missing}: name the address of cave-runtime with --server, \
-                 and its data folder, if it has another one, in CAVE_DATA_DIR, or {GIVE_A_TOKEN}"
-            )
+            format!("there is no token in {missing}: {NAME_THE_SERVER}, or {GIVE_A_TOKEN}")
         };
         self
     }

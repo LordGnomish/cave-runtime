@@ -77,8 +77,10 @@ fn a_local_token_that_is_refused_is_named_by_its_file() {
     let home = home(server.address);
     let message = advice(&mut cavectl(home.path(), &server.url()));
     let file = file_in(home.path(), server.address);
-    assert!(message.contains(file.to_str().unwrap()), "{message}");
-    assert!(message.contains("CAVE_DATA_DIR"), "{message}");
+    // It can be from a server that was killed, and this is another one.
+    for part in [file.to_str().unwrap(), "--server", "CAVE_DATA_DIR"] {
+        assert!(message.contains(part), "{message}");
+    }
 
     // One that was given is not in that file.
     let message = advice(cavectl(home.path(), &server.url()).env("CAVE_TOKEN", GIVEN));

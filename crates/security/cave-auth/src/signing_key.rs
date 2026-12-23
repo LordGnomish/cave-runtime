@@ -4,7 +4,7 @@
 //!
 //! They are HS256 tokens, so whoever has the key can make one for anybody and
 //! with any role. A process has one key, and [`current`] is where everything
-//! that signs or checks a token gets it from.
+//! that signs or checks one of them gets it from.
 //!
 //! The program chooses it when it starts ([`load`], [`install`]): the value of
 //! `CAVE_JWT_SECRET`, or else the key in its data folder, which the first
