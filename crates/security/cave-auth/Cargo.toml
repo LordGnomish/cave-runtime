@@ -42,6 +42,9 @@ zeroize   = "1"
 ciborium      = "0.2"
 bitflags      = "2"
 p256          = { workspace = true }
+# Certificates: X.509 of attestation statements and of SAML signers
+# (src/x509.rs). The version `rcgen` has in the lock file.
+x509-parser   = "0.16"
 # ECDSA XML signing — XMLDSig ECDSA-SHA{256,384,512} per RFC 4051 §2.2.3
 # (r||s raw concatenation, NOT DER). Real signers/verifiers for P-384/P-521.
 p384          = { workspace = true }
@@ -105,3 +108,5 @@ getrandom = { version = "0.4", features = ["sys_rng"] }
 # Scalars for an Ed25519 signature that no signer makes. Already in the lock
 # file through `ed25519-dalek`.
 curve25519-dalek = "5"
+# Certificates for tests, with the features `cave-certs` builds it with.
+rcgen = { version = "0.13", features = ["pem", "x509-parser"] }
