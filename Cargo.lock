@@ -1148,6 +1148,8 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "xattr",
+ "zstd",
 ]
 
 [[package]]
