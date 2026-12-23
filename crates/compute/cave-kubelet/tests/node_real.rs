@@ -37,6 +37,10 @@ use std::time::{Duration, Instant};
 
 const LONG: Duration = Duration::from_secs(60);
 
+fn is_ready(pod: &Value) -> bool {
+    condition(pod, "Ready")["status"] == "True"
+}
+
 struct World {
     server: Arc<ApiServer>,
     registry: TestRegistry,
@@ -191,13 +195,23 @@ impl World {
     }
 
     async fn until(&self, name: &str, what: &str, done: impl Fn(&Value) -> bool) -> Value {
-        let begin = Instant::now();
+        self.until_end(name, what, Instant::now() + LONG, done)
+            .await
+    }
+
+    async fn until_end(
+        &self,
+        name: &str,
+        what: &str,
+        end: Instant,
+        done: impl Fn(&Value) -> bool,
+    ) -> Value {
         loop {
             let pod = self.get(name).await;
             if done(&pod) {
                 return pod;
             }
-            if begin.elapsed() > LONG {
+            if Instant::now() > end {
                 let events: Api<Event> = Api::namespaced(self.client.clone(), &self.name);
                 let events = events.list(&ListParams::default()).await.unwrap();
                 let events = events.items.into_iter().map(|e| (e.reason, e.message));
@@ -213,8 +227,7 @@ impl World {
     }
 
     async fn until_running(&self, name: &str) -> Value {
-        let ready = |pod: &Value| condition(pod, "Ready")["status"] == "True";
-        self.until(name, "ready", ready).await
+        self.until(name, "ready", is_ready).await
     }
 
     async fn until_phase(&self, name: &str, phase: &str) -> Value {
@@ -711,8 +724,11 @@ async fn a_hundred_small_pods() {
         let text = format!("echo pod {n}; exec sleep 100000");
         world.create(&format!("small-{n}"), one(&text)).await;
     }
+    // Which of them is the last nobody knows, so all have the same end.
+    let end = begin + 5 * LONG;
     for n in 0..100 {
-        world.until_running(&format!("small-{n}")).await;
+        let name = format!("small-{n}");
+        world.until_end(&name, "ready", end, is_ready).await;
     }
     println!("a hundred pods run after {:?}", begin.elapsed());
     for n in [0, 42, 99] {
