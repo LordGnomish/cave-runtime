@@ -26,6 +26,7 @@ use tokio::sync::RwLock;
 use tracing::{info, warn};
 use uuid::Uuid;
 
+use crate::claims::resolve_permissions;
 use cave_core::types::CaveRole;
 
 // ─── SHA-256 helper (ring) ────────────────────────────────────────────────────
@@ -37,23 +38,53 @@ fn sha256_hex(data: &[u8]) -> String {
 
 // ─── Token data models ────────────────────────────────────────────────────────
 
-/// Scope controlling what a PAT can do.
+/// Scope controlling what a PAT can do: never more than its owner.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PATScope {
-    /// Full access matching the user's roles
+    /// What the roles of the owner allow
     Full,
-    /// Restricted to specific module+action pairs, e.g. "cave-flags:write"
+    /// Restricted to specific module+action pairs, e.g. "cave-flags:write",
+    /// as far as the roles of the owner allow them
     Limited(Vec<String>),
 }
 
 impl PATScope {
-    /// Return effective permission strings for this scope.
+    /// The permissions of a token with this scope, whose owner has
+    /// `user_permissions`. Both can have `*` and `<module>:*`.
     pub fn permissions(&self, user_permissions: &[String]) -> Vec<String> {
         match self {
             PATScope::Full => user_permissions.to_vec(),
-            PATScope::Limited(scopes) => scopes.clone(),
+            PATScope::Limited(scopes) => {
+                let mut both: Vec<String> = scopes
+                    .iter()
+                    .flat_map(|scope| {
+                        user_permissions.iter().filter_map(|held| {
+                            // The narrower one of the two.
+                            if covers(held, scope) {
+                                Some(scope.clone())
+                            } else if covers(scope, held) {
+                                Some(held.clone())
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .collect();
+                both.sort();
+                both.dedup();
+                both
+            }
         }
     }
+}
+
+/// Whether `wide` stands for `narrow` and maybe for more.
+fn covers(wide: &str, narrow: &str) -> bool {
+    wide == "*"
+        || wide == narrow
+        || wide
+            .strip_suffix('*')
+            .is_some_and(|module| module.ends_with(':') && narrow.starts_with(module))
 }
 
 /// Stored (hashed) record for a Personal Access Token.
@@ -77,6 +108,8 @@ pub struct PatEntry {
 pub struct PatClaims {
     pub token_id: Uuid,
     pub cave_uid: Uuid,
+    /// The roles of the owner for a full token. A limited one has none, since
+    /// a role allows more than its scopes.
     pub roles: Vec<CaveRole>,
     /// Resolved permission strings
     pub scopes: Vec<String>,
@@ -92,6 +125,9 @@ pub struct ServiceTokenEntry {
     pub service_name: String,
     /// Allowed module:action pairs, e.g. "cave-flags:read"
     pub scopes: Vec<String>,
+    /// The role of the service, if it was given one
+    #[serde(default)]
+    pub role: Option<CaveRole>,
     pub expires_at: DateTime<Utc>,
     pub revoked: bool,
 }
@@ -101,6 +137,9 @@ pub struct ServiceTokenEntry {
 pub struct ServiceTokenClaims {
     pub token_id: Uuid,
     pub service_name: String,
+    /// The role it was made with; without one it has its scopes alone
+    pub role: Option<CaveRole>,
+    /// Its scopes, and the permissions of its role
     pub scopes: Vec<String>,
 }
 
@@ -166,26 +205,38 @@ impl TokenStore {
             warn!(token_id = %entry.token_id, "PAT is revoked");
             return None;
         }
-        if entry.expires_at < Utc::now() {
+        if entry.expires_at <= Utc::now() {
             warn!(token_id = %entry.token_id, "PAT is expired");
             return None;
         }
 
         entry.last_used = Some(Utc::now());
 
-        // For Limited scope, use the explicit scopes; for Full, wildcard
-        let scopes = match &entry.scope {
-            PATScope::Full => vec!["*".to_string()],
-            PATScope::Limited(s) => s.clone(),
+        let scopes = entry
+            .scope
+            .permissions(&resolve_permissions(&entry.roles, None));
+        let roles = match &entry.scope {
+            PATScope::Full => entry.roles.clone(),
+            PATScope::Limited(_) => Vec::new(),
         };
 
         Some(PatClaims {
             token_id: entry.token_id,
             cave_uid: entry.cave_uid,
-            roles: entry.roles.clone(),
+            roles,
             scopes,
             expires_at: entry.expires_at,
         })
+    }
+
+    /// Notes that a user has other roles now, for the tokens they have
+    /// already. A token keeps the roles of the time it was made until then.
+    pub async fn set_roles(&self, cave_uid: Uuid, roles: Vec<CaveRole>) {
+        for entry in self.pats.write().await.values_mut() {
+            if entry.cave_uid == cave_uid {
+                entry.roles = roles.clone();
+            }
+        }
     }
 
     /// Revoke a PAT belonging to `cave_uid`.
@@ -240,10 +291,34 @@ impl TokenStore {
 
     // ── Service token management ──────────────────────────────────────────
 
-    /// Create a service-to-service token and return the raw token.
+    /// Create a service-to-service token and return the raw token. It has no
+    /// role: `scopes` are all it may do.
     pub async fn create_service_token(
         &self,
         service_name: &str,
+        scopes: Vec<String>,
+        ttl_hours: i64,
+    ) -> String {
+        self.new_service_token(service_name, None, scopes, ttl_hours)
+            .await
+    }
+
+    /// The same with a role, whose permissions it has beside `scopes`.
+    pub async fn create_service_token_with_role(
+        &self,
+        service_name: &str,
+        role: CaveRole,
+        scopes: Vec<String>,
+        ttl_hours: i64,
+    ) -> String {
+        self.new_service_token(service_name, Some(role), scopes, ttl_hours)
+            .await
+    }
+
+    async fn new_service_token(
+        &self,
+        service_name: &str,
+        role: Option<CaveRole>,
         scopes: Vec<String>,
         ttl_hours: i64,
     ) -> String {
@@ -256,6 +331,7 @@ impl TokenStore {
             token_hash: token_hash.clone(),
             service_name: service_name.to_string(),
             scopes,
+            role,
             expires_at: Utc::now() + Duration::hours(ttl_hours),
             revoked: false,
         };
@@ -275,15 +351,18 @@ impl TokenStore {
             warn!(token_id = %entry.token_id, "Service token is revoked");
             return None;
         }
-        if entry.expires_at < Utc::now() {
+        if entry.expires_at <= Utc::now() {
             warn!(token_id = %entry.token_id, "Service token is expired");
             return None;
         }
 
+        let mut scopes = resolve_permissions(entry.role.as_slice(), None);
+        scopes.extend(entry.scopes.iter().cloned());
         Some(ServiceTokenClaims {
             token_id: entry.token_id,
             service_name: entry.service_name.clone(),
-            scopes: entry.scopes.clone(),
+            role: entry.role.clone(),
+            scopes,
         })
     }
 

@@ -25,7 +25,7 @@ use crate::keycloak::{
     realm::RealmStore,
     user::UserStore,
 };
-use crate::oauth_endpoints::client_auth::{authenticate, with_secret};
+use crate::oauth_endpoints::client_auth::{InvalidClient, authenticate, with_secret};
 use crate::signing_key::{self, SigningKeyError};
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -105,6 +105,9 @@ struct SessionEntry {
     client_id: Option<String>,
     scope: String,
     exp: i64,
+    /// The names this session had before, and until when there can be an
+    /// access token with each.
+    earlier: Vec<(String, i64)>,
 }
 
 impl SessionEntry {
@@ -116,6 +119,9 @@ impl SessionEntry {
 #[derive(Clone, Default)]
 struct OidcSessionStore {
     inner: Arc<RwLock<HashMap<String, SessionEntry>>>,
+    /// The names of sessions that have ended, and until when there can be an
+    /// access token with each.
+    ended: Arc<RwLock<HashMap<String, i64>>>,
 }
 
 impl OidcSessionStore {
@@ -139,12 +145,24 @@ impl OidcSessionStore {
     /// Removes a session of this client.
     async fn remove(&self, realm: &str, client_id: &str, session_state: &str) {
         let mut sessions = self.inner.write().await;
-        if sessions
+        if !sessions
             .get(session_state)
             .is_some_and(|session| session.is_of(realm, client_id))
         {
-            sessions.remove(session_state);
+            return;
         }
+        let Some(session) = sessions.remove(session_state) else {
+            return;
+        };
+        let now = Utc::now().timestamp();
+        let mut ended = self.ended.write().await;
+        ended.retain(|_, until| *until > now);
+        ended.insert(session_state.to_owned(), now + ACCESS_TOKEN_TTL);
+        ended.extend(session.earlier);
+    }
+
+    async fn has_ended(&self, session_state: &str) -> bool {
+        self.ended.read().await.contains_key(session_state)
     }
 }
 
@@ -270,12 +288,9 @@ impl KeycloakTokenService {
             .ok_or("invalid_client")?;
         let user = self
             .users
-            .get_by_username(realm, username)
+            .sign_in(realm, username, password)
             .await
             .ok_or("invalid_credentials")?;
-        if !self.users.verify_password(realm, user.id, password).await || !user.enabled {
-            return Err("invalid_credentials");
-        }
 
         let session_state = Uuid::new_v4().to_string();
         let scope = "openid profile email";
@@ -300,6 +315,7 @@ impl KeycloakTokenService {
                     client_id: Some(client_id.to_string()),
                     scope: scope.to_string(),
                     exp: Utc::now().timestamp() + REFRESH_TOKEN_TTL,
+                    earlier: Vec::new(),
                 },
             )
             .await;
@@ -393,10 +409,15 @@ impl KeycloakTokenService {
             return Err("user_disabled");
         }
         // Of several requests at once, one goes on.
-        self.sessions
+        let session = self
+            .sessions
             .take(&claims.session_state)
             .await
             .ok_or("session_not_found")?;
+        let now = Utc::now().timestamp();
+        let mut earlier = session.earlier;
+        earlier.retain(|(_, until)| *until > now);
+        earlier.push((claims.session_state.clone(), now + ACCESS_TOKEN_TTL));
 
         let new_session_state = Uuid::new_v4().to_string();
         let (access, refresh) = Self::make_token_pair(
@@ -420,6 +441,7 @@ impl KeycloakTokenService {
                     client_id: session.client_id,
                     scope: session.scope.clone(),
                     exp: Utc::now().timestamp() + REFRESH_TOKEN_TTL,
+                    earlier,
                 },
             )
             .await;
@@ -435,9 +457,35 @@ impl KeycloakTokenService {
         })
     }
 
+    /// The claims of an access token of this realm that is good now: its
+    /// session has not ended, and neither its user nor its client is disabled.
+    /// One that is not known here is not a reason to refuse the token.
+    async fn active_token(&self, realm: &str, token: &str) -> Option<AccessTokenClaims> {
+        let claims = Self::decode_access_token(token)?;
+        if claims.iss != Self::issuer(realm) || self.sessions.has_ended(&claims.session_state).await
+        {
+            return None;
+        }
+        if let Ok(id) = claims.sub.parse() {
+            let user = self.users.get(realm, id).await;
+            if user.is_some_and(|user| !user.enabled) {
+                return None;
+            }
+        }
+        if let Some(id) = &claims.client_id {
+            let client = self.clients.get_by_client_id(realm, id).await;
+            if client.is_some_and(|client| !client.enabled) {
+                return None;
+            }
+        }
+        Some(claims)
+    }
+
+    /// What is known about a token (RFC 7662 section 2.2). The caller has
+    /// authenticated whoever asks.
     pub async fn introspect(&self, realm: &str, token: &str) -> IntrospectionResponse {
-        match Self::decode_access_token(token) {
-            Some(claims) if claims.iss == Self::issuer(realm) => IntrospectionResponse {
+        match self.active_token(realm, token).await {
+            Some(claims) => IntrospectionResponse {
                 active: true,
                 sub: Some(claims.sub),
                 exp: Some(claims.exp),
@@ -483,6 +531,8 @@ pub struct TokenForm {
 #[derive(Debug, Deserialize)]
 pub struct IntrospectForm {
     pub token: String,
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -577,8 +627,8 @@ pub async fn userinfo_endpoint(
             .into_response();
     };
 
-    match KeycloakTokenService::decode_access_token(token) {
-        Some(claims) if claims.iss == KeycloakTokenService::issuer_for(&realm) => {
+    match svc.active_token(&realm, token).await {
+        Some(claims) => {
             let body = serde_json::json!({
                 "sub": claims.sub,
                 "preferred_username": claims.preferred_username,
@@ -598,10 +648,19 @@ pub async fn userinfo_endpoint(
 pub async fn introspect_endpoint(
     State(svc): State<KeycloakTokenService>,
     Path(realm): Path<String>,
+    headers: HeaderMap,
     Form(form): Form<IntrospectForm>,
 ) -> impl IntoResponse {
+    let id = form.client_id.as_deref();
+    let secret = form.client_secret.as_deref();
+    match authenticate(&svc.clients, &realm, &headers, id, secret).await {
+        // Whoever has a token could be any public client.
+        Ok(client) if client.public_client => return InvalidClient.into_response(),
+        Ok(_) => {}
+        Err(refused) => return refused.into_response(),
+    }
     let result = svc.introspect(&realm, &form.token).await;
-    (StatusCode::OK, Json(serde_json::to_value(result).unwrap()))
+    (StatusCode::OK, Json(serde_json::to_value(result).unwrap())).into_response()
 }
 
 pub async fn logout_endpoint(
