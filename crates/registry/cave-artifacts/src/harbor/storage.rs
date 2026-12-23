@@ -67,7 +67,8 @@ struct Upload {
     length: u64,
 }
 
-/// Why a part of a layer is not taken. The upload is as it was before it.
+/// Why a part of a layer is not taken. The upload is as it was before it, and
+/// has ended if the file cannot be written.
 #[derive(Debug, thiserror::Error)]
 pub enum UploadError {
     #[error("upload session not found")]
@@ -313,12 +314,19 @@ impl RegistryStorage {
         uuid: &str,
         body: impl Stream<Item = Result<Bytes, E>> + Unpin,
     ) -> Result<u64, UploadError> {
-        let upload = self.upload(uuid).await?;
-        let mut upload = upload.lock().await;
-        let upload = upload.as_mut().ok_or(UploadError::Unknown)?;
-        upload.append_all(body, self.longest).await?;
-        debug!(uuid = %uuid, length = upload.length, "upload chunk appended");
-        Ok(upload.length)
+        let slot = self.upload(uuid).await?;
+        let mut slot = slot.lock().await;
+        // It is put back when the body has ended. A request that is given up
+        // before leaves a file nobody knows the content of.
+        let mut upload = slot.take().ok_or(UploadError::Unknown)?;
+        let result = upload.append_all(body, self.longest).await;
+        let length = upload.length;
+        if !matches!(result, Err(UploadError::Storage(_))) {
+            *slot = Some(upload);
+        }
+        result?;
+        debug!(uuid = %uuid, length, "upload chunk appended");
+        Ok(length)
     }
 
     /// Ends an upload: compares the digest and keeps the file as a blob. The
