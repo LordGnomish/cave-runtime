@@ -26,6 +26,8 @@ async fn client(cluster: &Running, identity: &str) -> Client {
         let connector = TlsConnector::from(config.clone());
         async move {
             let stream = TcpStream::connect(address).await?;
+            // As every connection of a client in Go.
+            stream.set_nodelay(true)?;
             let stream = connector.connect(address.ip().into(), stream).await?;
             let (_, connection) = stream.get_ref();
             assert_eq!(connection.alpn_protocol(), Some(&b"h2"[..]));
@@ -67,6 +69,23 @@ async fn a_client_of_etcd_is_at_home_at_the_port_of_etcd() {
     let kv = change.events()[0].kv().unwrap();
     let revision = created.header().unwrap().revision();
     assert_eq!((kv.value(), kv.mod_revision()), (&value[..], revision));
+}
+
+/// An answer in several packets does not wait until the client has said that it
+/// has the first one, which takes a client 40 ms.
+#[tokio::test]
+async fn an_answer_does_not_wait_for_the_client() {
+    let cluster = Running::new().await;
+    let mut etcd = client(&cluster, &cluster.certificate_of("admin")).await;
+    etcd.put("a", vec![b'x'; 2000], None).await.unwrap();
+    let mut times = Vec::new();
+    for _ in 0..41 {
+        let asked = std::time::Instant::now();
+        assert_eq!(etcd.get("a", None).await.unwrap().kvs().len(), 1);
+        times.push(asked.elapsed());
+    }
+    times.sort();
+    assert!(times[20] < Duration::from_millis(35), "{times:?}");
 }
 
 /// What stands in front of the port stands in front of this too.
