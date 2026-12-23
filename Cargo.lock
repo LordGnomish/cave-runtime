@@ -1409,6 +1409,7 @@ dependencies = [
  "dashmap",
  "getrandom 0.4.4",
  "proptest",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",
