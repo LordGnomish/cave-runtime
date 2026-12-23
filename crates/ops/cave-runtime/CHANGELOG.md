@@ -146,6 +146,7 @@ the runtime hits `v1.0`.
   away, writes the snapshots of a cluster and ends by that signal. Before,
   Ctrl-C did not end a server with a cluster folder, and SIGTERM ended it
   without the snapshots.
+- The address of the project leads to its repository, `LordGnomish/cave-runtime`.
 - `/healthz`, `/readyz` and `/livez` answer `ok` without a token. The first two
   needed one, and the third was only on the port of a cluster.
 - The line `CAVE Runtime listening` in the log has an `address`, with the port

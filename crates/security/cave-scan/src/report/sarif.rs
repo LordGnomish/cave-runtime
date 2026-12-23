@@ -46,7 +46,7 @@ pub fn to_sarif(report: &Report) -> Value {
             "tool": {
                 "driver": {
                     "name": "cave-scan",
-                    "informationUri": "https://github.com/cave-runtime/cave-runtime",
+                    "informationUri": "https://github.com/LordGnomish/cave-runtime",
                     "rules": rules
                 }
             },

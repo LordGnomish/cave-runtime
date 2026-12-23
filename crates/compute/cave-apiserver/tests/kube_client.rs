@@ -26,6 +26,8 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 async fn client() -> Client {
+    // All crates together have two TLS providers, and the client wants one named.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let app = cave_apiserver::router(cave_apiserver::new_state());

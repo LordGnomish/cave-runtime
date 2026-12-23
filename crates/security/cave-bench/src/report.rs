@@ -86,7 +86,7 @@ fn to_sarif(findings: &[Finding]) -> Result<String, serde_json::Error> {
                 driver: SarifDriver {
                     name: "cave-bench".into(),
                     version: env!("CARGO_PKG_VERSION").into(),
-                    information_uri: "https://github.com/cave-runtime/cave-runtime".into(),
+                    information_uri: "https://github.com/LordGnomish/cave-runtime".into(),
                 },
             },
             results: findings
