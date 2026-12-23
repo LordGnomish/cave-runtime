@@ -16,11 +16,13 @@ outside is in
 | root | An ordinary user gets an error that says so. |
 | `runc`, `crun` or `youki` | Looked for in this order, in `PATH` and in `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`. Tried with `runc` 1.5.3 and `crun` 1.14.1, not with `youki`. |
 | overlayfs | Part of every usual kernel. The folder for the state must not be on an overlayfs itself, so inside a container it needs a volume of its own. |
-| cgroups, version 1 or 2 | With the controllers `cpu`, `memory` and `pids`. Limits, usage and the end for memory were tried with version 1; for version 2 only the reading of the numbers is tested. `crun` wants one version alone and not both next to each other. |
+| cgroups, version 1 or 2 | With the controllers `cpu`, `memory` and `pids`. `crun` wants one version alone and not both next to each other. Tried with both versions, except for limits, usage and the end for memory on version 2: the computer at hand had no such controllers there, so only the reading of the numbers is tested. |
 | the folder of the state on a disk | `/var/lib/cave`. Its path may not have `,`, `:` or `\` in it. |
 
 `GET /api/cri/status` shows whether containers can run here. If not, the
-condition `RuntimeReady` is false and its message says why.
+condition `RuntimeReady` is false and its message says why. The image that the
+`Dockerfile` of this repository makes has no OCI runtime, so no containers run
+in it.
 
 ### With systemd
 
