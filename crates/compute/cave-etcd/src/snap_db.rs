@@ -274,10 +274,14 @@ pub fn parse_snap(buf: &[u8]) -> EtcdResult<ParsedSnap> {
 }
 
 /// Drive a snapshot save out of a [`KvStore`].  Reads the current state +
-/// raft term/index/revision and produces a snap.db buffer.  Nobody writes
-/// meanwhile, so it has what there is at its revision and nothing else.
+/// raft term/index/revision and produces a snap.db buffer.  It has the keys
+/// there are at its revision and nothing else.
 pub fn save_from_store(store: &KvStore, cluster_id: u64) -> Vec<u8> {
-    let _nobody_else = store.writer();
+    // A request takes the users first and the keys then, and waits for the keys
+    // with the users in its hand. So nobody may ask for the users while they
+    // have the keys.
+    let auth = store.auth_snapshot();
+    let nobody_else = store.writer();
     let member_id = store.local_member_id();
     let term = store.current_term();
     let index = store.current_revision();
@@ -294,11 +298,12 @@ pub fn save_from_store(store: &KvStore, cluster_id: u64) -> Vec<u8> {
         })
         .map(|r| r.kvs)
         .unwrap_or_default();
+    drop(nobody_else);
 
     let mut b = SnapBuilder::new(cluster_id, member_id)
         .with_raft(term, index)
         .with_revision(revision)
-        .with_auth(store.auth_snapshot().as_ref());
+        .with_auth(auth.as_ref());
     b.extend_entries(entries);
     b.encode()
 }
