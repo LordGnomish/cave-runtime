@@ -61,6 +61,19 @@ pub(crate) fn log_path(path: &Path) -> CriResult<()> {
     }
 }
 
+/// Check a variable for an environment. What stands behind a `=` in its name
+/// was meant to be the value, which can be a secret: it is not repeated.
+pub(crate) fn variable(name: &str, value: &str) -> CriResult<()> {
+    let plain = name.split(['=', '\0']).next().unwrap_or("");
+    if plain.is_empty() || plain != name || value.contains('\0') {
+        return Err(CriError::Runtime(format!(
+            "{plain:?} cannot be an environment variable: names have no `=`, and neither names nor \
+             values a NUL byte"
+        )));
+    }
+    Ok(())
+}
+
 /// Check the number of a signal.
 pub(crate) fn signal(number: i32) -> CriResult<i32> {
     if (1..=64).contains(&number) {

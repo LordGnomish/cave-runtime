@@ -340,7 +340,8 @@ impl ImageReference {
     pub fn parse_checked(reference: &str) -> CriResult<Self> {
         let refuse = |why: &str| {
             Err(CriError::Image(format!(
-                "{reference:?} is not an image reference: {why}"
+                "{:?} is not an image reference: {why}",
+                without_user(reference)
             )))
         };
         if reference.matches('@').count() > 1 {
@@ -416,6 +417,22 @@ impl ImageReference {
             s.push_str(&format!("@{}", digest));
         }
         s
+    }
+}
+
+/// `reference` for a message. In the address of a web page a user can stand
+/// before an `@`, with a password. Before the one of a digest stands a name.
+fn without_user(reference: &str) -> String {
+    let digest = reference
+        .rfind('@')
+        .filter(|at| {
+            let algorithm = reference[at + 1..].split(':').next();
+            matches!(algorithm, Some("sha256" | "sha384" | "sha512"))
+        })
+        .unwrap_or(reference.len());
+    match reference[..digest].rfind('@') {
+        Some(at) => format!("...{}", &reference[at..]),
+        None => reference.to_string(),
     }
 }
 

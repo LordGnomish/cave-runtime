@@ -16,6 +16,7 @@ use crate::models::{
     is_host_label, ContainerSpec, DnsConfig, LogConfig, Mount, MountPropagation, MountType,
     NetworkMode, OciImage, ResourceLimits, SeccompProfile, SecurityContext, SelinuxLabel,
 };
+use crate::names;
 use crate::oci_spec::{self, OciResources, OciRlimit, OciSeccomp, OciSpec};
 use nix::sys::resource::{getrlimit, Resource};
 use serde::{Deserialize, Serialize};
@@ -200,9 +201,7 @@ fn environment(
     let mut env: HashMap<String, String> = HashMap::new();
     env.insert("HOSTNAME".into(), hostname.into());
     for (name, value) in image.config.env.iter().chain(&spec.env) {
-        if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
-            return invalid(format!("{name:?} cannot be an environment variable"));
-        }
+        names::variable(name, value)?;
         env.insert(name.clone(), value.clone());
     }
     Ok(env)

@@ -22,7 +22,10 @@
 use serde::{Deserialize, Serialize};
 
 /// One of the credential schemes cave-cri knows how to resolve.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Whoever writes one down writes its secret down. An answer or a message
+/// takes [`AuthScheme::name`] and [`AuthScheme::username`].
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "scheme")]
 pub enum AuthScheme {
     /// No credentials. Public registry.
@@ -58,7 +61,43 @@ pub enum AuthScheme {
     },
 }
 
+/// Without the secrets: what is printed can end up in a log.
+impl std::fmt::Debug for AuthScheme {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if *self == Self::None {
+            return f.write_str(self.name());
+        }
+        let mut shown = f.debug_struct(self.name());
+        if let Some(name) = self.username() {
+            shown.field("username", &name);
+        }
+        shown.finish_non_exhaustive()
+    }
+}
+
 impl AuthScheme {
+    /// What the scheme is called in requests and answers.
+    pub fn name(&self) -> &'static str {
+        match self {
+            AuthScheme::None => "None",
+            AuthScheme::Basic { .. } => "Basic",
+            AuthScheme::Bearer { .. } => "Bearer",
+            AuthScheme::Oauth2 { .. } => "Oauth2",
+            AuthScheme::AwsEcr { .. } => "AwsEcr",
+            AuthScheme::GcpGcr { .. } => "GcpGcr",
+            AuthScheme::AzureAcr { .. } => "AzureAcr",
+        }
+    }
+
+    /// The user the credentials are for, if they name one.
+    pub fn username(&self) -> Option<&str> {
+        match self {
+            AuthScheme::Basic { username, .. } => Some(username),
+            AuthScheme::Oauth2 { username, .. } => username.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Pick the scheme to *try first* for `registry_host` based on its
     /// hostname. Callers may override via configured credentials.
     pub fn default_for_registry(registry_host: &str) -> AuthScheme {

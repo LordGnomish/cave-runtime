@@ -1114,9 +1114,7 @@ fn exec_process(dir: &Path, record: &Record, request: &ExecRequest) -> CriResult
     };
     process.args = request.command.clone();
     for (name, value) in &request.env {
-        if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
-            return refuse(format!("{name:?} cannot be an environment variable"));
-        }
+        names::variable(name, value)?;
         let start = format!("{name}=");
         process.env.retain(|entry| !entry.starts_with(&start));
         process.env.push(format!("{start}{value}"));

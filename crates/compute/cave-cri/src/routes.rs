@@ -12,7 +12,7 @@ use crate::runtime::{ContainerEngine, ContainerRequest, LogStream};
 use crate::runtime_handler::{RuntimeHandler, RuntimeHandlerRegistry};
 use crate::store::{ImageStore, SandboxStore, SnapshotStore};
 use axum::{
-    extract::{Path, Query, State},
+    extract::{FromRequest, Path, Query, Request, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -71,6 +71,42 @@ fn refusal(error: CriError) -> Refusal {
         _ => StatusCode::BAD_REQUEST,
     };
     (status, error.to_string())
+}
+
+/// The body of a request that can have secrets in it. If it is not what is
+/// expected, the answer says where that is and what is expected, and does
+/// not repeat what was there: it could be a secret in the wrong place.
+struct Private<T>(T);
+
+impl<S: Send + Sync, T: serde::de::DeserializeOwned> FromRequest<S> for Private<T> {
+    type Rejection = Refusal;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Refusal> {
+        let body = Json::<T>::from_request(request, state).await;
+        body.map(|Json(body)| Self(body))
+            .map_err(|e| (e.status(), without_value(&e.body_text())))
+    }
+}
+
+/// A message of serde about a wrong value, such as "invalid type: integer
+/// `5`, expected a string at line 1 column 9", without the value.
+fn without_value(message: &str) -> String {
+    match message.rsplit_once(", expected") {
+        Some((found, expected)) => {
+            let found = found.split(['`', '"']).next().unwrap_or("").trim_end();
+            format!("{found}, expected{expected}")
+        }
+        None => message.to_string(),
+    }
+}
+
+/// A container as it is shown to others. The values of its environment are
+/// left out: that is where Kubernetes puts secrets.
+fn shown(mut container: Container) -> Container {
+    for value in container.spec.env.values_mut() {
+        *value = "(not shown)".into();
+    }
+    container
 }
 
 pub fn create_router(state: Arc<CriState>) -> Router {
@@ -374,17 +410,30 @@ struct SetCredentialReq {
 
 async fn set_credential(
     State(state): State<Arc<CriState>>,
-    Json(req): Json<SetCredentialReq>,
+    Private(req): Private<SetCredentialReq>,
 ) -> StatusCode {
     state.credentials.set(&req.registry, req.scheme);
     StatusCode::NO_CONTENT
 }
 
+/// What there is to say about credentials: for whom they are.
+#[derive(Serialize)]
+struct CredentialInfo {
+    registry: String,
+    scheme: &'static str,
+    username: Option<String>,
+}
+
 async fn get_credential(
     State(state): State<Arc<CriState>>,
     Path(registry): Path<String>,
-) -> Json<crate::auth::AuthScheme> {
-    Json(state.credentials.get(&registry))
+) -> Json<CredentialInfo> {
+    let credentials = state.credentials.get(&registry);
+    Json(CredentialInfo {
+        registry,
+        scheme: credentials.name(),
+        username: credentials.username().map(str::to_string),
+    })
 }
 
 async fn delete_credential(
@@ -522,12 +571,13 @@ async fn get_metrics(State(state): State<Arc<CriState>>) -> Response {
 async fn list_containers(
     State(state): State<Arc<CriState>>,
 ) -> Result<Json<Vec<Container>>, Refusal> {
-    state.engine.list().await.map(Json).map_err(refusal)
+    let containers = state.engine.list().await.map_err(refusal)?;
+    Ok(Json(containers.into_iter().map(shown).collect()))
 }
 
 async fn create_container(
     State(state): State<Arc<CriState>>,
-    Json(request): Json<ContainerRequest>,
+    Private(request): Private<ContainerRequest>,
 ) -> Result<(StatusCode, Json<Container>), Refusal> {
     // Before an image is pulled that nobody can use here.
     state.engine.check().await.map_err(refusal)?;
@@ -548,14 +598,15 @@ async fn create_container(
     let container = container.map_err(refusal)?;
     let id = container.id.to_string();
     emit_event(&state, "container.created", "container", &id).await;
-    Ok((StatusCode::CREATED, Json(container)))
+    Ok((StatusCode::CREATED, Json(shown(container))))
 }
 
 async fn inspect_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Container>, Refusal> {
-    state.engine.state(id).await.map(Json).map_err(refusal)
+    let container = state.engine.state(id).await;
+    container.map(shown).map(Json).map_err(refusal)
 }
 
 async fn update_container(
@@ -564,7 +615,7 @@ async fn update_container(
     Json(update): Json<ContainerUpdate>,
 ) -> Result<Json<Container>, Refusal> {
     let updated = state.engine.update(id, &update).await;
-    updated.map(Json).map_err(refusal)
+    updated.map(shown).map(Json).map_err(refusal)
 }
 
 async fn delete_container(
@@ -643,7 +694,7 @@ async fn unpause_container(
 async fn exec_in_container(
     State(state): State<Arc<CriState>>,
     Path(id): Path<Uuid>,
-    Json(req): Json<ExecRequest>,
+    Private(req): Private<ExecRequest>,
 ) -> Result<Json<ExecResult>, Refusal> {
     state.engine.exec(id, &req).await.map(Json).map_err(refusal)
 }
