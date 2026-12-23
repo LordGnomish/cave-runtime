@@ -10,18 +10,28 @@ the runtime hits `v1.0`.
 - A first start needs no setting, and is for the computer it is on:
   - The server listens on 127.0.0.1; it was every address of the computer.
     `--bind <address>` or `CAVE_BIND` names another one, which whoever needs
-    the server from elsewhere has to do now; the command of the image does. The
-    log says which address it is, and what it means where others can reach it.
+    the server from elsewhere has to do now; the image does. The log says which
+    address it is, and what it means where others can reach it.
   - Without `CAVE_JWT_SECRET` the key for the tokens is `jwt.key` in the data
     folder (`--data-dir`, `$CAVE_DATA_DIR`, `$HOME/.cave`). The first start
     makes it, readable for its owner only. Before, the server stopped with a
     panic. A file that is damaged, open to other users or another user's ends
-    the start with a message that names it.
+    the start, and so does a folder of another user, or a disk that would give
+    the new file to others. The message names the file and what to do.
   - A `CAVE_JWT_SECRET` of fewer than 32 bytes ends the start (RFC 7518,
     section 3.2). Before, any text would do.
-  - While the server runs it keeps `local-admin.token` beside the key, for the
-    administrator at the same computer: good for an hour, and renewed when half
-    of that is over. `cavectl` finds it there.
+  - While the server runs it keeps a token beside the key, for the
+    administrator at the same computer, in a file that is named for the address
+    and the port of the server: `local-admin-127.0.0.1-8080.token`. It is good
+    for two minutes and renewed when half of that is over. `cavectl` finds it
+    there. A server that listens for other computers only writes none.
+  - With `CAVE_DEV_MODE` the server signs and checks with another key than
+    without it, made from the same `jwt.key` or `CAVE_JWT_SECRET`. A token that
+    somebody has made with `CAVE_JWT_SECRET` does not count in this mode.
+- Ctrl-C and SIGTERM end the server in order: it takes the file with the token
+  away, writes the snapshots of a cluster and ends by that signal. Before,
+  Ctrl-C did not end a server with a cluster folder, and SIGTERM ended it
+  without the snapshots.
 - `/healthz`, `/readyz` and `/livez` answer `ok` without a token. The first two
   needed one, and the third was only on the port of a cluster.
 - The line `CAVE Runtime listening` in the log has an `address`, with the port
