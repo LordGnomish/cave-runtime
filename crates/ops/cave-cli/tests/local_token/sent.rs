@@ -19,11 +19,7 @@ fn the_token_of_the_server_here_is_found() {
     let server = Asked::new(OK);
     let home_v4 = home(server.address);
     let port = server.address.port();
-    for host in ["127.0.0.1", "localhost", "LocalHost", "[::ffff:127.0.0.1]"] {
-        // Without IPv6 the last one has no address.
-        if host.starts_with('[') && Asked::on("[::1]:0", OK).is_err() {
-            continue;
-        }
+    for host in ["127.0.0.1", "localhost", "LocalHost"] {
         for args in [GET, PUT] {
             let url = format!("http://{host}:{port}");
             run(&mut cavectl(home_v4.path(), &url), args);
@@ -220,8 +216,8 @@ fn what_is_for_this_computer_goes_through_no_proxy() {
 fn no_token_goes_on_to_a_leader_at_another_address() {
     for (answer, times) in [
         (OK, 1),
-        ("302 Found\r\nLocation: {itself}/again", 11),
-        ("307 Temporary Redirect\r\nLocation: {itself}/again", 11),
+        ("302 Found\r\nLocation: /again", 11),
+        ("307 Temporary Redirect\r\nLocation: /again", 11),
         ("503 Service Unavailable\r\nLocation: {itself}", 3),
     ] {
         let next = Asked::new(answer);

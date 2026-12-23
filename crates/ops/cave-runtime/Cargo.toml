@@ -124,6 +124,7 @@ cave-kamaji = { path = "../../compute/cave-kamaji" }
 # Framework
 axum = { workspace = true }
 tokio = { workspace = true }
+futures = { workspace = true }
 tower-http = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -147,6 +148,12 @@ rustls-pemfile = "2"
 dashmap = "6"
 thiserror = "1"
 async-trait = { workspace = true }
+# What a server on `[::]` listens on. In the workspace through tokio.
+socket2 = "0.6"
+
+[target.'cfg(unix)'.dependencies]
+# Ends by the signal that has asked for it. In the workspace through cave-cri.
+nix = { version = "0.29", features = ["signal"] }
 
 [dev-dependencies]
 tower = { workspace = true }
