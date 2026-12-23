@@ -1951,6 +1951,17 @@ pub fn render_with_view(
     ctx: &RequestCtx,
     view: ViewQuery,
 ) -> Result<String, ComplianceViewError> {
+    render_with_view_at(&workspace_root(), snapshot, ctx, view)
+}
+
+/// [`render_with_view`] with the staleness of another workspace than the one
+/// of this process.
+pub fn render_with_view_at(
+    workspace_root: &Path,
+    snapshot: &ComplianceSnapshot,
+    ctx: &RequestCtx,
+    view: ViewQuery,
+) -> Result<String, ComplianceViewError> {
     ctx.authorise(Permission::AdminComplianceView)?;
     let filtered = view.apply(snapshot);
     let total = snapshot.crates.len();
@@ -2215,7 +2226,7 @@ pub fn render_with_view(
         total = total,
     );
 
-    let banner = check_stale_state(&workspace_root());
+    let banner = check_stale_state(workspace_root);
     let stale_banner_html = render_stale_banner(&banner);
     let body = format!(
         r#"{stale_banner_html}<section class="mb-6 p-4 bg-gray-100 rounded">
@@ -4506,14 +4517,9 @@ priority = "P0"
 
     #[test]
     fn dashboard_renders_stale_banner_when_workspace_is_out_of_sync() {
-        // End-to-end: build a tmp workspace with deliberate staleness, set
-        // CAVE_WORKSPACE_ROOT to point at it, render the dashboard. The
-        // yellow banner must appear at the top of the HTML.
-        //
-        // Serialised with CACHE_TEST_LOCK because we mutate the workspace-
-        // root env var, which other tests also read.
-        let _guard = CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
+        // End-to-end: build a tmp workspace with deliberate staleness and
+        // render the dashboard for it. The yellow banner must appear at the
+        // top of the HTML.
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         write_tmp_file(&root.join("Cargo.toml"), "");
@@ -4529,14 +4535,9 @@ priority = "P0"
             1_700_000_500,
         );
 
-        // SAFETY: serialised with CACHE_TEST_LOCK above.
-        let prev = std::env::var("CAVE_WORKSPACE_ROOT").ok();
-        unsafe {
-            std::env::set_var("CAVE_WORKSPACE_ROOT", root);
-        }
-
         let snap = ComplianceSnapshot { crates: vec![] };
-        let html = render_with_view(
+        let html = render_with_view_at(
+            root,
             &snap,
             &ctx(&[Permission::AdminComplianceView]),
             ViewQuery::default(),
@@ -4547,21 +4548,11 @@ priority = "P0"
             "stale banner must render at the top of /admin/compliance"
         );
         assert!(html.contains("python3 scripts/build-parity-index.py"));
-
-        // Restore env var.
-        unsafe {
-            match prev {
-                Some(v) => std::env::set_var("CAVE_WORKSPACE_ROOT", v),
-                None => std::env::remove_var("CAVE_WORKSPACE_ROOT"),
-            }
-        }
     }
 
     #[test]
     fn dashboard_omits_stale_banner_when_in_sync() {
         // Same setup as above but index is NEWER than manifest → no banner.
-        let _guard = CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         write_tmp_file(&root.join("Cargo.toml"), "");
@@ -4576,13 +4567,9 @@ priority = "P0"
         );
         touch_mtime_to(&root.join("docs/parity/parity-index.json"), 1_700_000_500);
 
-        let prev = std::env::var("CAVE_WORKSPACE_ROOT").ok();
-        unsafe {
-            std::env::set_var("CAVE_WORKSPACE_ROOT", root);
-        }
-
         let snap = ComplianceSnapshot { crates: vec![] };
-        let html = render_with_view(
+        let html = render_with_view_at(
+            root,
             &snap,
             &ctx(&[Permission::AdminComplianceView]),
             ViewQuery::default(),
@@ -4592,13 +4579,6 @@ priority = "P0"
             !html.contains("Portal is serving stale state"),
             "no banner when index ≥ manifests"
         );
-
-        unsafe {
-            match prev {
-                Some(v) => std::env::set_var("CAVE_WORKSPACE_ROOT", v),
-                None => std::env::remove_var("CAVE_WORKSPACE_ROOT"),
-            }
-        }
     }
 
     // (end stale-state-banner tests)
