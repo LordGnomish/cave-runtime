@@ -331,6 +331,20 @@ async fn a_request_that_ends_early_leaves_nothing_half_done() {
         .id;
     assert!(users.verify_password("r", id, "pw").await);
 
+    // Another password is set to the end, with the end of the sessions.
+    let held = shown.held.lock().expect("a test that goes on");
+    let request = tokio::spawn({
+        let users = users.clone();
+        async move { users.set_password("r", id, "new").await.is_ok() }
+    });
+    a_moment().await;
+    request.abort();
+    drop(held);
+    a_moment().await;
+    assert!(users.verify_password("r", id, "new").await);
+    let user = users.get("r", id).await.expect("alice");
+    assert!(user.not_before > 0);
+
     // While the record is there, so is the user, who can be deleted again.
     let held = shown.held.lock().expect("a test that goes on");
     let request = tokio::spawn({

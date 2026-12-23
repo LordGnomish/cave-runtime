@@ -18,6 +18,7 @@ use cave_auth::keycloak::client::{ClientStore, CreateClientRequest};
 use cave_auth::keycloak::realm::{RealmRequest, RealmStore};
 use cave_auth::keycloak::token_endpoint::{self, KeycloakTokenService};
 use cave_auth::keycloak::user::{CreateUserRequest, KeycloakUser, UserStore};
+use cave_auth::passwords::Passwords;
 use serde_json::json;
 
 use crate::{FAR_FUTURE, HS256_HEADER, bearer, fixtures, send};
@@ -45,7 +46,8 @@ async fn service() -> KeycloakTokenService {
         })
         .await
         .expect("realm");
-    let users = UserStore::new();
+    let passwords = Passwords::in_memory();
+    let users = UserStore::with_passwords(passwords.clone());
     let request: CreateUserRequest = serde_json::from_value(json!({
         "username": "fixture-user",
         "email": "fixture-user@example.com",
@@ -61,10 +63,9 @@ async fn service() -> KeycloakTokenService {
         realm_id: REALM.to_string(),
         ..made
     };
-    let id = user.id;
-    users.put(user).await.expect("user");
-    let set = users.set_password(REALM, id, "fixture-password").await;
+    let set = passwords.set(REALM, user.id, "fixture-password").await;
     set.expect("a password");
+    users.put(user).await.expect("user");
     let clients = ClientStore::new();
     clients
         .create(

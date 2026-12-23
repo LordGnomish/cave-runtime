@@ -12,8 +12,13 @@
 //! is the part of [`PasswordRecords`]: in memory with [`Passwords::in_memory`],
 //! or wherever a program puts them.
 //!
-//! A password is taken as the octets that arrive. Nothing here decides which
-//! one is good enough, or how often somebody may try.
+//! A password has one form, whatever the keyboard has made of it: blanks other
+//! than the one of ASCII become that one, and the text is in Unicode
+//! Normalization Form C, as RFC 8265 section 4.2.2 has it. Characters that this
+//! profile does not allow, such as control characters, are not refused.
+//!
+//! Nothing here decides which password is good enough, or how often somebody
+//! may try.
 
 use std::collections::HashMap;
 use std::io;
@@ -22,10 +27,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use argon2::password_hash::phc::PasswordHash;
 use argon2::{Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version};
 use tokio::sync::Semaphore;
+use unicode_normalization::UnicodeNormalization as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-/// The longest password, in octets.
+/// The longest password, in octets as it arrives.
 pub const LONGEST: usize = 1024;
 
 /// What one check costs, for this server and for whoever tries passwords.
@@ -84,6 +90,8 @@ pub enum PasswordError {
     NoUser,
     #[error("the password cannot be kept: {0}")]
     Records(#[from] io::Error),
+    #[error("Argon2 does not take this cost: {0}")]
+    Cost(String),
     #[error("the password cannot be hashed: {0}")]
     Hash(String),
 }
@@ -105,18 +113,21 @@ impl Default for Passwords {
 }
 
 impl Passwords {
-    pub fn new(records: Arc<dyn PasswordRecords>, cost: Cost) -> Self {
+    pub fn new(records: Arc<dyn PasswordRecords>, cost: Cost) -> Result<Self, PasswordError> {
         let places = std::thread::available_parallelism().map_or(1, usize::from);
-        Self {
+        let passwords = Self {
             records,
             cost,
             places: Arc::new(Semaphore::new(places)),
-        }
+        };
+        passwords.function()?;
+        Ok(passwords)
     }
 
     /// Records that end with the process.
     pub fn in_memory() -> Self {
         Self::new(Arc::new(InMemory::default()), Cost::default())
+            .expect("Argon2 takes the default cost")
     }
 
     /// Sets the password of a user.
@@ -128,7 +139,7 @@ impl Passwords {
             return Err(PasswordError::TooLong);
         }
         let (this, realm) = (self.clone(), realm.to_owned());
-        let password = Zeroizing::new(password.to_owned());
+        let password = one_form(password);
         self.apart(move || {
             let record = this.record(&password)?;
             Ok(this.records.put(&realm, user, &record)?)
@@ -147,7 +158,7 @@ impl Passwords {
             return false;
         }
         let (this, realm) = (self.clone(), realm.to_owned());
-        let password = Zeroizing::new(password.to_owned());
+        let password = one_form(password);
         self.apart(move || this.check(&realm, user, &password))
             .await
             .unwrap_or_else(|error| {
@@ -187,7 +198,7 @@ impl Passwords {
             lanes,
         } = self.cost;
         let params = Params::new(memory_kib, iterations, lanes, None)
-            .map_err(|e| PasswordError::Hash(e.to_string()))?;
+            .map_err(|e| PasswordError::Cost(e.to_string()))?;
         Ok(Argon2::new(Algorithm::Argon2id, Version::V0x13, params))
     }
 
@@ -216,9 +227,14 @@ impl Passwords {
             let _ = self.record(password);
             return false;
         };
-        let right = Argon2::default()
-            .verify_password(password.as_bytes(), &record)
-            .is_ok();
+        let right = match Argon2::default().verify_password(password.as_bytes(), &record) {
+            Ok(()) => true,
+            Err(argon2::password_hash::Error::PasswordInvalid) => false,
+            Err(error) => {
+                tracing::error!(%realm, %user, %error, "a password was not checked");
+                false
+            }
+        };
         if right && cost != self.cost {
             let renewed = self
                 .record(password)
@@ -250,6 +266,22 @@ impl Passwords {
             && record.hash.as_ref().map(|hash| hash.len()) == Some(Params::DEFAULT_OUTPUT_LEN);
         (ours && affordable).then_some((record, cost))
     }
+}
+
+/// `password` in the one form that is hashed.
+fn one_form(password: &str) -> Zeroizing<String> {
+    // The blanks of Unicode, category Zs.
+    let blank = |c: char| match c {
+        '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => {
+            ' '
+        }
+        other => other,
+    };
+    // With room for all of it, so that no part stays behind in memory when
+    // the text grows: three times the length is the most NFC makes of one.
+    let mut form = Zeroizing::new(String::with_capacity(3 * password.len()));
+    form.extend(password.chars().map(blank).nfc());
+    form
 }
 
 #[derive(Default)]

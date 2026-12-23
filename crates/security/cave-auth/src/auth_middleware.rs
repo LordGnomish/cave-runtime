@@ -54,7 +54,7 @@ use crate::{
     claims::RawClaims,
     jwks::{JwksCache, verify_with_cache},
     signing_key::{self, SigningKey},
-    tokens::{PatClaims, TokenStore},
+    tokens::{PatClaims, TokenStore, allow},
 };
 
 // ─── AuthContext ──────────────────────────────────────────────────────────────
@@ -77,6 +77,9 @@ pub struct AuthContext {
     pub okta_claims: serde_json::Value,
     /// How this request was authenticated
     pub token_type: TokenType,
+    /// What is on the token, if that is a limit for whoever it is about: see
+    /// [`Self::is_within_limits`]
+    pub limits: Option<Vec<String>>,
 }
 
 impl AuthContext {
@@ -85,6 +88,9 @@ impl AuthContext {
     /// Permission format: `"<module>:<action>"`, e.g. `"cave-flags:write"`.
     /// Wildcards: `"*"` or `"<module>:*"`.
     pub fn has_permission(&self, perm: &str) -> bool {
+        if !self.is_within_limits(perm) {
+            return false;
+        }
         if self.roles.contains(&CaveRole::PlatformAdmin) {
             return true;
         }
@@ -98,6 +104,16 @@ impl AuthContext {
         self.permissions.contains(&format!("{module}:*"))
     }
 
+    /// Whether the token leaves room for `perm`, `"<module>:<action>"`. This
+    /// says nothing about the user: it is the first question for whatever
+    /// decides by [`Self::cave_uid`], as the bindings of a user do.
+    pub fn is_within_limits(&self, perm: &str) -> bool {
+        match &self.limits {
+            Some(limits) => allow(limits, perm),
+            None => true,
+        }
+    }
+
     /// Create a development bypass context (CAVE_AUTH_DISABLED=true).
     pub fn dev() -> Self {
         Self {
@@ -108,6 +124,7 @@ impl AuthContext {
             groups: vec!["platform-admin".to_string()],
             okta_claims: json!({}),
             token_type: TokenType::Jwt,
+            limits: None,
         }
     }
 }
@@ -335,6 +352,7 @@ async fn validate_jwt(state: &AuthState, token: &str) -> Result<AuthContext, Res
         groups: identity.groups,
         okta_claims: serde_json::to_value(&claims).unwrap_or(json!({})),
         token_type: TokenType::Jwt,
+        limits: None,
     })
 }
 
@@ -344,6 +362,7 @@ async fn validate_pat(state: &AuthState, token: &str) -> Result<AuthContext, Res
             cave_uid,
             roles,
             scopes,
+            limits,
             ..
         }) => {
             state
@@ -357,6 +376,7 @@ async fn validate_pat(state: &AuthState, token: &str) -> Result<AuthContext, Res
                 groups: vec![],
                 okta_claims: json!({}),
                 token_type: TokenType::PersonalAccessToken,
+                limits,
             })
         }
         None => {
@@ -386,10 +406,11 @@ async fn validate_service_token(state: &AuthState, token: &str) -> Result<AuthCo
                 cave_uid: synthetic_uid,
                 email: None,
                 roles: claims.role.into_iter().collect(),
-                permissions: claims.scopes,
+                permissions: claims.scopes.clone(),
                 groups: vec![],
                 okta_claims: json!({ "service_name": claims.service_name }),
                 token_type: TokenType::ServiceToken,
+                limits: Some(claims.scopes),
             })
         }
         None => {

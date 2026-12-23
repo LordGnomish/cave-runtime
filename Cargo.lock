@@ -871,6 +871,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "unicode-normalization",
  "urlencoding",
  "uuid",
  "x509-parser",

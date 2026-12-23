@@ -38,6 +38,8 @@ byteorder = { workspace = true }
 # Stored passwords (src/passwords.rs): Argon2id in pure Rust, by the authors of
 # `p256` and `sha2`. Nothing in the workspace had a function for passwords.
 argon2    = { version = "0.6", features = ["zeroize"] }
+# One form for a password (RFC 8265). Already in the lock file.
+unicode-normalization = "0.1"
 # Comparison of secrets in constant time (`checks`), and clearing them.
 subtle    = "2"
 zeroize   = "1"

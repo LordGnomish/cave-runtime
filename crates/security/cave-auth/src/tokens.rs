@@ -5,12 +5,12 @@
 //! ## Token formats
 //!
 //! ```text
-//! PAT:            cave_pat_<32-hex-uuid>          (e.g. cave_pat_550e8400e29b41d4a716446655440000)
-//! Service token:  cave_svc_<32-hex-uuid>
+//! PAT:            cave_pat_<32 random bytes in base64url>
+//! Service token:  cave_svc_<32 random bytes in base64url>
 //! ```
 //!
-//! The raw token is returned ONCE on creation.  Only a SHA-256 hash is stored
-//! so a leaked token store cannot be replayed.
+//! The raw token is returned ONCE on creation.  Only a SHA-256 hash is stored,
+//! and an ID that has nothing in common with the token.
 //!
 //! ## In-memory store
 //!
@@ -20,7 +20,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration, Utc};
+use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
@@ -34,6 +37,14 @@ use cave_core::types::CaveRole;
 fn sha256_hex(data: &[u8]) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, data);
     digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A new token: `prefix` and 32 bytes from the random source of the operating
+/// system, in base64url.
+pub(crate) fn random_token(prefix: &str) -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    format!("{prefix}{}", URL_SAFE_NO_PAD.encode(bytes))
 }
 
 // ─── Token data models ────────────────────────────────────────────────────────
@@ -78,6 +89,11 @@ impl PATScope {
     }
 }
 
+/// Whether one of `permissions` stands for `permission`.
+pub(crate) fn allow(permissions: &[String], permission: &str) -> bool {
+    permissions.iter().any(|one| covers(one, permission))
+}
+
 /// Whether `wide` stands for `narrow` and maybe for more.
 fn covers(wide: &str, narrow: &str) -> bool {
     wide == "*"
@@ -113,6 +129,9 @@ pub struct PatClaims {
     pub roles: Vec<CaveRole>,
     /// Resolved permission strings
     pub scopes: Vec<String>,
+    /// What is on a limited token, as it was asked for. What its owner may do
+    /// by something else than a role ends there too.
+    pub limits: Option<Vec<String>>,
     pub expires_at: DateTime<Utc>,
 }
 
@@ -172,13 +191,12 @@ impl TokenStore {
         scope: PATScope,
         ttl_days: i64,
     ) -> String {
-        let token_id = Uuid::new_v4();
-        let raw_token = format!("cave_pat_{}", token_id.simple());
+        let raw_token = random_token("cave_pat_");
         let token_hash = sha256_hex(raw_token.as_bytes());
         let now = Utc::now();
 
         let entry = PatEntry {
-            token_id,
+            token_id: Uuid::new_v4(),
             token_hash: token_hash.clone(),
             cave_uid,
             label: label.to_string(),
@@ -215,9 +233,9 @@ impl TokenStore {
         let scopes = entry
             .scope
             .permissions(&resolve_permissions(&entry.roles, None));
-        let roles = match &entry.scope {
-            PATScope::Full => entry.roles.clone(),
-            PATScope::Limited(_) => Vec::new(),
+        let (roles, limits) = match &entry.scope {
+            PATScope::Full => (entry.roles.clone(), None),
+            PATScope::Limited(limits) => (Vec::new(), Some(limits.clone())),
         };
 
         Some(PatClaims {
@@ -225,6 +243,7 @@ impl TokenStore {
             cave_uid: entry.cave_uid,
             roles,
             scopes,
+            limits,
             expires_at: entry.expires_at,
         })
     }
@@ -254,28 +273,28 @@ impl TokenStore {
     }
 
     /// Rotate a PAT: revoke the old one, create a new one with the same settings.
-    /// Returns the new raw token.
+    /// Returns the new raw token, and `None` for one that is revoked or over.
     pub async fn rotate_pat(&self, token_id: Uuid, cave_uid: Uuid) -> Option<String> {
-        // Capture settings from old entry
-        let (label, roles, scope, ttl_days) = {
-            let store = self.pats.read().await;
-            let entry = store
-                .values()
-                .find(|e| e.token_id == token_id && e.cave_uid == cave_uid)?;
-            let ttl = (entry.expires_at - entry.created_at).num_days().max(1);
-            (
-                entry.label.clone(),
-                entry.roles.clone(),
-                entry.scope.clone(),
-                ttl,
-            )
+        let now = Utc::now();
+        // Held to the end: a revocation comes before all of this or after it.
+        let mut store = self.pats.write().await;
+        let old = store.values_mut().find(|e| {
+            e.token_id == token_id && e.cave_uid == cave_uid && !e.revoked && e.expires_at > now
+        })?;
+        old.revoked = true;
+        let raw_token = random_token("cave_pat_");
+        let new = PatEntry {
+            token_id: Uuid::new_v4(),
+            token_hash: sha256_hex(raw_token.as_bytes()),
+            expires_at: now + (old.expires_at - old.created_at),
+            created_at: now,
+            last_used: None,
+            revoked: false,
+            ..old.clone()
         };
-
-        self.revoke_pat(token_id, cave_uid).await;
-        let new_token = self
-            .create_pat(cave_uid, &label, roles, scope, ttl_days)
-            .await;
-        Some(new_token)
+        store.insert(new.token_hash.clone(), new);
+        info!(%token_id, %cave_uid, "PAT rotated");
+        Some(raw_token)
     }
 
     /// List PATs owned by `cave_uid` (metadata only, no raw tokens).
@@ -322,12 +341,11 @@ impl TokenStore {
         scopes: Vec<String>,
         ttl_hours: i64,
     ) -> String {
-        let token_id = Uuid::new_v4();
-        let raw_token = format!("cave_svc_{}", token_id.simple());
+        let raw_token = random_token("cave_svc_");
         let token_hash = sha256_hex(raw_token.as_bytes());
 
         let entry = ServiceTokenEntry {
-            token_id,
+            token_id: Uuid::new_v4(),
             token_hash: token_hash.clone(),
             service_name: service_name.to_string(),
             scopes,
