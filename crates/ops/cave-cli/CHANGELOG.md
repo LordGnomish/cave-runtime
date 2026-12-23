@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `--server` defaults to `http://localhost:8080`, the port `cave-runtime`
+  listens on by default. It was port 3000, where nothing of this project is.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

@@ -17,6 +17,13 @@ pub enum Format {
     Yaml,
 }
 
+/// The server to ask when neither `--server` nor `CAVE_SERVER` names one: this
+/// machine, on the port `cave-runtime` listens on without `--port`.
+pub fn default_server() -> String {
+    let port = cave_core::config::ServerConfig::default().port;
+    format!("http://localhost:{port}")
+}
+
 /// Max number of follow-the-leader retries on `503 + Location`.
 /// Matches the production sweep-011 `Backoff::Exponential` shape
 /// (base 100 ms, cap 2 s) inlined to avoid a cave-kernel dep just

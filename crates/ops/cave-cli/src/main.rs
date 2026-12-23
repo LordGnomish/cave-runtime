@@ -25,7 +25,7 @@ struct Cli {
     #[arg(
         long,
         global = true,
-        default_value = "http://localhost:3000",
+        default_value_t = cavectl::client::default_server(),
         env = "CAVE_SERVER"
     )]
     server: String,
