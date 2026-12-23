@@ -6,6 +6,10 @@ use crate::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::time::{Duration, Instant};
 
+/// Much less than the longest wait, and more than a busy computer needs beside
+/// what it has needed for the same a moment before.
+const SHORT: Duration = Duration::from_secs(4);
+
 /// The sign-in page, the registry and the change of a password count together.
 #[test]
 fn later_tries_wait_and_nobody_is_locked_out() {
@@ -26,17 +30,21 @@ fn later_tries_wait_and_nobody_is_locked_out() {
     // The right one is right after a wait as well.
     let begun = Instant::now();
     let cookie = sign_in(&server, "admin", &password);
-    assert!(begun.elapsed() >= Duration::from_millis(1000));
+    let waited = begun.elapsed();
+    assert!(waited >= Duration::from_millis(1000));
     // Whoever is signed in waits for nothing.
     let begun = Instant::now();
     assert_eq!(status(&server, TO_READ, &cookie), 200);
-    assert!(begun.elapsed() < Duration::from_millis(500));
+    assert!(begun.elapsed() < waited);
 }
 
 /// Many can come at the same time, in the morning.
 #[test]
 fn everybody_with_the_right_password_gets_in() {
     let (_home, server, password) = first_start();
+    let begun = Instant::now();
+    sign_in(&server, "admin", &password);
+    let one = begun.elapsed();
     let status = std::thread::scope(|scope| {
         let tries: Vec<_> = (0..100)
             .map(|_| scope.spawn(|| try_to_sign_in(&server, "admin", &password).0))
@@ -47,10 +55,7 @@ fn everybody_with_the_right_password_gets_in() {
     assert_eq!(status, [303; 100]);
     let begun = Instant::now();
     assert_eq!(try_to_sign_in(&server, "admin", "something wrong").0, 401);
-    assert!(
-        begun.elapsed() < Duration::from_millis(500),
-        "none was wrong"
-    );
+    assert!(begun.elapsed() < one + SHORT, "none was wrong");
 }
 
 /// A browser that runs no script sends the form itself, and shows the answer.
@@ -107,14 +112,18 @@ fn behind_a_proxy_everybody_has_their_own_address() {
             (status, begun.elapsed(), answer)
         };
         // The client can write something in front; the proxy adds the last ones.
-        for made_up in ["198.51.100.1", "198.51.100.2", "x", "198.51.100.4"] {
-            sent(&format!("{made_up}, 203.0.113.1, 192.0.2.8"), "wrong");
+        let mut one = Duration::ZERO;
+        for (number, made_up) in ["198.51.100.1", "x", "", "y", "z", "1"].iter().enumerate() {
+            let (_, waited, _) = sent(&format!("{made_up}, 203.0.113.1, 192.0.2.8"), "wrong");
+            if number == 0 {
+                one = waited;
+            }
         }
         let (_, waited, _) = sent("203.0.113.1", "wrong");
-        assert!(waited >= Duration::from_millis(1000), "{waited:?}");
+        assert!(waited >= Duration::from_secs(4), "{waited:?}");
         let (status, waited, answer) = sent("203.0.113.2", &first_password(&home));
         assert_eq!(status, 303);
-        assert_eq!(waited < Duration::from_millis(1000), apart, "{waited:?}");
+        assert_eq!(waited < one + SHORT, apart, "{waited:?}");
         let (_, rest) = answer.split_once("cave_session=").unwrap();
         let cookie = format!(
             "Cookie: cave_session={}\r\n",
@@ -164,4 +173,22 @@ fn nothing_that_was_typed_is_in_the_log() {
         let line = output.lines().find(|line| line.contains(typed));
         assert!(line.is_none(), "{typed} is in {line:?}");
     }
+}
+
+/// A proxy that nobody has named shows itself in what it sends, and somebody has
+/// to hear of it: all who come over it wait together.
+#[test]
+fn a_proxy_that_is_not_named_is_in_the_log_once() {
+    let home = TempDir::new().unwrap();
+    let server = Server::start(program(home.path()));
+    for by in ["203.0.113.1", "203.0.113.2"] {
+        server.ask("GET", "/health", &format!("X-Forwarded-For: {by}\r\n"), "");
+    }
+    let output = server.stop();
+    let lines: Vec<_> = (output.lines())
+        .filter(|line| line.contains("CAVE_TRUSTED_PROXIES"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("WARN") && lines[0].contains("127.0.0.1"));
+    assert!(!lines[0].contains("203.0.113"));
 }

@@ -284,3 +284,46 @@ fn without_a_data_folder_nobody_signs_in_and_the_page_says_why() {
     assert_eq!(status, 403);
     assert!(answer.contains("data folder"), "{answer}");
 }
+
+/// The password of the first start is in a file, and lasts until there is
+/// another one.
+#[test]
+fn whoever_has_the_first_password_is_led_to_another_one() {
+    let (_home, server, password) = first_start();
+    let admin = sign_in(&server, "admin", &password);
+    let html = format!("{admin}Accept: text/html\r\n");
+    for path in ["/", "/admin/people"] {
+        let (status, answer) = server.ask("GET", path, &html, "");
+        assert_eq!(status, 303, "{path}");
+        assert!(answer.contains("location: /account/password"), "{answer}");
+    }
+    let (status, page) = server.ask("GET", "/account/password", &html, "");
+    assert_eq!(status, 200);
+    assert!(page.contains("first-admin.password"), "it says why");
+    // Programs go on, and so does whoever has a password of their own.
+    assert_eq!(crate::status(&server, TO_READ, &html), 200);
+    add(&server, &admin, "ada", "platform_admin");
+    let fields = form(&[
+        ("currentPassword", &password),
+        ("newPassword", ANOTHER),
+        ("confirmation", ANOTHER),
+    ]);
+    let (status, _) = server.ask(
+        "POST",
+        "/account/password",
+        &format!("{admin}{FORM}"),
+        &fields,
+    );
+    assert_eq!(status, 303);
+    for (name, password) in [("admin", ANOTHER), ("ada", PASSWORD)] {
+        let who = sign_in(&server, name, password);
+        let html = format!("{who}Accept: text/html\r\n");
+        assert_eq!(
+            crate::status(&server, "/admin/people", &html),
+            200,
+            "{name}"
+        );
+        let (_, page) = server.ask("GET", "/account/password", &html, "");
+        assert!(!page.contains("first-admin.password"), "{name}");
+    }
+}

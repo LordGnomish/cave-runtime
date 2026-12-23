@@ -5,6 +5,7 @@
 #![cfg(unix)]
 
 mod docker;
+mod numbers;
 mod people;
 #[path = "../first_start/server.rs"]
 #[allow(dead_code)]

@@ -125,6 +125,27 @@ async fn what_cannot_be_is_refused_with_the_reason() {
         (with(&|p| p.roles = vec!["root".into()]), "root"),
         (with(&|p| p.roles = vec!["tenant_admin".into()]), "tenant"),
         (with(&|p| p.tenant = Some("a b".into())), "tenant"),
+        (
+            with(&|p| {
+                p.roles = vec!["tenant_admin".into()];
+                p.tenant = Some("default".into());
+            }),
+            "default",
+        ),
+        (with(&|p| p.tenant = Some("anonymous".into())), "anonymous"),
+        (with(&|p| p.tenant = Some("fake".into())), "fake"),
+        (
+            with(&|p| p.password = "QWERTY123456789".into()),
+            "many people",
+        ),
+        (
+            with(&|p| p.password = "secret.secret.secret.".into()),
+            "again",
+        ),
+        (
+            with(&|p| p.password = "aaaaaaaaaaaaaaaaaaaa".into()),
+            "again",
+        ),
         (with(&|p| p.password = "fourteen chars".into()), "15"),
         (with(&|p| p.password = "ADA-ada-ADA-ada".into()), "name"),
     ] {
@@ -223,6 +244,41 @@ async fn the_next_start_removes_what_a_change_has_left() {
         assert!(folder.path().join(name).exists(), "{name}");
     }
     assert!(folder.path().join(PEOPLE).exists());
+}
+
+/// Somebody can write a person into the log one day.
+#[test]
+fn a_new_person_does_not_show_the_password() {
+    let shown = format!("{:?}", somebody("ada", "viewer"));
+    assert!(
+        shown.contains("ada") && !shown.contains(PASSWORD),
+        "{shown}"
+    );
+}
+
+/// One change at a time waits for the lock of another server, so that there is
+/// room to look at passwords meanwhile.
+#[tokio::test]
+async fn others_are_looked_at_while_changes_wait() {
+    use nix::fcntl::{Flock, FlockArg};
+    let folder = TempDir::new().unwrap();
+    let people = people(&folder).await;
+    let lock = fs::File::create(folder.path().join("people.lock")).unwrap();
+    let lock = Flock::lock(lock, FlockArg::LockExclusive).unwrap();
+    let changes: Vec<_> = (0..600)
+        .map(|_| {
+            let people = people.clone();
+            tokio::spawn(async move { people.end(uuid::Uuid::new_v4()).await.is_ok() })
+        })
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let looked = people.sign_in("admin", PASSWORD);
+    let looked = tokio::time::timeout(std::time::Duration::from_secs(5), looked).await;
+    assert!(looked.expect("there is room").unwrap().is_none());
+    drop(lock);
+    for change in changes {
+        assert!(change.await.unwrap());
+    }
 }
 
 /// Without one, nobody could add another.
