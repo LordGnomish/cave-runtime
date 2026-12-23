@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 /// The file with the key the server signs its tokens with.
 pub const SIGNING_KEY: &str = "jwt.key";
 
+/// The file with a token, signed with that key, for the administrator at this
+/// computer.
+pub const LOCAL_TOKEN: &str = "local-admin.token";
+
 /// The folder `given` (`--data-dir`), or else `$CAVE_DATA_DIR`, or else
 /// `$HOME/.cave`. `None` if there is none of the three.
 pub fn find(given: Option<&Path>) -> Option<PathBuf> {

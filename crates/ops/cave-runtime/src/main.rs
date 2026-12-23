@@ -11,11 +11,13 @@ use axum::{
     response::{Html, IntoResponse},
     routing::get,
 };
+use cave_auth::local_token::LocalToken;
 use cave_auth::signing_key;
 use cave_core::config::ServerConfig;
 use clap::{Parser, Subcommand};
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -31,6 +33,12 @@ mod raft_driver;
 mod raft_transport;
 
 static PORTAL_HTML: &str = include_str!("portal_index.html");
+
+/// How long a token for the administrator at this computer is good for. The
+/// next one is written when half of it is over.
+const LOCAL_TOKEN_LIFETIME: Duration = Duration::from_secs(60 * 60);
+/// How often the server looks whether the next one is due.
+const LOCAL_TOKEN_PERIOD: Duration = Duration::from_secs(30);
 
 #[derive(Parser)]
 #[command(
@@ -519,6 +527,14 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("cannot listen on {} port {port}", cli.bind))?;
     let address = listener.local_addr()?;
+    // Only the server that has the port writes the file: another one, which
+    // ends above, leaves it alone.
+    match data_dir {
+        Some(folder) => {
+            keep_local_token(LocalToken::new(signing_key, &folder, LOCAL_TOKEN_LIFETIME))
+        }
+        None => tracing::warn!("no data dir, so no token for the administrator at this computer"),
+    }
     if !address.ip().to_canonical().is_loopback() {
         tracing::warn!("{}", for_others(portal::auth::dev_mode_enabled()));
     }
@@ -535,6 +551,21 @@ async fn main() -> anyhow::Result<()> {
     )
     .await?;
     Ok(())
+}
+
+/// Writes the token for the administrator at this computer, and keeps it good
+/// for as long as the server runs. The server does without it if it has to.
+fn keep_local_token(mut token: LocalToken) {
+    let file = token.file().display().to_string();
+    let failed = {
+        let file = file.clone();
+        move |e| tracing::warn!(%file, error = %e, "no token for the administrator at this computer")
+    };
+    match token.keep(chrono::Utc::now().timestamp()) {
+        Ok(()) => info!(%file, "token for the administrator at this computer"),
+        Err(e) => failed(e),
+    }
+    tokio::spawn(token.look_after(LOCAL_TOKEN_PERIOD, failed));
 }
 
 /// What it means to listen on an address that is not for this computer alone.

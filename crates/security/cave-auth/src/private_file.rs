@@ -23,6 +23,12 @@ pub(crate) fn create(file: &Path, text: &str) -> io::Result<()> {
     write(file, text, |draft| fs::hard_link(draft, file))
 }
 
+/// Puts a file with `text` in it in the place of what has the name `file`. Who
+/// opens it meanwhile gets the one or the other.
+pub(crate) fn replace(file: &Path, text: &str) -> io::Result<()> {
+    write(file, text, |draft| fs::rename(draft, file))
+}
+
 /// Writes `text` into a file beside `file` and lets `name` give it its name.
 fn write(file: &Path, text: &str, name: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
     let draft = file.with_extension(Uuid::new_v4().simple().to_string());
