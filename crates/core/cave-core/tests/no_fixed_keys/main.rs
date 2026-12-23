@@ -22,7 +22,7 @@ use std::path::Path;
 
 /// Crates that other branches are changing at the moment. The list goes when
 /// those are merged.
-const CHANGED_ELSEWHERE: &[&str] = &["cave-auth", "cave-cri", "cave-etcd"];
+const CHANGED_ELSEWHERE: &[&str] = &["cave-auth"];
 
 /// What has the shape of a fixed secret and is none: the end of the file, the
 /// finding, and why.

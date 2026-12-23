@@ -7,6 +7,10 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Envelopes (`kms`, `kms_v2`, `kms_chain`) have a new random key and nonce for
+  each value, and both the value and its key are sealed with AES-256-GCM. The
+  wire format of `kms_v2` is version 2, and envelopes from before are not
+  opened. `reset_dek_counter_for_test` and `reset_nonce_for_test` are gone.
 - Signing in and permissions are those of etcd v3.6.10; `AUTH.md` has the rule
   of every route, the errors and what differs from etcd.
   - Authentication is enabled once there is a user `root` with the role `root`,
