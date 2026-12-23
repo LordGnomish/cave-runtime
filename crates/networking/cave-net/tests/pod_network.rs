@@ -706,6 +706,25 @@ async fn the_node_goes_on_listening_to_its_ipv6_router(node: &Node) {
     drop(net);
 }
 
+async fn the_route_lists_the_pods_that_are_attached(node: &Node) {
+    use tower::ServiceExt;
+    let net = node.open(&[]).await;
+    let (_, ips) = start(node, &net, &pod("a")).await;
+    let state = cave_net::new_state();
+    state.connect(net);
+    let request = axum::http::Request::get("/api/net/pods");
+    let request = request.body(axum::body::Body::empty()).unwrap();
+    let response = cave_net::router(state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let list: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(list[0]["pod"]["name"], "a");
+    assert_eq!(list[0]["addresses"][0], format!("{}/24", ips[0]));
+    assert_eq!(list[0]["state"], "attached");
+}
+
 async fn a_kernel_without_ipv6_is_named(node: &Node) {
     if node.has_ipv6() {
         node::say("a_kernel_without_ipv6_is_named: left out: this kernel has IPv6");
@@ -737,6 +756,7 @@ node_tests! { once:
     a_hundred_pods_come_and_go_at_the_same_time,
     a_call_that_nobody_waits_for_is_still_finished,
     the_node_goes_on_listening_to_its_ipv6_router,
+    the_route_lists_the_pods_that_are_attached,
     a_kernel_without_ipv6_is_named,
 }
 

@@ -2,7 +2,7 @@
 name = "cave-net"
 version = "0.1.0"
 edition = "2021"
-description = "eBPF-based pod networking — CNI, service discovery, network policy, load balancing"
+description = "The network of the pods of a node (bridge, nftables, CNI plugins), and a model of Cilium in memory"
 license = "AGPL-3.0-or-later"
 
 [dependencies]
@@ -26,6 +26,7 @@ rustix = { version = "1", features = ["fs", "process", "thread"] }
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
 
 # Raw sockets, to see which frames reach a pod.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
