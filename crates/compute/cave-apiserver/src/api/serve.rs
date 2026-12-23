@@ -44,10 +44,24 @@ const ANSWERS: &str = "application/json, application/yaml, application/json;stre
 const PATCHES: &str = "application/json-patch+json, application/merge-patch+json, \
      application/strategic-merge-patch+json, application/apply-patch+yaml";
 
+/// The header in which the server says what it does itself, where Kubernetes
+/// leaves it to controllers: it deletes what belongs to a deleted object, and
+/// what is in a deleted namespace. A controller that would do the same asks
+/// for `/version` first and has nothing to do then.
+///
+/// It is done here because it is one step with the deletion: there is no time
+/// in which an owner is gone and what belongs to it is not, whether there are
+/// controllers or not.
+pub const COLLECTS: &str = "cave-collects";
+const COLLECTED: &str = "dependents, namespaces";
+
 /// Every path of the API.
 pub fn router() -> Router<Store> {
     let mut router = Router::new()
-        .route("/version", get(|| async { Json(discovery::version()) }))
+        .route(
+            "/version",
+            get(|| async { ([(COLLECTS, COLLECTED)], Json(discovery::version())) }),
+        )
         .route(
             "/api",
             get(|headers: HeaderMap| async move { versions(&headers, true) }),
@@ -155,6 +169,10 @@ pub fn create_system_namespaces(store: &ResourceStore) {
 /// `namespaceDeletionGracePeriod` of pkg/controller/namespace/
 /// namespace_controller.go in kubernetes/kubernetes v1.34.0.
 const NAMESPACE_GRACE: Duration = Duration::from_secs(5);
+
+/// How long an object without its owner stays. Kubernetes does not say; its
+/// garbage collector needs about as long to find out.
+const OWNER_GRACE: Duration = Duration::from_secs(2);
 
 /// Goes on with the namespaces that were to be deleted when the program ended.
 pub fn finish_namespaces(store: &ResourceStore) {
@@ -839,9 +857,24 @@ impl Call {
                 Err(error) => {
                     return Err(refused.unwrap_or_else(|| Refusal::from_store(error, kind, &name)))
                 }
-                Ok(created) => return Ok(events::to_shown(created, kind)),
+                Ok(created) => {
+                    self.look_at_owners(&created, dry_run);
+                    return Ok(events::to_shown(created, kind));
+                }
             }
         }
+    }
+
+    /// Looks a little later whether an owner of this object is still missing.
+    fn look_at_owners(&self, object: &Arc<Value>, dry_run: bool) {
+        if dry_run || !self.store.misses_an_owner(object) {
+            return;
+        }
+        let (store, object) = (self.store.clone(), object.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(OWNER_GRACE).await;
+            store.collect_if_ownerless(&object, Utc::now());
+        });
     }
 
     fn update(&self, body: &Bytes) -> Result<Response> {
@@ -960,9 +993,9 @@ impl Call {
                 Err(Refusal::invalid(kind, name, errors))
             }
         });
-        written
-            .map_err(self.refused(name))?
-            .map(|written| events::to_shown(written, kind))
+        let written = written.map_err(self.refused(name))??;
+        self.look_at_owners(&written, options.dry_run);
+        Ok(events::to_shown(written, kind))
     }
 
     fn patch(&self, body: &Bytes) -> Result<Response> {
