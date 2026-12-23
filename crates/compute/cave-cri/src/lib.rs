@@ -93,6 +93,7 @@ pub mod oci_runtime;
 pub mod oci_spec;
 pub mod oom_watcher;
 pub mod paths;
+pub mod pod_sandbox;
 pub mod pull_progress;
 pub mod registry;
 pub mod rootfs;
