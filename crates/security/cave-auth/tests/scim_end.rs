@@ -107,6 +107,15 @@ async fn whoever_is_not_active_has_no_token() {
             "PATCH",
             patch(json!([{"op": "add", "path": "active", "value": false}])),
         ),
+        // The whole name of the attribute (section 3.10).
+        (
+            "PATCH",
+            patch(json!([{
+                "op": "replace",
+                "path": "urn:ietf:params:scim:schemas:core:2.0:User:active",
+                "value": false,
+            }])),
+        ),
         (
             "PATCH",
             patch(json!([
@@ -152,6 +161,23 @@ async fn whoever_stays_active_keeps_the_token() {
             provider.is_active().await && provider.has_token().await,
             "{body}"
         );
+    }
+}
+
+/// Section 3.12: `invalidValue`.
+#[tokio::test]
+async fn a_value_that_says_neither_is_an_error() {
+    let provider = Provider::new(TokenStore::new(b"")).await;
+    for value in [json!(0), json!("no"), json!(null), json!([false])] {
+        for operation in [
+            json!({"op": "replace", "path": "active", "value": value}),
+            json!({"op": "replace", "value": {"active": value}}),
+        ] {
+            let (status, answer) = provider.send("PATCH", patch(json!([operation]))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+            assert_eq!(answer["scimType"], "invalidValue", "{value}");
+            assert!(provider.is_active().await, "{value}");
+        }
     }
 }
 
