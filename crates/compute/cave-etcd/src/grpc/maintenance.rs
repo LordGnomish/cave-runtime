@@ -117,7 +117,9 @@ impl Maintenance for Server {
     async fn status(&self, req: Request<pb::StatusRequest>) -> Answer<pb::StatusResponse> {
         let caller = caller(req.metadata());
         self.store.read_as(&caller, |j| j.signed_in(), |_| Ok(()))?;
-        let (header, size) = (self.header(None), self.store.estimated_db_bytes() as i64);
+        // The file of an etcd without keys has a page too.
+        let size = (4096 + self.store.estimated_db_bytes()) as i64;
+        let header = self.header(None);
         let index = self.store.current_revision();
         let leader = self.leader();
         let mut errors: Vec<String> = Vec::new();
