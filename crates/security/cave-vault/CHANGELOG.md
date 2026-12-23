@@ -10,8 +10,16 @@ the runtime hits `v1.0`.
 - The logins `jwt`, `oidc` and `kubernetes` check the signature, `exp` and
   `nbf` of the token with public keys from the configuration of the auth
   method: `jwt_validation_pubkeys` and `pem_keys`, both lists of PEM texts.
-  `bound_issuer`, `bound_claims` and `jwt_supported_algs` count, and a token
-  with an `aud` needs a role that is bound to it.
+  `bound_issuer` and `jwt_supported_algs` are compared, and a token with an
+  `aud` needs a `jwt` role that is bound to it. What is no public key is
+  refused when it is configured.
+- Roles for `jwt` and `oidc` take `bound_claims`, roles for `kubernetes` take
+  `audience`, and a setting that a role or a configuration does not have is
+  refused. A role of the type `jwt` needs `bound_audiences`, `bound_subject`
+  or `bound_claims`; a role of the type `oidc` takes no bare token. A token
+  without the `user_claim` of the role is refused.
+- A login that fails answers 403, and `/v1/auth/kubernetes/config` shows
+  whether a reviewer token is set instead of the token.
 - The logins `ldap` and `cert` are refused: the server cannot ask a directory,
   and does not see the certificate of a client.
 - What an operator sees: until the keys are set, these logins answer 400 with

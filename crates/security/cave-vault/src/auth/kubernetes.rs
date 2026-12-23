@@ -25,6 +25,7 @@ fn extract_token(headers: &HeaderMap) -> VaultResult<String> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
 pub struct KubernetesConfig {
     pub kubernetes_host: String,
     pub kubernetes_ca_cert: String,
@@ -32,7 +33,6 @@ pub struct KubernetesConfig {
     pub disable_local_ca_jwt: bool,
     /// Public keys as PEM that the cluster signs the tokens of service
     /// accounts with.
-    #[serde(default)]
     pub pem_keys: Vec<String>,
 }
 
@@ -41,6 +41,9 @@ pub struct KubernetesRole {
     pub name: String,
     pub bound_service_account_names: Vec<String>,
     pub bound_service_account_namespaces: Vec<String>,
+    /// The `aud` that a token has to have. Empty: any or none.
+    #[serde(default)]
+    pub audience: String,
     pub token_ttl: i64,
     pub token_max_ttl: i64,
     pub token_policies: Vec<String>,
@@ -58,6 +61,7 @@ pub async fn configure(
     Json(body): Json<KubernetesConfig>,
 ) -> Result<VaultResponse, VaultError> {
     let _token = extract_token(&headers)?;
+    outside_token::check_keys("pem_keys", &body.pem_keys)?;
     let mut store = state.kubernetes_store.write().await;
     store.config = body;
     Ok(VaultResponse::new())
@@ -69,13 +73,25 @@ pub async fn read_config(
 ) -> Result<VaultResponse, VaultError> {
     let _token = extract_token(&headers)?;
     let store = state.kubernetes_store.read().await;
-    Ok(VaultResponse::new().with_data(serde_json::to_value(&store.config).unwrap_or_default()))
+    let mut shown = serde_json::to_value(&store.config).unwrap_or_default();
+    // Whether there is a token, and not which one.
+    if let Some(shown) = shown.as_object_mut() {
+        shown.remove("token_reviewer_jwt");
+        let is_set = !store.config.token_reviewer_jwt.is_empty();
+        shown.insert("token_reviewer_jwt_set".into(), is_set.into());
+    }
+    Ok(VaultResponse::new().with_data(shown))
 }
 
+/// What a client writes. A name that is not here is refused: the role would be
+/// wider than the client thinks.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateRoleRequest {
     pub bound_service_account_names: Vec<String>,
     pub bound_service_account_namespaces: Vec<String>,
+    #[serde(default)]
+    pub audience: String,
     pub token_ttl: Option<String>,
     pub token_max_ttl: Option<String>,
     pub token_policies: Option<Vec<String>>,
@@ -93,6 +109,7 @@ pub async fn create_role(
         name: role_name.clone(),
         bound_service_account_names: body.bound_service_account_names,
         bound_service_account_namespaces: body.bound_service_account_namespaces,
+        audience: body.audience,
         token_ttl: body
             .token_ttl
             .as_deref()
@@ -174,6 +191,9 @@ pub async fn login(
         ));
     }
     let claims = outside_token::claims(&body.jwt, &store.config.pem_keys, &[])?;
+    if !role.audience.is_empty() && !outside_token::is_for(&claims, &role.audience) {
+        return Err(VaultError::Auth("audience mismatch".into()));
+    }
 
     let sub = claims.get("sub").and_then(|v| v.as_str()).unwrap_or("");
 

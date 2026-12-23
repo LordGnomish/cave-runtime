@@ -29,6 +29,33 @@ pub(super) fn claims(jwt: &str, keys: &[String], algorithms: &[String]) -> Vault
         .ok_or(VaultError::PermissionDenied)
 }
 
+/// Whether `aud`, a text or a list of them (RFC 7519, section 4.1.3), has
+/// `audience`.
+pub(super) fn is_for(claims: &Value, audience: &str) -> bool {
+    match &claims["aud"] {
+        Value::Array(several) => several.iter().any(|one| one == audience),
+        one => one == audience,
+    }
+}
+
+/// Refuses a list for the setting `name` that has something else than public
+/// keys in it.
+pub(super) fn check_keys(name: &str, keys: &[String]) -> VaultResult<()> {
+    let kinds = [Algorithm::RS256, Algorithm::ES256, Algorithm::EdDSA];
+    let is_key = |pem: &String| {
+        kinds
+            .iter()
+            .any(|kind| public_key(pem.as_bytes(), *kind).is_some())
+    };
+    match keys.iter().position(|pem| !is_key(pem)) {
+        None => Ok(()),
+        Some(i) => Err(VaultError::InvalidRequest(format!(
+            "number {} of {name} is not a public key as PEM",
+            i + 1
+        ))),
+    }
+}
+
 /// `None` if the key is not one for `algorithm`, and for HMAC, which has no
 /// public key.
 fn public_key(pem: &[u8], algorithm: Algorithm) -> Option<DecodingKey> {

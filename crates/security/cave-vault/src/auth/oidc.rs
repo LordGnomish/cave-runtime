@@ -25,6 +25,7 @@ fn extract_token(headers: &HeaderMap) -> VaultResult<String> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
 pub struct OidcConfig {
     pub oidc_discovery_url: String,
     pub oidc_client_id: String,
@@ -32,7 +33,6 @@ pub struct OidcConfig {
     pub bound_issuer: String,
     pub jwks_url: String,
     /// Public keys as PEM. A token is taken if one of them has signed it.
-    #[serde(default)]
     pub jwt_validation_pubkeys: Vec<String>,
     pub jwt_supported_algs: Vec<String>,
     pub default_role: String,
@@ -85,6 +85,7 @@ pub async fn configure(
     Json(body): Json<OidcConfig>,
 ) -> Result<VaultResponse, VaultError> {
     let _token = extract_token(&headers)?;
+    outside_token::check_keys("jwt_validation_pubkeys", &body.jwt_validation_pubkeys)?;
     let mut store = state.oidc_store.write().await;
     store.config = body;
     Ok(VaultResponse::new())
@@ -103,11 +104,15 @@ pub async fn read_config(
     Ok(VaultResponse::new().with_data(cfg))
 }
 
+/// What a client writes. A name that is not here is refused: the role would be
+/// wider than the client thinks.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateRoleRequest {
     pub role_type: Option<String>,
     pub bound_audiences: Option<Vec<String>>,
     pub bound_subject: Option<String>,
+    pub bound_claims: Option<HashMap<String, String>>,
     pub user_claim: Option<String>,
     pub token_ttl: Option<String>,
     pub token_max_ttl: Option<String>,
@@ -124,13 +129,11 @@ pub async fn create_role(
 ) -> Result<VaultResponse, VaultError> {
     let _token = extract_token(&headers)?;
     let mut store = state.oidc_store.write().await;
-    let role = store
-        .roles
-        .entry(role_name.clone())
-        .or_insert_with(|| OidcRole {
-            name: role_name.clone(),
-            ..Default::default()
-        });
+    let known = store.roles.get(&role_name).cloned();
+    let mut role = known.unwrap_or_else(|| OidcRole {
+        name: role_name.clone(),
+        ..Default::default()
+    });
     if let Some(rt) = body.role_type {
         role.role_type = rt;
     }
@@ -139,6 +142,9 @@ pub async fn create_role(
     }
     if let Some(sub) = body.bound_subject {
         role.bound_subject = sub;
+    }
+    if let Some(claims) = body.bound_claims {
+        role.bound_claims = claims;
     }
     if let Some(uc) = body.user_claim {
         role.user_claim = uc;
@@ -158,6 +164,22 @@ pub async fn create_role(
     if let Some(gc) = body.groups_claim {
         role.groups_claim = gc;
     }
+    if role.role_type != "jwt" && role.role_type != "oidc" {
+        return Err(VaultError::InvalidRequest(
+            "role_type is `jwt` or `oidc`".into(),
+        ));
+    }
+    let is_bound = !role.bound_audiences.is_empty()
+        || !role.bound_subject.is_empty()
+        || !role.bound_claims.is_empty();
+    if role.role_type == "jwt" && !is_bound {
+        return Err(VaultError::InvalidRequest(
+            "a role of the type `jwt` needs one of bound_audiences, bound_subject and \
+             bound_claims"
+                .into(),
+        ));
+    }
+    store.roles.insert(role_name, role);
     Ok(VaultResponse::new())
 }
 
@@ -226,6 +248,13 @@ pub async fn jwt_login(
         .get(&role_name)
         .ok_or_else(|| VaultError::RoleNotFound(role_name.clone()))?
         .clone();
+    if role.role_type != "jwt" {
+        return Err(VaultError::InvalidRequest(
+            "this role is for a login in the browser, which this server does not have: a login \
+             with a token needs a role of the type `jwt`"
+                .into(),
+        ));
+    }
 
     let config = &store.config;
     if config.jwt_validation_pubkeys.is_empty() {
@@ -262,25 +291,19 @@ pub async fn jwt_login(
 
     // Validate bound_audiences: a token for somebody needs a role that is
     // bound to them.
-    if !role.bound_audiences.is_empty() || claims.get("aud").is_some() {
-        let aud = claims.get("aud");
-        let matches = match aud {
-            Some(serde_json::Value::String(s)) => role.bound_audiences.contains(s),
-            Some(serde_json::Value::Array(arr)) => arr
-                .iter()
-                .filter_map(|v| v.as_str())
-                .any(|a| role.bound_audiences.contains(&a.to_string())),
-            _ => false,
-        };
-        if !matches {
-            return Err(VaultError::Auth("bound_audiences mismatch".into()));
-        }
+    let is_for = |audience: &String| outside_token::is_for(&claims, audience);
+    let has_audience = claims.get("aud").is_some();
+    if (has_audience || !role.bound_audiences.is_empty())
+        && !role.bound_audiences.iter().any(is_for)
+    {
+        return Err(VaultError::Auth("bound_audiences mismatch".into()));
     }
 
     let user_claim_val = claims
         .get(&role.user_claim)
         .and_then(|v| v.as_str())
-        .unwrap_or("unknown");
+        .filter(|user| !user.is_empty())
+        .ok_or_else(|| VaultError::Auth("the token does not have the user_claim".into()))?;
 
     drop(store);
 
