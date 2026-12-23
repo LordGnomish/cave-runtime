@@ -2,6 +2,10 @@
 // Copyright 2026 Cave Runtime contributors
 //! cave-scheduler — Pod scheduler.
 //!
+//! [`run`] is the scheduler that works with an apiserver, on the types of
+//! `k8s-openapi`; [`client`] is the layer between it and the server. The other
+//! modules decide on types of their own, nothing in [`run`] uses them:
+//!
 //! Architecture: kube-scheduler v1.31 framework parity. Pods flow through 13
 //! extension points: QueueSort → PreEnqueue → PreFilter → Filter → PostFilter
 //! → PreScore → Score → NormalizeScore → Reserve → Permit → PreBind → Bind →
@@ -11,6 +15,7 @@
 pub mod bind;
 // sweep-001 — assume/finish/forget cache (mirrors pkg/scheduler/internal/cache).
 pub mod cache;
+pub mod client;
 pub mod cycle_state;
 pub mod default_preemption;
 pub mod dra;
@@ -29,6 +34,7 @@ pub mod priority_queue;
 pub mod priority_sort;
 pub mod profiles;
 pub mod routes;
+pub mod run;
 pub mod scheduler;
 pub mod topology;
 pub mod volume;
