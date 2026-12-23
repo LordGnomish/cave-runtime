@@ -12,6 +12,7 @@ use axum::{
     routing::get,
 };
 use cave_auth::local_token::{self, LocalToken};
+use cave_auth::people::{self, People, PeopleError};
 use cave_auth::signing_key::{self, SigningKey};
 use cave_core::config::ServerConfig;
 use clap::{Parser, Subcommand};
@@ -42,6 +43,7 @@ mod raft_command;
 mod raft_core;
 mod raft_driver;
 mod raft_transport;
+mod sign_in;
 mod stop;
 
 static PORTAL_HTML: &str = include_str!("portal_index.html");
@@ -136,9 +138,34 @@ async fn main() -> anyhow::Result<()> {
     info!(from = %origin, dev_mode, "signing key");
     signing_key::install(signing_key.clone());
 
-    let settings = front_door::Settings::from_environment(signing_key.clone())?;
+    // Developer mode has two users of its own.
+    let people = match data_dir.as_deref().filter(|_| !dev_mode) {
+        Some(folder) => people_in(folder).await?,
+        None => None,
+    };
+    let settings = front_door::Settings::from_environment(signing_key.clone(), people)?;
     let app = modules(&signing_key, cli.data_dir.as_deref(), settings).await;
     serve(cli, app, signing_key, data_dir, dev_mode).await
+}
+
+/// The people who can sign in. The server does without them if the folder takes
+/// no file, as it does without a token for the administrator. If the file is
+/// there and is not as it should be, it ends: it would begin with new ones.
+async fn people_in(folder: &std::path::Path) -> anyhow::Result<Option<People>> {
+    match People::open(folder).await {
+        Ok((people, made)) => {
+            if let Some(file) = made {
+                let file = file.display();
+                info!(%file, name = people::FIRST, "the first administrator, with the password in this file");
+            }
+            Ok(Some(people))
+        }
+        Err(error @ PeopleError::NotKept { .. }) => {
+            tracing::warn!(%error, "nobody can sign in with a password");
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Every module the server has, behind the front door.
@@ -446,7 +473,9 @@ async fn modules(
             cave_auth::admin_flows::AdminFlowsState::new(),
         ))
         // Portal-facing handlers: persona auth, upstream tracker, ADR browser, attribution
-        .merge(portal::router())
+        .merge(portal::router(front_door.sign_in()))
+        // The people of the server
+        .merge(sign_in::router(front_door.sign_in()))
         // Custom 404 for unmatched routes — styled HTML page for browser
         // navigation (e.g. a stale `/portal/<gone>` bookmark), JSON for
         // `/api/*` clients. Wrapped by `api_no_cache_layer` below so the
@@ -456,7 +485,14 @@ async fn modules(
     front_door::before(app, front_door)
         // Middleware
         .layer(axum::middleware::from_fn(api_no_cache_layer))
-        .layer(TraceLayer::new_for_http())
+        // The path without the rest of the address, which can have a name or
+        // a token in it.
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
+                let (method, path) = (request.method(), request.uri().path());
+                tracing::debug_span!("request", %method, path, version = ?request.version())
+            }),
+        )
         .layer(CompressionLayer::new())
 }
 

@@ -82,6 +82,8 @@ pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
     ("POST", "/api/auth/login", Everybody),
     ("POST", "/api/auth/logout", Everybody),
     ("GET", "/api/auth/whoami", Everybody),
+    // It asks for the present password.
+    ("POST", "/api/auth/password", Everybody),
     // It answers in developer mode only.
     ("POST", "/api/auth/token", Everybody),
     ("GET", "/health", Everybody),
@@ -104,6 +106,12 @@ pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
     ("POST", super::registry::TOKEN_PATH, Everybody),
     // ── Whoever is signed in ──
     ("GET", "/api/auth/me", SignedIn),
+    // Their own password and sessions.
+    ("GET", "/account/password", SignedIn),
+    ("POST", "/account/password", SignedIn),
+    ("GET", "/account/sessions", SignedIn),
+    ("POST", "/account/sessions/{id}/revoke", SignedIn),
+    ("POST", "/account/sessions/revoke-all", SignedIn),
     ("GET", "/api/*/health", SignedIn),
     ("GET", "/api/*/v1/health", SignedIn),
     ("GET", "/api/v1/*/health", SignedIn),
@@ -196,6 +204,7 @@ pub const GROUPS: &[(&str, Access, Access)] = &[
     ("/admin/audit.csv", PlatformAdmin, PlatformAdmin),
     ("/admin/contributions", PlatformAdmin, PlatformAdmin),
     ("/admin/compliance", PlatformAdmin, PlatformAdmin),
+    ("/admin/people", PlatformAdmin, PlatformAdmin),
     ("/admin/upstream", PlatformAdmin, PlatformAdmin),
     ("/t", TenantAdmin, PlatformAdmin),
     ("/account", TenantAdmin, PlatformAdmin),
@@ -362,6 +371,9 @@ pub const GROUPS: &[(&str, Access, Access)] = &[
     ("/api/snapshots", Reader, Writer),
     ("/api/user", SignedIn, Writer),
     ("/api/auth/keys", PlatformAdmin, PlatformAdmin),
+    // The people of the server, and the sessions of whoever asks.
+    ("/api/auth/users", PlatformAdmin, PlatformAdmin),
+    ("/api/auth/sessions", SignedIn, SignedIn),
     ("/api/org", Reader, PlatformAdmin),
     ("/api/orgs", PlatformAdmin, PlatformAdmin),
     ("/api/serviceaccounts", PlatformAdmin, PlatformAdmin),

@@ -4,33 +4,37 @@
 //!
 //! Browser flow:
 //!  - GET  /login                    → HTML form (always public)
+//!    The people are those of the server (`crate::sign_in`); in developer mode
+//!    they are the two below, and nobody else.
 //!  - POST /api/auth/login           → form-encoded {username, password}
 //!                                     issues JWT, sets HttpOnly cookie,
 //!                                     303 redirects to /
-//!  - POST /api/auth/logout          → clears cookie, 303 redirects to /login
+//!  - POST /api/auth/logout          → ends the session at the server, clears
+//!                                     cookie, 303 redirects to /login
 //!
 //! Two personas in dev mode (CAVE_DEV_MODE=true):
 //!   * `admin@platform`   → role `platform_admin` (sees everything, all tenants)
 //!   * `admin@tenant1`    → role `tenant_admin`   (scoped to tenant `tenant1`)
 //!
-//! Production flow (Keycloak): `CAVE_KEYCLOAK_ISSUER` set → `/login` shows a
-//! "Sign in with Keycloak" button that hits `/api/auth/oidc/start` (delegates
-//! to `cave_auth::oidc`). For now the dev path is the primary surface — the
-//! Keycloak realm wiring is handled by `cave-auth/keycloak/*` and is opt-in.
+//! Those two have no session at the server: the token is good until it ends,
+//! also after they have signed out.
 
+use crate::sign_in::{Address, Refused, SignIn};
 use axum::{
-    Json, Router,
-    extract::Form,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    Extension, Json, Router,
+    extract::{Form, State},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use cave_auth::jwt_middleware::JwtClaims;
+use cave_auth::people::{Holder, Kind};
 use cave_auth::signing_key::{self, SigningKeyError};
 use chrono::Utc;
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration;
 
 const SESSION_COOKIE: &str = "cave_session";
 const SESSION_TTL_SECS: i64 = 8 * 60 * 60;
@@ -43,8 +47,7 @@ pub struct LoginForm {
     pub password: String,
 }
 
-/// Dev-mode user table. Production deployments must set
-/// `CAVE_DEV_MODE=false` and rely on Keycloak / Okta for auth.
+/// Dev-mode user table. Without `CAVE_DEV_MODE` it is of no use to anybody.
 #[derive(Debug, Clone, Serialize)]
 pub struct DevUser {
     pub username: &'static str,
@@ -77,95 +80,128 @@ pub fn dev_mode_enabled() -> bool {
         .unwrap_or(false)
 }
 
-/// Login form handler — always public.
-pub async fn login_page() -> Html<&'static str> {
-    Html(LOGIN_HTML)
+/// Login form handler — always public. What is between the two marks is for
+/// developer mode.
+pub async fn login_page() -> Html<String> {
+    if dev_mode_enabled() {
+        return Html(LOGIN_HTML.into());
+    }
+    let before = LOGIN_HTML.split_once("<!-- developer mode -->");
+    let after = LOGIN_HTML.split_once("<!-- /developer mode -->");
+    let (Some((before, _)), Some((_, after))) = (before, after) else {
+        return Html(LOGIN_HTML.into());
+    };
+    let page = format!("{before}{after}");
+    Html(page.replacen("<details>", "<details open>", 1))
 }
 
 /// POST /api/auth/login — form-encoded {username, password}.
-/// Looks up dev user, builds a JWT, sets cookie, redirects to `/`.
-pub async fn do_login(Form(body): Form<LoginForm>) -> Response {
-    if !dev_mode_enabled() {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": "Dev login disabled — set CAVE_DEV_MODE=true or sign in via /api/auth/oidc/start"
-            })),
-        )
-            .into_response();
-    }
-
-    let Some(user) = dev_user(&body.username, &body.password) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "Invalid credentials" })),
-        )
-            .into_response();
+/// Begins a session, sets the cookie, redirects to `/`.
+pub async fn do_login(
+    State(server): State<Arc<SignIn>>,
+    from: Address,
+    uri: Uri,
+    headers: HeaderMap,
+    Form(body): Form<LoginForm>,
+) -> Response {
+    let token = match dev_mode_enabled() {
+        true => dev_login(&body),
+        false => login(&server, &body, from).await,
     };
-
-    let token = match issue_jwt_for(user) {
-        Ok(t) => t,
-        Err(e) => {
-            tracing::error!(error = %e, "no session issued");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": "Failed to issue session" })),
-            )
-                .into_response();
-        }
+    let token = match token {
+        Ok(token) => token,
+        Err(refused) => return refused.into_response(),
     };
-
-    let cookie = format!(
-        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SECS}"
-    );
+    let https = server.is_over_https(&uri, &headers);
     let mut resp = Redirect::to("/").into_response();
-    resp.headers_mut().insert(
-        header::SET_COOKIE,
-        HeaderValue::from_str(&cookie).expect("cookie ASCII"),
-    );
+    let cookie = cookie(&token, SESSION_TTL_SECS, https);
+    resp.headers_mut().insert(header::SET_COOKIE, cookie);
     resp
 }
 
-/// POST /api/auth/logout — clear cookie + redirect /login.
-pub async fn do_logout() -> Response {
-    let expire = format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
-    let mut resp = Redirect::to("/login").into_response();
+/// The token of a new session.
+async fn login(server: &SignIn, form: &LoginForm, from: Address) -> Result<String, Refused> {
+    let signed_in = server.check(&form.username, &form.password, from).await?;
+    let lifetime = Duration::from_secs(SESSION_TTL_SECS as u64);
+    let session = server
+        .begin(&signed_in, Kind::Portal, lifetime, from)
+        .await?;
+    server.gate.token(&session).map_err(not_issued)
+}
+
+fn dev_login(form: &LoginForm) -> Result<String, Refused> {
+    let user = dev_user(&form.username, &form.password).ok_or(Refused::Wrong)?;
+    issue_jwt_for(user).map_err(not_issued)
+}
+
+fn not_issued(error: SigningKeyError) -> Refused {
+    tracing::error!(%error, "no session issued");
+    Refused::Failed
+}
+
+/// The cookie with a session, or without one to take it away. No script reads
+/// it, no page of another site sends a form with it, and with `https` it never
+/// goes out without.
+fn cookie(token: &str, seconds: i64, https: bool) -> HeaderValue {
+    let secure = if https { "; Secure" } else { "" };
+    let cookie = format!(
+        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={seconds}{secure}"
+    );
+    HeaderValue::from_str(&cookie).expect("cookie ASCII")
+}
+
+/// POST /api/auth/logout — end the session, clear cookie + redirect /login.
+pub async fn do_logout(
+    State(server): State<Arc<SignIn>>,
+    uri: Uri,
+    headers: HeaderMap,
+    mine: Option<Extension<Holder>>,
+) -> Response {
+    let session = mine.and_then(|Extension(holder)| holder.session);
+    let mut resp = match (session, server.gate.people()) {
+        (Some(session), Some(people)) => match people.end(session).await {
+            Ok(()) => Redirect::to("/login").into_response(),
+            Err(error) => {
+                tracing::error!(%error, "a session goes on that somebody has ended");
+                let error = "The server could not end the session, and it goes on until its time \
+                             is over; the reason is in the log of the server";
+                let status = StatusCode::INTERNAL_SERVER_ERROR;
+                (status, Json(json!({ "error": error }))).into_response()
+            }
+        },
+        _ => Redirect::to("/login").into_response(),
+    };
+    let https = server.is_over_https(&uri, &headers);
     resp.headers_mut()
-        .insert(header::SET_COOKIE, HeaderValue::from_str(&expire).unwrap());
+        .insert(header::SET_COOKIE, cookie("", 0, https));
     resp
 }
 
 /// GET /api/auth/whoami — friendly current-user JSON.
 ///
-/// `/api/auth/*` is bypassed by the JWT middleware (so login/logout work
-/// before a session exists), which means the middleware doesn't pre-decode
-/// the cookie for us. We read the cookie ourselves and only consult
-/// `JwtClaims` extension as a fallback.
+/// It is for everybody, and says of somebody without a good token that they
+/// are not signed in. The front door has put the claims into the request; the
+/// token is read here only where there is none.
 pub async fn whoami(
+    State(server): State<Arc<SignIn>>,
     headers: HeaderMap,
-    claims: Option<axum::Extension<JwtClaims>>,
+    claims: Option<Extension<JwtClaims>>,
 ) -> Json<serde_json::Value> {
-    if let Some(axum::Extension(c)) = claims {
-        return Json(json!({
+    let claims = claims.map(|Extension(claims)| claims);
+    let claims = claims.or_else(|| {
+        let token = read_session_token(&headers)?;
+        server.gate.read(&token).ok().map(|who| who.claims)
+    });
+    Json(match claims {
+        Some(c) => json!({
             "authenticated": true,
             "sub": c.sub,
             "email": c.email,
             "roles": c.roles,
             "exp": c.exp,
-        }));
-    }
-    if let Some(token) = read_session_token(&headers) {
-        if let Some(c) = decode_session(&token) {
-            return Json(json!({
-                "authenticated": true,
-                "sub": c.sub,
-                "email": c.email,
-                "roles": c.roles,
-                "exp": c.exp,
-            }));
-        }
-    }
-    Json(json!({ "authenticated": false }))
+        }),
+        None => json!({ "authenticated": false }),
+    })
 }
 
 fn read_session_token(headers: &HeaderMap) -> Option<String> {
@@ -186,14 +222,6 @@ fn read_session_token(headers: &HeaderMap) -> Option<String> {
         }
     }
     None
-}
-
-fn decode_session(token: &str) -> Option<JwtClaims> {
-    let key = signing_key::current().ok()?;
-    let key = DecodingKey::from_secret(key.as_str().as_bytes());
-    let mut v = Validation::new(Algorithm::HS256);
-    v.required_spec_claims.clear();
-    decode::<JwtClaims>(token, &key, &v).ok().map(|t| t.claims)
 }
 
 fn dev_user(name: &str, password: &str) -> Option<&'static DevUser> {
@@ -224,12 +252,13 @@ fn claims_of(user: &DevUser) -> JwtClaims {
     }
 }
 
-pub fn router() -> Router {
+pub fn router(sign_in: Arc<SignIn>) -> Router {
     Router::new()
         .route("/login", get(login_page))
         .route("/api/auth/login", post(do_login))
         .route("/api/auth/logout", post(do_logout))
         .route("/api/auth/whoami", get(whoami))
+        .with_state(sign_in)
 }
 
 // ---------------------------------------------------------------------------
@@ -241,9 +270,19 @@ mod tests {
     use axum::body::to_bytes;
     use axum::http::{Method, Request};
     use http_body_util::BodyExt;
-    use jsonwebtoken::{DecodingKey, Validation, decode};
+    use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
     use std::sync::{Mutex, MutexGuard, OnceLock};
     use tower::ServiceExt;
+
+    /// The routes of a server that has no people, with the key that is in the
+    /// environment.
+    fn router() -> Router {
+        let key = signing_key::current().unwrap_or_else(|_| {
+            let folder = tempfile::tempdir().unwrap();
+            signing_key::in_folder(folder.path()).unwrap().0
+        });
+        super::router(Arc::new(SignIn::new(key, None, Default::default())))
+    }
 
     /// All tests in this module mutate process-wide CAVE_DEV_MODE and need to
     /// observe their own value across an async oneshot. cargo test's
@@ -350,6 +389,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// RFC 6265, section 4.1.2: where a browser sends it.
+    #[test]
+    fn the_cookie_is_secure_with_https() {
+        let without = cookie("token", 60, false);
+        assert_eq!(
+            without,
+            "cave_session=token; Path=/; HttpOnly; SameSite=Lax; Max-Age=60"
+        );
+        let with = cookie("", 0, true);
+        assert_eq!(
+            with,
+            "cave_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure"
+        );
     }
 
     #[tokio::test]

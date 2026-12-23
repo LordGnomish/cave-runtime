@@ -56,8 +56,10 @@ fn the_administrator_adds_a_person_in_the_portal() {
         ("tenant", "acme"),
         ("password", PASSWORD),
     ]);
-    let send =
-        |fields: &str| server.ask("POST", "/admin/people", &format!("{admin}{FORM}"), fields);
+    // A browser says of an empty form, too, that it is one.
+    let headers = format!("{admin}{FORM}");
+    let send_to = |path: &str, fields: &str| server.ask("POST", path, &headers, fields);
+    let send = |fields: &str| send_to("/admin/people", fields);
     let (status, answer) = send(&person);
     assert_eq!(status, 303, "{answer}");
     let (_, page) = server.ask("GET", "/admin/people", &admin, "");
@@ -76,7 +78,7 @@ fn the_administrator_adds_a_person_in_the_portal() {
     assert_eq!(crate::status(&server, "/admin/people", &ada), 403);
     assert_eq!(crate::status(&server, "/admin/vault", &ada), 200);
 
-    let (status, _) = server.ask("POST", "/admin/people/ada/remove", &admin, "");
+    let (status, _) = send_to("/admin/people/ada/remove", "");
     assert_eq!(status, 303);
     assert_eq!(try_to_sign_in(&server, "ada", PASSWORD).0, 401);
 }

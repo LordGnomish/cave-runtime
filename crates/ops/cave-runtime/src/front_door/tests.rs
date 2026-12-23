@@ -36,7 +36,7 @@ fn key() -> SigningKey {
 }
 
 fn settings(key: &SigningKey, origins: &str) -> Settings {
-    Settings::new(key.clone(), origins, WEBHOOK_SECRET.into()).unwrap()
+    Settings::new(key.clone(), None, origins, WEBHOOK_SECRET.into()).unwrap()
 }
 
 async fn all_routes() -> BTreeSet<(String, String)> {
@@ -496,7 +496,7 @@ fn an_origin_that_is_none_ends_the_start() {
         "ftp://example.com",
         "https://a/b",
     ] {
-        let error = Settings::new(key(), wrong, String::new()).err();
+        let error = Settings::new(key(), None, wrong, String::new()).err();
         let error = error.expect(wrong).to_string();
         assert!(error.contains("CAVE_ALLOWED_ORIGINS"), "{error}");
     }
@@ -565,7 +565,7 @@ async fn a_webhook_that_cannot_be_good_is_refused_before_its_body() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     let key = key();
-    let without_secret = Settings::new(key.clone(), "", String::new()).unwrap();
+    let without_secret = Settings::new(key.clone(), None, "", String::new()).unwrap();
     let hook = Router::new().route("/api/deploy/webhook", post(echo));
     let without_secret = before(hook, without_secret);
     let with_secret = door(&key, "");

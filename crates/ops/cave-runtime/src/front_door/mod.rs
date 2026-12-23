@@ -9,7 +9,8 @@
 //! - [`registry`] is the way in for `docker` and the like.
 //!
 //! What a handler gets has the `JwtClaims` of whoever asks in its
-//! extensions, if there is anybody.
+//! extensions, if there is anybody, and for a person the `Holder` with the
+//! session.
 
 mod origin;
 mod registry;
@@ -20,6 +21,9 @@ mod routes;
 #[cfg(test)]
 mod tests;
 
+pub use origin::{Allowed, host};
+
+use crate::sign_in::SignIn;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{MatchedPath, Request, State};
@@ -27,7 +31,8 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Redirect, Response};
 use cave_auth::access::{Access, bound_to};
-use cave_auth::jwt_middleware::{read_token, token_of};
+use cave_auth::jwt_middleware::token_of;
+use cave_auth::people::{Gate, People};
 use cave_auth::signing_key::SigningKey;
 use cave_auth::webhook_signature;
 use serde_json::json;
@@ -47,31 +52,48 @@ const TENANT: &str = "x-scope-orgid";
 
 /// What the front door has to know.
 pub struct Settings {
-    key: SigningKey,
-    origins: origin::Allowed,
+    sign_in: Arc<SignIn>,
     webhook_secret: String,
 }
 
 impl Settings {
     /// The settings in the environment of the program.
-    pub fn from_environment(key: SigningKey) -> anyhow::Result<Self> {
+    pub fn from_environment(key: SigningKey, people: Option<People>) -> anyhow::Result<Self> {
         let of = |name| std::env::var(name).unwrap_or_default();
-        Self::new(key, &of(ALLOWED_ORIGINS), of(WEBHOOK_SECRET))
+        Self::new(key, people, &of(ALLOWED_ORIGINS), of(WEBHOOK_SECRET))
     }
 
-    fn new(key: SigningKey, origins: &str, webhook_secret: String) -> anyhow::Result<Self> {
+    fn new(
+        key: SigningKey,
+        people: Option<People>,
+        origins: &str,
+        webhook_secret: String,
+    ) -> anyhow::Result<Self> {
+        let origins = Allowed::read(origins)?;
         Ok(Self {
-            key,
-            origins: origin::Allowed::read(origins)?,
+            sign_in: Arc::new(SignIn::new(key, people, origins)),
             webhook_secret,
         })
+    }
+
+    /// How people sign in here.
+    pub fn sign_in(&self) -> Arc<SignIn> {
+        self.sign_in.clone()
+    }
+
+    fn gate(&self) -> &Gate {
+        &self.sign_in.gate
+    }
+
+    fn origins(&self) -> &Allowed {
+        self.sign_in.origins()
     }
 }
 
 /// Puts the front door before `modules`.
 pub fn before(modules: Router, settings: Settings) -> Router {
     let settings = Arc::new(settings);
-    let cors = settings.origins.cors();
+    let cors = settings.origins().cors();
     modules
         .merge(registry::router(settings.clone()))
         .layer(middleware::from_fn_with_state(settings.clone(), who))
@@ -111,13 +133,13 @@ async fn let_in(
     }
 
     let token = token_of(&request);
-    let said = token.map(|token| read_token(settings.key.as_str(), &token));
-    let (claims, wrong) = match said {
-        None => (None, false),
-        Some(Ok(claims)) => (Some(claims), false),
+    let said = token.map(|token| settings.gate().read(&token));
+    let (claims, holder, wrong) = match said {
+        None => (None, None, false),
+        Some(Ok(who)) => (Some(who.claims), who.holder, false),
         Some(Err(error)) => {
             tracing::debug!(%error, "a token that does not count");
-            (None, true)
+            (None, None, true)
         }
     };
     if !access.is_for(claims.as_ref()) {
@@ -134,6 +156,9 @@ async fn let_in(
             request.headers_mut().insert(TENANT, tenant);
         }
         request.extensions_mut().insert(claims);
+        if let Some(holder) = holder {
+            request.extensions_mut().insert(holder);
+        }
     }
     next.run(request).await
 }

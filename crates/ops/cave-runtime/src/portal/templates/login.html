@@ -390,6 +390,7 @@ input:focus{
     <span id="err-msg">…</span>
   </div>
 
+  <!-- developer mode -->
   <div class="section-label">Choose persona</div>
   <div class="personas">
     <button type="button" class="persona platform" data-user="admin@platform" data-pw="admin">
@@ -435,6 +436,7 @@ input:focus{
     </button>
   </div>
 
+  <!-- /developer mode -->
   <details>
     <summary>
       <span class="sum-icon">
@@ -449,7 +451,7 @@ input:focus{
       <form id="lf" action="/api/auth/login" method="POST" autocomplete="on">
         <div class="field">
           <label for="username">Username</label>
-          <input id="username" name="username" required autocomplete="username" placeholder="you@cave">
+          <input id="username" name="username" required autocomplete="username" placeholder="admin">
         </div>
         <div class="field">
           <label for="password">Password</label>
@@ -459,10 +461,6 @@ input:focus{
       </form>
     </div>
   </details>
-
-  <div class="tertiary-row">
-    <a href="/api/auth/oidc/start">Or sign in with Keycloak <span class="arr">→</span></a>
-  </div>
 
   <div class="footer">
     <span>cave-runtime · v0.1.0-pre</span>

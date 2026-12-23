@@ -14,12 +14,14 @@ pub mod attribution;
 pub mod auth;
 pub mod upstream;
 
+use crate::sign_in::SignIn;
 use axum::Router;
+use std::sync::Arc;
 
 /// Build the combined portal router (auth + upstream + ADR + attribution + artifacts).
-pub fn router() -> Router {
+pub fn router(sign_in: Arc<SignIn>) -> Router {
     Router::new()
-        .merge(auth::router())
+        .merge(auth::router(sign_in))
         .merge(upstream::router())
         .merge(adr::router())
         .merge(attribution::router())

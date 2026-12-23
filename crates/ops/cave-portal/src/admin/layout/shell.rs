@@ -54,6 +54,9 @@ pub struct ShellOptions<'a> {
     /// pages like a single-policy editor). Top bar + breadcrumb +
     /// shortcuts + palette still ship.
     pub hide_sidebar: bool,
+    /// What the top bar says of whoever is there, where the persona does not:
+    /// the pages of an account are also for people who administer nothing.
+    pub who: Option<&'a str>,
     /// Body HTML, escaped by the caller as needed.
     pub body: &'a str,
 }
@@ -70,6 +73,7 @@ impl<'a> Default for ShellOptions<'a> {
             extra_commands: Vec::new(),
             cluster_info: "cave-runtime",
             hide_sidebar: false,
+            who: None,
             body: "",
         }
     }
@@ -97,7 +101,7 @@ pub fn shell_v2(opts: ShellOptions<'_>) -> String {
     let shortcuts = shortcuts_help_modal(DEFAULT_BINDINGS, opts.persona, opts.tenant_id);
     let toasts = toast_container();
 
-    let topbar = topbar(opts.persona, opts.tenant_id, theme_class);
+    let topbar = topbar(opts.persona, opts.who, opts.tenant_id, theme_class);
     let sidebar_html = if opts.hide_sidebar {
         String::new()
     } else {
@@ -173,8 +177,8 @@ fn persona_badge_class(p: Persona) -> &'static str {
     }
 }
 
-fn topbar(persona: Persona, tenant_id: &str, theme_class: &str) -> String {
-    let label = persona_label(persona);
+fn topbar(persona: Persona, who: Option<&str>, tenant_id: &str, theme_class: &str) -> String {
+    let label = escape(who.unwrap_or(persona_label(persona)));
     let badge_cls = persona_badge_class(persona);
     let tenant_e = escape(tenant_id);
     let _ = theme_class; // theme is on <html>; topbar shows toggle.
@@ -248,6 +252,7 @@ mod tests {
             extra_commands: Vec::new(),
             cluster_info: "1 node · v0.1.0",
             hide_sidebar: false,
+            who: None,
             body,
         }
     }
