@@ -136,6 +136,95 @@ async fn what_cannot_be_is_refused_with_the_reason() {
     assert_eq!(people.list().unwrap().len(), 1);
 }
 
+/// The same as [`cave_auth::passwords`] counts and compares it: a letter with an
+/// accent is one, however the keyboard writes it.
+#[tokio::test]
+async fn a_password_has_one_form_when_it_is_judged() {
+    let folder = TempDir::new().unwrap();
+    let people = people(&folder).await;
+    let apart = "e\u{301}".repeat(14);
+    assert_eq!(apart.chars().count(), 28);
+    let short = NewPerson {
+        password: apart.clone(),
+        ..somebody("ada", "viewer")
+    };
+    let refused = people.add(short).await;
+    assert!(matches!(refused, Err(PeopleError::Invalid(_))));
+    let long = NewPerson {
+        password: format!("{apart}e\u{301}"),
+        ..somebody("ada", "viewer")
+    };
+    people.add(long).await.unwrap();
+    let other_spelling = "\u{e9}".repeat(15);
+    let present = format!("{apart}e\u{301}");
+    let same = people.change_own_password("ada", &present, &other_spelling);
+    assert!(matches!(same.await, Err(PeopleError::Invalid(_))));
+}
+
+/// Too many at once is no wrong password.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_comes_when_too_many_wait_is_told_so() {
+    let folder = TempDir::new().unwrap();
+    let people = people(&folder).await;
+    people.add(somebody("ada", "viewer")).await.unwrap();
+    let signs_in = (0..300).map(|_| people.sign_in("ada", PASSWORD));
+    let mut busy = 0;
+    for signed_in in futures::future::join_all(signs_in).await {
+        match signed_in {
+            Ok(signed_in) => assert!(signed_in.is_some(), "the password is right"),
+            Err(PeopleError::Busy) => busy += 1,
+            Err(other) => panic!("{other}"),
+        }
+    }
+    assert!(busy > 0);
+    let set = (0..300).map(|_| people.set_password("ada", ANOTHER));
+    let set = futures::future::join_all(set).await;
+    assert!(set.iter().any(|set| matches!(set, Err(PeopleError::Busy))));
+}
+
+/// A role has several names, and the pages know one of them.
+#[tokio::test]
+async fn a_role_is_kept_with_one_name() {
+    let folder = TempDir::new().unwrap();
+    let people = people(&folder).await;
+    let roles = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+    let ada = NewPerson {
+        roles: roles(&["platform-viewer", "viewer", "cave-developer"]),
+        ..somebody("ada", "viewer")
+    };
+    people.add(ada).await.unwrap();
+    let kept = |people: &People| people.list().unwrap().pop().unwrap().roles;
+    assert_eq!(kept(&people), ["viewer", "developer"]);
+    let names = roles(&["CAVE_PLATFORM_ADMIN", "auditor"]);
+    people.set_roles("ada", names, None).await.unwrap();
+    assert_eq!(kept(&people), ["platform_admin", "auditor"]);
+}
+
+/// A server that is ended in the middle of a change leaves what it was writing.
+#[tokio::test]
+async fn the_next_start_removes_what_a_change_has_left() {
+    let folder = TempDir::new().unwrap();
+    drop(people(&folder).await);
+    let draft = "0123456789abcdef0123456789abcdef";
+    let gone = [format!("people.{draft}"), format!("first-admin.{draft}")];
+    let stays = [
+        format!("other.{draft}"),
+        "people.0123".to_owned(),
+        format!("people.{}", draft.replace('0', "g")),
+    ];
+    for name in gone.iter().chain(&stays) {
+        fs::write(folder.path().join(name), "half").unwrap();
+    }
+    drop(people(&folder).await);
+    for name in &gone {
+        assert!(!folder.path().join(name).exists(), "{name}");
+    }
+    for name in &stays {
+        assert!(folder.path().join(name).exists(), "{name}");
+    }
+    assert!(folder.path().join(PEOPLE).exists());
+}
+
 /// Without one, nobody could add another.
 #[tokio::test]
 async fn there_is_always_an_administrator() {
@@ -204,7 +293,7 @@ async fn a_file_that_is_not_as_it_should_be_ends_the_start() {
     for (text, mode, reason) in [
         ("", 0o600, "damaged"),
         (&good[..good.len() / 2], 0o600, "damaged"),
-        (&later, 0o600, "newer"),
+        (&later, 0o600, "another cave-runtime"),
         (&good, 0o644, "0644"),
     ] {
         fs::write(&file, text).unwrap();

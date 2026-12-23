@@ -277,3 +277,19 @@ pub fn router(sign_in: Arc<SignIn>) -> Router {
         .merge(pages::router())
         .with_state(sign_in)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// It is not the fault of whoever asks, and goes by.
+    #[test]
+    fn too_many_at_once_is_said_with_when_to_come_again() {
+        let answer = Problem::from(PeopleError::Busy).into_response();
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(answer.headers().contains_key(header::RETRY_AFTER));
+        let answer = Problem::from(Refused::TooMany).into_response();
+        assert_eq!(answer.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(answer.headers().contains_key(header::RETRY_AFTER));
+    }
+}

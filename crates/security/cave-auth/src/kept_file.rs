@@ -183,3 +183,24 @@ fn read<T: DeserializeOwned>(file: &Path) -> Result<(Mark, T), String> {
     let Read { kept } = serde_json::from_str(&text).map_err(damaged)?;
     Ok((Mark::of(&about), kept))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On some network drives nobody answers when a lock is asked for.
+    #[test]
+    fn the_wait_for_the_lock_has_an_end() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let file = KeptFile::<Vec<u8>>::in_folder(folder.path(), "some").unwrap();
+        let alone = file.alone(LONGEST_WAIT).unwrap();
+        let short = Duration::from_millis(50);
+        let refused = file.alone(short).unwrap_err();
+        assert!(refused.to_string().contains("some.lock"), "{refused}");
+        drop(alone);
+        // Whoever has given up does not get it later and keep it.
+        for _ in 0..3 {
+            drop(file.alone(LONGEST_WAIT).unwrap());
+        }
+    }
+}

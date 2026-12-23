@@ -626,8 +626,8 @@ mod tests {
         // Multiple roles: platform wins over tenant.
         assert_eq!(
             Persona::from_roles(&["tenant_admin", "platform_admin"]),
-            Persona::TenantAdmin,
-            "first-matching-role semantics — order matters in the JWT"
+            Persona::PlatformAdmin,
+            "whoever has both administers the platform, in any order"
         );
     }
 

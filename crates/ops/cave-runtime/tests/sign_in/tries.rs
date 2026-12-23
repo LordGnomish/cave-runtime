@@ -33,6 +33,45 @@ fn later_tries_wait_and_nobody_is_locked_out() {
     assert!(begun.elapsed() < Duration::from_millis(500));
 }
 
+/// Many can come at the same time, in the morning.
+#[test]
+fn everybody_with_the_right_password_gets_in() {
+    let (_home, server, password) = first_start();
+    let status = std::thread::scope(|scope| {
+        let tries: Vec<_> = (0..100)
+            .map(|_| scope.spawn(|| try_to_sign_in(&server, "admin", &password).0))
+            .collect();
+        let status = tries.into_iter().map(|one| one.join().unwrap());
+        status.collect::<Vec<_>>()
+    });
+    assert_eq!(status, [303; 100]);
+    let begun = Instant::now();
+    assert_eq!(try_to_sign_in(&server, "admin", "something wrong").0, 401);
+    assert!(
+        begun.elapsed() < Duration::from_millis(500),
+        "none was wrong"
+    );
+}
+
+/// A browser that runs no script sends the form itself, and shows the answer.
+#[test]
+fn a_browser_sees_the_sign_in_page_again() {
+    let (_home, server, _) = first_start();
+    let fields = form(&[("username", "<b>ada"), ("password", "something wrong")]);
+    let headers = format!("{FORM}Accept: text/html,*/*;q=0.8\r\n");
+    let (status, page) = server.ask("POST", "/api/auth/login", &headers, &fields);
+    assert_eq!(status, 401);
+    assert!(page.contains("content-type: text/html"), "{page}");
+    assert!(page.contains("The name or the password is not right"));
+    assert!(page.contains(r#"name="username""#));
+    // It can be sent again, and has nothing of what was typed.
+    assert!(page.contains("form-action 'self'"), "{page}");
+    assert!(!page.contains("sandbox") && !page.contains("ada"));
+    // A program gets what it can read.
+    let (_, answer) = server.ask("POST", "/api/auth/login", FORM, &fields);
+    assert!(json(&answer)["error"].is_string());
+}
+
 #[test]
 fn when_too_many_wait_the_next_one_hears_it() {
     let (_home, server, _) = first_start();

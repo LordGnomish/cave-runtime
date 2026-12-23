@@ -223,7 +223,7 @@ fn without_a_file_it_can_trust_the_server_starts_and_nobody_signs_in() {
     for (mode, text, reason) in [
         (0o660, None, "0660"),
         (0o600, Some("{"), "damaged"),
-        (0o600, Some(r#"{"version":99}"#), "newer"),
+        (0o600, Some(r#"{"version":99}"#), "another cave-runtime"),
     ] {
         let home = TempDir::new().unwrap();
         let start = || {
