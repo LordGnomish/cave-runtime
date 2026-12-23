@@ -1057,7 +1057,13 @@ async fn pods_go_on_while_the_apiserver_does_not_answer() {
     let count = || {
         let folders = std::fs::read_dir(&logs).unwrap().flatten();
         let files = folders.flat_map(|f| std::fs::read_dir(f.path().join("a")).unwrap());
-        files.count()
+        // `4.log` is that of the fifth start. The first ones are gone by then.
+        let names = files.flatten().map(|file| file.file_name());
+        let numbers = names.filter_map(|name| {
+            let name = name.to_str()?.strip_suffix(".log")?;
+            name.parse::<usize>().ok()
+        });
+        numbers.max().map_or(0, |last| last + 1)
     };
     let begin = Instant::now();
     while count() < 2 {

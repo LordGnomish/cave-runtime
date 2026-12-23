@@ -61,7 +61,7 @@ A pod with `nodeName: n1` runs a moment later, and `kubectl get pod`,
 - **An apiserver that is away**: pods go on and are restarted with what is known.
   What there is to say is said later.
 - **A restart of the kubelet**: the containers go on and are found again.
-- **Cleaning up**: one dead container of each is kept for its log. Images are
+- **Cleaning up**: one dead container of each is kept with its log. Images are
   removed when the disk is 85 % full, those that were not used for the longest
   time first, until it is 80 %.
 
@@ -100,7 +100,7 @@ that lost their parent. It does not appear in the help and is not for people.
 | --- | --- |
 | `pods/<uid>/pod.json` | The pod and what is known of it, for the next kubelet. |
 | `pods/<uid>/volumes` | Its volumes. Secrets are in memory only. |
-| `logs/<namespace>_<name>_<uid>/<container>` | A log for each start, `0.log` and so on. |
+| `logs/<namespace>_<name>_<uid>/<container>` | The logs of the last container and of the one before it, such as `4.log` for the fifth start. |
 | `run/sandboxes/<id>` | The namespaces, and `/dev/shm`. |
 | `images` | What was pulled. |
 | `containers` | Layers and containers, see [Containers](containers.md). |

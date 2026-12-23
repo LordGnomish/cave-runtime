@@ -85,6 +85,31 @@ pub enum CreateError {
     Other(String),
 }
 
+/// Why nothing can be said about a container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LookError {
+    /// There is none with this id.
+    NotFound(String),
+    /// Nobody knows just now.
+    Other(String),
+}
+
+impl std::fmt::Display for LookError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::NotFound(why) | Self::Other(why)) = self;
+        f.write_str(why)
+    }
+}
+
+impl From<cave_cri::error::CriError> for LookError {
+    fn from(e: cave_cri::error::CriError) -> Self {
+        match e {
+            cave_cri::error::CriError::NotFound(_) => Self::NotFound(e.to_string()),
+            e => Self::Other(e.to_string()),
+        }
+    }
+}
+
 /// What makes containers. Errors are sentences for a status.
 #[async_trait]
 pub trait Runtime: Send + Sync + 'static {
@@ -97,9 +122,9 @@ pub trait Runtime: Send + Sync + 'static {
         image: &OciImage,
     ) -> Result<Uuid, CreateError>;
     async fn start(&self, id: Uuid) -> Result<(), String>;
-    async fn state(&self, id: Uuid) -> Result<Seen, String>;
+    async fn state(&self, id: Uuid) -> Result<Seen, LookError>;
     /// Wait for the end, however long that takes.
-    async fn wait(&self, id: Uuid) -> Result<Seen, String>;
+    async fn wait(&self, id: Uuid) -> Result<Seen, LookError>;
     /// Ask it to end, and end it after `grace`.
     async fn stop(&self, id: Uuid, grace: Duration) -> Result<(), String>;
     /// Remove it, also while it runs. One that is gone is no error.
@@ -202,6 +227,14 @@ fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// Work with files that can take a while, away from where all others are.
+async fn blocking(
+    work: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+) -> Result<(), String> {
+    let done = tokio::task::spawn_blocking(work).await;
+    done.map_err(text)?.map_err(text)
+}
+
 impl From<Container> for Seen {
     fn from(c: Container) -> Self {
         let phase = match &c.status {
@@ -280,12 +313,12 @@ impl Runtime for CriRuntime {
         self.engine.start(id).await.map_err(text)
     }
 
-    async fn state(&self, id: Uuid) -> Result<Seen, String> {
-        self.engine.state(id).await.map(Seen::from).map_err(text)
+    async fn state(&self, id: Uuid) -> Result<Seen, LookError> {
+        Ok(self.engine.state(id).await?.into())
     }
 
-    async fn wait(&self, id: Uuid) -> Result<Seen, String> {
-        self.engine.wait(id).await.map(Seen::from).map_err(text)
+    async fn wait(&self, id: Uuid) -> Result<Seen, LookError> {
+        Ok(self.engine.wait(id).await?.into())
     }
 
     async fn stop(&self, id: Uuid, grace: Duration) -> Result<(), String> {
@@ -336,11 +369,14 @@ impl Runtime for CriRuntime {
     }
 
     async fn make_cgroup(&self, path: &str, limits: &Limits) -> Result<(), String> {
-        podcgroup::make(path, limits).map_err(text)
+        let (path, limits) = (path.to_string(), limits.clone());
+        blocking(move || podcgroup::make(&path, &limits)).await
     }
 
     async fn remove_cgroup(&self, path: &str) -> Result<(), String> {
-        podcgroup::remove(path).map_err(text)
+        // It waits for processes that are just ending.
+        let path = path.to_string();
+        blocking(move || podcgroup::remove(&path)).await
     }
 
     async fn keep_only(&self, images: &[OciImage]) -> Result<(), String> {
