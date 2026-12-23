@@ -537,6 +537,11 @@ impl<K: Object> Store<K> {
                 Ok(v) => v,
                 Err(e) => {
                     tracing::debug!(error = %e, "list failed");
+                    if super::is_not_found(&e) && !self.is_synced() {
+                        // The server does not have this resource, or not yet.
+                        // Nobody has to wait for it; it is asked for again.
+                        self.synced.send_replace(true);
+                    }
                     pause.wait().await;
                     continue;
                 }
