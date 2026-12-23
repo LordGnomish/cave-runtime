@@ -50,6 +50,7 @@
 
 use crate::cgroup::CgroupPaths;
 use crate::models::LogConfig;
+use crate::pod_sandbox;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -178,7 +179,8 @@ impl ExitRecord {
 
 /// Be the monitor of a container, or wait for a command in one, if that is
 /// what this program was started for (`<program> container-monitor <folder>`
-/// or `<program> container-exec <folder>`), and do not return then.
+/// or `<program> container-exec <folder>`), and do not return then. The two
+/// processes for a [`pod_sandbox`] begin here as well.
 ///
 /// This has to be the first thing in `main`, before anything reads the
 /// arguments. It can be called from within an async runtime.
@@ -187,6 +189,8 @@ pub fn run_if_requested() {
     let work: fn(&Path) -> Result<i32, String> = match args.next().as_deref() {
         Some(name) if name == COMMAND => monitor,
         Some(name) if name == EXEC => run_command,
+        Some(name) if name == pod_sandbox::NAMESPACES => pod_sandbox::make_namespaces,
+        Some(name) if name == pod_sandbox::INIT => pod_sandbox::init,
         _ => return,
     };
     let folder = args.next().map(PathBuf::from);

@@ -2,25 +2,34 @@
 // Copyright 2026 Cave Runtime contributors
 //! cave-kubelet — Node agent.
 //!
-//! Watches the API server for pod assignments, manages container lifecycle
-//! via cave-cri, and reports node status back to the control plane.
+//! `node` is the kubelet: it takes the pods whose `nodeName` is this node
+//! from the apiserver, runs them with `cave-cri`, and says there how they
+//! and the node are. `node::run` is what a program starts;
+//! `docs/pods.md` says what a node needs and what works.
+//!
+//! The other modules are decisions and models of single parts of a kubelet.
+//! `node` uses those of [`probe`] and [`eviction`]; the rest is not wired to
+//! anything that runs.
 //!
 //! ## API
 //!
 //! ```text
 //! GET   /api/kubelet/health          — health check
-//! GET   /api/kubelet/status          — node status report
-//! GET   /api/kubelet/pods            — list managed pods
-//! POST /api/kubelet/pods            — assign pod to this node
-//! POST /api/kubelet/pods/{uid}/start
-//! POST /api/kubelet/pods/{uid}/stop
-//! DELETE /api/kubelet/pods/{uid}    — remove pod
+//! GET   /api/kubelet/status          — what this computer has, measured
+//! GET   /api/kubelet/pods            — no pods: no kubelet runs in the
+//!                                      program that serves this yet
 //! ```
+
+#![forbid(unsafe_code)]
 
 /// Re-export models for external use.
 pub mod models;
 
-/// Core agent logic for managing pod lifecycle.
+/// The pods of this node, with real containers.
+#[cfg(target_os = "linux")]
+pub mod node;
+
+/// What is known of the node for `/api/kubelet`.
 pub mod agent;
 
 /// HTTP route definitions for the kubelet API.
