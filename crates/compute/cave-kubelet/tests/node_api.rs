@@ -136,7 +136,7 @@ async fn a_kubelet_takes_its_pods_and_no_others() {
 
 /// A kubelet with an engine of the test.
 struct Kubelet {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     engine: Arc<Fake>,
     address: std::net::SocketAddr,
     stop: CancellationToken,
@@ -176,7 +176,7 @@ impl Kubelet {
         };
         let stop = CancellationToken::new();
         Self {
-            _dir: dir,
+            dir,
             engine,
             address,
             task: tokio::spawn(run_with(small.client(), parts, stop.clone())),
@@ -480,4 +480,32 @@ async fn what_the_program_shows_of_its_kubelet_is_what_there_is() {
     kubelet.end().await;
     assert_eq!(get("/api/kubelet/pods").await, json!([]));
     assert_eq!(get("/api/kubelet/status").await["ready"], false);
+}
+
+/// A node can begin before it has an address. A certificate without one is not
+/// for its later life.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_without_an_address_is_not_kept() {
+    let small = Small::start().await;
+    let kubelet = Kubelet::start(&small);
+    let port = kubelet.address;
+    until("the port is open", || {
+        std::net::TcpStream::connect(port).is_ok()
+    })
+    .await;
+    let dir = kubelet.dir.path().to_path_buf();
+    // This one had an address.
+    assert!(dir.join("pki/kubelet.crt").exists());
+    kubelet.end().await;
+    let folder = tempfile::tempdir().unwrap();
+    let config = NodeConfig::new("n1", folder.path());
+    let make = |ips: &[&str]| {
+        let ips = ips.iter().map(|ip| ip.parse().unwrap()).collect();
+        cave_kubelet::node::server::own_certificate(&config, ips).unwrap()
+    };
+    let read = |files: &(std::path::PathBuf, std::path::PathBuf)| std::fs::read(&files.0).unwrap();
+    let without = read(&make(&[]));
+    let first = read(&make(&["192.0.2.10"]));
+    assert_ne!(without, first);
+    assert_eq!(read(&make(&["192.0.2.10"])), first);
 }

@@ -453,10 +453,21 @@ async fn a_pod_for_this_node_runs_and_outlives_the_server() {
     if !alone(test) {
         return;
     }
+    // A computer can get its address later than this.
+    let address = "192.0.2.10/24 dev up0";
+    shell(&format!("ip addr del {address}"));
     let mut world = World::new().await;
     if !world.until_ready(test) {
         return;
     }
+    let addresses = |s: &World| s.json("node one")["status"]["addresses"].to_string();
+    assert!(!addresses(&world).contains("InternalIP"));
+    shell(&format!(
+        "ip addr add {address} && ip route add default via 192.0.2.1"
+    ));
+    world.until("the node has its address", |s| {
+        addresses(s).contains("192.0.2.10").then_some(())
+    });
     let port = json!({"ports": [{"containerPort": 80, "hostPort": 8088}]});
     world.apply(&[world.pod("web", port)]);
     world.until_ready_pods("web", 1);

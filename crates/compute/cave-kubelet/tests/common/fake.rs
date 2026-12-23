@@ -389,7 +389,13 @@ impl Runtime for Fake {
     }
 
     async fn remove_cgroup(&self, path: &str) -> Result<(), String> {
-        self.inner().cgroups.remove(path);
+        let mut inner = self.inner();
+        // One that was made has a process already.
+        let ended = |seen: &Seen| matches!(seen.phase, SeenPhase::Ended { .. });
+        if !inner.containers.values().all(ended) {
+            return Err("there are processes in it".into());
+        }
+        inner.cgroups.remove(path);
         Ok(())
     }
 
