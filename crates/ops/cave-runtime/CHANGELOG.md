@@ -7,6 +7,26 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A first start needs no setting, and is for the computer it is on:
+  - The server listens on 127.0.0.1; it was every address of the computer.
+    `--bind <address>` or `CAVE_BIND` names another one, which whoever needs
+    the server from elsewhere has to do now; the command of the image does. The
+    log says which address it is, and what it means where others can reach it.
+  - Without `CAVE_JWT_SECRET` the key for the tokens is `jwt.key` in the data
+    folder (`--data-dir`, `$CAVE_DATA_DIR`, `$HOME/.cave`). The first start
+    makes it, readable for its owner only. Before, the server stopped with a
+    panic. A file that is damaged, open to other users or another user's ends
+    the start with a message that names it.
+  - A `CAVE_JWT_SECRET` of fewer than 32 bytes ends the start (RFC 7518,
+    section 3.2). Before, any text would do.
+  - While the server runs it keeps `local-admin.token` beside the key, for the
+    administrator at the same computer: good for an hour, and renewed when half
+    of that is over. `cavectl` finds it there.
+- `/healthz`, `/readyz` and `/livez` answer `ok` without a token. The first two
+  needed one, and the third was only on the port of a cluster.
+- The line `CAVE Runtime listening` in the log has an `address`, with the port
+  in it; before, it had the `port` that was asked for. With `--port 0` that is
+  the one the system has picked.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 - The versions of the objects of the apiserver go on after a restart, above

@@ -7,6 +7,20 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Without `--token` or `CAVE_TOKEN` a server on the same computer gets the token
+  that `cave-runtime` keeps in its data folder, `$CAVE_DATA_DIR` or
+  `$HOME/.cave`. That is for the addresses 127.0.0.0/8 and `::1` and the name
+  `localhost`, which is 127.0.0.1 whatever a name server says. A `CAVE_TOKEN`
+  that is empty counts as none.
+- A token goes only to the scheme, the host and the port in `--server`. Before,
+  it also went to the address a server named as the leader of its cluster
+  (503 with a `Location`); the request goes there without it now.
+- A request to the same computer does not go through the proxy that
+  `HTTP_PROXY` or `ALL_PROXY` names.
+- After a 401 the message says which file has no token, cannot be read or has
+  one that the server does not take, and what to do. `HttpError` has the new
+  field `advice` for that.
+- The help does not show the value of `CAVE_TOKEN`.
 - An answer of the server that is not 2xx is an error for every command: the
   status and the reason the server gives go to standard error, nothing to
   standard output, and the exit code is the one `cavectl::watch` lists: 3 for

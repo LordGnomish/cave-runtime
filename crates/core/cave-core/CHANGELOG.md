@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `config::ServerConfig::default()` has the host `127.0.0.1`; it was `0.0.0.0`.
+- `data_dir::find` names the data folder of a server, for `cave-runtime` and
+  `cavectl`: the one that is given, `$CAVE_DATA_DIR` or `$HOME/.cave`.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 
