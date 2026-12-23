@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+use super::outside_token;
 use crate::VaultState;
 use crate::error::{VaultError, VaultResult};
 use crate::response::VaultResponse;
@@ -29,6 +30,10 @@ pub struct KubernetesConfig {
     pub kubernetes_ca_cert: String,
     pub token_reviewer_jwt: String,
     pub disable_local_ca_jwt: bool,
+    /// Public keys as PEM that the cluster signs the tokens of service
+    /// accounts with.
+    #[serde(default)]
+    pub pem_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,25 +146,15 @@ pub async fn list_roles(
     Ok(VaultResponse::new().with_data(json!({ "keys": keys })))
 }
 
-/// Decode a JWT without verification (base64 decode the payload).
-fn decode_jwt_payload(jwt: &str) -> Option<serde_json::Value> {
-    use base64::Engine as _;
-    let parts: Vec<&str> = jwt.splitn(3, '.').collect();
-    if parts.len() < 2 {
-        return None;
-    }
-    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(parts[1])
-        .ok()?;
-    serde_json::from_slice(&payload).ok()
-}
-
 #[derive(Deserialize)]
 pub struct LoginRequest {
     pub role: String,
     pub jwt: String,
 }
 
+/// A login with the token of a service account that one of the keys in
+/// `pem_keys` has signed. The server does not ask the cluster
+/// (`TokenReview`).
 pub async fn login(
     State(state): State<Arc<VaultState>>,
     Json(body): Json<LoginRequest>,
@@ -171,9 +166,14 @@ pub async fn login(
         .ok_or_else(|| VaultError::RoleNotFound(body.role.clone()))?
         .clone();
 
-    // Decode JWT to extract service account info
-    let claims =
-        decode_jwt_payload(&body.jwt).ok_or_else(|| VaultError::Auth("invalid JWT".into()))?;
+    if store.config.pem_keys.is_empty() {
+        return Err(VaultError::InvalidRequest(
+            "there is no key to check the token with: set pem_keys in the configuration of this \
+             auth method"
+                .into(),
+        ));
+    }
+    let claims = outside_token::claims(&body.jwt, &store.config.pem_keys, &[])?;
 
     let sub = claims.get("sub").and_then(|v| v.as_str()).unwrap_or("");
 

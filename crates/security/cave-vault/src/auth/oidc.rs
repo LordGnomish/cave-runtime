@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+use super::outside_token;
 use crate::VaultState;
 use crate::error::{VaultError, VaultResult};
 use crate::response::VaultResponse;
@@ -10,7 +11,6 @@ use axum::{
     http::HeaderMap,
     routing::{delete, get, post},
 };
-use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
@@ -31,6 +31,9 @@ pub struct OidcConfig {
     pub oidc_client_secret: String,
     pub bound_issuer: String,
     pub jwks_url: String,
+    /// Public keys as PEM. A token is taken if one of them has signed it.
+    #[serde(default)]
+    pub jwt_validation_pubkeys: Vec<String>,
     pub jwt_supported_algs: Vec<String>,
     pub default_role: String,
 }
@@ -193,24 +196,15 @@ pub async fn list_roles(
     Ok(VaultResponse::new().with_data(json!({ "keys": keys })))
 }
 
-/// Decode JWT without signature verification (for testing/mock purposes).
-fn decode_jwt_claims(jwt: &str) -> Option<serde_json::Value> {
-    let parts: Vec<&str> = jwt.splitn(3, '.').collect();
-    if parts.len() < 2 {
-        return None;
-    }
-    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(parts[1])
-        .ok()?;
-    serde_json::from_slice(&payload).ok()
-}
-
 #[derive(Deserialize)]
 pub struct JwtLoginRequest {
     pub role: Option<String>,
     pub jwt: String,
 }
 
+/// A login with a token that one of the keys in `jwt_validation_pubkeys` has
+/// signed. The server fetches no keys: `jwks_url` and `oidc_discovery_url` are
+/// stored and not asked.
 pub async fn jwt_login(
     State(state): State<Arc<VaultState>>,
     Json(body): Json<JwtLoginRequest>,
@@ -233,8 +227,30 @@ pub async fn jwt_login(
         .ok_or_else(|| VaultError::RoleNotFound(role_name.clone()))?
         .clone();
 
-    let claims =
-        decode_jwt_claims(&body.jwt).ok_or_else(|| VaultError::Auth("invalid JWT".into()))?;
+    let config = &store.config;
+    if config.jwt_validation_pubkeys.is_empty() {
+        return Err(VaultError::InvalidRequest(
+            "there is no key to check the token with: set jwt_validation_pubkeys in the \
+             configuration of this auth method"
+                .into(),
+        ));
+    }
+    let claims = outside_token::claims(
+        &body.jwt,
+        &config.jwt_validation_pubkeys,
+        &config.jwt_supported_algs,
+    )?;
+
+    // Validate bound_issuer
+    if !config.bound_issuer.is_empty() && claims["iss"] != config.bound_issuer.as_str() {
+        return Err(VaultError::Auth("bound_issuer mismatch".into()));
+    }
+
+    // Validate bound_claims
+    let differs = |(name, value): (&String, &String)| claims[name] != value.as_str();
+    if role.bound_claims.iter().any(differs) {
+        return Err(VaultError::Auth("bound_claims mismatch".into()));
+    }
 
     // Validate bound_subject
     if !role.bound_subject.is_empty() {
@@ -244,8 +260,9 @@ pub async fn jwt_login(
         }
     }
 
-    // Validate bound_audiences
-    if !role.bound_audiences.is_empty() {
+    // Validate bound_audiences: a token for somebody needs a role that is
+    // bound to them.
+    if !role.bound_audiences.is_empty() || claims.get("aud").is_some() {
         let aud = claims.get("aud");
         let matches = match aud {
             Some(serde_json::Value::String(s)) => role.bound_audiences.contains(s),

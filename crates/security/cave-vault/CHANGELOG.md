@@ -7,6 +7,15 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The logins `jwt`, `oidc` and `kubernetes` check the signature, `exp` and
+  `nbf` of the token with public keys from the configuration of the auth
+  method: `jwt_validation_pubkeys` and `pem_keys`, both lists of PEM texts.
+  `bound_issuer`, `bound_claims` and `jwt_supported_algs` count, and a token
+  with an `aud` needs a role that is bound to it.
+- The logins `ldap` and `cert` are refused: the server cannot ask a directory,
+  and does not see the certificate of a client.
+- What an operator sees: until the keys are set, these logins answer 400 with
+  the name of the setting; a token that does not pass answers 403.
 - The `rsa` dependency is gone from the manifest; no code of the crate
   used it.
 
