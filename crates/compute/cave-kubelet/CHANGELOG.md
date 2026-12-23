@@ -22,7 +22,8 @@ the runtime hits `v1.0`.
 - What takes long or does not answer holds up neither a pod nor its end: a step
   during which `activeDeadlineSeconds` passes, a `preStop` hook before a new
   start, an engine that is silent for a while, a network that does not take an
-  address back, a clock that is set back.
+  address back, a clock that is set back. A pod has three sandboxes at most that
+  wait to be given back.
 - A pod whose object says `Failed` or `Succeeded` is stopped if it still runs.
 - A probe that could not be made says nothing about the container.
 - The log and the last words of a container go together with it. The last

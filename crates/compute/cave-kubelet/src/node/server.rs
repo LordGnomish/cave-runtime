@@ -152,14 +152,20 @@ pub async fn open(config: &ServerConfig, pods: &Pods) -> Result<Open, String> {
     })
 }
 
-/// A certificate of this node that is made once and kept.
-fn own_certificate(
+/// A certificate of this node that is made once and kept. One that names no
+/// address, because the node has none yet, is only for this time.
+pub fn own_certificate(
     node: &super::config::NodeConfig,
     ips: Vec<IpAddr>,
 ) -> Result<(PathBuf, PathBuf), String> {
     let folder = node.root.join("pki");
-    let files = (folder.join("kubelet.crt"), folder.join("kubelet.key"));
-    if files.0.exists() && files.1.exists() {
+    let name = match ips.is_empty() {
+        true => "without-address",
+        false => "kubelet",
+    };
+    let files = ["crt", "key"].map(|end| folder.join(format!("{name}.{end}")));
+    let files: (PathBuf, PathBuf) = files.into();
+    if !ips.is_empty() && files.0.exists() && files.1.exists() {
         return Ok(files);
     }
     record::private_folder(&folder).map_err(failed)?;

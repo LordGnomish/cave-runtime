@@ -149,11 +149,14 @@ async fn look_after_images(pods: &Pods) {
     let config = &pods.shared().parts.config;
     loop {
         tokio::time::sleep(IMAGES).await;
-        let Some(disk) = measure::disk(&config.engine.root) else {
-            continue;
-        };
-        if let Err(why) = pods.collect_images(disk.used(), disk.size).await {
-            tracing::warn!("images cannot be removed: {why}");
+        // What was pulled, and what was unpacked, can be on two disks.
+        for folder in [&config.root, &config.engine.root] {
+            let Some(disk) = measure::disk(folder) else {
+                continue;
+            };
+            if let Err(why) = pods.collect_images(disk.used(), disk.size).await {
+                tracing::warn!("images cannot be removed: {why}");
+            }
         }
     }
 }
