@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A release has the server and `cavectl` for Linux on amd64 and arm64 and for
+  macOS on arm64, with SHA-256 sums, a list of parts and an attestation. The
+  image is built with a current Rust, for amd64 and arm64.
 - A first start needs no setting, and is for the computer it is on:
   - The server listens on 127.0.0.1; it was every address of the computer.
     `--bind <address>` or `CAVE_BIND` names another one, which whoever needs

@@ -110,7 +110,7 @@ gh attestation verify $name.tar.gz --repo LordGnomish/cave-runtime   # where it 
 tar -xzf $name.tar.gz && ./$name/cave-runtime
 ```
 
-The image is in no registry; Docker builds it:
+The image is in no registry; Docker builds it, in about 20 minutes:
 
 ```bash
 docker build -t cave-runtime https://github.com/LordGnomish/cave-runtime.git
