@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use tokio::sync::{broadcast, mpsc};
 
+mod restore;
+
 /// Maximum lease TTL accepted by `lease_grant`.  Matches the etcd v3.6
 /// client default of 9000s (`clientv3/lease.go: defaultTTL`).
 pub const MAX_LEASE_TTL_SECS: i64 = 9_000;

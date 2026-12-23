@@ -2,12 +2,16 @@
 // Copyright 2026 Cave Runtime contributors
 //! cave-cri — Container Runtime Interface.
 //!
-//! Reimplements containerd/crun functionality in Rust:
-//! - Linux namespace isolation (pid, net, mnt, uts, ipc)
-//! - cgroup v2 resource limits (cpu, memory, pids)
-//! - OCI image pull from registries (Docker Hub, Harbor)
+//! What containerd does for a kubelet, in Rust:
+//! - OCI image pull from registries, for the platform of this computer
 //! - Root filesystem assembly via overlayfs
-//! - Full container lifecycle (create, start, stop, kill, delete)
+//! - Full container lifecycle (create, start, stop, kill, delete), see
+//!   [`runtime::ContainerEngine`]
+//!
+//! Namespaces, cgroups and everything else that needs the kernel are the
+//! business of an OCI runtime (`runc`, `crun` or `youki`), a program that
+//! has to be installed; [`oci_runtime`] says how it is found. A small
+//! process stays with every container, see [`monitor`].
 //!
 //! ## API — 42 endpoints (100% containerd CRI parity)
 //!
@@ -61,7 +65,10 @@
 //! GET    /api/cri/network/status
 //! ```
 
+#![forbid(unsafe_code)]
+
 pub mod auth;
+mod bundle;
 pub mod cgroup;
 pub mod cgroup_v2;
 mod containment;
@@ -69,14 +76,20 @@ pub mod content;
 pub mod criu;
 pub mod diff;
 pub mod error;
+mod files;
 pub mod health;
+mod image_user;
 pub mod introspection;
+pub mod layers;
 pub mod leases;
 pub mod log_v2;
 pub mod logs;
 pub mod manifest_list;
 pub mod models;
+pub mod monitor;
+mod names;
 pub mod namespace;
+pub mod oci_runtime;
 pub mod oci_spec;
 pub mod oom_watcher;
 pub mod paths;
@@ -94,6 +107,7 @@ pub mod sandbox;
 /// (`jail_create` / `CreateJobObjectW` / HCS) belongs to the
 /// runtime backend.
 pub mod sandbox_other;
+mod seccomp;
 pub mod state_machine;
 pub mod stats;
 pub mod store;
@@ -107,29 +121,17 @@ mod upstream_tests;
 #[cfg(test)]
 mod parity_tests;
 
-use dashmap::DashMap;
-use registry::RegistryClient;
 use routes::CriState;
+use runtime::{ContainerEngine, EngineOptions};
 use std::sync::Arc;
-use store::{ContainerStore, ImageStore, SandboxStore, SnapshotStore};
-use tokio::sync::Mutex;
 
-/// Initialize cave-cri state.
+/// Initialize cave-cri state. The containers are those in the folders
+/// [`EngineOptions::from_env`] names; whoever calls this is started again as
+/// the monitor of every container, so its `main` has to begin with
+/// [`monitor::run_if_requested`].
 pub fn new_state() -> Arc<CriState> {
-    let cache_dir = paths::image_cache_dir();
-    Arc::new(CriState {
-        containers: ContainerStore::new(),
-        images: ImageStore::new(),
-        registry: RegistryClient::new(cache_dir),
-        sandboxes: SandboxStore::new(),
-        snapshots: SnapshotStore::new(),
-        events: Mutex::new(Vec::new()),
-        network: DashMap::new(),
-        runtime_handlers: runtime_handler::RuntimeHandlerRegistry::with_defaults(),
-        credentials: auth::CredentialStore::new(),
-        pull_progress: pull_progress::PullProgressTracker::new(),
-        userns_allocator: userns::UserNsAllocator::defaults(),
-    })
+    let engine = ContainerEngine::new(EngineOptions::from_env());
+    Arc::new(CriState::new(engine, paths::image_cache_dir()))
 }
 
 /// Create the axum router for cave-cri.

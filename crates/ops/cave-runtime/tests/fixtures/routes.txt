@@ -1036,8 +1036,6 @@ POST /api/net/check | reads | Reader
 GET /api/net/flows | reads | Reader
 GET /api/net/health | reads | SignedIn
 GET /api/net/pods | reads | Reader
-POST /api/net/pods | writes | PlatformAdmin
-DELETE /api/net/pods/{ns}/{name} | writes | PlatformAdmin
 GET /api/net/policies | reads | Reader
 POST /api/net/policies | writes | PlatformAdmin
 DELETE /api/net/policies/{ns}/{name} | writes | PlatformAdmin

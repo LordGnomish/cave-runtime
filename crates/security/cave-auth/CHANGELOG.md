@@ -9,6 +9,28 @@ the runtime hits `v1.0`.
 
 - `access`: an empty `tenant_id`, one with blanks around it, and the reserved
   names `anonymous`, `default` and `fake` count as no tenant.
+- `passwords` keeps passwords as Argon2id records (RFC 9106) with the
+  parameters of OWASP, each with a salt of its own, and makes a record anew at
+  a sign-in when the parameters have changed. `PasswordRecords` is the
+  interface for a store on disk. `keycloak::user::UserStore` uses it, and has
+  `with_passwords`, `set_password` and `sign_in`. New dependency: `argon2`
+  (RustCrypto, Apache-2.0 or MIT, pure Rust, Rust 1.85), because nothing in the
+  workspace had a function for passwords.
+- `tokens`: a personal token has the permissions that the roles of its owner
+  allow, and a limited one those of its scopes among them and no role;
+  `set_roles` carries a change of roles over to tokens that are there. A
+  service token has its scopes, and a role only with
+  `create_service_token_with_role`.
+- `keycloak::token_endpoint`: a confidential client authenticates for
+  introspection (RFC 7662 2.1; the tests send its secret now), and a token is
+  not active any more after the logout of its session, or when its user or its
+  client is disabled.
+- `IssuerKeys::new` makes the key of an issuer of credentials from a
+  `cave_core::secret_key::SecretKey`, in the place of `IssuerKeys::test`.
+- `signing_key` gets the key in the data folder from
+  `cave_core::secret_key::in_file`, and `private_file` is the module of
+  cave-core. What is taken and what is refused is the same.
+
 - Checks of signatures, keys and the values around them. Where a check cannot
   be made in full, the function refuses and its documentation says so. New
   dependency: `ml-dsa` (RustCrypto, Apache-2.0 or MIT, pure Rust), for the

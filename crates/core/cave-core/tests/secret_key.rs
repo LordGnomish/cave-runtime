@@ -224,6 +224,26 @@ fn a_key_of_another_user_is_refused() {
     }
 }
 
+/// Whoever has the folder decides what is in it, whatever the permissions of a
+/// file say. Only root can give one away here.
+#[test]
+fn a_key_in_a_folder_of_another_user_is_refused() {
+    let (with_key, _, _) = with_key();
+    let empty = TempDir::new().unwrap();
+    for folder in [with_key.path(), empty.path()] {
+        if chown(folder, Some(12345), None).is_err() {
+            return;
+        }
+        let before = names(folder);
+        let reason = secret_key::in_file(&folder.join(NAME))
+            .unwrap_err()
+            .to_string();
+        assert!(reason.contains(folder.to_str().unwrap()), "{reason}");
+        assert!(reason.contains("12345"), "{reason}");
+        assert_eq!(names(folder), before);
+    }
+}
+
 #[test]
 fn a_damaged_key_is_refused() {
     let (_folder, file, key) = with_key();

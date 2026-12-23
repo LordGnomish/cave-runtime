@@ -11,6 +11,14 @@ the runtime hits `v1.0`.
   each value, and both the value and its key are sealed with AES-256-GCM. The
   wire format of `kms_v2` is version 2, and envelopes from before are not
   opened. `reset_dek_counter_for_test` and `reset_nonce_for_test` are gone.
+- A store from `snap_db::restore_into_store` is as it was saved: every key has
+  its revisions and its version, and the next change comes after the revision of
+  the snapshot. What is older than the snapshot counts as compacted. Before, the
+  revisions began anew.
+- `snap_db::save_from_store` saves what there is at one moment, while others
+  write, and every key; those from U+FFFF on were missing.
+- `KvStore` has functions for whoever repeats a log: `restore_key`,
+  `restore_put`, `restore_deletion` and `continue_after`.
 - Signing in and permissions are those of etcd v3.6.10; `AUTH.md` has the rule
   of every route, the errors and what differs from etcd.
   - Authentication is enabled once there is a user `root` with the role `root`,
