@@ -433,8 +433,71 @@ async fn api_apps_v1_resources() -> Json<serde_json::Value> {
 fn not_found(e: crate::error::ApiError) -> (StatusCode, String) {
     (StatusCode::NOT_FOUND, e.to_string())
 }
-fn conflict(e: crate::error::ApiError) -> (StatusCode, String) {
-    (StatusCode::CONFLICT, e.to_string())
+fn not_created(e: crate::error::ApiError) -> (StatusCode, String) {
+    (code_and_reason(&e).0, e.to_string())
+}
+
+/// The HTTP code of an error and the `reason` a `Status` gives for it.
+fn code_and_reason(e: &crate::error::ApiError) -> (StatusCode, &'static str) {
+    use crate::error::ApiError::*;
+    match e {
+        NotFound { .. } => (StatusCode::NOT_FOUND, "NotFound"),
+        AlreadyExists { .. } => (StatusCode::CONFLICT, "AlreadyExists"),
+        Conflict(_) => (StatusCode::CONFLICT, "Conflict"),
+        Invalid(_) => (StatusCode::UNPROCESSABLE_ENTITY, "Invalid"),
+        Forbidden(_) => (StatusCode::FORBIDDEN, "Forbidden"),
+        Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "InternalError"),
+    }
+}
+
+/// A resource as it is called in a path and in the errors about it.
+#[derive(Clone, Copy)]
+struct ResourceName {
+    group: &'static str,
+    plural: &'static str,
+}
+
+const PODS: ResourceName = ResourceName {
+    group: "",
+    plural: "pods",
+};
+const DEPLOYMENTS: ResourceName = ResourceName {
+    group: "apps",
+    plural: "deployments",
+};
+
+type Refusal = (StatusCode, Json<serde_json::Value>);
+
+/// An error with the body Kubernetes sends: a `Status` (API conventions,
+/// "Response Status Kind"). Its fields have the names of Kubernetes, not the
+/// ones the objects of this server have.
+fn refused(resource: ResourceName, name: &str, e: crate::error::ApiError) -> Refusal {
+    let ResourceName { group, plural } = resource;
+    let (code, reason) = code_and_reason(&e);
+    let mut details = serde_json::json!({ "name": name, "kind": plural });
+    let mut qualified = plural.to_string();
+    if !group.is_empty() {
+        details["group"] = group.into();
+        qualified = format!("{plural}.{group}");
+    }
+    let message = match e {
+        crate::error::ApiError::NotFound { .. } => format!("{qualified} \"{name}\" not found"),
+        crate::error::ApiError::Conflict(why) => {
+            format!("Operation cannot be fulfilled on {qualified} \"{name}\": {why}")
+        }
+        other => other.to_string(),
+    };
+    let status = serde_json::json!({
+        "kind": "Status",
+        "apiVersion": "v1",
+        "metadata": {},
+        "status": "Failure",
+        "message": message,
+        "reason": reason,
+        "details": details,
+        "code": code.as_u16(),
+    });
+    (code, Json(status))
 }
 
 // ── Namespace ─────────────────────────────────────────────────────────────────
@@ -448,7 +511,7 @@ async fn create_namespace(
 ) -> Result<(StatusCode, Json<Resource>), (StatusCode, String)> {
     s.create(Resource::Namespace(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_namespace(
     State(s): S,
@@ -476,7 +539,7 @@ async fn create_node(
 ) -> Result<(StatusCode, Json<Resource>), (StatusCode, String)> {
     s.create(Resource::Node(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_node(
     State(s): S,
@@ -504,7 +567,7 @@ async fn create_pv(
 ) -> Result<(StatusCode, Json<Resource>), (StatusCode, String)> {
     s.create(Resource::PersistentVolume(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_pv(State(s): S, Path(name): NamePath) -> Result<Json<Resource>, (StatusCode, String)> {
     s.get("PersistentVolume", "", &name)
@@ -530,7 +593,7 @@ async fn create_pod(
     r.metadata.namespace = ns;
     s.create(Resource::Pod(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_pod(
     State(s): S,
@@ -556,10 +619,12 @@ async fn put_pod_status(
     State(s): S,
     Path((ns, name)): NsNamePath,
     Json(mut r): Json<Pod>,
-) -> Result<Json<Resource>, (StatusCode, String)> {
+) -> Result<Json<Resource>, Refusal> {
     r.metadata.namespace = ns;
-    r.metadata.name = name;
-    s.update(Resource::Pod(r)).map(Json).map_err(not_found)
+    r.metadata.name = name.clone();
+    s.update_status(Resource::Pod(r))
+        .map(Json)
+        .map_err(|e| refused(PODS, &name, e))
 }
 
 // ── Service ───────────────────────────────────────────────────────────────────
@@ -575,7 +640,7 @@ async fn create_service(
     r.metadata.namespace = ns;
     s.create(Resource::Service(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_service(
     State(s): S,
@@ -605,7 +670,7 @@ async fn create_configmap(
     r.metadata.namespace = ns;
     s.create(Resource::ConfigMap(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_configmap(
     State(s): S,
@@ -635,7 +700,7 @@ async fn create_secret(
     r.metadata.namespace = ns;
     s.create(Resource::Secret(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_secret(
     State(s): S,
@@ -665,7 +730,7 @@ async fn create_serviceaccount(
     r.metadata.namespace = ns;
     s.create(Resource::ServiceAccount(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_serviceaccount(
     State(s): S,
@@ -697,7 +762,7 @@ async fn create_event(
     r.metadata.namespace = ns;
     s.create(Resource::KubeEvent(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_event(
     State(s): S,
@@ -727,7 +792,7 @@ async fn create_endpoints(
     r.metadata.namespace = ns;
     s.create(Resource::Endpoints(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_endpoints(
     State(s): S,
@@ -759,7 +824,7 @@ async fn create_pvc(
     r.metadata.namespace = ns;
     s.create(Resource::PersistentVolumeClaim(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_pvc(
     State(s): S,
@@ -791,7 +856,7 @@ async fn create_resourcequota(
     r.metadata.namespace = ns;
     s.create(Resource::ResourceQuota(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_resourcequota(
     State(s): S,
@@ -823,7 +888,7 @@ async fn create_limitrange(
     r.metadata.namespace = ns;
     s.create(Resource::LimitRange(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_limitrange(
     State(s): S,
@@ -853,7 +918,7 @@ async fn create_deployment(
     r.metadata.namespace = ns;
     s.create(Resource::Deployment(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_deployment(
     State(s): S,
@@ -879,24 +944,27 @@ async fn put_deployment_status(
     State(s): S,
     Path((ns, name)): NsNamePath,
     Json(mut r): Json<Deployment>,
-) -> Result<Json<Resource>, (StatusCode, String)> {
+) -> Result<Json<Resource>, Refusal> {
     r.metadata.namespace = ns;
-    r.metadata.name = name;
-    s.update(Resource::Deployment(r))
+    r.metadata.name = name.clone();
+    s.update_status(Resource::Deployment(r))
         .map(Json)
-        .map_err(not_found)
+        .map_err(|e| refused(DEPLOYMENTS, &name, e))
 }
 async fn get_deployment_scale(
     State(s): S,
     Path((ns, name)): NsNamePath,
 ) -> Result<Json<Scale>, (StatusCode, String)> {
     let resource = s.get("Deployment", &ns, &name).map_err(not_found)?;
-    let replicas = if let Resource::Deployment(ref d) = resource {
+    Ok(Json(scale_of(&resource)))
+}
+fn scale_of(resource: &Resource) -> Scale {
+    let replicas = if let Resource::Deployment(d) = resource {
         d.spec.replicas
     } else {
         0
     };
-    Ok(Json(Scale {
+    Scale {
         api_version: "autoscaling/v1".into(),
         kind: "Scale".into(),
         metadata: resource.metadata().clone(),
@@ -905,19 +973,30 @@ async fn get_deployment_scale(
             replicas,
             selector: None,
         },
-    }))
+    }
 }
 async fn put_deployment_scale(
     State(s): S,
     Path((ns, name)): NsNamePath,
     Json(scale): Json<Scale>,
-) -> Result<Json<Scale>, (StatusCode, String)> {
-    let existing = s.get("Deployment", &ns, &name).map_err(not_found)?;
-    if let Resource::Deployment(mut d) = existing {
-        d.spec.replicas = scale.spec.replicas;
-        s.update(Resource::Deployment(d)).map_err(not_found)?;
+) -> Result<Json<Scale>, Refusal> {
+    let refused = |e| refused(DEPLOYMENTS, &name, e);
+    let named = scale.metadata.resource_version;
+    loop {
+        let mut resource = s.get("Deployment", &ns, &name).map_err(refused)?;
+        if let Resource::Deployment(d) = &mut resource {
+            d.spec.replicas = scale.spec.replicas;
+        }
+        if named != 0 {
+            resource.metadata_mut().resource_version = named;
+        }
+        match s.update(resource) {
+            // The request names no version, so another writer in between is no
+            // reason to refuse it: it applies to what that one has left.
+            Err(crate::error::ApiError::Conflict(_)) if named == 0 => continue,
+            written => return written.map(|r| Json(scale_of(&r))).map_err(refused),
+        }
     }
-    Ok(Json(scale))
 }
 
 // ── StatefulSet ───────────────────────────────────────────────────────────────
@@ -933,7 +1012,7 @@ async fn create_statefulset(
     r.metadata.namespace = ns;
     s.create(Resource::StatefulSet(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_statefulset(
     State(s): S,
@@ -965,7 +1044,7 @@ async fn create_daemonset(
     r.metadata.namespace = ns;
     s.create(Resource::DaemonSet(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_daemonset(
     State(s): S,
@@ -995,7 +1074,7 @@ async fn create_replicaset(
     r.metadata.namespace = ns;
     s.create(Resource::ReplicaSet(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_replicaset(
     State(s): S,
@@ -1025,7 +1104,7 @@ async fn create_job(
     r.metadata.namespace = ns;
     s.create(Resource::Job(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_job(
     State(s): S,
@@ -1055,7 +1134,7 @@ async fn create_cronjob(
     r.metadata.namespace = ns;
     s.create(Resource::CronJob(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_cronjob(
     State(s): S,
@@ -1085,7 +1164,7 @@ async fn create_ingress(
     r.metadata.namespace = ns;
     s.create(Resource::Ingress(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_ingress(
     State(s): S,
@@ -1115,7 +1194,7 @@ async fn create_networkpolicy(
     r.metadata.namespace = ns;
     s.create(Resource::NetworkPolicy(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_networkpolicy(
     State(s): S,
@@ -1145,7 +1224,7 @@ async fn create_storageclass(
 ) -> Result<(StatusCode, Json<Resource>), (StatusCode, String)> {
     s.create(Resource::StorageClass(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_storageclass(
     State(s): S,
@@ -1177,7 +1256,7 @@ async fn create_role(
     r.metadata.namespace = ns;
     s.create(Resource::Role(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_role(
     State(s): S,
@@ -1205,7 +1284,7 @@ async fn create_clusterrole(
 ) -> Result<(StatusCode, Json<Resource>), (StatusCode, String)> {
     s.create(Resource::ClusterRole(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_clusterrole(
     State(s): S,
@@ -1235,7 +1314,7 @@ async fn create_rolebinding(
     r.metadata.namespace = ns;
     s.create(Resource::RoleBinding(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_rolebinding(
     State(s): S,
@@ -1267,7 +1346,7 @@ async fn create_clusterrolebinding(
 ) -> Result<(StatusCode, Json<Resource>), (StatusCode, String)> {
     s.create(Resource::ClusterRoleBinding(r))
         .map(|r| (StatusCode::CREATED, Json(r)))
-        .map_err(conflict)
+        .map_err(not_created)
 }
 async fn get_clusterrolebinding(
     State(s): S,

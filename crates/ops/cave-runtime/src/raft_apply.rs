@@ -23,10 +23,11 @@
 //! Raft guarantees each committed index is delivered exactly once
 //! per node and in-order. The daemon does *not* re-deliver, but the
 //! state-machine adapters call sites with idempotent semantics
-//! anyway — `ResourceStore::upsert` is a last-writer-wins replace,
-//! `KvStore::put` bumps the revision regardless of prior value, and
-//! both deletes are no-ops on a missing key. That way a manual
-//! snapshot-then-replay path can over-apply without divergence.
+//! anyway — an `ApiserverUpsert` is a last-writer-wins replace of the
+//! whole object, whatever version it names, `KvStore::put` bumps the
+//! revision regardless of prior value, and both deletes are no-ops on a
+//! missing key. That way a manual snapshot-then-replay path can
+//! over-apply without divergence.
 //!
 //! ## What this module does NOT do (yet)
 //!
@@ -43,8 +44,9 @@
 
 use crate::raft_command::{RaftCommand, RaftCommandError};
 use crate::raft_core::{LogEntry, LogIndex, ProposeError};
+use cave_apiserver::error::ApiError;
 use cave_apiserver::resources::Resource;
-use cave_apiserver::store::ResourceStore;
+use cave_apiserver::store::{ResourceStore, WatchEventType};
 use cave_etcd::models::{DeleteRangeRequest, PutRequest};
 use cave_etcd::store::KvStore;
 use std::sync::Arc;
@@ -218,7 +220,7 @@ pub fn apply_one(entry: &LogEntry, t: &ApplyTargets, m: &ApplyMetrics) -> Result
             // enum. A malformed payload is logged but never crashes the daemon.
             let res: Resource = serde_json::from_value(resource)
                 .map_err(|e| ApplyError::ApiserverUpsert(format!("typed-decode: {e}")))?;
-            t.resources.upsert(res);
+            upsert(&t.resources, res).map_err(|e| ApplyError::ApiserverUpsert(e.to_string()))?;
             m.apiserver_upserts.fetch_add(1, Ordering::Relaxed);
         }
         RaftCommand::ApiserverDelete {
@@ -238,6 +240,23 @@ pub fn apply_one(entry: &LogEntry, t: &ApplyTargets, m: &ApplyMetrics) -> Result
     }
     m.applied_total.fetch_add(1, Ordering::Relaxed);
     m.last_applied_index.store(entry.index, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Creates or replaces a whole object. The entry is committed, so every
+/// replica applies it: the version that its proposer had read decides nothing
+/// any more. The store writes a status apart from the rest, so an object that
+/// is replaced takes a second write if its kind has one.
+fn upsert(store: &ResourceStore, mut resource: Resource) -> Result<(), ApiError> {
+    resource.metadata_mut().resource_version = 0;
+    let written = store.create_or_replace(resource.clone())?;
+    if matches!(written.event_type, WatchEventType::Modified) {
+        match store.update_status(resource) {
+            // The kind has no status, or somebody has deleted the object.
+            Err(ApiError::Invalid(_) | ApiError::NotFound { .. }) => {}
+            reported => drop(reported?),
+        }
+    }
     Ok(())
 }
 
@@ -734,6 +753,56 @@ mod tests {
             "upsert must replace, not duplicate"
         );
         assert_eq!(m.snapshot().apiserver_upserts, 2);
+    }
+
+    /// The log and the watchers of a replica live on the events of its store.
+    #[test]
+    fn apply_apiserver_upsert_tells_the_watchers() {
+        let (t, m) = targets();
+        let mut watch = t.resources.subscribe();
+        let resource = full_configmap_json("demo", "default");
+        for index in 1..=2 {
+            let resource = resource.clone();
+            let entry = mk_entry(index, 1, &RaftCommand::ApiserverUpsert { resource });
+            apply_one(&entry, &t, &m).unwrap();
+        }
+        let first = watch.try_recv().unwrap().expect("the first entry is told");
+        assert!(matches!(first.event_type, WatchEventType::Added));
+        let second = watch.try_recv().unwrap().expect("and the second one");
+        assert!(matches!(second.event_type, WatchEventType::Modified));
+        let versions = [first, second].map(|e| e.resource.metadata().resource_version);
+        assert!(versions[0] < versions[1], "{versions:?}");
+    }
+
+    /// The command carries the whole object, and the last one wins: its status
+    /// too, which other writes of the main resource leave alone.
+    #[test]
+    fn apply_apiserver_upsert_replaces_the_status_too() {
+        use cave_apiserver::resources::{ObjectMeta, Pod, PodSpec, PodStatus};
+        let (t, m) = targets();
+        for (index, node, phase) in [(1, "node-a", "Pending"), (2, "node-b", "Running")] {
+            let pod = Resource::Pod(Pod {
+                api_version: "v1".into(),
+                kind: "Pod".into(),
+                metadata: ObjectMeta::new("web", "default"),
+                spec: PodSpec {
+                    node_name: Some(node.into()),
+                    ..PodSpec::default()
+                },
+                status: PodStatus {
+                    phase: phase.into(),
+                    ..PodStatus::default()
+                },
+            });
+            let resource = serde_json::to_value(pod).unwrap();
+            let entry = mk_entry(index, 1, &RaftCommand::ApiserverUpsert { resource });
+            apply_one(&entry, &t, &m).unwrap();
+            let Ok(Resource::Pod(pod)) = t.resources.get("Pod", "default", "web") else {
+                panic!("the pod is there")
+            };
+            assert_eq!(pod.spec.node_name.as_deref(), Some(node));
+            assert_eq!(pod.status.phase, phase);
+        }
     }
 
     #[test]

@@ -9,6 +9,22 @@ the runtime hits `v1.0`.
 
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
+- The versions of the objects of the apiserver go on after a restart, above
+  every version that was given before, also after a sudden end. For that:
+  - `<data_dir>/apiserver/snapshot.json` has the form `{"resource_version": …,
+    "highest_version": …, "items": […]}`. It is written at every start, too,
+    before the ports are opened, and synced to the disk. The form before, the
+    array of the objects alone, is still read. A program from before this
+    change does not read the new form: it starts from `wal.log` alone, so it
+    needs the whole log.
+  - A start repeats only the records of the log that are newer than the
+    snapshot. Before, it repeated all of them, which could bring back an older
+    state of an object whose later records were missing.
+  - Versions jump by a million at every start.
+  - A snapshot that cannot be read is moved to
+    `snapshot.json.unreadable-<time>`; before, the next one replaced it.
+  - An `ApiserverUpsert` that Raft applies gets a version, is told to the
+    watchers and is in the log; before, it was gone after a restart.
 
 ## [0.1.0] — 2026-05-22
 

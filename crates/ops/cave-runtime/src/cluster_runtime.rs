@@ -1062,17 +1062,22 @@ mod apiserver_persist {
     //! survive process restarts (kill -9 included).
     //!
     //! Layout under `<data_dir>/apiserver/`:
-    //! * `snapshot.json` — atomic write of `ResourceStore::list_all()`
-    //!   serialised as a JSON array. Refreshed every 60s.
+    //! * `snapshot.json` — atomic write of `ResourceStore::snapshot()`:
+    //!   the objects, the version of the last change in them, and the highest
+    //!   version that is used up. Written at every start and every 60s. Before
+    //!   the store gave versions this was the array of the objects alone; such
+    //!   a file is still read.
     //! * `wal.log` — append-only frame of every Added/Modified/Deleted
-    //!   watch event since process start. Fsync'd per record.
+    //!   watch event, over all runs of the process. Fsync'd per record. The
+    //!   object in it carries the version of the change.
     //!
-    //! Replay is idempotent: snapshot rows are upserted first, then the
-    //! WAL is replayed (upsert for Added/Modified, delete-if-present for
-    //! Deleted). Replaying a record that's already represented in the
-    //! snapshot is a no-op, so we never need to track event revisions —
-    //! WAL records that landed during snapshot collection get redundantly
-    //! re-applied on restart and converge to the same state.
+    //! A restart puts the snapshot back and repeats the records with a higher
+    //! version than the snapshot has. After a snapshot that does not say its
+    //! version it repeats the whole log in its order, which ends in the state
+    //! of the last record of every object.
+    //!
+    //! Versions go on above every version that was given before, whether it
+    //! reached the disk or not: see [`VERSIONS_OF_A_RUN`].
     //!
     //! Trade-off: the WAL grows unbounded between snapshots; a manual
     //! `wal.log` rotation is the operator's escape hatch if disk
@@ -1089,7 +1094,7 @@ mod apiserver_persist {
 
     use anyhow::{Context, Result};
     use cave_apiserver::resources::Resource;
-    use cave_apiserver::store::{ResourceStore, WatchEvent, WatchEventType};
+    use cave_apiserver::store::{ResourceStore, Snapshot, WatchEvent, WatchEventType};
     use cave_kernel::eventbus::EventBusError;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -1101,33 +1106,56 @@ mod apiserver_persist {
     const OP_MODIFIED: u8 = 1;
     const OP_DELETED: u8 = 2;
 
+    /// How far a start goes above the highest version on the disk, and notes
+    /// that there before it gives one.
+    ///
+    /// The log is written behind the store: a version that was given right
+    /// before a sudden end may be in no file, while a client has seen it. A
+    /// run that has noted `n` gives versions above `n`; the next one starts
+    /// from `n` at least and leaves this many out, so it is above all of them,
+    /// as long as a run does not make more changes than this between two
+    /// snapshots.
+    const VERSIONS_OF_A_RUN: u64 = 1_000_000;
+
     /// Restore an apiserver store from `<data_dir>/apiserver/snapshot.json`
     /// + WAL replay. Returns a fresh empty store when nothing is on disk.
+    /// Writes a snapshot before it returns, which has the version that this
+    /// run starts from.
     pub async fn restore(data_dir: &Path) -> Result<Arc<ResourceStore>> {
         let store = Arc::new(ResourceStore::new());
         let dir = data_dir.join("apiserver");
         let snap_path = dir.join("snapshot.json");
         let wal_path = dir.join("wal.log");
 
-        let mut from_snapshot: usize = 0;
         if snap_path.exists() {
             let bytes = tokio::fs::read(&snap_path)
                 .await
                 .with_context(|| format!("read {}", snap_path.display()))?;
             if !bytes.is_empty() {
-                match serde_json::from_slice::<Vec<Resource>>(&bytes) {
-                    Ok(resources) => {
-                        for r in resources {
-                            store.upsert(r);
-                            from_snapshot += 1;
-                        }
+                match Snapshot::from_json(&bytes) {
+                    Ok(snapshot) => {
                         info!(
-                            count = from_snapshot,
+                            count = snapshot.items.len(),
+                            resource_version = snapshot.resource_version,
                             bytes = bytes.len(),
                             "apiserver snapshot restored"
                         );
+                        store.restore_snapshot(snapshot);
                     }
-                    Err(e) => warn!(error = %e, "apiserver snapshot parse failed — starting empty"),
+                    Err(e) => {
+                        // The next snapshot takes its name, so it goes out of the way.
+                        let kept = dir.join(format!(
+                            "snapshot.json.unreadable-{}",
+                            chrono::Utc::now().format("%Y%m%dT%H%M%S%fZ")
+                        ));
+                        let moved = tokio::fs::rename(&snap_path, &kept).await;
+                        warn!(
+                            error = %e,
+                            kept = %kept.display(),
+                            moved = moved.is_ok(),
+                            "apiserver snapshot parse failed — starting empty"
+                        );
+                    }
                 }
             }
         }
@@ -1140,6 +1168,14 @@ mod apiserver_persist {
             if replayed > 0 {
                 info!(replayed, wal_bytes = bytes.len(), "apiserver WAL replayed");
             }
+        }
+        store.skip_versions(VERSIONS_OF_A_RUN);
+        if let Err(e) = persist_snapshot(data_dir, &store).await {
+            warn!(
+                error = %e,
+                "apiserver snapshot failed at the start — if none can be written until the \
+                 end, the next start gives the versions of this run again"
+            );
         }
         Ok(store)
     }
@@ -1193,18 +1229,29 @@ mod apiserver_persist {
         }
     }
 
-    /// Write `<data_dir>/apiserver/snapshot.json` atomically.
+    /// Write `<data_dir>/apiserver/snapshot.json` atomically, and return when
+    /// it is on the disk.
     pub async fn persist_snapshot(data_dir: &Path, store: &ResourceStore) -> Result<()> {
         let dir = data_dir.join("apiserver");
         tokio::fs::create_dir_all(&dir).await.ok();
-        let resources = store.list_all();
-        let bytes = serde_json::to_vec(&resources).context("encode apiserver snapshot")?;
+        let snapshot = store.snapshot();
+        let bytes = serde_json::to_vec(&snapshot).context("encode apiserver snapshot")?;
         let snap_path = dir.join("snapshot.json");
         let tmp_path = dir.join("snapshot.json.tmp");
-        tokio::fs::write(&tmp_path, &bytes).await?;
+        // What a start has noted has to be there after a power cut, too.
+        let mut file = tokio::fs::File::create(&tmp_path).await?;
+        file.write_all(&bytes).await?;
+        file.flush().await?;
+        file.sync_all().await?;
         tokio::fs::rename(&tmp_path, &snap_path).await?;
+        // The new name is in the directory. Not every file system can sync one.
+        if let Ok(dir) = tokio::fs::File::open(&dir).await {
+            let _ = dir.sync_all().await;
+        }
         info!(
-            count = resources.len(),
+            count = snapshot.items.len(),
+            resource_version = snapshot.resource_version,
+            highest_version = snapshot.highest_version,
             bytes = bytes.len(),
             path = %snap_path.display(),
             "apiserver snapshot persisted"
@@ -1241,8 +1288,8 @@ mod apiserver_persist {
         Some((op, resource))
     }
 
-    /// Replay every record in `buf`. Idempotent — safe to call after a
-    /// snapshot restore. Returns the number of records applied.
+    /// Repeat every record in `buf` that the snapshot in `store` does not
+    /// have. Idempotent. Returns the number of records applied.
     pub fn replay_into(buf: &[u8], store: &ResourceStore) -> usize {
         let mut applied = 0;
         let mut cursor = 0;
@@ -1267,19 +1314,20 @@ mod apiserver_persist {
             cursor += rec_len;
 
             if let Some((op, resource)) = decode_record(rec) {
-                let kind = resource.kind().to_string();
-                let namespace = resource.namespace().to_string();
-                let name = resource.name().to_string();
-                match op {
-                    OP_ADDED | OP_MODIFIED => {
-                        store.upsert(resource);
-                        applied += 1;
+                let event_type = match op {
+                    OP_ADDED => WatchEventType::Added,
+                    OP_MODIFIED => WatchEventType::Modified,
+                    OP_DELETED => WatchEventType::Deleted,
+                    _ => {
+                        warn!(op, "apiserver WAL: unknown op type");
+                        continue;
                     }
-                    OP_DELETED => {
-                        let _ = store.delete(&kind, &namespace, &name);
-                        applied += 1;
-                    }
-                    _ => warn!(op, "apiserver WAL: unknown op type"),
+                };
+                if store.restore_change(WatchEvent {
+                    event_type,
+                    resource,
+                }) {
+                    applied += 1;
                 }
             }
         }
@@ -1379,7 +1427,7 @@ mod apiserver_persist {
             let dd = tmp.path().to_path_buf();
             let store = ResourceStore::new();
             for i in 0..7 {
-                store.upsert(ns_resource(&format!("ns-{i}")));
+                store.restore_object(ns_resource(&format!("ns-{i}")));
             }
             persist_snapshot(&dd, &store).await.unwrap();
             assert!(dd.join("apiserver/snapshot.json").is_file());
@@ -1388,6 +1436,314 @@ mod apiserver_persist {
             let restored = restore(&dd).await.unwrap();
             assert_eq!(restored.count("Namespace"), 7);
             assert!(restored.get("Namespace", "", "ns-3").is_ok());
+        }
+
+        // ── Versions over a restart ───────────────────────────────────────
+
+        fn version(resource: &Resource) -> u64 {
+            resource.metadata().resource_version
+        }
+
+        /// Everything in the store, in one order.
+        fn held(store: &ResourceStore) -> serde_json::Value {
+            let mut objects = store.list_all();
+            objects.sort_by_key(|o| (o.kind().to_string(), o.name().to_string()));
+            serde_json::to_value(objects).unwrap()
+        }
+
+        /// Runs `work` on a store with the writer of the log behind it, and
+        /// returns when the log is complete.
+        async fn logged<T>(
+            dir: &Path,
+            store: ResourceStore,
+            work: impl AsyncFn(&ResourceStore) -> T,
+        ) -> T {
+            let log = run_wal_writer(dir.join("apiserver/wal.log"), store.subscribe());
+            let log = tokio::spawn(log);
+            let result = work(&store).await;
+            drop(store); // The writer ends when it has written the last event.
+            log.await.unwrap().unwrap();
+            result
+        }
+
+        /// A committed entry is a change like any other: the log has it.
+        #[tokio::test]
+        async fn what_raft_applies_is_there_after_a_restart() {
+            use crate::raft_apply::{ApplyMetrics, ApplyTargets, apply_one};
+            let tmp = tempfile::TempDir::new().unwrap();
+            let targets = ApplyTargets {
+                kv: Arc::default(),
+                resources: Arc::default(),
+            };
+            let log = tmp.path().join("apiserver/wal.log");
+            let log = tokio::spawn(run_wal_writer(log, targets.resources.subscribe()));
+            for (index, phase) in [(1, "Active"), (2, "Terminating")] {
+                let mut resource = serde_json::to_value(ns_resource("applied")).unwrap();
+                resource["status"]["phase"] = phase.into();
+                let command = crate::raft_command::RaftCommand::ApiserverUpsert { resource };
+                let command = command.encode().unwrap();
+                let entry = crate::raft_core::LogEntry {
+                    term: 1,
+                    index,
+                    command,
+                };
+                apply_one(&entry, &targets, &ApplyMetrics::default()).unwrap();
+            }
+            let before = held(&targets.resources);
+            assert_eq!(before[0]["status"]["phase"], "Terminating");
+            drop(targets);
+            log.await.unwrap().unwrap();
+
+            let restored = restore(tmp.path()).await.unwrap();
+            assert_eq!(held(&restored), before);
+        }
+
+        #[tokio::test]
+        async fn versions_go_on_after_a_restart_with_a_snapshot() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let store = ResourceStore::new();
+            store.create(ns_resource("kept")).unwrap();
+            store.create(ns_resource("deleted")).unwrap();
+            // No object has the highest version: it is the one of a deletion.
+            let last = store.delete("Namespace", "", "deleted").unwrap();
+            persist_snapshot(tmp.path(), &store).await.unwrap();
+
+            let restored = restore(tmp.path()).await.unwrap();
+            assert_eq!(held(&restored), held(&store));
+            let next = restored.create(ns_resource("next")).unwrap();
+            assert!(version(&last) < version(&next));
+        }
+
+        #[tokio::test]
+        async fn versions_go_on_after_a_restart_with_a_log() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let (before, last) = logged(tmp.path(), ResourceStore::new(), async |store| {
+                store.create(ns_resource("kept")).unwrap();
+                store.create(ns_resource("deleted")).unwrap();
+                store.update(ns_resource("kept")).unwrap();
+                let last = store.delete("Namespace", "", "deleted").unwrap();
+                (held(store), version(&last))
+            })
+            .await;
+
+            let restored = restore(tmp.path()).await.unwrap();
+            assert_eq!(held(&restored), before);
+            let next = restored.create(ns_resource("next")).unwrap();
+            assert!(last < version(&next));
+        }
+
+        #[tokio::test]
+        async fn versions_go_on_after_a_restart_with_a_snapshot_and_a_log() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let (before, last) = logged(tmp.path(), ResourceStore::new(), async |store| {
+                store.create(ns_resource("kept")).unwrap();
+                store.create(ns_resource("changed")).unwrap();
+                store.create(ns_resource("deleted")).unwrap();
+                persist_snapshot(tmp.path(), store).await.unwrap();
+                store.update(ns_resource("changed")).unwrap();
+                store.create(ns_resource("added")).unwrap();
+                let last = store.delete("Namespace", "", "deleted").unwrap();
+                (held(store), version(&last))
+            })
+            .await;
+
+            let restored = restore(tmp.path()).await.unwrap();
+            assert_eq!(held(&restored), before);
+            let next = restored.create(ns_resource("next")).unwrap();
+            assert!(last < version(&next));
+        }
+
+        /// The log is written behind the store: what was given right before a
+        /// sudden end is in no file, but a client may have seen it. The writer
+        /// can be behind by as many events as the watch bus holds, 4096.
+        #[tokio::test]
+        async fn a_version_that_did_not_reach_the_disk_is_not_given_again() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let store = ResourceStore::new();
+            let mut watch = store.subscribe();
+            store.create(ns_resource("written")).unwrap();
+            let written = watch.try_recv().unwrap().expect("one event");
+            std::fs::create_dir_all(tmp.path().join("apiserver")).unwrap();
+            let log = tmp.path().join("apiserver/wal.log");
+            std::fs::write(log, encode_record(&written).unwrap()).unwrap();
+            let mut last = 0;
+            for _ in 0..4096 {
+                last = version(&store.update(ns_resource("written")).unwrap());
+            }
+
+            let restored = restore(tmp.path()).await.unwrap();
+            let next = restored.create(ns_resource("next")).unwrap();
+            assert!(last < version(&next), "{last} and {}", version(&next));
+        }
+
+        /// A program that ends right after its start, and does so again and
+        /// again, leaves nothing of its changes on the disk.
+        #[tokio::test]
+        async fn a_run_that_left_no_record_does_not_leave_its_versions_to_the_next() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let mut last = 0;
+            for run in 0..4 {
+                let store = restore(tmp.path()).await.unwrap();
+                assert_eq!(store.list_all().len(), 0, "nothing was written");
+                let first = version(&store.create(ns_resource("first")).unwrap());
+                assert!(last < first, "run {run}: {last} and {first}");
+                last = version(&store.update(ns_resource("first")).unwrap());
+            }
+        }
+
+        /// A second program on the same directory reads the files, and ends
+        /// because the ports are taken. It must not leave a snapshot that
+        /// claims to have changes it has not seen: the records of the first
+        /// program would be passed over at the next start.
+        #[tokio::test]
+        async fn a_second_start_on_the_same_directory_hides_no_change_of_the_first() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let first = Arc::into_inner(restore(tmp.path()).await.unwrap()).unwrap();
+            let before = logged(tmp.path(), first, async |store| {
+                store.create(ns_resource("before")).unwrap();
+                drop(restore(tmp.path()).await.unwrap());
+                store.create(ns_resource("after")).unwrap();
+                store.delete("Namespace", "", "before").unwrap();
+                held(store)
+            })
+            .await;
+            let restored = restore(tmp.path()).await.unwrap();
+            assert_eq!(held(&restored), before);
+            assert_eq!(names(&restored), ["Namespace/after"]);
+        }
+
+        /// The next snapshot takes its name, so the file would be gone.
+        #[tokio::test]
+        async fn a_snapshot_that_cannot_be_read_is_kept() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let dir = tmp.path().join("apiserver");
+            std::fs::create_dir_all(&dir).unwrap();
+            let cut_off = &OLD_SNAPSHOT[..OLD_SNAPSHOT.len() / 2];
+            std::fs::write(dir.join("snapshot.json"), cut_off).unwrap();
+            let store = restore(tmp.path()).await.unwrap();
+            persist_snapshot(tmp.path(), &store).await.unwrap();
+
+            let kept: Vec<Vec<u8>> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|file| file.unwrap().path())
+                .filter(|path| path.to_string_lossy().contains("unreadable"))
+                .map(|path| std::fs::read(path).unwrap())
+                .collect();
+            assert_eq!(kept, [cut_off]);
+        }
+
+        // ── Files of the program from before the store gave versions ──────
+
+        // Written by cave-runtime at 71d266fd: a cluster of one node, objects
+        // over HTTPS on port 6443, a snapshot (Ctrl-C), more changes, SIGKILL.
+        // The versions in them are the ones that the requests carried: 1 for
+        // most, 0, 500 and 2^64 - 1.
+        const OLD_SNAPSHOT: &[u8] =
+            include_bytes!("../tests/fixtures/apiserver_before_versions/snapshot.json");
+        const OLD_LOG: &[u8] =
+            include_bytes!("../tests/fixtures/apiserver_before_versions/wal.bin");
+
+        fn old_files(snapshot: bool, log: bool) -> tempfile::TempDir {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let dir = tmp.path().join("apiserver");
+            std::fs::create_dir_all(&dir).unwrap();
+            if snapshot {
+                std::fs::write(dir.join("snapshot.json"), OLD_SNAPSHOT).unwrap();
+            }
+            if log {
+                std::fs::write(dir.join("wal.log"), OLD_LOG).unwrap();
+            }
+            tmp
+        }
+
+        fn names(store: &ResourceStore) -> Vec<String> {
+            let mut names: Vec<String> = store
+                .list_all()
+                .iter()
+                .map(|o| format!("{}/{}", o.kind(), o.name()))
+                .collect();
+            names.sort();
+            names
+        }
+
+        /// The state at the end of the old program, which only the log has.
+        fn assert_old_state(store: &ResourceStore) {
+            assert_eq!(
+                names(store),
+                [
+                    "ConfigMap/late",
+                    "ConfigMap/out-of-range",
+                    "ConfigMap/settings",
+                    "ConfigMap/without-version",
+                    "Deployment/api",
+                    "Namespace/demo",
+                    "Pod/web",
+                ]
+            );
+            let Ok(Resource::Pod(web)) = store.get("Pod", "demo", "web") else {
+                panic!("the pod is there")
+            };
+            assert_eq!(web.status.phase, "Running");
+            assert_eq!(web.spec.node_name.as_deref(), Some("node-a"));
+            let Ok(Resource::Deployment(api)) = store.get("Deployment", "demo", "api") else {
+                panic!("the deployment is there")
+            };
+            assert_eq!(api.spec.replicas, 3);
+            assert_eq!(api.metadata.resource_version, 500);
+        }
+
+        #[tokio::test]
+        async fn an_old_snapshot_is_read_and_the_versions_go_on_above_it() {
+            let restored = restore(old_files(true, false).path()).await.unwrap();
+            assert_eq!(
+                names(&restored),
+                [
+                    "ConfigMap/out-of-range",
+                    "ConfigMap/removed-late",
+                    "ConfigMap/settings",
+                    "ConfigMap/without-version",
+                    "Deployment/api",
+                    "Namespace/demo",
+                    "Pod/web",
+                ]
+            );
+            let next = restored.create(ns_resource("next")).unwrap();
+            assert!(version(&next) > 500);
+        }
+
+        #[tokio::test]
+        async fn old_files_are_read_and_every_object_can_be_written_after_that() {
+            for snapshot in [true, false] {
+                let restored = restore(old_files(snapshot, true).path()).await.unwrap();
+                assert_old_state(&restored);
+                for read in restored.list_all() {
+                    let (id, before) = (format!("{}/{}", read.kind(), read.name()), version(&read));
+                    assert_ne!(before, 0, "{id} has a version");
+                    let written = version(&restored.update(read).unwrap());
+                    assert!(before < written && 500 < written, "{id}");
+                }
+            }
+        }
+
+        /// The log is never cut: the old records stay in front of the new ones.
+        #[tokio::test]
+        async fn old_records_do_not_come_back_once_there_is_a_new_snapshot() {
+            let dir = old_files(true, true);
+            let first = Arc::into_inner(restore(dir.path()).await.unwrap()).unwrap();
+            let (before, last) = logged(dir.path(), first, async |store| {
+                for read in store.list("ConfigMap", "demo") {
+                    store.delete("ConfigMap", "demo", read.name()).unwrap();
+                }
+                persist_snapshot(dir.path(), store).await.unwrap();
+                let last = store.create(ns_resource("after")).unwrap();
+                (held(store), version(&last))
+            })
+            .await;
+
+            let second = restore(dir.path()).await.unwrap();
+            assert_eq!(held(&second), before);
+            let next = second.create(ns_resource("next")).unwrap();
+            assert!(last < version(&next));
         }
     }
 }
@@ -1494,6 +1850,22 @@ mod tests {
         .expect("must accept");
         assert_eq!(resp.status, "accepted");
         assert_eq!(resp.node_name, "worker-1");
+    }
+
+    /// The answer does not say whether the store took the node.
+    #[tokio::test]
+    async fn bootstrap_join_registers_the_node() {
+        let state = test_listener_state("good-token-1234567890");
+        for _ in 0..2 {
+            let request = BootstrapJoinRequest {
+                token: "good-token-1234567890".into(),
+                node_name: "worker-1".into(),
+            };
+            let answer = bootstrap_join(State(state.clone()), Json(request)).await;
+            assert_eq!(answer.expect("must accept").status, "accepted");
+            assert!(state.resources.get("Node", "", "worker-1").is_ok());
+        }
+        assert_eq!(state.resources.count("Node"), 1);
     }
 
     #[tokio::test]

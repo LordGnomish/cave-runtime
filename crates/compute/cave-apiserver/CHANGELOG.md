@@ -13,6 +13,34 @@ the runtime hits `v1.0`.
   were answered with 404.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
+- The store is safe for several writers. Every create, update, status write
+  and deletion gets the next number of one counter as
+  `metadata.resource_version`, and the stored, the returned and the published
+  object carry it; before, an object kept the number its sender had put there.
+  The rules are those of Kubernetes (API concepts, "Updates to existing
+  resources"; API conventions, "Concurrency Control and Consistency" and "Spec
+  and Status"; kubernetes/kubernetes v1.36.0, `staging/src/k8s.io/apiserver`).
+  What callers see:
+  - An update that names another version than the stored one is refused, with
+    `ApiError::Conflict`. One that names none (0) goes over whatever is there.
+  - A new object that carries a version is refused, with `ApiError::Invalid`
+    and over HTTP with 422. `ObjectMeta::new` carries none: 0, before 1.
+  - `update` leaves the status, the uid and the time of creation of the object
+    as they are. The new `update_status` writes the status and nothing else,
+    for the 13 kinds that have one.
+  - `PUT …/status` writes the status only; before, it stored the whole
+    request. `PUT …/scale` answers with the scale as it is stored; before,
+    with the body of the request. Both, for pods and deployments, answer an
+    error with a `Status` body, and a conflict with 409; before, every error
+    was a 404 with a line of text.
+  - The new `create_or_replace` is a create or an update in one step. Watchers
+    are told which of the two it was, and so is the caller.
+  - Watchers see the changes in the order of their versions. Of two creations
+    of one name at the same moment, one is refused; before, both could succeed.
+  - `list` returns the objects of one moment, sorted by namespace and name.
+  - `snapshot`, `restore_snapshot`, `restore_change` and `skip_versions` are for
+    writing a store to the disk and filling it from there. `upsert` belongs to
+    them and is called `restore_object`: it tells nobody and gives no version.
 
 ## [0.1.0] — 2026-05-22
 
