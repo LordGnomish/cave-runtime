@@ -57,6 +57,8 @@ sha2 = "0.10"
 # `getrandom` enables SysRng-backed keygen/encapsulation; `hazmat` exposes the
 # deterministic encapsulation used to pin a reproducible KAT in tests.
 ml-kem = { version = "0.3", features = ["getrandom", "hazmat"] }
+# Tokens of identity providers and Kubernetes clusters (src/auth/outside_token.rs).
+jsonwebtoken = { workspace = true }
 async-trait = { workspace = true }
 parking_lot = { workspace = true }
 

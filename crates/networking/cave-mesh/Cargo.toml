@@ -14,6 +14,7 @@ keywords = ["service-mesh", "istio", "xds", "spiffe", "networking"]
 categories = ["network-programming", "api-bindings", "authentication"]
 
 [dependencies]
+cave-core    = { path = "../../core/cave-core" }
 cave-db      = { path = "../../data/cave-db" }
 cave-kernel = { path = "../../core/cave-kernel" }
 

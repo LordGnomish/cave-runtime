@@ -7,6 +7,7 @@
 //! profile.
 
 use crate::error::{IdentityError, Result};
+use crate::keys;
 use crate::models::{Bundle, JwtAuthority, TrustDomain, X509Authority};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,7 @@ pub struct JwkEntry {
     pub kty: String,
     #[serde(rename = "use")]
     pub key_use: String,
+    #[serde(default)]
     pub kid: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crv: Option<String>,
@@ -47,6 +49,11 @@ pub struct JwkEntry {
     pub spiffe_tainted: Option<bool>,
 }
 
+/// For the coordinates of a key (RFC 7518, section 6.2.1.2).
+const B64URL: base64::engine::general_purpose::GeneralPurpose =
+    base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+/// For certificates (RFC 7517, section 4.7).
 const B64: base64::engine::general_purpose::GeneralPurpose =
     base64::engine::general_purpose::STANDARD;
 
@@ -68,13 +75,17 @@ pub fn marshal(b: &Bundle) -> BundleDoc {
         });
     }
     for j in &b.jwt_authorities {
+        // What is not a P-256 key is sent as it is, and nothing is accepted
+        // with it.
+        let whole = j.public_key_der.as_slice();
+        let (x, y) = keys::coordinates(whole).unwrap_or((whole, whole));
         keys.push(JwkEntry {
             kty: "EC".to_string(),
             key_use: "jwt-svid".to_string(),
             kid: j.key_id.clone(),
             crv: Some("P-256".to_string()),
-            x: Some(B64.encode(&j.public_key_der)),
-            y: Some(B64.encode(&j.public_key_der)),
+            x: Some(B64URL.encode(x)),
+            y: Some(B64URL.encode(y)),
             n: None,
             e: None,
             x5c: None,
@@ -110,13 +121,19 @@ pub fn unmarshal(td: &TrustDomain, doc: &BundleDoc) -> Result<Bundle> {
                     tainted: k.spiffe_tainted.unwrap_or(false),
                 });
             }
+            // Of the keys that tokens are signed with, only these are known.
+            "jwt-svid" if k.kty != "EC" || k.crv.as_ref().is_some_and(|c| c != "P-256") => {}
             "jwt-svid" => {
-                let x =
-                    k.x.as_ref()
-                        .ok_or_else(|| IdentityError::Internal("jwt-svid missing x".into()))?;
-                let pk = B64
-                    .decode(x)
-                    .map_err(|e| IdentityError::Internal(format!("base64: {}", e)))?;
+                let part = |text: &Option<String>, name: &str| {
+                    let text = text.as_ref().ok_or_else(|| {
+                        IdentityError::Internal(format!("jwt-svid missing {name}"))
+                    })?;
+                    B64URL
+                        .decode(text)
+                        .map_err(|e| IdentityError::Internal(format!("base64: {}", e)))
+                };
+                let (x, y) = (part(&k.x, "x")?, part(&k.y, "y")?);
+                let pk = keys::from_coordinates(&x, &y).unwrap_or(x);
                 jwt_authorities.push(JwtAuthority {
                     key_id: k.kid.clone(),
                     public_key_der: pk,

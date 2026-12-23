@@ -11,8 +11,8 @@ pub struct StoreConfig {
     pub s3_host: String,
     pub s3_port: u16,
     pub etcd_port: u16,
-    /// Master key bytes for SSE-S3 (32 bytes for AES-256)
-    pub sse_master_key: Vec<u8>,
+    /// Master key bytes for SSE-S3 (32 bytes for AES-256). There is no default.
+    pub sse_master_key: Option<Vec<u8>>,
 }
 
 impl Default for StoreConfig {
@@ -25,7 +25,7 @@ impl Default for StoreConfig {
             s3_host: "0.0.0.0".to_string(),
             s3_port: 9000,
             etcd_port: 2379,
-            sse_master_key: vec![0u8; 32],
+            sse_master_key: None,
         }
     }
 }
