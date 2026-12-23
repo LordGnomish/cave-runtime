@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- An owner is what the whole reference names, not only its uid. An object that
+  is created when its owner has just gone goes, too. `/version` says in the
+  header `cave-collects` that the server sees to this itself.
 - The kinds that the controllers, the scheduler and a kubelet ask for: Lease,
   EndpointSlice, PodDisruptionBudget, ControllerRevision, ReplicationController,
   CSINode, the events of `events.k8s.io`, and `namespaces/<name>/finalize`. An
