@@ -454,12 +454,13 @@ impl<'a> Change<'a> {
     /// `checkPut`: a put to a lease needs the lease, and one that keeps
     /// something needs the key.
     pub fn check_put(&self, req: &pb::PutRequest) -> EtcdResult<()> {
+        self.store.lease_is_there(req.lease)?;
         if (req.ignore_value || req.ignore_lease) && self.keys.get(&req.key).is_none() {
             return Err(EtcdError::KeyNotFound(
                 String::from_utf8_lossy(&req.key).into_owned(),
             ));
         }
-        self.store.lease_is_there(req.lease)
+        Ok(())
     }
 
     pub fn put(&mut self, req: &pb::PutRequest) -> pb::PutResponse {

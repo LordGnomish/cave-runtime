@@ -121,12 +121,26 @@ impl Mvcc {
         })
     }
 
-    /// Whether `rev` is the last change of its key up to a revision.
-    pub fn is_last(&self, rev: Rev, key: &[u8], revision: u64) -> bool {
-        self.index.get(key).is_some_and(|revs| {
-            let until = revs.partition_point(|(main, _)| *main <= revision);
-            revs[..until].last() == Some(&rev)
-        })
+    /// The put that gives a key its value in a revision (`keyIndex.keep`). One
+    /// in the revision of a delete of the same key is none.
+    fn kept(&self, revs: &[Rev], revision: u64) -> Option<Rev> {
+        let until = revs.partition_point(|(main, _)| *main <= revision);
+        let is_delete = |rev: &Rev| self.history.get(rev).is_none_or(Entry::is_delete);
+        let mut newest = revs[..until].iter().rev();
+        let last = newest.next().filter(|rev| !is_delete(rev))?;
+        let mut same = newest.take_while(|(main, _)| *main == revision);
+        (!same.any(is_delete)).then_some(*last)
+    }
+
+    /// Whether there is a key that has something kept.
+    pub fn has_kept(&self, revision: u64) -> bool {
+        let mut keys = self.index.values();
+        keys.any(|revs| self.kept(revs, revision).is_some())
+    }
+
+    pub fn is_kept(&self, rev: Rev, key: &[u8], revision: u64) -> bool {
+        let revs = self.index.get(key);
+        revs.is_some_and(|revs| self.kept(revs, revision) == Some(rev))
     }
 
     /// The changes from a revision on, oldest first.
