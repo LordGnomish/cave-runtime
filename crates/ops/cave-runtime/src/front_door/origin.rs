@@ -106,7 +106,7 @@ pub async fn look(State(settings): State<Arc<Settings>>, request: Request, next:
     );
     // A browser lets every page open a WebSocket, and says from where.
     if (!only_reads || headers.contains_key(header::UPGRADE))
-        && !is_ours(&settings.origins(), &host, headers)
+        && !is_ours(settings.origins(), &host, headers)
     {
         return refuse(
             StatusCode::FORBIDDEN,
