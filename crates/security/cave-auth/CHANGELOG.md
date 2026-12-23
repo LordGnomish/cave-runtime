@@ -41,6 +41,30 @@ the runtime hits `v1.0`.
   token counts as given back for its own client, and a refresh token takes its
   session with it (RFC 7009 2.1). The
   test with a stored token has the user that the token is about now.
+- `passwords`: `check` is the one question about a password, and says an error
+  when the record cannot be read; the answer to a sign-in is 503 then.
+  `UserStore::check_password` takes the place of `verify_password`.
+- `tokens`: a read waits for nobody, and the last use of a token is noted a
+  moment later, once for all requests that come together. A change waits ten
+  seconds for another server and is an error after that. A token is good for
+  `LONGEST_DAYS` at most, `list_pats` returns a `Result`, and entries go 30 days
+  after their end in memory too. What a process has left that ended in the
+  middle of a write is removed at the next start.
+- `keycloak`: a user has the number of changes of the password (`changes`, in
+  the place of `not_before`), and a session is of the number it began with. A
+  logout ends the session of the refresh token and the one of `session_state`,
+  also with a refresh token whose time is over.
+- `oauth_endpoints::revoke` keeps a token that this server has given to the
+  client (RFC 7009 2.1). `RevocationStore::revoke` ends a token for every
+  client; `revoke_for` has the realm and the client.
+- The SCIM routes read `active` in the forms of RFC 7644 3.5.1 and 3.5.2, and in
+  the ones that providers write. A request that cannot be read is 400 with the
+  kind of 3.12, and a change that waits holds up no other request.
+- `rbac`: `is_allowed_for` and `is_allowed_on_resource_for`, which know the
+  limits of a token, are the questions of the engine; the two that take only the
+  ID of a user are not public any more, and `effective_permissions` is gone.
+- A file of tokens that is refused is read once and is in the log once, until it
+  is another file. A realm token is good until its `exp`, with nothing added.
 - `IssuerKeys::new` makes the key of an issuer of credentials from a
   `cave_core::secret_key::SecretKey`, in the place of `IssuerKeys::test`.
 - `signing_key` gets the key in the data folder from

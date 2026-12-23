@@ -17,7 +17,8 @@
 //! In memory with [`TokenStore::new`], or in the file [`TOKENS`] of the data
 //! folder with [`TokenStore::in_folder`]. Several stores can have one folder: a
 //! change is on the disk when the function comes back, and counts for all of
-//! them from then on. An error means that nothing has changed.
+//! them from then on. An error means that nothing has changed, but for one that
+//! says so ([`TokensError::Kept`] has the text).
 //!
 //! ## Who has a token
 //!
@@ -27,7 +28,7 @@
 //! owner may not sign in any more ([`TokenStore::revoke_all_for_user`]).
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -186,6 +187,10 @@ pub const TOKENS: &str = "tokens.json";
 const KEPT_AFTER_THE_END: Duration = Duration::days(30);
 /// How exact the last use is kept: not every use is worth a new file.
 const EXACT_TO: Duration = Duration::hours(1);
+/// When a use is noted again that could not be noted.
+const NOTED_AGAIN_AFTER: Duration = Duration::minutes(1);
+/// The longest time a token is good for, in days.
+pub const LONGEST_DAYS: i64 = 400;
 
 /// Why a change was not kept.
 #[derive(Debug, thiserror::Error)]
@@ -193,6 +198,8 @@ pub enum TokensError {
     #[cfg(unix)]
     #[error(transparent)]
     Kept(#[from] KeptError),
+    #[error("a token is good for 0 to {LONGEST_DAYS} days")]
+    Time,
     #[error("the change of a token did not come to its end: {0}")]
     Stopped(String),
 }
@@ -226,13 +233,39 @@ pub struct TokenHolder {
 #[derive(Clone)]
 pub struct TokenStore {
     place: Arc<Place>,
+    /// One change of this store at a time, so that those that wait for another
+    /// server do not take all threads.
+    turn: Arc<tokio::sync::Mutex<()>>,
+    /// The tokens whose use is being noted, and from when on again.
+    noting: Arc<Mutex<BTreeMap<String, DateTime<Utc>>>>,
+}
+
+impl Tokens {
+    /// Takes out what was over long ago.
+    fn tidy(&mut self) {
+        let since = Utc::now() - KEPT_AFTER_THE_END;
+        self.personal.retain(|_, entry| entry.expires_at > since);
+        self.service.retain(|_, entry| entry.expires_at > since);
+    }
+}
+
+/// When a token ends that is good for so many hours; `None` is too many.
+fn end_after(now: DateTime<Utc>, hours: Option<i64>) -> Result<DateTime<Utc>, TokensError> {
+    let hours = hours.filter(|hours| (0..=LONGEST_DAYS * 24).contains(hours));
+    Ok(now + Duration::hours(hours.ok_or(TokensError::Time)?))
 }
 
 impl TokenStore {
     /// Tokens that end with the process.
     pub fn new(_signing_secret: &[u8]) -> Self {
+        Self::at(Place::Memory(RwLock::default()))
+    }
+
+    fn at(place: Place) -> Self {
         Self {
-            place: Arc::new(Place::Memory(RwLock::default())),
+            place: Arc::new(place),
+            turn: Arc::default(),
+            noting: Arc::default(),
         }
     }
 
@@ -241,25 +274,24 @@ impl TokenStore {
     #[cfg(unix)]
     pub fn in_folder(folder: &std::path::Path) -> Result<Self, TokensError> {
         let name = TOKENS.trim_end_matches(".json");
-        Ok(Self {
-            place: Arc::new(Place::Folder(KeptFile::in_folder(folder, name)?)),
-        })
+        Ok(Self::at(Place::Folder(KeptFile::in_folder(folder, name)?)))
     }
 
-    /// The tokens there are. With an error there are none, and it is in the
-    /// log.
-    fn now(&self) -> Arc<Tokens> {
+    fn now(&self) -> Result<Arc<Tokens>, TokensError> {
         match &*self.place {
-            Place::Memory(tokens) => tokens
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
+            Place::Memory(tokens) => {
+                let tokens = tokens.read().unwrap_or_else(PoisonError::into_inner);
+                Ok(tokens.clone())
+            }
             #[cfg(unix)]
-            Place::Folder(file) => file.now().unwrap_or_else(|error| {
-                tracing::error!(%error, "no personal or service token is taken");
-                Arc::default()
-            }),
+            Place::Folder(file) => Ok(file.now()?),
         }
+    }
+
+    /// The tokens there are, for the question whether one is good. With an
+    /// error there are none; the file has written it to the log.
+    fn good_ones(&self) -> Arc<Tokens> {
+        self.now().unwrap_or_default()
     }
 
     /// Lets `work` change the tokens. It says whether it did. A change goes on
@@ -268,23 +300,73 @@ impl TokenStore {
         &self,
         work: impl FnOnce(&mut Tokens) -> (T, bool) + Send + 'static,
     ) -> Result<T, TokensError> {
+        let turn = self.turn.clone().lock_owned();
+        // As long as for the lock on the file.
+        let turn = tokio::time::timeout(std::time::Duration::from_secs(10), turn).await;
+        let turn = turn.map_err(|_| {
+            let error = TokensError::Stopped("others wait before it".into());
+            tracing::error!(%error, "a change was not made");
+            error
+        })?;
         let place = self.place.clone();
-        let changed = tokio::task::spawn_blocking(move || match &*place {
-            Place::Memory(tokens) => {
-                let mut tokens = tokens.write().unwrap_or_else(PoisonError::into_inner);
-                Ok(work(Arc::make_mut(&mut tokens)).0)
-            }
-            #[cfg(unix)]
-            Place::Folder(file) => Ok(file.change(|tokens| {
-                let since = Utc::now() - KEPT_AFTER_THE_END;
-                tokens.personal.retain(|_, entry| entry.expires_at > since);
-                tokens.service.retain(|_, entry| entry.expires_at > since);
+        let changed = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            let work = |tokens: &mut Tokens| {
+                tokens.tidy();
                 work(tokens)
-            })?),
+            };
+            match &*place {
+                Place::Memory(tokens) => {
+                    let mut tokens = tokens.write().unwrap_or_else(PoisonError::into_inner);
+                    Ok(work(Arc::make_mut(&mut tokens)).0)
+                }
+                #[cfg(unix)]
+                Place::Folder(file) => Ok(file.change(work)?),
+            }
         });
         changed
             .await
             .unwrap_or_else(|e| Err(TokensError::Stopped(e.to_string())))
+    }
+
+    /// Notes that a token was used at `now`, if the last use is not as new.
+    /// Nobody waits for that, and it is left out if somebody else changes
+    /// something at the moment.
+    fn note_use(&self, entry: &PatEntry, now: DateTime<Utc>) {
+        let is_old =
+            move |last: Option<DateTime<Utc>>| last.is_none_or(|last| now - last > EXACT_TO);
+        if !is_old(entry.last_used) {
+            return;
+        }
+        let hash = entry.token_hash.clone();
+        let mut noting = self.noting.lock().unwrap_or_else(PoisonError::into_inner);
+        noting.retain(|_, again| *again > now);
+        if noting.contains_key(&hash) {
+            return;
+        }
+        noting.insert(hash.clone(), now + NOTED_AGAIN_AFTER);
+        drop(noting);
+
+        let note = move |tokens: &mut Tokens| {
+            // Another server can have been faster.
+            let entry = tokens.personal.get_mut(&hash);
+            let entry = entry.filter(|entry| is_old(entry.last_used));
+            let noted = entry.map(|entry| entry.last_used = Some(now));
+            ((), noted.is_some())
+        };
+        let place = self.place.clone();
+        tokio::task::spawn_blocking(move || match &*place {
+            Place::Memory(tokens) => {
+                let mut tokens = tokens.write().unwrap_or_else(PoisonError::into_inner);
+                note(Arc::make_mut(&mut tokens));
+            }
+            #[cfg(unix)]
+            Place::Folder(file) => {
+                if let Err(error) = file.try_change(note) {
+                    warn!(%error, "the use of a token was not noted");
+                }
+            }
+        });
     }
 
     /// Who has `raw_token`, if it is a personal or a service token that is
@@ -330,6 +412,7 @@ impl TokenStore {
     ) -> Result<String, TokensError> {
         let raw_token = random_token(PERSONAL);
         let now = Utc::now();
+        let expires_at = end_after(now, ttl_days.checked_mul(24))?;
         let entry = PatEntry {
             token_id: Uuid::new_v4(),
             token_hash: sha256_hex(raw_token.as_bytes()),
@@ -337,7 +420,7 @@ impl TokenStore {
             label: label.to_string(),
             roles,
             scope,
-            expires_at: now + Duration::days(ttl_days),
+            expires_at,
             created_at: now,
             last_used: None,
             revoked: false,
@@ -351,11 +434,11 @@ impl TokenStore {
         Ok(raw_token)
     }
 
-    /// Validate a PAT and return its claims, updating `last_used`, which is
-    /// kept to the hour.
+    /// Validate a PAT and return its claims. Its last use is noted to the hour,
+    /// a moment later.
     pub async fn validate_pat(&self, raw_token: &str) -> Option<PatClaims> {
         let hash = sha256_hex(raw_token.as_bytes());
-        let tokens = self.now();
+        let tokens = self.good_ones();
         let entry = tokens.personal.get(&hash)?;
         let now = Utc::now();
 
@@ -368,18 +451,7 @@ impl TokenStore {
             return None;
         }
 
-        if entry.last_used.is_none_or(|last| now - last > EXACT_TO) {
-            let noted = self
-                .change(move |tokens| {
-                    let entry = tokens.personal.get_mut(&hash);
-                    let there = entry.map(|entry| entry.last_used = Some(now));
-                    ((), there.is_some())
-                })
-                .await;
-            if let Err(error) = noted {
-                warn!(%error, "the use of a token was not noted");
-            }
-        }
+        self.note_use(entry, now);
 
         let scopes = entry
             .scope
@@ -478,13 +550,13 @@ impl TokenStore {
     }
 
     /// List PATs owned by `cave_uid` (metadata only, no raw tokens).
-    pub async fn list_pats(&self, cave_uid: Uuid) -> Vec<PatEntry> {
-        self.now()
+    pub async fn list_pats(&self, cave_uid: Uuid) -> Result<Vec<PatEntry>, TokensError> {
+        let tokens = self.now()?;
+        let of_user = tokens
             .personal
             .values()
-            .filter(|e| e.cave_uid == cave_uid && !e.revoked)
-            .cloned()
-            .collect()
+            .filter(|e| e.cave_uid == cave_uid && !e.revoked);
+        Ok(of_user.cloned().collect())
     }
 
     // ── Service token management ──────────────────────────────────────────
@@ -521,13 +593,14 @@ impl TokenStore {
         ttl_hours: i64,
     ) -> Result<String, TokensError> {
         let raw_token = random_token(SERVICE);
+        let expires_at = end_after(Utc::now(), Some(ttl_hours))?;
         let entry = ServiceTokenEntry {
             token_id: Uuid::new_v4(),
             token_hash: sha256_hex(raw_token.as_bytes()),
             service_name: service_name.to_string(),
             scopes,
             role,
-            expires_at: Utc::now() + Duration::hours(ttl_hours),
+            expires_at,
             revoked: false,
         };
         self.change(move |tokens| {
@@ -541,7 +614,7 @@ impl TokenStore {
 
     /// Validate a service token.
     pub async fn validate_service_token(&self, raw_token: &str) -> Option<ServiceTokenClaims> {
-        let tokens = self.now();
+        let tokens = self.good_ones();
         let entry = tokens.service.get(&sha256_hex(raw_token.as_bytes()))?;
 
         if entry.revoked {
@@ -606,4 +679,181 @@ impl TokenStore {
 fn role_name(role: &CaveRole) -> Option<String> {
     let name = serde_json::to_value(role).ok()?;
     name.as_str().map(str::to_owned)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn file(store: &TokenStore) -> &KeptFile<Tokens> {
+        match &*store.place {
+            Place::Folder(file) => file,
+            Place::Memory(_) => panic!("a store in a folder"),
+        }
+    }
+
+    /// Many requests come with one token at the same moment, and to more than
+    /// one server.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_use_of_many_at_once_is_noted() {
+        let folder = tempfile::TempDir::new().expect("a folder");
+        let open = || TokenStore::in_folder(folder.path()).expect("a store");
+        let stores = [open(), open()];
+        let roles = vec![CaveRole::Developer];
+        let token = stores[0]
+            .create_pat(Uuid::nil(), "t", roles, PATScope::Full, 1)
+            .await
+            .expect("a token");
+        let running: Vec<_> = (0..300)
+            .map(|n| {
+                let (store, token) = (stores[n % 2].clone(), token.clone());
+                tokio::spawn(async move { store.read(&token).await.is_some() })
+            })
+            .collect();
+        for one in running {
+            assert!(one.await.expect("an answer"));
+        }
+        // The token, and one use.
+        let writes = || -> usize { stores.iter().map(|store| file(store).writes()).sum() };
+        until(|| writes() >= 2).await;
+        moment().await;
+        assert_eq!(writes(), 2);
+    }
+
+    /// Waits for something that is done in the background.
+    async fn until(is_done: impl Fn() -> bool) {
+        for _ in 0..1000 {
+            if is_done() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("it was not done in 20 seconds");
+    }
+
+    /// Time for something that should not happen. A test that is too fast here
+    /// does not fail for that.
+    async fn moment() {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+
+    /// The other server has the token as it was before the first use.
+    #[tokio::test]
+    async fn a_use_that_another_server_has_noted_is_not_noted_again() {
+        let folder = tempfile::TempDir::new().expect("a folder");
+        let open = || TokenStore::in_folder(folder.path()).expect("a store");
+        let (one, other) = (open(), open());
+        one.create_pat(Uuid::nil(), "t", vec![], PATScope::Full, 1)
+            .await
+            .expect("a token");
+        let unused = one.list_pats(Uuid::nil()).await.expect("tokens").remove(0);
+        one.note_use(&unused, Utc::now());
+        until(|| file(&one).writes() == 2).await;
+        other.note_use(&unused, Utc::now());
+        moment().await;
+        assert_eq!((file(&one).writes(), file(&other).writes()), (2, 0));
+    }
+
+    /// A note that was left out comes with a use a minute later, and no other
+    /// one tries before.
+    #[tokio::test]
+    async fn a_note_waits_for_nobody_and_is_tried_once_a_minute() {
+        use nix::fcntl::{Flock, FlockArg};
+
+        let folder = tempfile::TempDir::new().expect("a folder");
+        let store = TokenStore::in_folder(folder.path()).expect("a store");
+        store
+            .create_pat(Uuid::nil(), "t", vec![], PATScope::Full, 1)
+            .await
+            .expect("a token");
+        let last_use = async || {
+            moment().await;
+            let mut tokens = store.list_pats(Uuid::nil()).await.expect("tokens");
+            tokens.remove(0)
+        };
+        let unused = last_use().await;
+        let lock = std::fs::File::options()
+            .write(true)
+            .open(folder.path().join("tokens.lock"))
+            .expect("the file of the lock");
+        let lock = Flock::lock(lock, FlockArg::LockExclusive).expect("the lock");
+        let now = Utc::now();
+        store.note_use(&unused, now);
+        moment().await;
+        drop(lock);
+        assert_eq!(last_use().await.last_used, None);
+        store.note_use(&unused, now + Duration::seconds(59));
+        assert_eq!(last_use().await.last_used, None);
+        let later = now + Duration::seconds(61);
+        store.note_use(&unused, later);
+        until(|| file(&store).writes() == 2).await;
+        assert_eq!(last_use().await.last_used, Some(later));
+    }
+
+    /// Whoever sends any text as a token asks for the file each time.
+    #[tokio::test]
+    async fn a_file_that_is_refused_is_read_once() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::TempDir::new().expect("a folder");
+        let store = TokenStore::in_folder(folder.path()).expect("a store");
+        let token = store.create_service_token("s", vec![], 1).await;
+        let token = token.expect("a token");
+        let path = folder.path().join(TOKENS);
+        let text = std::fs::read_to_string(&path).expect("text");
+        let ask = async || {
+            for _ in 0..20 {
+                assert!(store.read(&token).await.is_none());
+                assert!(store.list_pats(Uuid::nil()).await.is_err());
+            }
+            (file(&store).reads(), file(&store).lines())
+        };
+        std::fs::write(&path, "{").expect("damaged");
+        assert_eq!(ask().await, (1, 1));
+        // Another file, and the same reason.
+        std::fs::write(&path, "{ ").expect("damaged");
+        assert_eq!(ask().await, (2, 2));
+        std::fs::write(&path, text).expect("as it was");
+        let mode = |mode| std::fs::set_permissions(&path, PermissionsExt::from_mode(mode));
+        mode(0o644).expect("open to others");
+        assert_eq!(ask().await, (3, 3));
+        mode(0o600).expect("private");
+        assert!(store.read(&token).await.is_some());
+        assert_eq!((file(&store).reads(), file(&store).lines()), (4, 3));
+    }
+
+    #[tokio::test]
+    async fn what_was_written_is_not_read_again() {
+        let folder = tempfile::TempDir::new().expect("a folder");
+        let store = TokenStore::in_folder(folder.path()).expect("a store");
+        for _ in 0..3 {
+            let token = store.create_service_token("s", vec![], 1).await;
+            assert!(store.read(&token.expect("a token")).await.is_some());
+        }
+        assert_eq!(file(&store).reads(), 0);
+    }
+
+    #[tokio::test]
+    async fn in_memory_an_entry_goes_too() {
+        let store = TokenStore::new(b"");
+        store
+            .create_service_token("s", vec![], 1)
+            .await
+            .expect("a token");
+        let long_ago = Utc::now() - KEPT_AFTER_THE_END - Duration::days(1);
+        store
+            .change(move |tokens| {
+                for entry in tokens.service.values_mut() {
+                    entry.expires_at = long_ago;
+                }
+                ((), true)
+            })
+            .await
+            .expect("changed");
+        store
+            .create_service_token("s", vec![], 1)
+            .await
+            .expect("a token");
+        assert_eq!(store.now().expect("tokens").service.len(), 1);
+    }
 }

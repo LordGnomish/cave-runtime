@@ -91,12 +91,8 @@ impl Kv for Server {
 
 /// The bridge takes text.
 fn text(bytes: Vec<u8>) -> Result<String, Status> {
-    String::from_utf8(bytes).map_err(|_| {
-        Status::unimplemented(
-            "cave-etcd: keys and values that are no text in UTF-8 do not go through Raft yet, \
-             and this cluster has several nodes",
-        )
-    })
+    let what = "keys and values that are no text in UTF-8 do";
+    String::from_utf8(bytes).map_err(|_| EtcdError::OfOneNode(what).into())
 }
 
 impl Server {

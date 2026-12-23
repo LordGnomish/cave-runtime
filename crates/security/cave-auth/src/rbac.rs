@@ -256,8 +256,8 @@ impl RbacEngine {
 
     // ── Permission evaluation ─────────────────────────────────────────────
 
-    /// [`Self::is_allowed`] for whoever sent a request: what is on their token
-    /// is the limit for their bindings.
+    /// Whether the bindings of whoever sent a request allow `action` on
+    /// `module` at `scope`. What is on their token is the limit for that.
     pub async fn is_allowed_for(
         &self,
         context: &AuthContext,
@@ -271,9 +271,9 @@ impl RbacEngine {
                 .await
     }
 
-    /// Check if `cave_uid` is allowed to perform `action` on `module` at `scope`.
+    /// Whether a binding of `cave_uid` allows `action` on `module` at `scope`.
     /// This does not know the token of a request; [`Self::is_allowed_for`] does.
-    pub async fn is_allowed(
+    async fn is_allowed(
         &self,
         cave_uid: Uuid,
         module: &str,
@@ -282,7 +282,7 @@ impl RbacEngine {
     ) -> bool {
         // 1. Check resource-level ACL (most specific, checked first)
         // ResourcePolicy is keyed by resource_id — callers wanting resource-level
-        // checks should use `is_allowed_on_resource` instead.
+        // checks should use `is_allowed_on_resource_for` instead.
 
         // 2. Find role bindings that apply to this user + scope
         let bindings = self.bindings.read().await;
@@ -300,8 +300,9 @@ impl RbacEngine {
         false
     }
 
-    /// [`Self::is_allowed_on_resource`] for whoever sent a request, within the
-    /// limits of their token.
+    /// Whether the policies of one resource allow `permission`
+    /// ("module:action") to whoever sent a request, within the limits of their
+    /// token.
     pub async fn is_allowed_on_resource_for(
         &self,
         context: &AuthContext,
@@ -316,7 +317,7 @@ impl RbacEngine {
     }
 
     /// Check permission on a specific resource instance (uses ResourcePolicy ACL).
-    pub async fn is_allowed_on_resource(
+    async fn is_allowed_on_resource(
         &self,
         cave_uid: Uuid,
         resource_type: &str,
@@ -343,25 +344,6 @@ impl RbacEngine {
         false
     }
 
-    /// Get all effective permissions for a user across all their role bindings
-    /// at a given scope.
-    pub async fn effective_permissions(&self, cave_uid: Uuid, scope: &BindingScope) -> Vec<String> {
-        let mut perms = Vec::new();
-        let bindings = self.bindings.read().await;
-
-        for binding in bindings.iter() {
-            if binding.cave_uid != cave_uid || !scope_covers(&binding.scope, scope) {
-                continue;
-            }
-            let mut role_perms = self.collect_role_permissions(&binding.role);
-            perms.append(&mut role_perms);
-        }
-
-        perms.sort();
-        perms.dedup();
-        perms
-    }
-
     // ── Internal helpers ──────────────────────────────────────────────────
 
     fn role_allows(&self, role_name: &str, module: &str, action: &str) -> bool {
@@ -380,29 +362,6 @@ impl RbacEngine {
         }
 
         false
-    }
-
-    fn collect_role_permissions(&self, role_name: &str) -> Vec<String> {
-        let Some(role) = self.roles.get(role_name) else {
-            return vec![];
-        };
-
-        let mut perms: Vec<String> = role
-            .permissions
-            .iter()
-            .flat_map(|mp| {
-                mp.actions
-                    .iter()
-                    .map(|a| format!("{}:{}", mp.module, a))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-
-        if let Some(ref parent) = role.parent {
-            perms.append(&mut self.collect_role_permissions(parent));
-        }
-
-        perms
     }
 }
 
