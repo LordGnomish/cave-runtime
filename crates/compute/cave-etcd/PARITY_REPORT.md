@@ -1,7 +1,8 @@
 # cave-etcd — etcd v3 parity report
 
-Pinned upstream: **etcd-io/etcd @ v3.6.10** (`source_sha = "v3.6.10"`)
-Audit landed: 2026-05-12 · Charter v2 FINALIZE: 2026-05-18 · K8s parity uplift Phase 2: 2026-05-19
+The release of etcd that this crate follows is `version` under `[upstream]` in
+`parity.manifest.toml`, and nowhere else: the server reads it from there.
+Audit landed: 2026-05-12 · Charter v2 FINALIZE: 2026-05-18 · K8s parity uplift Phase 2: 2026-05-19 · etcd 3.7: 2026-12-23
 
 This document is the honest companion to `parity.manifest.toml`. The
 manifest proves *coverage*; this report describes *fidelity* — which
@@ -10,23 +11,51 @@ remains for follow-up sprints.
 
 ---
 
-## TL;DR
+## etcd 3.7 (2026-12-23)
+
+What is different in etcd 3.7.5 from 3.6.10, for whoever asks the server, and
+what it is here. It was found in the sources, and with the same requests to both
+releases and to `cave-runtime`.
+
+| etcd 3.7 | Here |
+|---|---|
+| `KV.RangeStream`: a list in parts | the same parts, compared one by one |
+| `keys_only` leaves out the lease, unless the order is that of the values | the same |
+| `Maintenance.Status` for every user, `AuthStatus` for everybody | the same, over HTTP too |
+| `Bearer` before a token | was so already |
+| a put in a transaction asks for the keys of its lease, and for reading with `prev_kv` | was so already |
+| `storageVersion` 3.7.0 in the status and in a snapshot | the same; `etcdutl` 3.7.5 restores a snapshot, and etcd 3.7.5 has the same keys, users, leases and hash |
+| puts within nested transactions count for the quota | there is no quota |
+| `FastLeaseKeepAlive`: a lease is renewed without waiting | was so already |
+| the store of v2, its discovery, and `--experimental-…` flags are gone | were never there |
+| messages (`rpc.proto`, `kv.proto`, `auth.proto`) | `proto/` is that of 3.7.5; only `RangeStream` is new |
+| errors (`rpctypes`), limits (128 operations, 1.5 MiB, streams) | no difference between the two |
+| hash of the keys (`HashKV`) | no difference between the two |
+
+What of 3.7 is missing is in `CLIENTS.md`.
+
+Run again with 3.7.5, all in agreement but for what `CLIENTS.md` lists:
+
+- 91 calls of `etcdctl` 3.7.5, against etcd 3.7.5 and against `cave-runtime`;
+- some 530 single requests over gRPC, among them every call as nobody, as root
+  and as two other users;
+- 52,500 requests put together by chance, of which one had another answer: the
+  order of more than twelve keys with the same version;
+- a snapshot with users and leases, restored with `etcdutl` 3.7.5;
+- `kube-apiserver` 1.38.0: 1,500 objects, a `kill -9` of `cave-runtime`, a
+  restart of both, and a folder that was written before this change.
 
 | metric | value |
 |---|---|
-| upstream packages enumerated | 71 |
+| upstream packages enumerated | 66 |
 | mapped | 30 |
-| partial | 3 |
-| skipped (Go-toolchain / browser-UI / cluster-bootstrapper) | 35 |
-| unmapped (acknowledged real port gaps) | **3** |
-| `fill_ratio` (mapped + partial + skipped) / total | **0.9577** (measured) |
-| `honest_ratio` (mapped + skipped) / total | **0.9296** |
-| cave-etcd `.rs` files | 39 |
-| SPDX AGPL-3.0-or-later coverage | **39/39 (100 %)** |
-| `unimplemented!()` / `todo!()` / `panic!("not …")` | **0** |
-| `#[deprecated]` | **0** |
-| `#[test]` + `#[tokio::test]` | 951 |
-| release build | clean |
+| partial | 4 |
+| skipped (Go-toolchain / client library / v2-only) | 32 |
+| unmapped | 0 |
+| `honest_ratio` (mapped + partial) / total | 0.5152 |
+| `#[test]` + `#[tokio::test]` that run | 1,164 |
+
+The sections below are those of 2026-05 and describe that state.
 
 ---
 
@@ -36,10 +65,10 @@ remains for follow-up sprints.
 |---|---|---|---|
 | 1 | TDD-strict (RED→GREEN→REFACTOR) | ✅ | this branch shape |
 | 2 | SPDX AGPL coverage 100 % | ✅ | `tests/parity_self_audit::every_rs_file_carries_agpl_spdx` |
-| 3 | `source_sha` upstream pin | ✅ | `[upstream] source_sha = "v3.6.10"` |
+| 3 | `source_sha` upstream pin | ✅ | `[upstream] source_sha` |
 | 4 | No stubs | ✅ | grep count 0 |
 | 5 | No back-compat | ✅ | grep count 0 |
-| 6 | Latest upstream pinned | ✅ | etcd v3.6.10 = current stable line |
+| 6 | Latest upstream pinned | ✅ | see "etcd 3.7" above |
 | 7 | 4-track full | ✅ | see "4-track green status" below |
 | 8 | Honest measured manifest | ✅ | `fill_ratio = 0.9577` from `(mapped+partial+skipped)/total` enumeration |
 
@@ -94,7 +123,7 @@ runs but is not configurable from a `[compactor]` config block).
 
 No code or count delta. The 2026-05-18 close-out adds:
 
-  * `[upstream] source_sha = "v3.6.10"` — reproducibility pin.
+  * `[upstream] source_sha` — reproducibility pin.
   * `[parity] last_audit = "2026-05-18"` — close-out date.
   * `tests/parity_self_audit.rs` — 9 deterministic assertions.
 

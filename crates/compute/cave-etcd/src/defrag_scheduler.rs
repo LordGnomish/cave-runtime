@@ -3,7 +3,7 @@
 //! Defrag scheduler — coordinates one-at-a-time defragmentation across
 //! cluster members with rate limiting and follower-first ordering.
 //!
-//! Mirrors etcd v3.6.10
+//! Mirrors etcd
 //!   `etcdctl/ctlv3/command/defrag_command.go` (CLI orchestration),
 //!   `server/etcdserver/api/v3rpc/maintenance.go#Defragment` (per-member
 //!     entry point),

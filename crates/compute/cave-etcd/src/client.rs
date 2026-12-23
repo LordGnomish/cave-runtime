@@ -10,7 +10,7 @@
 //! transport so the cave-etcd HTTP routes can be exercised without an
 //! external broker.
 //!
-//! Mirrors etcd v3.6.10 `client/v3/client.go` (timeouts, retry,
+//! Mirrors etcd `client/v3/client.go` (timeouts, retry,
 //! keepalive) and `client/v3/options.go`.
 
 use crate::error::{EtcdError, EtcdResult};
@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Tunable client policies.  Defaults are the etcd v3.6.10 defaults from
+/// Tunable client policies.  Defaults are the etcd defaults from
 /// `client/v3/options.go`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientConfig {
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn test_client_default_config_matches_etcd() {
-        // cite: etcd v3.6.10 client/v3/options.go default values
+        // cite: etcd client/v3/options.go default values
         let _tenant_id = "cli-001";
         let cfg = ClientConfig::default();
         assert_eq!(cfg.call_timeout_ms, 5_000);
@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn test_client_put_and_get_round_trip() {
-        // cite: etcd v3.6.10 client/v3/kv.go Put / Get
+        // cite: etcd client/v3/kv.go Put / Get
         let tenant_id = "cli-002";
         let store = Arc::new(KvStore::new());
         let cli = EtcdClient::with_default_config(store);
@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn test_client_delete_range_round_trip() {
-        // cite: etcd v3.6.10 client/v3/kv.go Delete
+        // cite: etcd client/v3/kv.go Delete
         let tenant_id = "cli-003";
         let store = Arc::new(KvStore::new());
         let cli = EtcdClient::with_default_config(store);
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn test_client_keepalive_ping_increments_counter() {
-        // cite: etcd v3.6.10 client/v3 keepalive
+        // cite: etcd client/v3 keepalive
         let _tenant_id = "cli-004";
         let store = Arc::new(KvStore::new());
         let cli = EtcdClient::with_default_config(store);
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn test_client_is_retryable_classifies_correctly() {
-        // cite: etcd v3.6.10 client/v3/retry.go retry policy
+        // cite: etcd client/v3/retry.go retry policy
         let _tenant_id = "cli-005";
         assert!(EtcdClient::is_retryable(&EtcdError::ReadIndexTimeout {
             index: 1,
@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn test_client_backoff_duration_doubles() {
-        // cite: etcd v3.6.10 client/v3/retry.go exponential backoff
+        // cite: etcd client/v3/retry.go exponential backoff
         let _tenant_id = "cli-006";
         assert_eq!(backoff_duration(25, 1), Duration::from_millis(25));
         assert_eq!(backoff_duration(25, 2), Duration::from_millis(50));
@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn test_client_range_returns_count_only() {
-        // cite: etcd v3.6.10 client/v3 RangeRequest count_only flag
+        // cite: etcd client/v3 RangeRequest count_only flag
         let tenant_id = "cli-007";
         let store = Arc::new(KvStore::new());
         let cli = EtcdClient::with_default_config(store);
@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn test_client_txn_uses_store_path() {
-        // cite: etcd v3.6.10 client/v3 Txn round-trip
+        // cite: etcd client/v3 Txn round-trip
         let tenant_id = "cli-008";
         let store = Arc::new(KvStore::new());
         let cli = EtcdClient::with_default_config(store);

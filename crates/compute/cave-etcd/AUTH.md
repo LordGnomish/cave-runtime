@@ -1,6 +1,7 @@
 # Users, roles and permissions of cave-etcd
 
-What the server does now, next to etcd v3.6.10. The decisions are made in
+What the server does now, next to etcd in the version that
+`parity.manifest.toml` names. The decisions are made in
 `src/auth.rs`, by `Judge`; the rule of a route is in the list of routes in
 `src/routes.rs`. A test (`every_route_has_a_decision_and_keeps_to_it`) walks
 that list, and fails where a route is missing here or does not keep to its rule.

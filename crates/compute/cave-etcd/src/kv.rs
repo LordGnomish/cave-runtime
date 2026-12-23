@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! What a request does to the keys.
 //!
-//! It is what etcd v3.6.10 does (`server/etcdserver/txn/txn.go` and
+//! It is what etcd does (`server/etcdserver/txn` and
 //! `server/storage/mvcc/kvstore_txn.go`, Apache-2.0), on etcd's own messages.
 //! The requests of the HTTP routes are turned into them. One request is one
 //! revision, however many keys it changes, and none if it changes nothing.

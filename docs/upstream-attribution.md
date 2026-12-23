@@ -48,13 +48,13 @@ This file is generated from `crates/*/parity.manifest.toml`. Re-run
 | `cave-docs-site` | cave-runtime/cave-runtime | v0.1.0 | [https://github.com/cave-runtime/cave-runtime](https://github.com/cave-runtime/cave-runtime) |
 | `cave-docs` | backstage/backstage | v1.20.0 | [https://github.com/backstage/backstage](https://github.com/backstage/backstage) |
 | `cave-erp` | frappe/erpnext | v16.16.0 | [https://github.com/frappe/erpnext](https://github.com/frappe/erpnext) |
-| `cave-etcd` | etcd-io/etcd | v3.6.10 | [https://github.com/etcd-io/etcd](https://github.com/etcd-io/etcd) |
+| `cave-etcd` | etcd-io/etcd | v3.7.5 | [https://github.com/etcd-io/etcd](https://github.com/etcd-io/etcd) |
 | `cave-flags` | Unleash/unleash | v5.0.0 | [https://github.com/Unleash/unleash](https://github.com/Unleash/unleash) |
 | `cave-forensics` | cilium/tetragon | v1.2.0 | [https://github.com/cilium/tetragon](https://github.com/cilium/tetragon) |
 | `cave-gateway` | Kong/kong | v3.5.0 | [https://github.com/Kong/kong](https://github.com/Kong/kong) |
 | `cave-gitleaks` | gitleaks/gitleaks | v8.29.1 | [https://github.com/gitleaks/gitleaks](https://github.com/gitleaks/gitleaks) |
 | `cave-gitops-config` | argoproj/argo-cd | main | [https://github.com/argoproj/argo-cd](https://github.com/argoproj/argo-cd) |
-| `cave-ha` | etcd-io/etcd | v3.5.13 | [https://github.com/etcd-io/etcd](https://github.com/etcd-io/etcd) |
+| `cave-ha` | etcd-io/etcd | v3.7.5 | [https://github.com/etcd-io/etcd](https://github.com/etcd-io/etcd) |
 | `cave-hermes` | NousResearch/hermes-agent | v2026.5.16 | [https://github.com/NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) |
 | `cave-iceberg` | apache/iceberg-rust | v0.9.1 | [https://github.com/apache/iceberg-rust](https://github.com/apache/iceberg-rust) |
 | `cave-incidents` | grafana/oncall | v1.4.0 | [https://github.com/grafana/oncall](https://github.com/grafana/oncall) |

@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Signing in and permissions, seen through the HTTP API.
 //!
-//! Most of these tests are ported from etcd v3.6.10 (Apache-2.0,
+//! Most of these tests are ported from etcd (Apache-2.0,
 //! Copyright The etcd Authors); each names the test it comes from:
 //!   `server/auth/store_test.go`, `server/auth/range_perm_cache_test.go`,
 //!   `tests/common/auth_test.go`, `tests/common/maintenance_auth_test.go`,
@@ -1330,12 +1330,14 @@ proptest! {
             let before = server.0.current_revision();
             let answer = server.post(&foo, "kv/txn", json!({"success": parts})).await;
             // `checkIntervals` in key.go comes first. A transaction within does
-            // not know what those behind it delete.
+            // not know what those behind it delete, and a delete of all keys from
+            // one on (`\0`) does not count (`NewStringAffineInterval`).
             let changes_twice = ops.iter().enumerate().any(|(i, put)| {
                 put.kind == 1 && ops.iter().enumerate().any(|(j, other)| match other.kind {
                     0 => false,
                     1 => j != i && other.span.key == put.span.key,
-                    _ => other.span.has(put.span.key())
+                    _ => other.span.end != Some(0)
+                        && other.span.has(put.span.key())
                         && !(put.nested && other.nested && j > i),
                 })
             });

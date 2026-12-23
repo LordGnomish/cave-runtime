@@ -3,7 +3,7 @@
 //! The keys and what they were before.
 //!
 //! What etcd has in its `key` bucket and in the index over it
-//! (`server/storage/mvcc` of etcd v3.6.10, Apache-2.0): a revision is one
+//! (`server/storage/mvcc` of etcd, Apache-2.0): a revision is one
 //! request that changed something, and the changes within it are numbered from
 //! 0. Everything is behind one lock, so whoever reads sees whole revisions.
 

@@ -6,7 +6,7 @@
 //! `etcdctl snapshot save` keeps what the server sends, and `etcdutl snapshot
 //! restore` makes a member of etcd out of it. The format of the file is that of
 //! bbolt v1.4 (`internal/common/{meta,page,bucket}.go`, MIT), version 2, and
-//! what is in it is in `server/storage/schema` of etcd v3.6.10 (Apache-2.0).
+//! what is in it is in `server/storage/schema` of etcd (Apache-2.0).
 //! The file is written in one go and never changed, so there are no free pages.
 
 use crate::kv;

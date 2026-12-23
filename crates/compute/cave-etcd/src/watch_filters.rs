@@ -4,7 +4,7 @@
 //! filtering layered on top of the existing watch dispatcher in
 //! [`crate::store`].
 //!
-//! Mirrors etcd v3.6.10
+//! Mirrors etcd
 //!   `api/etcdserverpb/rpc.proto` (`WatchCreateRequest.filters`,
 //!   `WatchCreateRequest.prev_kv`, `WatchCreateRequest.watch_id`)
 //!   `server/etcdserver/api/v3rpc/watch.go` (`filterEvent`).
@@ -23,7 +23,7 @@ pub enum WatchFilter {
 
 /// Composite filter: the set of [`WatchFilter`]s plus a `strip_prev_kv`
 /// flag that controls whether the event's `prev_kv` should be cleared
-/// before dispatch.  In etcd v3.6.10 the filter set lives on
+/// before dispatch.  In etcd the filter set lives on
 /// `WatchCreateRequest.filters`; cave-etcd flattens it into one record so
 /// the dispatcher can consult both decisions in a single pass.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn test_filter_no_put_drops_put_events() {
-        // cite: etcd v3.6.10 WatchCreateRequest.NOPUT
+        // cite: etcd WatchCreateRequest.NOPUT
         let tenant_id = "wf-001";
         let set = WatchFilterSet::default().with_filter(WatchFilter::NoPut);
         assert!(set.apply(&put_event(tenant_id, "k")).is_none());
@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn test_filter_no_delete_drops_delete_events() {
-        // cite: etcd v3.6.10 WatchCreateRequest.NODELETE
+        // cite: etcd WatchCreateRequest.NODELETE
         let tenant_id = "wf-002";
         let set = WatchFilterSet::default().with_filter(WatchFilter::NoDelete);
         assert!(set.apply(&delete_event(tenant_id, "k")).is_none());
@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn test_filter_strips_prev_kv_when_not_requested() {
-        // cite: etcd v3.6.10 WatchCreateRequest.prev_kv (false → strip)
+        // cite: etcd WatchCreateRequest.prev_kv (false → strip)
         let tenant_id = "wf-003";
         let set = WatchFilterSet::default(); // keep_prev_kv = false
         let out = set.apply(&put_event(tenant_id, "k")).unwrap();
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn test_filter_keeps_prev_kv_when_requested() {
-        // cite: etcd v3.6.10 WatchCreateRequest.prev_kv (true → keep)
+        // cite: etcd WatchCreateRequest.prev_kv (true → keep)
         let tenant_id = "wf-004";
         let mut set = WatchFilterSet::default();
         set.keep_prev_kv = true;
@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn test_filter_combination_no_put_and_no_delete_drops_all() {
-        // cite: etcd v3.6.10 (multiple filters AND)
+        // cite: etcd (multiple filters AND)
         let tenant_id = "wf-005";
         let set = WatchFilterSet::default()
             .with_filter(WatchFilter::NoPut)
@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn test_filter_with_filter_dedupes() {
-        // cite: etcd v3.6.10 WatchCreateRequest.filters (dedup)
+        // cite: etcd WatchCreateRequest.filters (dedup)
         let _tenant_id = "wf-006";
         let set = WatchFilterSet::default()
             .with_filter(WatchFilter::NoPut)
@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn test_filter_registry_register_get_deregister() {
-        // cite: etcd v3.6.10 watcher_group state machine
+        // cite: etcd watcher_group state machine
         let _tenant_id = "wf-007";
         let reg = WatchFilterRegistry::new();
         let set = WatchFilterSet::default().with_filter(WatchFilter::NoPut);
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn test_filter_drops_helpers() {
-        // cite: etcd v3.6.10 (helper introspection on filter set)
+        // cite: etcd (helper introspection on filter set)
         let _tenant_id = "wf-008";
         let set_a = WatchFilterSet::default().with_filter(WatchFilter::NoPut);
         let set_b = WatchFilterSet::default().with_filter(WatchFilter::NoDelete);
@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn test_filter_set_from_config_inherits_prev_kv() {
-        // cite: etcd v3.6.10 WatchConfig.prev_kv → filter set
+        // cite: etcd WatchConfig.prev_kv → filter set
         let tenant_id = "wf-009";
         let cfg = WatchConfig {
             watch_id: 1,

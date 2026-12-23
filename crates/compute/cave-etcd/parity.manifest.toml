@@ -1,9 +1,9 @@
 # parity.manifest.toml — cave-etcd
-# Upstream: etcd v3.6.10  https://github.com/etcd-io/etcd
+# Upstream: https://github.com/etcd-io/etcd, in the version under [upstream]
 # Bumped from v3.6.0 in feat/cave-etcd-deeper-002.
 #
 # 2026-05-18 FINALIZE — Charter v2 8-gate close-out.
-#   * Added `source_sha = "v3.6.10"` for reproducibility audits — pins
+#   * Added `source_sha` for reproducibility audits — pins
 #     the git tree-ish the manifest was enumerated against.
 #   * Refreshed `last_audit = "2026-05-18"`.
 #   * No code or count delta: mapped 28 / partial 2 / skipped 35 /
@@ -52,17 +52,23 @@ url        = "https://github.com/etcd-io/etcd"
 # fill_ratio  = (mapped + partial + skipped) / total = (32+3+36)/71 = 71/71 = 1.0000
 # honest_ratio = (mapped + partial) / total = (32+3)/71 = 35/71 = 0.4930
 # adr_justified_ratio = 1.0 (all skipped have valid ADR category, unmapped=0)
+#
+# 2026-12-23: etcd 3.7.5. Every path was looked up in that release and in
+# go.etcd.io/raft v3.7.0, which it uses. Eight entries named packages that are
+# not in it and are gone; cache/, server/etcdserver/read/ and
+# server/internal/legacyv2/ are new.
+# Counts: mapped 30, partial 4, skipped 32, unmapped 0, total 66.
 parity_ratio_source = "manifest"
 fill_ratio          = 1.0000
-honest_ratio        = 0.4930
+honest_ratio        = 0.5152
 adr_justified_ratio = 1.0
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
-mapped_count        = 32
-partial_count       = 3
-skipped_count       = 36
+mapped_count        = 30
+partial_count       = 4
+skipped_count       = 32
 unmapped_count      = 0
-total               = 71
-last_audit          = "2026-05-28"
+total               = 66
+last_audit          = "2026-12-23"
 infra_only          = false
 
 [module]
@@ -76,7 +82,7 @@ pump_priority = "HIGH"  # charter-critical 7 — distributed KV foundation under
 # upstream path (relative to etcd repo root) → local path (relative to this crate root)
 
 [[files]]
-upstream = "server/etcdserver/api/v3rpc/kv.go"
+upstream = "server/etcdserver/api/v3rpc/key.go"
 local    = "src/routes.rs"
 
 [[files]]
@@ -96,15 +102,15 @@ upstream = "server/etcdserver/api/v3rpc/maintenance.go"
 local    = "src/routes.rs"
 
 [[files]]
-upstream = "server/etcdserver/api/v3rpc/cluster.go"
+upstream = "server/etcdserver/api/v3rpc/member.go"
 local    = "src/routes.rs"
 
 [[files]]
-upstream = "server/mvcc/kvstore.go"
+upstream = "server/storage/mvcc/kvstore.go"
 local    = "src/store.rs"
 
 [[files]]
-upstream = "server/mvcc/backend/backend.go"
+upstream = "server/storage/backend/backend.go"
 local    = "src/store.rs"
 
 [[files]]
@@ -117,11 +123,11 @@ upstream = "server/etcdserver/server.go"
 local    = "src/store.rs"
 
 [[files]]
-upstream = "raft/confchange/confchange.go"
+upstream = "go.etcd.io/raft/v3/confchange/confchange.go"
 local    = "src/store.rs"
 
 [[files]]
-upstream = "raft/quorum/joint.go"
+upstream = "go.etcd.io/raft/v3/quorum/joint.go"
 local    = "src/store.rs"
 
 # Snapshot streaming
@@ -131,6 +137,11 @@ local    = "src/store.rs"
 
 # ── Function mappings ────────────────────────────────────────────────────────
 # KV
+
+[[functions]]
+upstream_name = "RangeStream"
+local_name    = "range_stream"
+file          = "src/grpc/kv.rs"
 
 [[functions]]
 upstream_name = "Range"
@@ -936,10 +947,6 @@ local_files  = ["src/store.rs"]
 note         = "In-memory backend; bbolt-specific layers in skipped"
 
 [[mapped]]
-upstream_pkg = "server/storage/datadir/encryption.go"
-local_files  = ["src/kms.rs", "src/kms_chain.rs", "src/kms_v2.rs"]
-
-[[mapped]]
 upstream_pkg = "server/lease/"
 local_files  = ["src/store.rs", "src/lease_id_gen.rs"]
 
@@ -989,11 +996,6 @@ upstream_pkg = "client/v3/concurrency/"
 local_files  = ["src/concurrency.rs", "src/concurrency_extras.rs"]
 
 [[mapped]]
-upstream_pkg = "client/v2"
-local_files  = ["src/client_v2.rs"]
-note         = "Legacy v2 client retained for users mid-migration; v2 server API itself is skipped"
-
-[[mapped]]
 upstream_pkg = "api/etcdserverpb/"
 local_files  = ["src/models.rs"]
 note         = "Wire types reshaped as serde structs for JSON-over-HTTP"
@@ -1012,11 +1014,11 @@ local_files  = ["src/models.rs"]
 note         = "Joint-consensus membership shapes"
 
 [[mapped]]
-upstream_pkg = "api/v3lockpb/"
+upstream_pkg = "server/etcdserver/api/v3lock/v3lockpb/"
 local_files  = ["src/lock_manager.rs"]
 
 [[mapped]]
-upstream_pkg = "server/etcdserver/api/v3rpc/kv.go"
+upstream_pkg = "server/etcdserver/api/v3rpc/key.go"
 local_files  = ["src/routes.rs", "src/store.rs"]
 
 [[mapped]]
@@ -1028,7 +1030,7 @@ upstream_pkg = "server/etcdserver/api/v3rpc/auth.go"
 local_files  = ["src/routes.rs", "src/auth_v3.rs"]
 
 [[mapped]]
-upstream_pkg = "server/etcdserver/api/v3rpc/cluster.go"
+upstream_pkg = "server/etcdserver/api/v3rpc/member.go"
 local_files  = ["src/routes.rs", "src/cluster_status.rs"]
 
 [[mapped]]
@@ -1055,30 +1057,30 @@ note         = "TLS credential handling moved to cave-runtime cluster boot"
 # test-harness | wire-format-detail | v2-only | parallel-track | go-bootstrap.
 
 [[skipped]]
-upstream_pkg = "raft/"
+upstream_pkg = "go.etcd.io/raft/v3/"
 reason       = "parallel-track"
 note         = "Multi-node Raft transport/consensus loop tracked in cave-runtime cluster-plumbing; the joint-consensus data-plane (confchange + quorum) is ported below."
 
 [[mapped]]
-upstream_pkg = "raft/confchange/"
+upstream_pkg = "go.etcd.io/raft/v3/confchange/"
 local_files  = ["src/store.rs"]
 note         = "enter_joint() and leave_joint() implement Cold→Cnew transition; arm_auto_leave_joint/pending_auto_leave_joint implement the auto-leave watermark. Mirrors etcd v3.6 raft/confchange/confchange.go EnterJoint/LeaveJoint."
 
 [[mapped]]
-upstream_pkg = "raft/quorum/"
+upstream_pkg = "go.etcd.io/raft/v3/quorum/"
 local_files  = ["src/raft_joint_quorum.rs", "src/store.rs"]
 note         = "majority_committed_index() + joint_committed_index() implement JointConfig.CommittedIndex and MajorityConfig.CommittedIndex from raft/quorum/joint.go + majority.go. quorum_size()/quorum_size_for() provide the n/2+1 strict-majority helper."
 
 [[skipped]]
-upstream_pkg = "raft/tracker/"
+upstream_pkg = "go.etcd.io/raft/v3/tracker/"
 reason       = "parallel-track"
 
 [[skipped]]
-upstream_pkg = "raft/raftpb/"
+upstream_pkg = "go.etcd.io/raft/v3/raftpb/"
 reason       = "wire-format-detail"
 
 [[skipped]]
-upstream_pkg = "raft/rafttest/"
+upstream_pkg = "go.etcd.io/raft/v3/rafttest/"
 reason       = "test-harness"
 
 [[skipped]]
@@ -1112,10 +1114,6 @@ reason       = "proxy-mode"
 note         = "Cluster-aware gateway is cave-gateway's job"
 
 [[skipped]]
-upstream_pkg = "server/proxy/httpproxy/"
-reason       = "proxy-mode"
-
-[[skipped]]
 upstream_pkg = "server/proxy/tcpproxy/"
 reason       = "proxy-mode"
 
@@ -1129,10 +1127,6 @@ upstream_pkg = "tests/"
 reason       = "test-harness"
 
 [[skipped]]
-upstream_pkg = "functional/"
-reason       = "test-harness"
-
-[[skipped]]
 upstream_pkg = "tools/"
 reason       = "CLI"
 note         = "Release tooling — not part of runtime surface"
@@ -1142,20 +1136,20 @@ upstream_pkg = "contrib/"
 reason       = "CLI"
 
 [[skipped]]
-upstream_pkg = "pkg/transport/"
+upstream_pkg = "client/pkg/transport/"
 reason       = "stdlib-analog"
 note         = "Rust uses rustls + tokio directly"
 
 [[skipped]]
-upstream_pkg = "pkg/fileutil/"
+upstream_pkg = "client/pkg/fileutil/"
 reason       = "stdlib-analog"
 
 [[skipped]]
-upstream_pkg = "pkg/types/"
+upstream_pkg = "client/pkg/types/"
 reason       = "stdlib-analog"
 
 [[skipped]]
-upstream_pkg = "pkg/logutil/"
+upstream_pkg = "client/pkg/logutil/"
 reason       = "stdlib-analog"
 note         = "Rust uses tracing"
 
@@ -1168,35 +1162,19 @@ upstream_pkg = "pkg/expect/"
 reason       = "test-harness"
 
 [[skipped]]
-upstream_pkg = "pkg/testutil/"
+upstream_pkg = "client/pkg/testutil/"
 reason       = "test-harness"
 
 [[skipped]]
-upstream_pkg = "pkg/grpc_testing/"
+upstream_pkg = "pkg/grpctesting/"
 reason       = "test-harness"
-
-[[skipped]]
-upstream_pkg = "server/etcdserver/api/v2auth/"
-reason       = "v2-only"
-
-[[skipped]]
-upstream_pkg = "server/etcdserver/api/v2discovery/"
-reason       = "v2-only"
 
 [[skipped]]
 upstream_pkg = "server/etcdserver/api/v2error/"
 reason       = "v2-only"
 
 [[skipped]]
-upstream_pkg = "server/etcdserver/api/v2http/"
-reason       = "v2-only"
-
-[[skipped]]
 upstream_pkg = "server/etcdserver/api/v2store/"
-reason       = "v2-only"
-
-[[skipped]]
-upstream_pkg = "server/etcdserver/api/v2v3/"
 reason       = "v2-only"
 
 [[skipped]]
@@ -1222,9 +1200,14 @@ local_files  = ["src/cindex.rs"]
 note         = "Consistent-index helper — atomic monotone (index, term), rename-into-place persistence, apply-gate (should_apply) for raft replay dedup."
 
 [[partial]]
-upstream_pkg = "server/storage/quota/"
+upstream_pkg = "server/storage/quota.go"
 local_files  = ["src/quota.rs"]
 note         = "Per-tenant quota tracker: longest-prefix tenant match, byte+key limits, put/delete accounting deltas, unbounded sentinel. Scope cut: backend-bytes feedback loop into the maintenance.rs alarm is still operator-triggered; per-tenant fences are non-alarm denials only."
+
+[[partial]]
+upstream_pkg = "server/etcdserver/read/"
+local_files  = ["src/grpc/kv.rs"]
+note         = "New in 3.7, moved out of v3_server.go. One node has nobody to ask; where writes go through Raft, a node answers with what it has itself (CLIENTS.md)."
 
 # ─── Unmapped (0) — all surfaces classified ──────────────────────────────────
 
@@ -1245,6 +1228,14 @@ upstream_pkg = "server/lease/leasehttp/"
 reason       = "parallel-track"
 note         = "HTTP transport for lease-keepalive between raft peers. Peer transport lives in cave-runtime cluster listener, not cave-etcd library."
 
+[[skipped]]
+upstream_pkg = "cache/"
+reason       = "client-library"
+
+[[skipped]]
+upstream_pkg = "server/internal/legacyv2/"
+reason       = "v2-only"
+
 [portal_ui]
 upstream_ui  = "etcdctl (CLI-only)"
 upstream_url = "https://etcd.io/docs/v3.5/op-guide/"
@@ -1258,7 +1249,7 @@ last_audit   = "2026-05-11"
 # Methodology — see crates/cave-scheduler/parity.manifest.toml head.
 
 [behavioral_parity]
-audit_scope = "mvcc/kvstore + etcdserver/txn + lessor + wal (v3.6.10)"
+audit_scope = "mvcc/kvstore + etcdserver/txn + lessor + wal"
 audit_at    = "2026-05-13"
 
 [[upstream_test]]

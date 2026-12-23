@@ -1052,7 +1052,7 @@ async fn cluster_member_list(
     answer(store.read_as(&caller, |judge| judge.signed_in(), look))
 }
 
-// ── Cluster v3.6: promotion + joint consensus ─────────────────────────────
+// ── Cluster: promotion + joint consensus ─────────────────────────────
 
 async fn cluster_member_promote(
     State(store): State<Arc<KvStore>>,
@@ -1080,7 +1080,7 @@ async fn cluster_joint_leave(
     answer(store.write_as(&caller, |judge| judge.root(), change))
 }
 
-// ── Maintenance v3.6: streamed snapshot ───────────────────────────────────
+// ── Maintenance: streamed snapshot ───────────────────────────────────
 
 async fn maintenance_snapshot_stream(
     State(store): State<Arc<KvStore>>,
@@ -1257,7 +1257,7 @@ mod tests {
         .await;
         assert_eq!(resp.status(), StatusCode::OK);
         // It is root that disables it (`needAdminPermission` in etcd's
-        // `server/etcdserver/apply/apply_auth.go`).
+        // `server/etcdserver/apply/auth.go`).
         let resp2 = post_json(app, "/api/etcd/v3/auth/disable", serde_json::json!({})).await;
         assert_eq!(resp2.status(), StatusCode::BAD_REQUEST);
     }
@@ -1542,11 +1542,11 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    // ── v3.6 routes — feat/cave-etcd-raft-lease-001 ─────────────────────
+    // ── routes — feat/cave-etcd-raft-lease-001 ─────────────────────
 
     #[tokio::test]
     async fn test_cluster_member_promote_route_404_for_unknown() {
-        // cite: etcd v3.6 server/etcdserver/api/v3rpc/cluster.go MemberPromote
+        // cite: etcd server/etcdserver/api/v3rpc/member.go MemberPromote
         // tenant_id: route-001 (route-level smoke test, no kv data)
         let resp = post_json(
             test_app(),
@@ -1559,7 +1559,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cluster_member_promote_route_promotes_learner() {
-        // cite: etcd v3.6 server/etcdserver/api/v3rpc/cluster.go MemberPromote(OK)
+        // cite: etcd server/etcdserver/api/v3rpc/member.go MemberPromote(OK)
         // tenant_id: route-002
         let app = test_app();
         let add = post_json(
@@ -1584,7 +1584,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cluster_joint_enter_and_leave_routes() {
-        // cite: etcd v3.6 raft/confchange/confchange.go EnterJoint+LeaveJoint
+        // cite: etcd raft/confchange/confchange.go EnterJoint+LeaveJoint
         // tenant_id: route-003
         let app = test_app();
         let enter = post_json(
@@ -1609,7 +1609,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cluster_joint_leave_without_enter_400() {
-        // cite: etcd v3.6 raft/confchange/confchange.go ErrNoJoint
+        // cite: etcd raft/confchange/confchange.go ErrNoJoint
         // tenant_id: route-004
         let resp = post_json(
             test_app(),
@@ -1622,7 +1622,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_maintenance_snapshot_stream_route() {
-        // cite: etcd v3.6 server/etcdserver/api/v3rpc/maintenance.go Snapshot
+        // cite: etcd server/etcdserver/api/v3rpc/maintenance.go Snapshot
         // tenant_id: route-005
         let app = test_app();
         post_json(
