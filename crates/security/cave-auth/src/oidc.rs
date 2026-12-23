@@ -4,19 +4,45 @@
 //!
 //! Implements RFC 7636 (PKCE) and RFC 6749 (OAuth2 authorization code grant).
 //! The platform acts as an OAuth2 relying party talking to Okta/Keycloak.
+//!
+//! An ID token is verified as OpenID Connect Core 1.0, section 3.1.3.7, asks
+//! for, see [`OidcClient::verify_id_token`]. The keys come from the key set
+//! of [`OidcClient::with_key_set`]; a client without one accepts no ID
+//! token, and so cannot end a flow with the scope `openid`.
+//!
+//! Not supported: ID tokens that are encrypted (JWE) or signed with the
+//! client secret (HS256), and the hybrid flow.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use jsonwebtoken::{Algorithm, Validation};
 use rand::RngCore;
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
+use tracing::warn;
 use uuid::Uuid;
 
+use crate::checks::ct_eq;
+use crate::jwks::{JwksCache, verify_with_cache};
+use crate::token::IdTokenClaims;
+
+/// How long an answer to an authorization request is waited for.
+const PENDING_TTL_MINUTES: i64 = 10;
+
+/// How far the clock of the provider may be off, in seconds.
+const LEEWAY: i64 = 60;
+
 /// PKCE code verifier (random bytes, base64url encoded, 43-128 chars per RFC 7636).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PkceVerifier(pub String);
+
+impl std::fmt::Debug for PkceVerifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PkceVerifier(..)")
+    }
+}
 
 /// PKCE code challenge = BASE64URL(SHA256(verifier)).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +64,7 @@ impl PkceVerifier {
 
     /// Verify that this verifier matches the given challenge (S256 method).
     pub fn verify_s256(&self, challenge: &PkceChallenge) -> bool {
-        self.challenge() == *challenge
+        ct_eq(self.challenge().0.as_bytes(), challenge.0.as_bytes())
     }
 }
 
@@ -141,6 +167,21 @@ pub struct PendingAuth {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
+impl PendingAuth {
+    fn is_current(&self) -> bool {
+        chrono::Utc::now() - self.created_at < chrono::Duration::minutes(PENDING_TTL_MINUTES)
+    }
+}
+
+/// The claims of an ID token beyond [`IdTokenClaims`].
+#[derive(Deserialize)]
+struct VerifiedIdToken {
+    #[serde(flatten)]
+    claims: IdTokenClaims,
+    azp: Option<String>,
+    at_hash: Option<String>,
+}
+
 /// OIDC client — manages authorization flows for the platform.
 pub struct OidcClient {
     pub issuer_url: String,
@@ -150,6 +191,8 @@ pub struct OidcClient {
     /// Pending auth flows keyed by `state`
     pending: Arc<RwLock<HashMap<String, PendingAuth>>>,
     http: reqwest::Client,
+    key_set: Option<Arc<JwksCache>>,
+    id_token_algorithm: Algorithm,
 }
 
 impl OidcClient {
@@ -165,8 +208,29 @@ impl OidcClient {
             client_secret,
             redirect_uri,
             pending: Arc::new(RwLock::new(HashMap::new())),
-            http: reqwest::Client::new(),
+            // A token endpoint does not redirect, and the request has the
+            // secrets of the client in it.
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("the TLS backend starts, as for `Client::new`"),
+            key_set: None,
+            id_token_algorithm: Algorithm::RS256,
         }
+    }
+
+    /// Sets the key set ID tokens are verified with.
+    pub fn with_key_set(mut self, key_set: Arc<JwksCache>) -> Self {
+        self.key_set = Some(key_set);
+        self
+    }
+
+    /// Sets `id_token_signed_response_alg`, the one algorithm an ID token
+    /// may have; RS256 without this. There is no key for the HMAC
+    /// algorithms.
+    pub fn with_id_token_algorithm(mut self, algorithm: Algorithm) -> Self {
+        self.id_token_algorithm = algorithm;
+        self
     }
 
     /// Begin an authorization code + PKCE flow.
@@ -182,6 +246,7 @@ impl OidcClient {
         );
         let state = req.state.clone();
         let mut pending = self.pending.write().await;
+        pending.retain(|_, auth| auth.is_current());
         pending.insert(
             state,
             PendingAuth {
@@ -194,7 +259,12 @@ impl OidcClient {
     }
 
     /// Complete authorization by exchanging code for tokens.
-    /// Validates PKCE: ensures code_verifier matches stored challenge.
+    ///
+    /// `state` has to be the one of a request made in the last ten minutes,
+    /// and is good for one answer. `code_verifier` has to match the
+    /// challenge of that request. If the request asked for `openid`, the
+    /// answer has to have an ID token, and an ID token in it has to be valid
+    /// for the `nonce` of the request.
     pub async fn complete_auth(
         &self,
         code: &str,
@@ -203,17 +273,17 @@ impl OidcClient {
         token_endpoint: &str,
     ) -> Result<OidcTokenResponse, String> {
         // Retrieve and remove pending auth
-        let pending = {
-            let mut map = self.pending.write().await;
-            map.remove(state)
-                .ok_or_else(|| format!("Unknown state: {state}"))?
-        };
+        let pending = self
+            .pending
+            .write()
+            .await
+            .remove(state)
+            .filter(PendingAuth::is_current)
+            .ok_or("Unknown or expired state")?;
 
         // Validate PKCE
-        let verifier = PkceVerifier(code_verifier.to_string());
-        let expected_challenge = &pending.request.code_challenge;
-        let actual_challenge = verifier.challenge();
-        if actual_challenge.0 != *expected_challenge {
+        let challenge = PkceChallenge(pending.request.code_challenge.clone());
+        if !PkceVerifier(code_verifier.to_string()).verify_s256(&challenge) {
             return Err("PKCE code_verifier does not match code_challenge".to_string());
         }
 
@@ -229,25 +299,140 @@ impl OidcClient {
             form.push(("client_secret", secret.clone()));
         }
 
+        let tokens = self.request_tokens(token_endpoint, &form).await?;
+        let openid = pending
+            .request
+            .scope
+            .split_whitespace()
+            .any(|scope| scope == "openid");
+        match &tokens.id_token {
+            Some(id_token) => {
+                let nonce = pending.request.nonce.as_deref();
+                self.verify_id_token(id_token, nonce, Some(&tokens.access_token))
+                    .await?;
+            }
+            None if openid => return Err("The token response has no ID token".to_string()),
+            None => {}
+        }
+        Ok(tokens)
+    }
+
+    /// Sends `form` to the token endpoint and reads the tokens.
+    async fn request_tokens(
+        &self,
+        token_endpoint: &str,
+        form: &[(&str, String)],
+    ) -> Result<OidcTokenResponse, String> {
         let resp = self
             .http
             .post(token_endpoint)
-            .form(&form)
+            .form(form)
             .send()
             .await
-            .map_err(|e| format!("Token exchange request failed: {e}"))?;
+            .map_err(|e| format!("Token request failed: {e}"))?;
 
-        if !resp.status().is_success() {
+        let status = resp.status();
+        if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            return Err(format!("Token endpoint error: {body}"));
+            warn!(%status, %body, "Token endpoint returned an error");
+            return Err(format!("Token endpoint returned {status}"));
         }
 
-        resp.json::<OidcTokenResponse>()
+        let tokens = resp
+            .json::<OidcTokenResponse>()
             .await
-            .map_err(|e| format!("Token response parse failed: {e}"))
+            .map_err(|e| format!("Token response parse failed: {e}"))?;
+        // RFC 6749 section 7.1: a token of an unknown type is not used.
+        if !tokens.token_type.eq_ignore_ascii_case("Bearer") {
+            return Err("The token type of the response is not Bearer".to_string());
+        }
+        Ok(tokens)
     }
 
-    /// Refresh tokens using a refresh_token.
+    /// Verifies an ID token (OpenID Connect Core 1.0, section 3.1.3.7):
+    ///
+    /// * the signature, with the key set and the one configured algorithm;
+    /// * `iss` is the issuer, `aud` has the client ID; with several
+    ///   audiences `azp` is there, and it is the client ID if it is there;
+    /// * the time is before `exp` and not before `nbf`, and `iat` is not in
+    ///   the future; a minute of difference is allowed;
+    /// * `sub` is not empty;
+    /// * `nonce` is the one that was sent, if one was sent;
+    /// * `at_hash`, if it is there, is the hash of `access_token`, if that
+    ///   is given (section 3.1.3.8).
+    pub async fn verify_id_token(
+        &self,
+        id_token: &str,
+        nonce: Option<&str>,
+        access_token: Option<&str>,
+    ) -> Result<IdTokenClaims, String> {
+        const REFUSED: &str = "The ID token is not valid";
+        match self.check_id_token(id_token, nonce, access_token).await {
+            Ok(claims) => Ok(claims),
+            Err(reason) => {
+                warn!(%reason, "ID token refused");
+                Err(REFUSED.to_string())
+            }
+        }
+    }
+
+    async fn check_id_token(
+        &self,
+        id_token: &str,
+        nonce: Option<&str>,
+        access_token: Option<&str>,
+    ) -> Result<IdTokenClaims, String> {
+        let key_set = self.key_set.as_ref().ok_or("no key set is configured")?;
+        if self.issuer_url.is_empty() || self.client_id.is_empty() {
+            return Err("no issuer or no client ID is configured".to_string());
+        }
+        let mut validation = Validation::new(self.id_token_algorithm);
+        validation.set_issuer(&[&self.issuer_url]);
+        validation.set_audience(&[&self.client_id]);
+        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        validation.validate_nbf = true;
+        validation.leeway = LEEWAY.unsigned_abs();
+        let VerifiedIdToken {
+            claims,
+            azp,
+            at_hash,
+        } = verify_with_cache::<VerifiedIdToken>(id_token, key_set, &validation)
+            .await?
+            .map_err(|refusal| refusal.to_string())?
+            .claims;
+
+        let several = claims.aud.as_array().is_some_and(|list| list.len() > 1);
+        match azp {
+            Some(azp) if azp != self.client_id => return Err("azp is another client".into()),
+            None if several => return Err("several audiences and no azp".into()),
+            _ => {}
+        }
+        if claims.sub.is_empty() {
+            return Err("sub is empty".into());
+        }
+        if claims.iat > chrono::Utc::now().timestamp() + LEEWAY {
+            return Err("iat is in the future".into());
+        }
+        if let Some(sent) = nonce {
+            let received = claims.nonce.as_deref().ok_or("no nonce")?;
+            if !ct_eq(sent.as_bytes(), received.as_bytes()) {
+                return Err("nonce is not the one that was sent".into());
+            }
+        }
+        if let (Some(at_hash), Some(access_token)) = (at_hash, access_token) {
+            let expected = left_half_hash(self.id_token_algorithm, access_token)
+                .ok_or("at_hash is not supported for this algorithm")?;
+            if !ct_eq(expected.as_bytes(), at_hash.as_bytes()) {
+                return Err("at_hash is not the one of the access token".into());
+            }
+        }
+        Ok(claims)
+    }
+
+    /// Refresh tokens using a refresh_token. An ID token in the answer is
+    /// verified. Its `sub` is not compared with the one of the first ID
+    /// token (OpenID Connect Core section 12.2), which this client does not
+    /// keep: [`Self::verify_id_token`] returns the claims for that.
     pub async fn refresh_tokens(
         &self,
         refresh_token: &str,
@@ -262,23 +447,28 @@ impl OidcClient {
             form.push(("client_secret", secret.clone()));
         }
 
-        let resp = self
-            .http
-            .post(token_endpoint)
-            .form(&form)
-            .send()
-            .await
-            .map_err(|e| format!("Refresh request failed: {e}"))?;
-
-        if !resp.status().is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(format!("Refresh endpoint error: {body}"));
+        let tokens = self.request_tokens(token_endpoint, &form).await?;
+        if let Some(id_token) = &tokens.id_token {
+            self.verify_id_token(id_token, None, Some(&tokens.access_token))
+                .await?;
         }
-
-        resp.json::<OidcTokenResponse>()
-            .await
-            .map_err(|e| format!("Refresh response parse failed: {e}"))
+        Ok(tokens)
     }
+}
+
+/// `at_hash`: the left half of the hash of `token`, with the hash function
+/// of the signature algorithm, in base64url.
+fn left_half_hash(algorithm: Algorithm, token: &str) -> Option<String> {
+    use ring::digest::{SHA384, SHA512};
+    let function = match algorithm {
+        Algorithm::RS256 | Algorithm::PS256 | Algorithm::ES256 => &SHA256,
+        Algorithm::RS384 | Algorithm::PS384 | Algorithm::ES384 => &SHA384,
+        Algorithm::RS512 | Algorithm::PS512 => &SHA512,
+        _ => return None,
+    };
+    let hash = digest(function, token.as_bytes());
+    let hash = hash.as_ref();
+    Some(URL_SAFE_NO_PAD.encode(&hash[..hash.len() / 2]))
 }
 
 /// Simple percent-encoding for query string building.

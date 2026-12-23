@@ -103,7 +103,8 @@ impl TokenManager {
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
-            return Err(format!("Introspection endpoint returned {status}: {body}"));
+            warn!(status = %status, "Introspection returned an error: {body}");
+            return Err(format!("Introspection endpoint returned {status}"));
         }
 
         let introspection: IntrospectionResponse = resp
@@ -174,6 +175,7 @@ impl TokenManager {
 pub struct IdTokenClaims {
     pub sub: String,
     pub iss: String,
+    #[serde(deserialize_with = "crate::claims::audience")]
     pub aud: serde_json::Value,
     pub exp: i64,
     pub iat: i64,
@@ -188,9 +190,11 @@ pub struct IdTokenClaims {
 }
 
 impl IdTokenClaims {
+    /// Whether `exp` is reached. RFC 7519 section 4.1.4: the current time
+    /// has to be before it.
     pub fn is_expired(&self) -> bool {
         let exp = DateTime::from_timestamp(self.exp, 0).unwrap_or(DateTime::<Utc>::MIN_UTC);
-        Utc::now() > exp
+        Utc::now() >= exp
     }
 }
 

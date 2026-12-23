@@ -834,12 +834,14 @@ dependencies = [
  "serde_urlencoded",
  "sha1 0.11.0",
  "sha2 0.10.9",
+ "subtle",
  "thiserror 2.0.21",
  "tokio",
  "tower",
  "tracing",
  "urlencoding",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

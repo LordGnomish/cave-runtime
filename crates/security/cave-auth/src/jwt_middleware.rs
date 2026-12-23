@@ -9,6 +9,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use jsonwebtoken::errors::{Error, ErrorKind};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -86,6 +87,35 @@ pub fn make_auth_middleware(
     }
 }
 
+/// The claims of a session token: HS256 with `secret`, not expired, not
+/// before its `nbf` (RFC 7519 section 4.1.5), and addressed to no audience,
+/// as this middleware has no name of its own to compare one with (section
+/// 4.1.3). Critical header parameters are refused, since none is understood
+/// (RFC 7515 section 4.1.11), and so is every token while the secret is
+/// empty.
+fn read_session(token: &str, secret: &str) -> Result<JwtClaims, Error> {
+    if secret.is_empty() {
+        return Err(ErrorKind::InvalidKeyFormat.into());
+    }
+    let key = DecodingKey::from_secret(secret.as_bytes());
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.validate_exp = true;
+    validation.validate_nbf = true;
+    // `exp` is a field of the claims, so it is required by its type.
+    validation.required_spec_claims.clear();
+
+    let session = decode::<JwtClaims>(token, &key, &validation)?;
+    if session.header.crit.is_some() {
+        return Err(ErrorKind::InvalidToken.into());
+    }
+    // `Validation` passes over an audience it cannot read.
+    let all = decode::<serde_json::Value>(token, &key, &validation)?;
+    if all.claims.get("aud").is_some_and(|aud| !aud.is_null()) {
+        return Err(ErrorKind::InvalidAudience.into());
+    }
+    Ok(session.claims)
+}
+
 /// Inner auth middleware logic.
 pub async fn auth_middleware_inner(
     state: Arc<AuthState>,
@@ -105,12 +135,8 @@ pub async fn auth_middleware_inner(
         // means no claims, which is the dev `?tenant_id=...`
         // shortcut path.
         if let Some(token) = extract_bearer_token(&req).or_else(|| extract_session_cookie(&req)) {
-            let key = DecodingKey::from_secret(state.jwt_secret.as_bytes());
-            let mut v = Validation::new(Algorithm::HS256);
-            v.validate_exp = true;
-            v.required_spec_claims.clear();
-            if let Ok(t) = decode::<JwtClaims>(&token, &key, &v) {
-                req.extensions_mut().insert(t.claims);
+            if let Ok(claims) = read_session(&token, &state.jwt_secret) {
+                req.extensions_mut().insert(claims);
             }
         }
         return next.run(req).await;
@@ -140,15 +166,8 @@ pub async fn auth_middleware_inner(
         }
     };
 
-    let key = DecodingKey::from_secret(state.jwt_secret.as_bytes());
-    let mut validation = Validation::new(Algorithm::HS256);
-    validation.validate_exp = true;
-    // Don't require specific claims beyond what we decode
-    validation.required_spec_claims.clear();
-
-    match decode::<JwtClaims>(&token, &key, &validation) {
-        Ok(token_data) => {
-            let claims = token_data.claims;
+    match read_session(&token, &state.jwt_secret) {
+        Ok(claims) => {
             debug!(sub = %claims.sub, email = %claims.email, roles = ?claims.roles, "Token validated");
             req.extensions_mut().insert(claims);
             next.run(req).await

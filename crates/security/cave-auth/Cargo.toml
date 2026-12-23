@@ -35,6 +35,9 @@ quick-xml = "0.41"
 flate2    = "1.0"
 # Keytab (big-endian binary) parsing — keycloak federation/kerberos port (src/kerberos/)
 byteorder = { workspace = true }
+# Comparison of secrets in constant time (`checks`), and clearing them.
+subtle    = "2"
+zeroize   = "1"
 # WebAuthn / FIDO2 — webauthn4j + Keycloak `webauthn` port (src/webauthn/)
 ciborium      = "0.2"
 bitflags      = "2"
