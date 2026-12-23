@@ -643,6 +643,36 @@ async fn what_cannot_be_kept_is_refused_and_not_left_out() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn names_that_would_lead_elsewhere_are_refused() {
+    let a = json!({"name": "a", "image": "example.org/app:v1"});
+    for spec in [
+        json!({"containers": [{"name": "../../x", "image": "example.org/app:v1"}]}),
+        json!({"containers": [a], "initContainers": [{"name": "/x", "image": "i"}]}),
+        json!({"containers": [a], "volumes": [{"name": "..", "emptyDir": {}}]}),
+        json!({"containers": [a, a]}),
+        json!({"containers": []}),
+    ] {
+        let scene = Scene::new();
+        let pod = scene.give(spec).await;
+        let failed = |s: &Scene| s.status()["phase"] == "Failed";
+        scene.until("it is refused", failed).await;
+        assert_eq!(scene.status()["reason"], "InvalidPod");
+        assert_eq!(scene.engine.log(), Vec::<String>::new());
+        scene.delete(&pod, 1).await;
+        scene.until_gone().await;
+    }
+    // The name of the pod itself becomes the name of a folder.
+    let scene = Scene::new();
+    let mut pod = scene.give(one()).await;
+    scene.until_running().await;
+    pod.metadata.uid = Some("u-2".into());
+    pod.metadata.namespace = Some("../shop".into());
+    scene.pods.update(pod).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(scene.engine.running(), ["a"]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_pod_without_an_address_waits_for_one() {
     let scene = Scene::new();
     *scene.network.failures.lock().unwrap() = 3;

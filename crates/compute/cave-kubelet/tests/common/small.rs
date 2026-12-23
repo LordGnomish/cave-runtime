@@ -88,6 +88,17 @@ impl Small {
         self.inner.lock().unwrap().objects.get(path).cloned()
     }
 
+    /// The objects of a collection.
+    pub fn all(&self, collection: &str) -> Vec<Value> {
+        let inner = self.inner.lock().unwrap();
+        let start = format!("{collection}/");
+        let objects = inner
+            .objects
+            .iter()
+            .filter(|(key, _)| key.starts_with(&start));
+        objects.map(|(_, object)| object.clone()).collect()
+    }
+
     pub fn calls(&self) -> Vec<(String, String)> {
         self.inner.lock().unwrap().calls.clone()
     }

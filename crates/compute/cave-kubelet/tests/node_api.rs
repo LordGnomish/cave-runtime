@@ -248,3 +248,52 @@ fn the_conditions_follow_from_what_was_measured() {
     );
     assert_eq!(changed(|h| h.runtime = Err("no".into())), ["Ready"]);
 }
+
+#[tokio::test]
+async fn the_same_event_again_is_counted_and_not_written_again() {
+    let small = Small::start().await;
+    let cluster = ApiCluster::new(small.client(), "n1");
+    let mut of = pod("n1");
+    of["metadata"]["uid"] = json!("u-1");
+    let of = serde_json::from_value(of).unwrap();
+    for _ in 0..3 {
+        cluster.event(&of, true, "BackOff", "it waits").await;
+    }
+    cluster.event(&of, false, "Pulled", "it is there").await;
+    let events = || -> Vec<Value> {
+        let made = small.calls().into_iter();
+        let made = made.filter(|(method, _)| method == "PATCH" || method == "POST");
+        assert!(made.clone().all(|(_, path)| path.starts_with(EVENTS)));
+        small.all(EVENTS)
+    };
+    let there = events();
+    assert_eq!(there.len(), 2);
+    let paused = there
+        .iter()
+        .find(|event| event["reason"] == "BackOff")
+        .unwrap();
+    assert_eq!(
+        (&paused["count"], &paused["type"]),
+        (&json!(3), &json!("Warning"))
+    );
+    assert_eq!(paused["message"], "it waits");
+    assert_eq!(
+        paused["source"],
+        json!({"component": "kubelet", "host": "n1"})
+    );
+    let about = &paused["involvedObject"];
+    assert_eq!(
+        (&about["kind"], &about["uid"]),
+        (&json!("Pod"), &json!("u-1"))
+    );
+    assert!(paused["firstTimestamp"].is_string() && paused["lastTimestamp"].is_string());
+    // One pod does not fill the store, whatever goes wrong with it.
+    for n in 0..100 {
+        cluster
+            .event(&of, true, "Failed", &format!("the try {n}"))
+            .await;
+    }
+    assert_eq!(events().len(), 25);
+}
+
+const EVENTS: &str = "/api/v1/namespaces/shop/events";
