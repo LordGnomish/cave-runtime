@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `/account/password` says to whoever has the password of the first start why
+  they need another one.
 - Whoever has the roles `tenant_admin` and `platform_admin` gets the pages of
   the platform, in whatever order the roles are.
 - `/admin/people` shows the people of the server. `/account/password` and
