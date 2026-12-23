@@ -192,7 +192,7 @@ async fn stored_refresh_token_is_accepted_up_to_the_session_lookup() {
     let service = service().await;
     assert_eq!(
         service
-            .refresh_grant(REALM, fixtures::realm_refresh())
+            .refresh_grant(REALM, "fixture-client", fixtures::realm_refresh())
             .await
             .expect_err("the session of the stored token is not in this service"),
         "session_not_found"
@@ -213,7 +213,7 @@ async fn refresh_tokens_that_are_not_accepted() {
     for token in refused {
         assert_eq!(
             service
-                .refresh_grant(REALM, token)
+                .refresh_grant(REALM, "fixture-client", token)
                 .await
                 .expect_err("not a refresh token of this service"),
             "invalid_refresh_token",
@@ -247,7 +247,7 @@ async fn issued_tokens_are_read_back_and_refreshed() {
     assert!(service.introspect(REALM, &issued.access_token).await.active);
 
     let renewed = service
-        .refresh_grant(REALM, &refresh)
+        .refresh_grant(REALM, "fixture-client", &refresh)
         .await
         .expect("the issued refresh token is accepted");
     let renewed_claims = KeycloakTokenService::decode_access_token(&renewed.access_token)
@@ -258,7 +258,7 @@ async fn issued_tokens_are_read_back_and_refreshed() {
     // The session moved on with the renewal.
     assert_eq!(
         service
-            .refresh_grant(REALM, &refresh)
+            .refresh_grant(REALM, "fixture-client", &refresh)
             .await
             .expect_err("the first refresh token was used"),
         "session_not_found"
@@ -277,7 +277,11 @@ async fn tokens_with_a_numeric_header_parameter_are_not_read() {
     let service = service().await;
     assert_eq!(
         service
-            .refresh_grant(REALM, fixtures::realm_refresh_header_extra_number())
+            .refresh_grant(
+                REALM,
+                "fixture-client",
+                fixtures::realm_refresh_header_extra_number()
+            )
             .await
             .expect_err("not a refresh token this service reads"),
         "invalid_refresh_token"

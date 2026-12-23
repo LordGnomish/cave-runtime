@@ -7,17 +7,19 @@
 //! - `POST /realms/{realm}/protocol/openid-connect/ext/ciba/auth` — initiate
 //!   the backchannel auth request (returns `auth_req_id`).
 //! - `POST /realms/{realm}/protocol/openid-connect/ext/ciba/approve` —
-//!   approve a pending request (server-side test/admin handler).
+//!   approve or deny a pending request. The user of the request signs in
+//!   for it.
 //! - `POST /realms/{realm}/protocol/openid-connect/token/ciba` — poll for
 //!   token via `grant_type=urn:openid:params:grant-type:ciba`.
 //!
 //! Compared to the device flow CIBA carries an explicit subject hint
-//! (`login_hint` or `id_token_hint`) instead of issuing a user_code.
+//! (`login_hint`) instead of issuing a user_code. Not supported, and refused:
+//! `id_token_hint` and `login_hint_token`, and signed requests.
 
 use axum::{
     Json, Router,
     extract::{Form, Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
     routing::post,
 };
@@ -25,7 +27,7 @@ use chrono::Utc;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{CibaRequest, CibaStatus, OAuthEndpointsState};
+use super::{CibaRequest, CibaStatus, OAuthEndpointsState, client_auth::authenticate};
 
 const CIBA_TTL: i64 = 600;
 const DEFAULT_INTERVAL: i64 = 5;
@@ -33,8 +35,9 @@ const DEFAULT_INTERVAL: i64 = 5;
 #[derive(Debug, Deserialize)]
 pub struct CibaInitForm {
     pub client_id: String,
+    pub client_secret: Option<String>,
     pub scope: Option<String>,
-    /// One of `login_hint` / `id_token_hint` / `login_hint_token` must be present.
+    /// The user name. The other two hints are refused.
     pub login_hint: Option<String>,
     pub id_token_hint: Option<String>,
     pub login_hint_token: Option<String>,
@@ -44,46 +47,60 @@ pub struct CibaInitForm {
 pub async fn ciba_auth(
     State(state): State<OAuthEndpointsState>,
     Path(realm): Path<String>,
+    headers: HeaderMap,
     Form(form): Form<CibaInitForm>,
 ) -> impl IntoResponse {
-    if state.realms.get(&realm).await.is_none() {
+    if !state.has_realm(&realm).await {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error":"invalid_request"})),
         )
             .into_response();
     }
-    if state
-        .clients
-        .get_by_client_id(&realm, &form.client_id)
-        .await
-        .is_none()
-    {
+    let client_id = Some(form.client_id.as_str());
+    let secret = form.client_secret.as_deref();
+    let client = match authenticate(&state.clients, &realm, &headers, client_id, secret).await {
+        Ok(client) => client,
+        Err(refused) => return refused.into_response(),
+    };
+    // CIBA Core section 4: a client of this grant is a confidential one.
+    if client.public_client {
         return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error":"invalid_client"})),
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"unauthorized_client"})),
         )
             .into_response();
     }
-    if form.login_hint.is_none() && form.id_token_hint.is_none() && form.login_hint_token.is_none()
-    {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"missing_user_code","error_description":"one of login_hint / id_token_hint / login_hint_token required"}))).into_response();
+    if form.id_token_hint.is_some() || form.login_hint_token.is_some() {
+        // Nothing here verifies the token in such a hint.
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "invalid_request",
+                "error_description": "login_hint is the one hint that is supported",
+            })),
+        )
+            .into_response();
     }
+    let Some(hint) = form.login_hint.as_deref() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "missing_user_code", "error_description": "login_hint required",
+            })),
+        )
+            .into_response();
+    };
     // Resolve user from login_hint.
-    let user_sub = if let Some(hint) = form.login_hint.as_deref() {
-        match state.users.get_by_username(&realm, hint).await {
-            Some(u) => u.id.to_string(),
-            None => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error":"unknown_user_id"})),
-                )
-                    .into_response();
-            }
+    let user_sub = match state.users.get_by_username(&realm, hint).await {
+        Some(user) if user.enabled => user.id.to_string(),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error":"unknown_user_id"})),
+            )
+                .into_response();
         }
-    } else {
-        // For id_token_hint / login_hint_token we'd decode JWT; MVP treats hints as opaque.
-        String::new()
     };
 
     let auth_req_id = Uuid::new_v4().to_string();
@@ -118,6 +135,11 @@ pub async fn ciba_auth(
 pub struct CibaApproveForm {
     pub auth_req_id: String,
     pub approve: Option<bool>,
+    /// The user the request is about signs in to answer it.
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
 }
 
 pub async fn ciba_approve(
@@ -125,7 +147,7 @@ pub async fn ciba_approve(
     Path(realm): Path<String>,
     Form(form): Form<CibaApproveForm>,
 ) -> impl IntoResponse {
-    let mut req = match state.ciba.get(&form.auth_req_id).await {
+    let req = match state.ciba.get(&form.auth_req_id).await {
         Some(r) => r,
         None => {
             return (
@@ -142,12 +164,23 @@ pub async fn ciba_approve(
         )
             .into_response();
     }
-    req.status = if form.approve.unwrap_or(true) {
-        CibaStatus::Approved
-    } else {
-        CibaStatus::Denied
-    };
-    state.ciba.update(req).await;
+    let user = state.sign_in(&realm, &form.username, &form.password).await;
+    if !user.is_some_and(|user| user.id.to_string() == req.user_sub) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error":"invalid_credentials"})),
+        )
+            .into_response();
+    }
+    let approved = form.approve.unwrap_or(true);
+    let now = Utc::now().timestamp();
+    if !state.ciba.answer(&form.auth_req_id, approved, now).await {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"expired_token"})),
+        )
+            .into_response();
+    }
     (StatusCode::OK, Json(serde_json::json!({"status":"ok"}))).into_response()
 }
 
@@ -156,11 +189,13 @@ pub struct CibaTokenForm {
     pub grant_type: String,
     pub auth_req_id: String,
     pub client_id: String,
+    pub client_secret: Option<String>,
 }
 
 pub async fn ciba_token(
     State(state): State<OAuthEndpointsState>,
     Path(realm): Path<String>,
+    headers: HeaderMap,
     Form(form): Form<CibaTokenForm>,
 ) -> impl IntoResponse {
     if form.grant_type != "urn:openid:params:grant-type:ciba" {
@@ -170,69 +205,31 @@ pub async fn ciba_token(
         )
             .into_response();
     }
-    let mut req = match state.ciba.get(&form.auth_req_id).await {
-        Some(r) => r,
-        None => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error":"invalid_grant"})),
-            )
-                .into_response();
-        }
-    };
-    if req.realm != realm || req.client_id != form.client_id {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"invalid_grant"})),
-        )
-            .into_response();
+    let client_id = Some(form.client_id.as_str());
+    let secret = form.client_secret.as_deref();
+    if let Err(refused) = authenticate(&state.clients, &realm, &headers, client_id, secret).await {
+        return refused.into_response();
     }
     let now = Utc::now().timestamp();
-    if now > req.exp_unix {
-        req.status = CibaStatus::Expired;
-        state.ciba.update(req).await;
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"expired_token"})),
-        )
-            .into_response();
-    }
-    if req.last_poll_unix > 0 && (now - req.last_poll_unix) < req.interval {
-        req.last_poll_unix = now;
-        state.ciba.update(req).await;
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"slow_down"})),
-        )
-            .into_response();
-    }
-    req.last_poll_unix = now;
-    state.ciba.update(req.clone()).await;
-    match req.status {
-        CibaStatus::Pending => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"authorization_pending"})),
-        )
-            .into_response(),
-        CibaStatus::Denied => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"access_denied"})),
-        )
-            .into_response(),
-        CibaStatus::Expired => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"expired_token"})),
-        )
-            .into_response(),
-        CibaStatus::Approved => {
+    let polled = state
+        .ciba
+        .poll(&realm, &form.client_id, &form.auth_req_id, now)
+        .await;
+    match polled {
+        Ok(request) => {
             let body = serde_json::json!({
-                "access_token": format!("ciba.{}.{}", req.auth_req_id, req.user_sub),
+                "access_token": format!("ciba.{}.{}", request.auth_req_id, request.user_sub),
                 "token_type": "Bearer",
                 "expires_in": 300,
-                "scope": req.scope,
+                "scope": request.scope,
             });
             (StatusCode::OK, Json(body)).into_response()
         }
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
     }
 }
 
@@ -321,6 +318,11 @@ mod tests {
         (app, state)
     }
 
+    async fn carol(state: &OAuthEndpointsState) -> String {
+        let user = state.users.get_by_username("r", "carol").await.unwrap();
+        user.id.to_string()
+    }
+
     async fn body(resp: axum::response::Response) -> Value {
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
@@ -338,7 +340,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/r/protocol/openid-connect/ext/ciba/auth")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from("client_id=back&login_hint=carol&scope=openid"))
+                    .body(Body::from(
+                        "client_id=back&client_secret=s&login_hint=carol&scope=openid",
+                    ))
                     .unwrap(),
             )
             .await
@@ -358,7 +362,7 @@ mod tests {
                     .method("POST")
                     .uri("/realms/r/protocol/openid-connect/ext/ciba/auth")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from("client_id=back&scope=openid"))
+                    .body(Body::from("client_id=back&client_secret=s&scope=openid"))
                     .unwrap(),
             )
             .await
@@ -377,7 +381,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/r/protocol/openid-connect/ext/ciba/auth")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from("client_id=back&login_hint=ghost"))
+                    .body(Body::from(
+                        "client_id=back&client_secret=s&login_hint=ghost",
+                    ))
                     .unwrap(),
             )
             .await
@@ -406,7 +412,7 @@ mod tests {
         let app = router(state);
         let resp = app.oneshot(Request::builder().method("POST").uri("/realms/r/protocol/openid-connect/token/ciba")
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq1&client_id=back")).unwrap()).await.unwrap();
+            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq1&client_id=back&client_secret=s")).unwrap()).await.unwrap();
         assert_eq!(body(resp).await["error"], "authorization_pending");
     }
 
@@ -420,7 +426,7 @@ mod tests {
                 auth_req_id: "rq2".into(),
                 realm: "r".into(),
                 client_id: "back".into(),
-                user_sub: "user-sub-2".into(),
+                user_sub: carol(&state).await,
                 scope: "openid".into(),
                 exp_unix: Utc::now().timestamp() + 600,
                 interval: 0,
@@ -437,7 +443,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/r/protocol/openid-connect/ext/ciba/approve")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from("auth_req_id=rq2&approve=true"))
+                    .body(Body::from(
+                        "auth_req_id=rq2&approve=true&username=carol&password=pw",
+                    ))
                     .unwrap(),
             )
             .await
@@ -445,7 +453,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let resp = app.oneshot(Request::builder().method("POST").uri("/realms/r/protocol/openid-connect/token/ciba")
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq2&client_id=back")).unwrap()).await.unwrap();
+            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq2&client_id=back&client_secret=s")).unwrap()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let b = body(resp).await;
         assert!(b["access_token"].as_str().unwrap().starts_with("ciba.rq2."));
@@ -461,7 +469,7 @@ mod tests {
                 auth_req_id: "rq3".into(),
                 realm: "r".into(),
                 client_id: "back".into(),
-                user_sub: "s".into(),
+                user_sub: carol(&state).await,
                 scope: "openid".into(),
                 exp_unix: Utc::now().timestamp() + 600,
                 interval: 0,
@@ -477,7 +485,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/r/protocol/openid-connect/ext/ciba/approve")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from("auth_req_id=rq3&approve=false"))
+                    .body(Body::from(
+                        "auth_req_id=rq3&approve=false&username=carol&password=pw",
+                    ))
                     .unwrap(),
             )
             .await
@@ -485,7 +495,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let resp = app.oneshot(Request::builder().method("POST").uri("/realms/r/protocol/openid-connect/token/ciba")
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq3&client_id=back")).unwrap()).await.unwrap();
+            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq3&client_id=back&client_secret=s")).unwrap()).await.unwrap();
         assert_eq!(body(resp).await["error"], "access_denied");
     }
 
@@ -510,7 +520,7 @@ mod tests {
         let app = router(state);
         let resp = app.oneshot(Request::builder().method("POST").uri("/realms/r/protocol/openid-connect/token/ciba")
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq4&client_id=back")).unwrap()).await.unwrap();
+            .body(Body::from("grant_type=urn:openid:params:grant-type:ciba&auth_req_id=rq4&client_id=back&client_secret=s")).unwrap()).await.unwrap();
         assert_eq!(body(resp).await["error"], "expired_token");
     }
 }

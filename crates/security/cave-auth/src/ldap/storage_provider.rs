@@ -152,6 +152,11 @@ impl LdapStorageProvider {
         &self,
         transport: &mut T,
     ) -> Result<super::ResultCode, LdapError> {
+        // RFC 4513 section 5.1.2: a server answers a name without a password
+        // with success, and has authenticated nobody.
+        if self.config.bind_password.is_empty() && !self.config.bind_dn.is_empty() {
+            return Err(LdapError::BindFailed("no bind password is set".into()));
+        }
         let conn = super::connection::LdapConnection::new();
         let frame = conn.encode_bind_request(
             &self.config.bind_dn,
@@ -430,7 +435,7 @@ mod tests {
         let bind_ok = vec![
             0x30, 0x0c, 0x02, 0x01, 0x01, 0x61, 0x07, 0x0a, 0x01, 0x00, 0x04, 0x00, 0x04, 0x00,
         ];
-        let provider = LdapStorageProvider::new(
+        let mut provider = LdapStorageProvider::new(
             LdapStorageConfig::openldap_default("dc=example,dc=com"),
             seed_directory(),
         );
@@ -438,6 +443,7 @@ mod tests {
             response: bind_ok,
             last_request: Vec::new(),
         };
+        provider.config.bind_password = "password".into();
         let rc = provider.bind(&mut transport).unwrap();
         assert_eq!(rc, ResultCode::Success);
         // request must carry the bind DN
