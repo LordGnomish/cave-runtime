@@ -1,0 +1,772 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! The PEM forms of the ECDSA keys of `saml::signing_ecdsa`: the
+//! `SubjectPublicKeyInfo` of `EcdsaVerifyingKey` and the `PrivateKeyInfo`
+//! of `EcdsaSigningKey`, for the keys of RFC 6979 Appendix A.2 on P-256,
+//! P-384 and P-521.
+
+use cave_auth::saml::SamlError;
+use cave_auth::saml::signing_ecdsa::{EcdsaCurve, EcdsaSigningKey, EcdsaVerifyingKey};
+
+use crate::encode::{
+    BIT_STRING, CONTEXT_0, EC_PUBLIC_KEY, INTEGER, NULL, OBJECT_IDENTIFIER, OCTET_STRING, PRIVATE,
+    PUBLIC, SEQUENCE, SET, algorithm, attributes_field, changed, compressed, der, ec_private_key,
+    integer, minus, named_curve, outer_public_key_field, parameters_field, pem, pem_with_width,
+    plus_one, private_der, private_key_info, public_der, public_key_field, spki, uncompressed,
+};
+use crate::vectors::{CURVES, Curve};
+use crate::{ACCEPTED, Case, assert_cases, bytes, verdict};
+
+/// `rsaEncryption` (RFC 8017 Appendix C).
+const RSA: &str = "2a864886f70d010101";
+
+/// The name a curve has in the messages of the crate.
+fn name(curve: &Curve) -> &'static str {
+    match curve.curve {
+        EcdsaCurve::P256 => "p256",
+        EcdsaCurve::P384 => "p384",
+        EcdsaCurve::P521 => "p521",
+    }
+}
+
+/// The object identifier of a curve as text (RFC 5480 section 2.1.1.1).
+fn curve_oid(curve: &Curve) -> &'static str {
+    match curve.curve {
+        EcdsaCurve::P256 => "1.2.840.10045.3.1.7",
+        EcdsaCurve::P384 => "1.3.132.0.34",
+        EcdsaCurve::P521 => "1.3.132.0.35",
+    }
+}
+
+/// The verdict of a public key that is refused for `reason`.
+fn public_refused(curve: &Curve, reason: &str) -> String {
+    let message = format!("{} spki parse: {reason}", name(curve));
+    format!("{:?}", SamlError::InvalidSignature(message))
+}
+
+/// The verdict of a private key that is refused for `reason`.
+fn private_refused(curve: &Curve, reason: &str) -> String {
+    let message = format!("{} from_pkcs8_pem: {reason}", name(curve));
+    format!("{:?}", SamlError::InvalidSignature(message))
+}
+
+fn read_public(curve: &Curve, text: &str) -> String {
+    verdict(EcdsaVerifyingKey::from_public_key_pem(text, curve.curve))
+}
+
+fn read_private(curve: &Curve, text: &str) -> String {
+    verdict(EcdsaSigningKey::from_pkcs8_pem(text, curve.curve))
+}
+
+/// The curve after this one, the first one after the last.
+fn next(curve: &Curve) -> &'static Curve {
+    let at = CURVES
+        .iter()
+        .position(|other| other.curve == curve.curve)
+        .expect("one of the curves");
+    CURVES[(at + 1) % CURVES.len()]
+}
+
+/// The key of the RFC as a point in the uncompressed form.
+fn point(curve: &Curve) -> Vec<u8> {
+    uncompressed(&bytes(curve.x), &bytes(curve.y))
+}
+
+/// `SpecifiedECDomain` (SEC 1 section C.2) in the place of the name of the
+/// curve: version, field, coefficients, generator, order. The generator is
+/// the key of the RFC here; the structure is refused for being one.
+fn explicit_parameters(curve: &Curve) -> Vec<u8> {
+    let length = curve.curve.scalar_len();
+    let prime = bytes(curve.prime);
+    let three = [vec![0; length - 1], vec![3]].concat();
+    let one = plus_one(&vec![0; length]);
+    let field = [
+        der(OBJECT_IDENTIFIER, &bytes("2a8648ce3d0101")),
+        integer(&prime),
+    ]
+    .concat();
+    let coefficients = [
+        der(OCTET_STRING, &minus(&prime, &three)),
+        der(OCTET_STRING, &one),
+    ]
+    .concat();
+    let generator = compressed(&bytes(curve.x), &bytes(curve.y));
+    let fields = [
+        integer(&[1]),
+        der(SEQUENCE, &field),
+        der(SEQUENCE, &coefficients),
+        der(OCTET_STRING, &generator),
+        integer(&bytes(curve.order)),
+    ]
+    .concat();
+    der(SEQUENCE, &fields)
+}
+
+#[test]
+fn a_public_key_is_written_as_it_was_read() {
+    for curve in CURVES {
+        let text = pem(PUBLIC, &public_der(curve));
+        let key = EcdsaVerifyingKey::from_public_key_pem(&text, curve.curve).expect("a key");
+        assert_eq!(key.curve(), curve.curve);
+        assert_eq!(key.to_public_key_pem().expect("a PEM text"), text);
+    }
+}
+
+#[test]
+fn a_private_key_is_written_as_it_was_read() {
+    // Version 0, the public key inside, no parameters in the ECPrivateKey.
+    for curve in CURVES {
+        let text = pem(PRIVATE, &private_der(curve));
+        let key = EcdsaSigningKey::from_pkcs8_pem(&text, curve.curve).expect("a key");
+        assert_eq!(key.curve(), curve.curve);
+        assert_eq!(key.to_pkcs8_pem().expect("a PEM text"), text);
+    }
+}
+
+#[test]
+fn other_texts_of_the_same_public_key_are_read_too() {
+    for curve in CURVES {
+        let written = pem(PUBLIC, &public_der(curve));
+        let in_compressed_form = spki(
+            &named_curve(curve.oid),
+            &compressed(&bytes(curve.x), &bytes(curve.y)),
+        );
+        for (tried, text) in [
+            ("compressed form", pem(PUBLIC, &in_compressed_form)),
+            ("lines ended by CR LF", written.replace('\n', "\r\n")),
+            ("no line ending at the end", written.trim_end().to_string()),
+            (
+                "text in front",
+                format!("Public-Key of the example\n{written}"),
+            ),
+            ("an empty line in front", format!("\n{written}")),
+        ] {
+            let key = EcdsaVerifyingKey::from_public_key_pem(&text, curve.curve);
+            assert_eq!(verdict(key.as_ref()), ACCEPTED, "{tried}");
+            let key = key.unwrap_or_else(|_| unreachable!("accepted"));
+            assert_eq!(
+                key.to_public_key_pem().expect("a PEM text"),
+                written,
+                "{tried}"
+            );
+        }
+    }
+}
+
+#[test]
+fn another_text_around_a_public_key_is_refused() {
+    let mut cases = Vec::new();
+    for curve in CURVES {
+        let public = public_der(curve);
+        let written = pem(PUBLIC, &public);
+        let first_line = "-----BEGIN PUBLIC KEY-----\n";
+        let body = &written[first_line.len()..];
+        for (tried, text, reason) in [
+            (
+                "nothing",
+                String::new(),
+                "ASN.1 error: PEM error: PEM preamble contains invalid data (NUL byte)",
+            ),
+            (
+                "text behind",
+                format!("{written}behind\n"),
+                "ASN.1 error: PEM error: PEM error in pre-encapsulation boundary",
+            ),
+            (
+                "an empty line behind",
+                format!("{written}\n"),
+                "ASN.1 error: PEM error: PEM error in pre-encapsulation boundary",
+            ),
+            (
+                "no first line",
+                body.to_string(),
+                "ASN.1 error: PEM error: PEM preamble contains invalid data (NUL byte)",
+            ),
+            (
+                "no last line",
+                written[..written.len() - 25].to_string(),
+                "ASN.1 error: PEM error: PEM error in pre-encapsulation boundary",
+            ),
+            (
+                "label CERTIFICATE",
+                pem("CERTIFICATE", &public),
+                "ASN.1 error: PEM error: unexpected PEM type label: expecting \"PUBLIC KEY\"",
+            ),
+            (
+                "label EC PUBLIC KEY",
+                pem("EC PUBLIC KEY", &public),
+                "ASN.1 error: PEM error: unexpected PEM type label: expecting \"PUBLIC KEY\"",
+            ),
+            (
+                "label PRIVATE KEY",
+                pem(PRIVATE, &public),
+                "ASN.1 error: PEM error: unexpected PEM type label: expecting \"PUBLIC KEY\"",
+            ),
+            (
+                "label in small letters",
+                pem("public key", &public),
+                "ASN.1 error: PEM error: unexpected PEM type label: expecting \"PUBLIC KEY\"",
+            ),
+            (
+                "another label in the last line",
+                written.replace("END PUBLIC", "END OTHER"),
+                "ASN.1 error: PEM error: PEM error in post-encapsulation boundary",
+            ),
+            (
+                "lines of 76",
+                pem_with_width(PUBLIC, &public, 76),
+                "ASN.1 error: PEM error: PEM Base64 error: invalid Base64 encoding",
+            ),
+            (
+                "lines of 48",
+                pem_with_width(PUBLIC, &public, 48),
+                "ASN.1 error: PEM error: PEM Base64 error: invalid Base64 encoding",
+            ),
+            (
+                "a header",
+                format!("{first_line}Name: value\n\n{body}"),
+                "ASN.1 error: PEM error: PEM headers disallowed by RFC7468",
+            ),
+            (
+                "a space at the end of the first line of the body",
+                format!("{first_line}{} \n{}", &body[..64], &body[65..]),
+                "ASN.1 error: PEM error: PEM Base64 error: invalid Base64 encoding",
+            ),
+        ] {
+            cases.push(Case::new(
+                format!("{:?}: {tried}", curve.curve),
+                read_public(curve, &text),
+                public_refused(curve, reason),
+            ));
+        }
+    }
+    assert_cases(&cases);
+}
+
+#[test]
+fn another_structure_than_the_one_of_a_public_key_is_refused() {
+    let trailing = |decoded: usize, remaining: usize| {
+        format!(
+            "ASN.1 error: trailing data at end of DER message: decoded {decoded} bytes, \
+             {remaining} bytes remaining at DER byte {decoded}"
+        )
+    };
+    let incomplete = |expected: usize, at: usize| {
+        format!(
+            "ASN.1 error: ASN.1 DER message is incomplete: expected {expected}, \
+             actual {} at DER byte {at}",
+            expected - 1
+        )
+    };
+    let unknown = |oid: &str| format!("unknown/unsupported algorithm OID: {oid}");
+    let mut cases = Vec::new();
+    for curve in CURVES {
+        let point = point(curve);
+        let public = public_der(curve);
+        let named = named_curve(curve.oid);
+        let key = der(BIT_STRING, &[&[0], &point[..]].concat());
+        let other = next(curve);
+        let refused: Vec<(&str, Vec<u8>, String)> = vec![
+            (
+                "no octets",
+                Vec::new(),
+                "ASN.1 error: PEM error: PEM error in post-encapsulation boundary".into(),
+            ),
+            (
+                "one octet behind",
+                [&public[..], &[0]].concat(),
+                trailing(public.len(), 1),
+            ),
+            (
+                "without the last octet",
+                public[..public.len() - 1].to_vec(),
+                incomplete(public.len(), 0),
+            ),
+            (
+                "a third field",
+                der(SEQUENCE, &[&named[..], &key, &der(NULL, &[])].concat()),
+                trailing(named.len() + key.len(), 2),
+            ),
+            (
+                "no key",
+                der(SEQUENCE, &named),
+                incomplete(named.len() + 3, named.len() + 2),
+            ),
+            (
+                "a SET",
+                der(SET, &[&named[..], &key].concat()),
+                "ASN.1 error: unexpected ASN.1 DER tag: expected SEQUENCE, got SET".into(),
+            ),
+            (
+                "the key as OCTET STRING",
+                der(SEQUENCE, &[&named[..], &der(OCTET_STRING, &point)].concat()),
+                "ASN.1 error: unexpected ASN.1 DER tag: expected BIT STRING, got OCTET STRING"
+                    .into(),
+            ),
+            (
+                "a BIT STRING with one bit unused",
+                der(
+                    SEQUENCE,
+                    &[
+                        &named[..],
+                        &der(
+                            BIT_STRING,
+                            &[&[1], &point[..point.len() - 1], &[0]].concat(),
+                        ),
+                    ]
+                    .concat(),
+                ),
+                "ASN.1 error: malformed ASN.1 DER value for BIT STRING".into(),
+            ),
+            (
+                "the name and the key of another curve",
+                public_der(other),
+                unknown(curve_oid(curve)),
+            ),
+            (
+                "the name of another curve",
+                spki(&named_curve(other.oid), &point),
+                unknown(curve_oid(curve)),
+            ),
+            (
+                "the algorithm of an RSA key",
+                spki(&algorithm(RSA, &der(NULL, &[])), &point),
+                unknown("1.2.840.10045.2.1"),
+            ),
+            (
+                "no parameters",
+                spki(&algorithm(EC_PUBLIC_KEY, &[]), &point),
+                "AlgorithmIdentifier parameters missing".into(),
+            ),
+            (
+                "NULL as parameters",
+                spki(&algorithm(EC_PUBLIC_KEY, &der(NULL, &[])), &point),
+                "ASN.1 error: unexpected ASN.1 DER tag: expected OBJECT IDENTIFIER, got NULL"
+                    .into(),
+            ),
+            (
+                "explicit parameters",
+                spki(
+                    &algorithm(EC_PUBLIC_KEY, &explicit_parameters(curve)),
+                    &point,
+                ),
+                "ASN.1 error: unexpected ASN.1 DER tag: expected OBJECT IDENTIFIER, got SEQUENCE"
+                    .into(),
+            ),
+        ];
+        for (tried, der, reason) in refused {
+            cases.push(Case::new(
+                format!("{:?}: {tried}", curve.curve),
+                read_public(curve, &pem(PUBLIC, &der)),
+                public_refused(curve, &reason),
+            ));
+        }
+    }
+    assert_cases(&cases);
+}
+
+#[test]
+fn a_public_key_that_is_not_a_point_is_refused() {
+    let not_a_point = "ASN.1 error: malformed ASN.1 DER value for BIT STRING";
+    let mut cases = Vec::new();
+    for curve in CURVES {
+        let (x, y) = (bytes(curve.x), bytes(curve.y));
+        let length = curve.curve.scalar_len();
+        let last = length - 1;
+        let zero = vec![0; length];
+        let one = plus_one(&zero);
+        let prime = bytes(curve.prime);
+        let y_at_x_0 = bytes(curve.y_at_x_0);
+        let x_at_y_1 = bytes(curve.x_at_y_1);
+        let other = next(curve);
+        let read = |key: &[u8]| {
+            let der = spki(&named_curve(curve.oid), key);
+            read_public(curve, &pem(PUBLIC, &der))
+        };
+        // The two points next to the edge, in both forms.
+        for (tried, key) in [
+            ("the point with x = 0", uncompressed(&zero, &y_at_x_0)),
+            (
+                "the point with x = 0, compressed",
+                compressed(&zero, &y_at_x_0),
+            ),
+            ("the point with y = 1", uncompressed(&x_at_y_1, &one)),
+            (
+                "the point with y = 1, compressed",
+                compressed(&x_at_y_1, &one),
+            ),
+        ] {
+            cases.push(Case::new(
+                format!("{:?}: {tried}", curve.curve),
+                read(&key),
+                ACCEPTED,
+            ));
+        }
+        for (tried, key) in [
+            ("x = p for x = 0", uncompressed(&prime, &y_at_x_0)),
+            ("x = p for x = 0, compressed", compressed(&prime, &y_at_x_0)),
+            (
+                "y = p + 1 for y = 1",
+                uncompressed(&x_at_y_1, &plus_one(&prime)),
+            ),
+            ("every bit of x set", uncompressed(&vec![0xff; length], &y)),
+            ("every bit of y set", uncompressed(&x, &vec![0xff; length])),
+            (
+                "every bit of x set, compressed",
+                compressed(&vec![0xff; length], &y),
+            ),
+            (
+                "lowest bit of x changed",
+                uncompressed(&changed(&x, last), &y),
+            ),
+            (
+                "lowest bit of y changed",
+                uncompressed(&x, &changed(&y, last)),
+            ),
+            ("x = 0 and y = 0", uncompressed(&zero, &zero)),
+            (
+                "the x-coordinate of no point, compressed",
+                compressed(&bytes(curve.x_of_no_point), &y),
+            ),
+            ("the hybrid form 06", [&[0x06], &x[..], &y].concat()),
+            ("the hybrid form 07", [&[0x07], &x[..], &y].concat()),
+            ("the point at infinity, one zero octet", vec![0]),
+            (
+                "zero octets in the length of a point",
+                vec![0; 2 * length + 1],
+            ),
+            ("no octets", Vec::new()),
+            (
+                "the coordinates without the first octet",
+                [&x[..], &y].concat(),
+            ),
+            ("one octet short", uncompressed(&x, &y[..last])),
+            ("one octet long", [&uncompressed(&x, &y)[..], &[0]].concat()),
+            ("the first octet 04 and x alone", [&[0x04], &x[..]].concat()),
+            (
+                "the first octet 02 and both",
+                [&[0x02], &x[..], &y].concat(),
+            ),
+            ("a point of another curve", point(other)),
+        ] {
+            cases.push(Case::new(
+                format!("{:?}: {tried}", curve.curve),
+                read(&key),
+                public_refused(curve, not_a_point),
+            ));
+        }
+    }
+    assert_cases(&cases);
+}
+
+#[test]
+fn other_texts_of_the_same_private_key_are_read_too() {
+    for curve in CURVES {
+        let private = bytes(curve.private);
+        let named = named_curve(curve.oid);
+        let whole = private_der(curve);
+        let written = pem(PRIVATE, &whole);
+        let public = public_key_field(&point(curve));
+        let parameters = parameters_field(curve.oid);
+        let with = |fields: &[u8]| {
+            let key = ec_private_key(1, &private, fields);
+            pem(PRIVATE, &private_key_info(0, &named, &key, &[]))
+        };
+        for (tried, text) in [
+            ("without the public key", with(&[])),
+            ("with the name of the curve", with(&parameters)),
+            (
+                "with the name of the curve and the public key",
+                with(&[&parameters[..], &public].concat()),
+            ),
+            (
+                "with attributes behind the key",
+                pem(
+                    PRIVATE,
+                    &private_key_info(
+                        0,
+                        &named,
+                        &ec_private_key(1, &private, &public),
+                        &attributes_field(),
+                    ),
+                ),
+            ),
+            (
+                "version 1 with the public key behind the key",
+                pem(
+                    PRIVATE,
+                    &private_key_info(
+                        1,
+                        &named,
+                        &ec_private_key(1, &private, &[]),
+                        &outer_public_key_field(&point(curve)),
+                    ),
+                ),
+            ),
+            (
+                "version 1 with attributes and the public key behind the key",
+                pem(
+                    PRIVATE,
+                    &private_key_info(
+                        1,
+                        &named,
+                        &ec_private_key(1, &private, &public),
+                        &[attributes_field(), outer_public_key_field(&point(curve))].concat(),
+                    ),
+                ),
+            ),
+            ("lines ended by CR LF", written.replace('\n', "\r\n")),
+            ("no line ending at the end", written.trim_end().to_string()),
+            (
+                "text in front",
+                format!("The key of the example\n{written}"),
+            ),
+        ] {
+            let key = EcdsaSigningKey::from_pkcs8_pem(&text, curve.curve);
+            assert_eq!(verdict(key.as_ref()), ACCEPTED, "{tried}");
+            let key = key.unwrap_or_else(|_| unreachable!("accepted"));
+            assert_eq!(key.to_pkcs8_pem().expect("a PEM text"), written, "{tried}");
+        }
+    }
+}
+
+#[test]
+fn another_text_around_a_private_key_is_refused() {
+    let mut cases = Vec::new();
+    for curve in CURVES {
+        let private = private_der(curve);
+        let written = pem(PRIVATE, &private);
+        for (tried, text, reason) in [
+            (
+                "nothing",
+                String::new(),
+                "PKCS#8 ASN.1 error: PEM error: PEM preamble contains invalid data (NUL byte)",
+            ),
+            (
+                "text behind",
+                format!("{written}behind\n"),
+                "PKCS#8 ASN.1 error: PEM error: PEM error in pre-encapsulation boundary",
+            ),
+            (
+                "label EC PRIVATE KEY",
+                pem("EC PRIVATE KEY", &private),
+                "PKCS#8 ASN.1 error: PEM error: unexpected PEM type label: expecting \"PRIVATE KEY\"",
+            ),
+            (
+                "label ENCRYPTED PRIVATE KEY",
+                pem("ENCRYPTED PRIVATE KEY", &private),
+                "PKCS#8 ASN.1 error: PEM error: unexpected PEM type label: expecting \"PRIVATE KEY\"",
+            ),
+            (
+                "label PUBLIC KEY",
+                pem(PUBLIC, &private),
+                "PKCS#8 ASN.1 error: PEM error: unexpected PEM type label: expecting \"PRIVATE KEY\"",
+            ),
+            (
+                "another label in the last line",
+                written.replace("END PRIVATE", "END OTHER"),
+                "PKCS#8 ASN.1 error: PEM error: PEM error in post-encapsulation boundary",
+            ),
+            (
+                "lines of 76",
+                pem_with_width(PRIVATE, &private, 76),
+                "PKCS#8 ASN.1 error: PEM error: PEM Base64 error: invalid Base64 encoding",
+            ),
+        ] {
+            cases.push(Case::new(
+                format!("{:?}: {tried}", curve.curve),
+                read_private(curve, &text),
+                private_refused(curve, reason),
+            ));
+        }
+    }
+    assert_cases(&cases);
+}
+
+#[test]
+fn another_structure_than_the_one_of_a_private_key_is_refused() {
+    let trailing = |decoded: usize| {
+        format!(
+            "PKCS#8 ASN.1 error: trailing data at end of DER message: \
+             decoded {decoded} bytes, 1 bytes remaining at DER byte {decoded}"
+        )
+    };
+    let unknown = |oid: &str| format!("public key error: unknown/unsupported algorithm OID: {oid}");
+    let mut cases = Vec::new();
+    for curve in CURVES {
+        let private = bytes(curve.private);
+        let named = named_curve(curve.oid);
+        let whole = private_der(curve);
+        let public = public_key_field(&point(curve));
+        let key = ec_private_key(1, &private, &public);
+        let other = next(curve);
+        let refused: Vec<(&str, Vec<u8>, String)> = vec![
+            ("no octets", Vec::new(), "PKCS#8 ASN.1 error: PEM error: PEM error in post-encapsulation boundary".into()),
+            ("one octet behind", [&whole[..], &[0]].concat(), trailing(whole.len())),
+            (
+                "without the last octet",
+                whole[..whole.len() - 1].to_vec(),
+                format!(
+                    "PKCS#8 ASN.1 error: ASN.1 DER message is incomplete: \
+                     expected {}, actual {} at DER byte 0",
+                    whole.len(),
+                    whole.len() - 1
+                ),
+            ),
+            (
+                "the ECPrivateKey alone",
+                ec_private_key(1, &private, &[&parameters_field(curve.oid)[..], &public].concat()),
+                "PKCS#8 ASN.1 error: unexpected ASN.1 DER tag: expected SEQUENCE, got OCTET STRING at DER byte 5".into(),
+            ),
+            (
+                "version 2",
+                private_key_info(2, &named, &key, &[]),
+                "PKCS#8 ASN.1 error: malformed ASN.1 DER value for INTEGER".into(),
+            ),
+            (
+                "version 1 without a public key",
+                private_key_info(1, &named, &key, &[]),
+                format!(
+                    "PKCS#8 ASN.1 error: malformed ASN.1 DER value for \
+                     CONTEXT-SPECIFIC [1] (constructed) at DER byte {}",
+                    whole.len()
+                ),
+            ),
+            (
+                "one octet behind the ECPrivateKey",
+                private_key_info(0, &named, &[&key[..], &[0]].concat(), &[]),
+                trailing(key.len()),
+            ),
+            (
+                "ECPrivateKey of version 0",
+                private_key_info(0, &named, &ec_private_key(0, &private, &public), &[]),
+                "PKCS#8 ASN.1 error: malformed ASN.1 DER value for INTEGER".into(),
+            ),
+            (
+                "ECPrivateKey of version 2",
+                private_key_info(0, &named, &ec_private_key(2, &private, &public), &[]),
+                "PKCS#8 ASN.1 error: malformed ASN.1 DER value for INTEGER".into(),
+            ),
+            (
+                "the private key as INTEGER",
+                private_key_info(
+                    0,
+                    &named,
+                    &der(
+                        SEQUENCE,
+                        &[der(INTEGER, &[1]), integer(&private)].concat(),
+                    ),
+                    &[],
+                ),
+                "PKCS#8 ASN.1 error: unexpected ASN.1 DER tag: expected OCTET STRING, got INTEGER".into(),
+            ),
+            ("the key of another curve", private_der(other), unknown(curve_oid(curve))),
+            (
+                "the algorithm of an RSA key",
+                private_key_info(0, &algorithm(RSA, &der(NULL, &[])), &key, &[]),
+                unknown("1.2.840.10045.2.1"),
+            ),
+            (
+                "no parameters",
+                private_key_info(0, &algorithm(EC_PUBLIC_KEY, &[]), &key, &[]),
+                "public key error: AlgorithmIdentifier parameters missing".into(),
+            ),
+            (
+                "explicit parameters",
+                private_key_info(
+                    0,
+                    &algorithm(EC_PUBLIC_KEY, &explicit_parameters(curve)),
+                    &key,
+                    &[],
+                ),
+                "public key error: ASN.1 error: unexpected ASN.1 DER tag: expected OBJECT IDENTIFIER, got SEQUENCE".into(),
+            ),
+            (
+                "explicit parameters in the ECPrivateKey",
+                private_key_info(
+                    0,
+                    &named,
+                    &ec_private_key(
+                        1,
+                        &private,
+                        &der(CONTEXT_0, &explicit_parameters(curve)),
+                    ),
+                    &[],
+                ),
+                "PKCS#8 ASN.1 error: unexpected ASN.1 DER tag: expected OBJECT IDENTIFIER, got SEQUENCE".into(),
+            ),
+        ];
+        for (tried, der, reason) in refused {
+            cases.push(Case::new(
+                format!("{:?}: {tried}", curve.curve),
+                read_private(curve, &pem(PRIVATE, &der)),
+                private_refused(curve, &reason),
+            ));
+        }
+    }
+    assert_cases(&cases);
+}
+
+#[test]
+fn a_private_key_is_a_number_from_1_to_the_order_minus_1() {
+    let not_a_key = "PKCS#8 ASN.1 error: malformed ASN.1 DER value for SEQUENCE";
+    let not_its_public_key = "PKCS#8 ASN.1 error: malformed ASN.1 DER value for BIT STRING";
+    let mut cases = Vec::new();
+    for curve in CURVES {
+        let named = named_curve(curve.oid);
+        let length = curve.curve.scalar_len();
+        let order = bytes(curve.order);
+        let zero = vec![0; length];
+        let one = plus_one(&zero);
+        let read = |private: &[u8], fields: &[u8]| {
+            let key = ec_private_key(1, private, fields);
+            read_private(
+                curve,
+                &pem(PRIVATE, &private_key_info(0, &named, &key, &[])),
+            )
+        };
+        for (tried, private, expected) in [
+            ("1", one.clone(), ACCEPTED.to_string()),
+            ("n - 1", minus(&order, &one), ACCEPTED.to_string()),
+            ("0", zero, private_refused(curve, not_a_key)),
+            ("n", order.clone(), private_refused(curve, not_a_key)),
+            ("n + 1", plus_one(&order), private_refused(curve, not_a_key)),
+            (
+                "every bit set",
+                vec![0xff; length],
+                private_refused(curve, not_a_key),
+            ),
+            (
+                "a zero octet in front",
+                [&[0], &bytes(curve.private)[..]].concat(),
+                private_refused(curve, not_a_key),
+            ),
+            ("no octets", Vec::new(), private_refused(curve, not_a_key)),
+        ] {
+            cases.push(Case::new(
+                format!("{:?}: {tried}", curve.curve),
+                read(&private, &[]),
+                expected,
+            ));
+        }
+        // A public key inside has to be the one of the private key.
+        let private = bytes(curve.private);
+        let (x, y) = (bytes(curve.x), bytes(curve.y));
+        let negative = minus(&bytes(curve.prime), &y);
+        for (tried, public) in [
+            ("the public key (x, p - y)", uncompressed(&x, &negative)),
+            (
+                "a public key that is not a point",
+                uncompressed(&x, &changed(&y, length - 1)),
+            ),
+            ("the public key of another curve", point(next(curve))),
+        ] {
+            cases.push(Case::new(
+                format!("{:?}: {tried}", curve.curve),
+                read(&private, &public_key_field(&public)),
+                private_refused(curve, not_its_public_key),
+            ));
+        }
+    }
+    assert_cases(&cases);
+}
