@@ -34,7 +34,8 @@ pub use kept::{FIRST_SIGN_IN, Kind, MOST_SESSIONS, PEOPLE, Session};
 pub use rules::LEAST_CHARACTERS;
 
 use crate::jwt_middleware::JwtClaims;
-use crate::passwords::{Cost, PasswordError, PasswordRecords, Passwords};
+pub use crate::kept_file::KeptError;
+use crate::passwords::{Cost, PasswordError, PasswordRecords, Passwords, one_form};
 use crate::private_file;
 use chrono::Utc;
 use kept::{Keeper, Kept, Person};
@@ -64,15 +65,24 @@ pub enum PeopleError {
     LastAdministrator,
     #[error("the name or the password is not right")]
     Wrong,
-    #[error("cannot keep the people in {}: {reason}", .file.display())]
-    NotKept { file: PathBuf, reason: io::Error },
-    /// Whoever starts without it would have a new administrator.
-    #[error("the file with the people, {}, {reason}", .file.display())]
-    Refused { file: PathBuf, reason: String },
-    #[error("the password cannot be hashed: {0}")]
+    /// Too many passwords are checked or set at the moment.
+    #[error("too many passwords are being checked, try again")]
+    Busy,
+    #[error("the people: {0}")]
+    Kept(#[from] KeptError),
+    #[error("the password: {0}")]
     Password(PasswordError),
     #[error("it was not done: {0}")]
     NotDone(String),
+}
+
+impl From<PasswordError> for PeopleError {
+    fn from(error: PasswordError) -> Self {
+        match error {
+            PasswordError::Busy => Self::Busy,
+            error => Self::Password(error),
+        }
+    }
 }
 
 /// Somebody who is added.
@@ -135,7 +145,7 @@ impl People {
         let folder = folder.to_owned();
         let keeper = Arc::new(apart(move || Keeper::in_folder(&folder)).await?);
         let passwords = Passwords::new(keeper.clone(), Cost::default());
-        let passwords = passwords.map_err(PeopleError::Password)?;
+        let passwords = passwords?;
         let people = Self {
             maker: Maker::beside(&passwords),
             passwords,
@@ -159,12 +169,12 @@ impl People {
                 // First the password: without the people the next start makes
                 // both anew.
                 private_file::replace(&file, &format!("{password}\n")).map_err(|reason| {
-                    PeopleError::NotKept {
+                    PeopleError::Kept(KeptError::NotKept {
                         file: file.clone(),
                         reason,
-                    }
+                    })
                 })?;
-                let mut kept = Kept::new();
+                let mut kept = Kept::default();
                 kept.people.push(Person {
                     id: Uuid::new_v4(),
                     name: FIRST.into(),
@@ -215,7 +225,7 @@ impl People {
     pub async fn add(&self, new: NewPerson) -> Result<(), PeopleError> {
         rules::name(&new.name)?;
         rules::email(&new.email)?;
-        rules::roles(&new.roles, new.tenant.as_deref())?;
+        let roles = rules::roles(&new.roles, new.tenant.as_deref())?;
         rules::password(&new.name, &new.password)?;
         // Before the work with the password; it is asked again below.
         if self.keeper.now()?.named(&new.name).is_some() {
@@ -230,7 +240,7 @@ impl People {
                 id: Uuid::new_v4(),
                 name: new.name,
                 email: new.email,
-                roles: new.roles,
+                roles,
                 tenant: new.tenant,
                 disabled: false,
                 password,
@@ -261,7 +271,7 @@ impl People {
         let Some(signed_in) = self.sign_in(name, present).await? else {
             return Err(PeopleError::Wrong);
         };
-        if present == password {
+        if one_form(present) == one_form(password) {
             let why = "the new password is the present one";
             return Err(PeopleError::Invalid(why.into()));
         }
@@ -281,7 +291,7 @@ impl People {
         let name = name.to_owned();
         self.change(move |kept| {
             let person = kept.named_mut(&name)?;
-            rules::roles(&roles, tenant.as_deref())?;
+            let roles = rules::roles(&roles, tenant.as_deref())?;
             (person.roles, person.tenant) = (roles, tenant);
             let id = person.id;
             kept.changed(id);
@@ -334,7 +344,7 @@ impl People {
         let kept = self.keeper.now()?;
         let person = kept.named(name);
         let id = person.map_or(Uuid::nil(), |person| person.id);
-        let right = self.passwords.is_right(REALM, id, password).await;
+        let right = self.passwords.check(REALM, id, password).await?;
         let person = person.filter(|person| right && !person.disabled);
         let until = Utc::now().timestamp() + WITHOUT_SESSION;
         Ok(person.map(|person| SignedIn {
@@ -510,7 +520,7 @@ impl Maker {
     async fn record(&self, password: &str) -> Result<String, PeopleError> {
         let id = Uuid::new_v4();
         let made = self.passwords.set(REALM, id, password).await;
-        made.map_err(PeopleError::Password)?;
+        made?;
         let record = self.made.records().remove(&id);
         record.ok_or_else(|| PeopleError::NotDone("there is no record".into()))
     }

@@ -5,7 +5,7 @@
 
 use super::PeopleError;
 use crate::access::Role;
-use crate::passwords::LONGEST;
+use crate::passwords::{LONGEST, one_form};
 
 /// NIST SP 800-63B-4, section 3.1.1.2: a password that is all somebody needs
 /// has 15 characters or more. It also says to ask for no digits, capitals or
@@ -40,23 +40,30 @@ pub fn email(email: &str) -> Result<(), PeopleError> {
     }
 }
 
-pub fn roles(roles: &[String], tenant: Option<&str>) -> Result<(), PeopleError> {
+/// The roles, each with one name and once. A role has several names, and the
+/// pages show one.
+pub fn roles(roles: &[String], tenant: Option<&str>) -> Result<Vec<String>, PeopleError> {
     if roles.is_empty() {
         return invalid(format!("a person has a role, one of {ROLES}"));
     }
+    let mut kept: Vec<String> = vec![];
     for name in roles {
-        match Role::named(name) {
+        let role = Role::named(name);
+        match role {
             None => return invalid(format!("there is no role {name:?}, only {ROLES}")),
             Some(Role::TenantAdmin | Role::TenantDeveloper | Role::TenantViewer)
                 if tenant.is_none() =>
             {
                 return invalid(format!("the role {name} needs a tenant"));
             }
+            Some(role) if !kept.iter().any(|name| name == role.name()) => {
+                kept.push(role.name().into());
+            }
             Some(_) => {}
         }
     }
     match tenant.is_none_or(is_tenant) {
-        true => Ok(()),
+        true => Ok(kept),
         false => invalid(
             "the name of a tenant has 1 to 63 small letters, digits or hyphens, and neither \
              begins nor ends with a hyphen",
@@ -80,7 +87,8 @@ pub fn is_administrator(roles: &[String]) -> bool {
 }
 
 pub fn password(name: &str, password: &str) -> Result<(), PeopleError> {
-    if password.chars().count() < LEAST_CHARACTERS {
+    let form = one_form(password);
+    if form.chars().count() < LEAST_CHARACTERS {
         return invalid(format!(
             "a password has {LEAST_CHARACTERS} characters or more, of any kind"
         ));
@@ -89,7 +97,7 @@ pub fn password(name: &str, password: &str) -> Result<(), PeopleError> {
         return invalid(format!("a password has at most {LONGEST} bytes"));
     }
     // The name alone, written as often as it takes, is the first one to try.
-    let rest = password.to_lowercase().replace(&name.to_lowercase(), "");
+    let rest = form.to_lowercase().replace(&name.to_lowercase(), "");
     match rest.chars().any(char::is_alphanumeric) {
         true => Ok(()),
         false => invalid("a password is more than the name"),

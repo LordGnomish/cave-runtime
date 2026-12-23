@@ -9,13 +9,15 @@
 //!
 //! Whoever waits takes no place from anybody at another address: what counts
 //! for all together is only how many passwords are looked at. So the right one
-//! gets in after the wait, also while many others try. Where there are too many
+//! gets in after the wait, also while many others try. They are looked at in the
+//! order in which they come from the wait, a few at once. Where there are too many
 //! all the same, the next one hears it ([`TooMany`]) and tries again.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 /// How many wrong tries in a row nobody waits for: a person mistypes.
@@ -33,8 +35,8 @@ const FORGET_OF_ALL: Duration = Duration::from_secs(1);
 
 /// How many tries of one address can be here at once, with those that wait.
 const AT_ONCE: usize = 256;
-/// How many passwords of all together are looked at, or are next.
-const ALL_AT_ONCE: usize = 512;
+/// How many tries of all together have waited, and are looked at or are next.
+const ALL_AT_ONCE: usize = 1024;
 /// How many addresses are kept.
 const ADDRESSES: usize = 10_000;
 
@@ -105,19 +107,33 @@ struct State {
 
 /// Counts the tries. A copy counts together with the one it is of.
 #[derive(Clone)]
-pub struct Pace(Arc<Mutex<State>>);
+pub struct Pace {
+    state: Arc<Mutex<State>>,
+    /// One for each password that is looked at.
+    places: Arc<Semaphore>,
+}
 
+/// As many at once as [`crate::passwords`] checks, so that nobody has to wait
+/// there: there is room for others.
 impl Default for Pace {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(State {
-            addresses: HashMap::new(),
-            wrong: Wrong::none(),
-            looked_at: 0,
-        })))
+        Self::new(crate::passwords::at_once())
     }
 }
 
 impl Pace {
+    /// One that lets somebody look at `at_once` passwords together.
+    pub fn new(at_once: usize) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(State {
+                addresses: HashMap::new(),
+                wrong: Wrong::none(),
+                looked_at: 0,
+            })),
+            places: Arc::new(Semaphore::new(at_once)),
+        }
+    }
+
     /// Comes back when somebody at the address `from` may try. The tries of
     /// those whose address nobody knows count together.
     pub async fn begin(&self, from: Option<IpAddr>) -> Result<Try, TooMany> {
@@ -127,8 +143,11 @@ impl Pace {
             tokio::time::sleep(wait).await;
         }
         place.next()?;
+        let looks = self.places.clone().acquire_owned().await;
+        let _looks = looks.map_err(|_| TooMany)?;
         Ok(Try {
             place,
+            _looks,
             right: false,
         })
     }
@@ -166,7 +185,7 @@ impl Pace {
 
     fn state(&self) -> MutexGuard<'_, State> {
         // Numbers, which are right enough after whatever happened.
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -227,6 +246,7 @@ impl Drop for Place {
 #[must_use]
 pub struct Try {
     place: Place,
+    _looks: OwnedSemaphorePermit,
     right: bool,
 }
 

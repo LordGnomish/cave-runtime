@@ -38,6 +38,13 @@ pub const LONGEST: usize = 1024;
 /// come again, and does not wait longer than a connection lasts.
 pub const WAITING: usize = 16;
 
+/// How many checks run at once: one for every second processor. The server has
+/// other work, too.
+pub fn at_once() -> usize {
+    let processors = std::thread::available_parallelism().map_or(1, usize::from);
+    (processors / 2).max(1)
+}
+
 /// What one check costs, for this server and for whoever tries passwords.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cost {
@@ -107,7 +114,7 @@ pub enum PasswordError {
 pub struct Passwords {
     records: Arc<dyn PasswordRecords>,
     cost: Cost,
-    /// One place for every second processor: the server has other work, too.
+    /// See [`at_once`].
     places: Arc<Semaphore>,
     /// The ones that run, and those that wait.
     room: Arc<Semaphore>,
@@ -121,8 +128,7 @@ impl Default for Passwords {
 
 impl Passwords {
     pub fn new(records: Arc<dyn PasswordRecords>, cost: Cost) -> Result<Self, PasswordError> {
-        let places = std::thread::available_parallelism().map_or(1, usize::from);
-        let places = (places / 2).max(1);
+        let places = at_once();
         let passwords = Self {
             records,
             cost,
@@ -168,19 +174,8 @@ impl Passwords {
     /// parameters than the ones of today is made anew if it is.
     ///
     /// For a user without a record this takes as long as for a wrong password.
-    /// An error is for the log, and nobody signs in with one. [`Self::check`]
-    /// says when it is only that too many are waiting.
-    pub async fn is_right(&self, realm: &str, user: Uuid, password: &str) -> bool {
-        self.check(realm, user, password)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::error!(%error, "a password was not checked");
-                false
-            })
-    }
-
-    /// [`Self::is_right`], with [`PasswordError::Busy`] for whoever cannot wait
-    /// for the check.
+    /// With an error nobody signs in, and it does not say that the password is
+    /// wrong: [`PasswordError::Busy`] is for whoever cannot wait for the check.
     pub async fn check(
         &self,
         realm: &str,
@@ -300,8 +295,9 @@ impl Passwords {
     }
 }
 
-/// `password` in the one form that is hashed.
-fn one_form(password: &str) -> Zeroizing<String> {
+/// `password` in the one form that is hashed. Whoever counts its characters, or
+/// compares it with another one, does it in this form.
+pub(crate) fn one_form(password: &str) -> Zeroizing<String> {
     // The blanks of Unicode, category Zs.
     let blank = |c: char| match c {
         '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => {

@@ -163,6 +163,11 @@ impl SignIn {
                 log_wrong(from);
                 Err(Refused::Wrong)
             }
+            // Nobody has looked at the password, so it was not wrong.
+            Err(PeopleError::Busy) => {
+                one.right();
+                Err(Refused::TooMany)
+            }
             Err(error) => {
                 tracing::error!(%error, "nobody can sign in");
                 one.right();
@@ -231,6 +236,7 @@ impl From<PeopleError> for Problem {
             PeopleError::Invalid(_) => StatusCode::BAD_REQUEST,
             // Not 401: whoever asks can have a good session.
             PeopleError::Wrong => StatusCode::UNPROCESSABLE_ENTITY,
+            PeopleError::Busy => StatusCode::SERVICE_UNAVAILABLE,
             _ => {
                 tracing::error!(%error, "a change of the people is not made");
                 let text = "the change is not made; the reason is in the log of the server";
@@ -255,10 +261,16 @@ impl From<Refused> for Problem {
 impl IntoResponse for Problem {
     fn into_response(self) -> Response {
         let Self(status, error) = self;
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            return Refused::TooMany.into_response();
+        let mut answer = (status, Json(json!({ "error": error }))).into_response();
+        let goes_by = [
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ];
+        if goes_by.contains(&status) {
+            let seconds = LONGEST.as_secs().into();
+            answer.headers_mut().insert(header::RETRY_AFTER, seconds);
         }
-        (status, Json(json!({ "error": error }))).into_response()
+        answer
     }
 }
 

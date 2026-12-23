@@ -409,17 +409,18 @@ pub enum Persona {
 }
 
 impl Persona {
-    /// Parse from a list of JWT role strings. First matching role
-    /// wins; missing input → `Anonymous`.
+    /// Parse from a list of JWT role strings. The administrator of the
+    /// platform wins over the one of a tenant, whatever the order; missing
+    /// input → `Anonymous`.
     pub fn from_roles<S: AsRef<str>>(roles: &[S]) -> Persona {
-        for r in roles {
-            match Role::named(r.as_ref()) {
-                Some(Role::PlatformAdmin) => return Persona::PlatformAdmin,
-                Some(Role::TenantAdmin) => return Persona::TenantAdmin,
-                _ => {}
-            }
+        let has = |role| roles.iter().any(|r| Role::named(r.as_ref()) == Some(role));
+        if has(Role::PlatformAdmin) {
+            Persona::PlatformAdmin
+        } else if has(Role::TenantAdmin) {
+            Persona::TenantAdmin
+        } else {
+            Persona::Anonymous
         }
-        Persona::Anonymous
     }
 
     /// Stable wire name for logs / JSON.

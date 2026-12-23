@@ -210,12 +210,6 @@ impl UserStore {
             .cloned()
     }
 
-    /// Whether `password` is the one of the user. An empty password is never
-    /// right.
-    pub async fn verify_password(&self, realm_id: &str, user_id: Uuid, password: &str) -> bool {
-        self.passwords.is_right(realm_id, user_id, password).await
-    }
-
     /// Sets another password for a user. The sessions from before end with
     /// that.
     pub async fn set_password(

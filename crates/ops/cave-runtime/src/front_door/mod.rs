@@ -26,7 +26,7 @@ mod routes;
 #[cfg(test)]
 mod tests;
 
-pub use origin::{Allowed, host};
+pub use origin::{Allowed, Page, host};
 
 use crate::sign_in::{Address, SignIn};
 use axum::Router;

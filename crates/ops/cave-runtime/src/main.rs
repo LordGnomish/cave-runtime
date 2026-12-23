@@ -181,7 +181,7 @@ async fn people_in(folder: &std::path::Path) -> anyhow::Result<Option<People>> {
             }
             Ok(Some(people))
         }
-        Err(error @ (PeopleError::NotKept { .. } | PeopleError::Refused { .. })) => {
+        Err(error @ PeopleError::Kept(_)) => {
             tracing::error!(%error, "nobody can sign in with a password until the next start");
             Ok(None)
         }

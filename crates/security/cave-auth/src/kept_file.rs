@@ -7,18 +7,26 @@
 //! has the lock on a second file from before it reads until after it has
 //! written, since two servers can have the same folder. A file that is not as
 //! it was written, or that others can read, is refused and stays as it is.
+//!
+//! A process that is ended in the middle of a change leaves the new file under
+//! the name of a draft. The next start removes it.
 
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, mpsc};
+use std::time::Duration;
 
 use nix::fcntl::{Flock, FlockArg};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::private_file;
+
+/// How long a change waits for others, or for a drive where nobody answers when
+/// a lock is asked for.
+const LONGEST_WAIT: Duration = Duration::from_secs(10);
 
 /// The version of the form of such a file.
 const VERSION: u32 = 1;
@@ -82,7 +90,43 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> KeptFile<T> {
             return Err(this.not_kept(io::Error::other(why)));
         }
         this.now()?;
+        this.remove_drafts(name)?;
         Ok(this)
+    }
+
+    /// Removes the drafts of the file `<name>.*` that an ended process has left.
+    /// Who is writing one now has the lock.
+    pub(crate) fn remove_drafts(&self, name: &str) -> Result<(), KeptError> {
+        let drafts = || -> io::Result<Vec<PathBuf>> {
+            let mut found = vec![];
+            for entry in fs::read_dir(&self.folder)? {
+                let entry = entry?;
+                let of = entry.file_name();
+                let end = of.to_str().and_then(|of| of.strip_prefix(name));
+                if end
+                    .and_then(|end| end.strip_prefix('.'))
+                    .is_some_and(is_draft)
+                {
+                    found.push(entry.path());
+                }
+            }
+            Ok(found)
+        };
+        if drafts().map_err(|e| self.not_kept(e))?.is_empty() {
+            return Ok(());
+        }
+        let removed = self.alone(LONGEST_WAIT).and_then(|_alone| {
+            for draft in drafts()? {
+                fs::remove_file(draft)?;
+            }
+            Ok(())
+        });
+        removed.map_err(|e| self.not_kept(e))
+    }
+
+    /// The folder with the file.
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
     }
 
     fn not_kept(&self, reason: io::Error) -> KeptError {
@@ -121,7 +165,7 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> KeptFile<T> {
     /// Lets `work` change what is kept. It says whether it did. When this
     /// comes back, the change is on the disk.
     pub(crate) fn change<R>(&self, work: impl FnOnce(&mut T) -> (R, bool)) -> Result<R, KeptError> {
-        let _alone = self.alone().map_err(|e| self.not_kept(e))?;
+        let _alone = self.alone(LONGEST_WAIT).map_err(|e| self.not_kept(e))?;
         let mut kept = T::clone(&*self.now()?);
         let (done, changed) = work(&mut kept);
         if changed {
@@ -143,15 +187,31 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> KeptFile<T> {
 
     /// Waits until nobody else changes something. The lock ends with the value,
     /// and with the process.
-    fn alone(&self) -> io::Result<Flock<File>> {
+    fn alone(&self, longest: Duration) -> io::Result<Flock<File>> {
         let opened = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
             .open(&self.lock)?;
-        Flock::lock(opened, FlockArg::LockExclusive).map_err(|(_, e)| e.into())
+        // Another thread asks, since the system can take as long as it likes. If
+        // it gets the lock when nobody waits any more, it gives it back.
+        let (got, wait) = mpsc::channel();
+        std::thread::Builder::new().spawn(move || {
+            let locked = Flock::lock(opened, FlockArg::LockExclusive);
+            let _ = got.send(locked.map_err(|(_, e)| io::Error::from(e)));
+        })?;
+        wait.recv_timeout(longest).unwrap_or_else(|_| {
+            let (lock, seconds) = (self.lock.display(), longest.as_secs());
+            let why = format!("nobody gives the lock on {lock} for {seconds} seconds");
+            Err(io::Error::new(ErrorKind::TimedOut, why))
+        })
     }
+}
+
+/// The end of the name of a draft, as [`private_file::replace`] makes it.
+fn is_draft(end: &str) -> bool {
+    end.len() == 32 && end.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn read<T: DeserializeOwned>(file: &Path) -> Result<(Mark, T), String> {

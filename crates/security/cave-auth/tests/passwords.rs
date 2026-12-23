@@ -88,6 +88,12 @@ impl PasswordRecords for Shown {
     }
 }
 
+/// Whether the password is the right one, where nobody has to wait.
+async fn is_right(passwords: &Passwords, realm: &str, user: Uuid, password: &str) -> bool {
+    let checked = passwords.check(realm, user, password).await;
+    checked.expect("there is a place")
+}
+
 fn passwords(cost: Cost) -> (Passwords, Shown) {
     let shown = Shown::default();
     let passwords = Passwords::new(Arc::new(shown.clone()), cost);
@@ -104,9 +110,9 @@ async fn a_password_is_kept_as_argon2id_with_the_parameters_of_owasp() {
         "{record}"
     );
     assert!(!record.contains("horse"));
-    assert!(passwords.is_right("r", ID, "correct horse").await);
+    assert!(is_right(&passwords, "r", ID, "correct horse").await);
     for wrong in ["", "correct", "Correct horse", "correct horse "] {
-        assert!(!passwords.is_right("r", ID, wrong).await, "{wrong}");
+        assert!(!is_right(&passwords, "r", ID, wrong).await, "{wrong}");
     }
 }
 
@@ -123,10 +129,10 @@ async fn two_users_with_one_password_have_two_records() {
 async fn a_password_belongs_to_one_user_of_one_realm() {
     let (passwords, _) = passwords(CHEAP);
     passwords.set("r", ID, "pw").await.expect("set");
-    assert!(!passwords.is_right("other", ID, "pw").await);
-    assert!(!passwords.is_right("r", Uuid::from_u128(8), "pw").await);
+    assert!(!is_right(&passwords, "other", ID, "pw").await);
+    assert!(!is_right(&passwords, "r", Uuid::from_u128(8), "pw").await);
     passwords.remove("r", ID).await.expect("removed");
-    assert!(!passwords.is_right("r", ID, "pw").await);
+    assert!(!is_right(&passwords, "r", ID, "pw").await);
 }
 
 #[tokio::test]
@@ -140,12 +146,12 @@ async fn a_sign_in_brings_a_record_up_to_date() {
     };
     let new = Passwords::new(Arc::new(shown.clone()), today).expect("a cost");
     // Not for a password that is wrong.
-    assert!(!new.is_right("r", ID, "no").await);
+    assert!(!is_right(&new, "r", ID, "no").await);
     assert_eq!(shown.record(), before);
-    assert!(new.is_right("r", ID, "pw").await);
+    assert!(is_right(&new, "r", ID, "pw").await);
     let after = shown.record();
     assert!(after.starts_with("$argon2id$v=19$m=8,t=2,p=1$"), "{after}");
-    assert!(new.is_right("r", ID, "pw").await);
+    assert!(is_right(&new, "r", ID, "pw").await);
     assert_eq!(shown.record(), after);
 }
 
@@ -161,7 +167,7 @@ async fn a_password_that_was_set_meanwhile_stays() {
     };
     let new = Passwords::new(Arc::new(shown.clone()), today).expect("a cost");
     *shown.meanwhile.lock().expect("records") = Some(newest.clone());
-    assert!(new.is_right("r", ID, "pw").await);
+    assert!(is_right(&new, "r", ID, "pw").await);
     assert_eq!(shown.record(), newest);
 }
 
@@ -184,7 +190,7 @@ async fn a_record_that_is_something_else_is_never_right() {
     ] {
         shown.set(&bad);
         let asked = std::time::Instant::now();
-        assert!(!passwords.is_right("r", ID, "pw").await, "{bad}");
+        assert!(!is_right(&passwords, "r", ID, "pw").await, "{bad}");
         assert!(asked.elapsed().as_secs() < 5, "{bad}");
         assert_eq!(shown.record(), bad);
     }
@@ -200,7 +206,7 @@ async fn a_password_has_a_length() {
     assert!(matches!(set("".into()).await, Err(PasswordError::Empty)));
     assert!(set("x".repeat(1024)).await.is_ok());
     let long = "x".repeat(1025);
-    assert!(!passwords.is_right("r", ID, &long).await);
+    assert!(!is_right(&passwords, "r", ID, &long).await);
     assert!(matches!(set(long).await, Err(PasswordError::TooLong)));
 }
 
@@ -215,7 +221,7 @@ async fn records_that_cannot_be_read_let_nobody_in() {
         passwords.set("r", ID, "pw").await,
         Err(PasswordError::Records(_))
     ));
-    assert!(!passwords.is_right("r", ID, "pw").await);
+    assert!(!is_right(&passwords, "r", ID, "pw").await);
 }
 
 /// The answer for a name that nobody has takes the time of a wrong password.
@@ -232,7 +238,7 @@ async fn a_name_that_nobody_has_costs_the_same() {
     for _ in 0..5 {
         for (user, best) in [ID, Uuid::from_u128(8)].into_iter().zip(&mut best) {
             let asked = std::time::Instant::now();
-            assert!(!passwords.is_right("r", user, "no").await);
+            assert!(!is_right(&passwords, "r", user, "no").await);
             *best = (*best).min(asked.elapsed());
         }
     }
@@ -249,10 +255,10 @@ async fn the_users_of_a_realm_have_such_records() {
     let alice = users.create("r", user).await.expect("a user").id;
     let record = shown.records.lock().expect("records")[&("r".to_owned(), alice)].clone();
     assert!(record.starts_with("$argon2id$"), "{record}");
-    assert!(users.verify_password("r", alice, "pw").await);
+    assert!(users.sign_in("r", "alice", "pw").await.unwrap().is_some());
     users.set_password("r", alice, "new").await.expect("set");
-    assert!(!users.verify_password("r", alice, "pw").await);
-    assert!(users.verify_password("r", alice, "new").await);
+    assert!(!users.sign_in("r", "alice", "pw").await.unwrap().is_some());
+    assert!(users.sign_in("r", "alice", "new").await.unwrap().is_some());
     let nobody = users.set_password("r", ID, "new").await;
     assert!(matches!(nobody, Err(PasswordError::NoUser)));
     assert!(users.delete("r", alice).await);
@@ -300,10 +306,10 @@ async fn a_password_has_one_form_in_unicode() {
         "caf\u{e9}\u{a0}\u{c5}",
         "caf\u{e9}\u{3000}\u{c5}",
     ] {
-        assert!(passwords.is_right("r", ID, same).await, "{same:?}");
+        assert!(is_right(&passwords, "r", ID, same).await, "{same:?}");
     }
     for other in ["cafe A", "Caf\u{e9} \u{c5}", "caf\u{e9}\u{c5}"] {
-        assert!(!passwords.is_right("r", ID, other).await, "{other:?}");
+        assert!(!is_right(&passwords, "r", ID, other).await, "{other:?}");
     }
 }
 
@@ -331,7 +337,7 @@ async fn a_request_that_ends_early_leaves_nothing_half_done() {
         .await
         .expect("the name is free")
         .id;
-    assert!(users.verify_password("r", id, "pw").await);
+    assert!(users.sign_in("r", "alice", "pw").await.unwrap().is_some());
 
     // Another password is set to the end, with the end of the sessions.
     let held = shown.held.lock().expect("a test that goes on");
@@ -343,7 +349,7 @@ async fn a_request_that_ends_early_leaves_nothing_half_done() {
     request.abort();
     drop(held);
     a_moment().await;
-    assert!(users.verify_password("r", id, "new").await);
+    assert!(users.sign_in("r", "alice", "new").await.unwrap().is_some());
     let user = users.get("r", id).await.expect("alice");
     assert!(user.not_before > 0);
 
@@ -406,7 +412,6 @@ async fn not_everybody_can_wait() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let busy = passwords.check("r", ID, "pw").await;
     assert!(matches!(busy, Err(PasswordError::Busy)));
-    assert!(!passwords.is_right("r", ID, "pw").await);
     let busy = users.sign_in("r", "alice", "pw").await;
     assert!(matches!(busy, Err(PasswordError::Busy)));
 

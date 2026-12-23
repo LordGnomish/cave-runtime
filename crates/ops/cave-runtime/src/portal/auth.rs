@@ -19,6 +19,7 @@
 //! Those two have no session at the server: the token is good until it ends,
 //! also after they have signed out.
 
+use crate::front_door::Page;
 use crate::sign_in::{Address, Refused, SignIn};
 use axum::{
     Extension, Json, Router,
@@ -83,16 +84,20 @@ pub fn dev_mode_enabled() -> bool {
 /// Login form handler — always public. What is between the two marks is for
 /// developer mode.
 pub async fn login_page() -> Html<String> {
+    Html(login_html())
+}
+
+fn login_html() -> String {
     if dev_mode_enabled() {
-        return Html(LOGIN_HTML.into());
+        return LOGIN_HTML.into();
     }
     let before = LOGIN_HTML.split_once("<!-- developer mode -->");
     let after = LOGIN_HTML.split_once("<!-- /developer mode -->");
     let (Some((before, _)), Some((_, after))) = (before, after) else {
-        return Html(LOGIN_HTML.into());
+        return LOGIN_HTML.into();
     };
     let page = format!("{before}{after}");
-    Html(page.replacen("<details>", "<details open>", 1))
+    page.replacen("<details>", "<details open>", 1)
 }
 
 /// POST /api/auth/login — form-encoded {username, password}.
@@ -110,13 +115,43 @@ pub async fn do_login(
     };
     let token = match token {
         Ok(token) => token,
-        Err(refused) => return refused.into_response(),
+        Err(refused) => return not_signed_in(refused, &headers),
     };
     let https = server.is_over_https(&uri, &headers);
     let mut resp = Redirect::to("/").into_response();
     let cookie = cookie(&token, SESSION_TTL_SECS, https);
     resp.headers_mut().insert(header::SET_COOKIE, cookie);
     resp
+}
+
+/// The script of the page reads the answer. A browser that has sent the form
+/// itself shows it, so it gets the page again with the reason on it.
+fn not_signed_in(refused: Refused, headers: &HeaderMap) -> Response {
+    let accepts = headers.get(header::ACCEPT).and_then(|a| a.to_str().ok());
+    let text = refused.text();
+    let mut answer = refused.into_response();
+    if !accepts.is_some_and(|accepts| accepts.contains("text/html")) {
+        return answer;
+    }
+    // The reason is one of the server's own sentences.
+    let page = login_html()
+        .replacen(
+            r#"class="error" id="err""#,
+            r#"class="error show" id="err""#,
+            1,
+        )
+        .replacen(
+            r#"<span id="err-msg">…"#,
+            &format!(r#"<span id="err-msg">{text}"#),
+            1,
+        );
+    *answer.body_mut() = page.into();
+    let headers = answer.headers_mut();
+    headers.remove(header::CONTENT_LENGTH);
+    let html = HeaderValue::from_static("text/html; charset=utf-8");
+    headers.insert(header::CONTENT_TYPE, html);
+    answer.extensions_mut().insert(Page);
+    answer
 }
 
 /// The token of a new session.
