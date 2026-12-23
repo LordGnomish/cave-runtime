@@ -5,6 +5,7 @@
 
 use crate::asked::{Asked, GIVEN, LOCAL, PUT, cavectl, file_in, home, run};
 use std::fs;
+use std::net::{Ipv6Addr, SocketAddr};
 use std::process::Command;
 
 const REFUSED: &str = "401 Unauthorized";
@@ -28,14 +29,24 @@ fn advice(command: &mut Command) -> String {
 
 #[test]
 fn without_a_token_it_says_where_there_should_be_one() {
-    let home = home();
-    let file = file_in(home.path());
-    fs::remove_file(&file).unwrap();
     let server = Asked::new(REFUSED);
+    let home = home(server.address);
+    let file = file_in(home.path(), server.address);
+    fs::remove_file(&file).unwrap();
     let message = advice(&mut cavectl(home.path(), &server.url()));
     assert_eq!(server.tokens(), [None]);
-    assert!(message.contains(file.to_str().unwrap()), "{message}");
-    assert!(message.contains("CAVE_DATA_DIR"), "{message}");
+    // The server can be at another port, or have another folder.
+    for part in [file.to_str().unwrap(), "--server", "CAVE_DATA_DIR"] {
+        assert!(message.contains(part), "{message}");
+    }
+
+    // `localhost` is two addresses.
+    let url = format!("http://localhost:{}", server.address.port());
+    let message = advice(&mut cavectl(home.path(), &url));
+    let at_v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, server.address.port()));
+    for file in [file, file_in(home.path(), at_v6)] {
+        assert!(message.contains(file.to_str().unwrap()), "{message}");
+    }
 
     // Without a folder there is no such place.
     let mut command = cavectl(home.path(), &server.url());
@@ -44,9 +55,9 @@ fn without_a_token_it_says_where_there_should_be_one() {
 
 #[test]
 fn a_file_that_cannot_be_read_is_named() {
-    let home = home();
-    let file = file_in(home.path());
     let server = Asked::new(REFUSED);
+    let home = home(server.address);
+    let file = file_in(home.path(), server.address);
     for damaged in [&b""[..], b"\n", b"two words", b"one\ntwo", &[0xff; 9]] {
         fs::write(&file, damaged).unwrap();
         let message = advice(&mut cavectl(home.path(), &server.url()));
@@ -62,10 +73,10 @@ fn a_file_that_cannot_be_read_is_named() {
 
 #[test]
 fn a_local_token_that_is_refused_is_named_by_its_file() {
-    let home = home();
     let server = Asked::new(REFUSED);
+    let home = home(server.address);
     let message = advice(&mut cavectl(home.path(), &server.url()));
-    let file = file_in(home.path());
+    let file = file_in(home.path(), server.address);
     assert!(message.contains(file.to_str().unwrap()), "{message}");
     assert!(message.contains("CAVE_DATA_DIR"), "{message}");
 
@@ -76,8 +87,8 @@ fn a_local_token_that_is_refused_is_named_by_its_file() {
 
 #[test]
 fn a_server_elsewhere_does_not_get_the_local_one() {
-    let home = home();
     let proxy = Asked::new(REFUSED);
+    let home = home(proxy.address);
     let mut command = cavectl(home.path(), "http://server.example.com");
     let message = advice(command.env("http_proxy", proxy.url()));
     assert!(message.contains("this computer"), "{message}");
@@ -86,18 +97,39 @@ fn a_server_elsewhere_does_not_get_the_local_one() {
 /// Where the request ended up, for whoever wants to ask there.
 #[test]
 fn an_address_that_was_not_named_is_named() {
-    let home = home();
     let next = Asked::new(REFUSED);
     let location = format!("503 Service Unavailable\r\nLocation: {}", next.url());
     let first = Asked::new(&location);
+    let home = home(first.address);
     let message = advice(&mut cavectl(home.path(), &first.url()));
     assert!(message.contains(&next.url()), "{message}");
+}
+
+/// They are sent instead of a token, and are as secret as one.
+#[test]
+fn a_user_and_a_password_in_the_address_are_the_reason() {
+    let server = Asked::new(REFUSED);
+    let home = home(server.address);
+    let url = format!("http://user:open-sesame@{}", server.address);
+    for token in ["", GIVEN] {
+        let message = advice(cavectl(home.path(), &url).env("CAVE_TOKEN", token));
+        assert!(message.contains("password"), "{message}");
+        assert!(!message.contains("open-sesame"), "{message}");
+    }
+    // Nobody is there any more.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://user:open-sesame@{}", gone.local_addr().unwrap());
+    drop(gone);
+    let output = run(&mut cavectl(home.path(), &url), PUT);
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(message.contains("127.0.0.1"), "{message}");
+    assert!(!message.contains("open-sesame"), "{message}");
 }
 
 /// The help shows the values of the environment, and this one is a secret.
 #[test]
 fn the_help_does_not_show_a_token() {
-    let home = home();
+    let home = home("127.0.0.1:8080".parse().unwrap());
     for args in [&["--help"][..], &["etcd", "put", "--help"]] {
         let mut command = cavectl(home.path(), "http://localhost:8080");
         let output = run(command.env("CAVE_TOKEN", GIVEN), args);

@@ -16,16 +16,18 @@ pub const GIVEN: &str = "the-given-one";
 
 pub const OK: &str = "200 OK\r\nContent-Type: application/json";
 
-/// The home folder of somebody who runs a server.
-pub fn home() -> TempDir {
+/// The home folder of somebody who runs the server at `address`.
+pub fn home(address: SocketAddr) -> TempDir {
     let home = TempDir::new().unwrap();
     std::fs::create_dir(home.path().join(".cave")).unwrap();
-    std::fs::write(file_in(home.path()), format!("{LOCAL}\n")).unwrap();
+    std::fs::write(file_in(home.path(), address), format!("{LOCAL}\n")).unwrap();
     home
 }
 
-pub fn file_in(home: &Path) -> std::path::PathBuf {
-    home.join(".cave/local-admin.token")
+/// The file with the token for the server at `address`.
+pub fn file_in(home: &Path, address: SocketAddr) -> std::path::PathBuf {
+    let ip = address.ip().to_string().replace(':', "_");
+    home.join(format!(".cave/local-admin-{ip}-{}.token", address.port()))
 }
 
 /// `cavectl` for the person with the home folder `home`. Nothing in the
@@ -84,20 +86,31 @@ impl Asked {
         format!("http://{}", self.address)
     }
 
+    /// What each request there was had to show, in the order they came: the
+    /// values of its headers for that, of which there should be one at most.
+    pub fn shown(&self) -> Vec<Vec<String>> {
+        let heads = std::mem::take(&mut *self.heads.lock().unwrap());
+        heads.iter().map(|head| shown_in(head)).collect()
+    }
+
     /// The token in each request there was, in the order they came.
     pub fn tokens(&self) -> Vec<Option<String>> {
-        let heads = std::mem::take(&mut *self.heads.lock().unwrap());
-        heads.iter().map(|head| token_in(head)).collect()
+        let shown = self.shown().into_iter();
+        let token = |mut values: Vec<String>| {
+            assert!(values.len() <= 1, "{values:?}");
+            let value = values.pop()?;
+            Some(value.strip_prefix("Bearer ").expect("a token").to_owned())
+        };
+        shown.map(token).collect()
     }
 }
 
-fn token_in(head: &str) -> Option<String> {
-    head.lines().find_map(|line| {
-        let (name, value) = line.split_once(": ")?;
-        let token = value.strip_prefix("Bearer ")?;
-        name.eq_ignore_ascii_case("authorization")
-            .then(|| token.to_owned())
-    })
+fn shown_in(head: &str) -> Vec<String> {
+    head.lines()
+        .filter_map(|line| line.split_once(": "))
+        .filter(|(name, _)| name.to_lowercase().contains("authorization"))
+        .map(|(_, value)| value.to_owned())
+        .collect()
 }
 
 /// Reads a request, and returns its lines before the body.
