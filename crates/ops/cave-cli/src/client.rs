@@ -196,6 +196,15 @@ fn without_password(server: String) -> (String, Option<Url>) {
     (bare, Some(whole))
 }
 
+/// `url` for a message. In one that is no address, what stands before an `@` can
+/// be a password that was not written as it has to be.
+fn shown(url: &str) -> &str {
+    match url.rsplit_once('@') {
+        Some((_, rest)) if Url::parse(url).is_err() => rest,
+        _ => url,
+    }
+}
+
 pub struct ApiClient {
     client: Client,
     /// The address without what is secret in it.
@@ -372,7 +381,7 @@ impl ApiClient {
             .request(Method::GET, &url)
             .send()
             .await
-            .with_context(|| format!("Failed to connect to {url}"))?;
+            .with_context(|| format!("Failed to connect to {}", shown(&url)))?;
         self.finish(resp).await
     }
 
@@ -444,7 +453,7 @@ impl ApiClient {
             let resp = req
                 .send()
                 .await
-                .with_context(|| format!("Failed to connect to {url}"))?;
+                .with_context(|| format!("Failed to connect to {}", shown(&url)))?;
             // Only redirect on 503 + a parseable Location header.
             if resp.status() == StatusCode::SERVICE_UNAVAILABLE
                 && attempt < RAFT_LEADER_REDIRECT_MAX_RETRIES
