@@ -17,9 +17,13 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
+use cave_core::secret_key::SecretKey;
 use ed25519_dalek::SigningKey;
+use hmac::{Hmac, Mac};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use zeroize::Zeroizing;
 
 use super::super::Oid4vcError;
 use super::super::vc::model::{CredentialSubject, VerifiableCredential};
@@ -58,16 +62,31 @@ pub struct IssuerKeys {
 }
 
 impl IssuerKeys {
-    /// Deterministic test keypair — DO NOT use outside tests.
-    pub fn test() -> Self {
-        // Fixed seed for reproducibility.
-        let seed = [42u8; 32];
-        let signing_key = SigningKey::from_bytes(&seed);
+    /// The keys of an issuer that signs with a key made from `key`, the same
+    /// one for the same `key`. A credential is verified for as long as it is
+    /// good, so `key` is one that is kept, see [`cave_core::secret_key::load`].
+    pub fn new(
+        key: &SecretKey,
+        issuer_did: impl Into<String>,
+        verification_method: impl Into<String>,
+    ) -> Self {
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("HMAC takes a key of any length");
+        mac.update(b"cave-auth: Ed25519 key of an issuer of credentials");
+        let bytes = Zeroizing::new(<[u8; 32]>::from(mac.finalize().into_bytes()));
         Self {
-            signing_key,
-            verification_method: "did:example:test-issuer#key-1".into(),
-            issuer_did: "did:example:test-issuer".into(),
+            signing_key: SigningKey::from_bytes(&bytes),
+            verification_method: verification_method.into(),
+            issuer_did: issuer_did.into(),
         }
+    }
+
+    /// An issuer for tests, with a new key each time.
+    #[cfg(test)]
+    pub(crate) fn test() -> Self {
+        let key = SecretKey::random().expect("random bytes");
+        let did = "did:example:test-issuer";
+        Self::new(&key, did, format!("{did}#key-1"))
     }
 }
 
