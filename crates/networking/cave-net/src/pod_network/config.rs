@@ -13,7 +13,8 @@ pub struct NodeNetworkConfig {
     /// Where the addresses are kept. One process at a time has it.
     pub data_dir: PathBuf,
     /// The pod range of this node: one for IPv4, one for IPv6, or both. The
-    /// first one gives the first address of a pod.
+    /// first one gives the first address of a pod. The bridge needs one; CNI
+    /// plugins that know their addresses themselves do not.
     pub pod_cidrs: Vec<IpNet>,
     /// The name of the bridge: one to five letters and a digit, `cave0`.
     pub bridge: String,
@@ -23,7 +24,13 @@ pub struct NodeNetworkConfig {
     pub masquerade: bool,
     /// Networks that see the addresses of the pods all the same.
     pub no_masquerade_to: Vec<IpNet>,
-    /// How long one program may take.
+    /// Where an operator puts CNI configuration. The first usable file there
+    /// is used in place of the bridge; the folder is looked at once, when the
+    /// network is opened.
+    pub cni_conf_dir: PathBuf,
+    /// Where the CNI plugins are.
+    pub cni_bin_dirs: Vec<PathBuf>,
+    /// How long one program, or one CNI plugin, may take.
     pub program_timeout: Duration,
 }
 
@@ -36,6 +43,8 @@ impl NodeNetworkConfig {
             mtu: None,
             masquerade: true,
             no_masquerade_to: Vec::new(),
+            cni_conf_dir: "/etc/cni/net.d".into(),
+            cni_bin_dirs: vec!["/opt/cni/bin".into()],
             program_timeout: Duration::from_secs(30),
         }
     }
@@ -58,7 +67,7 @@ impl NodeNetworkConfig {
             .map(|net| Range::new(*net))
             .collect::<Result<_>>()?;
         let ipv4 = ranges.iter().filter(|r| r.is_ipv4()).count();
-        if ranges.is_empty() || ipv4 > 1 || ranges.len() - ipv4 > 1 {
+        if ipv4 > 1 || ranges.len() - ipv4 > 1 {
             return Err(NetworkError::Settings(
                 "a node has one pod range for IPv4, one for IPv6, or one of each".into(),
             ));

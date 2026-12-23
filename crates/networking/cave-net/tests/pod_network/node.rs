@@ -90,11 +90,7 @@ pub fn has_ipv6() -> bool {
     Path::new("/proc/sys/net/ipv6").exists()
 }
 
-pub fn on_a_node(
-    test: &str,
-    family: Family,
-    body: impl FnOnce(&Node, &tokio::runtime::Runtime),
-) {
+pub fn on_a_node(test: &str, family: Family, body: impl FnOnce(&Node, &tokio::runtime::Runtime)) {
     // The name the test harness knows has no name of the program in it.
     let test = test.split_once("::").map_or(test, |(_, name)| name);
     if std::env::var_os(ON_NODE).is_some() {
@@ -118,7 +114,10 @@ pub fn on_a_node(
         .unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
     let errors = String::from_utf8_lossy(&output.stderr);
-    for line in errors.lines().filter_map(|l| l.strip_prefix("pod_network: ")) {
+    for line in errors
+        .lines()
+        .filter_map(|l| l.strip_prefix("pod_network: "))
+    {
         say(line);
     }
     assert!(
@@ -193,7 +192,12 @@ pub fn nft(rules: &str) {
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(rules.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(rules.as_bytes())
+        .unwrap();
     assert!(child.wait().unwrap().success());
 }
 
@@ -234,19 +238,53 @@ impl Node {
         run("mount", &["-t", "tmpfs", "none", "/run"]);
         run("ip", &["link", "set", "lo", "up"]);
         run("ip", &["netns", "add", "outside"]);
-        run("ip", &["link", "add", "eth0", "type", "veth", "peer", "name", "eth0", "netns", "outside"]);
+        run(
+            "ip",
+            &[
+                "link", "add", "eth0", "type", "veth", "peer", "name", "eth0", "netns", "outside",
+            ],
+        );
         run("ip", &["addr", "add", "192.0.2.1/24", "dev", "eth0"]);
-        run("ip", &["-n", "outside", "addr", "add", "192.0.2.2/24", "dev", "eth0"]);
+        run(
+            "ip",
+            &[
+                "-n",
+                "outside",
+                "addr",
+                "add",
+                "192.0.2.2/24",
+                "dev",
+                "eth0",
+            ],
+        );
         if has_ipv6() {
-            run("ip", &["addr", "add", "2001:db8::1/64", "dev", "eth0", "nodad"]);
-            run("ip", &["-n", "outside", "addr", "add", "2001:db8::2/64", "dev", "eth0", "nodad"]);
+            run(
+                "ip",
+                &["addr", "add", "2001:db8::1/64", "dev", "eth0", "nodad"],
+            );
+            run(
+                "ip",
+                &[
+                    "-n",
+                    "outside",
+                    "addr",
+                    "add",
+                    "2001:db8::2/64",
+                    "dev",
+                    "eth0",
+                    "nodad",
+                ],
+            );
         }
         run("ip", &["link", "set", "eth0", "up"]);
         run("ip", &["-n", "outside", "link", "set", "lo", "up"]);
         run("ip", &["-n", "outside", "link", "set", "eth0", "up"]);
         run("ip", &["route", "add", "default", "via", "192.0.2.2"]);
         if has_ipv6() {
-            run("ip", &["-6", "route", "add", "default", "via", "2001:db8::2"]);
+            run(
+                "ip",
+                &["-6", "route", "add", "default", "via", "2001:db8::2"],
+            );
         }
         let node = Self {
             data_dir,
@@ -379,7 +417,10 @@ pub fn wait_for_addresses() {
 pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
-        assert!(start.elapsed() < Duration::from_secs(10), "waited for: {what}");
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "waited for: {what}"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -492,12 +533,7 @@ pub fn ask(ns: &Path, address: IpAddr, port: u16) -> io::Result<String> {
     ask_from(ns, None, address, port)
 }
 
-pub fn ask_from(
-    ns: &Path,
-    from: Option<IpAddr>,
-    address: IpAddr,
-    port: u16,
-) -> io::Result<String> {
+pub fn ask_from(ns: &Path, from: Option<IpAddr>, address: IpAddr, port: u16) -> io::Result<String> {
     let stream = in_ns(ns, || connect(from, address, port))?;
     stream.set_read_timeout(Some(PATIENCE))?;
     let mut line = String::new();

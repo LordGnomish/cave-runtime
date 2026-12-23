@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 #[derive(Debug)]
 pub(crate) struct Tools {
     ip: PathBuf,
-    bridge: PathBuf,
-    nft: PathBuf,
+    /// Only the bridge needs these two.
+    bridge: Option<PathBuf>,
+    nft: Option<PathBuf>,
     conntrack: Option<PathBuf>,
     timeout: Duration,
     scripts: PathBuf,
@@ -32,8 +33,8 @@ impl Tools {
             .map_err(NetworkError::io(format!("create {}", scripts.display())))?;
         let tools = Self {
             ip: find("ip", "iproute2")?,
-            bridge: find("bridge", "iproute2")?,
-            nft: find("nft", "nftables")?,
+            bridge: find("bridge", "iproute2").ok(),
+            nft: find("nft", "nftables").ok(),
             conntrack: find("conntrack", "conntrack").ok(),
             timeout,
             scripts,
@@ -43,9 +44,30 @@ impl Tools {
         Ok(tools)
     }
 
+    /// Whether all programs are there that the bridge needs.
+    pub(crate) fn check(&self) -> Result<()> {
+        self.bridge_program().and(self.nft_program()).map(drop)
+    }
+
+    fn bridge_program(&self) -> Result<&Path> {
+        match &self.bridge {
+            Some(path) => Ok(path),
+            None => Err(missing("bridge", "iproute2")),
+        }
+    }
+
+    fn nft_program(&self) -> Result<&Path> {
+        match &self.nft {
+            Some(path) => Ok(path),
+            None => Err(missing("nft", "nftables")),
+        }
+    }
+
     /// Asks `ip` something; the answer is JSON.
     pub(crate) fn ask_ip(&self, args: &[&str]) -> Result<Vec<serde_json::Value>> {
-        let args: Vec<&str> = std::iter::once("-json").chain(args.iter().copied()).collect();
+        let args: Vec<&str> = std::iter::once("-json")
+            .chain(args.iter().copied())
+            .collect();
         let text = self.run(&self.ip, &args)?;
         if text.trim().is_empty() {
             return Ok(Vec::new());
@@ -61,19 +83,20 @@ impl Tools {
     }
 
     pub(crate) fn bridge(&self, script: &str) -> Result<()> {
-        self.run_script(&self.bridge, &["-batch", "-"], script)
+        self.run_script(self.bridge_program()?, &["-batch", "-"], script)
     }
 
     /// Loads rules: all of them, or none when one is refused.
     pub(crate) fn nft(&self, script: &str) -> Result<()> {
-        self.run_script(&self.nft, &["-f", "-"], script)
+        self.run_script(self.nft_program()?, &["-f", "-"], script)
     }
 
     pub(crate) fn nft_chains(&self) -> Result<serde_json::Value> {
         let args = ["-j", "list", "chains"];
-        let text = self.run(&self.nft, &args)?;
+        let nft = self.nft_program()?;
+        let text = self.run(nft, &args)?;
         serde_json::from_str(&text).map_err(|e| NetworkError::Program {
-            command: describe(&self.nft, &args),
+            command: describe(nft, &args),
             message: format!("the answer is not JSON ({e})"),
         })
     }
@@ -101,17 +124,35 @@ impl Tools {
     }
 
     fn run(&self, program: &Path, args: &[&str]) -> Result<String> {
-        let output = self.output(program, args, Stdio::null())?;
+        let mut command = Command::new(program);
+        command.args(args).env("LC_ALL", "C").stdin(Stdio::null());
+        let output =
+            output_within(command, self.timeout).map_err(|e| e.about(&describe(program, args)))?;
         if output.status.success() {
             return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
         }
         Err(failure(program, args, &output, ""))
     }
 
+    fn run_script(&self, program: &Path, args: &[&str], script: &str) -> Result<()> {
+        let mut command = Command::new(program);
+        command.args(args).env("LC_ALL", "C");
+        let output = self.run_with_input(command, &describe(program, args), script)?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(failure(program, args, &output, script))
+    }
+
     /// Runs a program that changes something. It reads what to do from a file
     /// that it holds locked for as long as it runs, also when this process is
     /// gone by then, so that the next one can wait for its end.
-    fn run_script(&self, program: &Path, args: &[&str], script: &str) -> Result<()> {
+    pub(crate) fn run_with_input(
+        &self,
+        mut command: Command,
+        what: &str,
+        input: &str,
+    ) -> Result<Output> {
         let number = self.next_script.fetch_add(1, Ordering::Relaxed);
         let path = self.scripts.join(number.to_string());
         let prepare = || -> std::io::Result<File> {
@@ -122,19 +163,18 @@ impl Tools {
                 .mode(0o600)
                 .open(&path)?;
             flock(&file, FlockOperation::NonBlockingLockExclusive)?;
-            file.write_all(script.as_bytes())?;
+            file.write_all(input.as_bytes())?;
             file.rewind()?;
             Ok(file)
         };
         let result = prepare()
             .map_err(NetworkError::io(format!("write {}", path.display())))
-            .and_then(|file| self.output(program, args, file.into()));
+            .and_then(|file| {
+                command.stdin(file);
+                output_within(command, self.timeout).map_err(|e| e.about(what))
+            });
         let _ = std::fs::remove_file(&path);
-        let output = result?;
-        if output.status.success() {
-            return Ok(());
-        }
-        Err(failure(program, args, &output, script))
+        result
     }
 
     fn wait_for_programs_of_an_earlier_run(&self) -> Result<()> {
@@ -152,7 +192,10 @@ impl Tools {
                 }
                 if start.elapsed() > self.timeout {
                     return Err(NetworkError::ProgramTimeout {
-                        command: format!("a program of an earlier run (it reads {})", path.display()),
+                        command: format!(
+                            "a program of an earlier run (it reads {})",
+                            path.display()
+                        ),
                         seconds: self.timeout.as_secs(),
                     });
                 }
@@ -162,21 +205,15 @@ impl Tools {
         }
         Ok(())
     }
-
-    fn output(&self, program: &Path, args: &[&str], stdin: Stdio) -> Result<Output> {
-        let mut command = Command::new(program);
-        command.args(args).env("LC_ALL", "C").stdin(stdin);
-        output_within(command, self.timeout).map_err(|e| e.about(&describe(program, args)))
-    }
 }
 
-pub(crate) enum RunError {
+enum RunError {
     Start(std::io::Error),
     Timeout(Duration),
 }
 
 impl RunError {
-    pub(crate) fn about(self, command: &str) -> NetworkError {
+    fn about(self, command: &str) -> NetworkError {
         match self {
             Self::Start(source) => NetworkError::Io {
                 what: format!("run {command}"),
@@ -191,10 +228,7 @@ impl RunError {
 }
 
 /// Runs a program to its end, or stops it when that takes too long.
-pub(crate) fn output_within(
-    mut command: Command,
-    timeout: Duration,
-) -> std::result::Result<Output, RunError> {
+fn output_within(mut command: Command, timeout: Duration) -> std::result::Result<Output, RunError> {
     let child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -212,21 +246,29 @@ pub(crate) fn output_within(
     }
 }
 
-fn find(name: &str, package: &'static str) -> Result<PathBuf> {
+fn program_dirs() -> Vec<String> {
     let path = std::env::var("PATH").unwrap_or_default();
-    let dirs: Vec<&str> = path
-        .split(':')
+    path.split(':')
         .filter(|dir| dir.starts_with('/'))
         .chain(["/usr/sbin", "/usr/bin", "/sbin", "/bin"])
-        .collect();
-    dirs.iter()
+        .map(String::from)
+        .collect()
+}
+
+fn find(name: &str, package: &'static str) -> Result<PathBuf> {
+    program_dirs()
+        .iter()
         .map(|dir| Path::new(dir).join(name))
         .find(|path| path.is_file())
-        .ok_or_else(|| NetworkError::ProgramMissing {
-            name: name.into(),
-            package,
-            looked_in: dirs.join(", "),
-        })
+        .ok_or_else(|| missing(name, package))
+}
+
+fn missing(name: &str, package: &'static str) -> NetworkError {
+    NetworkError::ProgramMissing {
+        name: name.into(),
+        package,
+        looked_in: program_dirs().join(", "),
+    }
 }
 
 fn describe(program: &Path, args: &[&str]) -> String {

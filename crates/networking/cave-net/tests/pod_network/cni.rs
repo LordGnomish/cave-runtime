@@ -128,7 +128,10 @@ async fn the_plugins_of_the_operator_are_used(node: &Node) {
     // Only the addresses of the interface in the pod.
     let addresses: Vec<String> = attachment.addresses.iter().map(|a| a.to_string()).collect();
     assert_eq!(addresses, ["198.51.100.7/24", "2001:db8:1::7/64"]);
-    assert_eq!(attachment.gateways, ["198.51.100.1".parse::<std::net::IpAddr>().unwrap()]);
+    assert_eq!(
+        attachment.gateways,
+        ["198.51.100.1".parse::<std::net::IpAddr>().unwrap()]
+    );
 
     let calls = plugins.calls();
     assert_eq!(plugins.call_names(), ["first ADD", "second ADD"]);
@@ -156,7 +159,10 @@ async fn the_plugins_of_the_operator_are_used(node: &Node) {
     ] {
         assert!(env.lines().any(|l| l == line), "{line} in {env}");
     }
-    assert!(env.contains(&format!("CNI_PATH={}", plugins.bin.display())), "{env}");
+    assert!(
+        env.contains(&format!("CNI_PATH={}", plugins.bin.display())),
+        "{env}"
+    );
 
     // Again, and after a restart: nothing is asked for a second time.
     assert_eq!(net.attach(&web, &ns).await.unwrap(), attachment);
@@ -258,18 +264,36 @@ async fn the_first_good_file_counts(node: &Node) {
     let attachment = net.attach(&pod("a"), &ns).await.unwrap();
     assert_eq!(attachment.provider, Provider::Cni("sooner".into()));
     let warnings = net.warnings().await;
-    assert!(warnings.iter().any(|w| w.contains("05-broken.conflist")), "{warnings:?}");
+    assert!(
+        warnings.iter().any(|w| w.contains("05-broken.conflist")),
+        "{warnings:?}"
+    );
 }
 
 async fn files_that_cannot_be_used_do_not_lead_to_the_bridge(node: &Node) {
     let plugins = Plugins::install(node, &[]);
     let refused = [
         ("{ half", "05-net.conflist"),
-        (r#"{"cniVersion":"1.0.0","name":"n","plugins":[]}"#, "no plugins"),
-        (r#"{"cniVersion":"1.0.0","name":"a b","plugins":[{"type":"first"}]}"#, "name"),
-        (r#"{"cniVersion":"9.0.0","name":"n","plugins":[{"type":"first"}]}"#, "9.0.0"),
-        (r#"{"cniVersion":"1.0.0","name":"n","plugins":[{"type":"../first"}]}"#, "../first"),
-        (r#"{"cniVersion":"1.0.0","name":"n","plugins":[{"type":"first"}]}"#, "first is not in"),
+        (
+            r#"{"cniVersion":"1.0.0","name":"n","plugins":[]}"#,
+            "no plugins",
+        ),
+        (
+            r#"{"cniVersion":"1.0.0","name":"a b","plugins":[{"type":"first"}]}"#,
+            "name",
+        ),
+        (
+            r#"{"cniVersion":"9.0.0","name":"n","plugins":[{"type":"first"}]}"#,
+            "9.0.0",
+        ),
+        (
+            r#"{"cniVersion":"1.0.0","name":"n","plugins":[{"type":"../first"}]}"#,
+            "../first",
+        ),
+        (
+            r#"{"cniVersion":"1.0.0","name":"n","plugins":[{"type":"first"}]}"#,
+            "first is not in",
+        ),
     ];
     for (text, expected) in refused {
         std::fs::write(plugins.conf.join("05-net.conflist"), text).unwrap();

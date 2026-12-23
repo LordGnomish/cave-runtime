@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+mod cni;
 mod config;
 mod error;
 mod ledger;

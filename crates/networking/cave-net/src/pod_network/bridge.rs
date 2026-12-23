@@ -35,6 +35,12 @@ impl Bridge {
     /// Brings the bridge, its addresses and the settings of the kernel to
     /// what they have to be; what is right already is not touched.
     pub(crate) fn ensure(&self, tools: &Tools) -> Result<()> {
+        tools.check()?;
+        if self.ranges.is_empty() {
+            return Err(NetworkError::Settings(
+                "the bridge needs a pod range, for IPv4, for IPv6 or for both".into(),
+            ));
+        }
         let name = &self.name;
         let with_ipv6 = self.ranges.iter().any(|r| !r.is_ipv4());
         if with_ipv6 && !kernel_has_ipv6() {
@@ -98,7 +104,11 @@ impl Bridge {
         for address in wanted {
             // Nobody else can have it, and a bridge without ports would never
             // finish asking around.
-            let nodad = if address.addr().is_ipv6() { " nodad" } else { "" };
+            let nodad = if address.addr().is_ipv6() {
+                " nodad"
+            } else {
+                ""
+            };
             script.push_str(&format!("address replace {address} dev {name}{nodad}\n"));
         }
         script.push_str(&format!("link set dev {name} up\n"));
@@ -167,7 +177,10 @@ impl Bridge {
         }
         for family in families {
             let routes = tools.ask_ip(&[family, "route", "show", "default"])?;
-            let Some(device) = routes.iter().map(|r| text(r, "dev")).find(|d| !d.is_empty())
+            let Some(device) = routes
+                .iter()
+                .map(|r| text(r, "dev"))
+                .find(|d| !d.is_empty())
             else {
                 continue;
             };
@@ -192,7 +205,12 @@ impl Bridge {
     }
 
     /// Whether the wire to a pod is there and complete.
-    pub(crate) fn is_wired(&self, tools: &Tools, attachment: &Attachment, ns: &NetNs) -> Result<bool> {
+    pub(crate) fn is_wired(
+        &self,
+        tools: &Tools,
+        attachment: &Attachment,
+        ns: &NetNs,
+    ) -> Result<bool> {
         let port = rules::port_name(&self.name, attachment);
         let links = tools.ask_ip(&["link", "show"])?;
         let Some(link) = links.iter().find(|l| text(l, "ifname") == port) else {
@@ -281,7 +299,11 @@ impl Bridge {
             }
             let mut script = String::from("link set dev lo up\n");
             for address in &attachment.addresses {
-                let nodad = if address.addr().is_ipv6() { " nodad" } else { "" };
+                let nodad = if address.addr().is_ipv6() {
+                    " nodad"
+                } else {
+                    ""
+                };
                 script.push_str(&format!("address add {address} dev {interface}{nodad}\n"));
             }
             if kernel_has_ipv6() {
@@ -289,7 +311,9 @@ impl Bridge {
             }
             script.push_str(&format!("link set dev {interface} up\n"));
             for gateway in &attachment.gateways {
-                script.push_str(&format!("route add default via {gateway} dev {interface}\n"));
+                script.push_str(&format!(
+                    "route add default via {gateway} dev {interface}\n"
+                ));
             }
             tools.ip(&script)
         })?;
@@ -326,7 +350,11 @@ impl Bridge {
     /// A client that keeps sending datagrams keeps its flow, and with it the
     /// decision where it leads. Flows to a port of the node from before the
     /// port led to this pod are forgotten.
-    pub(crate) fn forget_flows_to_ports(&self, tools: &Tools, attachment: &Attachment) -> Result<()> {
+    pub(crate) fn forget_flows_to_ports(
+        &self,
+        tools: &Tools,
+        attachment: &Attachment,
+    ) -> Result<()> {
         let ports: Vec<_> = udp_ports(attachment).collect();
         if ports.is_empty() || !tools.has_conntrack() {
             return Ok(());
@@ -341,8 +369,14 @@ impl Bridge {
                 let family = conntrack_family(address);
                 let address = address.to_string();
                 tools.forget_flows(&[
-                    "-f", family, "--orig-dst", &address, "--orig-port-dst", &number,
-                    "--reply-src", &address,
+                    "-f",
+                    family,
+                    "--orig-dst",
+                    &address,
+                    "--orig-port-dst",
+                    &number,
+                    "--reply-src",
+                    &address,
                 ])?;
             }
         }
@@ -361,9 +395,10 @@ impl Bridge {
     }
 
     pub(crate) fn remove(&self, tools: &Tools) -> Result<()> {
-        tools.nft(&rules::unload(&self.name))?;
         let links = tools.ask_ip(&["link", "show"])?;
-        if links.iter().any(|l| text(l, "ifname") == self.name) {
+        let ours = |l: &Value| text(l, "ifname") == self.name && text(l, "ifalias") == ALIAS;
+        if links.iter().any(ours) {
+            tools.nft(&rules::unload(&self.name))?;
             tools.ip(&format!("link del dev {}\n", self.name))?;
         }
         Ok(())
@@ -457,6 +492,8 @@ fn set_sysctl(key: &str, value: &str) -> Result<()> {
         return Ok(());
     }
     let path = Path::new("/proc/sys/net").join(key);
-    std::fs::write(&path, value)
-        .map_err(NetworkError::io(format!("set {} to {value}", path.display())))
+    std::fs::write(&path, value).map_err(NetworkError::io(format!(
+        "set {} to {value}",
+        path.display()
+    )))
 }

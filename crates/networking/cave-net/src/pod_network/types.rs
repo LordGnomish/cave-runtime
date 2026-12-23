@@ -177,7 +177,7 @@ pub(crate) fn check_id(id: &str) -> Result<()> {
     )))
 }
 
-fn is_plain(text: &str, longest: usize) -> bool {
+pub(crate) fn is_plain(text: &str, longest: usize) -> bool {
     !text.is_empty()
         && text.len() <= longest
         && text

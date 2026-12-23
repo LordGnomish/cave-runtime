@@ -36,6 +36,22 @@ impl NetNs {
         Ok(ns)
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Tells this namespace from every other one, also from one that has its
+    /// number after the next start of the machine.
+    pub(crate) fn identity(&self) -> Result<String> {
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .map_err(NetworkError::io("read the id of this start of the kernel"))?;
+        let number = self
+            .file
+            .metadata()
+            .map_err(NetworkError::io(format!("look at {}", self.path.display())))?;
+        Ok(format!("{}/{}/{}", boot.trim(), number.dev(), number.ino()))
+    }
+
     /// A path by which programs that run now find the namespace, also when
     /// something else is put at the path it was opened by.
     pub(crate) fn path_for_programs(&self) -> String {

@@ -5,7 +5,7 @@
 use super::error::NetworkError;
 use super::ledger::Ledger;
 use super::range::Range;
-use super::types::{AttachmentState, Pod, PortMapping, PortProtocol, Provider};
+use super::types::{AttachmentState, Pod, PortMapping, PortProtocol};
 use ipnet::IpNet;
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,8 +34,13 @@ fn reserve(ledger: &Ledger, id: &str, ranges: &[Range]) -> super::Result<Vec<IpA
 }
 
 fn reserve_pod(ledger: &Ledger, pod: &Pod, ranges: &[Range]) -> super::Result<Vec<IpAddr>> {
-    let entry = ledger.reserve(pod, Path::new("/run/netns/x"), "eth0", ranges, Provider::Bridge)?;
-    Ok(entry.attachment.addresses.iter().map(|a| a.addr()).collect())
+    let entry = ledger.reserve(pod, Path::new("/run/netns/x"), "eth0", ranges, None)?;
+    Ok(entry
+        .attachment
+        .addresses
+        .iter()
+        .map(|a| a.addr())
+        .collect())
 }
 
 fn ip(text: &str) -> IpAddr {
@@ -58,9 +63,14 @@ fn a_pod_gets_one_address_of_each_family_with_the_prefix_of_the_range() {
     let ledger = Ledger::open(dir.path()).unwrap();
     let ranges = [range("10.1.2.0/24"), range("fd00:1::/64")];
     let entry = ledger
-        .reserve(&pod("a"), Path::new("/n"), "eth0", &ranges, Provider::Bridge)
+        .reserve(&pod("a"), Path::new("/n"), "eth0", &ranges, None)
         .unwrap();
-    let text: Vec<String> = entry.attachment.addresses.iter().map(|a| a.to_string()).collect();
+    let text: Vec<String> = entry
+        .attachment
+        .addresses
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
     assert_eq!(text, ["10.1.2.2/24", "fd00:1::2/64"]);
     assert_eq!(entry.attachment.gateways, [ip("10.1.2.1"), ip("fd00:1::1")]);
     assert_eq!(entry.attachment.state, AttachmentState::Attaching);
@@ -189,7 +199,10 @@ fn a_damaged_file_is_an_error_and_stays_as_it_is() {
     };
     std::fs::write(&path, "{ half").unwrap();
     let error = Ledger::open(dir.path()).unwrap_err();
-    assert!(error.to_string().contains(path.to_str().unwrap()), "{error}");
+    assert!(
+        error.to_string().contains(path.to_str().unwrap()),
+        "{error}"
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ half");
 
     // A file of a later version is not read as if it were ours.

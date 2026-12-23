@@ -6,6 +6,7 @@
 //! takes the place of the old one, so a crash leaves either the state before
 //! or the state after. An address is free only when its entry is gone.
 
+use super::cni::Record;
 use super::error::{NetworkError, Result};
 use super::range::Range;
 use super::types::{Attachment, AttachmentState, Pod, Provider};
@@ -29,12 +30,28 @@ pub(crate) struct Entry {
     pub(crate) attachment: Attachment,
     /// What a CNI plugin has to be told again when the pod goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) cni: Option<serde_json::Value>,
+    pub(crate) cni: Option<Record>,
 }
 
 impl Entry {
     pub(crate) fn id(&self) -> &str {
         &self.attachment.pod.container_id
+    }
+
+    pub(crate) fn is_on_bridge(&self) -> bool {
+        self.attachment.provider == Provider::Bridge
+    }
+
+    /// An id stays with the pod it was first used for.
+    pub(crate) fn check_owner(&self, pod: &Pod) -> Result<()> {
+        let owner = &self.attachment.pod;
+        if owner.uid == pod.uid && owner.full_name() == pod.full_name() {
+            return Ok(());
+        }
+        Err(NetworkError::IdInUse {
+            id: self.id().into(),
+            pod: owner.full_name(),
+        })
     }
 }
 
@@ -134,26 +151,25 @@ impl Ledger {
 
     /// Gives a pod its addresses, one of each range, and takes note of its
     /// ports. A pod that has an entry keeps its addresses; its ports and its
-    /// namespace are brought up to date.
+    /// namespace are brought up to date. With CNI plugins there are no ranges,
+    /// and the addresses come later.
     pub(crate) fn reserve(
         &self,
         pod: &Pod,
         netns: &Path,
         interface: &str,
         ranges: &[Range],
-        provider: Provider,
+        cni: Option<Record>,
     ) -> Result<Entry> {
+        let provider = match &cni {
+            Some(record) => Provider::Cni(record.network.name.clone()),
+            None => Provider::Bridge,
+        };
         self.change(|contents| {
             let id = &pod.container_id;
             let had = contents.entries.get(id).cloned();
             if let Some(had) = &had {
-                let owner = &had.attachment.pod;
-                if owner.uid != pod.uid || owner.full_name() != pod.full_name() {
-                    return Err(NetworkError::IdInUse {
-                        id: id.clone(),
-                        pod: owner.full_name(),
-                    });
-                }
+                had.check_owner(pod)?;
             }
             for other in contents.entries.values().filter(|e| e.id() != id) {
                 let other = &other.attachment.pod;
@@ -188,10 +204,7 @@ impl Ledger {
                     }
                 }
             };
-            let entry = Entry {
-                attachment,
-                cni: None,
-            };
+            let entry = Entry { attachment, cni };
             contents.entries.insert(id.clone(), entry.clone());
             Ok(entry)
         })
@@ -277,8 +290,7 @@ fn read(path: &Path) -> Result<Contents> {
             None => "it has no version".into(),
         }));
     }
-    let mut contents: Contents =
-        serde_json::from_value(value).map_err(|e| bad(e.to_string()))?;
+    let mut contents: Contents = serde_json::from_value(value).map_err(|e| bad(e.to_string()))?;
     contents.revision = 1;
     Ok(contents)
 }

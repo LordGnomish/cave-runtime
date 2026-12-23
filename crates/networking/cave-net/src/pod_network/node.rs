@@ -3,13 +3,14 @@
 //! Attach, detach, list, and what happens at the start.
 
 use super::bridge::Bridge;
+use super::cni::{self, Network, Record, Runner};
 use super::config::NodeNetworkConfig;
 use super::error::{NetworkError, Result};
 use super::ledger::{Entry, Ledger};
 use super::netns::NetNs;
 use super::rules;
 use super::tools::Tools;
-use super::types::{check_id, Attachment, AttachmentState, Pod, PortProtocol, Provider};
+use super::types::{check_id, Attachment, AttachmentState, Pod, PortProtocol};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::Path;
@@ -33,6 +34,11 @@ struct Inner {
     ledger: Ledger,
     tools: Tools,
     bridge: Bridge,
+    cni: Runner,
+    /// The network of the operator, for new pods; the bridge without one.
+    network: Option<Network>,
+    /// What was found at the start that an operator should know.
+    notes: Vec<String>,
     busy: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// The revision of the ledger that the loaded rules were made from.
     rules: Mutex<u64>,
@@ -145,7 +151,16 @@ impl Inner {
         let ranges = config.ranges()?;
         let ledger = Ledger::open(&config.data_dir)?;
         let tools = Tools::find(&config.data_dir, config.program_timeout)?;
-        let inner = Self {
+        let found = cni::find_network(&config.cni_conf_dir)?;
+        let cni = Runner {
+            bin_dirs: config.cni_bin_dirs.clone(),
+            pod_cidrs: config.pod_cidrs.clone(),
+        };
+        if let Some(network) = &found.network {
+            cni.check(network)?;
+            tracing::info!(network = %network.name, "new pods get their network from CNI plugins");
+        }
+        let mut inner = Self {
             ledger,
             tools,
             bridge: Bridge {
@@ -155,11 +170,15 @@ impl Inner {
                 masquerade: config.masquerade,
                 no_masquerade_to: config.no_masquerade_to.clone(),
             },
+            cni,
+            network: found.network,
+            notes: found.skipped.iter().map(|e| e.to_string()).collect(),
             busy: Mutex::default(),
             rules: Mutex::new(0),
             removed: RwLock::new(false),
         };
-        inner.remove_what_does_not_run(running)?;
+        let notes = inner.remove_what_does_not_run(running)?;
+        inner.notes.extend(notes);
         inner.check_ranges_of_entries()?;
         inner.ensure_node()?;
         for warning in inner.warnings() {
@@ -190,33 +209,117 @@ impl Inner {
 
     fn attach(&self, pod: &Pod, netns: &Path) -> Result<Attachment> {
         pod.check()?;
+        self.with_id(&pod.container_id, || {
+            let ns = NetNs::open(netns)?;
+            let had = self.ledger.get(&pod.container_id);
+            if let Some(had) = &had {
+                had.check_owner(pod)?;
+            }
+            // A pod stays with what it was attached by.
+            let on_bridge = had.as_ref().is_some_and(Entry::is_on_bridge);
+            match &self.network {
+                Some(network) if !on_bridge => self.attach_by_plugins(pod, &ns, had, network),
+                _ => {
+                    // A pod of plugins that the operator has taken away.
+                    let had = match had {
+                        Some(had) if !on_bridge => {
+                            self.detach_now(&had)?;
+                            None
+                        }
+                        had => had,
+                    };
+                    self.attach_to_bridge(pod, &ns, had)
+                }
+            }
+        })
+    }
+
+    fn attach_by_plugins(
+        &self,
+        pod: &Pod,
+        ns: &NetNs,
+        had: Option<Entry>,
+        network: &Network,
+    ) -> Result<Attachment> {
+        let id = &pod.container_id;
+        let namespace = ns.identity()?;
+        if let Some(had) = had {
+            let same = had.attachment.state == AttachmentState::Attached
+                && had.attachment.pod == *pod
+                && had.cni.as_ref().is_some_and(|c| c.namespace == namespace);
+            if same && self.has_interface(ns)? {
+                return Ok(had.attachment);
+            }
+            // The plugins take an ADD only once, so it starts from nothing.
+            self.detach_now(&had)?;
+        }
+        ns.inside(|| self.tools.ip("link set dev lo up\n"))?;
+        let record = Record {
+            network: network.clone(),
+            namespace,
+            result: None,
+        };
+        let mut entry = self
+            .ledger
+            .reserve(pod, ns.path(), INTERFACE, &[], Some(record))?;
+        let added = self
+            .cni
+            .add(&self.tools, &entry, network)
+            .and_then(|result| {
+                let (addresses, gateways) = cni::addresses(&result, INTERFACE);
+                if addresses.is_empty() {
+                    return Err(NetworkError::CniPlugin {
+                        plugin: network.name.clone(),
+                        command: "ADD",
+                        message: "the network gave the pod no address".into(),
+                    });
+                }
+                if let Some(record) = &mut entry.cni {
+                    record.result = Some(result);
+                }
+                entry.attachment.addresses = addresses;
+                entry.attachment.gateways = gateways;
+                entry.attachment.state = AttachmentState::Attached;
+                self.ledger.update(id, |e| *e = entry.clone())
+            });
+        if let Err(error) = added {
+            return Err(self.undo(&entry, error));
+        }
+        tracing::info!(pod = %pod.full_name(), id = %id, network = %network.name, addresses = ?entry.attachment.pod_ips(), "pod attached");
+        Ok(entry.attachment)
+    }
+
+    fn has_interface(&self, ns: &NetNs) -> Result<bool> {
+        let links = ns.inside(|| self.tools.ask_ip(&["link", "show"]))?;
+        Ok(links.iter().any(|l| l["ifname"] == INTERFACE))
+    }
+
+    fn undo(&self, entry: &Entry, error: NetworkError) -> NetworkError {
+        match self.detach_now(entry) {
+            Ok(()) => error,
+            Err(second) => NetworkError::UndoFailed {
+                first: error.into(),
+                second: second.into(),
+            },
+        }
+    }
+
+    fn attach_to_bridge(&self, pod: &Pod, ns: &NetNs, had: Option<Entry>) -> Result<Attachment> {
         for address in pod.ports.iter().filter_map(|p| p.host_ip) {
             let ranges = &self.bridge.ranges;
             if !ranges.iter().any(|r| r.is_ipv4() == address.is_ipv4()) {
                 return Err(NetworkError::no_family(address));
             }
         }
-        self.with_id(&pod.container_id, || self.attach_now(pod, netns))
-    }
-
-    fn attach_now(&self, pod: &Pod, netns: &Path) -> Result<Attachment> {
-        let ns = NetNs::open(netns)?;
         let id = &pod.container_id;
-        let had = self.ledger.get(id);
-        let entry =
-            self.ledger
-                .reserve(pod, netns, INTERFACE, &self.bridge.ranges, Provider::Bridge)?;
-        if let Err(error) = self.wire(&entry, had.is_some(), &ns) {
+        let entry = self
+            .ledger
+            .reserve(pod, ns.path(), INTERFACE, &self.bridge.ranges, None)?;
+        if let Err(error) = self.wire(&entry, had.is_some(), ns) {
             if had.is_some() {
                 return Err(error);
             }
-            return Err(match self.detach_now(&entry) {
-                Ok(()) => error,
-                Err(second) => NetworkError::UndoFailed {
-                    first: error.into(),
-                    second: second.into(),
-                },
-            });
+            return Err(self.undo(&entry, error));
         }
         self.ledger
             .update(id, |e| e.attachment.state = AttachmentState::Attached)?;
@@ -250,13 +353,22 @@ impl Inner {
         let id = entry.id();
         self.ledger
             .update(id, |e| e.attachment.state = AttachmentState::Detaching)?;
-        self.load_rules()?;
-        self.bridge.unwire(&self.tools, &entry.attachment)?;
-        self.bridge
-            .forget_flows_to_pod(&self.tools, &entry.attachment)?;
+        if entry.is_on_bridge() {
+            self.load_rules()?;
+        }
+        self.take_down(entry)?;
         self.ledger.free(id)?;
         tracing::info!(pod = %entry.attachment.pod.full_name(), id = %id, "pod detached");
         Ok(())
+    }
+
+    fn take_down(&self, entry: &Entry) -> Result<()> {
+        if let Some(record) = &entry.cni {
+            return self.cni.delete(&self.tools, entry, record);
+        }
+        self.bridge.unwire(&self.tools, &entry.attachment)?;
+        self.bridge
+            .forget_flows_to_pod(&self.tools, &entry.attachment)
     }
 
     fn retain(&self, running: &[String]) -> Result<()> {
@@ -269,20 +381,34 @@ impl Inner {
     }
 
     /// Like `retain`, at the start, when the bridge and the rules are not
-    /// known to be there. The rules are loaded once afterwards.
-    fn remove_what_does_not_run(&self, running: &[String]) -> Result<()> {
+    /// known to be there. The rules are loaded once afterwards. A plugin that
+    /// fails does not keep the node from starting: its pod stays in the list
+    /// as detaching, and it is tried again with `retain`, `detach` or the
+    /// next start.
+    fn remove_what_does_not_run(&self, running: &[String]) -> Result<Vec<String>> {
+        let mut notes = Vec::new();
         for entry in self.ledger.entries() {
             let id = entry.id();
             let half_gone = entry.attachment.state == AttachmentState::Detaching;
             if half_gone || !running.iter().any(|r| r == id) {
-                self.bridge.unwire(&self.tools, &entry.attachment)?;
-                self.bridge
-                    .forget_flows_to_pod(&self.tools, &entry.attachment)?;
+                if let Err(error) = self.take_down(&entry) {
+                    if entry.is_on_bridge() {
+                        return Err(error);
+                    }
+                    self.ledger
+                        .update(id, |e| e.attachment.state = AttachmentState::Detaching)?;
+                    let pod = entry.attachment.pod.full_name();
+                    notes.push(format!(
+                        "pod {pod} is gone, but its network is not: {error}"
+                    ));
+                    continue;
+                }
                 self.ledger.free(id)?;
                 tracing::info!(pod = %entry.attachment.pod.full_name(), id = %id, "removed what was left of a pod");
             }
         }
-        self.remove_unknown_ports()
+        self.remove_unknown_ports()?;
+        Ok(notes)
     }
 
     fn remove_unknown_ports(&self) -> Result<()> {
@@ -290,7 +416,7 @@ impl Inner {
         // meantime is in the second list.
         let ports = self.bridge.ports(&self.tools)?;
         let known: Vec<String> = self
-            .attachments()
+            .on_bridge()
             .iter()
             .map(|a| rules::port_name(&self.bridge.name, a))
             .collect();
@@ -304,7 +430,7 @@ impl Inner {
     fn check_ranges_of_entries(&self) -> Result<()> {
         let outside = |ip: &IpAddr| !self.bridge.ranges.iter().any(|r| r.net().contains(ip));
         let pods: Vec<String> = self
-            .attachments()
+            .on_bridge()
             .iter()
             .filter(|a| a.pod_ips().iter().any(outside))
             .map(|a| a.pod.full_name())
@@ -315,7 +441,22 @@ impl Inner {
         Err(NetworkError::AddressesOutsideRange(pods.join(", ")))
     }
 
+    fn on_bridge(&self) -> Vec<Attachment> {
+        let entries = self.ledger.entries().into_iter();
+        entries
+            .filter(Entry::is_on_bridge)
+            .map(|e| e.attachment)
+            .collect()
+    }
+
+    fn needs_bridge(&self) -> bool {
+        self.network.is_none() || !self.on_bridge().is_empty()
+    }
+
     fn ensure_node(&self) -> Result<()> {
+        if !self.needs_bridge() {
+            return Ok(());
+        }
         self.bridge.ensure(&self.tools)?;
         *lock(&self.rules) = 0;
         self.load_rules()
@@ -330,22 +471,30 @@ impl Inner {
             return Ok(());
         }
         let (revision, entries) = self.ledger.snapshot();
-        let attachments: Vec<Attachment> = entries.into_iter().map(|e| e.attachment).collect();
+        let attachments: Vec<Attachment> = entries
+            .into_iter()
+            .filter(Entry::is_on_bridge)
+            .map(|e| e.attachment)
+            .collect();
         self.bridge.load_rules(&self.tools, &attachments)?;
         *loaded = revision;
         Ok(())
     }
 
     fn warnings(&self) -> Vec<String> {
-        let mut warnings = self
-            .bridge
-            .dropping_chains(&self.tools)
-            .unwrap_or_else(|e| vec![format!("the firewall could not be looked at: {e}")]);
+        let mut warnings = self.notes.clone();
+        if !self.needs_bridge() {
+            return warnings;
+        }
+        match self.bridge.dropping_chains(&self.tools) {
+            Ok(chains) => warnings.extend(chains),
+            Err(e) => warnings.push(format!("the firewall could not be looked at: {e}")),
+        }
         let has_udp_port = |a: &Attachment| {
             let mut ports = a.pod.ports.iter();
             ports.any(|p| p.protocol == PortProtocol::Udp)
         };
-        if !self.tools.has_conntrack() && self.attachments().iter().any(has_udp_port) {
+        if !self.tools.has_conntrack() && self.on_bridge().iter().any(has_udp_port) {
             warnings.push(
                 "the program conntrack is not installed: a client that goes on sending datagrams to                  a mapped port is not led to a pod that takes the place of another"
                     .into(),

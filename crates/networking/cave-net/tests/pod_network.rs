@@ -56,7 +56,11 @@ fn of(family: Family, addresses: &[IpAddr]) -> IpAddr {
 }
 
 async fn ids(net: &NodeNetwork) -> Vec<String> {
-    net.list().await.iter().map(|a| a.pod.container_id.clone()).collect()
+    net.list()
+        .await
+        .iter()
+        .map(|a| a.pod.container_id.clone())
+        .collect()
 }
 
 async fn two_pods_reach_each_other(node: &Node, family: Family) {
@@ -106,8 +110,12 @@ async fn a_mapped_port_leads_to_the_pod(node: &Node, family: Family) {
             }
         }
         let net = node.open(&[]).await;
-        let (web, web_ips) =
-            start(node, &net, &pod_with_port("web", 8080, 80, PortProtocol::Tcp)).await;
+        let (web, web_ips) = start(
+            node,
+            &net,
+            &pod_with_port("web", 8080, 80, PortProtocol::Tcp),
+        )
+        .await;
         let (other, _) = start(node, &net, &pod("other")).await;
         let _server = node::serve(&web, family, 80);
         let address = node.address(family);
@@ -175,7 +183,10 @@ async fn a_pod_does_not_see_the_traffic_of_others(node: &Node, family: Family) {
     ask(&a, b_ip, 80).unwrap();
     ask(node.own_ns(), b_ip, 80).unwrap();
     // Also when the bridge has no frame from b for a long time.
-    run("ip", &["link", "set", "cave0", "type", "bridge", "ageing_time", "0"]);
+    run(
+        "ip",
+        &["link", "set", "cave0", "type", "bridge", "ageing_time", "0"],
+    );
     ask(&a, b_ip, 80).unwrap();
     assert!(at_b.frames_with_port(80) > 0, "the listener works");
     assert_eq!(at_c.frames_with_port(80), 0);
@@ -205,7 +216,18 @@ async fn a_pod_sends_only_from_its_own_addresses(node: &Node, family: Family) {
     node::ask_from(&a, own, b_ip, 80).unwrap();
 
     // The hardware address of another pod.
-    run("ip", &["-n", "a", "link", "set", "eth0", "address", "0a:58:0a:4d:00:c8"]);
+    run(
+        "ip",
+        &[
+            "-n",
+            "a",
+            "link",
+            "set",
+            "eth0",
+            "address",
+            "0a:58:0a:4d:00:c8",
+        ],
+    );
     assert!(node::ask_from(&a, own, b_ip, 80).is_err());
 }
 
@@ -228,7 +250,11 @@ async fn attach_and_detach_can_be_called_twice(node: &Node) {
     let links = run("ip", &["-n", "a", "-o", "link"]);
     let second = net.attach(&web, &ns).await.unwrap();
     assert_eq!(first, second);
-    assert_eq!(run("ip", &["-n", "a", "-o", "link"]), links, "nothing was made anew");
+    assert_eq!(
+        run("ip", &["-n", "a", "-o", "link"]),
+        links,
+        "nothing was made anew"
+    );
     assert_eq!(net.list().await, [first]);
 
     // A second call brings the ports up to date.
@@ -314,7 +340,18 @@ async fn after_a_crash_only_the_running_pods_are_left(node: &Node) {
     node.drop_namespace("c");
     drop(net);
     // An interface that nobody took note of.
-    run("ip", &["link", "add", "cave0p0a4d00fa", "master", "cave0", "type", "veth"]);
+    run(
+        "ip",
+        &[
+            "link",
+            "add",
+            "cave0p0a4d00fa",
+            "master",
+            "cave0",
+            "type",
+            "veth",
+        ],
+    );
 
     let net = node.open(&["a", "never-attached"]).await;
     assert_eq!(ids(&net).await, ["a"]);
@@ -356,7 +393,9 @@ fn the_program_that_is_killed() {
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
-        let net = NodeNetwork::open(node::config(&data_dir), &[]).await.unwrap();
+        let net = NodeNetwork::open(node::config(&data_dir), &[])
+            .await
+            .unwrap();
         for n in (0..NAMESPACES).cycle() {
             let id = format!("k{n}");
             let ns = Path::new("/run/netns").join(&id);
@@ -378,7 +417,10 @@ async fn nothing_is_left_behind(node: &Node) {
         start(node, &net, &pod(id)).await;
     }
     let error = net.remove().await.unwrap_err();
-    assert!(matches!(error, NetworkError::StillInUse { pods: 2 }), "{error}");
+    assert!(
+        matches!(error, NetworkError::StillInUse { pods: 2 }),
+        "{error}"
+    );
     for id in ["a", "b"] {
         net.detach(id).await.unwrap();
         node.drop_namespace(id);
@@ -476,7 +518,10 @@ async fn a_range_that_the_node_already_uses_is_refused(node: &Node) {
         let mut config = node::config(&node.data_dir());
         config.pod_cidrs = vec![range.parse().unwrap()];
         let error = NodeNetwork::open(config, &[]).await.unwrap_err();
-        assert!(matches!(error, NetworkError::RangeOverlaps { .. }), "{range}: {error}");
+        assert!(
+            matches!(error, NetworkError::RangeOverlaps { .. }),
+            "{range}: {error}"
+        );
         assert!(error.to_string().contains("eth0"), "{error}");
     }
     node.assert_as(&before, "");
@@ -484,10 +529,18 @@ async fn a_range_that_the_node_already_uses_is_refused(node: &Node) {
 
 async fn a_bridge_of_somebody_else_is_not_taken(node: &Node) {
     run("ip", &["link", "add", "cave0", "type", "bridge"]);
-    run("ip", &["link", "add", "theirs", "master", "cave0", "type", "veth"]);
+    run(
+        "ip",
+        &["link", "add", "theirs", "master", "cave0", "type", "veth"],
+    );
     let before = node.snapshot();
-    let error = NodeNetwork::open(node::config(&node.data_dir()), &[]).await.unwrap_err();
-    assert!(matches!(error, NetworkError::ForeignInterface { .. }), "{error}");
+    let error = NodeNetwork::open(node::config(&node.data_dir()), &[])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, NetworkError::ForeignInterface { .. }),
+        "{error}"
+    );
     node.assert_as(&before, "");
 }
 
@@ -497,14 +550,19 @@ async fn the_range_can_change_when_no_pod_is_left(node: &Node) {
     drop(net);
     let mut config = node::config(&node.data_dir());
     config.pod_cidrs = vec!["10.78.0.0/24".parse().unwrap()];
-    let error = NodeNetwork::open(config.clone(), &["a".into()]).await.unwrap_err();
+    let error = NodeNetwork::open(config.clone(), &["a".into()])
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("default/a"), "{error}");
     let net = NodeNetwork::open(config, &[]).await.unwrap();
     let (_, new) = start(node, &net, &pod("b")).await;
     assert_ne!(old, new);
     assert_eq!(new, ["10.78.0.2".parse::<IpAddr>().unwrap()]);
     let addresses = run("ip", &["-o", "-4", "addr", "show", "dev", "cave0"]);
-    assert!(addresses.contains("10.78.0.1/24") && !addresses.contains("10.77."), "{addresses}");
+    assert!(
+        addresses.contains("10.78.0.1/24") && !addresses.contains("10.77."),
+        "{addresses}"
+    );
 }
 
 async fn the_mtu_is_that_of_the_way_out(node: &Node) {
@@ -543,9 +601,15 @@ async fn a_hundred_pods_come_and_go_at_the_same_time(node: &Node) {
         });
     }
     let attached = tasks.join_all().await;
-    node::say(&format!("{PODS} pods were attached in {:?}", started.elapsed()));
+    node::say(&format!(
+        "{PODS} pods were attached in {:?}",
+        started.elapsed()
+    ));
     let addresses: BTreeSet<IpAddr> = attached.iter().flat_map(|a| a.pod_ips()).collect();
-    assert_eq!(addresses.len(), attached.iter().map(|a| a.addresses.len()).sum::<usize>());
+    assert_eq!(
+        addresses.len(),
+        attached.iter().map(|a| a.addresses.len()).sum::<usize>()
+    );
     assert_eq!(net.list().await.len(), PODS);
 
     let first = &attached[0];
@@ -553,7 +617,12 @@ async fn a_hundred_pods_come_and_go_at_the_same_time(node: &Node) {
     for a in attached.iter().step_by(9).skip(1) {
         let _server = node::serve(&a.netns, Family::V4, 80);
         ask(&first_ns, a.pod_ips()[0], 80).unwrap();
-        ask(node.outside(), node.address(Family::V4), a.pod.ports[0].host_port).unwrap();
+        ask(
+            node.outside(),
+            node.address(Family::V4),
+            a.pod.ports[0].host_port,
+        )
+        .unwrap();
     }
 
     let mut tasks = tokio::task::JoinSet::new();
@@ -581,7 +650,9 @@ async fn a_call_that_nobody_waits_for_is_still_finished(node: &Node) {
 
 async fn the_node_goes_on_listening_to_its_ipv6_router(node: &Node) {
     if !node.has_ipv6() {
-        node::say("the_node_goes_on_listening_to_its_ipv6_router: left out: this kernel has no IPv6");
+        node::say(
+            "the_node_goes_on_listening_to_its_ipv6_router: left out: this kernel has no IPv6",
+        );
         return;
     }
     let setting = |name: &str| {

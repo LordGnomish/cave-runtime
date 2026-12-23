@@ -41,9 +41,8 @@ pub(crate) fn port_prefix(bridge: &str) -> String {
 }
 
 pub(crate) fn is_port_name(bridge: &str, name: &str) -> bool {
-    name.strip_prefix(&port_prefix(bridge)).is_some_and(|n| {
-        n.len() == 8 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    })
+    name.strip_prefix(&port_prefix(bridge))
+        .is_some_and(|n| n.len() == 8 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 /// The hardware address that goes with an address, so that a neighbour who
@@ -69,7 +68,22 @@ fn link_local(ips: &[IpAddr]) -> Ipv6Addr {
     let mut next = || octets.next().unwrap_or(0);
     let [a, b, c, d, e, f] = [next(), next(), next(), next(), next(), next()];
     Ipv6Addr::from([
-        0xfe, 0x80, 0, 0, 0, 0, 0, 0, a ^ 2, b, c, 0xff, 0xfe, d, e, f,
+        0xfe,
+        0x80,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        a ^ 2,
+        b,
+        c,
+        0xff,
+        0xfe,
+        d,
+        e,
+        f,
     ])
 }
 
@@ -90,7 +104,10 @@ pub(crate) fn unload(bridge: &str) -> String {
     let table = table_name(bridge);
     let mut text = String::new();
     for family in ["inet", "bridge"] {
-        let _ = writeln!(text, "table {family} {table}\ndelete table {family} {table}");
+        let _ = writeln!(
+            text,
+            "table {family} {table}\ndelete table {family} {table}"
+        );
     }
     text
 }
