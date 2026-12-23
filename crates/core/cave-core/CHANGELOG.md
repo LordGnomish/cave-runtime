@@ -13,6 +13,10 @@ the runtime hits `v1.0`.
   first start makes from the random source of the operating system, for its
   owner only. A file that others can read, that belongs to another user or
   that is damaged is refused, and never written to.
+- `tests/no_fixed_keys` goes through the product sources of the workspace and
+  fails when a key, password, salt or seed is written there. What it looks for
+  is in `rules.rs`; a value that only looks like one goes on the list in
+  `main.rs`, with the reason.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 
