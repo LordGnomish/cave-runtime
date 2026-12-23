@@ -156,12 +156,14 @@ mod tests {
         assert!(svc.pulp_href.starts_with("/pulp/api/v3/signing-services/"));
     }
 
+    /// Nothing here can check an OpenPGP signature, so none is called valid.
     #[test]
-    fn verify_gpg_valid_signature() {
+    fn verify_gpg_does_not_vouch_for_a_signature() {
         let data = b"test content";
         let sig = "a".repeat(64);
         let result = verify_gpg_signature(data, &sig, "PUBLIC KEY");
-        assert!(result.is_valid());
+        assert_eq!(result, VerificationResult::Unknown);
+        assert!(!result.is_valid());
     }
 
     #[test]
