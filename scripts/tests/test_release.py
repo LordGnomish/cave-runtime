@@ -208,7 +208,9 @@ class ThreeNodes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             (folder / "target").mkdir()
-            server = """for a; do [ "$a" = init ] && exit 0; done; echo the reason; exit 1"""
+            # `cluster init --data-dir <folder> ...` makes the authority, and the server ends.
+            server = """[ "$1" = cluster ] || { echo the reason; exit 1; }
+                mkdir -p "$4/pki" && touch "$4/pki/ca.crt" "$4/pki/ca.key\""""
             program(folder / "target" / "debug" / "cave-runtime", server)
             program(folder / "target" / "debug" / "cavectl", "exit 0")
             result = run(
