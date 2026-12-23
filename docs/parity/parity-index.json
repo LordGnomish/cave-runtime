@@ -495,7 +495,7 @@
       "source_sha": "v0.1.0",
       "stubs": null,
       "tier": "E",
-      "upstream": "cave-runtime/cave-runtime",
+      "upstream": "LordGnomish/cave-runtime",
       "upstream_version": "v0.1.0"
     },
     "cave-cloud-controller-manager": {
@@ -662,7 +662,7 @@
       "parity_ratio_source": "manifest",
       "stubs": null,
       "tier": "C",
-      "upstream": "cave-runtime/cave-runtime",
+      "upstream": "LordGnomish/cave-runtime",
       "upstream_version": "v0.1.0"
     },
     "cave-cost": {
@@ -911,7 +911,7 @@
       "parity_ratio_source": "manifest",
       "stubs": null,
       "tier": "C",
-      "upstream": "cave-runtime/cave-runtime",
+      "upstream": "LordGnomish/cave-runtime",
       "upstream_version": "v0.1.0"
     },
     "cave-deploy": {
@@ -1096,7 +1096,7 @@
       "parity_ratio_source": "manifest",
       "stubs": null,
       "tier": "C",
-      "upstream": "cave-runtime/cave-runtime",
+      "upstream": "LordGnomish/cave-runtime",
       "upstream_version": "v0.1.0"
     },
     "cave-ebpf-common": {
@@ -1247,7 +1247,7 @@
       "adr_justified_ratio": 1.0,
       "cave_src_loc": 210,
       "crate_dir": "crates/security/cave-forensics",
-      "fill_ratio": 0.9583,
+      "fill_ratio": 0.9545,
       "honest_ratio": 0.6818,
       "last_audit": "2026-05-23",
       "last_audit_disk": "2026-05-23",
@@ -1256,14 +1256,14 @@
       "manifest_filled": true,
       "mapped_count": 30,
       "note": "skeleton \u2014 needs real impl",
-      "parity_ratio": 0.9583,
+      "parity_ratio": 0.9545,
       "parity_ratio_source": "manifest",
       "partial_count": 0,
-      "skipped_count": 16,
+      "skipped_count": 12,
       "source_sha": "1de2ed8ebea18e56257dc59597aa13bf8f0e471e",
       "stubs": null,
       "tier": "D1",
-      "total_count": 48,
+      "total_count": 44,
       "unmapped_count": 2,
       "upstream": "cilium/tetragon",
       "upstream_language": "Go",
@@ -1638,7 +1638,7 @@
       "parity_ratio_source": "manifest",
       "stubs": null,
       "tier": "E",
-      "upstream": "cave-runtime/cave-runtime",
+      "upstream": "LordGnomish/cave-runtime",
       "upstream_version": "v0.1.0"
     },
     "cave-knative": {
@@ -1799,7 +1799,7 @@
       "parity_ratio_source": "manifest",
       "stubs": null,
       "tier": "C",
-      "upstream": "cave-runtime/cave-runtime",
+      "upstream": "LordGnomish/cave-runtime",
       "upstream_version": "v0.1.0"
     },
     "cave-lint": {
@@ -1876,7 +1876,7 @@
       "tier": "C",
       "total_count": 17,
       "unmapped_count": 0,
-      "upstream": "cave-runtime/cave-llm-tracker",
+      "upstream": "LordGnomish/cave-runtime",
       "upstream_language": "Rust",
       "upstream_license": "AGPL-3.0-or-later",
       "upstream_name": "cave-llm-tracker (multi-source aggregator)",
@@ -2447,7 +2447,7 @@
       "parity_ratio_source": "manifest",
       "stubs": null,
       "tier": "C",
-      "upstream": "cave-runtime/cave-runtime",
+      "upstream": "LordGnomish/cave-runtime",
       "upstream_version": "v0.1.0"
     },
     "cave-runtime": {
@@ -2466,7 +2466,7 @@
       "parity_ratio_source": "manifest",
       "stubs": null,
       "tier": "E",
-      "upstream": "cave-runtime/cave-runtime",
+      "upstream": "LordGnomish/cave-runtime",
       "upstream_version": "v0.1.0"
     },
     "cave-runtime-tracker": {
@@ -2486,7 +2486,7 @@
       "partial_count": 0,
       "stubs": null,
       "tier": "C",
-      "upstream": "cave-runtime/cave-runtime-tracker",
+      "upstream": "LordGnomish/cave-runtime",
       "upstream_language": "Rust",
       "upstream_license": "AGPL-3.0-or-later",
       "upstream_name": "cave-runtime-tracker (upstream drift aggregator)",
@@ -3035,7 +3035,7 @@
       "parity_ratio_source": "manifest",
       "stubs": null,
       "tier": "C",
-      "upstream": "cave-runtime/cave-runtime",
+      "upstream": "LordGnomish/cave-runtime",
       "upstream_version": "v0.1.0"
     },
     "cave-upstream-watchd": {
@@ -3055,7 +3055,7 @@
       "source_sha": "v0.1.0",
       "stubs": null,
       "tier": "C",
-      "upstream": "cave-runtime/cave-runtime",
+      "upstream": "LordGnomish/cave-runtime",
       "upstream_version": "v0.1.0"
     },
     "cave-uptime": {

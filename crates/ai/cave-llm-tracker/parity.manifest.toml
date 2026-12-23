@@ -21,8 +21,8 @@
 # documented in PARITY_REPORT.md §7.
 
 [upstream]
-org         = "cave-runtime"
-repo        = "cave-llm-tracker"
+org         = "LordGnomish"
+repo        = "cave-runtime"
 version     = "2026-05-21"
 name        = "cave-llm-tracker (multi-source aggregator)"
 license     = "AGPL-3.0-or-later"

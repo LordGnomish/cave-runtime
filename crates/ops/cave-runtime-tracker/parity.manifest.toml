@@ -19,8 +19,8 @@
 # stable JSON schema so they can land later without coordination.
 
 [upstream]
-org         = "cave-runtime"
-repo        = "cave-runtime-tracker"
+org         = "LordGnomish"
+repo        = "cave-runtime"
 version     = "2026-06-07"
 name        = "cave-runtime-tracker (upstream drift aggregator)"
 license     = "AGPL-3.0-or-later"

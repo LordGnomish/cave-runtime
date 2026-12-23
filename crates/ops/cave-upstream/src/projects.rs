@@ -989,7 +989,7 @@ pub const TRACKED_PROJECTS: &[TrackedProject] = &[
     },
     TrackedProject {
         name: "Cave LLM Tracker",
-        github_repo: "cave-runtime/cave-llm-tracker",
+        github_repo: "LordGnomish/cave-runtime",
         cave_module: "cave-llm-tracker",
         track_features: "HF/Ollama/LMSys/vLLM/llama.cpp/MLX-LM trending + license aggregation, daily verdicts",
         check_frequency: "daily",
