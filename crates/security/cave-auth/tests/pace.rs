@@ -99,7 +99,7 @@ async fn many_wrong_tries_from_everywhere_slow_everybody_a_little() {
 async fn not_everybody_can_wait_at_once() {
     let pace = Pace::default();
     let mut here = vec![];
-    for _ in 0..32 {
+    for _ in 0..256 {
         here.push(pace.begin(address("192.0.2.1")).await.unwrap());
     }
     let refused = pace.begin(address("192.0.2.1")).await;
@@ -118,6 +118,44 @@ async fn not_everybody_can_wait_at_once() {
     assert!(pace.begin(address("192.0.2.1")).await.is_err());
     here.remove(0).right();
     assert!(pace.begin(address("192.0.2.1")).await.is_ok());
+}
+
+/// Those who wait take no place from anybody: whoever has the right password
+/// gets in after the wait, however many others try at the same time.
+#[tokio::test(start_paused = true)]
+async fn the_right_password_gets_in_beside_many_wrong_ones() {
+    // All of them at one address, and at many.
+    for addresses in [1, 16] {
+        let pace = Pace::default();
+        let mut others = tokio::task::JoinSet::new();
+        for number in 0..16 * 33 {
+            // As many as one address can have.
+            if addresses == 1 && number >= 200 {
+                break;
+            }
+            let from = format!("192.0.2.{}", 1 + number % addresses);
+            let pace = pace.clone();
+            others.spawn(async move {
+                loop {
+                    if let Ok(one) = pace.begin(address(&from)).await {
+                        // Someone looks at the password.
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        drop(one);
+                    }
+                }
+            });
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        for from in ["192.0.2.1", "198.51.100.1"] {
+            for _ in 0..10 {
+                let before = Instant::now();
+                let one = pace.begin(address(from)).await;
+                one.unwrap_or_else(|e| panic!("{addresses} {from}: {e}"))
+                    .right();
+                assert!(before.elapsed() <= Duration::from_secs(8), "{from}");
+            }
+        }
+    }
 }
 
 /// Whoever goes away while waiting has tried nothing, and gives the place back.

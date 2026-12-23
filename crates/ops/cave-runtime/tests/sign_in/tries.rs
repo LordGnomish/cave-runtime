@@ -40,15 +40,62 @@ fn when_too_many_wait_the_next_one_hears_it() {
         try_to_sign_in(&server, "admin", "something wrong");
     }
     let answers: Vec<_> = std::thread::scope(|scope| {
-        let tries: Vec<_> = (0..40)
+        let tries: Vec<_> = (0..264)
             .map(|_| scope.spawn(|| try_to_sign_in(&server, "admin", "something wrong")))
             .collect();
         tries.into_iter().map(|t| t.join().unwrap()).collect()
     });
     let count = |status| answers.iter().filter(|(s, _)| *s == status).count();
-    assert_eq!((count(401), count(429)), (32, 8));
+    assert_eq!((count(401), count(429)), (256, 8));
     let (_, refused) = answers.iter().find(|(s, _)| *s == 429).unwrap();
     assert!(refused.contains("retry-after: 8"), "{refused}");
+}
+
+/// A proxy in front of the server says in `X-Forwarded-For` who asks. That
+/// counts if the setting names the proxy, and only what it has added itself.
+#[test]
+fn behind_a_proxy_everybody_has_their_own_address() {
+    for (proxies, apart) in [("127.0.0.0/8, 192.0.2.8", true), ("192.0.2.8", false)] {
+        let home = TempDir::new().unwrap();
+        let mut command = program(home.path());
+        command.env("CAVE_TRUSTED_PROXIES", proxies);
+        let server = Server::start(command);
+        let sent = |by: &str, password: &str| {
+            let fields = form(&[("username", "admin"), ("password", password)]);
+            let headers = format!("{FORM}X-Forwarded-For: {by}\r\n");
+            let begun = Instant::now();
+            let (status, answer) = server.ask("POST", "/api/auth/login", &headers, &fields);
+            (status, begun.elapsed(), answer)
+        };
+        // The client can write something in front; the proxy adds the last ones.
+        for made_up in ["198.51.100.1", "198.51.100.2", "x", "198.51.100.4"] {
+            sent(&format!("{made_up}, 203.0.113.1, 192.0.2.8"), "wrong");
+        }
+        let (_, waited, _) = sent("203.0.113.1", "wrong");
+        assert!(waited >= Duration::from_millis(1000), "{waited:?}");
+        let (status, waited, answer) = sent("203.0.113.2", &first_password(&home));
+        assert_eq!(status, 303);
+        assert_eq!(waited < Duration::from_millis(1000), apart, "{waited:?}");
+        let (_, rest) = answer.split_once("cave_session=").unwrap();
+        let cookie = format!(
+            "Cookie: cave_session={}\r\n",
+            rest.split_once(';').unwrap().0
+        );
+        let (_, sessions) = server.ask("GET", "/api/auth/sessions", &cookie, "");
+        let from = if apart { "203.0.113.2" } else { "127.0.0.1" };
+        assert_eq!(json(&sessions)[0]["from"], from);
+    }
+}
+
+#[test]
+fn a_proxy_that_is_no_address_ends_the_start() {
+    let home = TempDir::new().unwrap();
+    for wrong in ["proxy.example.com", "192.0.2.0/33", "192.0.2.1/", "::1/129"] {
+        let mut command = program(home.path());
+        command.env("CAVE_TRUSTED_PROXIES", wrong);
+        let output = Server::refused(command);
+        assert!(output.contains("CAVE_TRUSTED_PROXIES"), "{output}");
+    }
 }
 
 /// Somebody can type the password into the field for the name.

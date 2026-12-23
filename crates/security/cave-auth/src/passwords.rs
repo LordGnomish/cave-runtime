@@ -287,3 +287,18 @@ impl PasswordRecords for InMemory {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The server has other work than passwords.
+    #[test]
+    fn half_of_the_processors_is_for_passwords() {
+        let all = std::thread::available_parallelism().map_or(1, usize::from);
+        let one = Passwords::in_memory();
+        assert_eq!(one.places.available_permits(), (all / 2).max(1));
+        let other = one.with_records(Arc::new(InMemory::default()));
+        assert!(Arc::ptr_eq(&one.places, &other.places));
+    }
+}

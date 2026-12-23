@@ -186,6 +186,33 @@ fn without_a_password_nothing_is_sent() {
     assert_eq!(any.calls(), 0);
 }
 
+/// A server can say that another one leads. A password is for the one that was
+/// named.
+#[test]
+fn a_password_goes_to_no_other_server() {
+    let [named, other] = [MockServer::start(), MockServer::start()];
+    let elsewhere = other.mock(|when, then| {
+        when.path_includes("/");
+        then.status(204);
+    });
+    let there = other.base_url();
+    let asked = named.mock(|when, then| {
+        when.path_includes("/");
+        then.status(503).header("Location", &there);
+    });
+    let typed = format!("{PASSWORD}\n{ANOTHER}\n");
+    let commands = [
+        &["add", "ada", "--role", "viewer"][..],
+        &["passwd", "ada"],
+        &["passwd", "ada", "--own"],
+    ];
+    for args in commands {
+        let output = user(&named, args, &typed);
+        assert_eq!(output.status.code(), Some(6), "{args:?}");
+    }
+    assert_eq!((asked.calls(), elsewhere.calls()), (3, 0));
+}
+
 #[test]
 fn the_reason_of_the_server_is_shown() {
     let server = MockServer::start();
