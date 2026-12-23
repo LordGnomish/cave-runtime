@@ -4,10 +4,16 @@
 //! the same keys with the same revisions, and the next change comes after the
 //! last one, as in etcd v3.6.10 (`server/storage/mvcc/kvstore.go`, `restore`).
 
+use cave_etcd::auth::Caller;
 use cave_etcd::error::EtcdError;
-use cave_etcd::models::{DeleteRangeRequest, KeyValue, PutRequest, RangeRequest};
+use cave_etcd::models::{
+    AuthRoleAddRequest, AuthRoleDeleteRequest, DeleteRangeRequest, KeyValue, PutRequest,
+    RangeRequest,
+};
 use cave_etcd::snap_db::{restore_into_store, save_from_store};
 use cave_etcd::store::KvStore;
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
 fn put(store: &KvStore, key: &str, value: &str) -> u64 {
     let request = PutRequest {
@@ -138,4 +144,50 @@ fn a_snapshot_is_of_one_moment() {
             assert_eq!(keys + 1, header.revision);
         }
     });
+}
+
+/// Somebody writes, somebody else changes the roles, and snapshots are made.
+/// Each of them has the users or the keys to themselves for a moment, and nobody
+/// may wait for somebody who waits for them.
+#[test]
+fn a_snapshot_holds_up_nobody_for_ever() {
+    let store = Arc::new(KvStore::new());
+    for n in 0..200 {
+        put(&store, &format!("{n:03}"), "x");
+    }
+    let others: [fn(&KvStore); 2] = [
+        |store| {
+            let request = PutRequest {
+                key: "k".into(),
+                value: "x".into(),
+                lease: None,
+                prev_kv: false,
+            };
+            let written = store.write_as(&Caller::Server, |_| Ok(()), |w| Ok(w.put(&request)));
+            written.unwrap();
+        },
+        |store| {
+            let (name, role) = ("a role".to_owned(), "a role".to_owned());
+            store.role_add(&AuthRoleAddRequest { name }).unwrap();
+            store.role_delete(&AuthRoleDeleteRequest { role }).unwrap();
+        },
+    ];
+    for other in others {
+        let store = Arc::downgrade(&store);
+        std::thread::spawn(move || {
+            while let Some(store) = store.upgrade() {
+                other(&store);
+            }
+        });
+    }
+    let (made, snapshots) = mpsc::channel();
+    std::thread::spawn(move || {
+        for _ in 0..200 {
+            made.send(save_from_store(&store, 0).len()).unwrap();
+        }
+    });
+    for n in 0..200 {
+        let snapshot = snapshots.recv_timeout(Duration::from_secs(60));
+        snapshot.unwrap_or_else(|_| panic!("they wait for each other after {n} snapshots"));
+    }
 }
