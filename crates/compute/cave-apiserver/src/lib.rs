@@ -2,24 +2,15 @@
 // Copyright 2026 Cave Runtime contributors
 //! cave-apiserver — Kubernetes-compatible API server.
 //!
-//! Implements core K8s resource CRUD with watch support.
-//! Resources: Pod, Deployment, Service, ConfigMap, Secret, Namespace.
-//!
-//! ## API (K8s compatible paths)
-//!
-//! ```text
-//! /api/v1/namespaces                        — Namespace CRUD
-//! /api/v1/namespaces/{ns}/pods              — Pod CRUD
-//! /api/v1/namespaces/{ns}/services          — Service CRUD
-//! /api/v1/namespaces/{ns}/configmaps        — ConfigMap CRUD
-//! /api/v1/namespaces/{ns}/secrets           — Secret CRUD
-//! /apis/apps/v1/namespaces/{ns}/deployments — Deployment CRUD
-//! ```
+//! The server takes and returns the JSON of Kubernetes 1.34, for the kinds in
+//! [`api::kinds`]: [`api`] is what a client sees, [`store`] is where objects
+//! are kept, and [`resources`] are the types the program itself works with.
 
 pub mod admission;
 pub mod admission_initializer;
 pub mod aggregated_apiserver;
 pub mod aggregator_v2;
+pub mod api;
 pub mod audit;
 pub mod audit_backends;
 pub mod audit_policy_v2;

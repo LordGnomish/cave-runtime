@@ -21,19 +21,31 @@
 //! Watchers see the changes in the order of their versions: one lock covers
 //! the counter, the objects and the publishing of an event.
 //!
+//! The store keeps whole objects, see [`crate::resources`]. Those of its
+//! functions that take a [`Resource`] are for the program itself. Those for
+//! requests take the JSON of an object that was decoded, has its defaults and
+//! is valid: [`create_object`](ResourceStore::create_object),
+//! [`change_object`](ResourceStore::change_object) and
+//! [`delete_object`](ResourceStore::delete_object).
+//!
 //! These are the rules of Kubernetes. They stand in the API concepts ("Updates
 //! to existing resources", "Resource versions"), in the API conventions
 //! ("Concurrency Control and Consistency", "Spec and Status") and in
 //! kubernetes/kubernetes v1.36.0, `staging/src/k8s.io/apiserver/pkg/registry/
 //! generic/registry/store.go::Update` and `pkg/storage/etcd3/store.go`.
 
+use crate::api::json::{at, fields_at, items, set, text};
+use crate::api::kinds::{by_kind, Kind};
+use crate::api::{decode, defaults, schema};
 use crate::error::{ApiError, ApiResult};
 use crate::resources::Resource;
 use cave_kernel::eventbus::{EventBus, Subscription};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use serde_json::Value;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::RangeInclusive;
-use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 type ResourceKey = (String, String, String); // (kind, namespace, name)
 
@@ -43,9 +55,13 @@ type ResourceKey = (String, String, String); // (kind, namespace, name)
 /// default sizing (4096 events).
 const WATCH_BUS_CAPACITY: usize = 4096;
 
+/// How many changes a watch can start from. A watch from before that is told
+/// to list again.
+const CHANGES_KEPT: usize = 4096;
+
 /// What a writer reads whose version is not the stored one: upstream
 /// `store.go::OptimisticLockErrorMsg`.
-const OBJECT_MODIFIED: &str =
+pub(crate) const OBJECT_MODIFIED: &str =
     "the object has been modified; please apply your changes to the latest version and try again";
 
 /// The same for a writer whose object is gone.
@@ -65,6 +81,8 @@ const REACH_OF_A_LOG: u64 = 1 << 40;
 pub struct ResourceStore {
     state: RwLock<State>,
     watch_bus: EventBus<WatchEvent>,
+    /// The version of the last change, for whoever waits for one.
+    latest: tokio::sync::watch::Sender<u64>,
 }
 
 /// What the lock of the store covers.
@@ -78,6 +96,66 @@ struct State {
     /// The versions that a change after the snapshot can have; `None` if the
     /// store was not filled from a snapshot, or from one that does not say.
     after_snapshot: Option<RangeInclusive<u64>>,
+    /// The last changes, the oldest first.
+    changes: VecDeque<Arc<Change>>,
+    /// The highest version of a change that is not in `changes` any more.
+    forgotten: u64,
+}
+
+/// One change, as the store remembers it for a while.
+#[derive(Debug)]
+pub struct Change {
+    pub version: u64,
+    pub event_type: WatchEventType,
+    pub kind: &'static Kind,
+    pub namespace: String,
+    pub name: String,
+    /// The object after the change. One that was deleted is as it was, with
+    /// the version of the deletion.
+    pub object: Arc<Value>,
+    /// The object before the change, if there was one.
+    pub before: Option<Arc<Value>>,
+}
+
+/// The version that was asked for is too old: the changes since then are not
+/// all known any more.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Forgotten {
+    /// The oldest version that can still be asked for.
+    pub oldest: u64,
+}
+
+/// What becomes of the objects that belong to a deleted one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Propagation {
+    /// They are deleted after it.
+    #[default]
+    Background,
+    /// They are deleted before it: it stays until they are gone.
+    Foreground,
+    /// They stay, and belong to nobody.
+    Orphan,
+}
+
+/// How an object is to be deleted.
+#[derive(Debug, Clone, Default)]
+pub struct Deletion {
+    /// The seconds a pod gets to end. `None` for what the pod itself says.
+    pub grace_period: Option<i64>,
+    pub propagation: Propagation,
+    /// Only the object with this uid.
+    pub uid: Option<String>,
+    /// Only the object in this version.
+    pub version: Option<String>,
+    pub dry_run: bool,
+}
+
+/// What a deletion did.
+#[derive(Debug)]
+pub struct Deleted {
+    pub object: Arc<Value>,
+    /// `false` if the object waits for something and is still there.
+    pub gone: bool,
 }
 
 /// Everything a store holds at one moment, in the form it has on the disk.
@@ -131,8 +209,11 @@ impl ResourceStore {
                 highest_version: 1,
                 last_change: 1,
                 after_snapshot: None,
+                changes: VecDeque::new(),
+                forgotten: 1,
             }),
             watch_bus: EventBus::new(WATCH_BUS_CAPACITY),
+            latest: tokio::sync::watch::Sender::new(1),
         }
     }
 
@@ -155,13 +236,33 @@ impl ResourceStore {
         event_type: WatchEventType,
         mut resource: Resource,
     ) -> Resource {
-        resource.metadata_mut().resource_version = state.next_version();
+        let version = state.next_version();
+        resource.metadata_mut().resource_version = version;
+        let kind = resource.api_kind();
+        let resource = whole(resource);
+        let object = resource.to_object();
         let key = key_of(&resource);
+        let before = state.resources.get(&key).map(Resource::to_object);
         if matches!(event_type, WatchEventType::Deleted) {
             state.resources.remove(&key);
         } else {
-            state.resources.insert(key, resource.clone());
+            state.resources.insert(key.clone(), resource.clone());
         }
+        if state.changes.len() == CHANGES_KEPT {
+            if let Some(oldest) = state.changes.pop_front() {
+                state.forgotten = oldest.version;
+            }
+        }
+        state.changes.push_back(Arc::new(Change {
+            version,
+            event_type: event_type.clone(),
+            kind,
+            namespace: key.1,
+            name: key.2,
+            object,
+            before,
+        }));
+        self.latest.send_replace(version);
         // This fails only if nobody listens.
         let _ = self.watch_bus.publish(WatchEvent {
             event_type,
@@ -187,11 +288,11 @@ impl ResourceStore {
                 name: resource.name().to_string(),
             });
         }
-        Ok(self.commit(&mut state, WatchEventType::Added, resource))
+        Ok(self.commit(&mut state, WatchEventType::Added, first_of(resource)))
     }
 
     pub fn get(&self, kind: &str, namespace: &str, name: &str) -> ApiResult<Resource> {
-        let key = (kind.to_string(), namespace.to_string(), name.to_string());
+        let key = (stored_name(kind), namespace.to_string(), name.to_string());
         self.read()
             .resources
             .get(&key)
@@ -205,7 +306,9 @@ impl ResourceStore {
         self.read()
             .resources
             .iter()
-            .filter(|(key, _)| key.0 == kind && (namespace.is_empty() || key.1 == namespace))
+            .filter(|(key, _)| {
+                key.0 == stored_name(kind) && (namespace.is_empty() || key.1 == namespace)
+            })
             .map(|(_, resource)| resource.clone())
             .collect()
     }
@@ -221,7 +324,7 @@ impl ResourceStore {
         let mut state = self.write();
         let stored = state.stored(&resource)?;
         let replacement = replace(stored, resource)?;
-        Ok(self.commit(&mut state, WatchEventType::Modified, replacement))
+        Ok(self.commit_or_finish(&mut state, replacement))
     }
 
     /// Creates an object, or replaces the one that has its name: a
@@ -235,11 +338,17 @@ impl ResourceStore {
     pub fn create_or_replace(&self, resource: Resource) -> ApiResult<WatchEvent> {
         let mut state = self.write();
         let (event_type, resource) = match state.stored(&resource) {
-            Ok(stored) => (WatchEventType::Modified, replace(stored, resource)?),
+            Ok(stored) => {
+                let replacement = replace(stored, resource)?;
+                return Ok(WatchEvent {
+                    event_type: WatchEventType::Modified,
+                    resource: self.commit_or_finish(&mut state, replacement),
+                });
+            }
             Err(_) if resource.metadata().resource_version != 0 => {
                 return Err(ApiError::Conflict(OBJECT_DELETED.into()));
             }
-            Err(_) => (WatchEventType::Added, resource),
+            Err(_) => (WatchEventType::Added, first_of(resource)),
         };
         let resource = self.commit(&mut state, event_type.clone(), resource);
         Ok(WatchEvent {
@@ -256,24 +365,401 @@ impl ResourceStore {
         let mut state = self.write();
         let stored = state.stored(&resource)?;
         check_version(stored, &resource)?;
-        let mut reported = stored.clone();
-        if !copy_status(&resource, &mut reported) {
+        if !resource.api_kind().status {
             let kind = resource.kind();
             return Err(ApiError::Invalid(format!("a {kind} has no status")));
         }
+        let reported = with_status(stored, &resource.to_object());
         Ok(self.commit(&mut state, WatchEventType::Modified, reported))
     }
 
-    /// Deletes an object and returns it as it was, with the version of the
-    /// deletion. The event carries the same (upstream `etcd3/watcher.go`: "the
+    /// Deletes an object at once, whatever it waits for, and returns it as it
+    /// was, with the version of the deletion. What belongs to it stays. The event carries the same (upstream `etcd3/watcher.go`: "the
     /// *old* object with the etcd revision for the time at which it gets
     /// deleted").
     pub fn delete(&self, kind: &str, namespace: &str, name: &str) -> ApiResult<Resource> {
-        let key = (kind.to_string(), namespace.to_string(), name.to_string());
+        let key = (stored_name(kind), namespace.to_string(), name.to_string());
         let mut state = self.write();
         let last = state.resources.get(&key).cloned();
         let last = last.ok_or_else(|| not_found(kind, name))?;
-        Ok(self.commit(&mut state, WatchEventType::Deleted, last))
+        let last = self.commit(&mut state, WatchEventType::Deleted, last);
+        self.finish_waiting(&mut state, vec![last.to_object()]);
+        Ok(last)
+    }
+
+    // ── For requests ──────────────────────────────────────────────────────
+
+    /// The object with this name, and `None` if there is none.
+    pub fn object(&self, kind: &Kind, namespace: &str, name: &str) -> Option<Arc<Value>> {
+        let key = key(kind, namespace, name);
+        self.read().resources.get(&key).map(Resource::to_object)
+    }
+
+    /// The version of the last change.
+    pub fn version(&self) -> u64 {
+        self.read().last_change
+    }
+
+    /// Stores a new object. `prepare` gets the services that are there and can
+    /// change the object, while nobody else writes. `dry_run` does all but
+    /// store it.
+    pub fn create_object(
+        &self,
+        kind: &Kind,
+        mut object: Value,
+        dry_run: bool,
+        prepare: impl FnOnce(&[Arc<Value>], &mut Value) -> ApiResult<()>,
+    ) -> ApiResult<Arc<Value>> {
+        let mut state = self.write();
+        let name = text(&object, &["metadata", "name"]).to_string();
+        if state.resources.contains_key(&key(
+            kind,
+            text(&object, &["metadata", "namespace"]),
+            &name,
+        )) {
+            return Err(ApiError::AlreadyExists {
+                kind: kind.stored.into(),
+                name,
+            });
+        }
+        prepare(&state.services_for(kind), &mut object)?;
+        let resource = first_of(parse(object)?);
+        if dry_run {
+            return Ok(resource.to_object());
+        }
+        Ok(self
+            .commit(&mut state, WatchEventType::Added, resource)
+            .to_object())
+    }
+
+    /// Stores what `change` makes of an object. `change` also gets the services
+    /// that are there if the object is one. Nobody else writes until it is
+    /// done, so it is never too late, however many writers there are.
+    ///
+    /// Nothing happens if the object says the same afterwards.
+    pub fn change_object<E>(
+        &self,
+        kind: &Kind,
+        namespace: &str,
+        name: &str,
+        dry_run: bool,
+        change: impl FnOnce(&Arc<Value>, &[Arc<Value>]) -> Result<Value, E>,
+    ) -> ApiResult<Result<Arc<Value>, E>> {
+        let mut state = self.write();
+        let stored = state.resources.get(&key(kind, namespace, name));
+        let stored = stored.ok_or_else(|| not_found(kind.stored, name))?;
+        let live = stored.to_object();
+        let object = match change(&live, &state.services_for(kind)) {
+            Ok(object) => object,
+            Err(refused) => return Ok(Err(refused)),
+        };
+        let resource = next_of(stored, parse(object)?);
+        if same_but_version(&live, &resource.to_object()) {
+            return Ok(Ok(live));
+        }
+        if dry_run {
+            return Ok(Ok(resource.to_object()));
+        }
+        Ok(Ok(self.commit_or_finish(&mut state, resource).to_object()))
+    }
+
+    /// Deletes an object, or marks it to be deleted when what it waits for has
+    /// happened: the time a pod has to end, the finalizers, and what belongs
+    /// to it if that has to go first.
+    pub fn delete_object(
+        &self,
+        kind: &Kind,
+        namespace: &str,
+        name: &str,
+        how: &Deletion,
+        now: DateTime<Utc>,
+    ) -> ApiResult<Deleted> {
+        let mut state = self.write();
+        let stored = state.resources.get(&key(kind, namespace, name));
+        let stored = stored
+            .ok_or_else(|| not_found(kind.stored, name))?
+            .to_object();
+        check_preconditions(&stored, how)?;
+        if kind.kind == "Namespace" && PERMANENT_NAMESPACES.contains(&name) {
+            return Err(ApiError::Forbidden(
+                "this namespace may not be deleted".into(),
+            ));
+        }
+        let marked = marked(&stored, kind, how, now);
+        let waits = !items(&marked, &["metadata", "finalizers"]).is_empty()
+            || grace_of(&marked) > 0
+            || kind.kind == "Namespace" && state.has_content(name)
+            || how.propagation == Propagation::Foreground
+                && state.dependents(&stored).next().is_some();
+        if how.dry_run {
+            return Ok(Deleted {
+                object: Arc::new(marked),
+                gone: !waits,
+            });
+        }
+        if how.propagation == Propagation::Orphan {
+            self.release_dependents(&mut state, &stored);
+        }
+        if !waits {
+            // An object that goes at once was never marked.
+            let last = if kind.kind == "Pod" {
+                marked
+            } else {
+                Value::clone(&stored)
+            };
+            let last = self
+                .commit(&mut state, WatchEventType::Deleted, parse(last)?)
+                .to_object();
+            self.collect(&mut state, last.clone(), now);
+            return Ok(Deleted {
+                object: last,
+                gone: true,
+            });
+        }
+        let mut marked = marked;
+        if how.propagation == Propagation::Foreground && state.dependents(&stored).next().is_some()
+        {
+            add_finalizer(&mut marked, FOREGROUND);
+        }
+        let object = if same_but_version(&stored, &marked) {
+            stored
+        } else {
+            self.commit(&mut state, WatchEventType::Modified, parse(marked)?)
+                .to_object()
+        };
+        let below: Vec<Arc<Value>> = match kind.kind {
+            "Namespace" => state.content(name).map(Resource::to_object).collect(),
+            _ if how.propagation == Propagation::Foreground => {
+                state.dependents(&object).map(Resource::to_object).collect()
+            }
+            _ => Vec::new(),
+        };
+        for object in below {
+            self.delete_marked(&mut state, &object, how.propagation, now);
+        }
+        // The deletions may have been the last thing it waited for.
+        let gone = !state.resources.contains_key(&key(kind, namespace, name));
+        let object = state
+            .resources
+            .get(&key(kind, namespace, name))
+            .map_or(object, Resource::to_object);
+        Ok(Deleted { object, gone })
+    }
+
+    /// The objects of a kind that were there at `version`, or now for `None`,
+    /// sorted by namespace and name; and the version of that state.
+    pub fn list_objects(
+        &self,
+        kind: &Kind,
+        namespace: &str,
+        version: Option<u64>,
+    ) -> Result<(u64, Vec<Arc<Value>>), Forgotten> {
+        let state = self.read();
+        let mut objects: BTreeMap<(String, String), Arc<Value>> = state
+            .of_kind(kind.stored, namespace)
+            .map(|resource| {
+                let name = (
+                    resource.namespace().to_string(),
+                    resource.name().to_string(),
+                );
+                (name, resource.to_object())
+            })
+            .collect();
+        let version = version.unwrap_or(state.last_change);
+        if version < state.forgotten {
+            return Err(Forgotten {
+                oldest: state.forgotten,
+            });
+        }
+        // Every change after that is taken back, the last one first.
+        for change in state
+            .changes
+            .iter()
+            .rev()
+            .take_while(|change| change.version > version)
+        {
+            if change.kind.stored != kind.stored
+                || !namespace.is_empty() && change.namespace != namespace
+            {
+                continue;
+            }
+            let name = (change.namespace.clone(), change.name.clone());
+            match &change.before {
+                Some(before) => objects.insert(name, before.clone()),
+                None => objects.remove(&name),
+            };
+        }
+        Ok((version, objects.into_values().collect()))
+    }
+
+    /// The changes of a kind after `version`, and the version up to which these
+    /// are all.
+    pub fn changes_since(
+        &self,
+        kind: &Kind,
+        namespace: &str,
+        version: u64,
+    ) -> Result<(u64, Vec<Arc<Change>>), Forgotten> {
+        let state = self.read();
+        // One from the future was given by a run whose last changes did not
+        // reach the disk.
+        if !(state.forgotten..=state.last_change).contains(&version) {
+            return Err(Forgotten {
+                oldest: state.forgotten,
+            });
+        }
+        let first = state
+            .changes
+            .partition_point(|change| change.version <= version);
+        let changes = state.changes.range(first..).filter(|change| {
+            change.kind.stored == kind.stored
+                && (namespace.is_empty() || change.namespace == namespace)
+        });
+        Ok((state.last_change, changes.cloned().collect()))
+    }
+
+    /// Tells the version of every change, the last one if several came at once.
+    pub fn latest(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.latest.subscribe()
+    }
+
+    // ── What follows from a change ────────────────────────────────────────
+
+    /// Stores the new state of an object, or deletes it if it only waited for
+    /// the finalizers that are gone now.
+    fn commit_or_finish(&self, state: &mut State, resource: Resource) -> Resource {
+        if !is_finished(&resource.to_object(), state) {
+            return self.commit(state, WatchEventType::Modified, resource);
+        }
+        let last = self.commit(state, WatchEventType::Deleted, resource);
+        self.collect(state, last.to_object(), Utc::now());
+        last
+    }
+
+    /// Deletes what belonged to a deleted object and to nobody else, and lets
+    /// go what waited for it (the garbage collector of Kubernetes).
+    fn collect(&self, state: &mut State, deleted: Arc<Value>, now: DateTime<Utc>) {
+        let uid = text(&deleted, &["metadata", "uid"]);
+        let dependents: Vec<Arc<Value>> = state
+            .dependents(&deleted)
+            .map(Resource::to_object)
+            .collect();
+        for dependent in dependents {
+            let owners = items(&dependent, &["metadata", "ownerReferences"]);
+            let others: Vec<Value> = owners
+                .iter()
+                .filter(|owner| {
+                    text(owner, &["uid"]) != uid && state.has_uid(text(owner, &["uid"]))
+                })
+                .cloned()
+                .collect();
+            if others.is_empty() {
+                self.delete_marked(state, &dependent, Propagation::Background, now);
+            } else {
+                self.set_owners(state, &dependent, others);
+            }
+        }
+        self.finish_waiting(state, vec![deleted]);
+    }
+
+    /// Deletes the owners in the foreground and the namespaces that waited for
+    /// nothing but the objects in `deleted`.
+    fn finish_waiting(&self, state: &mut State, mut deleted: Vec<Arc<Value>>) {
+        while let Some(object) = deleted.pop() {
+            let owners: Vec<&str> = items(&object, &["metadata", "ownerReferences"])
+                .iter()
+                .map(|owner| text(owner, &["uid"]))
+                .collect();
+            let namespace = text(&object, &["metadata", "namespace"]);
+            let waiting: Vec<Arc<Value>> = state
+                .resources
+                .values()
+                .filter(|one| one.metadata().deletion_timestamp.is_some())
+                .map(Resource::to_object)
+                .filter(|one| {
+                    owners.contains(&text(one, &["metadata", "uid"]))
+                        || text(one, &["kind"]) == "Namespace"
+                            && text(one, &["metadata", "name"]) == namespace
+                })
+                .collect();
+            for one in waiting {
+                let mut one = Value::clone(&one);
+                if state.dependents(&one).next().is_none() {
+                    remove_finalizer(&mut one, FOREGROUND);
+                }
+                if is_finished(&one, state) {
+                    if let Ok(resource) = parse(one) {
+                        let last = self.commit(state, WatchEventType::Deleted, resource);
+                        deleted.push(last.to_object());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Deletes an object because of another one.
+    fn delete_marked(
+        &self,
+        state: &mut State,
+        object: &Value,
+        propagation: Propagation,
+        now: DateTime<Utc>,
+    ) {
+        let Some(kind) = by_kind(text(object, &["kind"])) else {
+            return;
+        };
+        let how = Deletion {
+            propagation,
+            ..Deletion::default()
+        };
+        let below: Vec<Arc<Value>> = match propagation {
+            Propagation::Foreground => state.dependents(object).map(Resource::to_object).collect(),
+            _ => Vec::new(),
+        };
+        let mut marked = marked(object, kind, &how, now);
+        if !below.is_empty() {
+            add_finalizer(&mut marked, FOREGROUND);
+        }
+        let waits =
+            !items(&marked, &["metadata", "finalizers"]).is_empty() || grace_of(&marked) > 0;
+        let changed = !same_but_version(object, &marked);
+        let Ok(resource) = parse(marked) else { return };
+        if !waits {
+            let last = self
+                .commit(state, WatchEventType::Deleted, resource)
+                .to_object();
+            self.collect(state, last, now);
+        } else if changed {
+            self.commit(state, WatchEventType::Modified, resource);
+            for object in below {
+                self.delete_marked(state, &object, propagation, now);
+            }
+        }
+    }
+
+    /// Takes the reference to `owner` from everything that belongs to it.
+    fn release_dependents(&self, state: &mut State, owner: &Value) {
+        let uid = text(owner, &["metadata", "uid"]);
+        let dependents: Vec<Arc<Value>> =
+            state.dependents(owner).map(Resource::to_object).collect();
+        for dependent in dependents {
+            let owners = items(&dependent, &["metadata", "ownerReferences"]);
+            let others = owners
+                .iter()
+                .filter(|owner| text(owner, &["uid"]) != uid)
+                .cloned()
+                .collect();
+            self.set_owners(state, &dependent, others);
+        }
+    }
+
+    fn set_owners(&self, state: &mut State, object: &Value, owners: Vec<Value>) {
+        let mut object = object.clone();
+        let owners = (!owners.is_empty()).then_some(Value::Array(owners));
+        set(&mut object, &["metadata", "ownerReferences"], owners);
+        if let Ok(resource) = parse(object) {
+            self.commit(state, WatchEventType::Modified, resource);
+        }
     }
 
     /// Subscribe to live watch events. Backpressure is delegated to
@@ -286,6 +772,7 @@ impl ResourceStore {
 
     pub fn count(&self, kind: &str) -> usize {
         let state = self.read();
+        let kind = stored_name(kind);
         state.resources.keys().filter(|key| key.0 == kind).count()
     }
 
@@ -378,6 +865,7 @@ impl State {
     /// Notes that the change with this version is in `resources`.
     fn has_change(&mut self, version: u64) {
         self.last_change = self.last_change.max(version);
+        self.forgotten = self.last_change;
         self.highest_version = self.highest_version.max(version);
     }
 
@@ -395,8 +883,62 @@ impl State {
             self.has_change(version);
         } else {
             resource.metadata_mut().resource_version = self.next_version();
+            self.forgotten = self.last_change;
         }
-        self.resources.insert(key_of(&resource), resource);
+        self.resources.insert(key_of(&resource), whole(resource));
+    }
+
+    fn of_kind(&self, kind: &str, namespace: &str) -> impl Iterator<Item = &Resource> {
+        let first = (kind.to_string(), namespace.to_string(), String::new());
+        let (kind, namespace) = (kind.to_string(), namespace.to_string());
+        self.resources
+            .range(first..)
+            .take_while(move |(key, _)| {
+                key.0 == kind && (namespace.is_empty() || key.1 == namespace)
+            })
+            .map(|(_, resource)| resource)
+    }
+
+    /// The services, whose addresses a new or changed one must not have.
+    fn services_for(&self, kind: &Kind) -> Vec<Arc<Value>> {
+        match kind.kind {
+            "Service" => self
+                .of_kind("Service", "")
+                .map(Resource::to_object)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Everything in a namespace.
+    fn content(&self, namespace: &str) -> impl Iterator<Item = &Resource> {
+        let namespace = namespace.to_string();
+        self.resources
+            .iter()
+            .filter(move |(key, _)| key.1 == namespace)
+            .map(|(_, resource)| resource)
+    }
+
+    fn has_content(&self, namespace: &str) -> bool {
+        self.content(namespace).next().is_some()
+    }
+
+    /// The objects that name `owner` as an owner.
+    fn dependents(&self, owner: &Value) -> impl Iterator<Item = &Resource> {
+        let uid = text(owner, &["metadata", "uid"]).to_string();
+        self.resources.values().filter(move |resource| {
+            let owners = &resource.metadata().owner_references;
+            !owners.is_empty()
+                && items(&resource.to_object(), &["metadata", "ownerReferences"])
+                    .iter()
+                    .any(|owner| text(owner, &["uid"]) == uid && !uid.is_empty())
+        })
+    }
+
+    fn has_uid(&self, uid: &str) -> bool {
+        self.resources
+            .values()
+            .any(|resource| resource.metadata().uid.to_string() == uid)
     }
 
     /// The stored object with the kind, the namespace and the name of `sent`.
@@ -442,29 +984,192 @@ fn replace(stored: &Resource, mut sent: Resource) -> ApiResult<Resource> {
     let metadata = sent.metadata_mut();
     metadata.uid = stored.metadata().uid;
     metadata.creation_timestamp = stored.metadata().creation_timestamp;
-    copy_status(stored, &mut sent);
-    Ok(sent)
+    let sent = match sent.api_kind().status {
+        true => with_status(&sent, &stored.to_object()),
+        false => sent,
+    };
+    Ok(next_of(stored, sent))
 }
 
-/// Copies the status between two objects of one kind; `false` if the kind has
-/// none. `tests/store_status_every_kind.rs` fails for a kind that has a status
-/// and is not in the list.
-fn copy_status(from: &Resource, to: &mut Resource) -> bool {
-    macro_rules! copy_for {
-        ($($kind:ident)*) => {
-            match (from, to) {
-                $((Resource::$kind(from), Resource::$kind(to)) => {
-                    to.status = from.status.clone();
-                    true
-                })*
-                _ => false,
-            }
-        };
-    }
-    copy_for!(
-        Pod Deployment StatefulSet DaemonSet ReplicaSet Job CronJob Ingress
-        PersistentVolume PersistentVolumeClaim Namespace Node ResourceQuota
+/// `resource` with the status of `from`.
+fn with_status(resource: &Resource, from: &Value) -> Resource {
+    let mut object = Value::clone(&resource.to_object());
+    set(&mut object, &["status"], from.get("status").cloned());
+    // Both are of one kind, so the status fits.
+    parse(object).unwrap_or_else(|_| resource.clone())
+}
+
+/// A new object, in the first state that is counted.
+fn first_of(mut resource: Resource) -> Resource {
+    let counts = resource.api_kind().generation;
+    resource.metadata_mut().generation = u64::from(counts);
+    resource
+}
+
+/// The next state of a stored object: the server decides whether it is being
+/// deleted, and counts the changes of its spec.
+fn next_of(stored: &Resource, mut sent: Resource) -> Resource {
+    let spec = |resource: &Resource| {
+        let mut spec = resource
+            .to_object()
+            .get("spec")
+            .cloned()
+            .unwrap_or_default();
+        if resource.kind() == "Pod" {
+            // The node of a pod is chosen for it, which is no change of what
+            // is wanted.
+            set(&mut spec, &["nodeName"], None);
+        }
+        spec
+    };
+    let changed = stored.api_kind().generation && spec(stored) != spec(&whole(sent.clone()));
+    let stored = stored.metadata();
+    let metadata = sent.metadata_mut();
+    metadata.generation = stored.generation + u64::from(changed);
+    metadata.deletion_timestamp = stored.deletion_timestamp;
+    metadata.deletion_grace_period_seconds = stored.deletion_grace_period_seconds;
+    sent
+}
+
+/// `resource` with the defaults of its kind, and with the whole object in it.
+fn whole(resource: Resource) -> Resource {
+    let kind = resource.api_kind();
+    let mut object = Value::clone(&resource.to_object());
+    defaults::set_defaults(&mut object, kind);
+    let node = schema::root(kind.object);
+    decode::normalise(&mut object, &node);
+    decode::as_stored(&mut object, &node);
+    // It fitted the types before, and a default is a value like any other.
+    Resource::from_object(Arc::new(object)).unwrap_or(resource)
+}
+
+fn parse(object: Value) -> ApiResult<Resource> {
+    Resource::from_object(Arc::new(object)).map_err(ApiError::Invalid)
+}
+
+fn key(kind: &Kind, namespace: &str, name: &str) -> ResourceKey {
+    (
+        kind.stored.to_string(),
+        namespace.to_string(),
+        name.to_string(),
     )
+}
+
+/// The name the store has for a kind, also for the one Kubernetes has.
+fn stored_name(kind: &str) -> String {
+    by_kind(kind).map_or(kind, |kind| kind.stored).to_string()
+}
+
+fn same_but_version(a: &Value, b: &Value) -> bool {
+    let but_version = |object: &Value| {
+        let mut object = object.clone();
+        set(&mut object, &["metadata", "resourceVersion"], None);
+        // An entry that only got a new time is no change.
+        if let Some(Value::Array(entries)) = object.pointer_mut("/metadata/managedFields") {
+            entries
+                .iter_mut()
+                .for_each(|entry| set(entry, &["time"], None));
+        }
+        object
+    };
+    but_version(a) == but_version(b)
+}
+
+// ── Deletion ──────────────────────────────────────────────────────────────────
+
+/// The finalizer of an object that goes after everything that belongs to it.
+const FOREGROUND: &str = "foregroundDeletion";
+
+/// The namespaces that are always there.
+const PERMANENT_NAMESPACES: [&str; 3] = ["default", "kube-public", "kube-system"];
+
+fn check_preconditions(stored: &Value, how: &Deletion) -> ApiResult<()> {
+    let refuse = |what: &str, wanted: &str, found: &str, why: &str| {
+        Err(ApiError::Conflict(format!(
+            "the {what} in the precondition ({wanted}) does not match the {what} in record \
+             ({found}). The object might have been {why}"
+        )))
+    };
+    let uid = text(stored, &["metadata", "uid"]);
+    if let Some(wanted) = how.uid.as_deref().filter(|wanted| *wanted != uid) {
+        return refuse("UID", wanted, uid, "deleted and then recreated");
+    }
+    let version = text(stored, &["metadata", "resourceVersion"]);
+    if let Some(wanted) = how.version.as_deref().filter(|wanted| *wanted != version) {
+        return refuse("ResourceVersion", wanted, version, "modified");
+    }
+    Ok(())
+}
+
+/// The seconds an object that is being deleted still has.
+fn grace_of(object: &Value) -> i64 {
+    at(object, &["metadata", "deletionGracePeriodSeconds"])
+        .and_then(Value::as_i64)
+        .unwrap_or_default()
+}
+
+/// `object` with the time at which it is to go (`rest/delete.go`,
+/// `BeforeDelete`, and the strategy for pods).
+fn marked(object: &Value, kind: &Kind, how: &Deletion, now: DateTime<Utc>) -> Value {
+    let mut grace = 0;
+    if kind.kind == "Pod" {
+        let own = at(object, &["spec", "terminationGracePeriodSeconds"]).and_then(Value::as_i64);
+        grace = how.grace_period.or(own).unwrap_or(30);
+        if grace < 0 {
+            grace = 1;
+        }
+        let ended = matches!(text(object, &["status", "phase"]), "Succeeded" | "Failed");
+        if ended || text(object, &["spec", "nodeName"]).is_empty() {
+            grace = 0;
+        }
+    }
+    let mut marked = object.clone();
+    let started = at(object, &["metadata", "deletionTimestamp"]).is_some();
+    // Who asks a second time can only make it shorter.
+    if !started || grace < grace_of(object) && how.grace_period.is_some() {
+        let time = decode::write_time(now + Duration::seconds(grace));
+        let metadata = fields_at(&mut marked, &["metadata"]);
+        metadata.insert("deletionTimestamp".into(), time.into());
+        if kind.kind != "Namespace" {
+            metadata.insert("deletionGracePeriodSeconds".into(), grace.into());
+        }
+        let generation = metadata.get("generation").and_then(Value::as_i64);
+        if let Some(generation) = generation.filter(|_| !started) {
+            metadata.insert("generation".into(), (generation + 1).into());
+        }
+    }
+    if kind.kind == "Namespace" {
+        set(
+            &mut marked,
+            &["status", "phase"],
+            Some("Terminating".into()),
+        );
+    }
+    marked
+}
+
+fn add_finalizer(object: &mut Value, name: &str) {
+    let mut finalizers = items(object, &["metadata", "finalizers"]).to_vec();
+    if !finalizers.iter().any(|finalizer| finalizer == name) {
+        finalizers.push(name.into());
+        set(object, &["metadata", "finalizers"], Some(finalizers.into()));
+    }
+}
+
+fn remove_finalizer(object: &mut Value, name: &str) {
+    let mut finalizers = items(object, &["metadata", "finalizers"]).to_vec();
+    finalizers.retain(|finalizer| finalizer != name);
+    let finalizers = (!finalizers.is_empty()).then_some(finalizers.into());
+    set(object, &["metadata", "finalizers"], finalizers);
+}
+
+/// Whether an object is marked to be deleted and has nothing to wait for.
+fn is_finished(object: &Value, state: &State) -> bool {
+    at(object, &["metadata", "deletionTimestamp"]).is_some()
+        && items(object, &["metadata", "finalizers"]).is_empty()
+        && grace_of(object) == 0
+        && !(text(object, &["kind"]) == "Namespace"
+            && state.has_content(text(object, &["metadata", "name"])))
 }
 
 impl Default for ResourceStore {

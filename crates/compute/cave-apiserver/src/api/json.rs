@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! Reading a request body, and getting around in the JSON of an object.
+
+use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Value};
+use std::cell::RefCell;
+use std::fmt;
+
+/// The JSON of an object without the braces around it.
+pub type Fields = Map<String, Value>;
+
+/// Reads JSON, and says which fields are in it twice. As in Go, the last one
+/// counts.
+pub fn parse(json: &[u8]) -> serde_json::Result<(Value, Vec<String>)> {
+    let doubles = Doubles::default();
+    let mut from = serde_json::Deserializer::from_slice(json);
+    let value = serde::de::DeserializeSeed::deserialize(Seed(&doubles, String::new()), &mut from)?;
+    from.end()?;
+    Ok((value, doubles.0.into_inner()))
+}
+
+#[derive(Default)]
+struct Doubles(RefCell<Vec<String>>);
+
+struct Seed<'a>(&'a Doubles, String);
+
+impl<'de> serde::de::DeserializeSeed<'de> for Seed<'_> {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<Value, D::Error> {
+        from.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Seed<'_> {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_bool<E: Error>(self, value: bool) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_i64<E: Error>(self, value: i64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_u64<E: Error>(self, value: u64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_f64<E: Error>(self, value: f64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_string<E: Error>(self, value: String) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut list = Vec::new();
+        loop {
+            let at = format!("{}[{}]", self.1, list.len());
+            match seq.next_element_seed(Seed(self.0, at))? {
+                Some(value) => list.push(value),
+                None => return Ok(Value::Array(list)),
+            }
+        }
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut fields = Map::new();
+        while let Some(name) = map.next_key::<String>()? {
+            let at = join(&self.1, &name);
+            let value = map.next_value_seed(Seed(self.0, at.clone()))?;
+            if fields.insert(name, value).is_some() {
+                self.0 .0.borrow_mut().push(at);
+            }
+        }
+        Ok(Value::Object(fields))
+    }
+}
+
+/// Reads YAML as the JSON it stands for.
+pub fn parse_yaml(yaml: &[u8]) -> Result<Value, String> {
+    let value = serde_yaml::Deserializer::from_slice(yaml)
+        .next()
+        .ok_or_else(|| "the document is empty".to_string())?;
+    Value::deserialize(value).map_err(|e| e.to_string())
+}
+
+/// `field` below `path`.
+pub fn join(path: &str, field: &str) -> String {
+    if path.is_empty() {
+        field.to_string()
+    } else {
+        format!("{path}.{field}")
+    }
+}
+
+/// The value at a path of field names, if there is one.
+pub fn at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    path.iter().try_fold(value, |value, field| value.get(field))
+}
+
+/// The text at a path, "" if there is none.
+pub fn text<'a>(value: &'a Value, path: &[&str]) -> &'a str {
+    at(value, path).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// The elements of the list at a path, none if there is no list.
+pub fn items<'a>(value: &'a Value, path: &[&str]) -> &'a [Value] {
+    at(value, path)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// The fields of an object or the entries of a map at a path.
+pub fn entries<'a>(
+    value: &'a Value,
+    path: &[&str],
+) -> impl Iterator<Item = (&'a String, &'a Value)> {
+    at(value, path)
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+}
+
+/// The fields of `value`, which becomes an object if it is none.
+pub fn fields(value: &mut Value) -> &mut Fields {
+    if !value.is_object() {
+        *value = Value::Object(Map::new());
+    }
+    match value {
+        Value::Object(fields) => fields,
+        _ => unreachable!("it has just become an object"),
+    }
+}
+
+/// The fields of the object at a path, which is there after this.
+pub fn fields_at<'a>(value: &'a mut Value, path: &[&str]) -> &'a mut Fields {
+    let mut value = value;
+    for field in path {
+        value = fields(value).entry(*field).or_insert(Value::Null);
+    }
+    fields(value)
+}
+
+/// Sets the value at a path, or takes it away for `None`.
+pub fn set(value: &mut Value, path: &[&str], to: Option<Value>) {
+    let Some((last, path)) = path.split_last() else {
+        return;
+    };
+    if to.is_none() && at(value, path).is_none() {
+        return;
+    }
+    let fields = fields_at(value, path);
+    match to {
+        Some(to) => fields.insert((*last).to_string(), to),
+        None => fields.remove(*last),
+    };
+}
+
+/// Sets a field of an object unless it is there. Text that is empty is not.
+pub fn default(fields: &mut Fields, name: &str, value: impl Into<Value>) {
+    let (field, value) = (fields.entry(name).or_insert(Value::Null), value.into());
+    if field.is_null() || *field == "" && value.is_string() {
+        *field = value;
+    }
+}
+
+/// `metadata.resourceVersion` as a number, 0 if there is none.
+pub fn version(object: &Value) -> u64 {
+    text(object, &["metadata", "resourceVersion"])
+        .parse()
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_field_that_is_there_twice_is_named_and_the_last_one_counts() {
+        let sent = br#"{"a":1,"b":[{"c":1,"d":2,"c":3}],"a":{"e":null}}"#;
+        let (value, doubles) = parse(sent).unwrap();
+        assert_eq!(
+            value,
+            json!({ "a": { "e": null }, "b": [{ "c": 3, "d": 2 }] })
+        );
+        assert_eq!(doubles, ["b[0].c", "a"]);
+        assert!(parse(b"{} {}").is_err());
+    }
+
+    #[test]
+    fn yaml_is_read_as_json() {
+        let yaml = b"a: 1\nb:\n- c: \"2\"\n  d: 0644\n";
+        let read = parse_yaml(yaml).unwrap();
+        assert_eq!(read["a"], 1);
+        assert_eq!(read["b"][0]["c"], "2");
+    }
+
+    #[test]
+    fn a_value_is_set_and_taken_away_by_its_path() {
+        let mut value = json!({});
+        set(&mut value, &["a", "b"], None);
+        assert_eq!(value, json!({}));
+        set(&mut value, &["a", "b"], Some(json!(1)));
+        assert_eq!(value, json!({ "a": { "b": 1 } }));
+        set(&mut value, &["a", "b"], None);
+        assert_eq!(value, json!({ "a": {} }));
+    }
+}
