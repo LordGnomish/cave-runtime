@@ -7,9 +7,13 @@
 //! Features: Full DNS protocol, all record types, DNSSEC, DoT, DoH,
 //!           zone transfers (AXFR/IXFR), dynamic updates (RFC 2136),
 //!           23 built-in plugins matching the CoreDNS plugin ecosystem.
+//!
+//! The names of the services of a running cluster are in [`cluster`], a server
+//! of its own that does not use the plugins.
 
 pub mod api;
 pub mod cli;
+pub mod cluster;
 pub mod config;
 pub mod dnssec;
 pub mod error;
