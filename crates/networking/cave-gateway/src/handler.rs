@@ -126,7 +126,7 @@ pub async fn proxy_handler(
     ctx.service_id = Some(service.id);
 
     // Gather applicable plugins (global + service + route)
-    let plugin_configs: Vec<(String, serde_json::Value)> = state
+    let mut plugin_configs: Vec<(String, serde_json::Value)> = state
         .store
         .global_plugins()
         .into_iter()
@@ -135,6 +135,7 @@ pub async fn proxy_handler(
         .filter(|p| p.enabled)
         .map(|p| (p.name.clone(), p.config))
         .collect();
+    crate::plugins::sort_by_priority(&mut plugin_configs);
 
     // Run access phase
     if let Some(halt_response) = state.plugins.run_access(&mut ctx, &plugin_configs).await {

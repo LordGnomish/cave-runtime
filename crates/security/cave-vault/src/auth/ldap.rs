@@ -3,7 +3,6 @@
 use crate::VaultState;
 use crate::error::{VaultError, VaultResult};
 use crate::response::VaultResponse;
-use crate::token::CreateTokenParams;
 use axum::{
     Router,
     extract::{Json, Path, State},
@@ -184,51 +183,17 @@ pub struct LoginRequest {
     pub password: String,
 }
 
+/// Refused: a password is checked by the directory, and the server has no
+/// connection to one. Users, groups and the configuration are stored for when
+/// it does.
 pub async fn login(
-    State(state): State<Arc<VaultState>>,
-    Path(username): Path<String>,
+    State(_state): State<Arc<VaultState>>,
+    Path(_username): Path<String>,
     Json(_body): Json<LoginRequest>,
 ) -> Result<VaultResponse, VaultError> {
-    // In production, this would bind to LDAP and verify credentials.
-    // This mock always succeeds (for testing without an actual LDAP server).
-    let store = state.ldap_store.read().await;
-    let mut policies = vec!["default".to_string()];
-
-    // Add user-specific policies
-    if let Some(user) = store.users.get(&username) {
-        policies.extend(user.policies.clone());
-        // Add group policies
-        for group_name in &user.groups {
-            if let Some(group) = store.groups.get(group_name) {
-                policies.extend(group.policies.clone());
-            }
-        }
-    }
-
-    let ttl = store.config.token_ttl;
-    let ttl = if ttl == 0 { 3600 } else { ttl };
-    drop(store);
-
-    // Deduplicate
-    policies.sort();
-    policies.dedup();
-
-    let params = CreateTokenParams {
-        policies: Some(policies),
-        ttl: Some(format!("{}s", ttl)),
-        renewable: Some(true),
-        no_parent: Some(true),
-        metadata: Some({
-            let mut m = HashMap::new();
-            m.insert("username".to_string(), username.clone());
-            m
-        }),
-        display_name: Some(format!("ldap-{}", username)),
-        ..Default::default()
-    };
-    let mut ts = state.token_store.write().await;
-    let token = ts.create(&params, None)?;
-    Ok(VaultResponse::new().with_auth(token.to_auth_info()))
+    Err(VaultError::InvalidRequest(
+        "LDAP logins are not available: this server cannot ask a directory about a password".into(),
+    ))
 }
 
 pub fn router(state: Arc<VaultState>) -> Router {

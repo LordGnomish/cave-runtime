@@ -61,7 +61,7 @@ pub enum VaultError {
 impl VaultError {
     pub fn status(&self) -> StatusCode {
         match self {
-            VaultError::PermissionDenied => StatusCode::FORBIDDEN,
+            VaultError::PermissionDenied | VaultError::Auth(_) => StatusCode::FORBIDDEN,
             VaultError::BadToken | VaultError::TokenNotFound => StatusCode::FORBIDDEN,
             VaultError::NotFound(_)
             | VaultError::KeyNotFound(_)

@@ -15,6 +15,7 @@ pub mod events;
 pub mod federation;
 pub mod jwt_svid;
 pub mod k8s_attestor;
+mod keys;
 pub mod models;
 pub mod oidc;
 pub mod policy;
