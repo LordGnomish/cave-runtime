@@ -393,10 +393,7 @@ impl KeycloakTokenService {
             .users
             .sign_in(realm, username, password)
             .await
-            .map_err(|error| {
-                tracing::warn!(%error, "a sign-in was not checked");
-                "busy"
-            })?
+            .map_err(|_| "busy")?
             .ok_or("invalid_credentials")?;
 
         let scope = "openid profile email";

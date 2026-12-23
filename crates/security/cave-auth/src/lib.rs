@@ -79,6 +79,7 @@ pub use middleware::CaveAuthLayer;
 pub mod oidc;
 pub mod pat;
 pub mod scim;
+pub(crate) mod scim_request;
 pub mod session;
 pub mod tenant;
 pub mod token;

@@ -31,6 +31,8 @@ use unicode_normalization::UnicodeNormalization as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::checks::OnceAMinute;
+
 /// The longest password, in octets as it arrives.
 pub const LONGEST: usize = 1024;
 
@@ -112,6 +114,8 @@ pub struct Passwords {
     places: Arc<Semaphore>,
     /// The ones that run, and those that wait.
     room: Arc<Semaphore>,
+    /// When it was last in the log that there is no room.
+    full: Arc<OnceAMinute>,
 }
 
 impl Default for Passwords {
@@ -128,6 +132,7 @@ impl Passwords {
             cost,
             places: Arc::new(Semaphore::new(places)),
             room: Arc::new(Semaphore::new(places * (1 + WAITING))),
+            full: Arc::default(),
         };
         passwords.function()?;
         Ok(passwords)
@@ -176,6 +181,14 @@ impl Passwords {
         let password = one_form(password);
         self.apart(move || this.compare(&realm, user, &password))
             .await?
+    }
+
+    /// Writes to the log why a sign-in was not checked. That too many come is
+    /// one line a minute.
+    pub(crate) fn write_to_log(&self, error: &PasswordError) {
+        if !matches!(error, PasswordError::Busy) || self.full.is_time() {
+            tracing::warn!(%error, "a sign-in was not checked");
+        }
     }
 
     pub async fn remove(&self, realm: &str, user: Uuid) -> Result<(), PasswordError> {
