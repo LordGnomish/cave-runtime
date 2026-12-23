@@ -257,7 +257,10 @@ fn a_binding_that_is_written_again_replaces_the_one_before() {
 fn a_service_account_without_a_namespace_is_one_of_the_binding() {
     let user = "system:serviceaccount:demo:robot";
     let rbac = alice_has(vec![rule("", &["pods"], &["get"])], "demo");
-    rbac.upsert_binding(binding("demo", vec![subject("ServiceAccount", "robot", "")]));
+    rbac.upsert_binding(binding(
+        "demo",
+        vec![subject("ServiceAccount", "robot", "")],
+    ));
     assert!(asks(&rbac, user, wants("get", ":pods")));
 
     let rbac = alice_has(vec![rule("", &["pods"], &["get"])], "");
