@@ -21,7 +21,7 @@ RELEASE = WORKFLOWS / "release.yml"
 SMOKE = WORKFLOWS / "smoke.yml"
 IMAGE = WORKFLOWS / "image.yml"
 PROGRAMS = ["cave-runtime", "cavectl"]
-BUILT = PROGRAMS + [f"{name}.cdx.json" for name in PROGRAMS]
+BUILT = PROGRAMS + [f"{name}.{kind}" for name in PROGRAMS for kind in ("cdx.json", "licenses.html")]
 
 
 def run(*command, cwd=REPO, **env):
@@ -181,6 +181,13 @@ class Draft(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIsNone(command)
 
+    def test_an_upload_that_fails_says_what_to_do(self):
+        program(self.folder / "bin" / "gh", "[ $1 = api ]")
+        path = f"{self.folder / 'bin'}:{os.environ['PATH']}"
+        result = run(SCRIPTS / "draft_release.sh", "v1.2.3", self.dist, PATH=path, GH_REPO="example/example")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("delete the draft", result.stderr)
+
     def test_a_missing_or_changed_file_ends_it(self):
         for name in self.files:
             path = self.dist / name
@@ -192,6 +199,28 @@ class Draft(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIsNone(command)
                 path.write_text(before)
+
+
+class ThreeNodes(unittest.TestCase):
+    """scripts/raft_3node_smoke.sh with a program that starts and does not answer"""
+
+    def test_a_failure_shows_what_the_nodes_wrote(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / "target").mkdir()
+            server = """for a; do [ "$a" = init ] && exit 0; done; echo the reason; exit 1"""
+            program(folder / "target" / "debug" / "cave-runtime", server)
+            program(folder / "target" / "debug" / "cavectl", "exit 0")
+            result = run(
+                SCRIPTS / "raft_3node_smoke.sh",
+                cwd=folder,
+                SKIP_BUILD="1",
+                WAIT_SECONDS="1",
+                TMPROOT=str(folder / "nodes"),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stderr.count("the reason"), 3, result.stderr + result.stdout)
+            self.assertFalse((folder / "nodes").exists())
 
 
 class Skeleton(unittest.TestCase):
@@ -290,11 +319,35 @@ class Workflows(unittest.TestCase):
                 self.assertIn(f'"{script}"', paths)
 
     def test_one_release_at_a_time_for_a_tag(self):
-        # A pushed tag and one that somebody names are the same tag.
-        self.assertIn("group: release-${{ inputs.tag || github.ref_name }}\n", RELEASE.read_text())
+        # A pushed tag and a start by hand on that tag are the same tag.
+        self.assertIn("group: release-${{ github.ref_name }}\n", RELEASE.read_text())
+
+    def test_a_release_is_built_from_the_tag_that_it_runs_on(self):
+        # The attestation names the commit of the run, not one that is checked out later.
+        text = RELEASE.read_text()
+        self.assertNotIn("inputs", text)
+        self.assertNotRegex(text, r"\bref: ")
+        self.assertIn('test "$GITHUB_REF_TYPE" = tag', text)
 
     def test_the_image_names_the_port_that_the_server_has(self):
         self.assertEqual(re.findall(r"^EXPOSE (.*)", (REPO / "Dockerfile").read_text(), re.M), ["8080"])
+
+    def test_the_health_check_asks_the_server_itself(self):
+        # Docker gives every container the proxy that its client has.
+        command = re.search(r"^ +CMD (\[.*wget.*\])", (REPO / "Dockerfile").read_text(), re.M)
+        self.assertIn('"-Y", "off"', command.group(1))
+
+    def test_the_addresses_of_the_project_lead_to_its_repository(self):
+        other = "github.com/" + "cave-runtime"
+        found = run("git", "grep", "-lF", other, "--", ".", ":!docs/adr")
+        self.assertEqual(found.stdout.split(), [])
+
+    def test_the_two_pages_name_decisions_that_are_there(self):
+        there = [path.name for path in (REPO / "docs" / "adr").iterdir()]
+        for path in (REPO / "README.md", REPO / "docs" / "quickstart.md"):
+            for name in set(re.findall(r"ADR-[A-Z]+(?:-[A-Z]+)*-\d+", path.read_text())):
+                with self.subTest(page=path.name, name=name):
+                    self.assertTrue(any(file.startswith(name) for file in there))
 
     def test_the_links_of_the_two_pages_lead_to_files(self):
         for path in (REPO / "README.md", REPO / "docs" / "quickstart.md"):
