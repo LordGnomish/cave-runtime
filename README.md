@@ -126,7 +126,7 @@ cave-runtime/
 ├── docs/parity/                live parity-index.json + per-crate reports
 ├── docs/runbook/               operations runbooks
 ├── docs/synergy/               refactor sweep progress
-└── deploy/                     launchd plists, systemd units, Helm charts
+└── deploy/                     launchd plists
 ```
 
 Full per-crate matrix: [`docs/parity/parity-index.json`](docs/parity/parity-index.json)
@@ -151,6 +151,10 @@ token by itself.
 
 Prerequisites: Rust 1.89+, protoc, Docker (for integration tests),
 Ollama (optional, for `cave-hermes` / local-LLM workflows).
+
+Without building it: the next release has both programs for Linux and macOS,
+and `docker build` makes the image. See
+[docs/quickstart.md](docs/quickstart.md#without-building-it).
 
 For a 10-line deployment recipe (single-node dev → sovereign multi-node
 production) see [docs/quickstart.md](docs/quickstart.md).
