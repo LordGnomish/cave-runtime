@@ -25,6 +25,8 @@ pub mod nexus;
 pub mod pulp;
 
 use axum::{Json, Router, routing::get};
+use harbor::storage::{LARGEST_LAYER, RegistryStorage};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Combined state graph composing one Arc per upstream sub-module.
@@ -41,8 +43,20 @@ pub struct ArtifactsState {
 
 impl Default for ArtifactsState {
     fn default() -> Self {
+        Self::with_harbor(harbor::RegistryState::default())
+    }
+}
+
+impl ArtifactsState {
+    /// With the layers that clients push in `folder`.
+    pub fn in_folder(folder: PathBuf) -> Self {
+        let storage = RegistryStorage::new(folder, LARGEST_LAYER);
+        Self::with_harbor(harbor::RegistryState::with_storage(storage))
+    }
+
+    fn with_harbor(harbor: harbor::RegistryState) -> Self {
         Self {
-            harbor: Arc::new(harbor::RegistryState::default()),
+            harbor: Arc::new(harbor),
             pulp: Arc::new(pulp::ArtifactsState::default()),
             nexus: Arc::new(nexus::NexusState::default()),
             cosign: Arc::new(cosign::CosignState::default()),

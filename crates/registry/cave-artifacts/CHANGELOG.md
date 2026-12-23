@@ -7,12 +7,14 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
-- The registry writes a layer to a file while it comes in, in the folder for
-  temporary files (`TMPDIR`), and sends it from there. A layer has up to
+- The registry writes a layer to a file while it comes in, and sends it from
+  there. A layer has up to
   10 GiB, however many requests it comes in, and a manifest up to 4 MiB; for
   more the answer is 413 with `SIZE_INVALID`. The files are deleted with the
-  blob, and when the server ends.
-  `RegistryStorage::new` takes the folder and the longest layer;
+  blob. A layer whose file is gone is not there, and a push brings it back.
+  `ArtifactsState::in_folder` takes the folder for the files, and
+  `RegistryStorage::new` the longest layer as well; else they are in the folder
+  for temporary files (`TMPDIR`).
   `append_upload` and `finish_upload` take a layer as a stream.
 - The handle of an `ml-dsa-65` key has the two public keys: `classical_b64` and
   `pqc_public_b64`, which takes the place of `pqc_seed_b64`. It is enough to

@@ -15,12 +15,12 @@ use futures::{Stream, StreamExt, stream};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
-use std::io::SeekFrom;
+use std::io::{ErrorKind, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tempfile::TempPath;
+use tempfile::{NamedTempFile, TempPath};
 use tokio::fs::File;
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::io::ReaderStream;
 use tracing::debug;
@@ -56,6 +56,12 @@ enum Blob {
 struct LayerFile {
     path: TempPath,
     length: u64,
+}
+
+/// A blob that is there to be read: in memory, or a file and its length.
+enum Opened {
+    Memory(Bytes),
+    File(File, u64),
 }
 
 /// A layer that is coming in.
@@ -114,10 +120,7 @@ impl Upload {
         let (mut file, path) = match self.file.take() {
             Some(file) => file,
             None => {
-                let file = tempfile::Builder::new()
-                    .prefix("cave-layer-")
-                    .tempfile_in(folder)?;
-                let (file, path) = file.into_parts();
+                let (file, path) = new_file(folder)?.into_parts();
                 (File::from_std(file), path)
             }
         };
@@ -132,6 +135,20 @@ impl Upload {
         }
         self.file = Some((file, path));
         result
+    }
+}
+
+/// A file for a layer in `folder`. The folder is made again if it is gone: a
+/// program that cleans up can have taken it.
+fn new_file(folder: &Path) -> std::io::Result<NamedTempFile> {
+    let mut file = tempfile::Builder::new();
+    let file = file.prefix("cave-layer-");
+    match file.tempfile_in(folder) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            cave_core::private_file::make_folder(folder)?;
+            file.tempfile_in(folder)
+        }
+        result => result,
     }
 }
 
@@ -183,8 +200,7 @@ impl RegistryStorage {
         self.blobs
             .write()
             .await
-            .entry(digest.clone())
-            .or_insert(Blob::Memory(data));
+            .insert(digest.clone(), Blob::Memory(data));
         self.aliases.write().await.insert(alias, digest);
     }
 }
@@ -215,37 +231,64 @@ impl RegistryStorage {
     // ── Blobs ─────────────────────────────────────────────────────────────────
 
     pub async fn has_blob(&self, digest: &str) -> bool {
-        self.blobs.read().await.contains_key(digest)
+        self.open(digest).await.is_some()
     }
 
-    async fn blob(&self, digest: &str) -> Option<Blob> {
-        self.blobs.read().await.get(digest).cloned()
+    /// Opens a blob. One whose file is gone is not there any more, in no
+    /// repository, so that the next push brings it back.
+    async fn open(&self, digest: &str) -> Option<Opened> {
+        let blob = self.blobs.read().await.get(digest).cloned()?;
+        let layer = match blob {
+            Blob::Memory(data) => return Some(Opened::Memory(data)),
+            Blob::File(layer) => layer,
+        };
+        match File::open(&layer.path).await {
+            Ok(file) => Some(Opened::File(file, layer.length)),
+            Err(error) => {
+                tracing::warn!(%digest, %error, "the file of a layer cannot be opened");
+                if error.kind() == ErrorKind::NotFound {
+                    self.forget(digest, &layer).await;
+                }
+                None
+            }
+        }
+    }
+
+    /// Takes the blob away if it still has the file `gone`.
+    async fn forget(&self, digest: &str, gone: &Arc<LayerFile>) {
+        let mut blobs = self.blobs.write().await;
+        let is_gone = |blob: &Blob| matches!(blob, Blob::File(it) if Arc::ptr_eq(it, gone));
+        if blobs.get(digest).is_some_and(is_gone) {
+            blobs.remove(digest);
+            self.blob_refs.write().await.remove(digest);
+        }
     }
 
     /// The whole content of a blob, for one that is known to be short.
     pub async fn get_blob(&self, digest: &str) -> Option<Bytes> {
-        match self.blob(digest).await? {
-            Blob::Memory(data) => Some(data),
-            Blob::File(file) => tokio::fs::read(&file.path).await.ok().map(Bytes::from),
+        match self.open(digest).await? {
+            Opened::Memory(data) => Some(data),
+            Opened::File(mut file, _) => {
+                let mut data = Vec::new();
+                file.read_to_end(&mut data).await.ok()?;
+                Some(data.into())
+            }
         }
     }
 
     pub async fn blob_length(&self, digest: &str) -> Option<u64> {
-        Some(match self.blob(digest).await? {
-            Blob::Memory(data) => data.len() as u64,
-            Blob::File(file) => file.length,
+        Some(match self.open(digest).await? {
+            Opened::Memory(data) => data.len() as u64,
+            Opened::File(_, length) => length,
         })
     }
 
     /// The content of a blob, read while it is sent.
     pub async fn blob_body(&self, digest: &str) -> Option<Body> {
-        match self.blob(digest).await? {
-            Blob::Memory(data) => Some(Body::from(data)),
-            Blob::File(file) => {
-                let file = File::open(&file.path).await.ok()?;
-                Some(Body::from_stream(ReaderStream::new(file)))
-            }
-        }
+        Some(match self.open(digest).await? {
+            Opened::Memory(data) => Body::from(data),
+            Opened::File(file, _) => Body::from_stream(ReaderStream::new(file)),
+        })
     }
 
     pub async fn store_blob(&self, digest: String, data: Bytes, repo: &str) {
@@ -253,16 +296,14 @@ impl RegistryStorage {
     }
 
     async fn keep(&self, digest: String, blob: Blob, repo: &str) {
-        {
-            let mut blobs = self.blobs.write().await;
-            blobs.entry(digest.clone()).or_insert(blob);
-        }
-        {
-            let mut refs = self.blob_refs.write().await;
-            refs.entry(digest.clone())
-                .or_default()
-                .insert(repo.to_string());
-        }
+        // Whoever takes both takes the blobs first. A new file takes the place
+        // of an earlier one, which can be gone.
+        let mut blobs = self.blobs.write().await;
+        let mut refs = self.blob_refs.write().await;
+        blobs.insert(digest.clone(), blob);
+        refs.entry(digest.clone())
+            .or_default()
+            .insert(repo.to_string());
         debug!(digest = %digest, repo = %repo, "blob stored");
     }
 
@@ -282,13 +323,16 @@ impl RegistryStorage {
     }
 
     pub async fn delete_blob(&self, digest: &str, repo: &str) -> bool {
+        if !self.has_blob(digest).await {
+            return false;
+        }
+        let mut blobs = self.blobs.write().await;
         let mut refs = self.blob_refs.write().await;
         if let Some(repos) = refs.get_mut(digest) {
             repos.remove(repo);
             if repos.is_empty() {
                 refs.remove(digest);
-                drop(refs);
-                self.blobs.write().await.remove(digest);
+                blobs.remove(digest);
                 debug!(digest = %digest, "blob fully removed");
             }
             return true;
@@ -357,6 +401,8 @@ impl RegistryStorage {
         self.uploads.write().await.remove(uuid);
         let digest = format!("sha256:{hash}");
         let blob = match upload.file {
+            // The client begins again when it hears that.
+            Some((_, path)) if !path.exists() => return Err(UploadError::Unknown),
             Some((_, path)) => Blob::File(Arc::new(LayerFile {
                 path,
                 length: upload.length,
