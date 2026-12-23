@@ -2,7 +2,7 @@
 
 [![License: AGPL v3+](https://img.shields.io/badge/License-AGPL_v3+-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![Rust: 1.85+](https://img.shields.io/badge/Rust-1.85+-orange.svg)](https://www.rust-lang.org/)
-[![Charter: v2 8-gate](https://img.shields.io/badge/Charter-v2_8--gate-green.svg)](docs/adr/ADR-CHARTER-001.md)
+[![Charter: v2 8-gate](https://img.shields.io/badge/Charter-v2_8--gate-green.svg)](#charter-v2-8-gates-per-crate)
 [![Honest fill-ratio](https://img.shields.io/badge/parity-honest_measured-brightgreen.svg)](docs/parity/parity-index.json)
 
 **Sovereign, self-healing, self-improving Cloud OS. Multi-tenant by
@@ -10,8 +10,7 @@ construction. Line-by-line TDD reimplementation of best-of-breed upstream
 projects in Rust — under one unified runtime, under one license.**
 
 > Status: pre-v1. OSS launch: **21 May 2026**.
-> Mission: [docs/adr/ADR-CHARTER-001.md](docs/adr/ADR-CHARTER-001.md).
-> Full decision record: [docs/adr/](docs/adr/).
+> Decision record: [docs/adr/](docs/adr/).
 
 ---
 
@@ -39,7 +38,7 @@ Because every upstream is reimplemented under one roof:
 
 **This is not a thin wrapper over existing projects.** It is a from-scratch
 Rust implementation that passes the upstream's own test vectors. See
-[ADR-GOLDEN-001](docs/adr/ADR-GOLDEN-001-upstream-parity.md) for the rule.
+ADR-GOLDEN-001 for the rule.
 
 ## Charter (v2, 8 gates per crate)
 
@@ -186,8 +185,8 @@ for the full workflow.
 
 Short version:
 
-1. Read [ADR-CHARTER-001](docs/adr/ADR-CHARTER-001.md), [ADR-GOLDEN-001](docs/adr/ADR-GOLDEN-001-upstream-parity.md),
-   and [ADR-GOLDEN-003](docs/adr/ADR-GOLDEN-003-no-backcompat-pqc.md).
+1. Read the [eight gates](#charter-v2-8-gates-per-crate) and the decisions in
+   [docs/adr/](docs/adr/).
 2. Port a failing upstream test first; then implement until it passes.
 3. Update `parity.manifest.toml` (with `source_sha`, `last_audit`,
    `parity_ratio_source = "manifest"`).

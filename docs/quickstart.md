@@ -105,7 +105,7 @@ on amd64 and arm64 (glibc 2.35 and OpenSSL 3, or later) and macOS on arm64.
 name=cave-runtime-v0.2.0-x86_64-unknown-linux-gnu   # or aarch64-unknown-linux-gnu, aarch64-apple-darwin
 curl -fLO https://github.com/LordGnomish/cave-runtime/releases/download/v0.2.0/$name.tar.gz
 curl -fLO https://github.com/LordGnomish/cave-runtime/releases/download/v0.2.0/$name.tar.gz.sha256
-shasum -a 256 -c $name.tar.gz.sha256
+sha256sum -c $name.tar.gz.sha256   # macOS: shasum -a 256 -c
 gh attestation verify $name.tar.gz --repo LordGnomish/cave-runtime   # where it was built
 tar -xzf $name.tar.gz && ./$name/cave-runtime
 ```
@@ -273,7 +273,7 @@ A production deployment typically uses:
    Ambient (no sidecar). Identity is SPIFFE via `cave-auth`.
 6. **TLS:** managed by `cave-certs` (ACME) and `cave-vault` (issuing CA).
    PQC-hybrid handshake by default per
-   [ADR-GOLDEN-003](adr/ADR-GOLDEN-003-no-backcompat-pqc.md).
+   ADR-GOLDEN-003.
 7. **Backup:** `cave-backup` runs scheduled snapshots; `cavectl` has no
    working command to restore one yet.
 8. **Observability:** built-in `cave-metrics` (Prometheus parity),
@@ -291,9 +291,8 @@ itself (Helm is available for workloads via `cave-registry`).
 
 - **Architecture deep-dive:** [`ARCHITECTURE.md`](../ARCHITECTURE.md),
   [`ARCHITECTURE-ELASTIC-SCALE.md`](../ARCHITECTURE-ELASTIC-SCALE.md).
-- **Charter & golden rules:**
-  [`docs/adr/ADR-CHARTER-001.md`](adr/ADR-CHARTER-001.md),
-  [`docs/adr/ADR-GOLDEN-001-upstream-parity.md`](adr/ADR-GOLDEN-001-upstream-parity.md).
+- **Charter:** [its eight gates](../README.md#charter-v2-8-gates-per-crate).
+- **Decisions:** [`docs/adr/`](adr/).
 - **Per-crate parity status:**
   [`docs/parity/parity-index.json`](parity/parity-index.json)
   (or live at `/api/parity` on a running server).
