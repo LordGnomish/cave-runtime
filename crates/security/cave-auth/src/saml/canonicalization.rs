@@ -21,7 +21,9 @@
 //! * Namespace declarations emitted in lexicographic order by
 //!   prefix; only declarations that are *visibly utilized* by
 //!   the current element or its attributes are emitted (that is
-//!   the "exclusive" in exc-c14n).
+//!   the "exclusive" in exc-c14n), where the output around the
+//!   element does not have them yet. A prefix that is not bound is
+//!   a parse error.
 //! * Text nodes preserved verbatim (no whitespace normalization
 //!   inside `<saml:Issuer>` etc.).
 //! * Output is UTF-8.
@@ -40,13 +42,10 @@
 //!   visibly-utilised algorithm is used.
 //! * CDATA sections are reserialised as plain text.
 //!
-//! For strict interoperability with third-party IdPs that
-//! produce signatures depending on full c14n, callers still
-//! plug an external implementation through
-//! [`super::signature::SignedDocument::canonicalize_fn`]. The
-//! built-in version provided here is registered as a default
-//! that handles the common case (cave-issued or cave-verified
-//! cave-issued messages).
+//! This form is for bytes that this crate both signs and verifies, through
+//! [`super::signature::SignedDocument::canonicalize_fn`]. The signatures of
+//! other parties are verified by [`super::xml_signature`], with a canonical
+//! form without these limitations.
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -70,7 +69,7 @@ pub fn exc_c14n(xml: &[u8]) -> Result<Vec<u8>, SamlError> {
     let mut buf_out = Cursor::new(Vec::new());
     let mut w = Writer::new(&mut buf_out);
 
-    let mut ns_stack: Vec<Vec<NsDeclLocal>> = Vec::new();
+    let mut ns_stack: Vec<Frame> = Vec::new();
     let mut buf = Vec::new();
 
     loop {
@@ -101,7 +100,10 @@ pub fn exc_c14n(xml: &[u8]) -> Result<Vec<u8>, SamlError> {
             Event::Start(e) => {
                 let frame = build_frame(&e, &ns_stack)?;
                 emit_start(&mut w, &e, &frame)?;
-                ns_stack.push(frame.declared);
+                ns_stack.push(Frame {
+                    declared: frame.declared,
+                    rendered: frame.namespaces,
+                });
             }
             Event::End(e) => {
                 emit_end(&mut w, &e)?;
@@ -152,16 +154,21 @@ struct ElementFrame {
     declared: Vec<NsDeclLocal>,
 }
 
+/// An element around the current one.
+struct Frame {
+    /// The declarations of its start tag.
+    declared: Vec<NsDeclLocal>,
+    /// The declarations the output has at it.
+    rendered: Vec<(String, String)>,
+}
+
 #[derive(Debug, Clone)]
 struct NsDeclLocal {
     prefix: String,
     uri: String,
 }
 
-fn build_frame(
-    e: &BytesStart<'_>,
-    ns_stack: &[Vec<NsDeclLocal>],
-) -> Result<ElementFrame, SamlError> {
+fn build_frame(e: &BytesStart<'_>, ns_stack: &[Frame]) -> Result<ElementFrame, SamlError> {
     let elem_name = std::str::from_utf8(e.name().as_ref())
         .map_err(|err| SamlError::Parse(format!("c14n elem: {err}")))?
         .to_string();
@@ -204,32 +211,35 @@ fn build_frame(
         }
     }
 
-    // Determine which declared namespaces are *visibly utilized*
-    // by this element. Exclusive c14n: only those used by the
-    // element's own prefix or attribute prefixes are emitted —
-    // and only if they are not already in effect from a parent
-    // frame.
+    // Exclusive c14n: for every prefix the element or one of its
+    // attributes uses, the namespace that is in scope, unless the
+    // output has it already at the nearest element that shows the
+    // prefix.
     let mut namespaces_out: Vec<(String, String)> = Vec::new();
-    for d in &declared {
-        if !used_prefixes.contains(&d.prefix) {
-            continue;
+    for prefix in used_prefixes.iter().filter(|prefix| *prefix != "xml") {
+        let in_scope = std::iter::once(&declared)
+            .chain(ns_stack.iter().rev().map(|frame| &frame.declared))
+            .find_map(|declared| declared.iter().find(|d| d.prefix == *prefix))
+            .map(|d| d.uri.as_str());
+        let uri = match in_scope {
+            Some(uri) => uri,
+            // No default namespace.
+            None if prefix.is_empty() => "",
+            None => {
+                return Err(SamlError::Parse(format!(
+                    "c14n: the prefix {prefix} is not bound to a namespace"
+                )));
+            }
+        };
+        let rendered = ns_stack
+            .iter()
+            .rev()
+            .find_map(|frame| frame.rendered.iter().find(|(p, _)| p == prefix))
+            .map_or("", |(_, uri)| uri.as_str());
+        if rendered != uri {
+            namespaces_out.push((prefix.clone(), uri.to_owned()));
         }
-        // Inherited?
-        let inherited = ns_stack.iter().rev().find_map(|frame| {
-            frame
-                .iter()
-                .find(|p| p.prefix == d.prefix)
-                .map(|p| p.uri.clone())
-        });
-        if inherited.as_deref() == Some(d.uri.as_str()) {
-            continue;
-        }
-        namespaces_out.push((d.prefix.clone(), d.uri.clone()));
     }
-    // Also: if the element's prefix is in use but no declaration
-    // for it exists on this element AND no parent declared it,
-    // that's malformed input — pass through; quick-xml would
-    // already have errored. We honor whatever parent declared.
     namespaces_out.sort_by(|a, b| a.0.cmp(&b.0));
 
     let attributes: Vec<(String, String)> = attrs_sorted.into_iter().collect();
@@ -378,8 +388,11 @@ mod tests {
         let i_iss = s.find("IssueInstant=").unwrap();
         let i_ver = s.find("Version=").unwrap();
         assert!(i_id < i_iss && i_iss < i_ver, "{s}");
-        // Inner element keeps content.
-        assert!(s.contains("<saml:Issuer>sp</saml:Issuer>"));
+        // Inner element keeps content. `saml` is declared where it is
+        // first used (Exclusive XML Canonicalization section 3).
+        assert!(s.contains(
+            r#"<saml:Issuer xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">sp</saml:Issuer>"#
+        ));
     }
 
     #[test]

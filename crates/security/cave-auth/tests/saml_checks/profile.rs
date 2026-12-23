@@ -234,8 +234,9 @@ fn a_response_nobody_asked_for_says_so() {
 
 #[test]
 fn the_result_names_the_assertion_and_its_end() {
-    // For a list of the ones that were used.
+    // For a list of the ones that were used: up to the last moment the
+    // assertion is accepted.
     let verified = check(&Response::with(Assertion::default().signed()).xml("")).expect("accepted");
     assert_eq!(verified.assertion_id, "_assertion-1");
-    assert_eq!(verified.not_on_or_after.timestamp(), 1_800_000_300);
+    assert_eq!(verified.not_on_or_after.timestamp(), 1_800_000_330);
 }

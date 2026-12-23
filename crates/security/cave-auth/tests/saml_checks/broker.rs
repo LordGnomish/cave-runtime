@@ -50,7 +50,8 @@ fn answer(request: &str) -> String {
     };
     let mut response = Response::with(assertion.signed());
     response.in_response_to = Some(request.into());
-    response.xml("")
+    // The assertion has its times already.
+    moved(&response.xml(""))
 }
 
 fn keys() -> Vec<TrustedKey> {

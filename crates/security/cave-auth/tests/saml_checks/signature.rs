@@ -10,7 +10,6 @@ use rcgen::KeyPair;
 
 use crate::document::{
     Assertion, Response, Signer, Signing, certificate, check, check_with, element, now, signer,
-    subject,
 };
 
 fn good() -> String {
@@ -378,5 +377,4 @@ fn a_document_is_returned_as_it_was_signed() {
     assert!(verify_document(assertion.xml("").as_bytes(), &keys).is_err());
     let other = assertion.signed().replacen("alice", "bob", 1);
     assert!(verify_document(other.as_bytes(), &keys).is_err());
-    let _ = subject("alice", "");
 }

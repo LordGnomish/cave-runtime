@@ -179,15 +179,33 @@ impl EcdsaSigningKey {
     /// curves fast-fail.
     pub fn from_pkcs8_pem(pem: &str, curve: EcdsaCurve) -> Result<Self, SamlError> {
         match curve {
-            EcdsaCurve::P256 => read_pkcs8_pem(pem)
-                .map(EcdsaSigningKey::P256)
-                .map_err(|e| SamlError::InvalidSignature(format!("p256 from_pkcs8_pem: {e}"))),
-            EcdsaCurve::P384 => read_pkcs8_pem(pem)
-                .map(EcdsaSigningKey::P384)
-                .map_err(|e| SamlError::InvalidSignature(format!("p384 from_pkcs8_pem: {e}"))),
-            EcdsaCurve::P521 => read_pkcs8_pem(pem)
-                .map(EcdsaSigningKey::P521)
-                .map_err(|e| SamlError::InvalidSignature(format!("p521 from_pkcs8_pem: {e}"))),
+            EcdsaCurve::P256 => {
+                let same = |key: &p256::ecdsa::SigningKey, public: &[u8]| {
+                    p256::ecdsa::VerifyingKey::from_sec1_bytes(public)
+                        .is_ok_and(|public| public == *key.verifying_key())
+                };
+                read_pkcs8_pem(pem, curve.scalar_len(), same)
+            }
+            .map(EcdsaSigningKey::P256)
+            .map_err(|e| SamlError::InvalidSignature(format!("p256 from_pkcs8_pem: {e}"))),
+            EcdsaCurve::P384 => {
+                let same = |key: &p384::ecdsa::SigningKey, public: &[u8]| {
+                    p384::ecdsa::VerifyingKey::from_sec1_bytes(public)
+                        .is_ok_and(|public| public == *key.verifying_key())
+                };
+                read_pkcs8_pem(pem, curve.scalar_len(), same)
+            }
+            .map(EcdsaSigningKey::P384)
+            .map_err(|e| SamlError::InvalidSignature(format!("p384 from_pkcs8_pem: {e}"))),
+            EcdsaCurve::P521 => {
+                let same = |key: &p521::ecdsa::SigningKey, public: &[u8]| {
+                    p521::ecdsa::VerifyingKey::from_sec1_bytes(public)
+                        .is_ok_and(|public| public == *key.verifying_key())
+                };
+                read_pkcs8_pem(pem, curve.scalar_len(), same)
+            }
+            .map(EcdsaSigningKey::P521)
+            .map_err(|e| SamlError::InvalidSignature(format!("p521 from_pkcs8_pem: {e}"))),
         }
     }
 
@@ -202,17 +220,38 @@ impl EcdsaSigningKey {
 
 /// Read a private key from its PKCS#8 PEM text.
 ///
-/// The public key may follow the private one (`publicKey` of RFC 5958
-/// section 2): a BIT STRING of whole octets. `pkcs8` 0.10 refused one with
-/// unused bits. 0.11 does not, so this function does.
-fn read_pkcs8_pem<K: p256::pkcs8::DecodePrivateKey>(pem: &str) -> p256::pkcs8::Result<K> {
+/// Beyond what the `pkcs8` crate checks: a public key behind the private one
+/// (`publicKey` of RFC 5958 section 2) is a BIT STRING of whole octets with
+/// the public key of this private key, and the private key has the length of
+/// the order of the curve, `length` octets (RFC 5915 section 3).
+fn read_pkcs8_pem<K, P>(pem: &str, length: usize, public: P) -> p256::pkcs8::Result<K>
+where
+    K: p256::pkcs8::DecodePrivateKey,
+    P: Fn(&K, &[u8]) -> bool,
+{
     use p256::pkcs8::{PrivateKeyInfoRef, SecretDocument, der::Tag};
     let key = K::from_pkcs8_pem(pem)?;
     let (_, document) = SecretDocument::from_pem(pem)?;
-    match PrivateKeyInfoRef::try_from(document.as_bytes())?.public_key {
-        Some(public) if public.as_bytes().is_none() => Err(Tag::BitString.value_error().into()),
-        _ => Ok(key),
+    let info = PrivateKeyInfoRef::try_from(document.as_bytes())?;
+    if let Some(behind) = info.public_key {
+        let same = behind.as_bytes().is_some_and(|octets| public(&key, octets));
+        if !same {
+            return Err(Tag::BitString.value_error().into());
+        }
     }
+    // ECPrivateKey: a SEQUENCE whose content starts with the version, an
+    // INTEGER of one octet, and the OCTET STRING of the key. `from_pkcs8_pem`
+    // has read it; a key of the three curves has less than 128 octets.
+    let structure = info.private_key.as_bytes();
+    let header = match structure.get(1) {
+        Some(long) if long & 0x80 != 0 => 2 + usize::from(long & 0x7f),
+        _ => 2,
+    };
+    let octet_string = structure.get(header + 3..header + 5);
+    if octet_string != Some(&[0x04, length as u8][..]) {
+        return Err(Tag::OctetString.value_error().into());
+    }
+    Ok(key)
 }
 
 impl EcdsaVerifyingKey {
