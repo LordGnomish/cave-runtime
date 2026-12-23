@@ -7,6 +7,30 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- etcd client: `etcd-client` 0.13.0 -> 0.20.0, and with it the gRPC library
+  `tonic` 0.11.0 -> 0.14.9. The old one was built on `h2` 0.3, which
+  RUSTSEC-2026-0258 applies to and which has no patched release. 0.21 brings
+  nothing the plugin uses, and its build needs the protobuf well-known types
+  (`libprotobuf-dev`) besides `protoc`. TLS stays off (an `https` endpoint is
+  refused, as before) and the plugin source is unchanged; so are the request,
+  the records, and that an endpoint nobody listens on is reported at once.
+  Behaviour that changed with the library (the first two are pinned in
+  `tests/pin_etcd.rs`, the others were measured on the loopback interface):
+  - an endpoint that accepts the connection and closes it is reported after
+    one attempt; before, the client connected again and again, up to some
+    thousand times, until it gave up;
+  - an answer that ends without a gRPC status is an error; before, the pairs
+    that had arrived were taken for the whole answer;
+  - with two or three endpoints of which one refuses connections, 45 to 65 of
+    100 synchronisations go through; before, 0 to 15 did. The client still asks
+    one endpoint only and does not turn to another when that fails;
+  - the log line of a failed synchronisation gives the status in words and, for
+    a failed connection, the cause, and no longer the headers of the answer,
+    e.g. `code: 'The caller does not have permission to execute the specified
+    operation', message: "etcdserver: permission denied"` instead of `status:
+    PermissionDenied, message: "etcdserver: permission denied", details: [],
+    metadata: MetadataMap { headers: { ... } }`.
+
 - Kubernetes client: `kube` 0.97.0 -> 4.2.1 and `k8s-openapi` 0.23.0 -> 0.28.0
   (feature `latest`: Kubernetes 1.36 instead of 1.31, which 0.28 no longer
   offers). `kube` 4.2.1 is patched for RUSTSEC-2026-0600; 5.2.0 and later are
