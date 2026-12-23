@@ -6,8 +6,9 @@ name: Tests
 #
 #   workspace   all tests and the examples of the documentation, as the user of
 #               the machine.
-#   containers  the tests of cave-cri with real containers, as root and as that
-#               user. Each of them has to run in one of the two.
+#   containers  the tests of cave-cri, which has real containers, as root and as
+#               that user: each has to run in one of the two. And those of
+#               cave-net with real network namespaces, as root.
 #
 # scripts/test_report.py says in the summary of the run what passed, failed, was
 # left out and was ignored, and why.
@@ -54,7 +55,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir /tmp/t
-          TMPDIR=/tmp/t cargo test --workspace --all-targets --locked --no-fail-fast 2>&1 | tee tests.log
+          TMPDIR=/tmp/t cargo test --workspace --all-targets --locked --no-fail-fast -- --show-output 2>&1 | tee tests.log
       - name: Test the examples of the documentation
         if: ${{ !cancelled() }}
         run: |
@@ -68,11 +69,11 @@ jobs:
           scripts/test_report.py tests.log doc.log | tee -a "$GITHUB_STEP_SUMMARY"
 
   containers:
-    name: Real containers
+    name: Real containers and networks
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      TESTS: --locked --no-fail-fast -p cave-cri --test containers --test containers_rest
+      TESTS: --locked --no-fail-fast -p cave-cri --tests
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -92,8 +93,17 @@ jobs:
         run: |
           set -o pipefail
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" cargo test $TESTS 2>&1 | tee root.log
+      - name: Networks, as root
+        if: ${{ !cancelled() }}
+        env:
+          # What is left out is a failure.
+          CAVE_NET_TEST_ALL: "1"
+        run: |
+          set -o pipefail
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
+            cargo test --locked --no-fail-fast -p cave-net --test pod_network 2>&1 | tee network.log
       - name: Report
         if: ${{ !cancelled() }}
         run: |
           set -o pipefail
-          scripts/test_report.py --none-left-out user.log root.log | tee -a "$GITHUB_STEP_SUMMARY"
+          scripts/test_report.py --none-left-out user.log root.log network.log | tee -a "$GITHUB_STEP_SUMMARY"

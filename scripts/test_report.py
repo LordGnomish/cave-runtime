@@ -5,8 +5,10 @@ Usage: scripts/test_report.py [--none-left-out] <log>...
 
 It prints Markdown: how many tests passed, failed, were left out and were
 ignored, the names of the first two and the reasons of the others. A test that
-the computer has not what it needs for says `LEFT OUT <name>: <reason>` and
-passes; it is counted as left out and not as passed.
+the computer has not what it needs for says `LEFT OUT <name>: <reason>` (that of
+cave-net `pod_network: <name>: left out: <reason>`) and passes; it is counted as
+left out and not as passed. Some say it on their standard output, which `cargo
+test` shows with `-- --show-output` only.
 
 With --none-left-out every test has to run in one of the logs: some need root,
 and some an ordinary user.
@@ -30,8 +32,8 @@ def read(path):
             program = found[1]
         elif found := re.match(r"\s+Doc-tests (\S+)", line):
             program = f"{found[1]} (documentation)"
-        elif found := re.search(r"LEFT OUT (\S+): (.*)", line):
-            left_out[(program, found[1])] = found[2]
+        elif found := re.search(r"LEFT OUT (\S+): (.*)|^pod_network: (.+): left out: (.*)", line):
+            left_out[(program, found[1] or found[3])] = found[2] or found[4]
         elif found := re.match(r"test (.+) \.\.\. (FAILED|ignored)(?:, (.*))?$", line):
             results.append((program, found[1], found[2], found[3]))
         elif found := re.match(r"test (\S+) \.\.\. ok$", line):

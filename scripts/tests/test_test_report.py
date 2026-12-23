@@ -17,19 +17,22 @@ AS_USER = """
 
 running 3 tests
 LEFT OUT a_container_runs: it needs root
+pod_network: over_ipv6: left out: this kernel has no IPv6
+test over_ipv6 ... ok
 test a_container_runs ... ok
 test only_for_users ... ok
 test later ... ignored, impl pending
 
-test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
 """
 AS_ROOT = """
      Running tests/containers.rs (target/debug/deps/containers-0123456789abcdef)
 LEFT OUT only_for_users: it needs an ordinary user
 test only_for_users ... ok
 test a_container_runs ... ok
+test over_ipv6 ... ok
 test later ... ignored, impl pending
-test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
 """
 FAILED = """
      Running unittests src/lib.rs (target/debug/deps/cave_x-0123456789abcdef)
@@ -55,8 +58,9 @@ class Report(unittest.TestCase):
     def test_it_counts_and_gives_the_reasons(self):
         result = self.report(AS_USER)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("1 passed, 0 failed, 1 left out, 1 ignored", result.stdout)
+        self.assertIn("1 passed, 0 failed, 2 left out, 1 ignored", result.stdout)
         self.assertIn("a_container_runs: it needs root", result.stdout)
+        self.assertIn("over_ipv6: this kernel has no IPv6", result.stdout)
         self.assertIn("impl pending: 1", result.stdout)
 
     def test_a_failure_has_its_name_and_its_program(self):
