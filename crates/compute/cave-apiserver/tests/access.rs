@@ -180,7 +180,7 @@ impl Cluster {
     ) -> (u16, String) {
         let method = method.parse().unwrap();
         let refusal = match self.access.decide(who, &method, &uri(path)) {
-            Decision::Allowed => return (200, String::new()),
+            Decision::Allowed | Decision::AllowedTo(_) => return (200, String::new()),
             Decision::AllowedFor(check) => match check.examine(body.to_string().as_bytes()) {
                 Ok(()) => return (200, String::new()),
                 Err(refusal) => refusal,
@@ -910,6 +910,16 @@ fn a_node_reads_and_writes_its_own_object_and_nothing_else() {
     // apiserver/pkg/endpoints/handlers/create.go).
     assert_eq!(creates(json!({"metadata": {"name": "n1"}})).0, 200);
     assert_eq!(creates(json!({"metadata": {}})).0, 403);
+    // It cannot give itself every label.
+    let labelled =
+        |label: &str| creates(json!({"metadata": {"name": "n1", "labels": {label: "a"}}}));
+    assert_eq!(labelled("kubernetes.io/hostname").0, 200);
+    let (code, message) = labelled("node-restriction.kubernetes.io/a");
+    assert_eq!(code, 403);
+    assert!(
+        message.contains("node-restriction.kubernetes.io/a"),
+        "{message}"
+    );
     assert_eq!(creates(Value::Null).0, 422);
 }
 

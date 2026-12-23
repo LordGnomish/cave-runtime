@@ -295,6 +295,38 @@ get("and is gone in the other", f"{M}/events/p.1")
 delete("all events", f"{M}/events", differs="the order of the list")
 get("no event is left", V)
 
+# ── What a write to a status changes beside it ────────────────────────────────
+
+NOTED = {"labels": {"l": "1"}, "annotations": {"n": "1"}, "finalizers": ["example.com/a"], "ownerReferences": [
+    {"apiVersion": "v1", "kind": "Pod", "name": "none", "uid": "00000000-0000-0000-0000-000000000001"}]}
+W = ns("more", APPS)
+post("a deployment to note something on", f"{W}/deployments", obj("apps/v1", "Deployment", "noted", spec={
+    "replicas": 0, "selector": {"matchLabels": {"a": "b"}},
+    "template": {"metadata": {"labels": {"a": "b"}}, "spec": POD}}))
+post("a pod to note something on", f"{M}/pods", obj("v1", "Pod", "noted", spec=POD))
+post("a node to note something on", f"{CORE}/nodes", {"apiVersion": "v1", "kind": "Node", "metadata": {"name": "noted"}})
+post("a budget to note something on", B, obj(BUDGET, "PodDisruptionBudget", "noted", spec={"minAvailable": 1}))
+for what, path in [("deployment", f"{W}/deployments/noted"), ("pod", f"{M}/pods/noted"),
+                   ("node", f"{CORE}/nodes/noted"), ("budget", f"{B}/noted")]:
+    patch(f"notes with the status of a {what}", f"{path}/status", MERGE, {"metadata": NOTED, "spec": {"paused": True}})
+    patch(f"other notes with the status of a {what}", f"{path}/status", MERGE, {"metadata": {
+        "annotations": {"n": "2", "m": "1"}, "finalizers": None, "ownerReferences": None}})
+    patch(f"notes that are applied with the status of a {what}", f"{path}/status?fieldManager=one", APPLY, {
+        **({"apiVersion": "apps/v1", "kind": "Deployment"} if what == "deployment" else
+           {"apiVersion": "policy/v1", "kind": "PodDisruptionBudget"} if what == "budget" else
+           {"apiVersion": "v1", "kind": what.title()}),
+        "metadata": {"labels": {"by": "one"}, "annotations": {"by": "one"}}})
+    patch(f"a wrong label with the status of a {what}", f"{path}/status", MERGE, {
+        "metadata": {"labels": {"not a name": "1"}}})
+    patch(f"a wrong finalizer with the status of a {what}", f"{path}/status", MERGE, {
+        "metadata": {"finalizers": ["Not A Name"]}})
+    patch(f"a finalizer for the {what}", f"{path}/status", MERGE, {"metadata": {"finalizers": ["example.com/a"]}})
+    delete(f"the {what} waits", f"{path}?gracePeriodSeconds=0")
+    patch(f"another finalizer for the {what} that waits", f"{path}/status", MERGE, {
+        "metadata": {"finalizers": ["example.com/a", "example.com/b"]}})
+    patch(f"the last finalizer of the {what} goes", f"{path}/status", MERGE, {"metadata": {"finalizers": []}})
+    get(f"and the {what} with it", path)
+
 # ── The end of a namespace ────────────────────────────────────────────────────
 
 post("a namespace with finalizers", f"{CORE}/namespaces", {
