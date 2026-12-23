@@ -414,6 +414,31 @@ impl Access {
         review.status.allowed
     }
 
+    /// Whether `who` may do everything in the whole cluster at this moment.
+    pub fn may_do_everything(&self, who: &Identity) -> bool {
+        who.is_in(MASTERS) || self.has_everything(who, "")
+    }
+
+    /// Whether the rules of `who` cover everything there is in `namespace`, or
+    /// for `""` in the whole cluster.
+    fn has_everything(&self, who: &Identity, namespace: &str) -> bool {
+        let star = || vec!["*".to_string()];
+        let everything = [
+            PolicyRule {
+                api_groups: star(),
+                resources: star(),
+                verbs: star(),
+                ..Default::default()
+            },
+            PolicyRule {
+                non_resource_urls: star(),
+                verbs: star(),
+                ..Default::default()
+            },
+        ];
+        not_covered(&self.rules_of(who, namespace), &everything).is_empty()
+    }
+
     /// The rules that `who` has in `namespace`, and in the whole cluster.
     fn rules_of(&self, who: &Identity, namespace: &str) -> Vec<PolicyRule> {
         let groups = groups_of(who);
@@ -575,21 +600,7 @@ impl ObjectCheck {
     }
 
     fn has_everything(&self) -> bool {
-        let star = || vec!["*".to_string()];
-        let everything = [
-            PolicyRule {
-                api_groups: star(),
-                resources: star(),
-                verbs: star(),
-                ..Default::default()
-            },
-            PolicyRule {
-                non_resource_urls: star(),
-                verbs: star(),
-                ..Default::default()
-            },
-        ];
-        not_covered(&self.held(), &everything).is_empty()
+        self.access.has_everything(&self.who, &self.what.namespace)
     }
 
     /// Whether the writer may do `verb` to a role, where the object is.

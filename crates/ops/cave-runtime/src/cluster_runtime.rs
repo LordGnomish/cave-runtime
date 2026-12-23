@@ -36,13 +36,13 @@ use tokio::fs;
 use tracing::{info, warn};
 
 use crate::cluster::ClusterManifest;
-use crate::cluster_files;
 use crate::raft_core::RaftCore;
 use crate::raft_driver::{self, RaftHandle};
 use crate::raft_transport::{
     Peer, PeerRegistry, RaftListenerState, election_timer_loop, handle_members,
     handle_raft_message, heartbeat_loop,
 };
+use crate::{cluster_defaults, cluster_files};
 
 const ETCD_PORT: u16 = 2379;
 const APISERVER_PORT: u16 = 6443;
@@ -97,6 +97,13 @@ impl ClusterRuntime {
 
             let etcd_store = restore_etcd_store(&dd).await?;
             let apiserver_store = apiserver_persist::restore(&dd).await?;
+            // On the disk before a port opens, so whatever is changed later is
+            // changed after it. If that fails, the next start does it again.
+            if cluster_defaults::put_in(&apiserver_store, &dd, &manifest.cluster_name)? {
+                if let Err(e) = apiserver_persist::persist_snapshot(&dd, &apiserver_store).await {
+                    warn!(error = %e, "apiserver snapshot failed after the first objects");
+                }
+            }
             let bootstrap_tokens = load_bootstrap_tokens(&dd).await.unwrap_or_default();
 
             // Load the cluster CA so the CSR controller can sign kubelet leaves.

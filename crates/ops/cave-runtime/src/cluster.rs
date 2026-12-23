@@ -7,7 +7,7 @@
 //! namespaces. The actual control-plane processes are started by
 //! `cave-runtime serve` against the same data dir.
 
-use crate::cluster_files;
+use crate::{cluster_defaults, cluster_files};
 use anyhow::{Context, Result, anyhow};
 use cave_auth::private_file;
 use clap::Subcommand;
@@ -257,10 +257,11 @@ pub fn init(
     );
     write_secret(&kubeconfig_path, &kubeconfig)?;
 
-    fs::write(manifests_dir.join("rbac.yaml"), default_rbac_yaml())?;
+    // The first start puts them into the store of the apiserver.
+    fs::write(manifests_dir.join("rbac.yaml"), cluster_defaults::RBAC)?;
     fs::write(
         manifests_dir.join("namespaces.yaml"),
-        default_namespaces_yaml(),
+        cluster_defaults::NAMESPACES,
     )?;
 
     // Mint a bootstrap token so workers can join.  Stored as a JSON file the
@@ -389,7 +390,7 @@ fn generate_leaf(
     params.distinguished_name.push(DnType::CommonName, &cn);
     params.distinguished_name.push(
         DnType::OrganizationName,
-        format!("cave-cluster:{}", cluster_name),
+        cluster_defaults::group_of(cluster_name),
     );
     params.not_before = OffsetDateTime::now_utc();
     params.not_after = OffsetDateTime::now_utc() + Duration::days(365);
@@ -455,33 +456,6 @@ pub fn render_kubeconfig(
         crt = b64.encode(admin_crt_pem.as_bytes()),
         key = b64.encode(admin_key_pem.as_bytes()),
     )
-}
-
-fn default_rbac_yaml() -> &'static str {
-    "# Default RBAC: cluster-admin role + binding for the bootstrap admin user.\n\
-     apiVersion: rbac.authorization.k8s.io/v1\n\
-     kind: ClusterRole\n\
-     metadata:\n  name: cluster-admin\n\
-     rules:\n\
-     - apiGroups: [\"*\"]\n  resources: [\"*\"]\n  verbs: [\"*\"]\n\
-     - nonResourceURLs: [\"*\"]\n  verbs: [\"*\"]\n\
-     ---\n\
-     apiVersion: rbac.authorization.k8s.io/v1\n\
-     kind: ClusterRoleBinding\n\
-     metadata:\n  name: cave-cluster-admin\n\
-     roleRef:\n\
-       apiGroup: rbac.authorization.k8s.io\n\
-       kind: ClusterRole\n\
-       name: cluster-admin\n\
-     subjects:\n\
-     - kind: User\n  name: system:admin\n  apiGroup: rbac.authorization.k8s.io\n"
-}
-
-fn default_namespaces_yaml() -> &'static str {
-    "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: default\n---\n\
-     apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kube-system\n---\n\
-     apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kube-public\n---\n\
-     apiVersion: v1\nkind: Namespace\nmetadata:\n  name: cave-system\n"
 }
 
 pub async fn join(
