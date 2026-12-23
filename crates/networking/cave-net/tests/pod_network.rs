@@ -276,7 +276,10 @@ async fn frames_with_a_wrong_sender_do_not_reach_the_node(node: &Node, family: F
     let (a, a_ips) = start(node, &net, &pod("a")).await;
     let gateway = node.gateway(family);
     let _on_node = node::serve(node.own_ns(), family, 9000);
-    let arrived = node::Counter::new("arrived", "tcp dport 9000");
+    // Only what begins a connection: the last packets of one that worked can
+    // still be on their way.
+    let begins = "tcp dport 9000 tcp flags & (syn | ack) == syn";
+    let arrived = node::Counter::new("arrived", begins);
     let own = Some(of(family, &a_ips));
     node::ask_from(&a, own, gateway, 9000).unwrap();
     let before = arrived.count();
