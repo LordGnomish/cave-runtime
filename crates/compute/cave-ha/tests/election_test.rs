@@ -21,6 +21,18 @@ use prometheus_client::registry::Registry;
 /// Spawn a cluster of `n` nodes connected via an in-memory network.
 /// Returns the handles and the shared network.
 async fn spawn_cluster(n: u32) -> (Vec<RaftHandle>, Arc<MemNetwork>) {
+    let config = NodeConfig {
+        election_timeout_min: 5,
+        election_timeout_max: 10,
+        heartbeat_interval: 2,
+        pre_vote: true,
+        check_quorum: true,
+        ..Default::default()
+    };
+    spawn_cluster_with(n, config).await
+}
+
+async fn spawn_cluster_with(n: u32, config: NodeConfig) -> (Vec<RaftHandle>, Arc<MemNetwork>) {
     let network = Arc::new(MemNetwork::new());
     let mut handles = Vec::new();
 
@@ -40,12 +52,7 @@ async fn spawn_cluster(n: u32) -> (Vec<RaftHandle>, Arc<MemNetwork>) {
 
         let config = NodeConfig {
             id: id as NodeId,
-            election_timeout_min: 5,
-            election_timeout_max: 10,
-            heartbeat_interval: 2,
-            pre_vote: true,
-            check_quorum: true,
-            ..Default::default()
+            ..config.clone()
         };
 
         let handle = cave_ha::raft::node::RaftNode::spawn(
@@ -179,6 +186,28 @@ async fn test_leader_failover() {
         "new leader should be elected after failover"
     );
     assert_ne!(new_leader.unwrap(), leader_id, "should be a different node");
+}
+
+/// Nodes that wait equally long ask for votes at the same moment. With two times
+/// to choose from, that is so for one cluster in four at its start. The clock is
+/// that of the test, so nobody is a little later by chance.
+#[tokio::test(start_paused = true)]
+async fn nodes_that_ask_at_the_same_moment_still_elect_one() {
+    let config = NodeConfig {
+        election_timeout_min: 5,
+        election_timeout_max: 6,
+        heartbeat_interval: 2,
+        tick_duration: Duration::from_millis(20),
+        pre_vote: true,
+        ..Default::default()
+    };
+    let clusters = (0..24).map(|_| async {
+        let (handles, _network) = spawn_cluster_with(3, config.clone()).await;
+        wait_for_leader(&handles, Duration::from_secs(20)).await
+    });
+    let leaders = futures::future::join_all(clusters).await;
+    let without = leaders.iter().filter(|leader| leader.is_none()).count();
+    assert_eq!(without, 0, "clusters without a leader, of 24");
 }
 
 /// Pre-vote prevents unnecessary term increments during partitions.
