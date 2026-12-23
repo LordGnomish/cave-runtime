@@ -86,7 +86,10 @@ p521 = { version = "0.13", features = ["ecdsa", "pem", "pkcs8"] }
 # HTTP client (for upstream tracking, uptime probes)
 reqwest-middleware = "0.4"
 # Persistence
-rusqlite = { version = "0.32", features = ["bundled"] }
+# `bundled` compiles the SQLite in the crate. The default features are off: they
+# are a cache for `prepare_cached`, which nothing here calls, and a SQLite build
+# for wasm32.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 async-trait = "0.1"
 # Testing — container-backed integration tests
 testcontainers = "0.23"
