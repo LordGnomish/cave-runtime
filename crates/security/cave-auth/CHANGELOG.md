@@ -7,6 +7,36 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Checks of signatures, keys and the values around them. Where a check cannot
+  be made in full, the function refuses and its documentation says so. New
+  dependency: `ml-dsa` (RustCrypto, Apache-2.0 or MIT, pure Rust), for the
+  ML-DSA-65 half of hybrid signatures; `zeroize`, `subtle` and `x509-parser`
+  are named directly where the crate uses them.
+  - Tokens: a key is taken from the JWKS by `kid`, `kty`, `use`, `key_ops`
+    and `alg`, RSA keys have 2048 bits or more, and `crit`, `nbf`, `aud`,
+    `iss` and `typ` are checked. A token bound to a key (`cnf`) is not taken
+    as a bearer token. `OidcClient` verifies ID tokens when it has a key set.
+  - DPoP proofs are verified with the key in their header; JWE has
+    `decrypt_compact`; hybrid signatures are Ed25519 with ML-DSA-65 of FIPS
+    204, and keys and signatures of earlier builds do not verify.
+  - WebAuthn: `packed` attestation with certificates needs trust anchors
+    (`verify_with_trust`); the statements of `tpm` and `android-key` are not
+    supported and are refused.
+  - OAuth endpoints: clients authenticate, codes are bound to their client,
+    address and PKCE value and are used once, and addresses are compared
+    whole. Token exchange needs a `SubjectTokenVerifier`.
+  - SAML: `saml::web_sso::verify_response` and
+    `SamlBroker::process_signed_response` verify a signed response and read
+    only what the signature covers. Encrypted assertions are not supported.
+  - Expectations of tests that changed, with the section: a session token
+    before its `nbf` is refused (RFC 7519 4.1.5); a COSE RSA key of 1024 bits
+    is refused (RFC 8812 2); DPoP proofs in tests are signed, and one with an
+    access token states the thumbprint (RFC 9449 4.3); an RS256 proof has an
+    RSA key (RFC 7518 3.1); a CIBA client authenticates (CIBA Core 7.1);
+    token exchange names a verifier (RFC 8693 2.1); an LDAP bind has a
+    password (RFC 4513 5.1.2); exclusive C14N declares a prefix where it is
+    first used (Exclusive XML Canonicalization 3).
+
 - Elliptic curve libraries: `p256` 0.13.2 -> 0.14.0, `p384` 0.13.1 -> 0.14.0
   and `p521` 0.13.3 -> 0.14.1; the `crypto-bigint` they build on now is not
   one that RUSTSEC-2026-0387 applies to. What `webauthn::cose::verify`
