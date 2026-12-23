@@ -63,6 +63,14 @@ fn method_not_allowed() -> Response {
     )
 }
 
+fn no_such_upload() -> Response {
+    registry_error(
+        StatusCode::NOT_FOUND,
+        ERR_BLOB_UPLOAD_UNKNOWN,
+        "upload session not found",
+    )
+}
+
 // ── Version check ─────────────────────────────────────────────────────────────
 
 /// GET /v2/  — Docker Distribution API version check.
@@ -137,6 +145,10 @@ async fn dispatch(
 
         V2Op::BlobUploadInitiate(name) if method == Method::POST => {
             initiate_upload(state, &name, &query).await
+        }
+
+        V2Op::BlobUploadSession(name, uuid) if !state.storage.is_upload_of(&uuid, &name).await => {
+            no_such_upload()
         }
 
         V2Op::BlobUploadSession(name, uuid) => match method {
@@ -290,11 +302,15 @@ fn extract_oci_fields(data: &[u8]) -> (Option<String>, Option<String>) {
 
 async fn get_blob(
     state: Arc<RegistryState>,
-    _name: &str,
+    name: &str,
     digest: &str,
     head_only: bool,
 ) -> Response {
-    match state.storage.get_blob(digest).await {
+    let blob = match state.storage.repo_has_blob(digest, name).await {
+        true => state.storage.get_blob(digest).await,
+        false => None,
+    };
+    match blob {
         None => registry_error(StatusCode::NOT_FOUND, ERR_BLOB_UNKNOWN, "blob unknown"),
         Some(data) => {
             let size = data.len();
@@ -367,11 +383,7 @@ async fn patch_upload(
     body: Bytes,
 ) -> Response {
     match state.storage.patch_upload(uuid, body).await {
-        None => registry_error(
-            StatusCode::NOT_FOUND,
-            ERR_BLOB_UPLOAD_UNKNOWN,
-            "upload session not found",
-        ),
+        None => no_such_upload(),
         Some(offset) => Response::builder()
             .status(StatusCode::ACCEPTED)
             .header(
@@ -405,11 +417,7 @@ async fn complete_upload(
     };
 
     match state.storage.complete_upload(uuid, body, &digest).await {
-        Err("upload session not found") => registry_error(
-            StatusCode::NOT_FOUND,
-            ERR_BLOB_UPLOAD_UNKNOWN,
-            "upload session not found",
-        ),
+        Err("upload session not found") => no_such_upload(),
         Err(_) => registry_error(
             StatusCode::BAD_REQUEST,
             ERR_BLOB_UPLOAD_INVALID,
@@ -440,14 +448,14 @@ async fn cancel_upload(state: Arc<RegistryState>, _name: &str, uuid: &str) -> Re
 
 async fn get_referrers(
     state: Arc<RegistryState>,
-    _name: &str,
+    name: &str,
     digest: &str,
     query: &HashMap<String, String>,
 ) -> Response {
     let artifact_type_filter = query.get("artifactType").map(|s| s.as_str());
     let manifests = state
         .storage
-        .get_referrers(digest, artifact_type_filter)
+        .get_referrers_in(name, digest, artifact_type_filter)
         .await;
     let resp = ReferrersResponse::new(manifests);
     Response::builder()

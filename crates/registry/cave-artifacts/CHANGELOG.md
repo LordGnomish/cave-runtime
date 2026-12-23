@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- What is asked for by the name of a repository is what that one has: a layer
+  is read and deleted where it was pushed or mounted, an upload goes on where it
+  was begun, and the referrers are those of the repository.
 - `pulp::signing::verify_gpg_signature` answers `Unknown` for a signature that
   has the shape of one: the crate has no OpenPGP library to check it with.
 - The registry takes requests of up to 10 GiB, so that `docker push` works with

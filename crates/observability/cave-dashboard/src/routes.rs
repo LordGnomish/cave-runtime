@@ -73,6 +73,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
+use cave_auth::access::Access;
+use cave_auth::jwt_middleware::JwtClaims;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -951,18 +953,29 @@ async fn get_user(State(state): State<AppState>, Path(id): Path<i64>) -> Respons
     }
 }
 
-async fn current_user(State(state): State<AppState>) -> Response {
+/// Whoever asks, as the token says it. The people of the server are not in the
+/// table of this module, so there is no number for them.
+async fn current_user(claims: JwtClaims) -> Response {
+    let may = |access: Access| access.is_for(Some(&claims));
+    let role = if may(Access::PlatformAdmin) {
+        "Admin"
+    } else if may(Access::Writer) {
+        "Editor"
+    } else if may(Access::Reader) {
+        "Viewer"
+    } else {
+        "None"
+    };
     Json(json!({
-        "id": 1,
-        "uid": "admin",
-        "email": "admin@localhost",
-        "login": "admin",
-        "name": "Admin",
+        "id": 0,
+        "uid": claims.sub,
+        "email": claims.email,
+        "login": claims.sub,
+        "name": claims.sub,
         "orgId": 1,
-        "orgRole": "Admin",
-        "isGrafanaAdmin": true,
+        "orgRole": role,
+        "isGrafanaAdmin": may(Access::PlatformAdmin),
         "theme": "dark",
-        "avatarUrl": "/avatar/46d229b033af06a191ff2267bca9ae56",
     }))
     .into_response()
 }

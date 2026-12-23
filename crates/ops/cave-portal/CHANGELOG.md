@@ -7,6 +7,7 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- "Sign out" and the other actions of the command palette are sent with `POST`.
 - **The pages take from the session who they are for.** A handler that takes a
   `Session` runs only for somebody who is signed in as the administrator of the
   platform or of a tenant, and answers 401 or 403 to everybody else. The

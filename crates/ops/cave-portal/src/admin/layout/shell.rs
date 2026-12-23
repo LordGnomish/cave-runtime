@@ -195,7 +195,9 @@ fn topbar(persona: Persona, tenant_id: &str, theme_class: &str) -> String {
     <form method="post" action="/api/portal/theme/toggle" class="inline">
       <button type="submit" aria-label="Toggle dark mode" class="px-2 py-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800">🌗</button>
     </form>
-    <a href="/api/auth/logout" class="px-2 py-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800">Sign out</a>
+    <form method="post" action="/api/auth/logout" class="inline">
+      <button type="submit" class="px-2 py-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800">Sign out</button>
+    </form>
   </div>
 </header>
 <script>

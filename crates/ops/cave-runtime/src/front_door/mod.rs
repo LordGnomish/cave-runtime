@@ -193,13 +193,19 @@ fn refuse(status: StatusCode, challenge: &'static str, error: &str) -> Response 
 /// Lets a webhook through that is from somebody who has the secret. Without a
 /// signature it needs a token like everything else.
 async fn webhook(settings: &Settings, request: Request, next: Next) -> Response {
+    let refused = || {
+        let error = "the signature does not fit the body and CAVE_WEBHOOK_SECRET";
+        (StatusCode::UNAUTHORIZED, Json(json!({ "error": error }))).into_response()
+    };
+    if !webhook_signature::can_be_good(&settings.webhook_secret, request.headers()) {
+        return refused();
+    }
     let (parts, body) = request.into_parts();
     let Ok(body) = axum::body::to_bytes(body, LONGEST_WEBHOOK).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
     if !webhook_signature::is_good(&settings.webhook_secret, &parts.headers, &body) {
-        let error = "the signature does not fit the body and CAVE_WEBHOOK_SECRET";
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": error }))).into_response();
+        return refused();
     }
     next.run(Request::from_parts(parts, Body::from(body))).await
 }

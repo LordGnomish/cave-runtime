@@ -190,9 +190,17 @@ async fn a_page_for_a_tenant_opens_for_its_administrator() {
         }
         let part = |part: &str| if part.starts_with('{') { "acme" } else { part }.to_owned();
         let address = path.split('/').map(part).collect::<Vec<_>>().join("/");
-        match send(&app, "GET", &address, &headers).await.status() {
-            StatusCode::FORBIDDEN => closed.push(path),
-            _ => opened += 1,
+        let answer = send(&app, "GET", &address, &headers).await;
+        let refused = answer.status() == StatusCode::FORBIDDEN;
+        // Some pages give this status to a name that is not there, too.
+        let page = to_bytes(answer.into_body(), 1 << 22);
+        let page = match refused {
+            true => String::from_utf8(page.await.unwrap().to_vec()).unwrap(),
+            false => String::new(),
+        };
+        match refused && !page.contains("not found") {
+            true => closed.push(path),
+            false => opened += 1,
         }
     }
     assert!(opened > 20, "{opened}");

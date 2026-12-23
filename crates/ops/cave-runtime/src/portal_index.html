@@ -261,10 +261,11 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:-apple-
       </div>
       <div class="topbar-right">
         <button class="btn-topbar" onclick="openScaffold()">＋ New Project</button>
-        <div class="hbadge" id="userbadge" title="Click to sign out" style="cursor:pointer" onclick="if(confirm('Sign out?'))location.href='/api/auth/logout'">
+        <div class="hbadge" id="userbadge" title="Click to sign out" style="cursor:pointer" onclick="if(confirm('Sign out?'))document.getElementById('signout').submit()">
           <span class="sdot" style="background:var(--text-muted)"></span>
           <span id="userlabel">…</span>
         </div>
+        <form id="signout" method="post" action="/api/auth/logout" hidden></form>
         <div class="hbadge">
           <span class="sdot dm" id="gsdot"></span>
           <span id="gstext">Connecting…</span>

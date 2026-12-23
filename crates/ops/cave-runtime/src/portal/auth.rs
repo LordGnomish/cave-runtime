@@ -7,7 +7,7 @@
 //!  - POST /api/auth/login           → form-encoded {username, password}
 //!                                     issues JWT, sets HttpOnly cookie,
 //!                                     303 redirects to /
-//!  - GET  /api/auth/logout          → clears cookie, 303 redirects to /login
+//!  - POST /api/auth/logout          → clears cookie, 303 redirects to /login
 //!
 //! Two personas in dev mode (CAVE_DEV_MODE=true):
 //!   * `admin@platform`   → role `platform_admin` (sees everything, all tenants)
@@ -126,7 +126,7 @@ pub async fn do_login(Form(body): Form<LoginForm>) -> Response {
     resp
 }
 
-/// GET /api/auth/logout — clear cookie + redirect /login.
+/// POST /api/auth/logout — clear cookie + redirect /login.
 pub async fn do_logout() -> Response {
     let expire = format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
     let mut resp = Redirect::to("/login").into_response();
@@ -228,7 +228,7 @@ pub fn router() -> Router {
     Router::new()
         .route("/login", get(login_page))
         .route("/api/auth/login", post(do_login))
-        .route("/api/auth/logout", get(do_logout))
+        .route("/api/auth/logout", post(do_logout))
         .route("/api/auth/whoami", get(whoami))
 }
 

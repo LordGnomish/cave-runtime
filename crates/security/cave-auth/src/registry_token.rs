@@ -23,9 +23,10 @@ use std::fmt;
 /// The name of the registry in `service` and in the audience of its tokens.
 pub const SERVICE: &str = "cave-registry";
 const REFRESH: &str = "cave-registry-refresh";
-/// How long a token is good for, in seconds. The client asks for the next one.
-pub const LIFETIME: i64 = 5 * 60;
-/// How long somebody stays signed in, in seconds.
+/// How long a token is good for at most, in seconds. The client asks for the
+/// next one.
+const LIFETIME: i64 = 5 * 60;
+/// How long somebody stays signed in at most, in seconds.
 const REFRESH_LIFETIME: i64 = 12 * 60 * 60;
 
 /// Something in the registry and what is done with it, `type:name:actions`.
@@ -124,6 +125,18 @@ struct RefreshClaims {
     roles: Vec<String>,
 }
 
+/// When something ends that is good for `lifetime` from `now` on: not after
+/// what somebody has signed in with, which `claims` are of.
+fn end(claims: &JwtClaims, lifetime: i64, now: i64) -> i64 {
+    let sign_in = i64::try_from(claims.exp).unwrap_or(i64::MAX);
+    sign_in.min(now + lifetime)
+}
+
+/// How many seconds a token is good for that [`issue`] makes for `claims`.
+pub fn lifetime(claims: &JwtClaims, now: i64) -> i64 {
+    end(claims, LIFETIME, now) - now
+}
+
 /// A token for what somebody with `claims` may do of `scopes`, good from
 /// `now` on.
 pub fn issue(
@@ -137,12 +150,13 @@ pub fn issue(
         sub: claims.sub.clone(),
         aud: SERVICE.into(),
         iat: now,
-        exp: now + LIFETIME,
+        exp: end(claims, LIFETIME, now),
         access: scopes.filter(|scope| !scope.actions.is_empty()).collect(),
     })
 }
 
-/// What a client keeps in the place of the password.
+/// What a client keeps in the place of the password. One that is made for
+/// another one ends with that one.
 pub fn issue_refresh(
     key: &SigningKey,
     claims: &JwtClaims,
@@ -152,7 +166,7 @@ pub fn issue_refresh(
         sub: claims.sub.clone(),
         aud: REFRESH.into(),
         iat: now,
-        exp: now + REFRESH_LIFETIME,
+        exp: end(claims, REFRESH_LIFETIME, now),
         roles: claims.roles.clone(),
     })
 }

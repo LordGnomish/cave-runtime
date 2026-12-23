@@ -7,6 +7,13 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A sign-in at the registry ends with the token it began with, however often it
+  is renewed.
+- Signing out is `POST /api/auth/logout`, no `GET` any more.
+- The pages below `/admin/auth/` are for the administrator of the platform in
+  the list of the routes as well. `/admin/auth` is for the one of a tenant too.
+- A webhook with a wrong `X-Gitlab-Token`, or one that comes while there is no
+  `CAVE_WEBHOOK_SECRET`, is refused before its body is read.
 - **Every route on port 8080 is for somebody.** `src/front_door/table.rs` says
   for whom: everybody, whoever is signed in, whoever reads or writes, the
   administrator of a tenant, or the administrator of the platform, who is also

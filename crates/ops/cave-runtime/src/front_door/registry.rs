@@ -24,7 +24,7 @@ use axum::routing::get;
 use axum::{Form, Router};
 use cave_artifacts::harbor::models::{V2Op, classify_v2_path};
 use cave_auth::jwt_middleware::{JwtClaims, basic_password, read_token, token_of};
-use cave_auth::registry_token::{self, LIFETIME, SERVICE, Scope};
+use cave_auth::registry_token::{self, SERVICE, Scope};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
@@ -236,7 +236,7 @@ fn answer(
     let mut answer = json!({
         "token": token,
         "access_token": token,
-        "expires_in": LIFETIME,
+        "expires_in": registry_token::lifetime(&claims, now.timestamp()),
         "issued_at": now.to_rfc3339(),
     });
     if let Some(refresh) = refresh {

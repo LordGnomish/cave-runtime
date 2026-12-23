@@ -57,6 +57,7 @@ impl CommandItem {
         }
     }
 
+    /// Something that is done, with a `POST` to `href`.
     pub fn action(label: &str, href: &str) -> Self {
         Self {
             label: label.into(),
@@ -158,9 +159,21 @@ pub fn command_palette_modal(items: &[CommandItem]) -> String {
     input.focus();
   }}
   function close() {{ modal.hidden = true; }}
+  // What changes something is sent with POST.
+  function send(to) {{
+    var form = document.createElement('form');
+    form.method = 'post';
+    form.action = to;
+    document.body.appendChild(form);
+    form.submit();
+  }}
+  function run(item) {{
+    if (item.hint === 'Action') send(item.href);
+    else window.location.href = item.href;
+  }}
   function commit() {{
     var m = list._matches || [];
-    if (hi < m.length && m[hi]) window.location.href = m[hi].href;
+    if (hi < m.length && m[hi]) run(m[hi]);
   }}
   document.addEventListener('keydown', function(e) {{
     var mod = e.metaKey || e.ctrlKey;
@@ -178,8 +191,8 @@ pub fn command_palette_modal(items: &[CommandItem]) -> String {
   input.addEventListener('input', function() {{ hi = 0; render(); }});
   list.addEventListener('click', function(e) {{
     var li = e.target.closest('li');
-    if (!li) return;
-    window.location.href = li.getAttribute('data-href');
+    var item = li && (list._matches || [])[Array.prototype.indexOf.call(list.children, li)];
+    if (item) run(item);
   }});
   modal.addEventListener('click', function(e) {{
     if (e.target === modal) close();

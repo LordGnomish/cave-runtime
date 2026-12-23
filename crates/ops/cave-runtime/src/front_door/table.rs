@@ -80,7 +80,7 @@ pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
     ("GET", "/", Everybody),
     ("GET", "/login", Everybody),
     ("POST", "/api/auth/login", Everybody),
-    ("GET", "/api/auth/logout", Everybody),
+    ("POST", "/api/auth/logout", Everybody),
     ("GET", "/api/auth/whoami", Everybody),
     // It answers in developer mode only.
     ("POST", "/api/auth/token", Everybody),
@@ -113,6 +113,8 @@ pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
     ("GET", "/api", SignedIn),
     ("GET", "/api/v1", SignedIn),
     ("GET", "/api/user", SignedIn),
+    // The sessions of the tenant. What is below it is for the platform.
+    ("GET", "/admin/auth", TenantAdmin),
     // ── The registry looks closer, at what the token is for ──
     ("GET", "/v2/", Reader),
     ("POST", "/api/triggers/webhook", Writer),
@@ -188,6 +190,7 @@ pub const GROUPS: &[(&str, Access, Access)] = &[
     ("/admin/_audit", PlatformAdmin, PlatformAdmin),
     ("/admin/_audit.json", PlatformAdmin, PlatformAdmin),
     ("/admin/adr", PlatformAdmin, PlatformAdmin),
+    ("/admin/auth", PlatformAdmin, PlatformAdmin),
     ("/admin/cluster/live", PlatformAdmin, PlatformAdmin),
     ("/admin/audit", PlatformAdmin, PlatformAdmin),
     ("/admin/audit.csv", PlatformAdmin, PlatformAdmin),

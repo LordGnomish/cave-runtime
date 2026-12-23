@@ -1225,6 +1225,7 @@ name = "cave-dashboard"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cave-auth",
  "chrono",
  "proptest",
  "regex",
@@ -1233,6 +1234,8 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "thiserror 2.0.21",
+ "tokio",
+ "tower",
  "uuid",
 ]
 

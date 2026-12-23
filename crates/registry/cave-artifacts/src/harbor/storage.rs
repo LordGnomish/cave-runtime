@@ -101,6 +101,12 @@ impl RegistryStorage {
         self.blobs.read().await.get(digest).cloned()
     }
 
+    /// Whether `repo` has this blob: it was pushed there, or mounted.
+    pub async fn repo_has_blob(&self, digest: &str, repo: &str) -> bool {
+        let refs = self.blob_refs.read().await;
+        refs.get(digest).is_some_and(|repos| repos.contains(repo))
+    }
+
     pub async fn store_blob(&self, digest: String, data: Bytes, repo: &str) {
         {
             let mut blobs = self.blobs.write().await;
@@ -133,7 +139,9 @@ impl RegistryStorage {
     pub async fn delete_blob(&self, digest: &str, repo: &str) -> bool {
         let mut refs = self.blob_refs.write().await;
         if let Some(repos) = refs.get_mut(digest) {
-            repos.remove(repo);
+            if !repos.remove(repo) {
+                return false;
+            }
             if repos.is_empty() {
                 refs.remove(digest);
                 drop(refs);
@@ -153,6 +161,14 @@ impl RegistryStorage {
         self.uploads.write().await.insert(uuid.clone(), session);
         debug!(uuid = %uuid, repo = %repo, "upload started");
         uuid
+    }
+
+    /// Whether the upload was begun in `repo`.
+    pub async fn is_upload_of(&self, uuid: &str, repo: &str) -> bool {
+        let uploads = self.uploads.read().await;
+        uploads
+            .get(uuid)
+            .is_some_and(|upload| upload.repository == repo)
     }
 
     /// Append bytes to an in-progress upload. Returns new total offset or None
@@ -294,6 +310,27 @@ impl RegistryStorage {
         subject_digest: &str,
         artifact_type_filter: Option<&str>,
     ) -> Vec<Descriptor> {
+        self.referrers(None, subject_digest, artifact_type_filter)
+            .await
+    }
+
+    /// The same, of the manifests that `repo` has.
+    pub async fn get_referrers_in(
+        &self,
+        repo: &str,
+        subject_digest: &str,
+        artifact_type_filter: Option<&str>,
+    ) -> Vec<Descriptor> {
+        self.referrers(Some(repo), subject_digest, artifact_type_filter)
+            .await
+    }
+
+    async fn referrers(
+        &self,
+        repo: Option<&str>,
+        subject_digest: &str,
+        artifact_type_filter: Option<&str>,
+    ) -> Vec<Descriptor> {
         let idx = self.manifests.read().await;
         let manifest_digests = match idx.referrers.get(subject_digest) {
             Some(v) => v.clone(),
@@ -301,9 +338,8 @@ impl RegistryStorage {
         };
         let mut descriptors = Vec::new();
         for digest in manifest_digests {
-            // search across all repos for this digest
-            for ((_, d), entry) in &idx.by_digest {
-                if d == &digest {
+            for ((of, d), entry) in &idx.by_digest {
+                if d == &digest && repo.is_none_or(|repo| repo == of) {
                     if let Some(filter) = artifact_type_filter {
                         if entry.artifact_type.as_deref() != Some(filter) {
                             continue;
