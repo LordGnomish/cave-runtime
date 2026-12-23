@@ -105,7 +105,7 @@ fn a_cluster_that_cannot_open_its_ports_ends_the_program() {
         ("pki/apiserver.crt", &|folder| {
             fs::remove_file(folder.join("pki/apiserver.crt")).unwrap();
         }),
-        (&taken, &|folder| {
+        ("cannot listen on 127.0.0.1:", &|folder| {
             let file = folder.join("cluster.json");
             let manifest = fs::read_to_string(&file).unwrap();
             fs::write(&file, manifest.replace("127.0.0.1:0", &taken)).unwrap();

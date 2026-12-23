@@ -289,7 +289,9 @@ async fn a_port_that_is_taken_is_an_error() {
     crate::cluster::init(folder.path(), CLUSTER, &address, "single", "", 1, false).unwrap();
     let runtime = ClusterRuntime::load(Some(folder.path())).await.unwrap();
     let error = runtime.unwrap().open_ports().await.unwrap_err();
-    assert!(format!("{error:#}").contains(&address), "{error:#}");
+    // The one of etcd is tried first, and another test can have that.
+    let expected = "cannot listen on 127.0.0.1:";
+    assert!(format!("{error:#}").contains(expected), "{error:#}");
 }
 
 /// What somebody can send and how long they can take before they have said who
