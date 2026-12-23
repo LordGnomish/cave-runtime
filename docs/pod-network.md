@@ -91,10 +91,12 @@ come to need them:
 
 The file is written before a pod hears of its address, so a restart gives
 nobody's address away. An address is free only when `detach` is finished, and
-an address that was just freed is the last one to be used again. When the range
-is used up, `attach` says so. The range can be changed when no pod is left that
-has an address of the old one, or when its first address, the gateway, stays. If the file is damaged, `open` refuses to go on
-and leaves it as it is. One process at a time can have the folder.
+an address that was just freed is not the next one to be used again. When the
+range is used up, `attach` says so. The range can be changed when no pod is
+left that has an address of the old one. While pods run, a new range is taken
+only when it has all their addresses and the same first one, which is their
+gateway. If the file is damaged, `open` refuses to go on and leaves it as it
+is. One process at a time can have the folder.
 
 ### Between pods
 
