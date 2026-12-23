@@ -67,11 +67,19 @@ impl Writer {
         self.wanted.send_modify(|_| {});
     }
 
+    /// Write nothing any more.
+    pub fn stop(&self) {
+        self.task.abort();
+    }
+
     /// Write the last status and delete the object. Returns when that is
     /// done.
     pub async fn finish(&mut self) {
-        self.wanted.send_modify(|wanted| wanted.delete = true);
-        (&mut self.task).await.ok();
+        self.wanted
+            .send_if_modified(|wanted| !std::mem::replace(&mut wanted.delete, true));
+        if !self.task.is_finished() {
+            (&mut self.task).await.ok();
+        }
     }
 }
 

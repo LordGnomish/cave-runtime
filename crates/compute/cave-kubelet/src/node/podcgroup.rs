@@ -121,8 +121,21 @@ fn write_v2(folder: &Path, limits: &Limits) -> io::Result<()> {
 
 /// Remove the cgroup of a pod with all that is left in it. No process may be
 /// in there; one that is just ending is waited for.
+///
+/// On v1 the OCI runtime puts a container into every tree there is, so it is
+/// looked for in all of them.
 pub fn remove(path: &str) -> io::Result<()> {
-    for (_, folder) in folders(path) {
+    let mut trees = vec![PathBuf::from(ROOT)];
+    if !is_v2() {
+        let entries = std::fs::read_dir(ROOT)?;
+        trees = entries
+            .map(|tree| Ok(tree?.path()))
+            .collect::<io::Result<_>>()?;
+    }
+    for folder in trees
+        .iter()
+        .map(|tree| tree.join(path.trim_start_matches('/')))
+    {
         let begin = Instant::now();
         while let Err(e) = remove_tree(&folder) {
             if begin.elapsed() > Duration::from_secs(5) {

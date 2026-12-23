@@ -134,6 +134,8 @@ pub struct Worker {
     until: Option<watch::Sender<DateTime<Utc>>>,
     /// The object of the pod is gone or marked for deletion.
     delete: bool,
+    /// The object is gone.
+    gone: bool,
     /// The dead containers are given back as well.
     gives_all: bool,
     probes: BTreeMap<(Uuid, ProbeKind), Watched>,
@@ -196,6 +198,7 @@ impl Worker {
             ending: None,
             until: None,
             delete: false,
+            gone: false,
             gives_all: false,
             probes: BTreeMap::new(),
             stopping: BTreeMap::new(),
@@ -237,7 +240,16 @@ impl Worker {
                 Some(_) = self.helpers.join_next() => {}
             }
         }
-        self.writer.finish().await;
+        while !self.gone {
+            tokio::select! {
+                () = self.writer.finish() => break,
+                message = self.inbox.recv() => match message {
+                    Some(Message::Gone(_)) => self.gone = true,
+                    Some(_) => {}
+                    None => return,
+                },
+            }
+        }
         self.forget().await;
     }
 
@@ -433,6 +445,10 @@ impl Worker {
                     pod.metadata.deletion_grace_period_seconds = grace;
                 }
                 self.delete = true;
+                // There is nobody any more to say something about, and the
+                // apiserver would not even say that.
+                self.gone = true;
+                self.writer.stop();
                 self.begin_deletion();
             }
             Message::SetUp(done) => {
