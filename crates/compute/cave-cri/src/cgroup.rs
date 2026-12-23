@@ -7,7 +7,9 @@
 
 use crate::error::{CriError, CriResult};
 use crate::models::{CgroupStats, ResourceLimits};
-use std::path::{Path, PathBuf};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
 
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const CAVE_CGROUP_PREFIX: &str = "cave";
@@ -25,6 +27,79 @@ pub(crate) fn is_unified() -> bool {
     {
         false
     }
+}
+
+/// Where the cgroup of a container is: one folder on cgroup v2, one per
+/// controller on v1. It is found by looking at a process in it, so whatever
+/// the OCI runtime made of the path it was given, this is the right one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CgroupPaths {
+    /// The folder in the one tree of cgroup v2.
+    pub unified: Option<PathBuf>,
+    /// The folders of cgroup v1, by the name of the controller.
+    pub controllers: BTreeMap<String, PathBuf>,
+}
+
+impl CgroupPaths {
+    /// The cgroup the process `pid` is in.
+    pub(crate) fn of_process(pid: u32) -> std::io::Result<Self> {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/cgroup"))?;
+        Ok(Self::parse(&text, is_unified()))
+    }
+
+    /// Read `/proc/<pid>/cgroup` (cgroups(7)): lines of the form
+    /// `number:controller,controller:/path`, without controllers for v2.
+    fn parse(text: &str, unified: bool) -> Self {
+        let mut paths = Self::default();
+        for line in text.lines() {
+            let mut fields = line.splitn(3, ':').skip(1);
+            let (Some(controllers), Some(path)) = (fields.next(), fields.next()) else {
+                continue;
+            };
+            let path = Path::new(path.trim_start_matches('/'));
+            // A path that leads up is one outside of what is mounted here.
+            if path.components().any(|c| c == Component::ParentDir) {
+                continue;
+            }
+            match (unified, controllers) {
+                (true, "") => paths.unified = Some(Path::new(CGROUP_ROOT).join(path)),
+                (false, controllers) => {
+                    for name in controllers.split(',') {
+                        if !name.is_empty() && !name.starts_with("name=") {
+                            let folder = Path::new(CGROUP_ROOT).join(name).join(path);
+                            paths.controllers.insert(name.to_string(), folder);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        paths
+    }
+
+    /// The file of the controller `controller` that is called `v2` in the
+    /// one version and `v1` in the other.
+    fn file(&self, controller: &str, v2: &str, v1: &str) -> Option<PathBuf> {
+        match &self.unified {
+            Some(folder) => Some(folder.join(v2)),
+            None => Some(self.controllers.get(controller)?.join(v1)),
+        }
+    }
+
+    /// How many processes the kernel ended in this cgroup because of
+    /// memory; `None` if it does not say.
+    pub(crate) fn oom_kills(&self) -> Option<u64> {
+        let file = self.file("memory", "memory.events", "memory.oom_control")?;
+        keyed_value(&std::fs::read_to_string(file).ok()?, "oom_kill")
+    }
+}
+
+/// The value of `key` in a file with one `key value` per line.
+fn keyed_value(text: &str, key: &str) -> Option<u64> {
+    text.lines().find_map(|line| {
+        let (name, value) = line.split_once(' ')?;
+        (name == key).then(|| value.trim().parse().ok()).flatten()
+    })
 }
 
 /// Handle to a container's cgroup. The `tenant_id` segment is part of the
