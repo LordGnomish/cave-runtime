@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! Data plane — pod IP allocation, service routing, network policy enforcement.
-//!
-//! On Linux: uses eBPF programs for kernel-level packet processing.
-//! On other platforms: simulated routing tables for development.
+//! A model in memory of pods, services, policies and flows. It reaches no
+//! kernel: an address from here is on no interface, and a policy filters
+//! nothing. The network of real pods is in [`crate::pod_network`].
 
 use crate::models::*;
 use chrono::Utc;
 use dashmap::DashMap;
-use std::collections::HashMap;
+use ipnet::IpNet;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 use uuid::Uuid;
 
 /// Network data plane state.
@@ -23,8 +23,11 @@ pub struct NetState {
     pub policies: DashMap<String, NetworkPolicy>,
     /// Flow records (recent, ring buffer style).
     pub flows: DashMap<Uuid, FlowRecord>,
-    /// Next pod IP counter (within 10.0.0.0/16 CIDR).
-    ip_counter: AtomicU32,
+    /// The place in 10.0.0.0/16 of the address that was given out last.
+    last_place: Mutex<u16>,
+    /// The network of the real pods of this node, once somebody has opened it.
+    #[cfg(target_os = "linux")]
+    network: std::sync::OnceLock<crate::pod_network::NodeNetwork>,
     /// Pod CIDR.
     pub pod_cidr: String,
     /// Service CIDR.
@@ -38,13 +41,33 @@ impl NetState {
             services: DashMap::new(),
             policies: DashMap::new(),
             flows: DashMap::new(),
-            ip_counter: AtomicU32::new(1),
+            last_place: Mutex::new(0),
+            #[cfg(target_os = "linux")]
+            network: std::sync::OnceLock::new(),
             pod_cidr: "10.0.0.0/16".into(),
             service_cidr: "10.96.0.0/12".into(),
         }
     }
 
-    /// Allocate a pod IP from the CIDR.
+    /// Makes the pods of the real network visible to the routes. The first
+    /// network counts; `false` when there was one already.
+    #[cfg(target_os = "linux")]
+    pub fn connect(&self, network: crate::pod_network::NodeNetwork) -> bool {
+        self.network.set(network).is_ok()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn network(&self) -> Option<&crate::pod_network::NodeNetwork> {
+        self.network.get()
+    }
+
+    /// Gives a pod of the model an address of 10.0.0.0/16. A pod that has one
+    /// keeps it; an address that was released is used again when the others
+    /// have had their turn.
+    ///
+    /// # Panics
+    ///
+    /// When all 65534 addresses are in use.
     pub fn allocate_pod_ip(
         &self,
         pod_name: &str,
@@ -52,10 +75,22 @@ impl NetState {
         node_name: &str,
         labels: HashMap<String, String>,
     ) -> PodNetwork {
-        let counter = self.ip_counter.fetch_add(1, Ordering::SeqCst);
-        let third = (counter / 256) as u8;
-        let fourth = (counter % 256) as u8;
-        let ip = IpAddr::V4(Ipv4Addr::new(10, 0, third, fourth));
+        const LAST: u16 = u16::MAX - 1;
+        let key = format!("{}/{}", namespace, pod_name);
+        let mut last = self
+            .last_place
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let had = self.pods.get(&key).map(|p| p.pod_ip);
+        let ip = had.unwrap_or_else(|| {
+            let used: HashSet<IpAddr> = self.pods.iter().map(|p| p.pod_ip).collect();
+            let place = (*last + 1..=LAST)
+                .chain(1..=*last)
+                .find(|place| !used.contains(&address_at(*place)))
+                .expect("a free address in the pod range of the model");
+            *last = place;
+            address_at(place)
+        });
 
         let pn = PodNetwork {
             pod_name: pod_name.to_string(),
@@ -66,7 +101,6 @@ impl NetState {
             created_at: Utc::now(),
         };
 
-        let key = format!("{}/{}", namespace, pod_name);
         self.pods.insert(key, pn.clone());
         tracing::info!(pod = %pod_name, ip = %ip, "pod IP allocated");
         pn
@@ -110,63 +144,70 @@ impl NetState {
         self.policies.remove(&key);
     }
 
-    /// Check if traffic is allowed by network policies.
+    /// What the policies of the model say about a TCP connection, as
+    /// networking.k8s.io/v1 defines it: the policies for ingress of the
+    /// receiver and those for egress of the sender both have to let it
+    /// through, and the policies for one pod add up.
+    ///
+    /// Of a namespace the model knows only its name, which is its label
+    /// `kubernetes.io/metadata.name`; a selector of other labels matches none.
     pub fn check_policy(
         &self,
-        _src_pod: &str,
-        _src_ns: &str,
+        src_pod: &str,
+        src_ns: &str,
         dst_pod: &str,
         dst_ns: &str,
-        _dst_port: u16,
+        dst_port: u16,
     ) -> FlowVerdict {
-        // If no policies in destination namespace, allow all (K8s default)
-        let ns_policies: Vec<_> = self
-            .policies
-            .iter()
-            .filter(|r| r.value().namespace == dst_ns)
-            .map(|r| r.value().clone())
-            .collect();
-
-        if ns_policies.is_empty() {
-            return FlowVerdict::Allowed;
+        let source = self.end(src_pod, src_ns);
+        let destination = self.end(dst_pod, dst_ns);
+        let ingress = self.lets_through(&destination, &PolicyType::Ingress, |p| {
+            p.ingress_rules.iter().any(|r| {
+                peers_match(&r.from, &source, &p.namespace) && ports_match(&r.ports, dst_port)
+            })
+        });
+        let egress = self.lets_through(&source, &PolicyType::Egress, |p| {
+            p.egress_rules.iter().any(|r| {
+                peers_match(&r.to, &destination, &p.namespace) && ports_match(&r.ports, dst_port)
+            })
+        });
+        if ingress && egress {
+            FlowVerdict::Allowed
+        } else {
+            FlowVerdict::Denied
         }
+    }
 
-        // Check if any policy allows this traffic
-        let dst_pod_labels = self
-            .pods
-            .get(&format!("{}/{}", dst_ns, dst_pod))
-            .map(|p| p.labels.clone())
-            .unwrap_or_default();
+    fn end(&self, pod: &str, namespace: &str) -> End {
+        let known = self.pods.get(&format!("{namespace}/{pod}"));
+        End {
+            namespace: namespace.to_string(),
+            labels: known.as_ref().map(|p| p.labels.clone()),
+            ip: known.as_ref().map(|p| p.pod_ip),
+        }
+    }
 
-        for policy in &ns_policies {
-            // Check if policy applies to destination pod
-            let applies = policy.pod_selector.is_empty()
-                || policy
-                    .pod_selector
-                    .iter()
-                    .all(|(k, v)| dst_pod_labels.get(k) == Some(v));
-
-            if !applies {
-                continue;
-            }
-
-            // If policy applies and has ingress rules, check them
-            if policy.policy_types.contains(&PolicyType::Ingress) {
-                if policy.ingress_rules.is_empty() {
-                    // Empty ingress = deny all ingress
-                    return FlowVerdict::Denied;
+    /// Without a policy for the pod everything passes; with some, one of them
+    /// has to have a rule for it.
+    fn lets_through(
+        &self,
+        pod: &End,
+        direction: &PolicyType,
+        has_rule: impl Fn(&NetworkPolicy) -> bool,
+    ) -> bool {
+        let mut concerned = false;
+        for policy in self.policies.iter() {
+            let applies = policy.namespace == pod.namespace
+                && policy.policy_types.contains(direction)
+                && pod.has_labels(&policy.pod_selector);
+            if applies {
+                if has_rule(&policy) {
+                    return true;
                 }
-                // Check if any ingress rule allows
-                for rule in &policy.ingress_rules {
-                    // Simplified: if rule has no from, allow from all
-                    if rule.from.is_empty() {
-                        return FlowVerdict::Allowed;
-                    }
-                }
+                concerned = true;
             }
         }
-
-        FlowVerdict::Allowed
+        !concerned
     }
 
     /// Record a flow.
@@ -179,6 +220,61 @@ impl NetState {
         }
         self.flows.insert(flow.id, flow);
     }
+}
+
+/// One end of a connection. A pod the model does not know has no labels and
+/// no address.
+struct End {
+    namespace: String,
+    labels: Option<HashMap<String, String>>,
+    ip: Option<IpAddr>,
+}
+
+impl End {
+    fn has_labels(&self, selector: &HashMap<String, String>) -> bool {
+        let label = |key: &String| self.labels.as_ref().and_then(|l| l.get(key));
+        selector.iter().all(|(k, v)| label(k) == Some(v))
+    }
+
+    fn namespace_has_labels(&self, selector: &HashMap<String, String>) -> bool {
+        selector
+            .iter()
+            .all(|(k, v)| k == "kubernetes.io/metadata.name" && *v == self.namespace)
+    }
+}
+
+/// No peers at all stand for everybody.
+fn peers_match(peers: &[PeerSelector], end: &End, policy_namespace: &str) -> bool {
+    peers.is_empty() || peers.iter().any(|p| peer_matches(p, end, policy_namespace))
+}
+
+fn peer_matches(peer: &PeerSelector, end: &End, policy_namespace: &str) -> bool {
+    if let Some(block) = &peer.ip_block {
+        let inside = |net: &str| {
+            let net = net.parse::<IpNet>().ok();
+            net.zip(end.ip).is_some_and(|(net, ip)| net.contains(&ip))
+        };
+        return inside(&block.cidr) && !block.except.iter().any(|e| inside(e));
+    }
+    let in_namespace = match &peer.namespace_selector {
+        Some(selector) => end.namespace_has_labels(selector),
+        None => peer.pod_selector.is_some() && end.namespace == policy_namespace,
+    };
+    let pods = peer.pod_selector.as_ref();
+    in_namespace && pods.is_none_or(|selector| end.has_labels(selector))
+}
+
+/// No ports at all stand for every port.
+fn ports_match(ports: &[PolicyPort], port: u16) -> bool {
+    ports.is_empty()
+        || ports
+            .iter()
+            .any(|p| p.port == port && p.protocol == Protocol::TCP)
+}
+
+fn address_at(place: u16) -> IpAddr {
+    let [third, fourth] = place.to_be_bytes();
+    Ipv4Addr::new(10, 0, third, fourth).into()
 }
 
 impl Default for NetState {

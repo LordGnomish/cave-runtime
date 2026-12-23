@@ -22,7 +22,7 @@ use std::path::Path;
 
 /// Crates that other branches are changing at the moment. The list goes when
 /// those are merged.
-const CHANGED_ELSEWHERE: &[&str] = &["cave-auth", "cave-cri", "cave-etcd"];
+const CHANGED_ELSEWHERE: &[&str] = &["cave-cri", "cave-etcd"];
 
 /// What has the shape of a fixed secret and is none: the end of the file, the
 /// finding, and why.
@@ -56,6 +56,16 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "cave-runtime/src/portal/auth.rs",
         r#"`password` is "admin""#,
         "the two users of a login that is there only with CAVE_DEV_MODE=true",
+    ),
+    (
+        "cave-auth/src/uma/claim_token.rs",
+        r#"`FORMAT_OIDC_ID_TOKEN` is "http://openid.net/specs/openid-connect-core-1_0.html#IDToken""#,
+        "the registered name of a format",
+    ),
+    (
+        "cave-auth/src/webhook_signature.rs",
+        r#"`TOKEN` is "x-gitlab-token""#,
+        "the name of the header that the token is in",
     ),
     (
         "cave-gitleaks/src/stopwords.rs",

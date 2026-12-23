@@ -7,6 +7,10 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `cave_kube_proxy::service_rules`: the addresses of services on a node, with
+  nftables. `run(client, config, stop)` watches services, EndpointSlices and
+  the node, and keeps one table up to date; `clean_up` removes it. See
+  `docs/services-and-names.md`.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 
