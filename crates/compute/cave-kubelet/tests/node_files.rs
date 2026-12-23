@@ -8,8 +8,14 @@
 
 #[path = "common/cluster.rs"]
 mod cluster;
+#[path = "../../cave-cri/tests/common/layer.rs"]
+#[allow(dead_code)]
+mod layer;
 #[path = "common/needs.rs"]
 mod needs;
+#[path = "../../cave-cri/tests/common/registry.rs"]
+#[allow(dead_code)]
+mod registry;
 
 use cave_cri::auth::AuthScheme;
 use cave_kubelet::node::env::{self, Surroundings};
@@ -624,4 +630,79 @@ fn a_pull_secret_is_used_for_its_registry_only() {
     let found = images::credentials(old.to_string().as_bytes(), true, "registry.example.com/a");
     assert_eq!(found.unwrap(), [basic("old")]);
     assert!(images::credentials(b"{", false, "app").is_err());
+}
+
+#[tokio::test]
+async fn images_are_removed_when_the_disk_is_full_the_oldest_first() {
+    use cave_kubelet::node::images::{ImageLimits, ImageSource, Images};
+    let dir = tempfile::tempdir().unwrap();
+    let registry = registry::TestRegistry::start().await;
+    let images = Images::new(dir.path().to_path_buf());
+    let mut names = Vec::new();
+    for n in 0..3 {
+        let reference = small_image(&registry, &format!("i{n}"));
+        let name = images::full_name(&reference).unwrap();
+        assert!(images.find(&name).is_none());
+        images.pull(&name, &[]).await.unwrap();
+        names.push(name);
+    }
+    // Used last: 1, 2, 0.
+    for n in [1, 2, 0] {
+        images.find(&names[n]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let blobs = || std::fs::read_dir(dir.path().join("blobs")).unwrap().count();
+    // Two for each, and one layer that all of them have.
+    assert_eq!(blobs(), 7);
+    let used = [images.find(&names[2]).unwrap().digest].into();
+    let limits = ImageLimits::default();
+    let now = chrono::Utc::now();
+    // They are all too young.
+    assert_eq!(images.forget(&used, &limits, 1, now).unwrap().len(), 3);
+    let later = now + chrono::Duration::hours(1);
+    assert_eq!(images.forget(&used, &limits, 1, later).unwrap().len(), 2);
+    assert!(images.find(&names[1]).is_none());
+    assert_eq!(blobs(), 5);
+    let later = later + chrono::Duration::hours(1);
+    let left = images.forget(&used, &limits, u64::MAX, later).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(blobs(), 3);
+    assert!(images.find(&names[2]).is_some());
+    // Another one in the same place knows it too.
+    assert_eq!(Images::new(dir.path().to_path_buf()).list().len(), 1);
+}
+
+/// An image of two layers, one of which all of them have.
+fn small_image(registry: &registry::TestRegistry, name: &str) -> String {
+    use layer::{gzip, sha256, Layer};
+    let name = format!("library/{name}");
+    let common = Layer::new().file("common", b"the same").tar();
+    let own = Layer::new().file("own", name.as_bytes()).tar();
+    let here = cave_cri::manifest_list::Platform::for_containers();
+    let config = json!({
+        "architecture": here.architecture, "variant": here.variant, "os": "linux",
+        "config": {"Cmd": ["/own"]},
+        "rootfs": {"type": "layers", "diff_ids": [sha256(&common), sha256(&own)]}
+    });
+    let config = config.to_string().into_bytes();
+    let layers = [gzip(&common), gzip(&own)].map(|layer| {
+        json!({
+            "mediaType": registry::OCI_LAYER_GZIP,
+            "digest": registry.put_blob(&name, &layer),
+            "size": layer.len()
+        })
+    });
+    let manifest = json!({
+        "schemaVersion": 2,
+        "mediaType": registry::OCI_MANIFEST,
+        "config": {
+            "mediaType": registry::OCI_CONFIG,
+            "digest": registry.put_blob(&name, &config),
+            "size": config.len()
+        },
+        "layers": layers
+    });
+    let manifest = manifest.to_string();
+    registry.put_manifest(&name, "v1", registry::OCI_MANIFEST, manifest.as_bytes());
+    registry.reference(&name, "v1")
 }

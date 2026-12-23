@@ -55,11 +55,15 @@ impl World {
         if !needs::root(test) {
             return None;
         }
+        let server = ApiServer::shared(test).await?;
+        Self::with(test, server).await
+    }
+
+    async fn with(test: &str, server: Arc<ApiServer>) -> Option<Self> {
         if let Err(why) = cave_cri::oci_runtime::find() {
             needs::left_out(test, &why.to_string());
             return None;
         }
-        let server = ApiServer::shared(test).await?;
         let registry = TestRegistry::start().await;
         let image = image::serve(&registry, "shell");
         let client = server.client("admin").await;
@@ -799,7 +803,8 @@ async fn logs_are_what_was_written() {
     let Some(world) = World::new("logs_are_what_was_written").await else {
         return;
     };
-    let text = "echo one; echo two >&2; echo three; tail -f /dev/null --pid 1 2>/dev/null & \
+    // The two outputs are two pipes, so there is time between them.
+    let text = "echo one; sleep 0.3; echo two >&2; sleep 0.3; echo three; \
                 while [ ! -e /tmp/go ]; do sleep 0.1; done; echo four; exit 0";
     let hook = json!({"readinessProbe": {"exec": {"command": ["cat", "/tmp/ready"]}}});
     let pod = json!({"containers": [with(script("a", text), hook)], "restartPolicy": "Never"});
@@ -1027,5 +1032,72 @@ async fn the_node_says_what_it_is_and_how() {
     world.env.clear();
     world.start();
     world.until_ready().await;
+    world.end().await;
+}
+
+// ── when something is away ──────────────────────────────────────────────────
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pods_go_on_while_the_apiserver_does_not_answer() {
+    let test = "pods_go_on_while_the_apiserver_does_not_answer";
+    // The others need theirs.
+    if !needs::root(test) {
+        return;
+    }
+    let Some(server) = ApiServer::start(test).await else {
+        return;
+    };
+    let Some(mut world) = World::with(test, Arc::new(server)).await else {
+        return;
+    };
+    let crashes = one("echo again; sleep 2; exit 1");
+    world.create("crashes", crashes).await;
+    world.until_running("crashes").await;
+    world.server.pause(true);
+    // It ends and is started again, also by a kubelet that begins meanwhile.
+    let logs = world.state().join("logs");
+    let count = || {
+        let folders = std::fs::read_dir(&logs).unwrap().flatten();
+        let files = folders.flat_map(|f| std::fs::read_dir(f.path().join("a")).unwrap());
+        files.count()
+    };
+    let begin = Instant::now();
+    while count() < 2 {
+        assert!(begin.elapsed() < LONG, "{}", world.log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    world.kill();
+    world.start();
+    let before = count();
+    while count() <= before {
+        assert!(begin.elapsed() < LONG, "{}", world.log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    world.server.pause(false);
+    let again = |pod: &Value| container(pod, 0)["restartCount"].as_i64() >= Some(2);
+    world.until("crashes", "told about", again).await;
+    world.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_namespace_that_is_lost_is_made_again() {
+    let Some(world) = World::new("a_shared_namespace_that_is_lost").await else {
+        return;
+    };
+    let shared = json!({"shareProcessNamespace": true});
+    world
+        .create("shares", with(one("sleep 100000"), shared))
+        .await;
+    world.until_running("shares").await;
+    let init = std::fs::read_dir("/proc").unwrap().flatten().find(|entry| {
+        let line = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        let line = String::from_utf8_lossy(&line).into_owned();
+        line.contains("sandbox-init") && line.contains(world.dir.path().to_str().unwrap())
+    });
+    let init = init.unwrap().file_name().into_string().unwrap();
+    Command::new("kill").args(["-9", &init]).status().unwrap();
+    let again = |pod: &Value| container(pod, 0)["restartCount"] == 1;
+    world.until("shares", "started again", again).await;
+    world.until_running("shares").await;
     world.end().await;
 }
