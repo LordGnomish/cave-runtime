@@ -455,6 +455,38 @@ async fn a_request_that_makes_no_sense_is_refused() {
     ok(server.kv().txn(req).await);
 }
 
+/// The end `\0` is no end for a delete, and for `checkIntervals` it is one like
+/// any other, before every key: a transaction may delete the keys from one on
+/// and put some of them.
+#[tokio::test]
+async fn the_last_keys_can_be_replaced_in_one_transaction() {
+    let server = Server::new();
+    for key in ["a", "b", "c"] {
+        server.put(key, "old").await;
+    }
+    let delete = pb::DeleteRangeRequest {
+        key: b"b".to_vec(),
+        range_end: vec![0],
+        ..Default::default()
+    };
+    let replace = pb::TxnRequest {
+        success: vec![
+            op(Op::RequestDeleteRange(delete)),
+            op(Op::RequestPut(put("c", "new"))),
+        ],
+        ..Default::default()
+    };
+    let done = ok(server.kv().txn(replace).await);
+    assert_eq!(revision(&done.header), 5);
+    let found = server.range(all()).await;
+    assert_eq!(texts(&found.kvs), ["a=old", "c=new"]);
+    let new = &found.kvs[1];
+    assert_eq!(
+        (new.create_revision, new.mod_revision, new.version),
+        (5, 5, 1)
+    );
+}
+
 /// Many operations in transactions within others, of which each has few.
 #[test]
 fn a_transaction_with_many_operations_is_looked_at_quickly() {
