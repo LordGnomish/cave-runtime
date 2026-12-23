@@ -126,6 +126,18 @@ fn a_user_and_a_password_in_the_address_are_the_reason() {
     let message = String::from_utf8(output.stderr).unwrap();
     assert!(message.contains("127.0.0.1"), "{message}");
     assert!(!message.contains("open-sesame"), "{message}");
+
+    // Whoever has forgotten to write a slash as `%2F` has no address.
+    let output = run(
+        &mut cavectl(home.path(), "http://user:open/sesame@127.0.0.1:1"),
+        PUT,
+    );
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{message}");
+    assert!(message.contains("127.0.0.1:1"), "{message}");
+    for part in ["open", "sesame"] {
+        assert!(!message.contains(part), "{message}");
+    }
 }
 
 /// The help shows the values of the environment, and this one is a secret.
