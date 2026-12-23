@@ -87,7 +87,7 @@ mod tests {
     use super::*;
     use crate::webauthn::cbor;
     use p256::ecdsa::{SigningKey, signature::Signer as _};
-    use rand::rngs::OsRng;
+    use p256::elliptic_curve::Generate as _;
 
     fn cbor_stmt(alg: i64, sig: &[u8], x5c: Option<Vec<Vec<u8>>>) -> Value {
         let mut entries = vec![
@@ -134,9 +134,9 @@ mod tests {
     #[test]
     fn verify_self_succeeds_for_correctly_signed_input() {
         // Build a real ES256 keypair, simulate signing over authData||hash.
-        let sk = SigningKey::random(&mut OsRng);
+        let sk = SigningKey::generate();
         let vk = sk.verifying_key();
-        let pt = vk.to_encoded_point(false);
+        let pt = vk.to_sec1_point(false);
         let x: [u8; 32] = (*pt.x().unwrap()).into();
         let y: [u8; 32] = (*pt.y().unwrap()).into();
         let key = cose::CoseKey::Es256 { x, y };
@@ -158,9 +158,9 @@ mod tests {
 
     #[test]
     fn verify_self_rejects_mismatched_alg() {
-        let sk = SigningKey::random(&mut OsRng);
+        let sk = SigningKey::generate();
         let vk = sk.verifying_key();
-        let pt = vk.to_encoded_point(false);
+        let pt = vk.to_sec1_point(false);
         let x: [u8; 32] = (*pt.x().unwrap()).into();
         let y: [u8; 32] = (*pt.y().unwrap()).into();
         let key = cose::CoseKey::Es256 { x, y };

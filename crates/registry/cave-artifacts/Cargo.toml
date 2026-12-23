@@ -30,7 +30,6 @@ regex = { workspace = true }
 cave-certs = { path = "../../security/cave-certs" }
 ed25519-dalek = { workspace = true }
 p256 = { workspace = true }
-rand = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"

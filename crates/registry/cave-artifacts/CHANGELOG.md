@@ -7,6 +7,24 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- P-256 library: `p256` 0.13.2 -> 0.14.0. What `cosign::verify` accepts and
+  refuses with an `ecdsa-p256` key is unchanged; `tests/p256_pins.rs` states
+  it with the key and the signatures of RFC 6979 A.2.5.
+  `KeyPair::EcdsaP256` holds the key type of 0.14. Behaviour that changed
+  with the library:
+  - `cosign::sign` gives another signature, as valid as the one before, for
+    a payload whose SHA-256 digest is not below the order of P-256, which is
+    so for one digest in 2^32: the nonce is drawn from the digest modulo the
+    order, as RFC 6979 section 3.2 has it. For every other payload the
+    signature is the same as before.
+  - The text of `MalformedKey` for a public key of another curve or another
+    algorithm gives the object identifier that stands in the key ("unknown/
+    unsupported algorithm OID: 1.3.132.0.34" for a P-384 key); before, it
+    gave the expected one. For a PEM text with another label it says
+    `expecting "BEGIN PUBLIC KEY"`; before, `expecting "PUBLIC KEY"`.
+    For a structure with something in it that does not belong there it can
+    use other words, or give other numbers of octets.
+
 - Ed25519 library: `ed25519-dalek` 2.2.0 -> 3.0.0. What `cosign::sign` and
   `cosign::verify` sign, accept and refuse with an `ml-dsa-65` key is
   unchanged, and so is the wording of their errors; `tests/ed25519_pins.rs`

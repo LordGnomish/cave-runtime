@@ -155,12 +155,11 @@ fn to_array32(b: &[u8]) -> Result<[u8; 32], WebAuthnError> {
 }
 
 fn verify_es256(x: &[u8; 32], y: &[u8; 32], data: &[u8], sig: &[u8]) -> Result<(), WebAuthnError> {
-    use p256::NistP256;
+    use p256::Sec1Point;
     use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
-    use p256::elliptic_curve::sec1::EncodedPoint;
 
-    let point = EncodedPoint::<NistP256>::from_affine_coordinates(x.into(), y.into(), false);
-    let vk = VerifyingKey::from_encoded_point(&point)
+    let point = Sec1Point::from_affine_coordinates(x.into(), y.into(), false);
+    let vk = VerifyingKey::from_sec1_point(&point)
         .map_err(|e| WebAuthnError::Signature(format!("ES256 vk: {e}")))?;
     let sig = Signature::from_der(sig)
         .map_err(|e| WebAuthnError::Signature(format!("ES256 sig DER: {e}")))?;
@@ -232,13 +231,13 @@ fn verify_rs256(n: &[u8], e: &[u8], data: &[u8], sig: &[u8]) -> Result<(), WebAu
 mod tests {
     use super::*;
     use p256::ecdsa::{SigningKey, signature::Signer as _};
-    use rand::rngs::OsRng;
+    use p256::elliptic_curve::Generate as _;
 
     #[test]
     fn es256_roundtrip_encode_parse() {
-        let sk = SigningKey::random(&mut OsRng);
+        let sk = SigningKey::generate();
         let vk = sk.verifying_key();
-        let pt = vk.to_encoded_point(false);
+        let pt = vk.to_sec1_point(false);
         let x: [u8; 32] = (*pt.x().unwrap()).into();
         let y: [u8; 32] = (*pt.y().unwrap()).into();
         let original = CoseKey::Es256 { x, y };
@@ -255,9 +254,9 @@ mod tests {
 
     #[test]
     fn es256_sign_then_verify_succeeds() {
-        let sk = SigningKey::random(&mut OsRng);
+        let sk = SigningKey::generate();
         let vk = sk.verifying_key();
-        let pt = vk.to_encoded_point(false);
+        let pt = vk.to_sec1_point(false);
         let x: [u8; 32] = (*pt.x().unwrap()).into();
         let y: [u8; 32] = (*pt.y().unwrap()).into();
         let key = CoseKey::Es256 { x, y };
@@ -269,9 +268,9 @@ mod tests {
 
     #[test]
     fn es256_verify_rejects_tampered_msg() {
-        let sk = SigningKey::random(&mut OsRng);
+        let sk = SigningKey::generate();
         let vk = sk.verifying_key();
-        let pt = vk.to_encoded_point(false);
+        let pt = vk.to_sec1_point(false);
         let x: [u8; 32] = (*pt.x().unwrap()).into();
         let y: [u8; 32] = (*pt.y().unwrap()).into();
         let key = CoseKey::Es256 { x, y };

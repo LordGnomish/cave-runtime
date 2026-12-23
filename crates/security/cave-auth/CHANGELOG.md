@@ -7,6 +7,48 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Elliptic curve libraries: `p256` 0.13.2 -> 0.14.0, `p384` 0.13.1 -> 0.14.0
+  and `p521` 0.13.3 -> 0.14.1; the `crypto-bigint` they build on now is not
+  one that RUSTSEC-2026-0387 applies to. What `webauthn::cose::verify`
+  (ES256 keys), `jwe::key_agreement` (ECDH-ES+A256KW) and `saml::signature`
+  (ECDSA keys) accept and refuse is unchanged, and so is the wording of
+  their errors; `tests/ec_pins` states both with the values of RFC 6979
+  A.2.5 to A.2.7 and RFC 7518 Appendix C. Two things that the library
+  refused before and takes now go on being refused, by this crate: a SHA-256
+  digest under a P-521 key, and a private key followed by a public key that
+  is not whole octets. `EcdsaSigningKey`, `EcdsaVerifyingKey` and the two
+  ECDH-ES functions hold and take the key types of 0.14. Behaviour that
+  changed with the library, all of it in `saml::signing_ecdsa`:
+  - A signature with a P-521 key is deterministic, as the ones with P-256
+    and P-384 keys were already: the nonce is the one of RFC 6979 section
+    3.2; before, it was a random number. Signatures made before are accepted
+    as they were.
+  - A P-256 key gives another signature, as valid as the one before, for a
+    document whose digest, cut to 256 bits, is not below the order of the
+    curve, which is so for one digest in 2^32: the nonce is drawn from the
+    digest modulo the order, as RFC 6979 has it.
+  - `EcdsaSigningKey::from_pkcs8_pem` refuses a private key whose inner
+    structure (`ECPrivateKey`) names another curve than the outer one or has
+    a second field for the curve, and one whose attributes are not a
+    constructed field. It refuses a second field of attributes that stands
+    in front of a public key or does not hold exactly one element of a type
+    DER has. Before, these fields were not looked at.
+  - The same function skips further fields behind the private key, as RFC
+    5958 leaves room for them, and did so before. It now also skips a field
+    with a tag number above 30, and a field with an element that has such a
+    number or is a RELATIVE-OID or a GeneralString. Before, a key with one
+    of these was refused, because the library did not know the tag. The key
+    that is read is the one in the text in any case.
+  - Some messages of the two PEM readers for a text they refuse. For a key
+    of another curve or another algorithm they give the object identifier
+    that stands in the key, before the expected one; for another label they
+    say `expecting "BEGIN PUBLIC KEY"` or `expecting "BEGIN PRIVATE KEY"`,
+    before without BEGIN; for a private key that is not a number from 1 to
+    the order minus 1 they name the OCTET STRING, before the SEQUENCE; for a
+    tag that does not belong where it stands they use other words; and the
+    position "at DER byte ..." stands in other cases than before, or gives
+    another number.
+
 - SQLite library: `rusqlite` 0.32.1 -> 0.44.0, which bundles SQLite 3.55.0
   instead of 3.46.0; RUSTSEC-2026-0459 does not apply to it. What
   `persistence::RdbmsBackend` stores, returns and refuses is unchanged, and

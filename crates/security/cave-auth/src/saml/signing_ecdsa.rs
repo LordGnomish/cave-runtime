@@ -117,13 +117,12 @@ pub struct EcdsaKeyPair {
 }
 
 /// Generate a fresh ECDSA keypair for the given curve. Uses the OS
-/// CSPRNG (`rand::rngs::OsRng`) — same RNG `cave-artifacts` uses
-/// for Cosign keypairs.
+/// CSPRNG — same RNG `cave-artifacts` uses for Cosign keypairs.
 pub fn generate_keypair(curve: EcdsaCurve) -> EcdsaKeyPair {
-    use rand::rngs::OsRng;
+    use p256::elliptic_curve::Generate as _;
     match curve {
         EcdsaCurve::P256 => {
-            let signing = p256::ecdsa::SigningKey::random(&mut OsRng);
+            let signing = p256::ecdsa::SigningKey::generate();
             let verifying = *signing.verifying_key();
             EcdsaKeyPair {
                 curve,
@@ -132,7 +131,7 @@ pub fn generate_keypair(curve: EcdsaCurve) -> EcdsaKeyPair {
             }
         }
         EcdsaCurve::P384 => {
-            let signing = p384::ecdsa::SigningKey::random(&mut OsRng);
+            let signing = p384::ecdsa::SigningKey::generate();
             let verifying = *signing.verifying_key();
             EcdsaKeyPair {
                 curve,
@@ -141,13 +140,8 @@ pub fn generate_keypair(curve: EcdsaCurve) -> EcdsaKeyPair {
             }
         }
         EcdsaCurve::P521 => {
-            // p521 0.13 wraps `ecdsa_core::SigningKey<NistP521>` in a
-            // newtype that does NOT expose `.verifying_key()` (gated
-            // on a feature this crate doesn't enable). The wrapper
-            // does provide `From<&SigningKey> for VerifyingKey`, which
-            // is the recommended path per the upstream crate doc.
-            let signing = p521::ecdsa::SigningKey::random(&mut OsRng);
-            let verifying = p521::ecdsa::VerifyingKey::from(&signing);
+            let signing = p521::ecdsa::SigningKey::generate();
+            let verifying = *signing.verifying_key();
             EcdsaKeyPair {
                 curve,
                 signing: EcdsaSigningKey::P521(signing),
@@ -172,16 +166,10 @@ impl EcdsaSigningKey {
                 .to_pkcs8_pem(p384::pkcs8::LineEnding::LF)
                 .map(|z| z.to_string())
                 .map_err(|e| SamlError::InvalidSignature(format!("p384 to_pkcs8_pem: {e}"))),
-            EcdsaSigningKey::P521(k) => {
-                // P-521 wrapper doesn't impl EncodePrivateKey directly;
-                // round-trip through `p521::SecretKey` which does.
-                use p521::pkcs8::EncodePrivateKey as _;
-                let sk = p521::SecretKey::from_bytes(&k.to_bytes())
-                    .map_err(|e| SamlError::InvalidSignature(format!("p521 secretkey: {e}")))?;
-                sk.to_pkcs8_pem(p521::pkcs8::LineEnding::LF)
-                    .map(|z| z.to_string())
-                    .map_err(|e| SamlError::InvalidSignature(format!("p521 to_pkcs8_pem: {e}")))
-            }
+            EcdsaSigningKey::P521(k) => k
+                .to_pkcs8_pem(p521::pkcs8::LineEnding::LF)
+                .map(|z| z.to_string())
+                .map_err(|e| SamlError::InvalidSignature(format!("p521 to_pkcs8_pem: {e}"))),
         }
     }
 
@@ -190,23 +178,16 @@ impl EcdsaSigningKey {
     /// `AlgorithmIdentifier` carries the curve OID so non-matching
     /// curves fast-fail.
     pub fn from_pkcs8_pem(pem: &str, curve: EcdsaCurve) -> Result<Self, SamlError> {
-        use p256::pkcs8::DecodePrivateKey;
         match curve {
-            EcdsaCurve::P256 => p256::ecdsa::SigningKey::from_pkcs8_pem(pem)
+            EcdsaCurve::P256 => read_pkcs8_pem(pem)
                 .map(EcdsaSigningKey::P256)
                 .map_err(|e| SamlError::InvalidSignature(format!("p256 from_pkcs8_pem: {e}"))),
-            EcdsaCurve::P384 => p384::ecdsa::SigningKey::from_pkcs8_pem(pem)
+            EcdsaCurve::P384 => read_pkcs8_pem(pem)
                 .map(EcdsaSigningKey::P384)
                 .map_err(|e| SamlError::InvalidSignature(format!("p384 from_pkcs8_pem: {e}"))),
-            EcdsaCurve::P521 => {
-                use p521::pkcs8::DecodePrivateKey as _;
-                let sk = p521::SecretKey::from_pkcs8_pem(pem).map_err(|e| {
-                    SamlError::InvalidSignature(format!("p521 from_pkcs8_pem: {e}"))
-                })?;
-                let signing = p521::ecdsa::SigningKey::from_bytes(&sk.to_bytes())
-                    .map_err(|e| SamlError::InvalidSignature(format!("p521 from_bytes: {e}")))?;
-                Ok(EcdsaSigningKey::P521(signing))
-            }
+            EcdsaCurve::P521 => read_pkcs8_pem(pem)
+                .map(EcdsaSigningKey::P521)
+                .map_err(|e| SamlError::InvalidSignature(format!("p521 from_pkcs8_pem: {e}"))),
         }
     }
 
@@ -216,6 +197,21 @@ impl EcdsaSigningKey {
             EcdsaSigningKey::P384(_) => EcdsaCurve::P384,
             EcdsaSigningKey::P521(_) => EcdsaCurve::P521,
         }
+    }
+}
+
+/// Read a private key from its PKCS#8 PEM text.
+///
+/// The public key may follow the private one (`publicKey` of RFC 5958
+/// section 2): a BIT STRING of whole octets. `pkcs8` 0.10 refused one with
+/// unused bits. 0.11 does not, so this function does.
+fn read_pkcs8_pem<K: p256::pkcs8::DecodePrivateKey>(pem: &str) -> p256::pkcs8::Result<K> {
+    use p256::pkcs8::{PrivateKeyInfoRef, SecretDocument, der::Tag};
+    let key = K::from_pkcs8_pem(pem)?;
+    let (_, document) = SecretDocument::from_pem(pem)?;
+    match PrivateKeyInfoRef::try_from(document.as_bytes())?.public_key {
+        Some(public) if public.as_bytes().is_none() => Err(Tag::BitString.value_error().into()),
+        _ => Ok(key),
     }
 }
 
@@ -230,16 +226,9 @@ impl EcdsaVerifyingKey {
             EcdsaVerifyingKey::P384(k) => k
                 .to_public_key_pem(p384::pkcs8::LineEnding::LF)
                 .map_err(|e| SamlError::InvalidSignature(format!("p384 spki pem: {e}"))),
-            EcdsaVerifyingKey::P521(k) => {
-                // Round-trip through `p521::PublicKey` (which DOES
-                // implement EncodePublicKey) via SEC1 encoded point.
-                use p521::pkcs8::EncodePublicKey as _;
-                let ep = k.to_encoded_point(false);
-                let pk = p521::PublicKey::from_sec1_bytes(ep.as_bytes())
-                    .map_err(|e| SamlError::InvalidSignature(format!("p521 sec1: {e}")))?;
-                pk.to_public_key_pem(p521::pkcs8::LineEnding::LF)
-                    .map_err(|e| SamlError::InvalidSignature(format!("p521 spki pem: {e}")))
-            }
+            EcdsaVerifyingKey::P521(k) => k
+                .to_public_key_pem(p521::pkcs8::LineEnding::LF)
+                .map_err(|e| SamlError::InvalidSignature(format!("p521 spki pem: {e}"))),
         }
     }
 
@@ -252,17 +241,9 @@ impl EcdsaVerifyingKey {
             EcdsaCurve::P384 => p384::ecdsa::VerifyingKey::from_public_key_pem(pem)
                 .map(EcdsaVerifyingKey::P384)
                 .map_err(|e| SamlError::InvalidSignature(format!("p384 spki parse: {e}"))),
-            EcdsaCurve::P521 => {
-                use p521::elliptic_curve::sec1::ToEncodedPoint as _;
-                use p521::pkcs8::DecodePublicKey as _;
-                let pk = p521::PublicKey::from_public_key_pem(pem)
-                    .map_err(|e| SamlError::InvalidSignature(format!("p521 spki parse: {e}")))?;
-                let ep = pk.to_encoded_point(false);
-                let vk = p521::ecdsa::VerifyingKey::from_encoded_point(&ep).map_err(|e| {
-                    SamlError::InvalidSignature(format!("p521 from_encoded_point: {e}"))
-                })?;
-                Ok(EcdsaVerifyingKey::P521(vk))
-            }
+            EcdsaCurve::P521 => p521::ecdsa::VerifyingKey::from_public_key_pem(pem)
+                .map(EcdsaVerifyingKey::P521)
+                .map_err(|e| SamlError::InvalidSignature(format!("p521 spki parse: {e}"))),
         }
     }
 
@@ -282,7 +263,8 @@ impl EcdsaVerifyingKey {
 /// The curve is inferred from `key`; the hash is selected by `hash`.
 /// XMLDSig allows any hash-curve combination but the natural pairing
 /// (P-256 ↔ SHA-256, etc.) is what virtually every IdP uses in
-/// practice. Cross-pairings still produce valid signatures.
+/// practice. Cross-pairings still produce valid signatures, except for
+/// P-521 with SHA-256: that pair is refused here and when verifying.
 pub fn sign_xml_canonical(
     c14n_bytes: &[u8],
     key: &EcdsaSigningKey,
@@ -343,13 +325,13 @@ pub fn sign_xml_canonical(
             sig.to_bytes().to_vec()
         }
         // P-521 ────────────────────────────────────────────────
-        (EcdsaSigningKey::P521(k), HashAlg::Sha256) => {
-            use p521::ecdsa::signature::hazmat::PrehashSigner;
-            let digest = Sha256::digest(c14n_bytes);
-            let sig: p521::ecdsa::Signature = k
-                .sign_prehash(&digest)
-                .map_err(|e| SamlError::InvalidSignature(format!("p521 sign sha256: {e}")))?;
-            sig.to_bytes().to_vec()
+        // A digest has at least half the octets of a scalar: 33 on this
+        // curve, and SHA-256 gives 32. The curve crates refused a shorter
+        // one themselves up to 0.13; 0.14 takes a digest of any length.
+        (EcdsaSigningKey::P521(_), HashAlg::Sha256) => {
+            return Err(SamlError::InvalidSignature(
+                "p521 sign sha256: signature error".into(),
+            ));
         }
         (EcdsaSigningKey::P521(k), HashAlg::Sha384) => {
             use p521::ecdsa::signature::hazmat::PrehashSigner;
@@ -447,13 +429,14 @@ pub fn verify_xml_canonical(
                 .map_err(|_| SamlError::InvalidSignature("p384/sha512 verify failed".into()))
         }
         // P-521 ────────────────────────────────────────────────
-        (EcdsaVerifyingKey::P521(k), HashAlg::Sha256) => {
-            use p521::ecdsa::signature::hazmat::PrehashVerifier;
-            let sig = p521::ecdsa::Signature::from_slice(&raw_rs)
+        // The digest is too short for this curve, see `sign_xml_canonical`:
+        // no signature is valid.
+        (EcdsaVerifyingKey::P521(_), HashAlg::Sha256) => {
+            p521::ecdsa::Signature::from_slice(&raw_rs)
                 .map_err(|e| SamlError::InvalidSignature(format!("p521 sig parse: {e}")))?;
-            let digest = Sha256::digest(c14n_bytes);
-            k.verify_prehash(&digest, &sig)
-                .map_err(|_| SamlError::InvalidSignature("p521/sha256 verify failed".into()))
+            Err(SamlError::InvalidSignature(
+                "p521/sha256 verify failed".into(),
+            ))
         }
         (EcdsaVerifyingKey::P521(k), HashAlg::Sha384) => {
             use p521::ecdsa::signature::hazmat::PrehashVerifier;
@@ -622,11 +605,9 @@ mod tests {
     fn cross_case(curve: EcdsaCurve, signed: HashAlg, verify: HashAlg) {
         let kp = generate_keypair(curve);
         let body = b"<saml:Assertion>cross-algo</saml:Assertion>";
-        // Some (curve, hash) pairs are rejected at sign time — notably
-        // P-521 + SHA-256/SHA-384, because RustCrypto's `PrehashSigner`
-        // requires the prehash length be ≥ the curve field size (66
-        // bytes for P-521). XMLDSig spec allows oversize-pad-to-field
-        // but the library is conservative. When sign fails on a
+        // One (curve, hash) pair is rejected at sign time: P-521 +
+        // SHA-256, whose digest has fewer bytes than half a scalar (see
+        // `sign_xml_canonical`). When sign fails on a
         // mismatch case that's still a valid negative result — the
         // overall contract is "matched ↔ accepts; mismatched ↔ rejects".
         let sign_result = sign_xml_canonical(body, &kp.signing, signed);
