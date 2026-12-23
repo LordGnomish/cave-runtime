@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! The kubelet as a program of its own, to try it out and for the tests.
-//! `cave-runtime` does not start the kubelet yet.
+//! `cave-runtime --run-pods` has it in it.
 
 #[cfg(target_os = "linux")]
 fn main() {

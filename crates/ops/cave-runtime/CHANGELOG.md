@@ -7,6 +7,17 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `--run-pods` (`CAVE_RUN_PODS`) makes the computer a node of the cluster in the
+  data folder: the network of the pods, the rules for services, names, the
+  kubelet, the controllers and the scheduler run in this program, each as a part
+  that starts again by itself. It is off without the option. An empty data
+  folder gets a cluster first. `docs/runbook/06-one-computer.md` says what it
+  needs and how to go back.
+- `cave-runtime node clean-up` takes away what stays when the server has ended.
+- `/health` names the parts and their states, and `/ready` is 503 until all of
+  them are ready. Without `--run-pods` there are none.
+- `/api/controller-manager` says that no controllers run when none do, and
+  `/api/cloud-controller-manager` that this program runs none at all.
 - The apiserver on port 8080 and on the ports of a cluster has the objects, the
   patches and the subresources of Kubernetes 1.34, see the changelog of
   cave-apiserver. Who reads may read the schemas below `/openapi`; every write

@@ -5,7 +5,9 @@ to the other pods of the node, to the node and out to the internet, and ports
 of the node that lead to the pod. This page says what a node needs, what works
 and what does not work yet.
 
-The kubelet does not call the module yet. The rest of `cave-net` (what
+`cave-runtime --run-pods` gives every pod its network with it
+([One computer](runbook/06-one-computer.md)). It does not tell it of policies and
+other nodes yet. The rest of `cave-net` (what
 `/api/net/policies` and `/api/net/services` store, flows, the Cilium port) is a
 model in memory and changes nothing on the node.
 

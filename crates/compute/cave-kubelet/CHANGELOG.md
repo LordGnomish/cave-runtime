@@ -11,8 +11,12 @@ the runtime hits `v1.0`.
   current fill / honest ratios.
 - A pod that is given to a node runs there. `node::run` is the kubelet, and
   `docs/pods.md` says what it needs, what works and what does not yet. The
-  program `cave-kubelet` is there to try it out. `cave-runtime` does not start it
-  yet.
+  program `cave-kubelet` is there to try it out, and `cave-runtime --run-pods` has
+  it in it.
+- `NodeConfig::shown`: `/api/kubelet` shows the pods and the conditions that the
+  kubelet of the program knows.
+- What still runs in a sandbox that is lost is stopped before the pod gets a new
+  one.
 - `/api/kubelet` has no made-up pods any more. The calls that made, started,
   stopped and removed them answer 501, and the status is measured.
 - What takes long or does not answer holds up neither a pod nor its end: a step

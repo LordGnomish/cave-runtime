@@ -51,6 +51,8 @@ mod raft_core;
 mod raft_driver;
 mod raft_transport;
 mod stop;
+#[cfg(test)]
+mod told_tests;
 
 static PORTAL_HTML: &str = include_str!("portal_index.html");
 
@@ -939,10 +941,11 @@ async fn api_controller_manager_parity() -> axum::Json<serde_json::Value> {
 
 async fn api_cloud_controller_manager_health() -> axum::Json<serde_json::Value> {
     axum::Json(serde_json::json!({
-        "status": "healthy",
+        // The crate has models of them, and nothing here runs one.
+        "status": "not running",
         "module": "cave-cloud-controller-manager",
         "upstream_version": cave_cloud_controller_manager::UPSTREAM_VERSION,
-        "controllers_active": cave_cloud_controller_manager::CLOUD_CONTROLLERS.len(),
+        "controllers_active": 0,
         "providers": cave_cloud_controller_manager::PROVIDERS,
     }))
 }
