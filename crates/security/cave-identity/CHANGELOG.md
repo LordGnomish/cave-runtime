@@ -7,6 +7,18 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- X.509-SVIDs are certificates: the root signs the intermediate, and the
+  intermediate signs a leaf with the SPIFFE ID as its only URI. `verify` checks
+  every signature up to an authority of the bundle, the times, the SPIFFE ID
+  and its trust domain, and that the leaf is not an authority. The entries for
+  certificates in a bundle document have their key as `kty`, `crv`, `x`, `y`.
+- `jwt_svid::verify` refuses a token whose `sub` is not a SPIFFE ID of the
+  trust domain of the bundle, whose `nbf` has not come, whose `exp` is now,
+  with another `typ` than `JWT` or `JOSE`, with a `crit`, or signed with a key
+  that has ended. `aud` can be one text, and `typ` and `iat` can be missing:
+  `JwtSvidClaims::iat` is an `Option`.
+- An SVID ends with the key it is signed with at the latest, and none is
+  issued with one that has ended.
 - The keys of a server are P-256 key pairs from the random source of the
   operating system, and JWT-SVIDs are signed with ES256 as RFC 7518 has it:
   any library checks them with the published key set. The bundle and the key

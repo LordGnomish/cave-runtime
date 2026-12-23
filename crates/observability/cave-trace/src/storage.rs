@@ -5,12 +5,14 @@
 //! Architecture
 //! ────────────
 //! • `TraceStore` holds all state under a single `RwLock`.
-//! • Primary store: `HashMap<TraceId, TraceRecord>` — full spans + columnar projection.
+//! • A trace is known by its tenant and its ID (`TraceKey`): the client makes the
+//!   ID, and two tenants can have the same one.
+//! • Primary store: `HashMap<TraceKey, TraceRecord>` — full spans + columnar projection.
 //! • Secondary indexes:
-//!     service_index   : service_name → BTreeSet<TraceId>
-//!     operation_index : (service, operation) → BTreeSet<TraceId>
-//!     tag_index       : (key, value) → BTreeSet<TraceId>
-//!     time_index      : BTreeMap<start_ns, TraceId>  — ordered, supports range scans
+//!     service_index   : service_name → BTreeSet<TraceKey>
+//!     operation_index : (service, operation) → BTreeSet<TraceKey>
+//!     tag_index       : (key, value) → BTreeSet<TraceKey>
+//!     time_index      : BTreeMap<start_ns, TraceKey>  — ordered, supports range scans
 //! • Bloom filter on TraceId for fast "not found" rejection.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -201,6 +203,8 @@ impl RetentionPolicy {
 
 // ─── Tag index entry ───────────────────────────────────────────────────────
 
+/// The tenant of a trace and its ID.
+type TraceKey = (String, TraceId);
 type ServiceKey = String;
 type OpKey = (String, String); // (service, operation)
 type TagKey = (String, String); // (key, display_value)
@@ -208,17 +212,24 @@ type TagKey = (String, String); // (key, display_value)
 // ─── Main store ────────────────────────────────────────────────────────────
 
 pub struct TraceStore {
-    traces: HashMap<TraceId, TraceRecord>,
-    span_index: HashMap<SpanId, TraceId>,
+    traces: HashMap<TraceKey, TraceRecord>,
+    span_index: HashMap<(String, SpanId), TraceId>,
 
-    // Secondary indexes (tenant-scoped values use "tenant/key" prefix)
-    service_index: HashMap<String, BTreeSet<TraceId>>,
-    operation_index: HashMap<OpKey, BTreeSet<TraceId>>,
-    tag_index: HashMap<TagKey, BTreeSet<TraceId>>,
-    time_index: BTreeMap<u64, Vec<TraceId>>, // start_ns → trace IDs
+    // Secondary indexes
+    service_index: HashMap<String, BTreeSet<TraceKey>>,
+    operation_index: HashMap<OpKey, BTreeSet<TraceKey>>,
+    tag_index: HashMap<TagKey, BTreeSet<TraceKey>>,
+    time_index: BTreeMap<u64, Vec<TraceKey>>, // start_ns → traces
 
     bloom: BloomFilter,
     pub retention: RetentionPolicy,
+}
+
+/// Whether one of `traces` is of the tenant, or there is one at all.
+fn has_one_of(traces: &BTreeSet<TraceKey>, tenant_id: Option<&str>) -> bool {
+    traces
+        .iter()
+        .any(|(tenant, _)| tenant_id.is_none_or(|wanted| wanted == tenant))
 }
 
 impl TraceStore {
@@ -237,16 +248,18 @@ impl TraceStore {
 
     // ── Ingestion ──────────────────────────────────────────────────────────
 
-    /// Ingest a batch of spans. Spans sharing a trace_id are merged into one record.
+    /// Ingest a batch of spans. Spans of a tenant sharing a trace_id are merged
+    /// into one record.
     pub fn ingest_spans(&mut self, spans: Vec<Span>) {
         for span in spans {
             let trace_id = span.trace_id;
             let tenant_id = span.tenant_id.clone();
+            let key: TraceKey = (tenant_id.clone(), trace_id);
 
             let record = self
                 .traces
-                .entry(trace_id)
-                .or_insert_with(|| TraceRecord::new(trace_id, tenant_id));
+                .entry(key.clone())
+                .or_insert_with(|| TraceRecord::new(trace_id, tenant_id.clone()));
 
             // Update indexes
             let svc = span.service_name.clone();
@@ -258,24 +271,24 @@ impl TraceStore {
                 self.tag_index
                     .entry((k.clone(), v.display()))
                     .or_default()
-                    .insert(trace_id);
+                    .insert(key.clone());
             }
 
-            self.span_index.insert(span.span_id, trace_id);
+            self.span_index.insert((tenant_id, span.span_id), trace_id);
             record.add_span(span);
 
             // Service / operation indexes
             self.service_index
                 .entry(svc.clone())
                 .or_default()
-                .insert(trace_id);
+                .insert(key.clone());
             self.operation_index
                 .entry((svc, op))
                 .or_default()
-                .insert(trace_id);
+                .insert(key.clone());
 
             // Time index
-            self.time_index.entry(start_ns).or_default().push(trace_id);
+            self.time_index.entry(start_ns).or_default().push(key);
 
             // Bloom
             self.bloom.insert(trace_id);
@@ -284,43 +297,33 @@ impl TraceStore {
 
     // ── Lookups ────────────────────────────────────────────────────────────
 
-    pub fn get_trace(&self, trace_id: TraceId) -> Option<&TraceRecord> {
+    pub fn get_trace(&self, tenant_id: &str, trace_id: TraceId) -> Option<&TraceRecord> {
         if !self.bloom.may_contain(trace_id) {
             return None;
         }
-        self.traces.get(&trace_id)
+        self.traces.get(&(tenant_id.to_owned(), trace_id))
     }
 
-    pub fn get_span(&self, span_id: SpanId) -> Option<&Span> {
-        let trace_id = *self.span_index.get(&span_id)?;
-        let record = self.traces.get(&trace_id)?;
+    pub fn get_span(&self, tenant_id: &str, span_id: SpanId) -> Option<&Span> {
+        let trace_id = *self.span_index.get(&(tenant_id.to_owned(), span_id))?;
+        let record = self.get_trace(tenant_id, trace_id)?;
         record.spans.iter().find(|s| s.span_id == span_id)
     }
 
-    pub fn trace_exists(&self, trace_id: TraceId) -> bool {
-        self.bloom.may_contain(trace_id) && self.traces.contains_key(&trace_id)
+    pub fn trace_exists(&self, tenant_id: &str, trace_id: TraceId) -> bool {
+        self.get_trace(tenant_id, trace_id).is_some()
     }
 
     // ── Services / operations ──────────────────────────────────────────────
 
+    // Each of these lists the names in the traces of one tenant, or of all.
+
     pub fn list_services(&self, tenant_id: Option<&str>) -> Vec<String> {
-        let mut services: Vec<String> = if let Some(tenant) = tenant_id {
-            // Filter by traces belonging to this tenant
-            self.service_index
-                .iter()
-                .filter(|(_, ids)| {
-                    ids.iter().any(|id| {
-                        self.traces
-                            .get(id)
-                            .map(|r| r.tenant_id == tenant)
-                            .unwrap_or(false)
-                    })
-                })
-                .map(|(k, _)| k.clone())
-                .collect()
-        } else {
-            self.service_index.keys().cloned().collect()
-        };
+        let named = self.service_index.iter();
+        let mut services: Vec<String> = named
+            .filter(|(_, traces)| has_one_of(traces, tenant_id))
+            .map(|(service, _)| service.clone())
+            .collect();
         services.sort();
         services.dedup();
         services
@@ -330,17 +333,7 @@ impl TraceStore {
         let mut ops: Vec<String> = self
             .operation_index
             .iter()
-            .filter(|((svc, _), ids)| {
-                svc == service
-                    && tenant_id.map_or(true, |t| {
-                        ids.iter().any(|id| {
-                            self.traces
-                                .get(id)
-                                .map(|r| r.tenant_id == t)
-                                .unwrap_or(false)
-                        })
-                    })
-            })
+            .filter(|((svc, _), traces)| svc == service && has_one_of(traces, tenant_id))
             .map(|((_, op), _)| op.clone())
             .collect();
         ops.sort();
@@ -351,22 +344,9 @@ impl TraceStore {
     pub fn list_tag_names(&self, tenant_id: Option<&str>) -> Vec<String> {
         let mut names: Vec<String> = self
             .tag_index
-            .keys()
-            .filter(|(key, _)| {
-                tenant_id.map_or(true, |t| {
-                    self.tag_index
-                        .get(&(key.clone(), "".to_string()))
-                        .map_or(true, |ids| {
-                            ids.iter().any(|id| {
-                                self.traces
-                                    .get(id)
-                                    .map(|r| r.tenant_id == t)
-                                    .unwrap_or(false)
-                            })
-                        })
-                })
-            })
-            .map(|(k, _)| k.clone())
+            .iter()
+            .filter(|(_, traces)| has_one_of(traces, tenant_id))
+            .map(|((name, _), _)| name.clone())
             .collect();
         names.sort();
         names.dedup();
@@ -374,12 +354,11 @@ impl TraceStore {
     }
 
     pub fn list_tag_values(&self, tag_name: &str, tenant_id: Option<&str>) -> Vec<String> {
-        let _ = tenant_id; // filter by tenant if needed
         let mut vals: Vec<String> = self
             .tag_index
-            .keys()
-            .filter(|(k, _)| k == tag_name)
-            .map(|(_, v)| v.clone())
+            .iter()
+            .filter(|((name, _), traces)| name == tag_name && has_one_of(traces, tenant_id))
+            .map(|((_, value), _)| value.clone())
             .collect();
         vals.sort();
         vals.dedup();
@@ -390,35 +369,35 @@ impl TraceStore {
 
     pub fn search(&self, query: &TraceSearchQuery) -> Vec<&TraceRecord> {
         // Start with a candidate set
-        let candidates: Box<dyn Iterator<Item = TraceId>> = match (&query.service, &query.operation)
-        {
-            (Some(svc), Some(op)) => {
-                let key = (svc.clone(), op.clone());
-                if let Some(ids) = self.operation_index.get(&key) {
-                    Box::new(ids.iter().copied().collect::<Vec<_>>().into_iter())
-                } else {
-                    return vec![];
+        let candidates: Box<dyn Iterator<Item = TraceKey>> =
+            match (&query.service, &query.operation) {
+                (Some(svc), Some(op)) => {
+                    let key = (svc.clone(), op.clone());
+                    if let Some(ids) = self.operation_index.get(&key) {
+                        Box::new(ids.iter().cloned().collect::<Vec<_>>().into_iter())
+                    } else {
+                        return vec![];
+                    }
                 }
-            }
-            (Some(svc), None) => {
-                if let Some(ids) = self.service_index.get(svc.as_str()) {
-                    Box::new(ids.iter().copied().collect::<Vec<_>>().into_iter())
-                } else {
-                    return vec![];
+                (Some(svc), None) => {
+                    if let Some(ids) = self.service_index.get(svc.as_str()) {
+                        Box::new(ids.iter().cloned().collect::<Vec<_>>().into_iter())
+                    } else {
+                        return vec![];
+                    }
                 }
-            }
-            _ => {
-                // Time range scan
-                let start = query.start_time_ns.unwrap_or(0);
-                let end = query.end_time_ns.unwrap_or(u64::MAX);
-                let ids: Vec<TraceId> = self
-                    .time_index
-                    .range(start..=end)
-                    .flat_map(|(_, ids)| ids.iter().copied())
-                    .collect();
-                Box::new(ids.into_iter())
-            }
-        };
+                _ => {
+                    // Time range scan
+                    let start = query.start_time_ns.unwrap_or(0);
+                    let end = query.end_time_ns.unwrap_or(u64::MAX);
+                    let ids: Vec<TraceKey> = self
+                        .time_index
+                        .range(start..=end)
+                        .flat_map(|(_, ids)| ids.iter().cloned())
+                        .collect();
+                    Box::new(ids.into_iter())
+                }
+            };
 
         // Apply tag filters
         let tag_required: Option<Vec<(String, String)>> = query
@@ -429,7 +408,7 @@ impl TraceStore {
         let mut seen = std::collections::HashSet::new();
         let mut results: Vec<&TraceRecord> = candidates
             .filter_map(|id| {
-                if !seen.insert(id) {
+                if !seen.insert(id.clone()) {
                     return None;
                 }
                 let record = self.traces.get(&id)?;
@@ -567,32 +546,32 @@ impl TraceStore {
         let cutoff = now.saturating_sub(self.retention.max_age_ns);
         let max_per_tenant = self.retention.max_traces_per_tenant;
 
-        let expired: Vec<TraceId> = self
+        let expired: Vec<TraceKey> = self
             .traces
             .iter()
             .filter(|(_, r)| r.ingested_at_ns < cutoff)
-            .map(|(id, _)| *id)
+            .map(|(key, _)| key.clone())
             .collect();
 
         let mut removed = expired.len();
-        for id in &expired {
-            self.remove_trace(*id);
+        for key in &expired {
+            self.remove_trace(key);
         }
 
         // Per-tenant overflow: evict oldest when over limit
         let mut tenant_counts: HashMap<String, Vec<(u64, TraceId)>> = HashMap::new();
-        for (id, rec) in &self.traces {
+        for ((tenant, id), rec) in &self.traces {
             tenant_counts
-                .entry(rec.tenant_id.clone())
+                .entry(tenant.clone())
                 .or_default()
                 .push((rec.ingested_at_ns, *id));
         }
-        for (_tenant, mut entries) in tenant_counts {
+        for (tenant, mut entries) in tenant_counts {
             if entries.len() > max_per_tenant {
                 entries.sort_unstable(); // oldest first
                 let evict = entries.len() - max_per_tenant;
                 for (_, id) in entries.into_iter().take(evict) {
-                    self.remove_trace(id);
+                    self.remove_trace(&(tenant.clone(), id));
                     removed += 1;
                 }
             }
@@ -606,30 +585,30 @@ impl TraceStore {
         removed
     }
 
-    fn remove_trace(&mut self, trace_id: TraceId) {
-        if let Some(rec) = self.traces.remove(&trace_id) {
+    fn remove_trace(&mut self, key: &TraceKey) {
+        if let Some(rec) = self.traces.remove(key) {
             // Clean span_index
             for span in &rec.spans {
-                self.span_index.remove(&span.span_id);
+                self.span_index.remove(&(key.0.clone(), span.span_id));
                 // Clean secondary indexes
                 let svc = &span.service_name;
                 let op = &span.operation_name;
                 if let Some(s) = self.service_index.get_mut(svc) {
-                    s.remove(&trace_id);
+                    s.remove(key);
                 }
                 if let Some(s) = self.operation_index.get_mut(&(svc.clone(), op.clone())) {
-                    s.remove(&trace_id);
+                    s.remove(key);
                 }
                 for (k, v) in &span.tags {
                     if let Some(s) = self.tag_index.get_mut(&(k.clone(), v.display())) {
-                        s.remove(&trace_id);
+                        s.remove(key);
                     }
                 }
             }
             // Time index cleanup
             let start_ns = rec.trace_start_ns();
             if let Some(ids) = self.time_index.get_mut(&start_ns) {
-                ids.retain(|&id| id != trace_id);
+                ids.retain(|one| one != key);
                 if ids.is_empty() {
                     self.time_index.remove(&start_ns);
                 }
@@ -639,8 +618,8 @@ impl TraceStore {
 
     fn rebuild_bloom(&mut self) {
         self.bloom.clear();
-        for &id in self.traces.keys() {
-            self.bloom.insert(id);
+        for (_, id) in self.traces.keys() {
+            self.bloom.insert(*id);
         }
     }
 }
@@ -687,8 +666,8 @@ mod tests {
         let mut store = TraceStore::new(RetentionPolicy::default());
         let span = make_span(1, 1, "svc", "get");
         store.ingest_spans(vec![span]);
-        assert!(store.get_trace(1).is_some());
-        assert!(store.get_trace(9999).is_none());
+        assert!(store.get_trace("default", 1).is_some());
+        assert!(store.get_trace("default", 9999).is_none());
     }
 
     #[test]

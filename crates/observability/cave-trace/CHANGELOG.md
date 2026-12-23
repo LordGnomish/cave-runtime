@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A trace is known by its tenant and its ID, and every look-up is made for a
+  tenant: the trace by its ID, and the names and values of tags as well.
+  Whoever reads for the whole platform names the tenant in `X-Scope-OrgID`.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

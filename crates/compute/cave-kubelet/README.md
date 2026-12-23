@@ -1,47 +1,31 @@
 # cave-kubelet
 
-Node agent for cave-runtime that watches the API server for pod assignments and manages container lifecycle via cave-cri.
+The node agent of cave-runtime. It takes the pods that are given to its node
+from the apiserver, runs them with [cave-cri](../cave-cri), and says there how
+they and the node are.
 
-## Status
-
-This crate is currently in pre-open-source-launch phase. Feature parity with standard Kubernetes kubelet is tracked via internal issue trackers and is not yet complete.
-
-## Upstream
-
-- [kubernetes/kubelet](https://github.com/kubernetes/kubernetes/tree/master/pkg/kubelet)
-
-## Surface ported
-
-- Watches the API server for pod assignment events using long-polling or WebSocket streams.
-- Parses standard Kubernetes PodSpec definitions to determine required container configurations.
-- Delegates container creation, start, stop, and deletion to the cave-cri interface.
-- Monitors container health and reports status back to the API server.
-- Manages volume mounts and environment variable injection as specified in pod specs.
-- Handles node status updates including resource utilization and network connectivity.
-- Supports basic taints and tolerations to determine schedulability on the node.
-- Implements graceful shutdown procedures to ensure clean container termination.
-- Logs detailed lifecycle events for debugging and auditing purposes.
-- Integrates with the cave-runtime network plugin for pod networking setup.
+[docs/pods.md](../../../docs/pods.md) says what a node needs, what works and what
+does not work yet.
 
 ## Public API
 
-- `Kubelet::new` initializes the agent with configuration and CRI client.
-- `Kubelet::run` starts the main event loop for watching and managing pods.
-- `Kubelet::sync_node_status` updates the node object in the API server.
-- `Kubelet::handle_pod_add` processes new pod assignment events.
-- `Kubelet::handle_pod_delete` processes pod deletion events.
-- `Kubelet::get_container_status` retrieves current status of managed containers.
+- `cave_kubelet::node::run(client, config, stop)` is the kubelet. It goes on
+  until `stop`, and its pods go on after that.
+- `cave_kubelet::node::config::NodeConfig` is how a node is set up. A program
+  that uses it is also the monitor of its containers, so its `main` begins with
+  `cave_cri::monitor::run_if_requested()`.
+- `cave_kubelet::node::runtime::PodNetwork` is what gives a pod its addresses.
+- `cave_kubelet::router` serves `/api/kubelet`: what this computer has. It has no
+  pods, because cave-runtime does not start the kubelet yet.
 
-## Tests
+The other modules are decisions and models of single parts of a kubelet, such as
+topology, devices and preemption. They are not wired to anything that runs.
 
-Unit tests cover configuration parsing and basic lifecycle state transitions. Integration tests require a running cave-cri instance and API server mock to verify end-to-end pod management.
+## Upstream
+
+- [kubernetes/kubernetes](https://github.com/kubernetes/kubernetes/tree/v1.36.0/pkg/kubelet),
+  v1.36.0
 
 ## License
 
-Apache-2.0
-
-## See also
-
-- [../cave-cri](../cave-cri)
-- [../cave-api](../cave-api)
-- [../cave-network](../cave-network)
+AGPL-3.0-or-later

@@ -89,7 +89,7 @@ pub const UPSTREAMS: &[UpstreamCard] = &[
         health_endpoint: "/api/cosign/v1/health",
         features: &[
             "ECDSA-P256 — real signer/verifier (p256 crate)",
-            "ML-DSA-65 hybrid composite — Ed25519 (real) + ML-DSA fixture",
+            "ML-DSA-65 hybrid composite — Ed25519 + ML-DSA-65, both checked",
             "Cosign simple-signing payload + sha256-XYZ.sig tag",
             "Per-digest signature index + per-alg counters",
         ],
@@ -127,7 +127,7 @@ async fn nexus_page() -> Html<String> {
 async fn cosign_page() -> Html<String> {
     Html(render_subpage(
         "Cosign",
-        "Supply-chain signatures — ECDSA-P256 (real) + ML-DSA-65 hybrid (Ed25519 real + ML-DSA fixture)",
+        "Supply-chain signatures — ECDSA-P256, and the hybrid of Ed25519 and ML-DSA-65",
         UPSTREAMS[3],
     ))
 }
@@ -142,7 +142,7 @@ async fn api_summary() -> Json<serde_json::Value> {
             "endpoint": "/api/cosign/v1/health",
             "counters_endpoint": "/api/cosign/v1/counters",
             "supported_algorithms": ["ecdsa-p256", "ml-dsa-65"],
-            "pqc_backend": "fixture",
+            "pqc_backend": "ml-dsa",
         }
     }))
 }
@@ -335,7 +335,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cosign_subpage_calls_out_pqc_fixture_status() {
+    async fn cosign_subpage_names_both_algorithms() {
         let resp = app()
             .oneshot(
                 Request::builder()
@@ -349,7 +349,7 @@ mod tests {
         let body = body_text(resp).await;
         assert!(body.contains("ECDSA-P256"));
         assert!(body.contains("ML-DSA"));
-        assert!(body.contains("fixture"));
+        assert!(!body.contains("fixture"));
     }
 
     #[tokio::test]
@@ -385,7 +385,7 @@ mod tests {
             .await
             .unwrap();
         let v = body_json(resp).await;
-        assert_eq!(v["cosign"]["pqc_backend"], "fixture");
+        assert_eq!(v["cosign"]["pqc_backend"], "ml-dsa");
         let algs = v["cosign"]["supported_algorithms"].as_array().unwrap();
         assert!(algs.iter().any(|a| a == "ecdsa-p256"));
         assert!(algs.iter().any(|a| a == "ml-dsa-65"));

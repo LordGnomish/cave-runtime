@@ -363,7 +363,9 @@ impl VaultState {
     }
 }
 
+/// The routes of the vault. Each asks [`api::middleware::require_token`] first.
 pub fn router(state: Arc<VaultState>) -> Router {
+    let check = axum::middleware::from_fn_with_state(state.clone(), api::middleware::require_token);
     Router::new()
         .merge(api::sys::router(state.clone()))
         .merge(auth::token::router(state.clone()))
@@ -383,6 +385,7 @@ pub fn router(state: Arc<VaultState>) -> Router {
         .merge(engines::totp::router(state.clone(), "totp"))
         .merge(engines::cubbyhole::router(state.clone()))
         .merge(engines::identity::router(state))
+        .route_layer(check)
 }
 
 pub const MODULE_NAME: &str = "vault";
