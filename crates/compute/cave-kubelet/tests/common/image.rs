@@ -4,9 +4,9 @@
 
 #![allow(dead_code)]
 
-use super::layer::{gzip, sha256, Layer};
-use super::registry::{TestRegistry, OCI_CONFIG, OCI_LAYER_GZIP, OCI_MANIFEST};
-use serde_json::{json, Value};
+use super::layer::{Layer, gzip, sha256};
+use super::registry::{OCI_CONFIG, OCI_LAYER_GZIP, OCI_MANIFEST, TestRegistry};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,8 +25,43 @@ pub fn serve(registry: &TestRegistry, name: &str) -> String {
 
 /// The same with more in its configuration.
 pub fn serve_with(registry: &TestRegistry, name: &str, more: Value) -> String {
+    serve_also(registry, name, more, &[])
+}
+
+/// The same with `programs` of this computer in `/bin`, and what they need.
+pub fn serve_also(
+    registry: &TestRegistry,
+    name: &str,
+    more: Value,
+    programs: &[(&str, &Path)],
+) -> String {
     let name = format!("library/{name}");
-    let (layer, diff_id) = base_layer();
+    let mut layers = vec![base_layer().clone()];
+    if !programs.is_empty() {
+        let files: Vec<PathBuf> = programs
+            .iter()
+            .map(|(_, file)| file.to_path_buf())
+            .collect();
+        let mut layer = Layer::new();
+        for (name, file) in programs {
+            layer = layer.program(&format!("bin/{name}"), &std::fs::read(file).unwrap());
+        }
+        for library in libraries(&files) {
+            let name = library.to_str().unwrap().trim_start_matches('/');
+            layer = layer.program(name, &std::fs::read(&library).unwrap());
+        }
+        let tar = layer.tar();
+        layers.push((gzip(&tar), sha256(&tar)));
+    }
+    let diff_ids: Vec<&String> = layers.iter().map(|(_, id)| id).collect();
+    let blobs = layers.iter().map(|(layer, _)| {
+        json!({
+            "mediaType": OCI_LAYER_GZIP,
+            "digest": registry.put_blob(&name, layer),
+            "size": layer.len()
+        })
+    });
+    let blobs: Vec<Value> = blobs.collect();
     let here = cave_cri::manifest_list::Platform::for_containers();
     let mut config = json!({
         "Entrypoint": ["/bin/sh", "-c"],
@@ -42,7 +77,7 @@ pub fn serve_with(registry: &TestRegistry, name: &str, more: Value) -> String {
         "variant": here.variant,
         "os": "linux",
         "config": config,
-        "rootfs": {"type": "layers", "diff_ids": [diff_id]}
+        "rootfs": {"type": "layers", "diff_ids": diff_ids}
     });
     let document = document.to_string().into_bytes();
     let manifest = json!({
@@ -53,11 +88,7 @@ pub fn serve_with(registry: &TestRegistry, name: &str, more: Value) -> String {
             "digest": registry.put_blob(&name, &document),
             "size": document.len()
         },
-        "layers": [{
-            "mediaType": OCI_LAYER_GZIP,
-            "digest": registry.put_blob(&name, layer),
-            "size": layer.len()
-        }]
+        "layers": blobs
     });
     let manifest = manifest.to_string().into_bytes();
     registry.put_manifest(&name, "v1", OCI_MANIFEST, &manifest);

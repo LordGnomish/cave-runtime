@@ -32,9 +32,12 @@ async fn a_part_that_ends_starts_again_after_a_pause_that_grows() {
     parts.begin("ends", move |_| {
         let seen = seen.clone();
         async move {
-            let mut seen = seen.lock().unwrap();
-            seen.push(begin.elapsed().as_secs());
-            match seen.len() {
+            let count = {
+                let mut seen = seen.lock().unwrap();
+                seen.push(begin.elapsed().as_secs());
+                seen.len()
+            };
+            match count {
                 1 => Err("nobody is there".to_string()),
                 2 => panic!("this is wrong"),
                 _ => Ok(()),
