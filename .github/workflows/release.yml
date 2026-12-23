@@ -79,7 +79,11 @@ jobs:
       - name: The machine is of the kind that the archive is named for
         run: test "$(rustc -vV | sed -n 's/^host. //p')" = "${{ matrix.target }}"
       - name: Build
-        run: cargo build --release --locked -p cave-runtime -p cavectl --bins
+        # One after the other: together cavectl would get the features that only
+        # the server asks for, and with them parts that its lists do not name.
+        run: |
+          cargo build --release --locked -p cave-runtime --bins
+          cargo build --release --locked -p cavectl --bins
       - name: The programs say the version of the tag
         if: github.event_name != 'pull_request'
         run: scripts/check_release_version.sh "$TAG" target/release/cave-runtime target/release/cavectl
