@@ -23,10 +23,11 @@
 //! Raft guarantees each committed index is delivered exactly once
 //! per node and in-order. The daemon does *not* re-deliver, but the
 //! state-machine adapters call sites with idempotent semantics
-//! anyway — `ResourceStore::upsert` is a last-writer-wins replace,
-//! `KvStore::put` bumps the revision regardless of prior value, and
-//! both deletes are no-ops on a missing key. That way a manual
-//! snapshot-then-replay path can over-apply without divergence.
+//! anyway — an `ApiserverUpsert` is a last-writer-wins replace of the
+//! whole object, whatever version it names, `KvStore::put` bumps the
+//! revision regardless of prior value, and both deletes are no-ops on a
+//! missing key. That way a manual snapshot-then-replay path can
+//! over-apply without divergence.
 //!
 //! ## What this module does NOT do (yet)
 //!
@@ -43,8 +44,9 @@
 
 use crate::raft_command::{RaftCommand, RaftCommandError};
 use crate::raft_core::{LogEntry, LogIndex, ProposeError};
+use cave_apiserver::error::ApiError;
 use cave_apiserver::resources::Resource;
-use cave_apiserver::store::ResourceStore;
+use cave_apiserver::store::{ResourceStore, WatchEventType};
 use cave_etcd::models::{DeleteRangeRequest, PutRequest};
 use cave_etcd::store::KvStore;
 use std::sync::Arc;
@@ -218,7 +220,7 @@ pub fn apply_one(entry: &LogEntry, t: &ApplyTargets, m: &ApplyMetrics) -> Result
             // enum. A malformed payload is logged but never crashes the daemon.
             let res: Resource = serde_json::from_value(resource)
                 .map_err(|e| ApplyError::ApiserverUpsert(format!("typed-decode: {e}")))?;
-            t.resources.upsert(res);
+            upsert(&t.resources, res).map_err(|e| ApplyError::ApiserverUpsert(e.to_string()))?;
             m.apiserver_upserts.fetch_add(1, Ordering::Relaxed);
         }
         RaftCommand::ApiserverDelete {
@@ -238,6 +240,23 @@ pub fn apply_one(entry: &LogEntry, t: &ApplyTargets, m: &ApplyMetrics) -> Result
     }
     m.applied_total.fetch_add(1, Ordering::Relaxed);
     m.last_applied_index.store(entry.index, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Creates or replaces a whole object. The entry is committed, so every
+/// replica applies it: the version that its proposer had read decides nothing
+/// any more. The store writes a status apart from the rest, so an object that
+/// is replaced takes a second write if its kind has one.
+fn upsert(store: &ResourceStore, mut resource: Resource) -> Result<(), ApiError> {
+    resource.metadata_mut().resource_version = 0;
+    let written = store.create_or_replace(resource.clone())?;
+    if matches!(written.event_type, WatchEventType::Modified) {
+        match store.update_status(resource) {
+            // The kind has no status, or somebody has deleted the object.
+            Err(ApiError::Invalid(_) | ApiError::NotFound { .. }) => {}
+            reported => drop(reported?),
+        }
+    }
     Ok(())
 }
 
@@ -552,7 +571,6 @@ pub async fn run_apply_loop_with_notifier(
 mod tests {
     use super::*;
     use crate::raft_core::{LogEntry, Term};
-    use cave_apiserver::store::WatchEventType;
 
     fn mk_entry(index: u64, term: Term, cmd: &RaftCommand) -> LogEntry {
         LogEntry {

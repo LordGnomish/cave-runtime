@@ -46,6 +46,9 @@ const WATCH_BUS_CAPACITY: usize = 4096;
 const OBJECT_MODIFIED: &str =
     "the object has been modified; please apply your changes to the latest version and try again";
 
+/// The same for a writer whose object is gone.
+const OBJECT_DELETED: &str = "the object has been deleted since the version that was sent";
+
 /// K8s-compatible resource store with watch support.
 pub struct ResourceStore {
     state: RwLock<State>,
@@ -171,6 +174,30 @@ impl ResourceStore {
         let stored = state.stored(&resource)?;
         let replacement = replace(stored, resource)?;
         Ok(self.commit(&mut state, WatchEventType::Modified, replacement))
+    }
+
+    /// Creates an object, or replaces the one that has its name: a
+    /// [`create`](Self::create) or an [`update`](Self::update) in one step.
+    /// Returns what the watchers are told, `Added` or `Modified`, with the
+    /// object as it is stored.
+    ///
+    /// Refused with [`ApiError::Conflict`] if `resource` names a version that is
+    /// not the stored one, also if there is no object any more: its writer has
+    /// read one that somebody else has deleted since.
+    pub fn create_or_replace(&self, resource: Resource) -> ApiResult<WatchEvent> {
+        let mut state = self.write();
+        let (event_type, resource) = match state.stored(&resource) {
+            Ok(stored) => (WatchEventType::Modified, replace(stored, resource)?),
+            Err(_) if resource.metadata().resource_version != 0 => {
+                return Err(ApiError::Conflict(OBJECT_DELETED.into()));
+            }
+            Err(_) => (WatchEventType::Added, resource),
+        };
+        let resource = self.commit(&mut state, event_type.clone(), resource);
+        Ok(WatchEvent {
+            event_type,
+            resource,
+        })
     }
 
     /// Writes the status of an object, and nothing else of `resource`.
