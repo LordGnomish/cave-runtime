@@ -47,9 +47,12 @@ impl Lines {
 
 impl Server {
     async fn start() -> Self {
+        Self::with(cave_apiserver::new_state()).await
+    }
+
+    async fn with(store: Arc<ResourceStore>) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let store = cave_apiserver::new_state();
         let app = cave_apiserver::router(store.clone());
         tokio::spawn(async move { axum::serve(listener, app).await });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -70,6 +73,17 @@ impl Server {
         };
         let answer = request.send().await.unwrap();
         (answer.status().as_u16(), answer.json().await.unwrap())
+    }
+
+    /// Waits until the object is not there any more.
+    async fn gone(&self, path: &str) {
+        for _ in 0..100 {
+            if !self.exists(path).await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{path} is still there");
     }
 
     async fn create(&self, path: &str, body: Value) -> Value {
@@ -387,7 +401,22 @@ async fn a_namespace_takes_everything_in_it_along() {
     server.create(maps, map("a", Value::Null)).await;
     let (_, answer) = server.send("DELETE", demo, Value::Null).await;
     assert_eq!(answer["kind"], "Namespace");
-    assert!(!server.exists(demo).await && !server.exists(&format!("{maps}/a")).await);
+    assert_eq!(answer["status"]["phase"], "Terminating");
+    // For five seconds everything in it is still there, so that a client that
+    // deletes a manifest from top to bottom finds the rest of it
+    // (`namespaceDeletionGracePeriod` in pkg/controller/namespace).
+    let a = format!("{maps}/a");
+    assert!(server.exists(demo).await && server.exists(&a).await);
+    server.gone(demo).await;
+    assert!(!server.exists(&a).await);
+
+    // It does not wait for nothing.
+    server.create("/api/v1/namespaces", space("demo")).await;
+    server.create(maps, map("a", Value::Null)).await;
+    server.send("DELETE", demo, Value::Null).await;
+    let (code, _) = server.send("DELETE", &a, Value::Null).await;
+    assert_eq!(code, 200);
+    assert!(!server.exists(demo).await);
 
     // A pod on a node has its time, and the namespace waits for it.
     server.create("/api/v1/namespaces", space("demo")).await;
@@ -412,6 +441,23 @@ async fn a_namespace_takes_everything_in_it_along() {
         )
         .await;
     assert!(!server.exists(demo).await);
+}
+
+/// A server that stops in between goes on when it is back.
+#[tokio::test]
+async fn a_namespace_is_emptied_after_a_restart() {
+    let server = Server::start().await;
+    let demo = "/api/v1/namespaces/demo";
+    let body = json!({ "metadata": { "name": "demo" } });
+    server.create("/api/v1/namespaces", body).await;
+    let maps = format!("{demo}/configmaps");
+    server.create(&maps, map("a", Value::Null)).await;
+    server.send("DELETE", demo, Value::Null).await;
+
+    let after = Arc::new(ResourceStore::new());
+    after.restore_snapshot(server.store.snapshot());
+    let server = Server::with(after).await;
+    assert!(!server.exists(demo).await && !server.exists(&format!("{maps}/a")).await);
 }
 
 /// What a part of this program writes in the store has the same effect.
