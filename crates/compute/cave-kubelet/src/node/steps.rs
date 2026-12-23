@@ -9,7 +9,7 @@ use super::env::{self, Surroundings};
 use super::images::{credentials, full_name, policy, PullPolicy};
 use super::pods::Shared;
 use super::probing::{self, Target};
-use super::runtime::{labels, CreateError, HostPort, NetworkPod, Sandbox};
+use super::runtime::{labels, CreateError, HostPort, LookError, NetworkPod, Sandbox};
 use super::state::{is_sidecar, Instance, InstanceState};
 use super::worker::{Message, Step};
 use super::{compute, names, record, request};
@@ -31,6 +31,9 @@ use uuid::Uuid;
 
 /// Everybody gets this long to end, however short the grace period is.
 const LEAST_GRACE: Duration = Duration::from_secs(2);
+/// The pauses before something is tried again that has to be given back.
+const FIRST_PAUSE: Duration = Duration::from_millis(500);
+const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 
 /// One pod and everything its work needs.
 #[derive(Clone)]
@@ -65,14 +68,14 @@ impl Site {
     }
 
     pub fn surroundings(&self, ips: &[IpAddr]) -> Surroundings {
-        let config = &self.shared.parts.config;
+        let host_ips = self.shared.addresses.get();
         Surroundings {
             pod_ips: match self.uses_host_network() {
-                true => config.host_ips.clone(),
+                true => host_ips.clone(),
                 false => ips.to_vec(),
             },
-            host_ips: config.host_ips.clone(),
-            allocatable: config.allocatable(),
+            host_ips,
+            allocatable: self.shared.parts.config.allocatable(),
         }
     }
 
@@ -189,7 +192,10 @@ async fn set_up_or_say_why(
     match done {
         Ok(ips) => Ok((sandbox, ips)),
         Err(why) => {
-            release_sandbox(site, sandbox.id).await.ok();
+            if let Err(why) = release_sandbox(site, sandbox.id).await {
+                tracing::warn!(pod = %site.uid, "a sandbox stays: {why}");
+                site.say(Message::SandboxStays(sandbox.id));
+            }
             Err(failed(format!("failed to set up the network: {why}")))
         }
     }
@@ -242,6 +248,17 @@ pub async fn release_sandbox(site: &Site, id: Uuid) -> Result<(), String> {
     parts.runtime.remove_sandbox(id).await
 }
 
+/// The same until it is done.
+pub async fn release_in_the_end(site: Site, id: Uuid) {
+    let mut pause = FIRST_PAUSE;
+    while let Err(why) = release_sandbox(&site, id).await {
+        tracing::warn!(pod = %site.uid, "an old sandbox stays: {why}");
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(LONGEST_PAUSE);
+    }
+    site.say(Message::SandboxReleased(id));
+}
+
 // ── a container ─────────────────────────────────────────────────────────────
 
 /// Which container is to be started.
@@ -268,6 +285,24 @@ pub async fn start(site: Site, start: Start, cancel: CancellationToken) {
     tell(Step::Over);
 }
 
+/// Remove a container nobody needs any more, and before it the files it
+/// wrote: they are not found again without it.
+pub async fn remove_container(
+    site: &Site,
+    name: &str,
+    attempt: u32,
+    id: Uuid,
+) -> Result<(), String> {
+    let parts = &site.shared.parts;
+    let log = request::log_file(&parts.config, &site.pod, name, attempt);
+    let message = request::message_file(&site.folder(), name, attempt);
+    let files = tokio::task::spawn_blocking(move || request::remove_files(&log, &message));
+    if let Ok(Err(why)) = files.await {
+        tracing::warn!(container = %id, "its files stay: {why}");
+    }
+    parts.runtime.remove(id).await
+}
+
 /// Returns the step that could not be done.
 async fn start_steps(
     site: &Site,
@@ -285,7 +320,7 @@ async fn start_steps(
     } = start;
     let container = find(&site.pod, &name)?;
     // An image that was just found must not be removed before it is used.
-    let _images_stay = site.shared.images_used.read().await;
+    let images_stay = site.shared.images_used.read().await;
     let image = tokio::select! {
         image = image(site, container) => image,
         () = cancel.cancelled() => return None,
@@ -327,6 +362,7 @@ async fn start_steps(
         Err(CreateError::Program(why)) => return Some(Step::NoProgram(why)),
         Err(CreateError::Other(why)) => return Some(Step::NotCreated(why)),
     };
+    drop(images_stay);
     tell(Step::Created(Instance {
         id,
         attempt,
@@ -553,7 +589,9 @@ pub async fn probe(
     since: DateTime<Utc>,
 ) {
     let clock = &site.shared.parts.clock;
-    let first = since + chrono::Duration::seconds(spec.initial_delay_seconds.into());
+    // The clock may have been set back since then.
+    let first =
+        since.min(clock.now()) + chrono::Duration::seconds(spec.initial_delay_seconds.into());
     clock.until(Some(first)).await;
     let period = Duration::from_secs(spec.period_seconds.into());
     let mut ticks = tokio::time::interval(period);
@@ -653,7 +691,9 @@ pub async fn stop(
     site.event("Killing", why);
     let container = find(&site.pod, &stop.name);
     let hook = container.and_then(|c| Some((c, c.lifecycle.as_ref()?.pre_stop.as_ref()?)));
+    let mut is_over = false;
     if let Some((container, hook)) = hook {
+        let mut can_change = true;
         let work = run_hook(site, container, stop.id, hook, target);
         tokio::pin!(work);
         let done = loop {
@@ -661,12 +701,10 @@ pub async fn stop(
             tokio::select! {
                 done = &mut work => break done,
                 () = parts.clock.until(Some(limit)) => {
+                    is_over = true;
                     break Err("the grace period is over".into());
                 }
-                // One that cannot change any more is what it is.
-                changed = until.changed() => if changed.is_err() {
-                    break work.await;
-                },
+                changed = until.changed(), if can_change => can_change = changed.is_ok(),
             }
         };
         if let Err(why) = done {
@@ -677,7 +715,10 @@ pub async fn stop(
     let mut tries = 0;
     loop {
         until.borrow_and_update();
-        let grace = left(&until).max(LEAST_GRACE);
+        let grace = match is_over {
+            true => LEAST_GRACE,
+            false => left(&until).max(LEAST_GRACE),
+        };
         let done = tokio::select! {
             done = parts.runtime.stop(stop.id, grace) => done,
             Ok(()) = until.changed() => continue,
@@ -687,8 +728,10 @@ pub async fn stop(
             Err(e) => {
                 // One that has ended or is gone needs no stopping.
                 match parts.runtime.state(stop.id).await {
-                    Ok(seen) if !is_over(&seen) => {}
-                    _ => return,
+                    Ok(seen) if has_ended(&seen) => return,
+                    Err(LookError::NotFound(_)) => return,
+                    // It runs, or nobody can say.
+                    _ => {}
                 }
                 tries += 1;
                 tracing::warn!(container = %stop.name, "cannot be stopped: {e}");
@@ -698,7 +741,7 @@ pub async fn stop(
     }
 }
 
-fn is_over(seen: &super::runtime::Seen) -> bool {
+fn has_ended(seen: &super::runtime::Seen) -> bool {
     matches!(seen.phase, super::runtime::SeenPhase::Ended { .. })
 }
 
@@ -723,19 +766,19 @@ pub async fn stop_all(
 
 /// Give back what the pod used, and its containers too if `all`. It goes on
 /// until that is done.
-pub async fn give_back(site: Site, sandbox: Option<Uuid>, containers: Vec<Uuid>, all: bool) {
-    let mut pause = Duration::from_millis(500);
-    while let Err(why) = give_back_once(&site, sandbox, &containers, all).await {
+pub async fn give_back(site: Site, sandboxes: Vec<Uuid>, containers: Vec<Uuid>, all: bool) {
+    let mut pause = FIRST_PAUSE;
+    while let Err(why) = give_back_once(&site, &sandboxes, &containers, all).await {
         tracing::warn!(pod = %site.uid, "something of it is still there: {why}");
         tokio::time::sleep(pause).await;
-        pause = (pause * 2).min(Duration::from_secs(30));
+        pause = (pause * 2).min(LONGEST_PAUSE);
     }
     site.say(Message::GivenBack);
 }
 
 async fn give_back_once(
     site: &Site,
-    sandbox: Option<Uuid>,
+    sandboxes: &[Uuid],
     containers: &[Uuid],
     all: bool,
 ) -> Result<(), String> {
@@ -745,8 +788,8 @@ async fn give_back_once(
             parts.runtime.remove(*id).await?;
         }
     }
-    if let Some(id) = sandbox {
-        release_sandbox(site, id).await?;
+    for id in sandboxes {
+        release_sandbox(site, *id).await?;
     }
     site.shared.volumes.clear(&site.uid).await?;
     // The cgroups of containers that are kept are empty and can go as well.
