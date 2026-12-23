@@ -14,7 +14,7 @@ fn answers_on(ip: IpAddr, server: &Server) -> bool {
 
 /// The address this computer has for others, if it has one: the one it would
 /// send from. Nothing is sent to find out.
-fn address_for_others() -> Option<IpAddr> {
+pub fn address_for_others() -> Option<IpAddr> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("192.0.2.1:9").ok()?;
     let ip = socket.local_addr().ok()?.ip();

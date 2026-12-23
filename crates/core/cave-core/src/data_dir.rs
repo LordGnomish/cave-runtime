@@ -22,3 +22,40 @@ pub fn find(given: Option<&Path>) -> Option<PathBuf> {
         .or_else(|| set("CAVE_DATA_DIR").map(PathBuf::from))
         .or_else(|| set("HOME").map(|home| Path::new(&home).join(".cave")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn name(address: &str) -> String {
+        local_token(address.parse().unwrap())
+    }
+
+    #[test]
+    fn the_file_with_a_token_is_named_for_one_server() {
+        assert_eq!(name("127.0.0.1:8080"), "local-admin-127.0.0.1-8080.token");
+        let addresses = [
+            "127.0.0.1:8080",
+            "127.0.0.1:80",
+            "127.0.0.2:8080",
+            "[::1]:8080",
+            "[::1]:80",
+        ];
+        let names: HashSet<_> = addresses.map(name).into();
+        assert_eq!(names.len(), addresses.len(), "{names:?}");
+        // Neither a folder nor something a file system does not take.
+        for name in names {
+            let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+            assert!(name.bytes().all(plain), "{name}");
+        }
+    }
+
+    /// Two ways to write one address are one server.
+    #[test]
+    fn an_address_has_one_name() {
+        let mapped = name("[::ffff:127.0.0.1]:8080");
+        assert_eq!(mapped, name("127.0.0.1:8080"));
+        assert_eq!(name("[0:0:0:0:0:0:0:1]:8080"), name("[::1]:8080"));
+    }
+}

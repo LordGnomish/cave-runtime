@@ -3,28 +3,41 @@
 //! The token for the administrator at this computer, which the server keeps
 //! beside its key.
 
-use crate::server::{NEEDS_A_TOKEN, Server, permissive, program};
+use crate::address::address_for_others;
+use crate::server::{NEEDS_A_TOKEN, Server, permissive, program, program_on};
 use serde_json::Value;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::{PermissionsExt, chown};
 use std::path::Path;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
-const FILE: &str = ".cave/local-admin.token";
-
-fn token(home: &Path) -> String {
-    let text = fs::read_to_string(home.join(FILE)).unwrap();
+/// The token for `server`, whose home folder is `home`.
+fn token(server: &Server, home: &Path) -> String {
+    let text = fs::read_to_string(server.token_file(&home.join(".cave"))).unwrap();
     text.trim_end().to_owned()
+}
+
+/// The names of the files with a token in `folder`, in order.
+fn token_files(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).unwrap();
+    let mut names: Vec<_> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains("token"))
+        .collect();
+    names.sort();
+    names
 }
 
 #[test]
 fn whoever_can_read_the_file_is_the_administrator() {
     let home = TempDir::new().unwrap();
     let server = Server::start(permissive(&program(home.path())));
-    let about = fs::metadata(home.path().join(FILE)).unwrap();
+    let about = fs::metadata(server.token_file(&home.path().join(".cave"))).unwrap();
     assert_eq!(about.permissions().mode() & 0o7777, 0o600);
 
-    let token = token(home.path());
+    let token = token(&server, home.path());
     // The second path is one of those that ask for the role as well.
     for path in [NEEDS_A_TOKEN, "/api/upstream/tracker"] {
         assert_eq!(server.get(path, None).0, 401, "{path}");
@@ -33,8 +46,9 @@ fn whoever_can_read_the_file_is_the_administrator() {
     let (_, who) = server.get("/api/auth/me", Some(&token));
     let who: Value = serde_json::from_str(&who).unwrap();
     assert_eq!(who["roles"], serde_json::json!(["platform_admin"]));
+    // A server that is killed leaves it behind, so it is not good for long.
     let left = who["exp"].as_i64().unwrap() - chrono::Utc::now().timestamp();
-    assert!((1800..=3600).contains(&left), "{left}");
+    assert!((60..=120).contains(&left), "{left}");
 }
 
 /// The one that is there may be from an earlier key, or may have ended while
@@ -42,12 +56,187 @@ fn whoever_can_read_the_file_is_the_administrator() {
 #[test]
 fn a_start_writes_a_token_that_fits() {
     let home = TempDir::new().unwrap();
-    drop(Server::start(program(home.path())));
-    let earlier = token(home.path());
+    let first = Server::start(program(home.path()));
+    let earlier = token(&first, home.path());
+    let port = first.address.port();
+    // It is killed, so the file stays.
+    drop(first);
     fs::remove_file(home.path().join(".cave/jwt.key")).unwrap();
-    let server = Server::start(program(home.path()));
+    let server = Server::start(program_on(port, home.path()));
     assert_eq!(server.get(NEEDS_A_TOKEN, Some(&earlier)).0, 401);
-    assert_eq!(server.get(NEEDS_A_TOKEN, Some(&token(home.path()))).0, 200);
+    let now = token(&server, home.path());
+    assert_eq!(server.get(NEEDS_A_TOKEN, Some(&now)).0, 200);
+}
+
+/// It is looked for all the time, so that there is a good one as soon as a
+/// computer wakes up, whose clock has gone on without the server.
+#[test]
+fn there_is_a_good_one_within_seconds() {
+    let home = TempDir::new().unwrap();
+    let server = Server::start(program(home.path()));
+    let file = server.token_file(&home.path().join(".cave"));
+    fs::remove_file(&file).unwrap();
+    let since = Instant::now();
+    while !file.exists() {
+        assert!(since.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let token = token(&server, home.path());
+    assert_eq!(server.get(NEEDS_A_TOKEN, Some(&token)).0, 200);
+}
+
+/// The file says which server it is for: the address and the port where
+/// programs on this computer find it.
+#[test]
+fn the_file_is_named_for_the_address_and_the_port() {
+    for (listens, names) in [
+        ("127.0.0.1", &["127.0.0.1"][..]),
+        ("0.0.0.0", &["127.0.0.1"]),
+        ("::1", &["__1"]),
+        ("::", &["127.0.0.1", "__1"]),
+    ] {
+        // Not every computer has IPv6.
+        if TcpListener::bind((listens, 0)).is_err() {
+            continue;
+        }
+        let home = TempDir::new().unwrap();
+        let mut command = program(home.path());
+        command.args(["--bind", listens]);
+        let server = Server::start(command);
+        let port = server.address.port();
+        let expected = names
+            .iter()
+            .map(|ip| format!("local-admin-{ip}-{port}.token"));
+        let found = token_files(&home.path().join(".cave"));
+        assert_eq!(found, expected.collect::<Vec<_>>(), "{listens}");
+        assert!(server.stop().contains(&found[0]));
+    }
+}
+
+/// Whoever has the port on 127.0.0.1 is somebody else then.
+#[test]
+fn a_server_that_is_not_there_for_this_computer_writes_none() {
+    let Some(ip) = address_for_others() else {
+        return;
+    };
+    let home = TempDir::new().unwrap();
+    let mut command = program(home.path());
+    command.args(["--bind", &ip.to_string()]);
+    let server = Server::start(command);
+    assert!(token_files(&home.path().join(".cave")).is_empty());
+    let output = server.stop();
+    let lines = output.lines();
+    let notes = lines.filter(|line| line.contains("no token for the administrator"));
+    assert_eq!(notes.count(), 1, "{output}");
+}
+
+/// Ctrl-C, and what `kill`, launchd and a container runtime send. Whoever waits
+/// for the server sees that it ended by that.
+#[test]
+fn a_server_that_ends_takes_it_along() {
+    for (signal, number) in [("INT", 2), ("TERM", 15)] {
+        for listens in ["127.0.0.1", "0.0.0.0"] {
+            let home = TempDir::new().unwrap();
+            let folder = home.path().join(".cave");
+            let mut command = program(home.path());
+            command.args(["--bind", listens]);
+            let server = Server::start(command);
+            let file = server.token_file(&folder);
+            assert!(file.exists());
+            let address = (std::net::Ipv4Addr::LOCALHOST, server.address.port());
+            std::thread::scope(|scope| {
+                // Somebody else can have the port as soon as it is free, and no
+                // sooner is the file gone.
+                let gone_first = scope.spawn(|| {
+                    while TcpStream::connect(address).is_ok() {}
+                    !file.exists()
+                });
+                server.end_by(signal, number);
+                assert!(gone_first.join().unwrap(), "{signal} {listens}");
+            });
+            assert!(token_files(&folder).is_empty(), "{signal} {listens}");
+            assert!(folder.join("jwt.key").exists());
+        }
+    }
+}
+
+/// One has a key from outside, the other makes its own.
+#[test]
+fn two_servers_with_one_folder_have_a_file_each() {
+    let home = TempDir::new().unwrap();
+    let first = Server::start(program(home.path()));
+    let mut command = program(home.path());
+    command.env("CAVE_JWT_SECRET", "x".repeat(32));
+    let second = Server::start(command);
+    let [of_first, of_second] = [&first, &second].map(|server| token(server, home.path()));
+    for (server, token, status) in [
+        (&first, &of_first, 200),
+        (&first, &of_second, 401),
+        (&second, &of_second, 200),
+        (&second, &of_first, 401),
+    ] {
+        assert_eq!(server.get(NEEDS_A_TOKEN, Some(token)).0, status);
+    }
+    second.end_by("TERM", 15);
+    assert_eq!(token(&first, home.path()), of_first);
+}
+
+/// With a key from outside nothing in the folder ends the start, and there is
+/// no token where another user decides what is in it. Only root can give a
+/// folder away here.
+#[test]
+fn a_folder_of_another_user_gets_none() {
+    let home = TempDir::new().unwrap();
+    let folder = home.path().join(".cave");
+    fs::create_dir(&folder).unwrap();
+    if chown(&folder, Some(12345), None).is_err() {
+        return;
+    }
+    let output = Server::refused(program(home.path()));
+    for part in [folder.to_str().unwrap(), "12345", "CAVE_JWT_SECRET"] {
+        assert!(output.contains(part), "{output}");
+    }
+    let mut command = program(home.path());
+    command.env("CAVE_JWT_SECRET", "x".repeat(32));
+    let output = Server::start(command).stop();
+    assert!(
+        output.contains("no token for the administrator"),
+        "{output}"
+    );
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+/// What a cluster has in memory is on the disk when the server has ended.
+#[test]
+fn a_server_with_a_cluster_ends_in_order_too() {
+    let home = TempDir::new().unwrap();
+    let folder = home.path().join(".cave");
+    // The port of its etcd is 4064 below that of its apiserver.
+    let port = (0..50)
+        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap().local_addr())
+        .map(|address| address.unwrap().port())
+        .find(|port| *port > 10_000)
+        .unwrap();
+    let made = std::process::Command::new(env!("CARGO_BIN_EXE_cave-runtime"))
+        .args(["cluster", "init", "--cluster-name", "for-a-test"])
+        .args(["--advertise-address", &format!("127.0.0.1:{port}")])
+        .arg("--data-dir")
+        .arg(&folder)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    for (signal, number) in [("INT", 2), ("TERM", 15)] {
+        let server = Server::start(program(home.path()));
+        let snapshot = folder.join("etcd/snapshot.bin");
+        let _ = fs::remove_file(&snapshot);
+        server.end_by(signal, number);
+        assert!(snapshot.exists(), "{signal}");
+        assert!(
+            token_files(&folder)
+                .iter()
+                .all(|name| !name.starts_with("local-admin"))
+        );
+    }
 }
 
 /// The server has done without the file before, so it is not a reason to stop.
@@ -60,8 +249,9 @@ fn a_folder_that_takes_no_file_does_not_end_the_start() {
     command
         .env("CAVE_JWT_SECRET", "x".repeat(32))
         .env("CAVE_DATA_DIR", &folder);
-    let output = Server::start(command).stop();
-    let file = folder.join("local-admin.token");
+    let server = Server::start(command);
+    let file = server.token_file(&folder);
+    let output = server.stop();
     let warnings = output
         .lines()
         .filter(|line| line.contains("WARN") && line.contains(file.to_str().unwrap()));
@@ -78,7 +268,7 @@ fn no_secret_in_what_the_program_writes() {
         .env("RUST_LOG", "trace")
         .env("CAVE_DEV_MODE", "true");
     let server = Server::start(command);
-    let token = token(home.path());
+    let token = token(&server, home.path());
     let (start, signature) = token.rsplit_once('.').unwrap();
     let mut answers = String::new();
     for token in [&token, "not-a-token", &format!("{start}.AAAA")] {
