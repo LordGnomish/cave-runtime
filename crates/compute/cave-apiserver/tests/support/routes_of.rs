@@ -4,12 +4,10 @@
 //! a router shows of itself with `{:?}`, and panics when it no longer
 //! understands that: a test that walks no route would prove nothing.
 
-use axum::http::Method;
-use axum::Router;
 use std::collections::BTreeMap;
 
 /// Every path of `router` as it is written in it, with the methods it answers.
-pub fn routes_of(router: &Router) -> BTreeMap<String, Vec<Method>> {
+pub fn routes_of(router: &axum::Router) -> BTreeMap<String, Vec<axum::http::Method>> {
     let shown = format!("{router:?}");
     let (routes, _) = shown
         .split_once("fallback_router")
@@ -29,7 +27,7 @@ pub fn routes_of(router: &Router) -> BTreeMap<String, Vec<Method>> {
             let allowed = allowed
                 .split(',')
                 .map(|method| method.parse().expect("a method"))
-                .collect::<Vec<Method>>();
+                .collect::<Vec<axum::http::Method>>();
             assert!(methods.insert(id, allowed).is_none(), "{id} twice");
         }
     }

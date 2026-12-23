@@ -14,7 +14,7 @@ use tempfile::TempDir;
 
 /// `manifests/rbac.yaml` as `cluster init` wrote it before: the lines of
 /// `roleRef` have lost their indentation, so it is no valid YAML.
-const RBAC_BEFORE: &str = r#"# Default RBAC: cluster-admin role + binding for the bootstrap admin user.
+pub const RBAC_BEFORE: &str = r#"# Default RBAC: cluster-admin role + binding for the bootstrap admin user.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
