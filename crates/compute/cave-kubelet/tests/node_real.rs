@@ -404,7 +404,7 @@ async fn a_pod_with_everything_runs_and_goes() {
         {"name": "login", "mountPath": "/login"}
     ]);
     let text = "cat /work/first; cat /settings/mode; echo; cat /one; echo; cat /login/user; echo; \
-                echo $MODE $NAME; id; uname -n; ls /var/run/secrets/kubernetes.io/serviceaccount; \
+                echo $MODE $NAME; echo $(id -u):$(id -g):$(id -G); uname -n; ls /var/run/secrets/kubernetes.io/serviceaccount; \
                 touch /settings/x || echo readonly; sleep 100000";
     let mut a = with(
         script("a", text),
@@ -456,7 +456,7 @@ async fn a_pod_with_everything_runs_and_goes() {
     let lines: Vec<&str> = output.lines().collect();
     assert_eq!(lines[..4], ["first", "fast", "fast", "anna"]);
     assert_eq!(lines[4], "fast web");
-    assert_eq!(lines[5], "uid=1234 gid=0(root) groups=0(root),4321");
+    assert_eq!(lines[5], "1234:0:0 4321");
     assert_eq!(lines[6..10], ["db", "ca.crt", "namespace", "token"]);
     assert!(output.contains("readonly"), "{output}");
     assert_eq!(world.output("web", "side").await, "side\n");
@@ -535,14 +535,10 @@ async fn what_goes_wrong_is_said_with_its_reason() {
     let wrong = json!({"containers": [{"name": "a", "image": missing}]});
     world.create("wrong-image", wrong).await;
     world.create("crashes", one("echo no; exit 3")).await;
-    let memory = with(
-        script(
-            "a",
-            "head -c 200000000 /dev/zero | tail > /dev/null; sleep 100",
-        ),
-        json!({"resources": {"limits": {"memory": "24Mi"}}, "command": ["/bin/tail"],
-               "args": ["/dev/zero"]}),
-    );
+    // The shell keeps what it reads; not every `tail` does.
+    let text = "x=$(head -c 200000000 /dev/zero | tr '\\0' x); sleep 100000";
+    let limit = json!({"resources": {"limits": {"memory": "24Mi"}}});
+    let memory = with(script("a", text), limit);
     let memory = json!({"containers": [memory]});
     world.create("memory", with(memory, never.clone())).await;
     let program = json!({"containers": [
@@ -654,7 +650,8 @@ async fn a_pod_has_its_time_and_keeps_its_end() {
     let Some(world) = World::new("a_pod_has_its_time").await else {
         return;
     };
-    let limit = json!({"activeDeadlineSeconds": 10});
+    // The time counts from the start of the pod, with the pull of its image.
+    let limit = json!({"activeDeadlineSeconds": 30});
     world
         .create("late", with(one("echo here; sleep 100000"), limit))
         .await;
