@@ -27,6 +27,11 @@ pub mod cilium;
 /// surfaces. Not a packet emulator — see `ebpf_sim/mod.rs`.
 pub mod ebpf_sim;
 
+/// The network of real pods on one node: addresses, a bridge, port mappings,
+/// and the CNI plugins of an operator who has some.
+#[cfg(target_os = "linux")]
+pub mod pod_network;
+
 use dataplane::NetState;
 use std::sync::Arc;
 

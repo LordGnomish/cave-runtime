@@ -18,5 +18,15 @@ thiserror = "1"
 dashmap = "6"
 ipnet = "2"
 
+# Safe wrappers for the few kernel calls that no program can do for us: a lock
+# on the data folder and a thread that enters the network namespace of a pod.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs", "process", "thread"] }
+
 [dev-dependencies]
 proptest = "1"
+tempfile = "3"
+
+# Raw sockets, to see which frames reach a pod.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["net"] }
