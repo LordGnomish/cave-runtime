@@ -15,6 +15,8 @@
 mod cni;
 #[path = "pod_network/node.rs"]
 mod node;
+#[path = "pod_network/nodes.rs"]
+mod nodes;
 #[path = "pod_network/policies.rs"]
 mod policies;
 
