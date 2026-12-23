@@ -289,12 +289,9 @@ impl TokenStore {
     }
 
     /// The tokens there are, for the question whether one is good. With an
-    /// error there are none, and it is in the log.
+    /// error there are none; the file has written it to the log.
     fn good_ones(&self) -> Arc<Tokens> {
-        self.now().unwrap_or_else(|error| {
-            tracing::error!(%error, "no personal or service token is taken");
-            Arc::default()
-        })
+        self.now().unwrap_or_default()
     }
 
     /// Lets `work` change the tokens. It says whether it did. A change goes on
@@ -306,7 +303,11 @@ impl TokenStore {
         let turn = self.turn.clone().lock_owned();
         // As long as for the lock on the file.
         let turn = tokio::time::timeout(std::time::Duration::from_secs(10), turn).await;
-        let turn = turn.map_err(|_| TokensError::Stopped("others wait before it".into()))?;
+        let turn = turn.map_err(|_| {
+            let error = TokensError::Stopped("others wait before it".into());
+            tracing::error!(%error, "a change was not made");
+            error
+        })?;
         let place = self.place.clone();
         let changed = tokio::task::spawn_blocking(move || {
             let _turn = turn;
@@ -713,10 +714,10 @@ mod tests {
             assert!(one.await.expect("an answer"));
         }
         // The token, and one use.
-        let writes = || stores.iter().map(|store| file(store).writes()).sum();
-        until(|| writes() >= 2usize).await;
+        let writes = || -> usize { stores.iter().map(|store| file(store).writes()).sum() };
+        until(|| writes() >= 2).await;
         moment().await;
-        assert_eq!(writes(), 2usize);
+        assert_eq!(writes(), 2);
     }
 
     /// Waits for something that is done in the background.

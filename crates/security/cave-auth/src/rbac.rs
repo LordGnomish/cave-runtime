@@ -344,25 +344,6 @@ impl RbacEngine {
         false
     }
 
-    /// Get all effective permissions for a user across all their role bindings
-    /// at a given scope.
-    pub async fn effective_permissions(&self, cave_uid: Uuid, scope: &BindingScope) -> Vec<String> {
-        let mut perms = Vec::new();
-        let bindings = self.bindings.read().await;
-
-        for binding in bindings.iter() {
-            if binding.cave_uid != cave_uid || !scope_covers(&binding.scope, scope) {
-                continue;
-            }
-            let mut role_perms = self.collect_role_permissions(&binding.role);
-            perms.append(&mut role_perms);
-        }
-
-        perms.sort();
-        perms.dedup();
-        perms
-    }
-
     // ── Internal helpers ──────────────────────────────────────────────────
 
     fn role_allows(&self, role_name: &str, module: &str, action: &str) -> bool {
@@ -381,29 +362,6 @@ impl RbacEngine {
         }
 
         false
-    }
-
-    fn collect_role_permissions(&self, role_name: &str) -> Vec<String> {
-        let Some(role) = self.roles.get(role_name) else {
-            return vec![];
-        };
-
-        let mut perms: Vec<String> = role
-            .permissions
-            .iter()
-            .flat_map(|mp| {
-                mp.actions
-                    .iter()
-                    .map(|a| format!("{}:{}", mp.module, a))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-
-        if let Some(ref parent) = role.parent {
-            perms.append(&mut self.collect_role_permissions(parent));
-        }
-
-        perms
     }
 }
 
