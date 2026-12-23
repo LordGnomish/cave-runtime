@@ -191,6 +191,7 @@ async fn a_password_is_kept_as_an_argon2id_record() {
         ("a", "", 403),
         ("b", "one", 200),
         ("nobody", "one", 403),
+        ("a", &"x".repeat(1025), 403),
     ] {
         let status = vault.sign_in(user, password).await.0;
         assert_eq!(status, expected, "{user} {password:?}");
@@ -222,7 +223,7 @@ async fn an_earlier_record_is_made_anew_at_a_good_sign_in() {
         .await
         .users
         .insert("a".into(), entry);
-    for wrong in ["two", &earlier] {
+    for wrong in ["two", &earlier, &"x".repeat(1025)] {
         assert_eq!(vault.sign_in("a", wrong).await.0, 403);
         assert_eq!(stored(&vault, "a").await, earlier);
     }
@@ -355,6 +356,7 @@ async fn a_secret_id_is_no_wider_than_its_role() {
             200,
         ),
         (json!({"cidr_list": ["192.0.2.7"]}), 200),
+        (json!({"cidr_list": ["192.0.2.7/32"]}), 200),
         (json!({"ttl": "2h"}), 400),
         (json!({"ttl": "0"}), 400),
         (json!({"num_uses": 6}), 400),

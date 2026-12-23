@@ -7,6 +7,32 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Whoever writes a user, a role or a group of a login gives it policies that
+  their own token has. Others need `sudo` on `auth/token/create`, as a new token
+  does. That goes for the password of a user as well, for the `role_id` of an
+  approle, and for the keys of `jwt`, `oidc` and `kubernetes`, by the policies of
+  the roles there are. No login gives `root`: it is refused with 400.
+- Passwords of `userpass` are kept as Argon2id records (`cave_auth::passwords`).
+  A record from before is made anew at the next good sign-in. An empty password
+  and one of more than 1024 octets are refused, and 503 asks to come again when
+  too many are being checked.
+- A token ends `explicit_max_ttl` or `token_max_ttl` after it was made, however
+  often it is renewed; without one, after eight times its `ttl`; and after 32
+  days at the latest, as in OpenBao. One with a period is renewed by it. The
+  logins give their tokens `token_max_ttl` and the `period` of an approle.
+- A token ends with its parent, also when that ends by its time, and
+  `revoke-self` takes the children along. After `revoke-orphan` they go on
+  without a parent.
+- A secret id is destroyed through its own role only, is no wider than the role
+  allows in `ttl`, `num_uses` and `cidr_list`, and is not found any more when it
+  has ended.
+- A policy that this server cannot keep is refused when it is written:
+  `min_wrapping_ttl`, templates, `+*`, and settings it does not know. What was
+  stored before stays as it is.
+- A refusal is one line in the log at the level `debug`, with the path, the
+  policies and what was missing.
+- Users of `userpass` and roles of `approle` refuse settings that they do not
+  have, and take `policies` and `token_policies` alike.
 - Every route checks the token in `X-Vault-Token` and asks its policies about
   the path and the method, before anything else happens. Without a token there
   are `sys/init`, `sys/unseal`, `sys/health`, `sys/seal-status`,

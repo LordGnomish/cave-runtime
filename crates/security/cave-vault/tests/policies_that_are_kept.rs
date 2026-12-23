@@ -99,7 +99,8 @@ async fn the_log_says_why_a_request_was_refused() {
                    capabilities = ["read", "update", "create"]
                    denied_parameters = { "owner" = [] }
                  }
-                 path "sys/seal" { capabilities = ["update"] }"#;
+                 path "sys/seal" { capabilities = ["update"] }
+                 path "auth/*" { capabilities = ["update"] }"#;
     let token = vault.with_policy("reader", hcl).await;
     log.lines();
     for (method, path, body, expected) in [
@@ -122,8 +123,28 @@ async fn the_log_says_why_a_request_was_refused() {
             json!({"owner": "x"}),
             vec!["secret/a", "owner"],
         ),
+        (
+            "POST",
+            "auth/token/create",
+            json!({"policies": ["other"]}),
+            vec!["auth/token/create", "other"],
+        ),
+        (
+            "POST",
+            "auth/token/create",
+            json!({"period": "1h"}),
+            vec!["auth/token/create", "sudo"],
+        ),
+        (
+            "POST",
+            "auth/approle/role/a",
+            json!({"token_policies": ["other"]}),
+            vec!["auth/approle/role/a", "other"],
+        ),
     ] {
-        assert_eq!(vault.status(method, path, &token, body).await, 403);
+        let (status, answer) = vault.ask(method, path, &token, body).await;
+        assert_eq!(status, 403);
+        assert_eq!(answer["errors"], json!(["permission denied"]));
         let lines = log.lines();
         assert_eq!(lines.len(), 1, "{lines:?}");
         for word in expected {

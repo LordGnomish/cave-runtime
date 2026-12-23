@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
 
-fn extract_token(headers: &HeaderMap) -> VaultResult<String> {
+pub(super) fn extract_token(headers: &HeaderMap) -> VaultResult<String> {
     headers
         .get("x-vault-token")
         .and_then(|v| v.to_str().ok())
@@ -23,17 +23,19 @@ fn extract_token(headers: &HeaderMap) -> VaultResult<String> {
         .ok_or(VaultError::BadToken)
 }
 
-/// What `caller` may ask of a new token on `path`. Without `sudo` there it has the policies of `caller` or fewer, `caller` as its parent and
-/// an id of the server's choice; only a `root` token makes another one. The
-/// addresses that `caller` is bound to are those of the new token as well.
+/// What `caller` may ask of a new token on `path`. Without `sudo` there it has
+/// the policies of `caller` or fewer, `caller` as its parent and an id of the
+/// server's choice; only a `root` token makes another one. The addresses that
+/// `caller` is bound to are those of the new token as well.
 async fn within_the_rights_of(
     state: &VaultState,
     caller: &VaultToken,
     path: &str,
     mut params: CreateTokenParams,
 ) -> VaultResult<CreateTokenParams> {
+    let no = |reason: &str| Err(VaultError::NotAllowed(reason.to_owned()));
     if caller.num_uses > 0 {
-        return Err(VaultError::PermissionDenied);
+        return no("a token with a number of uses makes no tokens");
     }
     let holds = |name: &str| caller.policies.iter().any(|held| held == name);
     let has_sudo = {
@@ -42,14 +44,16 @@ async fn within_the_rights_of(
     };
     let asked = params.policies.as_deref().unwrap_or_default();
     if !holds("root") && asked.iter().any(|name| name == "root") {
-        return Err(VaultError::PermissionDenied);
+        return no("only a token with the policy `root` makes another one");
     }
     if !has_sudo {
-        let is_more = asked.iter().any(|name| !holds(name));
+        if let Some(more) = asked.iter().find(|name| !holds(name)) {
+            return no(&format!("the policy {more:?} takes that policy, or `sudo`"));
+        }
         let is_special =
             params.id.is_some() || params.no_parent == Some(true) || params.period.is_some();
-        if is_more || is_special {
-            return Err(VaultError::PermissionDenied);
+        if is_special {
+            return no("an id, a period or no parent takes `sudo`");
         }
         if !holds("default") {
             params.no_default_policy = Some(true);
@@ -57,7 +61,7 @@ async fn within_the_rights_of(
     }
     if !caller.bound_cidrs.is_empty() {
         match params.bound_cidrs {
-            Some(_) if !has_sudo => return Err(VaultError::PermissionDenied),
+            Some(_) if !has_sudo => return no("other bound_cidrs take `sudo`"),
             Some(_) => {}
             None => params.bound_cidrs = Some(caller.bound_cidrs.clone()),
         }
@@ -170,7 +174,7 @@ pub async fn renew_token(
         .increment
         .as_deref()
         .map(crate::token::parse_duration)
-        .unwrap_or(3600);
+        .unwrap_or(0);
     let mut ts = state.token_store.write().await;
     let token = ts.renew(&target, increment)?;
     Ok(VaultResponse::new().with_auth(token.to_auth_info()))
@@ -186,7 +190,7 @@ pub async fn renew_self(
         .increment
         .as_deref()
         .map(crate::token::parse_duration)
-        .unwrap_or(3600);
+        .unwrap_or(0);
     let mut ts = state.token_store.write().await;
     let token = ts.renew(&token_str, increment)?;
     Ok(VaultResponse::new().with_auth(token.to_auth_info()))
@@ -217,7 +221,7 @@ pub async fn revoke_self(
 ) -> Result<VaultResponse, VaultError> {
     let token_str = extract_token(&headers)?;
     let mut ts = state.token_store.write().await;
-    ts.revoke(&token_str);
+    ts.revoke_tree(&token_str);
     Ok(VaultResponse::new())
 }
 
