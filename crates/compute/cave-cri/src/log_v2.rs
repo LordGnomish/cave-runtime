@@ -1415,9 +1415,15 @@ mod tests {
     }
 
     /// Make a device that no driver looks after. Only root can.
+    #[cfg(target_os = "linux")]
     fn some_device(path: &Path) -> bool {
         use nix::sys::stat::{makedev, mknod, Mode, SFlag};
         mknod(path, SFlag::S_IFCHR, Mode::S_IRWXU, makedev(250, 99)).is_ok()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn some_device(_path: &Path) -> bool {
+        false
     }
 
     /// A container can have the folder of its log. What it puts there in the

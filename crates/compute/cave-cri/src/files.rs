@@ -7,6 +7,8 @@
 //! it is open, so the kernel gets the rules together with the path, and
 //! what follows is done with the descriptor.
 
+use rustix::fs::FileType;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -18,10 +20,9 @@ pub(crate) use on_linux::{open_ordinary, open_ordinary_below, Folder};
 mod on_linux {
     use super::*;
     use rustix::fs::{
-        fsetxattr, futimens, makedev, mknodat, openat2, statat, AtFlags, FileType, Mode, OFlags,
+        fsetxattr, futimens, makedev, mknodat, openat2, statat, AtFlags, Mode, OFlags,
         ResolveFlags, Timespec, Timestamps, XattrFlags, CWD,
     };
-    use std::ffi::OsStr;
     use std::os::fd::{AsRawFd, OwnedFd};
 
     /// Open the ordinary file `path`, with `options`. Nothing else is
@@ -157,6 +158,40 @@ pub(crate) fn open_ordinary(path: &Path, options: &std::fs::OpenOptions) -> io::
         return Err(io::Error::other("it is no ordinary file"));
     }
     Ok(file)
+}
+
+/// Layers are unpacked in the form of overlayfs, which only Linux has: here
+/// no folder is opened, so nothing else has to be done.
+#[cfg(not(target_os = "linux"))]
+pub(crate) enum Folder {}
+
+#[cfg(not(target_os = "linux"))]
+impl Folder {
+    pub(crate) fn open(_path: &Path) -> io::Result<Self> {
+        Err(io::Error::other(
+            "layers are unpacked for overlayfs, which needs Linux",
+        ))
+    }
+
+    pub(crate) fn below(&self, _name: &Path) -> io::Result<Self> {
+        match *self {}
+    }
+
+    pub(crate) fn kind_of(&self, _name: &OsStr) -> io::Result<Option<FileType>> {
+        match *self {}
+    }
+
+    pub(crate) fn make_whiteout(&self, _name: &OsStr) -> io::Result<()> {
+        match *self {}
+    }
+
+    pub(crate) fn set_attribute(&self, _name: &str, _value: &[u8]) -> io::Result<()> {
+        match *self {}
+    }
+
+    pub(crate) fn set_time(&self, _seconds: u64) -> io::Result<()> {
+        match *self {}
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
