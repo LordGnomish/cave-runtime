@@ -214,6 +214,66 @@ async fn a_container_has_the_user_and_the_rights_it_is_given() {
     assert!(why.to_string().contains("root"), "{why}");
 }
 
+/// A pod and an image can say who a container runs as with a number. It is
+/// the number the kernel gets, whoever has it as a name in the image.
+#[tokio::test]
+async fn a_number_is_a_user_and_not_a_name() {
+    let Some(world) = World::new("a_number_is_a_user_and_not_a_name").await else {
+        return;
+    };
+    let engine = world.engine();
+    let files = || {
+        let passwd = b"root:x:0:0::/:/bin/sh\n1000:x:0:0::/:/bin/sh\n";
+        let group = b"root:x:0:\n2000:x:0:\n";
+        Layer::new()
+            .file("etc/passwd", passwd)
+            .file("etc/group", group)
+    };
+    let image = world.image(shell_config(), vec![files()]).await;
+    let mut config = shell_config();
+    config["User"] = json!("1000:2000");
+    let with_user = world.image(config, vec![files()]).await;
+
+    let mut request = world.request("id -u; id -g");
+    request.security.run_as_user = Some(1000);
+    assert_eq!(world.output(request, &image).await, ["1000", "0"]);
+    let request = world.request("id -u; id -g");
+    assert_eq!(world.output(request, &with_user).await, ["1000", "2000"]);
+
+    let id = world.start(world.request("exec sleep 1000"), &image).await;
+    let mut request = exec(&["sh", "-c", "id -u; id -g"]);
+    request.user = Some("1000:2000".into());
+    let result = engine.exec(id, &request).await.unwrap();
+    assert_eq!(result.stdout, "1000\n2000\n");
+}
+
+/// Names are looked up in files of the image. What is no ordinary file there
+/// is not even opened, because opening a device can do something.
+#[tokio::test]
+async fn a_device_in_the_place_of_a_file_of_the_image_is_not_opened() {
+    let name = "a_device_in_the_place_of_a_file_of_the_image_is_not_opened";
+    let Some(world) = World::new(name).await else {
+        return;
+    };
+    // Nothing on this computer has the number: opening it would say so.
+    let device = Layer::new().entry(
+        "etc/passwd",
+        tar::EntryType::Char,
+        0o644,
+        (0, 0),
+        b"",
+        Some("250:99"),
+        &[],
+    );
+    let image = world.image(shell_config(), vec![device]).await;
+    let mut request = world.request("id");
+    request.spec.user = Some("web".into());
+
+    let why = world.engine().create(request, &image).await.unwrap_err();
+
+    assert!(why.to_string().contains("ordinary file"), "{why}");
+}
+
 #[tokio::test]
 async fn a_container_gets_its_mounts() {
     let Some(world) = World::new("a_container_gets_its_mounts").await else {

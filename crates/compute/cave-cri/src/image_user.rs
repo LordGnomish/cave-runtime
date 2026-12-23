@@ -237,9 +237,10 @@ mod tests {
             // Not in the files: a number can stand for itself.
             ("4242", (4242, 0, vec![0])),
             ("4242:4343", (4242, 4343, vec![4343])),
-            // A name of digits is a name before it is a number.
-            ("1234", (4321, 44, vec![44])),
-            ("app:2000", (1000, 70, vec![70, 10, 60])),
+            // A number is a number, also if somebody has it as a name.
+            ("1234", (1234, 0, vec![0])),
+            ("1234:2000", (1234, 2000, vec![2000])),
+            ("app:2000", (1000, 2000, vec![2000, 10, 60])),
         ] {
             assert_eq!(ids(root, user), expected, "{user:?}");
         }
@@ -278,6 +279,20 @@ mod tests {
                 Err(e) => assert!(e.to_string().contains(named), "{user:?}: {e}"),
                 Ok(found) => panic!("{user:?} was taken for {found:?}"),
             }
+        }
+    }
+
+    /// The pod gives a number, so it is never looked up as a name.
+    #[test]
+    fn the_user_of_a_pod_is_a_number() {
+        let root = image();
+        let security = SecurityContext {
+            run_as_user: Some(1234),
+            ..Default::default()
+        };
+        for user in [None, Some("app"), Some("root:root")] {
+            let found = resolve(root.path(), user, &security).unwrap();
+            assert_eq!((found.uid, found.gid), (1234, 0), "{user:?}");
         }
     }
 
