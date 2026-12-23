@@ -10,6 +10,7 @@ mod files;
 mod nodes;
 mod peers;
 mod rights;
+mod tokens;
 mod who;
 
 use crate::cluster::init;
