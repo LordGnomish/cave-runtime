@@ -15,6 +15,7 @@ use cave_auth::local_token::{self, LocalToken};
 use cave_auth::signing_key;
 use cave_core::config::ServerConfig;
 use clap::{Parser, Subcommand};
+use cluster_runtime::ClusterRuntime;
 use futures::future::join_all;
 use socket2::SockRef;
 use std::convert::Infallible;
@@ -28,7 +29,13 @@ use tower_http::trace::TraceLayer;
 use tracing::info;
 
 mod cluster;
+mod cluster_access;
+mod cluster_defaults;
+mod cluster_files;
 mod cluster_runtime;
+#[cfg(test)]
+mod cluster_tests;
+mod cluster_tls;
 mod portal;
 mod raft_apply;
 mod raft_command;
@@ -510,30 +517,26 @@ async fn main() -> anyhow::Result<()> {
         .layer(CompressionLayer::new())
         .layer(CorsLayer::permissive());
 
-    // Production-mode cluster runtime: if cluster.json exists, spawn dedicated
-    // TLS listeners for cave-etcd (2379) and cave-apiserver (6443).
-    let mut cluster = None;
-    let cluster_handles = match cluster_runtime::ClusterRuntime::load(cli.data_dir.as_deref()).await
-    {
-        Ok(Some(rt)) => {
+    // If the data dir is one of a cluster, the ports of the cluster open:
+    // 2379 for etcd and 6443 for the apiserver, with TLS. One that cannot open
+    // them as they should be ends the program and says why: there is no way to
+    // go on without the check who is there.
+    let cluster = ClusterRuntime::load(cli.data_dir.as_deref())
+        .await
+        .context("the cluster does not start")?;
+    match &cluster {
+        Some(cluster) => {
             info!(
-                cluster = %rt.manifest.cluster_name,
-                data_dir = %rt.data_dir.display(),
+                cluster = %cluster.manifest.cluster_name,
+                data_dir = %cluster.data_dir.display(),
                 "production-mode cluster detected — starting dedicated TLS listeners"
             );
-            cluster = Some(rt.clone());
-            rt.spawn_listeners().await.ok()
+            let ports = cluster.clone().open_ports().await;
+            let ports = ports.context("the cluster does not start")?;
+            info!(apiserver = %ports.apiserver, etcd = %ports.etcd, "the ports of the cluster are open");
         }
-        Ok(None) => {
-            info!("no cluster.json found — development mode (unified listener only)");
-            None
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "failed to load cluster.json — falling back to development mode");
-            None
-        }
-    };
-    let _ = cluster_handles; // handles run for the lifetime of the process
+        None => info!("no cluster.json found — development mode (unified listener only)"),
+    }
 
     // `cavectl` asks this port when it is not told another.
     let port = cli.port.unwrap_or_else(|| ServerConfig::default().port);
