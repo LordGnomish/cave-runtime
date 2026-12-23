@@ -7,7 +7,7 @@
 # The Rust here is a current stable one, which the crates in Cargo.lock need.
 # `rust-version` in Cargo.toml is another thing: what our own code may use.
 
-FROM rust:1.97-alpine AS base
+FROM rust:1.100-alpine AS base
 # protoc for etcd-client; the rest for OpenSSL, which is linked into the program.
 RUN apk add --no-cache mimalloc2 musl-dev openssl-dev openssl-libs-static pkgconf protobuf-dev protoc
 WORKDIR /build
