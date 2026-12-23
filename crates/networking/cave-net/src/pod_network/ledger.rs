@@ -105,7 +105,7 @@ impl Ledger {
             .mode(0o600)
             .open(&lock_path)
             .map_err(NetworkError::io(format!("open {}", lock_path.display())))?;
-        flock(&lock, FlockOperation::NonBlockingLockExclusive).map_err(|e| {
+        lock_soon(&lock).map_err(|e| {
             if e == rustix::io::Errno::WOULDBLOCK {
                 NetworkError::FolderInUse(dir.into())
             } else {
@@ -263,6 +263,20 @@ impl Contents {
         }
         Ok(addresses)
     }
+}
+
+/// Tries for a moment: a process that was just killed may have been starting a
+/// program, which holds a copy of the lock until it runs.
+fn lock_soon(file: &File) -> rustix::io::Result<()> {
+    for _ in 0..50 {
+        match flock(file, FlockOperation::NonBlockingLockExclusive) {
+            Err(rustix::io::Errno::WOULDBLOCK) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
+    flock(file, FlockOperation::NonBlockingLockExclusive)
 }
 
 fn read(path: &Path) -> Result<Contents> {
