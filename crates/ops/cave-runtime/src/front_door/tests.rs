@@ -612,6 +612,11 @@ async fn a_token_for_one_repository_is_for_no_other() {
     let refused = send(&app, "POST", mount, &headers).await;
     let challenge = header(&refused, "www-authenticate");
     assert!(challenge.contains(r#"scope="repository:a/b:push repository:c/d:pull""#));
+    // The handler takes the last one, and so does the door.
+    let twice = "/v2/a/b/blobs/uploads/?mount=sha256:1&from=a/b&from=c/d";
+    let refused = send(&app, "POST", twice, &headers).await;
+    let challenge = header(&refused, "www-authenticate");
+    assert!(challenge.contains("repository:c/d:pull"), "{challenge}");
     assert!(challenge.contains(r#"error="insufficient_scope""#));
 }
 
