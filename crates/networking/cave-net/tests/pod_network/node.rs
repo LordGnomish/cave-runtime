@@ -50,7 +50,7 @@ macro_rules! node_tests {
             #[test]
             fn on_a_node() {
                 crate::node::on_a_node(
-                    concat!(stringify!($name), "::on_a_node"),
+                    concat!(module_path!(), "::on_a_node"),
                     crate::node::Family::V4,
                     |node, runtime| runtime.block_on(super::$name(node)),
                 );
@@ -62,7 +62,7 @@ macro_rules! node_tests {
             #[test]
             fn ipv4() {
                 crate::node::on_a_node(
-                    concat!(stringify!($name), "::ipv4"),
+                    concat!(module_path!(), "::ipv4"),
                     crate::node::Family::V4,
                     |node, runtime| runtime.block_on(super::$name(node, crate::node::Family::V4)),
                 );
@@ -71,7 +71,7 @@ macro_rules! node_tests {
             #[test]
             fn ipv6() {
                 crate::node::on_a_node(
-                    concat!(stringify!($name), "::ipv6"),
+                    concat!(module_path!(), "::ipv6"),
                     crate::node::Family::V6,
                     |node, runtime| runtime.block_on(super::$name(node, crate::node::Family::V6)),
                 );
@@ -95,6 +95,8 @@ pub fn on_a_node(
     family: Family,
     body: impl FnOnce(&Node, &tokio::runtime::Runtime),
 ) {
+    // The name the test harness knows has no name of the program in it.
+    let test = test.split_once("::").map_or(test, |(_, name)| name);
     if std::env::var_os(ON_NODE).is_some() {
         let node = Node::new();
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -200,7 +202,11 @@ pub fn config(data_dir: &Path) -> NodeNetworkConfig {
     if has_ipv6() {
         ranges.push("fd77::/64".parse().unwrap());
     }
-    NodeNetworkConfig::new(data_dir, ranges)
+    let mut config = NodeNetworkConfig::new(data_dir, ranges);
+    // The machine under the test may have plugins of its own.
+    config.cni_conf_dir = data_dir.join("net.d");
+    config.cni_bin_dirs = vec![data_dir.join("bin")];
+    config
 }
 
 /// Starts one test function as a program of its own on the same node.

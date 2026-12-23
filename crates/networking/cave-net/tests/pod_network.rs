@@ -11,6 +11,8 @@
 
 #![cfg(target_os = "linux")]
 
+#[path = "pod_network/cni.rs"]
+mod cni;
 #[path = "pod_network/node.rs"]
 mod node;
 
