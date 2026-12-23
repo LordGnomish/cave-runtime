@@ -3,7 +3,6 @@
 use crate::VaultState;
 use crate::error::{VaultError, VaultResult};
 use crate::response::VaultResponse;
-use crate::token::CreateTokenParams;
 use axum::{
     Router,
     extract::{Json, Path, State},
@@ -149,42 +148,17 @@ pub struct LoginRequest {
     pub name: Option<String>, // role name hint
 }
 
-/// TLS cert login. In production, the client cert would be extracted from the TLS layer.
-/// Here we accept a role name and issue a token for the matching role (mock).
+/// Refused: a certificate is shown in the TLS handshake, and the server does
+/// not see the one of the client. Roles are stored for when it does.
 pub async fn login(
-    State(state): State<Arc<VaultState>>,
-    Json(body): Json<LoginRequest>,
+    State(_state): State<Arc<VaultState>>,
+    Json(_body): Json<LoginRequest>,
 ) -> Result<VaultResponse, VaultError> {
-    let store = state.cert_store.read().await;
-
-    let role = if let Some(ref name) = body.name {
-        store
-            .roles
-            .get(name)
-            .ok_or_else(|| VaultError::RoleNotFound(name.clone()))?
-            .clone()
-    } else {
-        // Pick the first available role
-        store
-            .roles
-            .values()
-            .next()
-            .cloned()
-            .ok_or_else(|| VaultError::Auth("no cert roles configured".into()))?
-    };
-    drop(store);
-
-    let params = CreateTokenParams {
-        policies: Some(role.token_policies.clone()),
-        ttl: Some(format!("{}s", role.token_ttl)),
-        renewable: Some(true),
-        no_parent: Some(true),
-        display_name: Some(format!("cert-{}", role.display_name)),
-        ..Default::default()
-    };
-    let mut ts = state.token_store.write().await;
-    let token = ts.create(&params, None)?;
-    Ok(VaultResponse::new().with_auth(token.to_auth_info()))
+    Err(VaultError::InvalidRequest(
+        "certificate logins are not available: this server does not see the certificate of the \
+         client"
+            .into(),
+    ))
 }
 
 pub fn router(state: Arc<VaultState>) -> Router {

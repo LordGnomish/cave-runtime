@@ -70,7 +70,7 @@ pub struct GatewayState {
 impl GatewayState {
     pub fn new() -> Arc<Self> {
         let store = GatewayStore::new();
-        let plugins = PluginChain::new();
+        let plugins = PluginChain::new(store.clone());
         let proxy = ProxyEngine::new(store.clone(), plugins.clone());
         let tls_resolver = tls::SniCertResolver::new();
         let acme_challenges = Arc::new(tls::AcmeChallengeStore::default());

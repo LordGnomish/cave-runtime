@@ -44,9 +44,7 @@ impl KvStore {
     fn restore_event(&self, event_type: EventType, kv: KeyValue) {
         let revision = kv.mod_revision;
         self.index_push(&kv.key, revision);
-        if let Ok(mut history) = self.history.write() {
-            history.insert(revision, (kv.key.clone(), event_type, kv));
-        }
+        self.remember(revision, event_type, &kv);
         self.continue_after(revision);
     }
 

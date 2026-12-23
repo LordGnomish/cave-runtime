@@ -424,6 +424,7 @@ mod tests {
             sub: "admin@platform.cave".into(),
             email: "admin@platform.cave".into(),
             roles: vec!["platform_admin".into()],
+            tenant_id: None,
             exp: 4102444800,
         };
         router().layer(axum::Extension(claims))

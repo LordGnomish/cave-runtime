@@ -12,12 +12,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use tempfile::TempDir;
 
-/// A token that `key` signs.
+/// A token for somebody who reads, that `key` signs.
 fn token(key: &str) -> String {
     let claims = JwtClaims {
         sub: "someone".into(),
         email: "someone@example.com".into(),
-        roles: vec![],
+        roles: vec!["viewer".into()],
+        tenant_id: None,
         exp: (chrono::Utc::now().timestamp() + 600) as usize,
     };
     let key = EncodingKey::from_secret(key.as_bytes());
@@ -168,7 +169,7 @@ fn given_out(server: &Server) -> [String; 2] {
         "POST",
         "/api/auth/token",
         "Content-Type: application/json\r\n",
-        r#"{"sub":"someone","email":"someone@example.com","roles":[]}"#,
+        r#"{"sub":"someone","email":"someone@example.com","roles":["viewer"]}"#,
     );
     assert_eq!(status, 201, "{answer}");
     let (_, rest) = answer.split_once(r#""token":""#).unwrap();

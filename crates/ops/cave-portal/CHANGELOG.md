@@ -7,6 +7,13 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **The pages take from the session who they are for.** A handler that takes a
+  `Session` runs only for somebody who is signed in as the administrator of the
+  platform or of a tenant, and answers 401 or 403 to everybody else. The
+  administrator of a tenant gets the tenant of the token. `tenant_id` in the
+  address is which tenant the administrator of the platform looks at; it can be
+  left out, and one that is not a name of a tenant gets 400.
+  `extract_ctx_from_query` and `AdminQuery` are gone.
 - **`/admin/compliance` has its crates again.** Every lookup went to
   `crates/<crate>`, so the matrix was empty and every detail page an error since
   the crates sit in area folders. The folder of a crate comes from

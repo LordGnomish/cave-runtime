@@ -7,6 +7,39 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **Every route on port 8080 is for somebody.** `src/front_door/table.rs` says
+  for whom: everybody, whoever is signed in, whoever reads or writes, the
+  administrator of a tenant, or the administrator of the platform, who is also
+  the one for a route that is not in the table. `tests/fixtures/routes.txt` has
+  all of them. Before, this was up to a list in `main.rs` and to each module.
+  What a person has to change:
+  - A token needs a role: `viewer` or `platform_viewer` reads, `developer` or
+    `module_admin` reads and writes in the modules, `platform_admin` does
+    everything, `auditor` reads logs, findings and incidents. The names may
+    have a hyphen instead of the underscore. Etcd, the state of the cluster,
+    pipelines, and whatever gives rights or has secrets are for
+    `platform_admin`. A role that is not enough gets 403.
+  - `tenant_admin`, `tenant_developer` and `tenant_viewer` need the tenant in
+    the token, `tenant_id`. They are for the pages of the portal (the first
+    one), the logs and the traces, and the server chooses the tenant there,
+    whatever `X-Scope-OrgID` says.
+  - Logs and traces need a token to be written and to be read, and so do the
+    pages and figures of the portal except the first page, the sign-in, the
+    health and the parity. A program that knows only a name and a password
+    sends the token as the password (`Authorization: Basic`).
+  - `docker login 127.0.0.1:8080` takes any name and a token as the password,
+    in developer mode also a user of the sign-in page. It lasts for twelve
+    hours. `push` needs a role that writes, `pull` one that reads.
+  - `CAVE_WEBHOOK_SECRET` is the secret of the webhooks of the deployments and
+    the pipelines: a request with a good `X-Hub-Signature-256` or
+    `X-Gitlab-Token` needs no token.
+  - A page of another origin gets an answer, and may change something, only if
+    `CAVE_ALLOWED_ORIGINS` names its origin (`https://portal.example.com`, with
+    commas between several). Whoever opens the portal by a name instead of an
+    IP address or `localhost`, or through a proxy, has to name that origin too.
+  - Every answer has a content security policy, `X-Content-Type-Options`,
+    `X-Frame-Options` and `Referrer-Policy`. No other page can show the portal
+    in a frame, and HTML from a module or from the object store runs nothing.
 - The ports of a cluster know who is there, and what they may do. A cluster
   that exists goes on with its folder and its `admin.kubeconfig`; what its
   operator has to know is in `docs/runbook/04-kubernetes-infrastructure.md`,
