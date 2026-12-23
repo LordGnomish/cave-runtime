@@ -410,6 +410,29 @@ async fn a_sign_in_needs_the_right_name_and_password() {
     ok(server.sign_in("foo", "bar").await);
 }
 
+/// The time does not tell either whether there is such a user.
+#[tokio::test]
+async fn a_sign_in_takes_its_time_for_a_name_that_is_not_there() {
+    let server = Server::guarded().await;
+    let median = |name: &str| {
+        let request = crate::models::AuthenticateRequest {
+            name: name.into(),
+            password: "wrong".into(),
+        };
+        let mut times: Vec<_> = (0..21)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                assert!(server.0.authenticate(&request).is_err());
+                start.elapsed()
+            })
+            .collect();
+        times.sort();
+        times[10]
+    };
+    // Without the hashing it would be a hundredth.
+    assert!(median("nobody") * 5 > median("foo"));
+}
+
 /// bcrypt reads 72 bytes; Go's refuses to hash a password that is longer.
 #[tokio::test]
 async fn a_password_is_not_cut_short() {
