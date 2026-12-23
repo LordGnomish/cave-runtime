@@ -6,7 +6,8 @@
 //! and sandboxed runs override the root by setting the `CAVE_ROOT_DIR`
 //! environment variable.
 
-use std::path::PathBuf;
+use crate::error::{CriError, CriResult};
+use std::path::{Path, PathBuf};
 
 const DEFAULT_ROOT: &str = "/var/lib/cave";
 const ENV_VAR: &str = "CAVE_ROOT_DIR";
@@ -40,6 +41,33 @@ pub fn image_cache_dir() -> PathBuf {
 /// Default checkpoint directory for a container: `<root>/checkpoints/<container_id>`.
 pub fn checkpoint_dir(container_id: &str) -> PathBuf {
     root().join("checkpoints").join(container_id)
+}
+
+/// Make sure that `path` is a folder that nobody but its owner, who is the
+/// user this program runs as, can look into. Folders above it that are
+/// missing are created the same way.
+pub(crate) fn private_dir(path: &Path) -> CriResult<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let refuse = |why: String| Err(CriError::Runtime(format!("{}: {why}", path.display())));
+    if let Err(e) = std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+    {
+        return refuse(format!("cannot be created: {e}"));
+    }
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
+        return refuse("is no folder".into());
+    }
+    let user = nix::unistd::geteuid().as_raw();
+    if meta.uid() != user {
+        return refuse(format!("belongs to the user {}, not {user}", meta.uid()));
+    }
+    if meta.mode() & 0o077 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -140,6 +168,27 @@ pub(crate) mod tests {
             assert!(p.ends_with("ckpt-id-1"));
             assert!(p.to_string_lossy().contains("checkpoints"));
         });
+    }
+
+    #[test]
+    fn a_private_dir_is_for_its_owner_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let new = dir.path().join("a/b");
+        private_dir(&new).unwrap();
+        assert_eq!((mode(&dir.path().join("a")), mode(&new)), (0o700, 0o700));
+
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+        private_dir(&new).unwrap();
+        assert_eq!(mode(&new), 0o700, "one that was there is closed");
+
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"").unwrap();
+        assert!(private_dir(&file).is_err());
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&new, &link).unwrap();
+        assert!(private_dir(&link).is_err(), "a link leads elsewhere");
     }
 
     #[test]

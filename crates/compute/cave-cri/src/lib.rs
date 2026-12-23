@@ -71,6 +71,7 @@ pub mod diff;
 pub mod error;
 pub mod health;
 pub mod introspection;
+pub mod layers;
 pub mod leases;
 pub mod log_v2;
 pub mod logs;

@@ -1,95 +1,121 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! Root filesystem assembly from OCI image layers using overlayfs.
+//!
+//! The layers of an image are unpacked once ([`crate::layers`]) in the form
+//! overlayfs understands, and a container gets a mount that shows them with
+//! a folder of its own on top.
 
 use crate::containment;
+use crate::content::digest::Digest;
+use crate::content::writer::Hasher;
 use crate::error::{error_chain, CriError, CriResult};
+use crate::layers::{LayerStore, UnpackedLayer};
 use crate::models::OciImage;
-use crate::paths;
-use std::path::{Path, PathBuf};
+use crate::paths::private_dir;
+use std::ffi::OsString;
+use std::fs::Permissions;
+use std::io::{BufRead, Read};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 
-/// Assemble a rootfs from OCI image layers.
+/// One layer may have this many bytes when it is unpacked. The compressed
+/// size says little: the same byte again and again needs next to nothing.
+const MAX_UNPACKED_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+
+/// Assemble the root file system of a container in `container_dir`, a
+/// folder for this container alone, and return where it is.
 ///
-/// Uses overlayfs to stack layers (lower=layer1:layer2:..., upper=writable, work=workdir).
-/// If no layer was extracted there is nothing to stack and nothing is
-/// mounted: the returned `merged` directory is then a plain, empty directory.
-pub fn assemble_rootfs(image: &OciImage, container_id: &str) -> CriResult<PathBuf> {
-    let container_dir = paths::container_dir(container_id);
-    let rootfs = container_dir.join("rootfs");
-    let upper = container_dir.join("upper");
-    let work = container_dir.join("work");
-    let merged = container_dir.join("merged");
-
-    // Create directories
-    for dir in [&rootfs, &upper, &work, &merged] {
+/// `merged` shows the layers of the image, `upper` gets what the container
+/// changes, `work` belongs to overlayfs. An image without layers has
+/// nothing to stack and nothing is mounted: `merged` is then a plain, empty
+/// directory. [`cleanup_rootfs`] takes all of it away again.
+pub fn assemble_rootfs(
+    image: &OciImage,
+    layers: &LayerStore,
+    container_dir: &Path,
+) -> CriResult<PathBuf> {
+    let unpacked = layers.prepare(image)?;
+    private_dir(container_dir)?;
+    let [upper, work, merged] = ["upper", "work", "merged"].map(|name| container_dir.join(name));
+    for dir in [&upper, &work, &merged] {
         std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::set_permissions(dir, Permissions::from_mode(0o755)))
             .map_err(|e| CriError::Rootfs(format!("failed to create {}: {}", dir.display(), e)))?;
     }
 
-    // Extract layers into rootfs
-    for (i, layer) in image.layers.iter().enumerate() {
-        if let Some(ref local_path) = layer.local_path {
-            let layer_dir = container_dir.join(format!("layer_{}", i));
-            std::fs::create_dir_all(&layer_dir)
-                .map_err(|e| CriError::Rootfs(format!("failed to create layer dir: {}", e)))?;
-            extract_layer(local_path, &layer_dir)?;
-        }
-    }
-
-    // On Linux: mount overlayfs
-    #[cfg(target_os = "linux")]
-    {
-        let lower_dirs = overlay_lower_dirs(image, &container_dir);
-        if lower_dirs.is_empty() {
-            // overlayfs needs at least one lower directory (mount(2) fails
-            // with EINVAL otherwise). With no extracted layer there is
-            // nothing to stack: the empty `merged` directory is the rootfs.
-            tracing::debug!(
-                "no extracted layers for {} — rootfs is a plain directory",
-                container_id
-            );
-        } else {
-            let opts = overlay_options(&lower_dirs, &upper, &work);
-            nix::mount::mount(
-                Some("overlay"),
-                &merged,
-                Some("overlay"),
-                nix::mount::MsFlags::empty(),
-                Some(opts.as_str()),
-            )
-            .map_err(|e| CriError::Rootfs(format!("overlayfs mount failed: {}", e)))?;
-        }
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        tracing::warn!("overlayfs not available on this OS — using flat copy for rootfs");
-        // On non-Linux, just use the last extracted layer as rootfs
-    }
-
+    let lower = overlay_lower_dirs(&unpacked);
+    let Some(top) = lower.first() else {
+        return Ok(merged);
+    };
+    // The top folder of an overlay has the owner and mode of the upper one.
+    let top = std::fs::metadata(top)?;
+    std::os::unix::fs::chown(&upper, Some(top.uid()), Some(top.gid()))?;
+    std::fs::set_permissions(&upper, Permissions::from_mode(top.mode() & 0o7777))?;
+    mount_overlay(&overlay_options(&lower, &upper, &work), &upper, &merged)?;
     Ok(merged)
 }
 
-/// The lower directories for the overlay mount: the directory of every layer
-/// that was extracted (a layer without a local blob is skipped by
-/// `assemble_rootfs` and has no directory), topmost layer first. overlayfs
-/// stacks `lowerdir=a:b:c` with `a` on top, image layers are listed base
-/// first.
 #[cfg(target_os = "linux")]
-fn overlay_lower_dirs(image: &OciImage, container_dir: &Path) -> Vec<PathBuf> {
-    image
-        .layers
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, layer)| layer.local_path.is_some())
-        .map(|(i, _)| container_dir.join(format!("layer_{}", i)))
-        .collect()
+fn mount_overlay(options: &str, upper: &Path, merged: &Path) -> CriResult<()> {
+    use nix::errno::Errno;
+    use nix::sys::statfs::{statfs, OVERLAYFS_SUPER_MAGIC};
+
+    // The kernel takes one page and cuts off the rest.
+    let page = 4096;
+    if options.len() >= page {
+        return Err(CriError::Rootfs(format!(
+            "the names of the layers take {} bytes, a mount has room for {page}: \
+             the image has too many layers for a state folder with a name this long",
+            options.len()
+        )));
+    }
+    nix::mount::mount(
+        Some("overlay"),
+        merged,
+        Some("overlay"),
+        nix::mount::MsFlags::empty(),
+        Some(options),
+    )
+    .map_err(|errno| {
+        let on_overlay =
+            statfs(upper).is_ok_and(|fs| fs.filesystem_type() == OVERLAYFS_SUPER_MAGIC);
+        let hint = match errno {
+            Errno::EPERM => ": mounting needs root",
+            Errno::ENODEV => ": this kernel has no overlayfs",
+            Errno::EINVAL if on_overlay => {
+                ": the state folder is on an overlayfs itself, which cannot hold another; \
+                 give it a volume of its own"
+            }
+            _ => "",
+        };
+        CriError::Rootfs(format!("overlayfs mount failed: {errno}{hint}"))
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mount_overlay(_options: &str, _upper: &Path, _merged: &Path) -> CriResult<()> {
+    Err(CriError::Rootfs("containers need Linux".into()))
+}
+
+/// The lower directories for the overlay mount, topmost layer first.
+/// overlayfs stacks `lowerdir=a:b:c` with `a` on top, image layers are
+/// listed base first. A layer that hides all others ends the list: at the
+/// top folder overlayfs shows every layer it gets.
+fn overlay_lower_dirs(layers: &[UnpackedLayer]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for layer in layers.iter().rev() {
+        dirs.push(layer.folder.clone());
+        if layer.hides_lower {
+            break;
+        }
+    }
+    dirs
 }
 
 /// The option string for mounting an overlay of `lower_dirs` (topmost
 /// first) with a writable `upper` layer and its `work` directory.
-#[cfg(target_os = "linux")]
 fn overlay_options(lower_dirs: &[PathBuf], upper: &Path, work: &Path) -> String {
     let lower: Vec<String> = lower_dirs
         .iter()
@@ -103,11 +129,149 @@ fn overlay_options(lower_dirs: &[PathBuf], upper: &Path, work: &Path) -> String 
     )
 }
 
-/// Extract a tar.gz layer into a directory, handling OCI whiteout files.
+/// What came out of a layer besides the files in its folder.
+#[derive(Debug, Default)]
+pub(crate) struct Unpacked {
+    /// Entries of lower layers that are deleted.
+    pub(crate) whiteouts: Vec<PathBuf>,
+    /// Folders of which nothing is left in lower layers.
+    pub(crate) opaque: Vec<PathBuf>,
+    /// Folders and their time of change, which every entry that is made in
+    /// them changes again.
+    folders: Vec<(PathBuf, u64)>,
+}
+
+/// Unpack a layer for overlayfs into the new folder `target`. `lower` are
+/// the layers below it, topmost first. The layer has to have the digest
+/// `diff_id` when it is uncompressed.
 ///
-/// Whiteout semantics (OCI spec §7.3.2):
+/// Files, folders, links, devices and fifos get the owner, the mode with
+/// setuid, setgid and sticky bit, the time and the extended attributes they
+/// have in the image, among them the capabilities of a file. This needs
+/// root. What the layer deletes from lower ones is marked the way overlayfs
+/// marks it (`Documentation/filesystems/overlayfs.rst`): a character device
+/// 0/0 for an entry, `trusted.overlay.opaque` for a folder.
+///
+/// Returns whether the layer hides everything below it.
+pub(crate) fn unpack_layer(
+    archive: &Path,
+    target: &Path,
+    lower: &[PathBuf],
+    diff_id: &Digest,
+) -> CriResult<bool> {
+    let mut archive = tar::Archive::new(MeasuredReader {
+        inner: open_layer(archive)?,
+        hasher: Hasher::new(diff_id.algorithm()),
+        read: 0,
+    });
+    let unpacked = unpack_members(&mut archive, target, lower, true)?;
+
+    // `tar` stops at the end of the archive. What follows is part of the
+    // digest, and an error of the decompression can still be in it.
+    let mut rest = archive.into_inner();
+    std::io::copy(&mut rest, &mut std::io::sink())
+        .map_err(|e| CriError::Rootfs(format!("layer read failed: {}", e)))?;
+    let actual = rest.hasher.finalize(diff_id.algorithm());
+    if actual != *diff_id {
+        return Err(CriError::Rootfs(format!(
+            "its content has the diff_id {actual}, the image says {diff_id}"
+        )));
+    }
+
+    mark_removals(&unpacked)?;
+    for (folder, time) in unpacked.folders.iter().rev() {
+        set_time(folder, *time)?;
+    }
+    let top = target.canonicalize()?;
+    Ok(unpacked.opaque.contains(&top))
+}
+
+/// Mark what a layer deletes so that overlayfs sees it. The layer's own
+/// entries count more than its whiteouts, in whatever order they came.
+fn mark_removals(unpacked: &Unpacked) -> CriResult<()> {
+    let failed = |path: &Path, e: std::io::Error| {
+        CriError::Rootfs(format!("{} cannot be marked: {e}", path.display()))
+    };
+    for path in &unpacked.whiteouts {
+        match std::fs::symlink_metadata(path) {
+            // Deleted and made again: the new folder has only its own content.
+            Ok(meta) if meta.is_dir() => mark_opaque(path).map_err(|e| failed(path, e))?,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                make_node(path, tar::EntryType::Char, 0, 0, 0).map_err(|e| failed(path, e))?
+            }
+            Err(e) => return Err(failed(path, e)),
+        }
+    }
+    for path in &unpacked.opaque {
+        mark_opaque(path).map_err(|e| failed(path, e))?;
+    }
+    Ok(())
+}
+
+const OPAQUE: &str = "trusted.overlay.opaque";
+
+fn mark_opaque(folder: &Path) -> std::io::Result<()> {
+    xattr::set(folder, OPAQUE, b"y")
+}
+
+fn is_opaque(folder: &Path) -> bool {
+    matches!(xattr::get(folder, OPAQUE), Ok(Some(value)) if value == b"y")
+}
+
+/// Open a layer blob. It is seen from its first bytes whether it is
+/// compressed; gzip and zstd both can consist of several pieces.
+fn open_layer(path: &Path) -> CriResult<Box<dyn Read>> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| CriError::Rootfs(format!("cannot open layer: {}", e)))?;
+    let mut reader = std::io::BufReader::with_capacity(128 * 1024, file);
+    let start = reader
+        .fill_buf()
+        .map_err(|e| CriError::Rootfs(format!("layer read failed: {}", e)))?;
+    if start.starts_with(&[0x1f, 0x8b]) {
+        Ok(Box::new(flate2::bufread::MultiGzDecoder::new(reader)))
+    } else if start.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        let decoder = zstd::stream::read::Decoder::with_buffer(reader)
+            .map_err(|e| CriError::Rootfs(format!("layer read failed: {}", e)))?;
+        Ok(Box::new(decoder))
+    } else {
+        Ok(Box::new(reader))
+    }
+}
+
+/// Reads a layer, takes its digest on the way, and stops at a limit.
+struct MeasuredReader<R> {
+    inner: R,
+    hasher: Hasher,
+    read: u64,
+}
+
+impl<R: Read> Read for MeasuredReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.hasher.update(&buf[..n]);
+        self.read += n as u64;
+        if self.read > MAX_UNPACKED_BYTES {
+            return Err(std::io::Error::other(format!(
+                "the layer has more than {MAX_UNPACKED_BYTES} bytes"
+            )));
+        }
+        Ok(n)
+    }
+}
+
+/// Unpack the members of a layer into a directory.
+///
+/// Whiteout semantics (image-spec, layer.md, "Whiteouts"):
 ///  - `.wh.<name>`        — delete file/dir `<name>` from lower layers
 ///  - `.wh..wh..opq`     — opaque whiteout: ignore all lower-layer contents for this dir
+///
+/// Both concern lower layers only, so they are returned and nothing in
+/// `target_dir` is deleted for them.
+///
+/// A folder that members are in without being one itself gets the owner and
+/// mode it has in the layers `lower` (topmost first). Owners are only kept
+/// with `keep_owner`, which needs root.
 ///
 /// # Containment
 ///
@@ -139,12 +303,16 @@ fn overlay_options(lower_dirs: &[PathBuf], upper: &Path, work: &Path) -> String 
 /// `crate::containment`, which `diff::walking_differ` uses as well. As in
 /// the `tar` crate, a process that changes `target_dir` while a layer is
 /// being extracted is not defended against.
-pub(crate) fn extract_layer(archive_path: &Path, target_dir: &Path) -> CriResult<()> {
-    let file = std::fs::File::open(archive_path)
-        .map_err(|e| CriError::Rootfs(format!("cannot open layer: {}", e)))?;
-
-    let decoder = flate2::read::GzDecoder::new(file);
-    let mut archive = tar::Archive::new(decoder);
+fn unpack_members<R: Read>(
+    archive: &mut tar::Archive<R>,
+    target_dir: &Path,
+    lower: &[PathBuf],
+    keep_owner: bool,
+) -> CriResult<Unpacked> {
+    archive.set_preserve_permissions(true);
+    archive.set_preserve_ownerships(keep_owner);
+    // Not every attribute in an archive is one of the image: see `attributes`.
+    archive.set_unpack_xattrs(false);
 
     // Every containment check below compares resolved paths with this one.
     let layer_root = std::fs::create_dir_all(target_dir)
@@ -157,7 +325,10 @@ pub(crate) fn extract_layer(archive_path: &Path, target_dir: &Path) -> CriResult
             ))
         })?;
     let layer_root = layer_root.as_path();
+    let top = lower.first().and_then(|dir| std::fs::metadata(dir).ok());
+    set_attributes(layer_root, top.as_ref(), keep_owner)?;
 
+    let mut unpacked = Unpacked::default();
     for entry in archive
         .entries()
         .map_err(|e| CriError::Rootfs(format!("layer read failed: {}", e)))?
@@ -170,67 +341,257 @@ pub(crate) fn extract_layer(archive_path: &Path, target_dir: &Path) -> CriResult
             .to_path_buf();
 
         containment::check_member_name(&entry_path).map_err(|why| rejected(&entry_path, why))?;
+        let kind = entry.header().entry_type();
+        let time = entry.header().mtime().unwrap_or(0);
 
-        let file_name = entry_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-
-        if file_name == ".wh..wh..opq" {
-            // Opaque whiteout: mark directory so overlay ignores lower layers
-            // In a real overlayfs setup the kernel handles this via trusted.overlay.opaque xattr.
-            // For our non-overlayfs fallback we mark it with a sentinel file.
-            if let Some(dir) = containment::whiteout_dir(layer_root, &entry_path, true)
-                .map_err(|why| rejected(&entry_path, why))?
-            {
-                // `create_new` does not follow a symlink that has the
-                // marker's name. As before, a marker that cannot be written
-                // is not an error.
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(dir.join(".wh..wh..opq"))
-                    .ok();
+        // The top folder itself: `./`.
+        let Some(file_name) = entry_path.file_name() else {
+            if kind.is_dir() {
+                set_owner_and_mode(layer_root, entry.header(), keep_owner)
+                    .map_err(|e| failed(&entry_path, e))?;
+                unpacked.folders.push((layer_root.to_path_buf(), time));
             }
             continue;
-        }
+        };
 
-        if let Some(whiteout_name) = file_name.strip_prefix(".wh.") {
-            // Whiteout: delete the named file/dir from this layer dir
-            containment::check_whiteout_name(whiteout_name)
-                .map_err(|why| rejected(&entry_path, why))?;
+        if file_name.as_bytes() == b".wh..wh..opq" {
+            // Opaque whiteout: nothing of this folder in lower layers is left.
+            create_parents(layer_root, &entry_path, lower, keep_owner)?;
             if let Some(dir) = containment::whiteout_dir(layer_root, &entry_path, false)
                 .map_err(|why| rejected(&entry_path, why))?
             {
-                // Removes the entry itself, not what a symlink of that name
-                // points to.
-                containment::remove_entry(&dir.join(whiteout_name));
+                unpacked.opaque.push(dir);
             }
             continue;
         }
 
-        // Anything else is unpacked below `layer_root`. `unpack_in` creates
-        // missing parent directories and refuses to follow a symlink out of
-        // `layer_root`, for the member as well as for a hard link's target.
-        match entry.unpack_in(layer_root) {
-            Ok(true) => {}
-            // `unpack_in` reports a member it skipped for its name this way.
-            Ok(false) => {
-                return Err(rejected(
-                    &entry_path,
-                    "it would be unpacked outside the layer directory",
-                ));
+        if let Some(whiteout_name) = file_name.as_bytes().strip_prefix(b".wh.") {
+            // Whiteout: the named file/dir is deleted from lower layers.
+            containment::check_whiteout_name(&String::from_utf8_lossy(whiteout_name))
+                .map_err(|why| rejected(&entry_path, why))?;
+            create_parents(layer_root, &entry_path, lower, keep_owner)?;
+            if let Some(dir) = containment::whiteout_dir(layer_root, &entry_path, false)
+                .map_err(|why| rejected(&entry_path, why))?
+            {
+                unpacked
+                    .whiteouts
+                    .push(dir.join(OsString::from_vec(whiteout_name.to_vec())));
             }
-            Err(e) => {
-                return Err(CriError::Rootfs(format!(
-                    "layer extraction failed for {:?}: {}",
-                    entry_path,
-                    error_chain(&e)
-                )));
+            continue;
+        }
+
+        create_parents(layer_root, &entry_path, lower, keep_owner)?;
+        let place = containment::member_dir(layer_root, &entry_path)
+            .map_err(|why| rejected(&entry_path, why))?
+            .path
+            .join(file_name);
+        // A later member replaces an earlier one of the same name. Only a
+        // folder stays a folder and keeps what is in it.
+        if let Ok(there) = std::fs::symlink_metadata(&place) {
+            if !(there.is_dir() && kind.is_dir()) {
+                containment::remove_entry(&place);
             }
+        }
+        let attributes = attributes(&mut entry).map_err(|e| failed(&entry_path, e))?;
+
+        // `tar` would write a device or fifo as a file.
+        if kind.is_fifo() || kind.is_character_special() || kind.is_block_special() {
+            make_special(&place, entry.header(), keep_owner)
+                .and_then(|()| set_time(&place, time))
+                .map_err(|e| failed(&entry_path, e))?;
+        } else {
+            // Anything else is unpacked below `layer_root`. `unpack_in`
+            // refuses to follow a symlink out of `layer_root`, for the
+            // member as well as for a hard link's target.
+            match entry.unpack_in(layer_root) {
+                Ok(true) => {}
+                // `unpack_in` reports a member it skipped for its name this way.
+                Ok(false) => {
+                    return Err(rejected(
+                        &entry_path,
+                        "it would be unpacked outside the layer directory",
+                    ));
+                }
+                Err(e) => return Err(failed(&entry_path, e)),
+            }
+        }
+        // After the owner, because a change of owner takes capabilities away.
+        if !kind.is_symlink() {
+            for (name, value) in attributes {
+                xattr::set(&place, &name, &value).map_err(|e| {
+                    let why = format!("the attribute {name:?} cannot be set: {e}");
+                    failed(&entry_path, std::io::Error::new(e.kind(), why))
+                })?;
+            }
+        }
+        if kind.is_dir() {
+            unpacked.folders.push((place, time));
         }
     }
 
+    Ok(unpacked)
+}
+
+/// Create the folders that `member` is in and that the layer does not have
+/// yet, with the owner and mode they have in the layers below.
+fn create_parents(
+    layer_root: &Path,
+    member: &Path,
+    lower: &[PathBuf],
+    keep_owner: bool,
+) -> CriResult<()> {
+    let dir = containment::member_dir(layer_root, member).map_err(|why| rejected(member, why))?;
+    if dir.exists {
+        return Ok(());
+    }
+    let mut missing: Vec<&Path> = dir
+        .path
+        .ancestors()
+        .take_while(|dir| dir.symlink_metadata().is_err())
+        .collect();
+    missing.reverse();
+    for folder in missing {
+        std::fs::create_dir(folder).map_err(|e| failed(member, e))?;
+        let name = folder.strip_prefix(layer_root).unwrap_or(Path::new(""));
+        set_attributes(folder, folder_below(lower, name).as_ref(), keep_owner)?;
+    }
+    Ok(())
+}
+
+/// The folder `name` as the layers `lower` (topmost first) show it, `None`
+/// if they show none. Links are not followed.
+fn folder_below(lower: &[PathBuf], name: &Path) -> Option<std::fs::Metadata> {
+    'layers: for layer in lower {
+        let mut path = layer.clone();
+        let mut hidden_below = false;
+        let mut found = None;
+        for part in name.components() {
+            let Component::Normal(part) = part else {
+                return None;
+            };
+            path.push(part);
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() => {
+                    hidden_below |= is_opaque(&path);
+                    found = Some(meta);
+                }
+                // Deleted here, or something else than a folder.
+                Ok(_) => return None,
+                Err(_) if hidden_below => return None,
+                Err(_) => continue 'layers,
+            }
+        }
+        return found;
+    }
+    None
+}
+
+/// Give `folder` the owner and mode of `like`, or those of an ordinary
+/// folder of root.
+fn set_attributes(
+    folder: &Path,
+    like: Option<&std::fs::Metadata>,
+    keep_owner: bool,
+) -> CriResult<()> {
+    let (mode, uid, gid) = like.map_or((0o755, 0, 0), |m| (m.mode() & 0o7777, m.uid(), m.gid()));
+    if keep_owner {
+        std::os::unix::fs::chown(folder, Some(uid), Some(gid))?;
+    }
+    std::fs::set_permissions(folder, Permissions::from_mode(mode))?;
+    Ok(())
+}
+
+/// The extended attributes of a member that belong to the image.
+///
+/// `trusted.*` is where overlayfs keeps its own notes, and the labels of
+/// security modules are those of the computer the image was made on. They
+/// are left out.
+fn attributes<R: Read>(entry: &mut tar::Entry<'_, R>) -> std::io::Result<Vec<(OsString, Vec<u8>)>> {
+    let mut kept = Vec::new();
+    let Some(extensions) = entry.pax_extensions()? else {
+        return Ok(kept);
+    };
+    for extension in extensions {
+        let extension = extension?;
+        let Some(name) = extension.key_bytes().strip_prefix(b"SCHILY.xattr.") else {
+            continue;
+        };
+        if name == b"security.capability"
+            || name.starts_with(b"user.")
+            || name.starts_with(b"system.posix_acl_")
+        {
+            kept.push((
+                OsString::from_vec(name.to_vec()),
+                extension.value_bytes().to_vec(),
+            ));
+        } else {
+            tracing::debug!(
+                "attribute {:?} of a layer is left out",
+                String::from_utf8_lossy(name)
+            );
+        }
+    }
+    Ok(kept)
+}
+
+/// Make the device or fifo that `header` describes.
+fn make_special(path: &Path, header: &tar::Header, keep_owner: bool) -> std::io::Result<()> {
+    let kind = header.entry_type();
+    let (major, minor) = if kind.is_fifo() {
+        (0, 0)
+    } else {
+        (
+            header.device_major()?.unwrap_or(0),
+            header.device_minor()?.unwrap_or(0),
+        )
+    };
+    make_node(path, kind, major, minor, 0o600)?;
+    set_owner_and_mode(path, header, keep_owner)
+}
+
+#[cfg(target_os = "linux")]
+fn make_node(
+    path: &Path,
+    kind: tar::EntryType,
+    major: u32,
+    minor: u32,
+    mode: u32,
+) -> std::io::Result<()> {
+    use nix::sys::stat::{makedev, mknod, Mode, SFlag};
+    let kind = match kind {
+        tar::EntryType::Char => SFlag::S_IFCHR,
+        tar::EntryType::Block => SFlag::S_IFBLK,
+        _ => SFlag::S_IFIFO,
+    };
+    let device = makedev(major.into(), minor.into());
+    mknod(path, kind, Mode::from_bits_truncate(mode), device)?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn make_node(
+    _path: &Path,
+    _kind: tar::EntryType,
+    _major: u32,
+    _minor: u32,
+    _mode: u32,
+) -> std::io::Result<()> {
+    Err(std::io::Error::other("containers need Linux"))
+}
+
+fn set_owner_and_mode(path: &Path, header: &tar::Header, keep_owner: bool) -> std::io::Result<()> {
+    if keep_owner {
+        let id = |id: u64| u32::try_from(id).map_err(std::io::Error::other);
+        std::os::unix::fs::lchown(path, Some(id(header.uid()?)?), Some(id(header.gid()?)?))?;
+    }
+    std::fs::set_permissions(path, Permissions::from_mode(header.mode()? & 0o7777))
+}
+
+fn set_time(path: &Path, seconds: u64) -> std::io::Result<()> {
+    use nix::sys::stat::{utimensat, UtimensatFlags};
+    use nix::sys::time::{TimeSpec, TimeValLike};
+    let time = TimeSpec::seconds(i64::try_from(seconds).unwrap_or(0));
+    utimensat(None, path, &time, &time, UtimensatFlags::NoFollowSymlink)?;
     Ok(())
 }
 
@@ -239,31 +600,62 @@ fn rejected(member: &Path, why: impl std::fmt::Display) -> CriError {
     CriError::Rootfs(format!("layer member {:?} rejected: {}", member, why))
 }
 
-/// Cleanup rootfs and all container data.
-pub fn cleanup_rootfs(container_id: &str) -> CriResult<()> {
-    let container_dir = paths::container_dir(container_id);
+/// The error for a layer member that cannot be unpacked.
+fn failed(member: &Path, e: std::io::Error) -> CriError {
+    CriError::Rootfs(format!(
+        "layer extraction failed for {:?}: {}",
+        member,
+        error_chain(&e)
+    ))
+}
 
-    // Unmount overlayfs first
-    #[cfg(target_os = "linux")]
-    {
-        let merged = container_dir.join("merged");
-        if merged.exists() {
-            let _ = nix::mount::umount(&merged);
+/// Unmount the root file system in `container_dir` and remove the folder
+/// with everything in it.
+pub fn cleanup_rootfs(container_dir: &Path) -> CriResult<()> {
+    unmount(&container_dir.join("merged"))?;
+    match std::fs::remove_dir_all(container_dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(CriError::Rootfs(format!("cleanup failed: {}", e)))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Unmount `merged` if something is mounted there.
+#[cfg(target_os = "linux")]
+fn unmount(merged: &Path) -> CriResult<()> {
+    use nix::errno::Errno;
+    use nix::mount::{umount2, MntFlags};
+    loop {
+        match umount2(merged, MntFlags::UMOUNT_NOFOLLOW) {
+            // There could be another one below.
+            Ok(()) => {}
+            // Nothing is mounted there; without root nothing can be.
+            Err(Errno::EINVAL | Errno::ENOENT | Errno::EPERM) => return Ok(()),
+            // Somebody is in there, such as a shell that looks around. The
+            // mount goes away for everybody else now and for them later.
+            Err(Errno::EBUSY) => {
+                umount2(merged, MntFlags::UMOUNT_NOFOLLOW | MntFlags::MNT_DETACH)
+                    .map_err(|e| unmount_failed(merged, e))?;
+            }
+            Err(e) => return Err(unmount_failed(merged, e)),
         }
     }
+}
 
-    if container_dir.exists() {
-        std::fs::remove_dir_all(&container_dir)
-            .map_err(|e| CriError::Rootfs(format!("cleanup failed: {}", e)))?;
-    }
+#[cfg(target_os = "linux")]
+fn unmount_failed(merged: &Path, e: nix::errno::Errno) -> CriError {
+    CriError::Rootfs(format!("{} cannot be unmounted: {e}", merged.display()))
+}
 
+#[cfg(not(target_os = "linux"))]
+fn unmount(_merged: &Path) -> CriResult<()> {
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layers::{LayerStore, UnpackedLayer};
     use crate::models::{ImageConfig, OciImage, OciLayer};
     use crate::paths;
     use chrono::Utc;
@@ -342,7 +734,7 @@ mod tests {
 
     /// The members of `archive` go to `target` the way they do for a
     /// container, only that the owner is whoever runs the test.
-    fn extract_layer(archive: &Path, target: &Path) -> CriResult<Removals> {
+    fn extract_layer(archive: &Path, target: &Path) -> CriResult<Unpacked> {
         let mut contents = tar::Archive::new(open_layer(archive)?);
         unpack_members(&mut contents, target, &[], false)
     }
@@ -427,9 +819,9 @@ mod tests {
                 (".wh.old.txt", b""),
             ],
         );
-        let removals = extract_layer(&archive, &target).unwrap();
+        let unpacked = extract_layer(&archive, &target).unwrap();
         assert_eq!(
-            names_below(&target, &removals.whiteouts),
+            names_below(&target, &unpacked.whiteouts),
             ["kept.txt", "old.txt"]
         );
         assert_eq!(std::fs::read(target.join("kept.txt")).unwrap(), b"new");
@@ -460,9 +852,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("extracted");
         let archive = make_tar_gz(&dir, &[(".wh..wh..opq", b""), ("sub/.wh..wh..opq", b"")]);
-        let removals = extract_layer(&archive, &target).unwrap();
-        assert_eq!(names_below(&target, &removals.opaque), ["", "sub"]);
-        assert!(removals.whiteouts.is_empty());
+        let unpacked = extract_layer(&archive, &target).unwrap();
+        assert_eq!(names_below(&target, &unpacked.opaque), ["", "sub"]);
+        assert!(unpacked.whiteouts.is_empty());
         assert!(
             !target.join(".wh..wh..opq").exists(),
             "the marker is no file"
@@ -474,9 +866,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("extracted");
         let archive = make_tar_gz(&dir, &[("subdir/.wh.old.txt", b"")]);
-        let removals = extract_layer(&archive, &target).unwrap();
+        let unpacked = extract_layer(&archive, &target).unwrap();
         assert_eq!(
-            names_below(&target, &removals.whiteouts),
+            names_below(&target, &unpacked.whiteouts),
             ["subdir/old.txt"]
         );
         // What marks the whiteout needs a folder to be in.
@@ -921,11 +1313,11 @@ mod tests {
         );
         let before = scratch.snapshot_outside();
 
-        let removals = extract_layer(&archive, &scratch.layer).unwrap();
+        let unpacked = extract_layer(&archive, &scratch.layer).unwrap();
 
         assert_eq!(before, scratch.snapshot_outside());
         assert_eq!(
-            names_below(&scratch.layer, &removals.whiteouts),
+            names_below(&scratch.layer, &unpacked.whiteouts),
             ["to-dir", "to-file"]
         );
     }
@@ -1054,14 +1446,14 @@ mod tests {
         );
         let before = scratch.snapshot_outside();
 
-        let removals = extract_layer(&archive, layer).unwrap();
+        let unpacked = extract_layer(&archive, layer).unwrap();
 
         assert_eq!(before, scratch.snapshot_outside());
         assert_eq!(
-            names_below(layer, &removals.whiteouts),
+            names_below(layer, &unpacked.whiteouts),
             ["etc/old.conf", "var/cache", "usr/lib/old.so"]
         );
-        assert_eq!(names_below(layer, &removals.opaque), ["srv/data", "etc"]);
+        assert_eq!(names_below(layer, &unpacked.opaque), ["srv/data", "etc"]);
         for folder in ["etc", "var", "srv/data", "usr/lib"] {
             assert_eq!(std::fs::read_dir(layer.join(folder)).unwrap().count(), 0);
         }

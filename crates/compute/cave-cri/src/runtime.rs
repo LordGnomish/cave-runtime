@@ -4,6 +4,7 @@
 
 use crate::cgroup;
 use crate::error::{CriError, CriResult};
+use crate::layers::LayerStore;
 use crate::models::*;
 use crate::namespace;
 use crate::paths;
@@ -22,7 +23,8 @@ pub async fn create_container(
     let id = Uuid::new_v4();
     let id_str = id.to_string();
 
-    let rootfs_path = rootfs::assemble_rootfs(image, &id_str)?;
+    let layers = LayerStore::new(paths::root());
+    let rootfs_path = rootfs::assemble_rootfs(image, &layers, &paths::container_dir(&id_str))?;
     let _cgroup = cgroup::create_cgroup(&id_str, &spec.resources)?;
     let _ns = namespace::create_namespaces(&namespace::NamespaceConfig::default())?;
 
@@ -165,7 +167,7 @@ pub async fn delete_container(id: Uuid, store: &ContainerStore) -> CriResult<()>
 
     sm::check_delete(&container.status)?;
 
-    rootfs::cleanup_rootfs(&id.to_string())?;
+    rootfs::cleanup_rootfs(&paths::container_dir(&id.to_string()))?;
     let handle = cgroup::CgroupHandle::new(&id.to_string());
     cgroup::remove_cgroup(&handle)?;
 
