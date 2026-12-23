@@ -27,6 +27,7 @@ use crate::error::{error_chain, CriError, CriResult};
 use crate::manifest_list::{ManifestList, Platform};
 use crate::models::{ImageConfig, ImageReference, OciDescriptor, OciImage, OciLayer, OciManifest};
 use chrono::{DateTime, Duration, Utc};
+use nix::fcntl::{Flock, FlockArg};
 use reqwest::header::{HeaderMap, ACCEPT, AUTHORIZATION, WWW_AUTHENTICATE};
 use reqwest::{redirect, Client, Response, StatusCode, Url};
 use serde::Deserialize;
@@ -282,6 +283,33 @@ fn digest_of_file(path: &Path, algorithm: DigestAlgorithm) -> std::io::Result<Di
     }
 }
 
+/// Remove the parts of blobs that a program had when it ended in the middle
+/// of a pull. Whoever still writes one holds a lock on it.
+fn remove_left_behind(blob_dir: &Path) {
+    for entry in std::fs::read_dir(blob_dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with('.') || !name.ends_with(".tmp") {
+            continue;
+        }
+        // One that was made just now may not have its lock yet.
+        let age = entry.metadata().and_then(|meta| meta.modified()).ok();
+        let age = age.and_then(|time| time.elapsed().ok());
+        if age.is_none_or(|age| age.as_secs() < 3600) {
+            continue;
+        }
+        let path = entry.path();
+        let lock = std::fs::File::open(&path)
+            .is_ok_and(|file| Flock::lock(file, FlockArg::LockExclusiveNonblock).is_ok());
+        if lock && std::fs::remove_file(&path).is_ok() {
+            tracing::info!(
+                "removed {}, left by a pull that was cut off",
+                path.display()
+            );
+        }
+    }
+}
+
 /// A blob on its way into the cache: a new file next to the entry, which
 /// takes the place of the entry when it is complete. Dropped before that,
 /// it leaves nothing behind.
@@ -289,7 +317,7 @@ struct IncomingBlob {
     digest: Digest,
     size: u64,
     hasher: Hasher,
-    file: std::fs::File,
+    file: Flock<std::fs::File>,
     path: PathBuf,
     entry: PathBuf,
     written: u64,
@@ -298,6 +326,7 @@ struct IncomingBlob {
 
 impl IncomingBlob {
     fn create(blob_dir: &Path, digest: &Digest, size: u64) -> CriResult<Self> {
+        remove_left_behind(blob_dir);
         let name = blob_file_name(digest);
         // Not a name `blob_file_name` produces, and unique per attempt.
         let path = blob_dir.join(format!(".{}.{}.tmp", name, uuid::Uuid::new_v4().simple()));
@@ -306,6 +335,9 @@ impl IncomingBlob {
             .create_new(true)
             .open(&path)
             .map_err(write_failed)?;
+        // Says as long as this program lives that somebody writes it.
+        let file = Flock::lock(file, FlockArg::LockExclusiveNonblock)
+            .map_err(|(_, e)| write_failed(e.into()))?;
         Ok(Self {
             digest: digest.clone(),
             size,
