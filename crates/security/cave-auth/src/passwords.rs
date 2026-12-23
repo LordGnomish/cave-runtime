@@ -34,6 +34,10 @@ use zeroize::Zeroizing;
 /// The longest password, in octets as it arrives.
 pub const LONGEST: usize = 1024;
 
+/// How many may wait for each check that runs. Whoever comes then is told to
+/// come again, and does not wait longer than a connection lasts.
+pub const WAITING: usize = 16;
+
 /// What one check costs, for this server and for whoever tries passwords.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cost {
@@ -86,6 +90,8 @@ pub enum PasswordError {
     Empty,
     #[error("the password has more than {LONGEST} octets")]
     TooLong,
+    #[error("too many passwords are being checked, try again")]
+    Busy,
     #[error("there is no such user")]
     NoUser,
     #[error("the password cannot be kept: {0}")]
@@ -104,6 +110,8 @@ pub struct Passwords {
     /// One place for each processor. More at once would take memory and be no
     /// faster.
     places: Arc<Semaphore>,
+    /// The ones that run, and those that wait.
+    room: Arc<Semaphore>,
 }
 
 impl Default for Passwords {
@@ -119,6 +127,7 @@ impl Passwords {
             records,
             cost,
             places: Arc::new(Semaphore::new(places)),
+            room: Arc::new(Semaphore::new(places * (1 + WAITING))),
         };
         passwords.function()?;
         Ok(passwords)
@@ -144,22 +153,17 @@ impl Passwords {
             let record = this.record(&password)?;
             Ok(this.records.put(&realm, user, &record)?)
         })
-        .await
-        .unwrap_or_else(|e| Err(PasswordError::Hash(e)))
+        .await?
     }
 
     /// Whether `password` is the one of the user. A record with other
     /// parameters than the ones of today is made anew if it is.
     ///
     /// For a user without a record this takes as long as for a wrong password.
-    /// An error is for the log, and nobody signs in with one.
+    /// An error is for the log, and nobody signs in with one. [`Self::check`]
+    /// says when it is only that too many are waiting.
     pub async fn is_right(&self, realm: &str, user: Uuid, password: &str) -> bool {
-        if password.is_empty() || password.len() > LONGEST {
-            return false;
-        }
-        let (this, realm) = (self.clone(), realm.to_owned());
-        let password = one_form(password);
-        self.apart(move || this.check(&realm, user, &password))
+        self.check(realm, user, password)
             .await
             .unwrap_or_else(|error| {
                 tracing::error!(%error, "a password was not checked");
@@ -167,11 +171,29 @@ impl Passwords {
             })
     }
 
+    /// [`Self::is_right`], with [`PasswordError::Busy`] for whoever cannot wait
+    /// for the check.
+    pub async fn check(
+        &self,
+        realm: &str,
+        user: Uuid,
+        password: &str,
+    ) -> Result<bool, PasswordError> {
+        if password.is_empty() || password.len() > LONGEST {
+            return Ok(false);
+        }
+        let (this, realm) = (self.clone(), realm.to_owned());
+        let password = one_form(password);
+        self.apart(move || this.compare(&realm, user, &password))
+            .await
+    }
+
     pub async fn remove(&self, realm: &str, user: Uuid) -> Result<(), PasswordError> {
         let (this, realm) = (self.clone(), realm.to_owned());
-        self.apart(move || Ok(this.records.remove(&realm, user)?))
+        // It costs nothing, so it does not wait for a place.
+        tokio::task::spawn_blocking(move || Ok(this.records.remove(&realm, user)?))
             .await
-            .unwrap_or_else(|e| Err(PasswordError::Hash(e)))
+            .unwrap_or_else(|e| Err(PasswordError::Hash(e.to_string())))
     }
 
     /// Runs `work` where it does not hold up other requests, when there is a
@@ -179,16 +201,18 @@ impl Passwords {
     async fn apart<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
-    ) -> Result<T, String> {
+    ) -> Result<T, PasswordError> {
+        let room = self.room.clone().try_acquire_owned();
+        let room = room.map_err(|_| PasswordError::Busy)?;
         let place = self.places.clone().acquire_owned().await;
-        let place = place.map_err(|e| e.to_string())?;
+        let place = place.map_err(|e| PasswordError::Hash(e.to_string()))?;
         tokio::task::spawn_blocking(move || {
             let done = work();
-            drop(place);
+            drop((place, room));
             done
         })
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| PasswordError::Hash(e.to_string()))
     }
 
     fn function(&self) -> Result<Argon2<'static>, PasswordError> {
@@ -210,7 +234,7 @@ impl Passwords {
             .map_err(|e| PasswordError::Hash(e.to_string()))
     }
 
-    fn check(&self, realm: &str, user: Uuid, password: &str) -> bool {
+    fn compare(&self, realm: &str, user: Uuid, password: &str) -> bool {
         let stored = self.records.get(realm, user).unwrap_or_else(|error| {
             tracing::error!(%realm, %user, %error, "the record of a password cannot be read");
             None

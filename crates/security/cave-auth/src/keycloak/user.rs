@@ -118,7 +118,10 @@ impl UserStore {
         if let Some(password) = password {
             if let Err(error) = self.passwords.set(realm_id, id, &password).await {
                 tracing::error!(%error, "a user was not made");
-                return Err("password_not_stored");
+                return Err(match error {
+                    PasswordError::Busy => "busy",
+                    _ => "password_not_stored",
+                });
             }
         }
         let user = KeycloakUser {
@@ -241,17 +244,18 @@ impl UserStore {
     }
 
     /// The user with this name and password, if the account is enabled. For a
-    /// name that nobody has this takes as long as for a wrong password.
+    /// name that nobody has this takes as long as for a wrong password. The
+    /// error is no answer about the password.
     pub async fn sign_in(
         &self,
         realm_id: &str,
         username: &str,
         password: &str,
-    ) -> Option<KeycloakUser> {
+    ) -> Result<Option<KeycloakUser>, PasswordError> {
         let user = self.get_by_username(realm_id, username).await;
         let id = user.as_ref().map_or(Uuid::nil(), |user| user.id);
-        let right = self.verify_password(realm_id, id, password).await;
-        user.filter(|user| right && user.enabled)
+        let right = self.passwords.check(realm_id, id, password).await?;
+        Ok(user.filter(|user| right && user.enabled))
     }
 
     pub async fn update(
@@ -329,6 +333,7 @@ pub async fn create_user(
             )
                 .into_response()
         }
+        Err("busy") => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         Err("password_too_long") => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error":"password too long"})),

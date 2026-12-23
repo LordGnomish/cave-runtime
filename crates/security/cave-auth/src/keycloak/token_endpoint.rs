@@ -26,12 +26,13 @@ use crate::keycloak::{
     user::UserStore,
 };
 use crate::oauth_endpoints::client_auth::{InvalidClient, authenticate, with_secret};
+use crate::oauth_endpoints::{RevocationStore, come_again};
 use crate::signing_key::{self, SigningKeyError};
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const ACCESS_TOKEN_TTL: i64 = 300; // seconds
-const REFRESH_TOKEN_TTL: i64 = 1800; // seconds
+pub(crate) const REFRESH_TOKEN_TTL: i64 = 1800; // seconds
 
 // ─── Token response ──────────────────────────────────────────────────────────
 
@@ -221,6 +222,15 @@ pub struct KeycloakTokenService {
     users: UserStore,
     clients: ClientStore,
     sessions: OidcSessionStore,
+    revocations: RevocationStore,
+}
+
+/// The name of the session that ends when `token` is given back: the one of a
+/// refresh token of this realm.
+pub(crate) fn session_to_end(realm: &str, token: &str) -> Option<String> {
+    let claims = KeycloakTokenService::decode_refresh_token_raw(token)?;
+    let (name, _) = session_name(&claims.session_state);
+    (claims.iss == KeycloakTokenService::issuer(realm)).then(|| name.to_owned())
 }
 
 impl KeycloakTokenService {
@@ -230,7 +240,16 @@ impl KeycloakTokenService {
             users,
             clients,
             sessions: OidcSessionStore::new(),
+            revocations: RevocationStore::new(),
         }
+    }
+
+    /// Asks `revocations` about every token: the store of
+    /// [`crate::oauth_endpoints::OAuthEndpointsState`], whose endpoint takes
+    /// the tokens that clients give back.
+    pub fn with_revocations(mut self, revocations: RevocationStore) -> Self {
+        self.revocations = revocations;
+        self
     }
 
     fn issuer(realm: &str) -> String {
@@ -340,6 +359,7 @@ impl KeycloakTokenService {
             .users
             .sign_in(realm, username, password)
             .await
+            .map_err(|_| "busy")?
             .ok_or("invalid_credentials")?;
 
         let scope = "openid profile email";
@@ -445,6 +465,16 @@ impl KeycloakTokenService {
         if !session.is_of(realm, client_id) {
             return Err("session_of_another_client");
         }
+        let revocations = &self.revocations;
+        if revocations
+            .is_over(realm, client_id, refresh_token, name)
+            .await
+        {
+            self.sessions
+                .end(realm, client_id, &claims.session_state)
+                .await;
+            return Err("session_not_found");
+        }
         if !self.has_user(realm, &session.sub, session.began).await {
             return Err("user_disabled");
         }
@@ -500,10 +530,16 @@ impl KeycloakTokenService {
             }
             None => None,
         };
+        let (name, _) = session_name(&claims.session_state);
+        if let Some(client) = &client {
+            let id = &client.client_id;
+            if self.revocations.is_over(realm, id, token, name).await {
+                return None;
+            }
+        }
         if client.is_some_and(|client| client.id.to_string() == claims.sub) {
             return Some(claims);
         }
-        let (name, _) = session_name(&claims.session_state);
         if self.sessions.has_ended(name).await {
             return None;
         }
@@ -614,6 +650,7 @@ pub async fn token_endpoint(
 
     match result {
         Ok(tokens) => (StatusCode::OK, Json(serde_json::to_value(tokens).unwrap())).into_response(),
+        Err("busy") => come_again(),
         Err("realm_not_found")
         | Err("invalid_credentials")
         | Err("invalid_client")

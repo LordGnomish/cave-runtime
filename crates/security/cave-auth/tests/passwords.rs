@@ -2,6 +2,8 @@
 // Copyright 2026 Cave Runtime contributors
 //! How passwords are stored: Argon2id, each with a salt of its own, and again
 //! with the parameters of today when somebody signs in.
+// A test holds back the thread that keeps a record; its own goes on.
+#![allow(clippy::await_holding_lock)]
 
 use std::collections::HashMap;
 use std::io;

@@ -12,14 +12,21 @@ the runtime hits `v1.0`.
   a sign-in when the parameters have changed. `PasswordRecords` is the
   interface for a store on disk. A password has one form in Unicode (RFC 8265
   4.2.2). `keycloak::user::UserStore` uses it, and has `with_passwords`, `put`,
-  `set_password`, which ends the sessions from before, and `sign_in`. New dependency: `argon2`
+  `set_password`, which ends the sessions from before, and `sign_in`. When
+  many wait for a check already, the answer is 503 and not the one for a wrong
+  password. New dependency: `argon2`
   (RustCrypto, Apache-2.0 or MIT, pure Rust, Rust 1.85), because nothing in the
   workspace had a function for passwords.
 - `tokens`: a personal token has the permissions that the roles of its owner
   allow, and a limited one those of its scopes among them and no role; what is
   on it is also the limit for bindings (`AuthContext::is_within_limits`,
   `RbacEngine::is_allowed_for`). A token is 32 random bytes and has nothing in
-  common with its ID, and one that is over is not rotated;
+  common with its ID, and one that is over is not rotated.
+  `TokenStore::in_folder` keeps the tokens in `tokens.json` of a folder, for
+  several servers at once, so they and their end are there after a restart;
+  `TokenStore::read` says who has a token in the form of a session. What
+  changes a token returns a `Result` now, and the SCIM routes answer when the
+  tokens of a user are revoked, or with 500;
   `set_roles` carries a change of roles over to tokens that are there. A
   service token has its scopes, and a role only with
   `create_service_token_with_role`.
@@ -27,7 +34,10 @@ the runtime hits `v1.0`.
   introspection (RFC 7662 2.1; the tests send its secret now), and a token is
   active while its realm, its client and its user are there and enabled and its
   session goes on. A session has one name, which any of its tokens ends it by,
-  and a refresh token that comes a second time ends it (RFC 9700 4.14.2). The
+  and a refresh token that comes a second time ends it (RFC 9700 4.14.2).
+  `with_revocations` lets it ask the list of `oauth_endpoints::revoke`, where a
+  token counts as given back for its own client, and a refresh token takes its
+  session with it (RFC 7009 2.1). The
   test with a stored token has the user that the token is about now.
 - `IssuerKeys::new` makes the key of an issuer of credentials from a
   `cave_core::secret_key::SecretKey`, in the place of `IssuerKeys::test`.
