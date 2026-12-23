@@ -109,7 +109,7 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env CAVE_NET_TEST_ALL=1" \
             cargo test --locked --no-fail-fast \
             -p cave-net --test pod_network -p cave-kube-proxy --test service_rules \
-            -p cave-kubelet --test node_real --test node_ports \
+            -p cave-kubelet --test node_real --test node_ports --test node_files \
             -p cave-core --test secret_key -p cave-auth --test signing_key \
             -p cave-runtime --test first_start -- --show-output 2>&1 | tee others.log
       - name: Report
