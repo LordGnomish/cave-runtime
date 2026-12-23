@@ -7,6 +7,11 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `verifyImages` calls an image `verified` only if a signature or an attestation
+  of it has been checked, which this server cannot do yet. A rule with
+  `attestors` or `attestations`, or one that is `required`, is therefore not
+  met, also with `required: false` beside attestors. A rule for digests alone
+  (`required: false`, no attestors) works as before, as does `audit`.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

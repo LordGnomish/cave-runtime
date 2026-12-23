@@ -174,6 +174,7 @@ pub async fn login(
     }
     let policies = user.policies.clone();
     let ttl = user.token_ttl;
+    let bound_cidrs = user.token_bound_cidrs.clone();
     drop(store);
 
     let params = CreateTokenParams {
@@ -181,6 +182,7 @@ pub async fn login(
         ttl: Some(format!("{}s", ttl)),
         renewable: Some(true),
         no_parent: Some(true),
+        bound_cidrs: Some(bound_cidrs),
         metadata: Some({
             let mut m = HashMap::new();
             m.insert("username".to_string(), username.clone());

@@ -866,7 +866,9 @@ pub struct GeneratedResource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImageVerificationResult {
     pub image: String,
+    /// Whether a signature or an attestation of the image has been checked.
     pub verified: bool,
     pub digest: Option<String>,
+    /// What the rule asks for and the image does not have.
     pub error: Option<String>,
 }

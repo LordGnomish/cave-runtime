@@ -45,9 +45,15 @@ pub struct RegistryState {
 
 impl Default for RegistryState {
     fn default() -> Self {
+        Self::with_storage(RegistryStorage::default())
+    }
+}
+
+impl RegistryState {
+    pub fn with_storage(storage: RegistryStorage) -> Self {
         Self {
             pool: Arc::new(cave_db::CavePool::mock()),
-            storage: Arc::new(RegistryStorage::default()),
+            storage: Arc::new(storage),
             projects: Arc::new(project_store::ProjectStore::new()),
             proxy: proxy::ProxyClient::new(proxy::ProxyConfig::default()),
             pipeline: pipeline::ScanPipeline::new(pipeline::ScanPipelineConfig::default()),

@@ -205,15 +205,10 @@ fn unknown_header_parameters_have_to_be_text() {
     );
 }
 
-/// `exp` is evaluated when the token has one; the engine does not require
-/// it.
+/// A token that says nothing of its end has none, and is not accepted.
 #[test]
-fn token_without_exp_is_accepted() {
-    let claims = engine()
-        .validate_jwt(fixtures::NO_EXP)
-        .expect("exp is optional");
-    assert!(!claims.contains_key("exp"));
-    assert_eq!(claims["sub"], json!(SUBJECT));
+fn token_without_exp_is_refused() {
+    assert_eq!(refusal(fixtures::NO_EXP), "Missing required claim: exp");
 }
 
 /// An `exp` with a fraction is a number and is compared like one.
@@ -248,11 +243,8 @@ fn exp_that_is_not_a_non_negative_number_is_refused() {
 }
 
 #[test]
-fn nbf_is_not_evaluated() {
-    let claims = engine()
-        .validate_jwt(fixtures::NBF_FUTURE)
-        .expect("nbf plays no part in the decision");
-    assert_eq!(claims["nbf"], json!(FAR_FUTURE - 86_400));
+fn token_whose_nbf_has_not_come_is_refused() {
+    assert_eq!(refusal(fixtures::NBF_FUTURE), "ImmatureSignature");
 }
 
 // ── jwks ─────────────────────────────────────────────────────────────────────

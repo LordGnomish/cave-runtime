@@ -14,6 +14,7 @@
 //!    overlap` elapses, then removed. Tainting marks them for replacement
 //!    without removal so downstream relays can rotate gracefully.
 
+use crate::certificate;
 use crate::error::{IdentityError, Result};
 use crate::keys;
 use crate::models::{Bundle, JwtAuthority, TrustDomain, X509Authority};
@@ -24,8 +25,7 @@ use std::sync::{Arc, RwLock};
 
 /// Logical authority key handle — opaque DER bytes for cert + private key.
 ///
-/// The keys are P-256 key pairs; the certificates are placeholders
-/// (`synth_cert_der`).
+/// The keys are P-256 key pairs.
 #[derive(Clone)]
 pub struct CaKey {
     pub key_id: String,
@@ -156,25 +156,15 @@ impl ServerCa {
         let mut g = self.inner.write().expect("poisoned");
         let params = g.params.clone();
         let root_key = new_key(now, params.root_ttl)?;
-        let int_key = new_key(now, params.intermediate_ttl)?;
         let jwt_key = new_key(now, params.jwt_key_ttl)?;
-        g.roots.insert(
-            0,
-            X509Authority2 {
-                cert_der: synth_cert_der(&root_key, &root_key),
-                key: root_key,
-                tainted: false,
-            },
-        );
-        let root_clone = g.roots[0].key.clone();
-        g.intermediates.insert(
-            0,
-            X509Authority2 {
-                cert_der: synth_cert_der(&int_key, &root_clone),
-                key: int_key,
-                tainted: false,
-            },
-        );
+        let root = X509Authority2 {
+            cert_der: certificate::root(&g.trust_domain, &root_key)?,
+            key: root_key,
+            tainted: false,
+        };
+        let intermediate = new_intermediate(&g.trust_domain, &root, now, params.intermediate_ttl)?;
+        g.roots.insert(0, root);
+        g.intermediates.insert(0, intermediate);
         g.jwt_keys.insert(
             0,
             JwtAuthority2 {
@@ -190,21 +180,9 @@ impl ServerCa {
     pub fn rotate_intermediate(&self, now: DateTime<Utc>) -> Result<()> {
         let mut g = self.inner.write().expect("poisoned");
         let params = g.params.clone();
-        let root_clone = g
-            .roots
-            .first()
-            .ok_or(IdentityError::CaNotInitialised)?
-            .key
-            .clone();
-        let int_key = new_key(now, params.intermediate_ttl)?;
-        g.intermediates.insert(
-            0,
-            X509Authority2 {
-                cert_der: synth_cert_der(&int_key, &root_clone),
-                key: int_key,
-                tainted: false,
-            },
-        );
+        let root = g.roots.first().ok_or(IdentityError::CaNotInitialised)?;
+        let intermediate = new_intermediate(&g.trust_domain, root, now, params.intermediate_ttl)?;
+        g.intermediates.insert(0, intermediate);
         // Prune expired (now > old_not_after + overlap)
         let cutoff = now - params.overlap;
         g.intermediates.retain(|a| a.key.not_after >= cutoff);
@@ -310,15 +288,25 @@ fn new_key(now: DateTime<Utc>, ttl: Duration) -> Result<CaKey> {
     })
 }
 
-/// Synthesises a placeholder X.509 cert DER as `SHA-256(subject||issuer)`.
-fn synth_cert_der(subject: &CaKey, issuer: &CaKey) -> Vec<u8> {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(b"cert:");
-    h.update(&subject.public_key_der);
-    h.update(b":");
-    h.update(&issuer.public_key_der);
-    h.finalize().to_vec()
+/// A new intermediate, signed by `root` and good for no longer than it.
+fn new_intermediate(
+    domain: &TrustDomain,
+    root: &X509Authority2,
+    now: DateTime<Utc>,
+    ttl: Duration,
+) -> Result<X509Authority2> {
+    let mut key = new_key(now, ttl)?;
+    key.not_after = key.not_after.min(root.key.not_after);
+    if key.not_after <= now {
+        return Err(IdentityError::SvidIssuanceFailed(
+            "the root has ended".into(),
+        ));
+    }
+    Ok(X509Authority2 {
+        cert_der: certificate::intermediate(domain, &key, root)?,
+        key,
+        tainted: false,
+    })
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 use crate::error::{VaultError, VaultResult};
 use base64::Engine as _;
+use ring::digest;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
@@ -130,6 +131,9 @@ pub struct SealState {
     pub pending_shares: Vec<Vec<u8>>,
     #[serde(skip)]
     pub master_key: Option<Vec<u8>>,
+    /// The SHA-256 of the key that the shares make.
+    #[serde(skip)]
+    key_digest: Option<digest::Digest>,
     pub root_token: Option<String>,
     pub key_shares: Vec<String>,
 }
@@ -145,6 +149,7 @@ impl Default for SealState {
             unseal_nonce: uuid::Uuid::new_v4().to_string(),
             pending_shares: Vec::new(),
             master_key: None,
+            key_digest: None,
             root_token: None,
             key_shares: Vec::new(),
         }
@@ -182,6 +187,7 @@ impl SealState {
         );
 
         self.initialized = true;
+        self.key_digest = Some(digest::digest(&digest::SHA256, &master_key));
         self.threshold = threshold;
         self.shares = shares;
         self.key_shares = hex_shares.clone();
@@ -199,15 +205,30 @@ impl SealState {
         }
         let share = hex::decode(share_hex)
             .map_err(|_| VaultError::InvalidRequest("invalid share encoding".into()))?;
+        // The number of the share and 32 bytes.
+        if share.len() != 33 {
+            return Err(VaultError::InvalidRequest("this is not a share".into()));
+        }
+        // The same share again is no progress.
+        if self.pending_shares.iter().any(|known| known[0] == share[0]) {
+            return Ok(false);
+        }
 
         self.pending_shares.push(share);
         self.unseal_progress = self.pending_shares.len() as u8;
 
         if self.unseal_progress >= self.threshold {
             let master_key = combine_shares(&self.pending_shares)?;
-            self.master_key = Some(master_key);
             self.pending_shares.clear();
             self.unseal_progress = 0;
+            let digest = digest::digest(&digest::SHA256, &master_key);
+            let is_ours = |known: &digest::Digest| known.as_ref() == digest.as_ref();
+            if !self.key_digest.as_ref().is_some_and(is_ours) {
+                return Err(VaultError::InvalidRequest(
+                    "these shares do not make the key of this vault".into(),
+                ));
+            }
+            self.master_key = Some(master_key);
             self.status = SealStatus::Unsealed;
             Ok(true)
         } else {

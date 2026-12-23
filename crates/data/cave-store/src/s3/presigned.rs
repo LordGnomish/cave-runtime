@@ -2,13 +2,62 @@
 // Copyright 2026 Cave Runtime contributors
 //! Presigned URL generation and verification.
 //!
-//! Uses HMAC-SHA256 to sign URL parameters. Compatible with AWS SigV4 presigned
-//! URL structure but with a simplified signing scheme for the cave-store context.
+//! Such a URL is signed with HMAC-SHA256 over the method, the bucket, the key,
+//! its end and the access key. It is the store's own scheme (`X-Cave-…`); the
+//! one of AWS is in [`super::sigv4`].
 
 use crate::error::{StoreError, StoreResult};
 use base64::Engine;
 use chrono::Utc;
 use ring::hmac;
+
+pub const ALGORITHM: &str = "CAVE1-HMAC-SHA256";
+/// The longest time that a URL is good for: 7 days, as in S3.
+pub const LONGEST: u64 = 7 * 24 * 60 * 60;
+
+const NAMES: [&str; 4] = [
+    "X-Cave-Algorithm",
+    "X-Cave-Credential",
+    "X-Cave-Expires",
+    "X-Cave-Signature",
+];
+
+/// Whether the URL has a part of a signature of the store.
+pub fn is_in_url(pairs: &[(String, String)]) -> bool {
+    pairs.iter().any(|(name, _)| name.starts_with("X-Cave-"))
+}
+
+/// The algorithm, credential, end and signature of a URL that has each of them
+/// once and no other parameter.
+pub fn parameters(pairs: &[(String, String)]) -> Option<[&str; 4]> {
+    let mut values = [""; NAMES.len()];
+    if pairs.len() != values.len() {
+        return None;
+    }
+    for (value, wanted) in values.iter_mut().zip(NAMES) {
+        *value = pairs.iter().find(|(name, _)| name == wanted)?.1.as_str();
+    }
+    Some(values)
+}
+
+/// Why no URL is signed for this, if so.
+pub fn check(params: &PresignedUrlParams) -> Result<(), &'static str> {
+    if !["GET", "HEAD", "PUT", "DELETE"].contains(&params.method.as_str()) {
+        return Err("method is GET, HEAD, PUT or DELETE");
+    }
+    if params.bucket.is_empty() || params.key.is_empty() {
+        return Err("bucket and key have a name");
+    }
+    // It stands between the parts of the text that is signed.
+    let parts = [&params.bucket, &params.key, &params.access_key];
+    if parts.iter().any(|part| part.contains('\n')) {
+        return Err("a name with a line break cannot be signed");
+    }
+    if !(1..=LONGEST).contains(&params.expires_in_secs) {
+        return Err("expires_in is between 1 and 604800");
+    }
+    Ok(())
+}
 
 pub struct PresignedUrlParams {
     pub bucket: String,
@@ -39,7 +88,7 @@ pub fn generate(base_url: &str, params: &PresignedUrlParams, secret_key: &[u8]) 
     let sig_hex = hex::encode(signature.as_ref());
 
     let url = format!(
-        "{base_url}/{bucket}/{key}?X-Cave-Algorithm=CAVE1-HMAC-SHA256&X-Cave-Credential={ak}&X-Cave-Expires={exp}&X-Cave-Signature={sig}",
+        "{base_url}/{bucket}/{key}?X-Cave-Algorithm={ALGORITHM}&X-Cave-Credential={ak}&X-Cave-Expires={exp}&X-Cave-Signature={sig}",
         base_url = base_url,
         bucket = url_encode(&params.bucket),
         key = url_encode(&params.key),
@@ -66,18 +115,21 @@ pub fn verify(
         return Err(StoreError::RequestExpired);
     }
 
+    // It stands between the parts of the text that is signed.
+    if [bucket, key, access_key]
+        .iter()
+        .any(|part| part.contains('\n'))
+    {
+        return Err(StoreError::SignatureMismatch);
+    }
     let canonical = format!(
         "{}\n{}\n{}\n{}\n{}",
         method, bucket, key, expires_at, access_key
     );
     let signing_key = hmac::Key::new(hmac::HMAC_SHA256, secret_key);
-    let expected = hmac::sign(&signing_key, canonical.as_bytes());
-    let expected_hex = hex::encode(expected.as_ref());
-
-    if expected_hex != signature {
-        return Err(StoreError::SignatureMismatch);
-    }
-    Ok(())
+    let given = hex::decode(signature).map_err(|_| StoreError::SignatureMismatch)?;
+    hmac::verify(&signing_key, canonical.as_bytes(), &given)
+        .map_err(|_| StoreError::SignatureMismatch)
 }
 
 fn url_encode(s: &str) -> String {
