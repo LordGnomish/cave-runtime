@@ -107,7 +107,29 @@ async fn whoever_is_not_active_has_no_token() {
             "PATCH",
             patch(json!([{"op": "add", "path": "active", "value": false}])),
         ),
+        // The names of attributes are the same in small and capital letters
+        // (RFC 7643 section 2.1).
+        (
+            "PATCH",
+            json!({"operations": [{"OP": "replace", "Path": "active", "VALUE": false}]}),
+        ),
+        ("PUT", json!({"userName": "alice", "active": "False"})),
+        ("PUT", json!({"userName": "alice", "Active": false})),
         // The whole name of the attribute (section 3.10).
+        (
+            "PATCH",
+            patch(json!([{
+                "op": "replace",
+                "value": {"urn:ietf:params:scim:schemas:core:2.0:User:active": false},
+            }])),
+        ),
+        (
+            "PATCH",
+            patch(json!([{
+                "op": "replace",
+                "value": {"urn:ietf:params:scim:schemas:core:2.0:User": {"active": false}},
+            }])),
+        ),
         (
             "PATCH",
             patch(json!([{
@@ -154,6 +176,23 @@ async fn whoever_stays_active_keeps_the_token() {
             "PATCH",
             patch(json!([{"op": "replace", "path": "displayName", "value": false}])),
         ),
+        (
+            "PATCH",
+            patch(json!([{
+                "op": "replace",
+                "path": "emails[type eq \"work\"].value",
+                "value": "a@example.com",
+            }])),
+        ),
+        // Another attribute with that name, of an extension.
+        (
+            "PATCH",
+            patch(json!([{
+                "op": "replace",
+                "path": "urn:example:params:scim:schemas:extension:2.0:User:active",
+                "value": false,
+            }])),
+        ),
     ] {
         let (status, _) = provider.send(method, body.clone()).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -178,6 +217,128 @@ async fn a_value_that_says_neither_is_an_error() {
             assert_eq!(answer["scimType"], "invalidValue", "{value}");
             assert!(provider.is_active().await, "{value}");
         }
+    }
+}
+
+/// Section 3.12. Nobody is told that something was done that was not read.
+#[tokio::test]
+async fn a_request_that_cannot_be_read_is_an_error() {
+    let provider = Provider::new(TokenStore::new(b"")).await;
+    let one = |operation: Value| patch(json!([operation]));
+    for (method, body, kind) in [
+        ("PATCH", json!({}), "invalidSyntax"),
+        ("PATCH", json!([]), "invalidSyntax"),
+        ("PATCH", json!({"active": false}), "invalidSyntax"),
+        ("PATCH", patch(json!([])), "invalidSyntax"),
+        (
+            "PATCH",
+            patch(json!({"op": "replace", "path": "active", "value": false})),
+            "invalidSyntax",
+        ),
+        ("PATCH", one(json!("replace")), "invalidSyntax"),
+        (
+            "PATCH",
+            one(json!({"path": "active", "value": false})),
+            "invalidSyntax",
+        ),
+        (
+            "PATCH",
+            one(json!({"op": "set", "path": "active", "value": false})),
+            "invalidSyntax",
+        ),
+        (
+            "PATCH",
+            one(json!({"op": "replace", "value": false})),
+            "invalidSyntax",
+        ),
+        ("PATCH", one(json!({"op": "replace"})), "invalidSyntax"),
+        (
+            "PATCH",
+            one(json!({"op": "replace", "value": {"active": true, "Active": false}})),
+            "invalidSyntax",
+        ),
+        (
+            "PATCH",
+            one(json!({"op": "replace", "path": "", "value": false})),
+            "invalidPath",
+        ),
+        (
+            "PATCH",
+            one(json!({"op": "replace", "path": 1, "value": false})),
+            "invalidPath",
+        ),
+        (
+            "PATCH",
+            one(json!({"op": "replace", "path": "active.value", "value": false})),
+            "invalidPath",
+        ),
+        (
+            "PATCH",
+            one(json!({"op": "replace", "path": "active[value eq true]", "value": false})),
+            "invalidPath",
+        ),
+        ("PATCH", one(json!({"op": "remove"})), "noTarget"),
+        // Whoever has no value for it is neither active nor not.
+        (
+            "PATCH",
+            one(json!({"op": "remove", "path": "active"})),
+            "mutability",
+        ),
+        ("PUT", json!([]), "invalidSyntax"),
+        ("PUT", json!({"active": false}), "invalidValue"),
+        ("PUT", json!({"userName": "alice"}), "invalidValue"),
+        (
+            "PUT",
+            json!({"userName": "alice", "active": 0}),
+            "invalidValue",
+        ),
+    ] {
+        let (status, answer) = provider.send(method, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(answer["scimType"], kind, "{body}");
+        assert!(
+            provider.is_active().await && provider.has_token().await,
+            "{body}"
+        );
+    }
+}
+
+/// Another server can stand still while it has the lock on the tokens.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_change_that_waits_holds_up_no_other_request() {
+    use nix::fcntl::{Flock, FlockArg};
+
+    let home = tempfile::TempDir::new().expect("a folder");
+    for (method, body) in [
+        ("PUT", json!({"userName": "alice", "active": false})),
+        (
+            "PATCH",
+            patch(json!([{"op": "replace", "path": "active", "value": false}])),
+        ),
+        ("DELETE", Value::Null),
+    ] {
+        let store = TokenStore::in_folder(home.path()).expect("a store");
+        let provider = Arc::new(Provider::new(store).await);
+        let lock = std::fs::File::options()
+            .write(true)
+            .open(home.path().join("tokens.lock"))
+            .expect("the file of the lock");
+        let lock = Flock::lock(lock, FlockArg::LockExclusive).map_err(|(_, e)| e);
+        let lock = lock.expect("the lock");
+        let change = tokio::spawn({
+            let provider = provider.clone();
+            async move { provider.send(method, body).await.0 }
+        });
+        // Long enough for it to begin.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let limit = std::time::Duration::from_secs(5);
+        let read = tokio::time::timeout(limit, provider.is_active()).await;
+        assert_eq!(read, Ok(true), "{method}");
+        assert!(!change.is_finished(), "{method}");
+        drop(lock);
+        assert!(change.await.expect("an answer").is_success(), "{method}");
+        assert!(!provider.is_active().await && !provider.has_token().await);
     }
 }
 

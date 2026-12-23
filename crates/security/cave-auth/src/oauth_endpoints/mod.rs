@@ -635,11 +635,17 @@ mod given_back_tests {
         let store = RevocationStore::new();
         let now = chrono::Utc::now().timestamp();
         store.note([1; 32], now - 1).await;
+        // A token is good in the second of its end still.
+        store.note([4; 32], now + 3).await;
         // The entries are looked through once a minute.
         store.note([2; 32], now + 100).await;
-        assert_eq!(store.len().await, 2);
-        store.inner.write().await.tidied = now - 61;
-        store.note([3; 32], now + 100).await;
-        assert_eq!(store.len().await, 2);
+        assert_eq!(store.len().await, 3);
+        let mut revoked = store.inner.write().await;
+        revoked.tidy(now + 3);
+        assert_eq!(revoked.entries.len(), 2);
+        revoked.tidy(now + 3 + 59);
+        assert_eq!(revoked.entries.len(), 2);
+        revoked.tidy(now + 3 + 60);
+        assert_eq!(revoked.entries.len(), 1);
     }
 }

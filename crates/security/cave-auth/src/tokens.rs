@@ -712,12 +712,26 @@ mod tests {
         for one in running {
             assert!(one.await.expect("an answer"));
         }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        let writes: usize = stores.iter().map(|store| file(store).writes()).sum();
         // The token, and one use.
-        assert_eq!(writes, 2);
+        let writes = || stores.iter().map(|store| file(store).writes()).sum();
+        until(|| writes() >= 2usize).await;
+        moment().await;
+        assert_eq!(writes(), 2usize);
     }
 
+    /// Waits for something that is done in the background.
+    async fn until(is_done: impl Fn() -> bool) {
+        for _ in 0..1000 {
+            if is_done() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("it was not done in 20 seconds");
+    }
+
+    /// Time for something that should not happen. A test that is too fast here
+    /// does not fail for that.
     async fn moment() {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
@@ -732,10 +746,10 @@ mod tests {
             .await
             .expect("a token");
         let unused = one.list_pats(Uuid::nil()).await.expect("tokens").remove(0);
-        for store in [&one, &other] {
-            store.note_use(&unused, Utc::now());
-            moment().await;
-        }
+        one.note_use(&unused, Utc::now());
+        until(|| file(&one).writes() == 2).await;
+        other.note_use(&unused, Utc::now());
+        moment().await;
         assert_eq!((file(&one).writes(), file(&other).writes()), (2, 0));
     }
 
@@ -771,7 +785,40 @@ mod tests {
         assert_eq!(last_use().await.last_used, None);
         let later = now + Duration::seconds(61);
         store.note_use(&unused, later);
+        until(|| file(&store).writes() == 2).await;
         assert_eq!(last_use().await.last_used, Some(later));
+    }
+
+    /// Whoever sends any text as a token asks for the file each time.
+    #[tokio::test]
+    async fn a_file_that_is_refused_is_read_once() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::TempDir::new().expect("a folder");
+        let store = TokenStore::in_folder(folder.path()).expect("a store");
+        let token = store.create_service_token("s", vec![], 1).await;
+        let token = token.expect("a token");
+        let path = folder.path().join(TOKENS);
+        let text = std::fs::read_to_string(&path).expect("text");
+        let ask = async || {
+            for _ in 0..20 {
+                assert!(store.read(&token).await.is_none());
+                assert!(store.list_pats(Uuid::nil()).await.is_err());
+            }
+            (file(&store).reads(), file(&store).lines())
+        };
+        std::fs::write(&path, "{").expect("damaged");
+        assert_eq!(ask().await, (1, 1));
+        // Another file, and the same reason.
+        std::fs::write(&path, "{ ").expect("damaged");
+        assert_eq!(ask().await, (2, 2));
+        std::fs::write(&path, text).expect("as it was");
+        let mode = |mode| std::fs::set_permissions(&path, PermissionsExt::from_mode(mode));
+        mode(0o644).expect("open to others");
+        assert_eq!(ask().await, (3, 3));
+        mode(0o600).expect("private");
+        assert!(store.read(&token).await.is_some());
+        assert_eq!((file(&store).reads(), file(&store).lines()), (4, 3));
     }
 
     #[tokio::test]
