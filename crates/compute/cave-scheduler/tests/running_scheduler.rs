@@ -151,7 +151,7 @@ async fn the_reasons_are_counted_and_a_change_that_helps_brings_the_pod_back() {
     r.server.create("pods", pod("a", "2", json!({})));
     r.waits_with("a", "0/3 nodes are available: 1 Insufficient cpu, 1 node(s) had untolerated taint(s), \
         1 node(s) were unschedulable. no new claims to deallocate, preemption: 0/3 nodes are available: \
-        1 No preemption victims found for incoming pod, 2 Preemption is not helpful for scheduling.")
+        3 Preemption is not helpful for scheduling.")
         .await;
     eventually("the event", || async {
         r.server

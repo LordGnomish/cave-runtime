@@ -30,6 +30,7 @@ pub mod priority_queue;
 pub mod priority_sort;
 pub mod profiles;
 pub mod routes;
+pub mod run;
 pub mod scheduler;
 pub mod topology;
 pub mod volume;

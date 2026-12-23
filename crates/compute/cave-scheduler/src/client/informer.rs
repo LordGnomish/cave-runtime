@@ -129,6 +129,11 @@ pub fn namespace_index(ns: &str) -> String {
     format!("ns:{ns}")
 }
 
+/// The index of the one object with a uid.
+pub fn uid_index(uid: &str) -> String {
+    format!("uid:{uid}")
+}
+
 /// What happened to an object.
 #[derive(Clone, Debug)]
 pub enum Delta<K> {
@@ -269,6 +274,11 @@ impl<K: Object> Store<K> {
         self.by(&owner_index(uid))
     }
 
+    /// The object with this uid.
+    pub fn by_uid(&self, uid: &str) -> Option<Arc<K>> {
+        self.by(&uid_index(uid)).into_iter().next()
+    }
+
     /// The first list is in the store.
     pub fn is_synced(&self) -> bool {
         *self.synced.borrow()
@@ -383,6 +393,9 @@ impl<K: Object> Inner<K> {
     fn keys_of(o: &K) -> Vec<String> {
         let m = o.meta();
         let mut keys = o.index();
+        if let Some(uid) = &m.uid {
+            keys.push(uid_index(uid));
+        }
         if let Some(ns) = &m.namespace {
             keys.push(namespace_index(ns));
         }
