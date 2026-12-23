@@ -1028,7 +1028,10 @@ mod tests {
         )
         .exists()
         {
-            eprintln!("skipping — no ~/.local/bin/claude on this host");
+            let test = "task_queue::tests::claude_cli_locate_binary_finds_local_bin_symlink";
+            let line = format!("LEFT OUT {test}: there is no ~/.local/bin/claude\n");
+            // To standard error itself: the harness keeps what a passing test prints.
+            std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
             return;
         }
         let p = ClaudeCliTaskQueue::locate_binary().expect("must find claude");
