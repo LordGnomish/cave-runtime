@@ -7,6 +7,21 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **`/admin/compliance` has its crates again.** Every lookup went to
+  `crates/<crate>`, so the matrix was empty and every detail page an error since
+  the crates sit in area folders. The folder of a crate comes from
+  `cave_kernel::parity::find_crate_dir` now, for the matrix, the portal and
+  cavectl signals, the ignored tests, the commits and the live `[parity]` block.
+  The name in the address is compared with the names of the folders and no
+  longer used as a path.
+- **`/admin/upstream` has its ratios again** (110 reports for this repository
+  instead of 0), and names the parity manifests that cannot be read or parsed,
+  with the reason, for the platform admin. The table says `unusable manifest`
+  about a tracked crate with such a manifest instead of `no manifest`.
+- For users of the library: `build_parity_index_at` returns a `ParityIndex`
+  (reports and problems), `build_tracker_rows` takes one, and `TrackerRow` has
+  the field `manifest_unusable`. New `compliance::render_with_view_at`:
+  `render_with_view` for a workspace that the caller names.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

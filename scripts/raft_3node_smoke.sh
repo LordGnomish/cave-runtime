@@ -112,7 +112,8 @@ done
 echo "==> spawning 3 cave-runtime serves"
 for i in 1 2 3; do
   port_var=PORT$i; port=${!port_var}
-  CAVE_JWT_SECRET=smoke $RUNTIME --data-dir "$TMPROOT/node$i" -p "$((port+1000))" \
+  # Without a secret from outside each node makes a signing key of its own.
+  env -u CAVE_JWT_SECRET $RUNTIME --data-dir "$TMPROOT/node$i" -p "$((port+1000))" \
     >"$LOG_DIR/serve$i.log" 2>&1 &
   eval "PID$i=$!"
 done

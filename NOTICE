@@ -39,7 +39,7 @@ License strings below are extracted from each crate's
 `parity.manifest.toml`. Verify against the upstream's authoritative
 LICENSE file before redistribution of any derived artifact. The
 canonical machine-readable list lives in
-`crates/cave-upstream/src/projects.rs` and is exposed at runtime via
+`crates/ops/cave-upstream/src/projects.rs` and is exposed at runtime via
 `/api/portal/upstream`.
 
 Total upstreams: 107
@@ -182,7 +182,7 @@ SSPL-1.0 (server); Apache-2.0 (drivers):
   - mongodb/mongo
 
 The full upstream-by-crate mapping (with version, port method, and
-fill-ratio) is generated from `crates/*/parity.manifest.toml` by
+fill-ratio) is generated from `crates/*/*/parity.manifest.toml` by
 `scripts/gen-upstream-attribution.sh` into
 `docs/upstream-attribution.md`.
 

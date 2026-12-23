@@ -13,6 +13,9 @@
 //! | [`rbac`] | Role-Based Access Control: `Role`, `RoleBinding`, `ResourcePolicy`, `RbacEngine` |
 //! | [`abac`] | Attribute-Based Access Control: policy engine, OPA-compatible policy format |
 //! | [`tokens`] | PAT + service-to-service token management |
+//! | [`signing_key`] | The key of the HS256 tokens the server signs and checks itself |
+//! | [`local_token`] | The token the server keeps for the administrator at the same computer |
+//! | [`private_file`] | Files that only their owner reads, from the moment they exist |
 //! | [`audit`] | Structured audit logging of every auth decision |
 //! | [`okta`] | Okta Authorization Server client, group sync, SCIM 2.0 handlers |
 
@@ -31,13 +34,18 @@ pub mod jwt_middleware;
 pub mod kerberos;
 pub mod keycloak;
 pub mod ldap;
+#[cfg(unix)]
+pub mod local_token;
 pub mod middleware;
 pub mod oauth_endpoints;
 pub mod oid4vc;
 pub mod okta;
 pub mod persistence;
+#[cfg(unix)]
+pub mod private_file;
 pub mod rbac;
 pub mod saml;
+pub mod signing_key;
 pub mod token_exchange;
 pub mod tokens;
 pub mod uma;

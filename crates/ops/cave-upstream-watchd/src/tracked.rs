@@ -17,6 +17,7 @@
 //! * `current_pin` — the `[upstream] version` we pinned locally.
 //! * `priority` — `"high"` (15-min cadence) / `"normal"` (60-min).
 
+use cave_kernel::parity::crate_dirs;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use thiserror::Error;
@@ -75,22 +76,21 @@ fn priority_for(cave_module: &str) -> Priority {
     }
 }
 
-/// Walk `<workspace>/crates/*/parity.manifest.toml` and produce one
-/// `TrackedProject` per manifest that declares an `[upstream]` block
-/// pointing at a GitHub repo. Crates without an upstream block are
-/// silently skipped (infra-only / CAVE-internal).
+/// Read the `parity.manifest.toml` of every crate of the workspace and
+/// produce one `TrackedProject` per manifest that declares an `[upstream]`
+/// block pointing at a GitHub repo. Crates without an upstream block are
+/// silently skipped (infra-only / CAVE-internal); a manifest that cannot be
+/// read is named in the log.
 pub fn load_from_workspace(workspace_root: &Path) -> Result<Vec<TrackedProject>, TrackedError> {
     let crates_dir = workspace_root.join("crates");
     if !crates_dir.is_dir() {
         return Err(TrackedError::NotFound(crates_dir.display().to_string()));
     }
+    // Without the list of areas there is nothing to go on with; what is missing
+    // further down is left out and logged.
+    std::fs::read_dir(&crates_dir)?;
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(&crates_dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
+    for path in crate_dirs(workspace_root) {
         let manifest = path.join("parity.manifest.toml");
         if !manifest.is_file() {
             continue;
@@ -99,8 +99,12 @@ pub fn load_from_workspace(workspace_root: &Path) -> Result<Vec<TrackedProject>,
             Some(s) => s.to_string(),
             None => continue,
         };
-        let Ok(text) = std::fs::read_to_string(&manifest) else {
-            continue;
+        let text = match std::fs::read_to_string(&manifest) {
+            Ok(text) => text,
+            Err(error) => {
+                tracing::warn!(path = %manifest.display(), %error, "parity manifest left out");
+                continue;
+            }
         };
         let Some(repo) = parse_github_repo(&text) else {
             continue; // No upstream block / non-GitHub upstream — skip.

@@ -51,3 +51,6 @@ httpmock = "0.9"
 axum = { workspace = true }
 cave-apiserver = { path = "../../compute/cave-apiserver" }
 cave-etcd = { path = "../../compute/cave-etcd" }
+# What the server writes for cavectl, and the check in front of its routers.
+cave-auth = { path = "../../security/cave-auth" }
+tempfile = "3"

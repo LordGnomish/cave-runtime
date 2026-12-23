@@ -12,7 +12,8 @@ use axum::{
     routing::{get, post},
 };
 use chrono::Utc;
-use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,10 +21,10 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use crate::keycloak::{client::ClientStore, realm::RealmStore, user::UserStore};
+use crate::signing_key::{self, SigningKeyError};
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const SIGNING_SECRET: &[u8] = b"cave-keycloak-dev-secret-change-in-production";
 const ACCESS_TOKEN_TTL: i64 = 300; // seconds
 const REFRESH_TOKEN_TTL: i64 = 1800; // seconds
 
@@ -148,50 +149,35 @@ impl KeycloakTokenService {
         format!("http://localhost:8080/realms/{realm}")
     }
 
-    fn sign_access_token(
-        claims: &AccessTokenClaims,
-    ) -> Result<String, jsonwebtoken::errors::Error> {
-        encode(
-            &Header::new(Algorithm::HS256),
-            claims,
-            &EncodingKey::from_secret(SIGNING_SECRET),
-        )
+    fn sign_access_token(claims: &AccessTokenClaims) -> Result<String, SigningKeyError> {
+        signing_key::current()?.sign(claims)
     }
 
-    fn sign_refresh_token(
-        claims: &RefreshTokenClaims,
-    ) -> Result<String, jsonwebtoken::errors::Error> {
-        encode(
-            &Header::new(Algorithm::HS256),
-            claims,
-            &EncodingKey::from_secret(SIGNING_SECRET),
-        )
+    fn sign_refresh_token(claims: &RefreshTokenClaims) -> Result<String, SigningKeyError> {
+        signing_key::current()?.sign(claims)
+    }
+
+    /// The claims of `token`, if the key of this process has signed it and it
+    /// is what `rules` ask for. The server signs its session tokens with that
+    /// key as well: they have other claims and no audience.
+    fn read<T: DeserializeOwned + Clone>(token: &str, rules: &Validation) -> Option<T> {
+        let key = signing_key::current().ok()?;
+        let key = DecodingKey::from_secret(key.as_str().as_bytes());
+        decode(token, &key, rules).map(|d| d.claims).ok()
     }
 
     pub fn decode_access_token(token: &str) -> Option<AccessTokenClaims> {
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_exp = true;
         validation.set_audience(&["account"]);
-        decode::<AccessTokenClaims>(
-            token,
-            &DecodingKey::from_secret(SIGNING_SECRET),
-            &validation,
-        )
-        .map(|d| d.claims)
-        .ok()
+        Self::read(token, &validation)
     }
 
     fn decode_refresh_token_raw(token: &str) -> Option<RefreshTokenClaims> {
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_exp = true;
         validation.set_required_spec_claims(&["sub", "exp"]);
-        decode::<RefreshTokenClaims>(
-            token,
-            &DecodingKey::from_secret(SIGNING_SECRET),
-            &validation,
-        )
-        .map(|d| d.claims)
-        .ok()
+        Self::read(token, &validation)
     }
 
     fn make_token_pair(
@@ -611,6 +597,7 @@ mod tests {
     use tower::ServiceExt;
 
     async fn setup() -> (Router, KeycloakTokenService) {
+        signing_key::for_unit_tests();
         let realms = RealmStore::new();
         realms
             .create(RealmRequest {
@@ -1228,7 +1215,7 @@ mod tests {
     const HS256_HEADER: &str = r#"{"typ":"JWT","alg":"HS256"}"#;
 
     /// `header` and `claims` as the first two parts of a token, followed by
-    /// the HMAC-SHA256 of these two parts under `SIGNING_SECRET`.
+    /// the HMAC-SHA256 of these two parts under the key of this process.
     fn expected_token(header: &str, claims: &str) -> String {
         use base64::Engine;
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -1240,8 +1227,9 @@ mod tests {
             URL_SAFE_NO_PAD.encode(header),
             URL_SAFE_NO_PAD.encode(claims)
         );
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(SIGNING_SECRET).expect("HMAC takes a key of any length");
+        let key = signing_key::for_unit_tests();
+        let mut mac = Hmac::<Sha256>::new_from_slice(key.as_str().as_bytes())
+            .expect("HMAC takes a key of any length");
         mac.update(message.as_bytes());
         let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
         // 32 bytes of HMAC-SHA256 are 43 characters of base64url.
