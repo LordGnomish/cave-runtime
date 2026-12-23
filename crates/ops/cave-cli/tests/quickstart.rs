@@ -68,10 +68,29 @@ fn in_json_a_key_and_its_value_are_base_64_text() {
     assert_eq!(answer["kvs"][0]["value"], "d29ybGQ=");
 }
 
+/// The page applies `docs/examples/hello-pod.yaml`.
 #[test]
-fn the_pods_of_every_namespace_can_be_listed() {
+fn a_pod_is_applied_and_listed_in_every_namespace() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let server = serve(&runtime);
-    let shown = stdout(&cavectl(&server, &["apiserver", "get", "pods", "-A"]));
+    let list = ["apiserver", "get", "pods", "-A"];
+    let nothing = cavectl(&server, &list);
+    assert_eq!(stdout(&nothing), "");
+    assert_eq!(nothing.stderr, b"No resources found\n");
+
+    let pod = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../docs/examples/hello-pod.yaml"
+    );
+    cavectl(&server, &["apply", "-f", pod]);
+    let shown = stdout(&cavectl(&server, &list));
+    let row = shown.lines().nth(1).unwrap_or_default();
+    assert!(
+        row.starts_with("default     hello   0/1     Pending"),
+        "{shown}"
+    );
+
+    let json = [&["--format", "json"], &list[..]].concat();
+    let shown = stdout(&cavectl(&server, &json));
     assert!(shown.contains("PodList"), "{shown}");
 }
