@@ -67,7 +67,7 @@ async fn plugins_do_not_need_tables_that_the_kernel_lacks(node: &Node) {
 /// Our tables with the numbers the kernel gave them, and the chains that
 /// packets enter by. In a new table the chains are counted from one again, so
 /// only the number of the table shows that it is another one.
-fn entries() -> Vec<String> {
+pub fn entries() -> Vec<String> {
     let rules = run("nft", &["-a", "list", "ruleset"]);
     let lines: Vec<&str> = rules.lines().collect();
     let kept = lines

@@ -2,12 +2,21 @@
 // Copyright 2026 Cave Runtime contributors
 //! The bridge of the node and the wires from it to the pods.
 //!
+//! A pod reaches only the node, which passes on what is for another pod: its
+//! frames have to be for the gateway (see `rules`), and broadcasts go to no
+//! other port. So every packet of a pod is a routed one, seen by the rules and
+//! by the tracking of connections of the node. The ports are not `isolated`,
+//! which looks like the same thing: with br_netfilter the kernel itself moves
+//! a packet for a mapped port from one port of the bridge to the other.
+//!
 //! The bridge learns nothing and guesses nothing: each port has one fixed
 //! hardware address, and a frame for an unknown address goes to no pod. So a
 //! pod gets the frames that are for it and broadcasts, not those of others.
 
 use super::error::{NetworkError, Result};
 use super::netns::NetNs;
+use super::nodes::{self, Others, Tunnel};
+use super::policy::Compiled;
 use super::range::Range;
 use super::rules::{self, RuleSettings};
 use super::tools::Tools;
@@ -18,7 +27,7 @@ use std::net::IpAddr;
 use std::path::Path;
 
 /// The mark on the bridge that says it is ours.
-const ALIAS: &str = "cave-net";
+pub(crate) const ALIAS: &str = "cave-net";
 /// Without a way out of the node there is nothing to take the MTU from.
 const USUAL_MTU: u32 = 1500;
 
@@ -31,6 +40,8 @@ pub(crate) struct Bridge {
     pub(crate) no_masquerade_to: Vec<IpNet>,
     /// The number of the data folder that it belongs to.
     pub(crate) owner: String,
+    pub(crate) tunnel: Tunnel,
+    pub(crate) tunnel_port: u16,
 }
 
 impl Bridge {
@@ -185,12 +196,13 @@ impl Bridge {
         for route in &routes {
             let destination = text(route, "dst");
             let device = text(route, "dev");
-            // Some routes only say that there is nothing.
+            // Some routes only say that there is nothing, and routes to other
+            // nodes are ours, and brought up to date later.
             let leads_nowhere = matches!(
                 text(route, "type"),
                 "unreachable" | "blackhole" | "prohibit" | "throw"
             );
-            if device == self.name || leads_nowhere {
+            if device == self.name || leads_nowhere || nodes::is_ours(route) {
                 continue;
             }
             let net = destination.parse::<IpNet>().ok().or_else(|| {
@@ -266,7 +278,7 @@ impl Bridge {
             .collect())
     }
 
-    fn mtu(&self, tools: &Tools) -> Result<u32> {
+    pub(crate) fn mtu(&self, tools: &Tools) -> Result<u32> {
         if let Some(mtu) = self.mtu {
             return Ok(mtu);
         }
@@ -401,13 +413,18 @@ impl Bridge {
                 } else {
                     ""
                 };
-                script.push_str(&format!("address add {address} dev {interface}{nodad}\n"));
+                script.push_str(&format!(
+                    "address add {address} dev {interface} noprefixroute{nodad}\n"
+                ));
             }
             if kernel_has_ipv6() {
                 script.push_str(&format!("link set dev {interface} addrgenmode eui64\n"));
             }
             script.push_str(&format!("link set dev {interface} up\n"));
+            // The other pods are not on this wire, they are behind the gateway.
             for gateway in &attachment.gateways {
+                let alone = IpNet::from(*gateway);
+                script.push_str(&format!("route add {alone} dev {interface}\n"));
                 script.push_str(&format!(
                     "route add default via {gateway} dev {interface}\n"
                 ));
@@ -434,14 +451,20 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn rules(&self, attachments: &[Attachment]) -> String {
+    pub(crate) fn rules(
+        &self,
+        attachments: &[Attachment],
+        policies: &Compiled,
+        others: &Others,
+    ) -> String {
         let settings = RuleSettings {
             bridge: &self.name,
             ranges: &self.ranges,
             masquerade: self.masquerade,
             no_masquerade_to: &self.no_masquerade_to,
+            others,
         };
-        rules::load(&settings, attachments)
+        rules::load(&settings, attachments, policies)
     }
 
     /// A client that keeps sending datagrams keeps its flow, and with it the
@@ -493,6 +516,7 @@ impl Bridge {
 
     /// Takes away the bridge and the rules, whichever of them is there.
     pub(crate) fn remove(&self, tools: &Tools) -> Result<()> {
+        nodes::remove(tools, self)?;
         let there = tools.tables_there(&rules::table_name(&self.name), &rules::FAMILIES)?;
         if !there.is_empty() {
             tools.nft(&rules::unload(&self.name, &there))?;
@@ -547,7 +571,7 @@ impl Bridge {
 }
 
 fn port_settings(port: &str) -> String {
-    format!("link set dev {port} type bridge_slave hairpin on flood off learning off\n")
+    format!("link set dev {port} type bridge_slave hairpin on flood off bcast_flood off mcast_flood off learning off\n")
 }
 
 fn fixed_address(attachment: &Attachment, port: &str) -> String {
@@ -572,7 +596,7 @@ fn conntrack_family(ip: IpAddr) -> &'static str {
     }
 }
 
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
@@ -601,7 +625,7 @@ pub(crate) fn addresses(links: &[Value]) -> Vec<IpNet> {
 /// Before an interface is up: its addresses come from us and from no router.
 /// Nobody else on the bridge can have them, so they need no second of asking
 /// around, in which the kernel could not look for a neighbour.
-fn prepare_for_ipv6(interface: &str) -> Result<()> {
+pub(crate) fn prepare_for_ipv6(interface: &str) -> Result<()> {
     set_sysctl(&format!("ipv6/conf/{interface}/disable_ipv6"), "0")?;
     set_sysctl(&format!("ipv6/conf/{interface}/accept_ra"), "0")?;
     set_sysctl(&format!("ipv6/conf/{interface}/accept_dad"), "0")

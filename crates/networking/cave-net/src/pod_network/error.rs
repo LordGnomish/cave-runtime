@@ -70,6 +70,12 @@ pub enum NetworkError {
     #[error("{pods} pods are still attached")]
     StillInUse { pods: usize },
 
+    #[error("nothing is known of pod {0} here")]
+    UnknownPod(String),
+
+    #[error("this node cannot answer for these pods: {0}")]
+    NotAnswered(String),
+
     #[error("the pod network was removed from this node; open it again")]
     Removed,
 
