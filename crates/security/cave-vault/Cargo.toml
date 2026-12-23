@@ -73,3 +73,5 @@ serde = { workspace = true }
 hex = "0.4"
 base64 = "0.22"
 tempfile = "3"
+# The routes, asked as a client asks them (tests/token_on_every_route.rs).
+tower = { workspace = true, features = ["util"] }
