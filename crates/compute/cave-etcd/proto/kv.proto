@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The messages and services of `api/mvccpb/kv.proto` in etcd v3.6.10
+// (https://github.com/etcd-io/etcd, Copyright The etcd Authors), without the
+// comments and without the options for Go and for the HTTP gateway.
+
+syntax = "proto3";
+
+package mvccpb;
+
+message KeyValue {
+  bytes key = 1;
+  int64 create_revision = 2;
+  int64 mod_revision = 3;
+  int64 version = 4;
+  bytes value = 5;
+  int64 lease = 6;
+}
+
+message Event {
+  enum EventType {
+    PUT = 0;
+    DELETE = 1;
+  }
+  EventType type = 1;
+  KeyValue kv = 2;
+  KeyValue prev_kv = 3;
+}

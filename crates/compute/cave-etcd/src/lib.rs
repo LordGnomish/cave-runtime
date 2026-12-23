@@ -83,6 +83,7 @@ pub mod maintenance_v2;
 pub mod membership_audit;
 pub mod membership_v2;
 pub mod models;
+pub mod pb;
 pub mod quota;
 pub mod raft_bridge;
 pub mod raft_joint_quorum;

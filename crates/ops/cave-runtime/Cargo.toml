@@ -162,6 +162,8 @@ socket2 = "0.6"
 nix = { version = "0.29", features = ["signal"] }
 
 [dev-dependencies]
+# A client of etcd that knows nothing of this one. The version of cave-dns.
+etcd-client = { version = "0.20", features = ["tls"] }
 tower = { workspace = true, features = ["util"] }
 http-body-util = "0.1"
 tempfile = "3"

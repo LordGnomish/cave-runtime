@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! `Maintenance` and `Cluster`.
+
+use super::*;
+
+/// The numbers are those of etcd 3.6.10 after the same requests.
+#[tokio::test]
+async fn the_hash_of_the_keys_is_the_one_of_etcd() {
+    let server = Server::new();
+    server.put("a", "1").await;
+    server.put("b", "2").await;
+    server.put("a", "3").await;
+    server.delete("b", "").await;
+    server.put("f", "x").await;
+    let hash = |revision| {
+        let mut client = server.maintenance();
+        async move { client.hash_kv(pb::HashKvRequest { revision }).await }
+    };
+    let found = ok(hash(0).await);
+    assert_eq!((found.hash, found.hash_revision), (1_207_042_745, 6));
+    assert_eq!(found.compact_revision, -1);
+    let found = ok(hash(5).await);
+    assert_eq!((found.hash, found.hash_revision), (1_125_682_900, 5));
+    ok(server.compact(5).await);
+    let found = ok(hash(0).await);
+    assert_eq!((found.hash, found.compact_revision), (3_993_636_313, 5));
+    let compacted = "etcdserver: mvcc: required revision has been compacted";
+    refused(hash(4).await, Code::OutOfRange, compacted);
+    let future = "etcdserver: mvcc: required revision is a future revision";
+    refused(hash(7).await, Code::OutOfRange, future);
+}
+
+#[tokio::test]
+async fn the_status_is_that_of_a_leader_of_one() {
+    let server = Server::new();
+    let empty = ok(server.maintenance().status(pb::StatusRequest {}).await);
+    server.put("a", vec![0; 5000]).await;
+    let status = ok(server.maintenance().status(pb::StatusRequest {}).await);
+    let own = status.header.unwrap().member_id;
+    assert_eq!((status.leader, revision(&status.header)), (own, 2));
+    // Kubernetes looks at the version to know what it can ask for.
+    assert!(status.version.starts_with("3.6."));
+    assert_eq!(status.storage_version, "3.6.0");
+    assert!(status.db_size >= empty.db_size + 5000);
+    assert!(status.db_size_in_use > 0 && status.raft_index > 0);
+    assert_eq!(status.errors, [""; 0]);
+    assert!(!status.is_learner);
+}
+
+#[tokio::test]
+async fn alarms_are_set_listed_and_taken_back() {
+    use pb::alarm_request::AlarmAction::{Activate, Deactivate, Get};
+    let server = Server::new();
+    let ask = |action: pb::alarm_request::AlarmAction, alarm: pb::AlarmType| {
+        let mut client = server.maintenance();
+        let req = pb::AlarmRequest {
+            action: action.into(),
+            member_id: 1,
+            alarm: alarm.into(),
+        };
+        async move { ok(client.alarm(req).await).alarms }
+    };
+    let set = pb::AlarmMember {
+        member_id: 1,
+        alarm: pb::AlarmType::Nospace.into(),
+    };
+    assert_eq!(ask(Activate, pb::AlarmType::Nospace).await, [set]);
+    assert_eq!(ask(Get, pb::AlarmType::None).await, [set]);
+    assert_eq!(ask(Get, pb::AlarmType::Corrupt).await, []);
+    let status = ok(server.maintenance().status(pb::StatusRequest {}).await);
+    assert_eq!(status.errors, ["memberID:1 alarm:NOSPACE "]);
+    ask(Deactivate, pb::AlarmType::Nospace).await;
+    assert_eq!(ask(Get, pb::AlarmType::None).await, []);
+}
+
+/// `etcdctl snapshot save` keeps the parts as they come, and `etcdutl` takes a
+/// file for one with a checksum by its length.
+#[tokio::test]
+async fn a_snapshot_comes_with_its_checksum() {
+    let server = Server::new();
+    for n in 0..40 {
+        server.put(format!("k{n}"), vec![b'v'; 3000]).await;
+    }
+    let stream = server.maintenance().snapshot(pb::SnapshotRequest {}).await;
+    let mut stream = ok(stream);
+    let mut parts = Vec::new();
+    while let Some(part) = stream.message().await.unwrap() {
+        assert!(part.blob.len() <= 32 * 1024);
+        assert_eq!(part.version, "3.6.0");
+        parts.push(part);
+    }
+    let sum = parts.pop().unwrap();
+    assert_eq!((sum.blob.len(), sum.remaining_bytes), (32, 0));
+    let file: Vec<u8> = parts.iter().flat_map(|part| part.blob.clone()).collect();
+    assert_eq!(file.len() % 4096, 0);
+    let first = &parts[0];
+    assert_eq!(
+        first.remaining_bytes as usize + first.blob.len(),
+        file.len()
+    );
+    use sha2::{Digest, Sha256};
+    assert_eq!(Sha256::digest(&file).as_slice(), sum.blob);
+}

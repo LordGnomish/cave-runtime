@@ -21,8 +21,16 @@ async-trait = "0.1"
 base64 = "0.22"
 tokio-stream = { version = "0.1", features = ["sync"] }
 crc32fast = "1"
+# gRPC, which etcd's clients speak: the versions that etcd-client brings.
+prost = "0.14"
+tonic = { version = "0.14", default-features = false, features = ["codegen"] }
+tonic-prost = "0.14"
+
+[build-dependencies]
+tonic-prost-build = "0.14"
 
 [dev-dependencies]
+sha2 = "0.10"
 proptest = "1"
 tower = { version = "0.5", features = ["util"] }
 tempfile = "3"
