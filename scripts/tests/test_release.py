@@ -6,6 +6,7 @@ Run from the root of the repository; it needs cargo, git, tar and a shell:
 """
 import hashlib
 import json
+import os
 import re
 import subprocess
 import tarfile
@@ -23,8 +24,16 @@ PROGRAMS = ["cave-runtime", "cavectl"]
 BUILT = PROGRAMS + [f"{name}.cdx.json" for name in PROGRAMS]
 
 
-def run(*command, cwd=REPO):
-    return subprocess.run(list(map(str, command)), cwd=cwd, capture_output=True, text=True)
+def run(*command, cwd=REPO, **env):
+    env = {**os.environ, **env}
+    return subprocess.run(list(map(str, command)), cwd=cwd, env=env, capture_output=True, text=True)
+
+
+def program(path, text):
+    """A shell script in the place of a program."""
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{text}\n")
+    path.chmod(0o755)
 
 
 def version(text):
@@ -52,8 +61,22 @@ class Packing(unittest.TestCase):
         for name in PROGRAMS:
             (self.built / name).chmod(0o755)
 
-    def pack(self, tag="v1.2.3"):
-        return run(SCRIPTS / "package_release.sh", tag, self.TARGET, self.built, self.out)
+    def pack(self, tag="v1.2.3", **env):
+        return run(SCRIPTS / "package_release.sh", tag, self.TARGET, self.built, self.out, **env)
+
+    def test_the_files_belong_to_root(self):
+        self.assertEqual(self.pack().returncode, 0)
+        with tarfile.open(next(self.out.glob("*.tar.gz"))) as archive:
+            for member in archive.getmembers():
+                self.assertEqual((member.uid, member.gid), (0, 0), member.name)
+                self.assertIn(member.uname, ("", "root"), member.name)
+
+    def test_a_packing_that_stops_leaves_nothing(self):
+        for name in ("sha256sum", "shasum"):
+            program(self.built.parent / "bin" / name, "exit 1")
+        path = f"{self.built.parent / 'bin'}:{os.environ['PATH']}"
+        self.assertNotEqual(self.pack(PATH=path).returncode, 0)
+        self.assertEqual(list(self.out.iterdir()) if self.out.exists() else [], [])
 
     def test_an_archive_has_the_programs_their_parts_and_the_licence(self):
         result = self.pack()
@@ -90,6 +113,85 @@ class Packing(unittest.TestCase):
         for tag in ("", "a/b", "..", "v1 2", "-v1"):
             with self.subTest(tag=tag):
                 self.assertEqual(self.pack(tag).returncode, 2)
+
+
+class Version(unittest.TestCase):
+    """scripts/check_release_version.sh <tag> <program>..."""
+
+    def check(self, tag, *versions):
+        with tempfile.TemporaryDirectory() as folder:
+            programs = [Path(folder) / f"program{number}" for number in range(len(versions))]
+            for path, text in zip(programs, versions):
+                program(path, text)
+            return run(SCRIPTS / "check_release_version.sh", tag, *programs).returncode
+
+    def test_the_programs_say_the_version_of_the_tag(self):
+        self.assertEqual(self.check("v0.2.0", "echo cave-runtime 0.2.0", "echo cavectl 0.2.0"), 0)
+        self.assertEqual(self.check("v0.2.0-rc1", "echo cave-runtime 0.2.0-rc1"), 0)
+
+    def test_another_version_ends_it(self):
+        for tag, text in (
+            ("v0.2.0", "echo cavectl 0.1.0"),
+            ("v0.2.0", "echo cavectl 0.2.0-rc1"),
+            ("v0.2.0", "exit 1"),
+            ("0.2.0", "echo cavectl 0.2.0"),
+        ):
+            with self.subTest(tag=tag, text=text):
+                self.assertEqual(self.check(tag, "echo cave-runtime 0.2.0", text), 1)
+
+
+class Draft(unittest.TestCase):
+    """scripts/draft_release.sh <tag> <folder of the archives>, with another gh"""
+
+    TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin")
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.dist = self.folder / "dist"
+        self.dist.mkdir()
+        self.files = []
+        for target in self.TARGETS:
+            archive = self.dist / f"cave-runtime-v1.2.3-{target}.tar.gz"
+            archive.write_text(target)
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            (self.dist / f"{archive.name}.sha256").write_text(f"{digest}  {archive.name}\n")
+            self.files += [archive.name, f"{archive.name}.sha256"]
+
+    def draft(self, releases="true"):
+        """`releases` is what gh does when it is asked for the releases."""
+        log = self.folder / "log"
+        program(self.folder / "bin" / "gh", f'case $1 in api) {releases} ;; *) echo "$@" >"{log}" ;; esac')
+        path = f"{self.folder / 'bin'}:{os.environ['PATH']}"
+        result = run(SCRIPTS / "draft_release.sh", "v1.2.3", self.dist, PATH=path, GH_REPO="example/example")
+        return result, log.read_text().split() if log.exists() else None
+
+    def test_every_archive_and_sum_is_on_a_draft(self):
+        result, command = self.draft()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(command[:3], ["release", "create", "v1.2.3"])
+        for word in ["--draft", "--verify-tag", *self.files]:
+            self.assertIn(word, command)
+
+    def test_a_release_that_is_there_or_an_answer_that_is_not_ends_it(self):
+        for releases in ("echo https://example.com/releases/1", "exit 1"):
+            with self.subTest(releases=releases):
+                result, command = self.draft(releases)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIsNone(command)
+
+    def test_a_missing_or_changed_file_ends_it(self):
+        for name in self.files:
+            path = self.dist / name
+            before = path.read_text()
+            for spoil in (Path.unlink, lambda path: path.write_text("another")):
+                with self.subTest(name=name):
+                    spoil(path)
+                    result, command = self.draft()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIsNone(command)
+                path.write_text(before)
 
 
 class Skeleton(unittest.TestCase):
@@ -158,12 +260,48 @@ class Workflows(unittest.TestCase):
         for path, scripts in (
             (SMOKE, ["quickstart_smoke.sh", "raft_3node_smoke.sh"]),
             (IMAGE, ["image_smoke.sh"]),
-            (RELEASE, ["quickstart_smoke.sh", "package_release.sh"]),
+            (
+                RELEASE,
+                ["quickstart_smoke.sh", "check_release_version.sh", "package_release.sh", "draft_release.sh"],
+            ),
         ):
             for script in scripts:
                 with self.subTest(file=path.name, script=script):
                     self.assertIn(f"scripts/{script}", path.read_text())
                     self.assertTrue((SCRIPTS / script).stat().st_mode & 0o111)
+
+    def test_a_change_in_what_a_build_takes_starts_it(self):
+        """Every list of paths has what .dockerignore lets in, or what the job runs."""
+        ignore = (REPO / ".dockerignore").read_text()
+        lets_in = [line[1:] for line in ignore.splitlines() if line.startswith("!")]
+        for event in ("push", "pull_request"):
+            text = IMAGE.read_text().split(f"\n  {event}:\n")[1]
+            paths = re.search(r"    paths:\n((?:      - .*\n)+)", text).group(1)
+            for name in lets_in:
+                with self.subTest(event=event, name=name):
+                    if (event, name) == ("pull_request", "crates"):
+                        name = "crates/**/Cargo.toml"  # the code alone is built on main
+                    if name.startswith("scripts/image_"):
+                        name = "scripts/image_*.sh"
+                    self.assertRegex(paths, rf'"{re.escape(name)}(/\*\*)?"')
+        paths = RELEASE.read_text().split("    paths:\n")[1].split("  workflow_dispatch:")[0]
+        for script in re.findall(r"scripts/\w+\.sh", RELEASE.read_text().split("\njobs:\n")[1]):
+            with self.subTest(script=script):
+                self.assertIn(f'"{script}"', paths)
+
+    def test_one_release_at_a_time_for_a_tag(self):
+        # A pushed tag and one that somebody names are the same tag.
+        self.assertIn("group: release-${{ inputs.tag || github.ref_name }}\n", RELEASE.read_text())
+
+    def test_the_image_names_the_port_that_the_server_has(self):
+        self.assertEqual(re.findall(r"^EXPOSE (.*)", (REPO / "Dockerfile").read_text(), re.M), ["8080"])
+
+    def test_the_links_of_the_two_pages_lead_to_files(self):
+        for path in (REPO / "README.md", REPO / "docs" / "quickstart.md"):
+            for link in re.findall(r"\]\(([^)\s]+)\)", path.read_text()):
+                if not re.match(r"[a-z]+:|#", link):
+                    with self.subTest(page=path.name, link=link):
+                        self.assertTrue((path.parent / link.split("#")[0]).exists())
 
     def test_the_toolchain_can_build_the_lock_file(self):
         needed = rust_that_the_page_asks_for()
