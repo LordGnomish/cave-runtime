@@ -15,12 +15,20 @@ fn b64u(b: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
 }
 
+/// A proof with these claims, signed with a new key.
 fn build_proof(htm: &str, htu: &str, iat: i64, jti: &str) -> DpopProof {
-    let h = r#"{"alg":"ES256","typ":"dpop+jwt","jwk":{"kty":"EC","crv":"P-256","x":"AAAA","y":"BBBB"}}"#;
+    use p256::ecdsa::signature::Signer as _;
+    use p256::elliptic_curve::Generate as _;
+    let key = p256::ecdsa::SigningKey::generate();
+    let point = key.verifying_key().to_sec1_point(false);
+    let (x, y) = (b64u(point.x().unwrap()), b64u(point.y().unwrap()));
+    let h = format!(
+        r#"{{"alg":"ES256","typ":"dpop+jwt","jwk":{{"kty":"EC","crv":"P-256","x":"{x}","y":"{y}"}}}}"#
+    );
     let p = format!(r#"{{"jti":"{jti}","htm":"{htm}","htu":"{htu}","iat":{iat}}}"#);
-    let sig = b64u(&[0u8; 64]);
-    let raw = format!("{}.{}.{}", b64u(h.as_bytes()), b64u(p.as_bytes()), sig);
-    DpopProof::parse(&raw).unwrap()
+    let input = format!("{}.{}", b64u(h.as_bytes()), b64u(p.as_bytes()));
+    let signature: p256::ecdsa::Signature = key.sign(input.as_bytes());
+    DpopProof::parse(&format!("{input}.{}", b64u(&signature.to_bytes()))).unwrap()
 }
 
 /// Mirrors `DpopValidatorTest::testProofHasRequiredHeader` in upstream.

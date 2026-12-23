@@ -5,6 +5,10 @@
 //!
 //! The subject token is the credential presented by the client representing
 //! the principal whose authority is being exchanged.
+//!
+//! [`SubjectToken::parse`] reads a token without verifying it. The exchange
+//! does not use it: its subject is the one that
+//! [`super::SubjectTokenVerifier`] returns.
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -85,7 +89,7 @@ pub struct SubjectToken {
 }
 
 impl SubjectToken {
-    /// Parses a `subject_token` of the declared type.
+    /// Reads a `subject_token` of the declared type. Nothing is verified.
     pub fn parse(token: &str, token_type: SubjectTokenType) -> Result<Self, SubjectTokenError> {
         match token_type {
             SubjectTokenType::AccessToken
@@ -126,27 +130,32 @@ fn parse_jwt(token: &str, t: SubjectTokenType) -> Result<SubjectToken, SubjectTo
 }
 
 fn parse_saml(token: &str, t: SubjectTokenType) -> Result<SubjectToken, SubjectTokenError> {
-    // SAML subject tokens are base64(XML). We don't run the full SAML parser
-    // here (saml/ module owns that); for token-exchange purposes we need the
-    // NameID — extract it with a minimal substring scan to keep coupling low.
+    use crate::saml::{ns::SAML_ASSERTION, xml_tree::Tree};
+    // base64 of the document. The name is the one of the subject of the one
+    // assertion in it.
+    let failed = |reason: String| SubjectTokenError::Saml(reason);
     let xml = base64::engine::general_purpose::STANDARD
         .decode(token.as_bytes())
-        .map_err(|e| SubjectTokenError::Saml(format!("bad base64: {e}")))?;
-    let xml = String::from_utf8(xml).map_err(|e| SubjectTokenError::Saml(e.to_string()))?;
-    let nameid_start = xml
-        .find("<saml:NameID")
-        .or_else(|| xml.find("<NameID"))
-        .ok_or_else(|| SubjectTokenError::Saml("no NameID element".into()))?;
-    let body_start = xml[nameid_start..]
-        .find('>')
-        .ok_or_else(|| SubjectTokenError::Saml("malformed NameID open tag".into()))?
-        + nameid_start
-        + 1;
-    let body_end = xml[body_start..]
-        .find('<')
-        .ok_or_else(|| SubjectTokenError::Saml("unterminated NameID".into()))?
-        + body_start;
-    let subject = xml[body_start..body_end].to_string();
+        .map_err(|e| failed(format!("bad base64: {e}")))?;
+    let tree = Tree::parse(&xml).map_err(|e| failed(e.to_string()))?;
+    let assertion: Vec<_> = tree
+        .all()
+        .filter(|id| tree.name(*id) == (SAML_ASSERTION, "Assertion"))
+        .collect();
+    let [assertion] = assertion[..] else {
+        return Err(failed("not one Assertion".into()));
+    };
+    let mut element = assertion;
+    for name in ["Subject", "NameID"] {
+        let [child] = tree.named(element, (SAML_ASSERTION, name))[..] else {
+            return Err(failed(format!("not one {name} element")));
+        };
+        element = child;
+    }
+    let subject = tree
+        .text(element)
+        .map_err(|e| failed(e.to_string()))?
+        .to_owned();
     Ok(SubjectToken {
         token_type: t,
         raw: token.to_string(),
@@ -223,6 +232,35 @@ mod tests {
         let token = base64::engine::general_purpose::STANDARD.encode(xml.as_bytes());
         let parsed = SubjectToken::parse(&token, SubjectTokenType::Saml2).unwrap();
         assert_eq!(parsed.subject, "bob");
+    }
+
+    #[test]
+    fn saml_nameid_is_read_whole_and_from_the_subject() {
+        let read = |xml: &str| {
+            let token = base64::engine::general_purpose::STANDARD.encode(xml);
+            SubjectToken::parse(&token, SubjectTokenType::Saml2).map(|token| token.subject)
+        };
+        let response = |before: &str, assertions: &str| {
+            format!(
+                r#"<r xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">{before}{assertions}</r>"#
+            )
+        };
+        let assertion = |name: &str| {
+            format!(
+                "<saml:Assertion><saml:Subject><saml:NameID>{name}</saml:NameID></saml:Subject></saml:Assertion>"
+            )
+        };
+        let bob = assertion("bob");
+        assert_eq!(
+            read(&response("", &assertion("a<!-- c -->.b"))),
+            Ok("a.b".into())
+        );
+        assert_eq!(
+            read(&response("<x><saml:NameID>eve</saml:NameID></x>", &bob)),
+            Ok("bob".into())
+        );
+        assert!(read(&response("", &format!("{bob}{bob}"))).is_err());
+        assert!(read(&response("<saml:NameID>eve</saml:NameID>", "")).is_err());
     }
 
     #[test]

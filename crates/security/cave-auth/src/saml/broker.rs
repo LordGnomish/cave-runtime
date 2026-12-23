@@ -10,13 +10,14 @@
 //! * **SP role** — cave federates *out* to a customer's IdP.
 //!   `start_sp_initiated_login` mints an `AuthnRequest`,
 //!   stashes the in-flight state, and returns the
-//!   redirect URL. When the IdP POSTs back, `process_response`
-//!   verifies + extracts the [`SamlSubject`].
+//!   redirect URL. When the IdP POSTs back,
+//!   `process_signed_response` verifies + extracts the
+//!   [`SamlSubject`].
 //! * **IdP role** — cave acts as the IdP for a downstream
-//!   service. `accept_authn_request` parses the inbound
-//!   request and stashes its `ID` so the response can carry it
-//!   as `InResponseTo`. `mint_response` builds the
-//!   Assertion + signs it.
+//!   service. `accept_registered_authn_request` checks the
+//!   inbound request against the metadata of the service.
+//!   `mint_response` builds the Response with the `ID` of the
+//!   request as `InResponseTo`; the caller signs it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -25,7 +26,11 @@ use chrono::Utc;
 
 use super::authn_request::AuthnRequest;
 use super::binding::{BINDING_POST, BINDING_REDIRECT, redirect_encode};
+use super::metadata::{EntityDescriptor, EntityRole};
 use super::response::{Assertion, Response, StatusCode};
+use super::web_sso::{ResponseCheck, verify_response};
+use super::xml_signature::TrustedKey;
+use super::xml_tree::Tree;
 use super::{SamlError, SamlSubject};
 
 /// One in-flight SP-initiated login. Stashed at request-mint
@@ -36,6 +41,9 @@ use super::{SamlError, SamlSubject};
 struct InFlight {
     /// IdP entity ID we sent the request to.
     idp_entity_id: String,
+    /// The service that asked, and its address for the answer.
+    sp_entity_id: String,
+    acs_url: String,
     /// When the request was issued. Used to garbage-collect
     /// stale entries (a real IdP responds in seconds; cave
     /// keeps state for 5 minutes).
@@ -81,13 +89,17 @@ impl SamlBroker {
     ) -> Result<(String, String), SamlError> {
         let idp_sso_url = idp_sso_url.into();
         let idp_entity_id = idp_entity_id.into();
-        let req = AuthnRequest::new(sp_entity_id, &idp_sso_url).with_acs_url(acs_url);
+        let sp_entity_id = sp_entity_id.into();
+        let acs_url = acs_url.into();
+        let req = AuthnRequest::new(&sp_entity_id, &idp_sso_url).with_acs_url(&acs_url);
         let id = req.id.clone();
 
         self.in_flight.write().expect("poisoned").insert(
             id.clone(),
             InFlight {
                 idp_entity_id,
+                sp_entity_id,
+                acs_url,
                 created_at: Utc::now(),
             },
         );
@@ -103,13 +115,62 @@ impl SamlBroker {
         Ok((url, id))
     }
 
-    /// SP role: process an IdP's Response. Verifies status,
-    /// matches `InResponseTo` against in-flight state, checks
-    /// the Assertion's validity window, and extracts the
-    /// [`SamlSubject`]. The signature-verification step is
-    /// the *caller's* responsibility — the broker exposes the
-    /// raw `Response` first so the auth_middleware can plug in
-    /// its own key resolution (per-IdP cert from metadata).
+    /// SP role: process the Response an IdP has sent, from its octets.
+    ///
+    /// `idp_keys` are the keys of the IdP the user was sent to. The request
+    /// is found by `InResponseTo`, and everything
+    /// [`verify_response`](super::web_sso::verify_response) checks is
+    /// checked for that request. A Response that is refused leaves the
+    /// request waiting; one that is accepted answers it.
+    ///
+    /// A Response without `InResponseTo`, for a sign-in the IdP has
+    /// started, is refused: for that, `verify_response` is used with a list
+    /// of the assertions that were seen.
+    pub fn process_signed_response(
+        &self,
+        document: &[u8],
+        idp_keys: &[TrustedKey],
+    ) -> Result<SamlSubject, SamlError> {
+        let id = in_response_to(document)?;
+        let entry = self
+            .in_flight
+            .read()
+            .expect("poisoned")
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| SamlError::WrongDestination("no in-flight request".into()))?;
+        let now = Utc::now();
+        if (now - entry.created_at).num_seconds() > self.ttl_seconds {
+            return Err(SamlError::Expired);
+        }
+        let verified = verify_response(
+            document,
+            &ResponseCheck {
+                idp_entity_id: &entry.idp_entity_id,
+                idp_keys,
+                sp_entity_id: &entry.sp_entity_id,
+                acs_url: &entry.acs_url,
+                in_response_to: Some(&id),
+                now,
+            },
+        )?;
+        // Of two answers at the same time, one is first.
+        self.in_flight
+            .write()
+            .expect("poisoned")
+            .remove(&id)
+            .ok_or_else(|| SamlError::WrongDestination("no in-flight request".into()))?;
+        Ok(verified.subject)
+    }
+
+    /// SP role: process a Response that was read before. Verifies
+    /// status, matches `InResponseTo` against in-flight state, checks
+    /// the destination and the Assertion's issuer, audience and
+    /// validity window, and extracts the [`SamlSubject`].
+    ///
+    /// The signature is the *caller's* responsibility, and the
+    /// confirmation of the subject is not part of [`Response`]. For a
+    /// Response from an IdP use [`Self::process_signed_response`].
     pub fn process_response(&self, response: Response) -> Result<SamlSubject, SamlError> {
         if response.status != StatusCode::Success {
             return Err(SamlError::Other(format!(
@@ -152,13 +213,74 @@ impl SamlBroker {
             )));
         }
 
+        if !assertion.audiences.contains(&entry.sp_entity_id) {
+            return Err(SamlError::WrongDestination(
+                "the audience of the Assertion is another service".into(),
+            ));
+        }
+        if response.destination != entry.acs_url {
+            return Err(SamlError::WrongDestination(
+                "Destination is not the address of the service".into(),
+            ));
+        }
+
         response.into_subject()
+    }
+
+    /// IdP role: accept an inbound `AuthnRequest` of the service that
+    /// `service` describes.
+    ///
+    /// The request is from that service and for this endpoint, it was
+    /// issued in the last five minutes, and the address it asks the answer
+    /// for is one of the metadata (SAML 2.0 Profiles section 4.1.4.1). The
+    /// address of the request that is returned is set.
+    ///
+    /// The signature of a request is not verified here; if the service
+    /// signs them, read what
+    /// [`verify_document`](super::xml_signature::verify_document) returns.
+    pub fn accept_registered_authn_request(
+        &self,
+        mut request: AuthnRequest,
+        my_sso_endpoint: &str,
+        service: &EntityDescriptor,
+    ) -> Result<AuthnRequest, SamlError> {
+        if request.destination != my_sso_endpoint {
+            return Err(SamlError::WrongDestination(
+                "AuthnRequest Destination is not my SSO endpoint".into(),
+            ));
+        }
+        if service.role != EntityRole::Sp || request.issuer != service.entity_id {
+            return Err(SamlError::WrongDestination(
+                "AuthnRequest is not from the service".into(),
+            ));
+        }
+        let age = (Utc::now() - request.issue_instant).num_seconds();
+        if !(-60..=self.ttl_seconds).contains(&age) {
+            return Err(SamlError::Expired);
+        }
+        let mut addresses = service
+            .endpoints
+            .iter()
+            .filter(|endpoint| endpoint.binding == BINDING_POST)
+            .map(|endpoint| endpoint.location.as_str());
+        let address = match &request.acs_url {
+            Some(asked) => addresses.find(|address| address == asked),
+            None => addresses.next(),
+        };
+        let address = address.ok_or_else(|| {
+            SamlError::WrongDestination("the address is not one of the service".into())
+        })?;
+        request.acs_url = Some(address.to_owned());
+        Ok(request)
     }
 
     /// IdP role: accept an inbound `AuthnRequest`. Validates the
     /// `Destination` field and returns the request — the caller
     /// then prompts the user, and on success calls
     /// [`Self::mint_response`] with the resulting subject.
+    ///
+    /// The issuer and the address for the answer are not checked. Use
+    /// [`Self::accept_registered_authn_request`] for that.
     pub fn accept_authn_request(
         &self,
         request: AuthnRequest,
@@ -219,6 +341,15 @@ impl SamlBroker {
     pub fn supported_bindings(&self) -> [&'static str; 2] {
         [BINDING_REDIRECT, BINDING_POST]
     }
+}
+
+/// `InResponseTo` of a Response that is not verified yet: it says which
+/// request to look for, and nothing more.
+fn in_response_to(document: &[u8]) -> Result<String, SamlError> {
+    let tree = Tree::parse(document)?;
+    tree.attribute(tree.root(), "InResponseTo")
+        .map(str::to_owned)
+        .ok_or_else(|| SamlError::MissingField("InResponseTo".into()))
 }
 
 /// Minimal URL-encoder. SAML query values are limited to the

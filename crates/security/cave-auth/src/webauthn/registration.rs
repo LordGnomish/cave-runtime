@@ -14,6 +14,11 @@
 //   6.  server verifies UP, UV (if user verification required).
 //   7.  server picks the right attestation-statement verifier by fmt.
 //   8.  server persists the new credential.
+//
+// Attestation formats: "none" and "packed". A packed statement with
+// certificates needs a trust anchor, see `AttestationTrust`. Not supported,
+// and refused: "tpm", "android-key", "android-safetynet", "fido-u2f",
+// "apple", "compound".
 
 use sha2::{Digest, Sha256};
 
@@ -24,6 +29,9 @@ use super::cbor;
 use super::client_data::{self, ClientDataType, CollectedClientData};
 use super::cose::{self, CoseKey};
 use super::credential_store::{CredentialStore, StoredCredential};
+
+/// The longest credential ID (§7.1 step 26), in octets.
+const MAX_CREDENTIAL_ID: usize = 1023;
 
 /// Options the RP issues to the browser via `navigator.credentials.create()`.
 ///
@@ -68,6 +76,14 @@ pub struct AttestationResponse {
     pub transports: Vec<String>,
 }
 
+/// What the relying party trusts an attestation for (§7.1 step 23).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AttestationTrust<'a> {
+    /// Certificates in DER that a chain of certificates may end at. Without
+    /// one, a statement with certificates is refused.
+    pub anchors: &'a [Vec<u8>],
+}
+
 /// The reusable manager — Keycloak's `WebAuthnRegistrationManager`.
 pub struct RegistrationManager<S: CredentialStore> {
     pub store: S,
@@ -87,11 +103,30 @@ impl<S: CredentialStore> RegistrationManager<S> {
     /// Execute the registration ceremony — webauthn4j
     /// `WebAuthnRegistrationManager#verify` collapsed into one function. On
     /// success the credential is persisted and returned for downstream UI.
+    ///
+    /// No attestation certificate is trusted: this is for a relying party
+    /// that asks for attestation `none`. See [`Self::verify_with_trust`].
     pub fn verify(
         &self,
         opts: &RegistrationOptions,
         resp: &AttestationResponse,
     ) -> Result<StoredCredential, WebAuthnError> {
+        self.verify_with_trust(opts, resp, &AttestationTrust::default())
+    }
+
+    /// [`Self::verify`], with the attestation certificates of `trust`.
+    pub fn verify_with_trust(
+        &self,
+        opts: &RegistrationOptions,
+        resp: &AttestationResponse,
+        trust: &AttestationTrust<'_>,
+    ) -> Result<StoredCredential, WebAuthnError> {
+        if opts.rp_id != self.rp_id {
+            return Err(WebAuthnError::Registration(
+                "the options are for another RP ID".into(),
+            ));
+        }
+
         // §7.1 step 3-5 — parse + check clientDataJSON.
         let cd: CollectedClientData = client_data::parse(&resp.client_data_json)?;
         client_data::verify(&cd, ClientDataType::Create, &opts.challenge, &self.origin)?;
@@ -136,6 +171,14 @@ impl<S: CredentialStore> RegistrationManager<S> {
 
         // §7.1 step 13 — parse credential public key.
         let cred_key: CoseKey = cose::parse(&acd.credential_public_key)?;
+        cose::check(&cred_key)?;
+
+        // §7.1 step 26 — length of the credential ID.
+        if acd.credential_id.is_empty() || acd.credential_id.len() > MAX_CREDENTIAL_ID {
+            return Err(WebAuthnError::Registration(
+                "credential id has no octets or too many".into(),
+            ));
+        }
 
         // §7.1 step 14 — exclude list.
         if opts
@@ -151,11 +194,10 @@ impl<S: CredentialStore> RegistrationManager<S> {
         // §7.1 step 15 — verify attestation statement.
         match &att.statement {
             AttestationStatement::None => {
-                // §8.7 — none is always accepted (caller chooses policy).
+                // §8.7 — nothing is attested, and nothing is to be verified.
             }
             AttestationStatement::Packed(p) => {
                 if p.x5c.is_empty() {
-                    // Self-attestation path — what we can fully verify.
                     attestation::packed::verify_self(
                         p,
                         &att.auth_data_raw,
@@ -163,30 +205,21 @@ impl<S: CredentialStore> RegistrationManager<S> {
                         &cred_key,
                     )?;
                 } else {
-                    // Basic-attestation path: we verify signature with x5c[0]
-                    // public key — chain-validation is delegated to caller policy.
-                    // The signature here is over authData || clientDataHash with
-                    // x5c[0]'s key. We don't yet parse arbitrary DER X.509, so we
-                    // fall back to verifying with the credential key if the alg
-                    // matches; otherwise we accept the structural parse and let
-                    // the policy decide.
-                    if p.alg == cred_key.algorithm() {
-                        let mut data =
-                            Vec::with_capacity(att.auth_data_raw.len() + client_data_hash.len());
-                        data.extend_from_slice(&att.auth_data_raw);
-                        data.extend_from_slice(&client_data_hash);
-                        // Best-effort — accept the parsed form, sig check
-                        // is no-op when key from x5c[0] isn't decoded yet.
-                        let _ = cose::verify(&cred_key, &data, &p.sig);
-                    }
+                    attestation::packed::verify_with_certificates(
+                        p,
+                        &att.auth_data_raw,
+                        &client_data_hash,
+                        &acd.aaguid,
+                        trust.anchors,
+                        chrono::Utc::now(),
+                    )?;
                 }
             }
-            AttestationStatement::Tpm(t) => {
-                attestation::tpm::check_cert_info_header(&t.cert_info)?;
-            }
-            AttestationStatement::AndroidKey(_) => {
-                // Structural parse already done; KeyDescription extension
-                // verification is a parity gap.
+            AttestationStatement::Tpm(_) | AttestationStatement::AndroidKey(_) => {
+                return Err(WebAuthnError::Registration(format!(
+                    "attestation fmt {} is parsed but not verified",
+                    att.fmt
+                )));
             }
             AttestationStatement::Unsupported { fmt, .. } => {
                 return Err(WebAuthnError::Registration(format!(
@@ -203,7 +236,8 @@ impl<S: CredentialStore> RegistrationManager<S> {
             ));
         }
 
-        // §7.1 step 17 — persist credential.
+        // §7.1 step 17 — persist credential. The store refuses an ID that is
+        // registered already (step 27).
         let cred = StoredCredential {
             credential_id: acd.credential_id.clone(),
             user_handle: opts.user_id.clone(),

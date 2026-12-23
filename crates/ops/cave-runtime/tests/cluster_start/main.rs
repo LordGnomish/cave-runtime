@@ -4,6 +4,7 @@
 //! and what it says about it. Its ports are those the system picks.
 #![cfg(unix)]
 
+mod restarts;
 #[allow(dead_code)]
 #[path = "../first_start/server.rs"]
 mod server;

@@ -24,6 +24,7 @@ use crate::saml::signature::{
 };
 
 use super::WsFedError;
+use super::saml11_assertion::parse_minimal;
 
 /// XML DSig wrapper inserted into a SAML 1.1 assertion.
 ///
@@ -57,6 +58,11 @@ impl Saml11SignedAssertion {
         let sig_b64 = sign_rsa_sha256(&doc, pkcs8_der)
             .map_err(|e: SamlError| WsFedError::Signature(format!("{e}")))?;
 
+        self.with_signature(&sig_b64)
+    }
+
+    /// The assertion with the signature block for the value `sig_b64`.
+    fn with_signature(&self, sig_b64: &str) -> Result<String, WsFedError> {
         // 2. Build the <ds:Signature> XML.
         //    DigestValue is the SHA-256 of the canonical bytes — for our
         //    purposes the canonical bytes are the assertion bytes.
@@ -104,6 +110,12 @@ impl Saml11SignedAssertion {
 
     /// Verify that `signed_xml` carries a valid signature against `rsa_pub_der`.
     /// Returns `Ok(())` on a valid signature.
+    ///
+    /// The signature is over the assertion without the signature block. So
+    /// the block is compared too: `signed_xml` has to be what [`Self::sign`]
+    /// writes for this assertion and this signature value, character by
+    /// character. Not supported are the signatures of other software, which
+    /// are over the `SignedInfo` element of XML Signature; they are refused.
     pub fn verify(signed_xml: &str, rsa_pub_der: &[u8]) -> Result<(), WsFedError> {
         // Extract <ds:SignatureValue> + the original (signature-stripped)
         // assertion bytes.
@@ -113,6 +125,13 @@ impl Saml11SignedAssertion {
         let doc = SignedDocument::new(stripped.as_bytes());
         verify_signature(&doc, &sig_b64, rsa_pub_der)
             .map_err(|e: SamlError| WsFedError::Signature(format!("{e}")))?;
+
+        let id = parse_minimal(&stripped)?.assertion_id;
+        if Self::new(stripped, id).with_signature(&sig_b64)? != signed_xml {
+            return Err(WsFedError::Signature(
+                "the signature block is not the one of this assertion".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -206,5 +225,33 @@ mod tests {
         let signer = Saml11SignedAssertion::new(xml, a.assertion_id);
         let signed = signer.sign(&test_keypair_pkcs8_der()).unwrap();
         assert!(signed.contains("http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"));
+    }
+
+    #[test]
+    fn everything_in_the_signature_block_is_what_sign_writes() {
+        let a = Saml11Assertion::new("https://idp.example", "alice@example.com");
+        let signer = Saml11SignedAssertion::new(a.to_xml().unwrap(), a.assertion_id.clone());
+        let signed = signer.sign(&test_keypair_pkcs8_der()).unwrap();
+        let verify = |xml: &str| Saml11SignedAssertion::verify(xml, &test_public_key_der());
+        assert!(verify(&signed).is_ok());
+
+        let other = Saml11Assertion::new("https://idp.example", "bob@example.com")
+            .to_xml()
+            .unwrap();
+        let end = "</ds:Signature>";
+        for changed in [
+            // An element that the signature does not cover.
+            signed.replacen("<ds:SignedInfo>", &format!("{other}<ds:SignedInfo>"), 1),
+            signed.replacen(end, &format!("<ds:Object>{other}</ds:Object>{end}"), 1),
+            // Another reference, digest or algorithm.
+            signed.replacen(&format!("URI=\"#{}", a.assertion_id), "URI=\"#_other", 1),
+            signed.replacen("<ds:DigestValue>", "<ds:DigestValue>A", 1),
+            signed.replacen("rsa-sha256", "rsa-sha1", 1),
+            // A second block.
+            format!("{signed}<ds:Signature></ds:Signature>"),
+        ] {
+            assert_ne!(changed, signed);
+            assert!(verify(&changed).is_err(), "{changed}");
+        }
     }
 }

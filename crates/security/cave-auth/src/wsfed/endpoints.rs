@@ -40,6 +40,26 @@ pub struct WsFedState {
 /// WS-Fed endpoint. Returning `None` means "not yet signed in".
 pub trait Authenticator: Send + Sync + std::fmt::Debug {
     fn authenticate(&self, realm: &str) -> Option<AuthenticatedSubject>;
+
+    /// Whether the browser may be sent to `reply`: with an assertion for
+    /// `relying_party` (`wtrealm`), or after signing out, where the request
+    /// names no party.
+    ///
+    /// Without an implementation, an assertion goes to the origin of a
+    /// `wtrealm` that is an HTTPS address, and signing out leads nowhere.
+    /// An application that registers its relying parties looks them up.
+    fn allows_reply(&self, realm: &str, relying_party: Option<&str>, reply: &str) -> bool {
+        let _ = realm;
+        let origin = |address: &str| {
+            reqwest::Url::parse(address)
+                .ok()
+                .filter(|url| url.scheme() == "https")
+                .map(|url| url.origin())
+        };
+        relying_party
+            .and_then(origin)
+            .is_some_and(|party| origin(reply) == Some(party))
+    }
 }
 
 /// Subject returned by [`Authenticator::authenticate`].
@@ -85,7 +105,7 @@ fn handle(st: &WsFedState, realm: &str, q: BTreeMap<String, String>) -> Response
     };
     match action {
         WsAction::Signin => handle_signin(st, realm, &rst),
-        WsAction::Signout => handle_signout(&rst),
+        WsAction::Signout => handle_signout(st, realm, &rst),
         WsAction::SignoutCleanup => handle_signout_cleanup(),
     }
 }
@@ -100,6 +120,12 @@ fn handle_signin(st: &WsFedState, realm: &str, rst: &PassiveRst) -> Response {
         None => return (StatusCode::BAD_REQUEST, "wsfed: wtrealm missing").into_response(),
     };
     let wreply = rst.wreply.clone().unwrap_or_else(|| wtrealm.clone());
+    if !st
+        .authenticator
+        .allows_reply(realm, Some(&wtrealm), &wreply)
+    {
+        return (StatusCode::BAD_REQUEST, "wsfed: wreply not allowed").into_response();
+    }
 
     let mut assertion = Saml11Assertion::new(&st.issuer, &subject.name_id);
     assertion.audience = Some(wtrealm.clone());
@@ -162,9 +188,14 @@ fn handle_signin(st: &WsFedState, realm: &str, rst: &PassiveRst) -> Response {
     Html(html).into_response()
 }
 
-fn handle_signout(rst: &PassiveRst) -> Response {
-    let reply = rst.wreply.clone().unwrap_or_else(|| "/".into());
-    Redirect::to(&reply).into_response()
+fn handle_signout(st: &WsFedState, realm: &str, rst: &PassiveRst) -> Response {
+    match &rst.wreply {
+        None => Redirect::to("/").into_response(),
+        Some(reply) if st.authenticator.allows_reply(realm, None, reply) => {
+            Redirect::to(reply).into_response()
+        }
+        Some(_) => (StatusCode::BAD_REQUEST, "wsfed: wreply not allowed").into_response(),
+    }
 }
 
 fn handle_signout_cleanup() -> Response {
@@ -202,6 +233,13 @@ mod tests {
     impl Authenticator for StubAuth {
         fn authenticate(&self, _realm: &str) -> Option<AuthenticatedSubject> {
             self.0.clone()
+        }
+
+        fn allows_reply(&self, _realm: &str, party: Option<&str>, reply: &str) -> bool {
+            matches!(party, None | Some("urn:rp"))
+                && ["https://rp.example/", "https://rp/"]
+                    .iter()
+                    .any(|registered| reply.starts_with(registered))
         }
     }
 
