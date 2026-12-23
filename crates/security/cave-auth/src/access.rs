@@ -6,7 +6,7 @@
 //! with a hyphen or an underscore. `platform_*`, `module_admin`, `developer`,
 //! `viewer` and `auditor` are roles for the whole platform. `tenant_*` are
 //! roles in the tenant that the token names, and without a tenant they give
-//! nothing.
+//! nothing. `anonymous`, `default` and `fake` are not names of a tenant.
 
 use crate::jwt_middleware::JwtClaims;
 
@@ -78,7 +78,7 @@ impl Access {
         let Some(claims) = claims else {
             return false;
         };
-        let has_tenant = claims.tenant_id.is_some();
+        let has_tenant = tenant_of(claims).is_some();
         let mut roles = claims.roles.iter().filter_map(|name| Role::named(name));
         self == Self::SignedIn || roles.any(|role| self.is_for_role(role, has_tenant))
     }
@@ -111,12 +111,27 @@ impl Access {
     }
 }
 
+/// The names under which the logs, the traces and the metrics keep what is of
+/// no tenant.
+const NO_TENANTS: [&str; 3] = ["anonymous", "default", "fake"];
+
+/// The tenant in the token. An empty name, one with blanks around it or a
+/// character that cannot be in a header, and a reserved one are none.
+fn tenant_of(claims: &JwtClaims) -> Option<&str> {
+    claims.tenant_id.as_deref().filter(|name| {
+        !name.is_empty()
+            && name.trim() == *name
+            && !name.chars().any(char::is_control)
+            && !NO_TENANTS.contains(name)
+    })
+}
+
 /// The tenant that somebody is bound to: whoever reads in the whole platform
 /// is bound to none, and may name one.
 pub fn bound_to(claims: &JwtClaims) -> Option<&str> {
     match Access::Reader.is_for(Some(claims)) {
         true => None,
-        false => claims.tenant_id.as_deref(),
+        false => tenant_of(claims),
     }
 }
 

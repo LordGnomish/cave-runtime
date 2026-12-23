@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `access`: an empty `tenant_id`, one with blanks around it, and the reserved
+  names `anonymous`, `default` and `fake` count as no tenant.
 - Checks of signatures, keys and the values around them. Where a check cannot
   be made in full, the function refuses and its documentation says so. New
   dependency: `ml-dsa` (RustCrypto, Apache-2.0 or MIT, pure Rust), for the
