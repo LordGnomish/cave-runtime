@@ -9,6 +9,7 @@
 //! zone of the cluster and for the addresses in it, and passes every other
 //! question on to the name servers of the node. It does not use the plugins
 //! of this crate. `docs/services-and-names.md` says what a node needs.
+#![warn(dead_code, unused_imports, unused_variables, unused_mut)]
 
 mod answer;
 mod config;

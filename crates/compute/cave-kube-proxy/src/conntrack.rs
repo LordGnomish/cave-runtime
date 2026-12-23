@@ -7,8 +7,8 @@
 //! `pkg/util/conntrack/conntrack.go:42` (ClearEntriesForIP),
 //! `:62` (ClearEntriesForPort), `:81` (ClearEntriesForNAT).
 //!
-//! Real netfilter calls live behind a `ConntrackBackend` trait so tests
-//! can capture the requested flush list without touching `conntrack -D`.
+//! The only `ConntrackBackend` there is writes down what it is asked for. The
+//! flows of a node are forgotten by [`crate::service_rules`].
 
 use crate::error::{KubeProxyError, KubeProxyResult};
 use crate::service::Protocol;

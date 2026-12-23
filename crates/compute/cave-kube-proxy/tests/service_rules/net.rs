@@ -9,7 +9,7 @@
 //! ```
 
 use rustix::thread::{LinkNameSpaceType, move_into_link_name_space};
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::AsFd;
 use std::process::{Command, Stdio};
@@ -235,6 +235,22 @@ impl Net {
         self.inside(from, move || {
             let stream = TcpStream::connect_timeout(&to, WAIT).map_err(kind)?;
             talk(&stream)
+        })
+        .join()
+        .unwrap()
+    }
+
+    /// The whole answer to `GET /`.
+    pub fn http(&self, from: &str, to: &str) -> Result<String, ErrorKind> {
+        let to: SocketAddr = to.parse().unwrap();
+        self.inside(from, move || {
+            let mut stream = TcpStream::connect_timeout(&to, WAIT).map_err(kind)?;
+            stream.set_read_timeout(Some(WAIT)).unwrap();
+            let request = b"GET / HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\r\n";
+            stream.write_all(request).map_err(kind)?;
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).map_err(kind)?;
+            Ok(answer)
         })
         .join()
         .unwrap()

@@ -2,10 +2,13 @@
 // Copyright 2026 Cave Runtime contributors
 //! cave-kube-proxy — kube-proxy parity for Cave Runtime.
 //!
-//! Tracks Service / EndpointSlice events from cave-apiserver and renders them
-//! into iptables (legacy) or nftables (preferred — Linux ≥ 7.1) datapath
-//! rules. The userspace proxier is intentionally NOT supported: this is a
-//! greenfield deployment, no upgrade path from the legacy data plane.
+//! [`service_rules`] watches the cluster and keeps the rules of a node: it is
+//! the part that makes the addresses of services work.
+//!
+//! The other modules are a model in memory. They take services and endpoints
+//! as values and return rules as text, lists of what to do, or numbers.
+//! Nothing in this workspace loads that text into a kernel, runs `conntrack`
+//! or opens a port for it, and `service_rules` does not use it.
 //!
 //! Multi-tenancy: every store, change tracker, allocator and proxier is
 //! constructed against a `tenant_id`, mirroring cave-runtime's namespace

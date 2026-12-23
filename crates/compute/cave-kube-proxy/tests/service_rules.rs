@@ -121,7 +121,14 @@ async fn http(port: u16, path: &str) -> (u16, String) {
     (status.unwrap_or(0), answer)
 }
 
-/// Asks until the answer is right, for a second at most.
+/// How long a change can take: a second, or as many as `CAVE_TEST_PATIENCE`
+/// says, for a machine that is only emulated.
+fn patience() -> Duration {
+    let seconds = std::env::var("CAVE_TEST_PATIENCE").ok();
+    SECOND * seconds.and_then(|s| s.parse().ok()).unwrap_or(1)
+}
+
+/// Asks until the answer is right, as long as [`patience`] allows.
 fn soon<T: PartialEq + std::fmt::Debug>(expected: T, mut ask: impl FnMut() -> T) {
     let start = Instant::now();
     loop {
@@ -131,7 +138,7 @@ fn soon<T: PartialEq + std::fmt::Debug>(expected: T, mut ask: impl FnMut() -> T)
             return;
         }
         assert!(
-            began < SECOND,
+            began < patience(),
             "{answer:?} and not {expected:?} after {began:?}"
         );
         std::thread::sleep(Duration::from_millis(10));
@@ -569,20 +576,20 @@ fn the_health_port_counts_endpoints_of_this_node() {
                     .contains("x-load-balancing-endpoint-weight: 2")
             );
             // From outside, where the balancer is.
-            let curl = ["curl", "-s", "-m", "2", "http://203.0.113.1:32000/"];
-            assert!(net.exec("outside", &curl, "").unwrap().contains("shop"));
+            let said = net.http("outside", "203.0.113.1:32000").unwrap();
+            assert!(said.contains("shop"), "{said}");
 
             let ending = json!({ "ready": false, "serving": true, "terminating": true });
             let last = json!([with(pod(0), "conditions", ending), far()]);
             endpoints(&client, "web", last).await;
             let start = Instant::now();
             while http(32000, "/").await.0 != 503 {
-                assert!(start.elapsed() < SECOND);
+                assert!(start.elapsed() < patience());
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             delete::<Service>(&client, "shop", "web").await;
             while http(32000, "/").await.0 != 0 {
-                assert!(start.elapsed() < 2 * SECOND);
+                assert!(start.elapsed() < 2 * patience());
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             rules.stop().await;
@@ -791,7 +798,7 @@ fn datagrams_are_led_to_the_new_endpoint() {
         put_service(&client, "shop", "dns", service).await;
         for i in [0, 1, 0] {
             put(i).await;
-            tokio::time::sleep(SECOND).await;
+            tokio::time::sleep(patience()).await;
             for (from, socket) in ["pod2", "node", "outside"].iter().zip(&sockets) {
                 // An error of an earlier datagram can come first.
                 let answer = talk_udp(socket).or_else(|_| talk_udp(socket));
@@ -808,7 +815,7 @@ fn datagrams_are_led_to_the_new_endpoint() {
         let ports = json!([{ "name": "talk", "port": 80, "protocol": "UDP" }]);
         let now = json!([with(pod(0), "conditions", ending), pod(1)]);
         put_slice(&client, "shop", "dns", "a", "IPv4", ports, now).await;
-        tokio::time::sleep(SECOND).await;
+        tokio::time::sleep(patience()).await;
         assert!(talk_udp(&sockets[0]).unwrap().starts_with("pod0 "));
         assert!(
             net.ask_udp("pod2", "192.0.2.10:53")
@@ -1089,7 +1096,7 @@ fn with_the_apiserver_of_kubernetes() {
         soon(named(&["pod1"]), || net.who("node", &cluster, 5));
 
         api.go_away();
-        tokio::time::sleep(SECOND).await;
+        tokio::time::sleep(patience()).await;
         assert_eq!(net.who("node", &cluster, 5), named(&["pod1"]));
         api.come_back().await.unwrap();
         delete::<EndpointSlice>(&admin, "shop", "web-a").await;
