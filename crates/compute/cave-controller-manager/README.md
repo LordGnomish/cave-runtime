@@ -1,47 +1,43 @@
 # cave-controller-manager
 
-Kubernetes controller-manager parity scaffold for sovereign Cloud OS operations.
+The controllers behind the workloads of Kubernetes, with the rules of
+kube-controller-manager 1.36.
 
-## Status
+## The controllers that run
 
-This crate is currently in a pre-OSS-launch phase, focusing on establishing foundational parity with standard Kubernetes controller behaviors. Feature completeness is tracked against the upstream Kubernetes controller-manager specification, with active development prioritizing core workload controllers and service discovery mechanisms.
+`cave_controller_manager::run::run(client, config, stop)` holds the Lease
+`kube-controller-manager` and runs, on one shared local copy of every resource:
 
-## Upstream
+- garbage collector (background, foreground, orphan)
+- ReplicaSet, Deployment
+- Job and its time to live, CronJob
+- DaemonSet, StatefulSet
+- EndpointSlice
+- Namespace, the default ServiceAccount, the root certificate
+- node life cycle, eviction by taints, pods that no kubelet will end
+- PodDisruptionBudget, ResourceQuota
 
-- [kubernetes/controller-manager](https://github.com/kubernetes/kubernetes/tree/master/pkg/controller)
+`run::ROLES` lists the ClusterRoles of the bootstrap policy it needs, and
+`run::role_bindings(user)` binds them to one user.
 
-## Surface ported
+Not there: HorizontalPodAutoscaler, binding of volumes, certificates, tokens
+of service accounts, cloud load balancers, pod CIDRs, resource claims,
+topology-aware hints by annotation (`trafficDistribution` works).
 
-- Deployment controller for managing replica sets and rollout strategies.
-- ReplicaSet controller ensuring desired state for pod groups.
-- StatefulSet controller handling ordered deployment and scaling.
-- DaemonSet controller ensuring pod execution on all or selected nodes.
-- Job controller for executing finite tasks to completion.
-- CronJob controller for scheduling periodic Job executions.
-- HorizontalPodAutoscaler controller for dynamic resource scaling.
-- PodDisruptionBudget controller enforcing availability constraints.
-- EndpointSlice controller for efficient service endpoint discovery.
-- Service controller managing network policies and load balancing.
+## The older modules
 
-## Public API
-
-- `ControllerManager`: The main entry point for initializing and running the controller loop.
-- `NewControllerManager`: Constructor function for setting up controller dependencies.
-- `Run`: Method to start the controller manager and block until shutdown.
-- `ControllerConfig`: Configuration struct for tuning controller behavior.
-- `EventBroadcaster`: Interface for emitting and broadcasting Kubernetes events.
-- `SharedInformerFactory`: Factory for creating shared informers for resource caching.
+The modules beside `run` decide on types of their own and have no connection
+to an apiserver. Nothing in `run` uses them.
 
 ## Tests
 
-Unit tests cover individual controller logic and reconciliation loops extensively. Integration tests validate end-to-end workflows against a simulated Kubernetes API server, ensuring correct state transitions and error handling.
+`cargo test -p cave-controller-manager` needs nothing but the workspace. With
+`CAVE_K8S_BIN=<directory>` two more things happen: the manifests in
+`tests/manifests` go to a server with the scheduler and the controllers of
+Kubernetes 1.36 and to one with ours, and the objects that result are compared;
+and a thousand pods are run on the real apiserver. Programs that are missing in
+the directory are fetched and checked.
 
 ## License
 
-Apache-2.0
-
-## See also
-
-- [../cave-runtime](../cave-runtime)
-- [../cave-api](../cave-api)
-- [../cave-scheduler](../cave-scheduler)
+AGPL-3.0-or-later

@@ -329,3 +329,30 @@ async fn an_informer_survives_an_expired_watch() {
     .await;
     stop.cancel();
 }
+
+#[tokio::test]
+async fn a_resource_the_server_does_not_have_is_empty_for_now() {
+    let server = FakeServer::start().await;
+    server.create("configmaps", json!({"metadata": {"name": "a"}}));
+    server.fail_when(|r| (r.resource == "configmaps").then_some(404));
+    let store: Arc<Store<ConfigMap>> = Arc::default();
+    let stop = CancellationToken::new();
+    let api: Api<ConfigMap> = Api::all(server.client());
+    store
+        .clone()
+        .spawn(api, ListParams::default(), stop.clone());
+    tokio::time::timeout(Duration::from_secs(2), store.synced())
+        .await
+        .expect("nobody waits for it");
+    assert!(store.is_empty());
+    server.fail_nothing();
+    common::eventually("it is there later", || async { store.len() == 1 }).await;
+    // Once it was there, a 404 says nothing about the objects.
+    server.fail_when(|r| (r.resource == "configmaps").then_some(404));
+    server.compact();
+    server.break_watches(true);
+    server.break_watches(false);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(store.len(), 1);
+    stop.cancel();
+}

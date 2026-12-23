@@ -7,6 +7,12 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The scheduler runs: `run::run(client, config, stop)` watches pods and nodes
+  of an apiserver, decides as the default profile of kube-scheduler 1.36 does,
+  binds, writes the condition and the event with the counted reasons, and
+  preempts. `client` is the layer below it (informers, work queue, leader
+  election with a gate in front of every write, events), which
+  `cave-controller-manager` uses as well.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 
