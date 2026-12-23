@@ -213,8 +213,16 @@ impl LeaderElector {
                 };
                 Ok(true)
             }
-            // Somebody was faster; the next look tells who.
-            Err(e) if super::is_conflict(&e) => Ok(mine && self.still_mine().await?),
+            // Somebody was faster. When the lease still names this program it is
+            // not lost, but it was not renewed either: the next try has the
+            // newest version, and the deadline stays where it is.
+            Err(e) if super::is_conflict(&e) => {
+                if mine && self.still_mine().await? {
+                    Err(e)
+                } else {
+                    Ok(false)
+                }
+            }
             Err(e) => Err(e),
         }
     }
