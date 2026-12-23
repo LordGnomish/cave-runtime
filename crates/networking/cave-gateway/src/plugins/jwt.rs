@@ -294,7 +294,7 @@ impl JwtPlugin {
     /// Makes `consumer` the one the request is from, for the plugins after
     /// this one and for the service.
     fn set_consumer(&self, ctx: &mut PluginCtx, consumer: &Consumer, credential: Option<&str>) {
-        forget_consumer(ctx);
+        remove_consumer_headers(ctx);
         let mut set = |name: &str, value: Option<String>| {
             if let Some(value) = value {
                 ctx.headers.insert(name.to_owned(), value);
@@ -314,7 +314,7 @@ impl JwtPlugin {
 }
 
 /// Takes away what the client says about the consumer.
-fn forget_consumer(ctx: &mut PluginCtx) {
+fn remove_consumer_headers(ctx: &mut PluginCtx) {
     for name in [
         CONSUMER_ID,
         CONSUMER_CUSTOM_ID,
@@ -355,7 +355,7 @@ impl GatewayPlugin for JwtPlugin {
         // Set by an instance of this plugin that has run before.
         let authenticated = ctx.ctx.contains_key("jwt_token");
         if !authenticated {
-            forget_consumer(ctx);
+            remove_consumer_headers(ctx);
         }
         let on_preflight = config["run_on_preflight"].as_bool().unwrap_or(true);
         if !on_preflight && ctx.method.eq_ignore_ascii_case("OPTIONS") {
