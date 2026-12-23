@@ -9,6 +9,46 @@ the runtime hits `v1.0`.
 
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
+- Containers really run, apart from the computer, with an OCI runtime that has
+  to be installed (`runc`, `crun` or `youki`). `docs/containers.md` says what is
+  needed, what works and what does not yet. Before, the command of a container
+  was a plain process of the computer.
+  - `runtime::ContainerEngine` replaces the functions in `runtime`: create,
+    start, state, wait, stop, kill, pause, resume, remove, exec, list, stats,
+    processes, logs, update. `CriState` has it as `engine` in the place of
+    `containers`, and `CriState::new` puts a state together.
+  - A small process stays with every container, keeps its output and writes down
+    how it ended. A program that uses this crate has to call
+    `monitor::run_if_requested()` first of all in its `main`.
+  - Containers are found again after a restart, with their true state. An end
+    that nobody saw is unknown and has no exit code.
+  - `stop` uses the stop signal of the image and returns when the container has
+    ended. `POST …/stop` and `…/kill` read `timeout` and `signal` from the
+    request; before, they were always 10 and 15.
+  - Where no container can run (not Linux, no root, no OCI runtime) every call
+    says so, with the status 503. A made-up process, exit code or log is never
+    shown.
+  - Without a network for pods, attaching to one is an error (501), as are
+    attaching to a container, streams and checkpoints. `NetworkReady` is false.
+  - Errors have a status that fits: 404 for a container that is not there, 409
+    for what its state does not allow.
+- Images: an index leads to the image for this computer, every registry can ask
+  for a token, digests are checked on the whole way, blobs go to the disk while
+  they are read, and the config of the image is used. Layers can be compressed
+  with zstd.
+- What a layer deletes from the ones below it is gone in the container. Layers
+  are unpacked once and shared by all containers, with owner, mode and extended
+  attributes.
+- The log of a container is in the format of the CRI, is rotated without losing a
+  line, and has a limit for its size.
+- Statistics are those of the cgroup, in both versions. `cpu_percent`,
+  `memory_percent`, `usage_nano_cores`, `available_bytes` and
+  `swap_available_bytes` are null when they are not known; before, they were
+  zero.
+- `Container` has `signal`, `oom_killed`, `message` and `sandbox_id`.
+- A container that has ended is not started again: `check_start` allows only
+  created ones.
+- The crate has no unsafe code (`#![forbid(unsafe_code)]`).
 
 ## [0.1.0] — 2026-05-22
 
