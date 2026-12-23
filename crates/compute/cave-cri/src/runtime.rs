@@ -228,7 +228,8 @@ impl ContainerEngine {
         to_the_end(async move {
             let (ready, _turn, container) = engine.turn(id).await?;
             sm::check_pause(&container.status)?;
-            ready.runtime.pause(&id.to_string()).await
+            ready.runtime.pause(&id.to_string()).await?;
+            engine.until(ready, id, ContainerStatus::Paused).await
         })
         .await
     }
@@ -239,7 +240,8 @@ impl ContainerEngine {
         to_the_end(async move {
             let (ready, _turn, container) = engine.turn(id).await?;
             sm::check_unpause(&container.status)?;
-            ready.runtime.resume(&id.to_string()).await
+            ready.runtime.resume(&id.to_string()).await?;
+            engine.until(ready, id, ContainerStatus::Running).await
         })
         .await
     }
@@ -639,6 +641,24 @@ impl Engine {
         }
     }
 
+    /// Wait until the OCI runtime says that a container is `wanted`. Freezing
+    /// takes a moment, and not every program waits for its end.
+    async fn until(&self, ready: &Ready, id: Uuid, wanted: ContainerStatus) -> CriResult<()> {
+        let begin = Instant::now();
+        loop {
+            let now = self.look(ready, &self.record(id)?, None).await?.status;
+            if now == wanted {
+                return Ok(());
+            }
+            if now == ContainerStatus::Stopped || begin.elapsed() > DEATH {
+                return Err(CriError::InvalidState(format!(
+                    "the container {id} is {now:?} and not {wanted:?}"
+                )));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     async fn wait(&self, ready: &Ready, id: Uuid) -> CriResult<Container> {
         let exit = self.dir(id).join(files::EXIT);
         let mut looks = 0u32;
@@ -797,6 +817,10 @@ impl Engine {
             ready.runtime.delete(&name).await?;
             let removing = self.dir(id).with_file_name(format!("{REMOVING}{id}"));
             blocking(move || {
+                let bundle = dir.join(files::BUNDLE).join("config.json");
+                if let Ok(Some(spec)) = read_json::<OciSpec>(&bundle) {
+                    crate::cgroup::remove_empty(&spec.linux.cgroups_path);
+                }
                 rootfs::unmount(&dir.join("merged"))?;
                 // From here on it is no container any more, also after a
                 // restart in the middle of this.
@@ -1099,7 +1123,7 @@ impl Command {
             if let (Ok(pid), Some(waits)) = (pid.trim().parse::<u32>(), call.id()) {
                 // As long as somebody waits for it the number belongs to it.
                 if descends_from(pid, waits) {
-                    kill_with_group(pid);
+                    kill_with_others(pid);
                 }
             }
             if begin.elapsed() > DEATH {
@@ -1147,15 +1171,42 @@ fn parent_of(pid: u32) -> Option<u32> {
     rest.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// Kill a process, and its process group if it leads one: the OCI runtimes
-/// give every command a session of its own.
-fn kill_with_group(pid: u32) {
+/// Kill a process with all that belongs to it: its process group if it leads
+/// one (runc gives every command a session of its own, crun does not), and
+/// the processes it started.
+fn kill_with_others(pid: u32) {
     use nix::sys::signal::{kill, killpg, Signal};
-    let pid = nix::unistd::Pid::from_raw(pid as i32);
-    if nix::unistd::getpgid(Some(pid)) == Ok(pid) {
-        killpg(pid, Signal::SIGKILL).ok();
+    let number = |pid: u32| nix::unistd::Pid::from_raw(pid as i32);
+    // Before it ends: its children get another parent then.
+    let started = descendants(pid);
+    if nix::unistd::getpgid(Some(number(pid))) == Ok(number(pid)) {
+        killpg(number(pid), Signal::SIGKILL).ok();
     }
-    kill(pid, Signal::SIGKILL).ok();
+    for pid in std::iter::once(pid).chain(started) {
+        kill(number(pid), Signal::SIGKILL).ok();
+    }
+}
+
+/// The processes `pid` started, directly or through others.
+fn descendants(pid: u32) -> Vec<u32> {
+    let processes = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    let numbers = processes.filter_map(|entry| entry.file_name().to_str()?.parse().ok());
+    let parents: Vec<(u32, u32)> = numbers
+        .filter_map(|process| Some((process, parent_of(process)?)))
+        .collect();
+    let mut found = vec![pid];
+    let mut next = 0;
+    while next < found.len() {
+        let parent = found[next];
+        let children = parents.iter().filter(|(_, p)| *p == parent);
+        let new: Vec<u32> = children
+            .map(|(process, _)| *process)
+            .filter(|process| !found.contains(process))
+            .collect();
+        found.extend(new);
+        next += 1;
+    }
+    found.split_off(1)
 }
 
 /// What comes out of a pipe, up to a limit; the rest is read and dropped, so

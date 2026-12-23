@@ -94,6 +94,31 @@ impl CgroupPaths {
     }
 }
 
+/// Remove the cgroup `path` of a container from every hierarchy it is in, if
+/// there is nothing in it. An OCI runtime does that itself, but not always
+/// when it could not create the container.
+pub(crate) fn remove_empty(path: &str) {
+    remove_empty_in(Path::new(CGROUP_ROOT), is_unified(), path);
+}
+
+fn remove_empty_in(root: &Path, unified: bool, path: &str) {
+    let path = path.trim_start_matches('/');
+    if path.is_empty() || path.split('/').any(|name| name == "..") {
+        return;
+    }
+    let mut trees = vec![root.to_path_buf()];
+    if !unified {
+        let entries = std::fs::read_dir(root).into_iter().flatten().flatten();
+        trees = entries.map(|entry| entry.path()).collect();
+    }
+    for folder in trees.iter().map(|tree| tree.join(path)) {
+        // The kernel refuses it while there is a process in it.
+        if folder.is_dir() && std::fs::remove_dir(&folder).is_ok() {
+            tracing::debug!("removed the empty cgroup {}", folder.display());
+        }
+    }
+}
+
 /// What the processes in a cgroup use, the ones in cgroups below it
 /// included.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
