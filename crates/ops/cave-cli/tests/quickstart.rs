@@ -86,7 +86,7 @@ fn a_pod_is_applied_and_listed_in_every_namespace() {
     let shown = stdout(&cavectl(&server, &list));
     let row = shown.lines().nth(1).unwrap_or_default();
     assert!(
-        row.starts_with("default     hello   0/1     Pending"),
+        row.starts_with("hello       hello   0/1     Pending"),
         "{shown}"
     );
 
