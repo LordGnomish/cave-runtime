@@ -1,10 +1,19 @@
 # cave-net
 
-eBPF-based pod networking — CNI, service discovery, network policy, load balancing
+The network of the pods of a node, and a model of Cilium.
 
 ## Status
 
-Tracked by `parity.manifest.toml`. Current fill ratio: **0.9851** (honest: 0.9851). Tier **C**.
+- `src/pod_network/` gives real pods a real network on one Linux node: a
+  bridge, addresses, mapped ports, or the CNI plugins of an operator. See
+  `docs/pod-network.md`.
+- Everything else (`src/cilium/`, `src/ebpf_sim/`, `src/dataplane.rs`) is a
+  model in memory. It reaches no kernel: services lead nowhere and policies
+  filter nothing.
+
+The ratios in `parity.manifest.toml` count directories of Cilium that have a
+counterpart in the model or a reason to be left out. They say nothing about
+what works on a node.
 
 ## Upstream
 

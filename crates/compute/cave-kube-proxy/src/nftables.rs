@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! nftables proxier — preferred datapath on Linux ≥ 7.1.
+//! Parts of rules for nftables as text. Nothing loads them; the rules a node
+//! uses are those of [`crate::service_rules`].
 //!
 //! Cite: `pkg/proxy/nftables/proxier.go:71` (servicesChain),
 //! `:72` (serviceIPsMap), `:73` (serviceNodePortsMap),
@@ -36,7 +37,7 @@ impl NftablesProxier {
     /// Cite: `pkg/proxy/nftables/proxier.go:410` (setupNFTables) — the
     /// scaffold transaction that primes the table, base chains, jump
     /// chains and the two service maps. cave returns the textual
-    /// `nft -f -` payload (real backend will hand off to knftables).
+    /// `nft -f -` payload (nothing passes it on).
     pub fn build_table_scaffold(&self) -> Vec<String> {
         vec![
             format!("table inet {TABLE_NAME} {{"),

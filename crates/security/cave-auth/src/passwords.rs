@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! Stored passwords.
+//!
+//! A password is kept as an Argon2id record (RFC 9106) in the PHC string
+//! format, `$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>`: with a random salt
+//! of its own, and with the parameters it was made with. [`Cost::default`]
+//! has the parameters of OWASP. When they change, a record is made anew at the
+//! next sign-in with it.
+//!
+//! [`Passwords`] knows how a record is made and checked. Where the records are
+//! is the part of [`PasswordRecords`]: in memory with [`Passwords::in_memory`],
+//! or wherever a program puts them.
+//!
+//! A password is taken as the octets that arrive. Nothing here decides which
+//! one is good enough, or how often somebody may try.
+
+use std::collections::HashMap;
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use argon2::password_hash::phc::PasswordHash;
+use argon2::{Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version};
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+/// The longest password, in octets.
+pub const LONGEST: usize = 1024;
+
+/// What one check costs, for this server and for whoever tries passwords.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cost {
+    pub memory_kib: u32,
+    pub iterations: u32,
+    pub lanes: u32,
+}
+
+impl Default for Cost {
+    /// 19 MiB, two iterations, one lane: the parameters for Argon2id in the
+    /// Password Storage Cheat Sheet of OWASP.
+    fn default() -> Self {
+        Self {
+            memory_kib: 19 * 1024,
+            iterations: 2,
+            lanes: 1,
+        }
+    }
+}
+
+/// A record that costs more is not tried, unless the cost of today is as high:
+/// whoever can write records could keep the server busy with one.
+const HIGHEST: Cost = Cost {
+    memory_kib: 256 * 1024,
+    iterations: 16,
+    lanes: 16,
+};
+
+/// Where the records are. A record is text in one line.
+///
+/// The functions may wait for a disk: they are called where that holds up
+/// nobody else. A program that keeps users on disk implements this trait.
+pub trait PasswordRecords: Send + Sync {
+    fn get(&self, realm: &str, user: Uuid) -> io::Result<Option<String>>;
+
+    /// Keeps `record`, in the place of the one that is there.
+    fn put(&self, realm: &str, user: Uuid, record: &str) -> io::Result<()>;
+
+    /// Keeps `new` if the record is `old` still, in one step, and says whether
+    /// it was. So a record that is made anew does not take the place of a
+    /// password that was set meanwhile.
+    fn replace(&self, realm: &str, user: Uuid, old: &str, new: &str) -> io::Result<bool>;
+
+    fn remove(&self, realm: &str, user: Uuid) -> io::Result<()>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PasswordError {
+    #[error("the password is empty")]
+    Empty,
+    #[error("the password has more than {LONGEST} octets")]
+    TooLong,
+    #[error("there is no such user")]
+    NoUser,
+    #[error("the password cannot be kept: {0}")]
+    Records(#[from] io::Error),
+    #[error("the password cannot be hashed: {0}")]
+    Hash(String),
+}
+
+/// The passwords of the users of all realms.
+#[derive(Clone)]
+pub struct Passwords {
+    records: Arc<dyn PasswordRecords>,
+    cost: Cost,
+    /// One place for each processor. More at once would take memory and be no
+    /// faster.
+    places: Arc<Semaphore>,
+}
+
+impl Default for Passwords {
+    fn default() -> Self {
+        Self::in_memory()
+    }
+}
+
+impl Passwords {
+    pub fn new(records: Arc<dyn PasswordRecords>, cost: Cost) -> Self {
+        let places = std::thread::available_parallelism().map_or(1, usize::from);
+        Self {
+            records,
+            cost,
+            places: Arc::new(Semaphore::new(places)),
+        }
+    }
+
+    /// Records that end with the process.
+    pub fn in_memory() -> Self {
+        Self::new(Arc::new(InMemory::default()), Cost::default())
+    }
+
+    /// Sets the password of a user.
+    pub async fn set(&self, realm: &str, user: Uuid, password: &str) -> Result<(), PasswordError> {
+        if password.is_empty() {
+            return Err(PasswordError::Empty);
+        }
+        if password.len() > LONGEST {
+            return Err(PasswordError::TooLong);
+        }
+        let (this, realm) = (self.clone(), realm.to_owned());
+        let password = Zeroizing::new(password.to_owned());
+        self.apart(move || {
+            let record = this.record(&password)?;
+            Ok(this.records.put(&realm, user, &record)?)
+        })
+        .await
+        .unwrap_or_else(|e| Err(PasswordError::Hash(e)))
+    }
+
+    /// Whether `password` is the one of the user. A record with other
+    /// parameters than the ones of today is made anew if it is.
+    ///
+    /// For a user without a record this takes as long as for a wrong password.
+    /// An error is for the log, and nobody signs in with one.
+    pub async fn is_right(&self, realm: &str, user: Uuid, password: &str) -> bool {
+        if password.is_empty() || password.len() > LONGEST {
+            return false;
+        }
+        let (this, realm) = (self.clone(), realm.to_owned());
+        let password = Zeroizing::new(password.to_owned());
+        self.apart(move || this.check(&realm, user, &password))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "a password was not checked");
+                false
+            })
+    }
+
+    pub async fn remove(&self, realm: &str, user: Uuid) -> Result<(), PasswordError> {
+        let (this, realm) = (self.clone(), realm.to_owned());
+        self.apart(move || Ok(this.records.remove(&realm, user)?))
+            .await
+            .unwrap_or_else(|e| Err(PasswordError::Hash(e)))
+    }
+
+    /// Runs `work` where it does not hold up other requests, when there is a
+    /// place for it.
+    async fn apart<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let place = self.places.clone().acquire_owned().await;
+        let place = place.map_err(|e| e.to_string())?;
+        tokio::task::spawn_blocking(move || {
+            let done = work();
+            drop(place);
+            done
+        })
+        .await
+        .map_err(|e| e.to_string())
+    }
+
+    fn function(&self) -> Result<Argon2<'static>, PasswordError> {
+        let Cost {
+            memory_kib,
+            iterations,
+            lanes,
+        } = self.cost;
+        let params = Params::new(memory_kib, iterations, lanes, None)
+            .map_err(|e| PasswordError::Hash(e.to_string()))?;
+        Ok(Argon2::new(Algorithm::Argon2id, Version::V0x13, params))
+    }
+
+    fn record(&self, password: &str) -> Result<String, PasswordError> {
+        // With a salt from the random source of the operating system.
+        self.function()?
+            .hash_password(password.as_bytes())
+            .map(|record| record.to_string())
+            .map_err(|e| PasswordError::Hash(e.to_string()))
+    }
+
+    fn check(&self, realm: &str, user: Uuid, password: &str) -> bool {
+        let stored = self.records.get(realm, user).unwrap_or_else(|error| {
+            tracing::error!(%realm, %user, %error, "the record of a password cannot be read");
+            None
+        });
+        let record = stored.as_deref().and_then(|text| {
+            let record = self.read(text);
+            if record.is_none() {
+                tracing::error!(%realm, %user, "the record of a password is not one of this server");
+            }
+            Some((text, record?))
+        });
+        let Some((text, (record, cost))) = record else {
+            // The time of a wrong password, and nothing else.
+            let _ = self.record(password);
+            return false;
+        };
+        let right = Argon2::default()
+            .verify_password(password.as_bytes(), &record)
+            .is_ok();
+        if right && cost != self.cost {
+            let renewed = self
+                .record(password)
+                .and_then(|new| Ok(self.records.replace(realm, user, text, &new)?));
+            if let Err(error) = renewed {
+                // The old one is good still.
+                tracing::warn!(%realm, %user, %error, "the record of a password stays an old one");
+            }
+        }
+        right
+    }
+
+    /// The record in `text`, if it is one that [`Self::record`] has made, now
+    /// or with another cost.
+    fn read(&self, text: &str) -> Option<(PasswordHash, Cost)> {
+        let record = PasswordHash::new(text).ok()?;
+        let params = Params::try_from(&record).ok()?;
+        let cost = Cost {
+            memory_kib: params.m_cost(),
+            iterations: params.t_cost(),
+            lanes: params.p_cost(),
+        };
+        let affordable = cost.memory_kib <= HIGHEST.memory_kib.max(self.cost.memory_kib)
+            && cost.iterations <= HIGHEST.iterations.max(self.cost.iterations)
+            && cost.lanes <= HIGHEST.lanes.max(self.cost.lanes);
+        let ours = record.algorithm.as_str() == "argon2id"
+            && record.version == Some(Version::V0x13.into())
+            && record.salt.is_some()
+            && record.hash.as_ref().map(|hash| hash.len()) == Some(Params::DEFAULT_OUTPUT_LEN);
+        (ours && affordable).then_some((record, cost))
+    }
+}
+
+#[derive(Default)]
+struct InMemory(Mutex<HashMap<(String, Uuid), String>>);
+
+impl InMemory {
+    fn all(&self) -> MutexGuard<'_, HashMap<(String, Uuid), String>> {
+        // Every change is one call, so there is none that is half done.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl PasswordRecords for InMemory {
+    fn get(&self, realm: &str, user: Uuid) -> io::Result<Option<String>> {
+        Ok(self.all().get(&(realm.to_owned(), user)).cloned())
+    }
+
+    fn put(&self, realm: &str, user: Uuid, record: &str) -> io::Result<()> {
+        self.all().insert((realm.to_owned(), user), record.into());
+        Ok(())
+    }
+
+    fn replace(&self, realm: &str, user: Uuid, old: &str, new: &str) -> io::Result<bool> {
+        let mut all = self.all();
+        let record = all.get_mut(&(realm.to_owned(), user));
+        let Some(record) = record.filter(|record| *record == old) else {
+            return Ok(false);
+        };
+        *record = new.into();
+        Ok(true)
+    }
+
+    fn remove(&self, realm: &str, user: Uuid) -> io::Result<()> {
+        self.all().remove(&(realm.to_owned(), user));
+        Ok(())
+    }
+}

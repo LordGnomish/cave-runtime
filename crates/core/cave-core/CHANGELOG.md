@@ -7,6 +7,11 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `private_file`: files with a secret that only their owner reads, from
+  cave-auth. `secret_key::in_file` makes its file with it: a key in a folder of
+  another user is refused, a new file is looked at before the key is in it, and
+  a new key is read back. The signing key of cave-auth comes from there too.
+- `tests/no_fixed_keys` reads the sources of cave-auth as well.
 - `secret_key`: where a key comes from that something is signed with. The
   value of a variable (at least 32 bytes and no blanks or line ends around it;
   the message for another one names the variable), or else a file with 64
