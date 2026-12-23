@@ -27,6 +27,8 @@ mod types;
 
 #[cfg(test)]
 mod ledger_tests;
+#[cfg(test)]
+mod policy_tests;
 
 pub use config::NodeNetworkConfig;
 pub use error::{NetworkError, Result};
