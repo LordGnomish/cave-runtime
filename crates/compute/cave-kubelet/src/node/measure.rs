@@ -5,6 +5,7 @@
 use super::compute::Amounts;
 use std::net::{IpAddr, UdpSocket};
 use std::path::Path;
+use std::sync::Mutex;
 
 fn read(path: &str) -> String {
     let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -110,6 +111,44 @@ pub fn addresses() -> Vec<IpAddr> {
     found
         .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
         .collect()
+}
+
+/// The addresses of this node. A node can begin before it has one, so they
+/// are looked for until there are some.
+pub struct Addresses {
+    known: Mutex<Vec<IpAddr>>,
+    look: Box<dyn Fn() -> Vec<IpAddr> + Send + Sync>,
+}
+
+impl Addresses {
+    /// Those that are `given`, or else what `look` finds.
+    pub fn new(given: Vec<IpAddr>, look: impl Fn() -> Vec<IpAddr> + Send + Sync + 'static) -> Self {
+        Self {
+            known: Mutex::new(given),
+            look: Box::new(look),
+        }
+    }
+
+    pub fn get(&self) -> Vec<IpAddr> {
+        let mut known = self.known.lock().unwrap_or_else(|p| p.into_inner());
+        if known.is_empty() {
+            *known = (self.look)();
+        }
+        known.clone()
+    }
+}
+
+/// Let this program have as many files open as it may, and say how many that
+/// are. Those of a service are often few unless it asks for more.
+pub fn open_files() -> u64 {
+    use nix::sys::resource::{getrlimit, setrlimit, Resource::RLIMIT_NOFILE};
+    let Ok((now, most)) = getrlimit(RLIMIT_NOFILE) else {
+        return 1024;
+    };
+    match setrlimit(RLIMIT_NOFILE, most, most) {
+        Ok(()) => most,
+        Err(_) => now,
+    }
 }
 
 /// What pods can use, in the names of Kubernetes.

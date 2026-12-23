@@ -60,6 +60,26 @@ pub fn message_file(folder: &Path, container: &str, attempt: u32) -> PathBuf {
         .join(format!("{attempt}.message"))
 }
 
+/// Remove what the container with the number `attempt` wrote: its log, with
+/// the files it was rotated to, and its last words.
+pub fn remove_files(log: &Path, message: &Path) -> std::io::Result<()> {
+    let gone = |file: &Path| match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    gone(message)?;
+    let name = log.file_name().unwrap_or_default().to_string_lossy();
+    let older = format!("{name}.");
+    let folder = log.parent().map(std::fs::read_dir);
+    for entry in folder.into_iter().flatten().flatten() {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(&older) {
+            gone(&entry.path())?;
+        }
+    }
+    gone(log)
+}
+
 fn bind(source: PathBuf, destination: &str) -> Mount {
     Mount {
         source,

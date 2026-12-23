@@ -31,12 +31,12 @@ use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 /// How the port is set up.
@@ -57,9 +57,32 @@ const NO: Duration = Duration::from_secs(10);
 const HANDSHAKE: Duration = Duration::from_secs(10);
 /// How long a connection may wait for its next request.
 const SILENCE: Duration = Duration::from_secs(60);
-/// Connections at the same time, and logs that are read.
+/// How long a connection has to say who it is for.
+const FIRST_REQUEST: Duration = Duration::from_secs(10);
+/// Connections at the same time, those of them that have not said yet who
+/// they are for, and logs that are read.
 const CONNECTIONS: usize = 1000;
+const UNKNOWN: usize = 100;
 const LOGS: usize = 256;
+
+/// The place of a connection among those nobody knows yet. It is given back
+/// with the first request of somebody who is known.
+#[derive(Clone)]
+struct Newcomer(Arc<Mutex<Option<OwnedSemaphorePermit>>>);
+
+impl Newcomer {
+    fn place(&self) -> MutexGuard<'_, Option<OwnedSemaphorePermit>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Returns when it has not become known in time.
+    async fn stays_unknown(&self) {
+        tokio::time::sleep(FIRST_REQUEST).await;
+        if self.place().is_none() {
+            std::future::pending().await
+        }
+    }
+}
 
 /// Who asks.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -95,7 +118,8 @@ pub async fn open(config: &ServerConfig, pods: &Pods) -> Result<Open, String> {
     let node = &pods.shared().parts.config;
     let (certificate, key) = match &config.certificate {
         Some(files) => files.clone(),
-        None => own_certificate(node).map_err(|e| format!("a certificate: {e}"))?,
+        None => own_certificate(node, pods.shared().addresses.get())
+            .map_err(|e| format!("a certificate: {e}"))?,
     };
     let chain = CertificateDer::pem_file_iter(&certificate).map_err(failed)?;
     let chain = chain.collect::<Result<Vec<_>, _>>().map_err(failed)?;
@@ -129,14 +153,17 @@ pub async fn open(config: &ServerConfig, pods: &Pods) -> Result<Open, String> {
 }
 
 /// A certificate of this node that is made once and kept.
-fn own_certificate(node: &super::config::NodeConfig) -> Result<(PathBuf, PathBuf), String> {
+fn own_certificate(
+    node: &super::config::NodeConfig,
+    ips: Vec<IpAddr>,
+) -> Result<(PathBuf, PathBuf), String> {
     let folder = node.root.join("pki");
     let files = (folder.join("kubelet.crt"), folder.join("kubelet.key"));
     if files.0.exists() && files.1.exists() {
         return Ok(files);
     }
     record::private_folder(&folder).map_err(failed)?;
-    let ips = node.host_ips.iter().map(ToString::to_string);
+    let ips = ips.iter().map(ToString::to_string);
     let names: Vec<String> = ips.chain([node.node_name.clone()]).collect();
     let made = rcgen::generate_simple_self_signed(names).map_err(failed)?;
     // The key first: one without its certificate is made again.
@@ -145,8 +172,15 @@ fn own_certificate(node: &super::config::NodeConfig) -> Result<(PathBuf, PathBuf
     Ok(files)
 }
 
-/// Answer until `stop`.
-pub async fn serve(open: Open, client: Client, pods: Arc<Pods>, stop: CancellationToken) {
+/// Answer until `stop`. Of the `files` this program can have open most are for
+/// the pods.
+pub async fn serve(
+    open: Open,
+    client: Client,
+    pods: Arc<Pods>,
+    files: u64,
+    stop: CancellationToken,
+) {
     let server = Arc::new(Server {
         pods,
         client,
@@ -156,7 +190,10 @@ pub async fn serve(open: Open, client: Client, pods: Arc<Pods>, stop: Cancellati
         numbers: summary::Numbers::default(),
     });
     let routes = routes(server);
-    let places = Arc::new(Semaphore::new(CONNECTIONS));
+    let most = usize::try_from(files / 4).unwrap_or(CONNECTIONS);
+    let most = most.clamp(16, CONNECTIONS);
+    let places = Arc::new(Semaphore::new(most));
+    let unknown = Arc::new(Semaphore::new(UNKNOWN.min(most / 2)));
     let mut connections = tokio::task::JoinSet::new();
     loop {
         let accepted = tokio::select! {
@@ -172,17 +209,21 @@ pub async fn serve(open: Open, client: Client, pods: Arc<Pods>, stop: Cancellati
                 continue;
             }
         };
-        let Ok(place) = places.clone().try_acquire_owned() else {
+        let place = places.clone().try_acquire_owned();
+        let (Ok(place), Ok(new)) = (place, unknown.clone().try_acquire_owned()) else {
             continue;
         };
         let (acceptor, routes) = (open.acceptor.clone(), routes.clone());
         connections.spawn(async move {
             let _place = place;
+            let newcomer = Newcomer(Arc::new(Mutex::new(Some(new))));
             let stream = tokio::time::timeout(HANDSHAKE, acceptor.accept(stream)).await;
             let Ok(Ok(stream)) = stream else { return };
             let certificates = stream.get_ref().1.peer_certificates();
             let user = certificates.and_then(|chain| user_of(chain.first()?));
-            let service = routes.layer(Extension(user));
+            let service = routes
+                .layer(Extension(user))
+                .layer(Extension(newcomer.clone()));
             let service = hyper_util::service::TowerToHyperService::new(service);
             let io = hyper_util::rt::TokioIo::new(stream);
             let executor = hyper_util::rt::TokioExecutor::new();
@@ -192,7 +233,10 @@ pub async fn serve(open: Open, client: Client, pods: Arc<Pods>, stop: Cancellati
             builder.http1().timer(timer()).header_read_timeout(SILENCE);
             let mut http2 = builder.http2();
             http2.timer(timer()).keep_alive_interval(SILENCE);
-            builder.serve_connection(io, service).await.ok();
+            tokio::select! {
+                _ = builder.serve_connection(io, service) => {}
+                () = newcomer.stays_unknown() => {}
+            }
         });
     }
 }
@@ -249,6 +293,7 @@ async fn no_streams() -> (StatusCode, &'static str) {
 async fn allowed(
     State(server): State<Arc<Server>>,
     Extension(of_certificate): Extension<Option<User>>,
+    Extension(newcomer): Extension<Newcomer>,
     request: Request,
     next: Next,
 ) -> Response {
@@ -269,6 +314,7 @@ async fn allowed(
     let Some(user) = user else {
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     };
+    newcomer.place().take();
     let verb = match *request.method() {
         Method::GET | Method::HEAD => "get",
         Method::POST => "create",

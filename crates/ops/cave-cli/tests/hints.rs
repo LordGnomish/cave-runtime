@@ -60,3 +60,15 @@ fn a_command_that_is_printed_is_one_that_exists() {
         }
     }
 }
+
+/// The kubelet takes its pods from the apiserver, so there is no command that
+/// gives it one or takes one away.
+#[test]
+fn the_commands_for_the_kubelet_are_those_it_can_answer() {
+    let output = cavectl(&["kubelet", "--help"]).output().unwrap();
+    let help = String::from_utf8(output.stdout).unwrap();
+    let commands = help.lines().skip_while(|line| *line != "Commands:").skip(1);
+    let commands = commands.map_while(|line| line.split_whitespace().next());
+    let commands: Vec<&str> = commands.collect();
+    assert_eq!(commands, ["status", "pods", "health", "help"]);
+}
