@@ -70,9 +70,10 @@ network.detach(&container_id).await?;
 | --- | --- |
 | Bridge, with the first address of each range | `cave0` |
 | Interface to a pod: the IPv4 address in hexadecimal | `cave0p0a2a0002` |
-| Rules for port mappings and masquerading | table `inet cave0_pods` |
+| Rules for port mappings, masquerading and policies | table `inet cave0_pods` |
 | Rules for what a pod may send | table `bridge cave0_pods` |
 | Addresses and what is attached | `pod-network.json` in the data folder |
+| The last state of the cluster | `policies.json` in the data folder |
 
 Interfaces, routes and tables of others are not touched. These settings of the
 kernel are changed and stay changed after `remove`, because others may have
@@ -100,6 +101,43 @@ the rules for routed packets see everything pods send each other, and no pod
 gets frames of others, not even broadcasts. A pod can only send from the
 addresses it was given.
 
+### Network policies
+
+`apply_policies` takes the state of the cluster: the namespaces and pods with
+their labels, and the policies of `networking.k8s.io/v1`. The parts have the
+shape of the objects of Kubernetes. `follow_policies` does it for every state
+that a `PolicySource` tells; whoever watches the API server is that source.
+
+```rust
+let problems = network.apply_policies(state).await?;
+let verdict = network.check(connection).await?;
+```
+
+- Everything of the API is kept: ingress and egress, `podSelector`,
+  `namespaceSelector`, `ipBlock` with `except`, ports by number, by name and
+  with `endPort`, TCP, UDP and SCTP.
+- A change is loaded in one step. At no moment is a pod open that has been
+  closed before and after, or the other way round.
+- The node reaches its pods whatever a policy says, so probes work. What a pod
+  sends to the node is egress like any other; a pod with policies for egress
+  needs a rule for the DNS server it uses.
+- Policies see the pod behind a mapped port or a service, and the true client.
+- Connections that are open when a policy changes go on.
+- The state is kept in `policies.json`. After a restart the policies are there
+  before the API server has been asked. A pod that is attached before the state
+  names it is closed where its namespace has policies.
+- What makes no sense in a policy lets nothing through, and is in the answer of
+  `apply_policies`.
+- Until the first state is told, and for pods of CNI plugins, nothing is
+  filtered.
+
+`POST /api/net/check` answers from the rules that are loaded on the node, for
+each family of addresses. For a pod of another node it knows one half.
+
+With 100 pods and 50 policies a change took 45 ms on a machine with four cores,
+and the throughput of one connection was the same with and without policies
+(about 16 Gbit/s).
+
 ### To the outside and from there
 
 Pods appear outside with the address of the node; `no_masquerade_to` names
@@ -115,9 +153,10 @@ before a program on the node that listens on the same port.
 A packet has to pass the rules of everybody. When another program drops
 forwarded packets by default, as Docker does, rules of ours cannot let them
 through. Then pods do not reach the outside, mapped ports are not reached from
-there, and pods do not reach each other either. `warnings` names such a chain if it is in nftables,
-which includes `iptables-nft`; it does not see rules of `iptables-legacy`. The
-operator lets the bridge through, for example with Docker:
+there, and pods do not reach each other either. `warnings` names such a chain if
+it is in nftables, which includes `iptables-nft`; it does not see rules of
+`iptables-legacy`. The operator lets the bridge through, for example with
+Docker:
 
 ```bash
 iptables -I DOCKER-USER -i cave0 -j ACCEPT
@@ -167,7 +206,6 @@ before it cleans up.
 
 - **Several nodes.** A pod reaches pods of its own node only. The way to the
   ranges of other nodes (routes or a tunnel) is missing.
-- **Network policies.** Nothing is filtered between pods.
 - **Services.** No cluster addresses and no node ports of services; no DNS.
 - **Mapped ports on `localhost`.** From the node, use one of its addresses. A
   mapping that asks for a loopback address is refused.

@@ -29,7 +29,7 @@ pub fn create_router(state: Arc<NetState>) -> Router {
         .with_state(state)
 }
 
-/// Services, policies and flows are kept here and reach no kernel.
+/// The services, policies and flows that these routes store reach no kernel.
 async fn health(State(s): State<Arc<NetState>>) -> Json<serde_json::Value> {
     #[cfg(target_os = "linux")]
     let running = s.network().is_some();
@@ -145,9 +145,18 @@ async fn check_policy(State(s): State<Arc<NetState>>, Json(req): Json<CheckReq>)
         protocol,
         port: req.dst_port,
     };
+    let name = |allowed: bool| {
+        if allowed {
+            FlowVerdict::Allowed
+        } else {
+            FlowVerdict::Denied
+        }
+    };
     match network.check(connection).await {
         Ok(verdict) => Json(serde_json::json!({
-            "verdict": if verdict.allowed { FlowVerdict::Allowed } else { FlowVerdict::Denied },
+            "verdict": name(verdict.allowed),
+            "ipv4": verdict.ipv4.map(name),
+            "ipv6": verdict.ipv6.map(name),
             "egress_checked": verdict.egress_checked,
             "ingress_checked": verdict.ingress_checked,
         }))

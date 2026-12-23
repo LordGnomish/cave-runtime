@@ -631,23 +631,26 @@ impl Inner {
         if !egress_checked && !ingress_checked {
             return Err(NetworkError::NotAnswered("neither is on it".into()));
         }
-        let pair = from.iter().find_map(|a| {
-            let b = to.iter().find(|b| b.is_ipv4() == a.is_ipv4())?;
-            Some((*a, *b))
-        });
-        let Some((from, to)) = pair else {
+        let compiled = lock(&self.rules).compiled.clone();
+        let over = |ipv4: bool| {
+            let of_family = |ips: &[IpAddr]| ips.iter().copied().find(|ip| ip.is_ipv4() == ipv4);
+            Some(compiled.lets_through(&Packet {
+                from: of_family(&from)?,
+                to: of_family(&to)?,
+                protocol: connection.protocol,
+                port: connection.port,
+            }))
+        };
+        let (ipv4, ipv6) = (over(true), over(false));
+        if ipv4.is_none() && ipv6.is_none() {
             return Err(NetworkError::NotAnswered(
                 "they have no addresses of the same family".into(),
             ));
-        };
-        let compiled = lock(&self.rules).compiled.clone();
+        }
         Ok(Verdict {
-            allowed: compiled.lets_through(&Packet {
-                from,
-                to,
-                protocol: connection.protocol,
-                port: connection.port,
-            }),
+            allowed: ipv4.unwrap_or(true) && ipv6.unwrap_or(true),
+            ipv4,
+            ipv6,
             egress_checked,
             ingress_checked,
         })

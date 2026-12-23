@@ -186,7 +186,12 @@ pub struct Connection {
 /// policies of its own pods, so with a pod of another node it knows one half.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Verdict {
+    /// Over every family that both pods have an address of.
     pub allowed: bool,
+    /// The families one by one, for a policy can name blocks of one of them;
+    /// nothing for a family that one of the pods does not have.
+    pub ipv4: Option<bool>,
+    pub ipv6: Option<bool>,
     /// The sender is on this node, and its policies for egress were asked.
     pub egress_checked: bool,
     /// The receiver is on this node, and its policies for ingress were asked.

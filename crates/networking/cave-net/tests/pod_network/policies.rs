@@ -107,9 +107,7 @@ impl Cluster {
         let wrong: Vec<String> = std::thread::scope(|scope| {
             let tries: Vec<_> = pairs
                 .iter()
-                .map(|(from, to)| {
-                    scope.spawn(|| try_ask(&from.1, to.2, port, Duration::from_millis(700)).is_ok())
-                })
+                .map(|(from, to)| scope.spawn(|| try_ask(&from.1, to.2, port, patience()).is_ok()))
                 .collect();
             pairs
                 .iter()
@@ -135,9 +133,13 @@ impl Cluster {
                 port,
             };
             let verdict = self.net.check(connection).await.unwrap();
+            let of_family = match self.family {
+                Family::V4 => verdict.ipv4,
+                Family::V6 => verdict.ipv6,
+            };
             assert_eq!(
-                verdict.allowed,
-                expected(&from.0, &to.0),
+                of_family,
+                Some(expected(&from.0, &to.0)),
                 "{case}: {} -> {}",
                 from.0,
                 to.0
@@ -161,6 +163,12 @@ fn policy(ns: &str, name: &str, spec: Value) -> cave_net::pod_network::NetworkPo
 
 fn in_x(pod: &str) -> bool {
     pod.starts_with("x/")
+}
+
+/// A slow machine can be given more time.
+fn patience() -> Duration {
+    let given = std::env::var("CAVE_NET_TEST_PATIENCE_MS").ok();
+    Duration::from_millis(given.and_then(|t| t.parse().ok()).unwrap_or(700))
 }
 
 const NS: &str = "kubernetes.io/metadata.name";
