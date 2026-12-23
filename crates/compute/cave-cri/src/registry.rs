@@ -822,22 +822,35 @@ fn read_document(body: &[u8]) -> CriResult<Document> {
 }
 
 /// Requests follow a redirect to another server. reqwest leaves
-/// `Authorization` out if host or port change; what is added here is that
-/// the way does not lead from HTTPS to HTTP, and ends.
+/// `Authorization` out if host or port change; what is added here is
+/// [`may_follow`].
 fn redirects() -> redirect::Policy {
-    redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() > MAX_REDIRECTS {
-            return attempt.error("too many redirects");
-        }
-        let was_https = attempt
-            .previous()
-            .last()
-            .is_some_and(|url| url.scheme() == "https");
-        if was_https && attempt.url().scheme() != "https" {
-            return attempt.error("a redirect from https to http is not followed");
-        }
-        attempt.follow()
-    })
+    redirect::Policy::custom(
+        |attempt| match may_follow(attempt.previous(), attempt.url()) {
+            Ok(()) => attempt.follow(),
+            Err(why) => attempt.error(why),
+        },
+    )
+}
+
+/// Whether a request that was at `previous` may go on to `next`: the way
+/// does not lead from HTTPS to HTTP, and it ends.
+fn may_follow(previous: &[Url], next: &Url) -> Result<(), &'static str> {
+    if previous.len() > MAX_REDIRECTS {
+        return Err("too many redirects");
+    }
+    let was_https = previous.last().is_some_and(|url| url.scheme() == "https");
+    if was_https && next.scheme() != "https" {
+        return Err("a redirect from https to http is not followed");
+    }
+    Ok(())
+}
+
+/// Whether the token service at `service` gets the credentials for the
+/// registry at `registry`: with HTTPS, or if both are on this computer.
+fn may_ask_for_token(service: &Url, registry: &Url) -> bool {
+    service.scheme() == "https"
+        || (service.scheme() == "http" && is_local(service) && is_local(registry))
 }
 
 /// Whether `url` names this computer.
@@ -996,10 +1009,7 @@ impl<'a> Session<'a> {
                 self.host()
             ))
         })?;
-        // A registry on this computer may have its token service there too.
-        let allowed = url.scheme() == "https"
-            || (url.scheme() == "http" && is_local(&url) && is_local(&self.base));
-        if !allowed {
+        if !may_ask_for_token(&url, &self.base) {
             return Err(CriError::Registry(format!(
                 "{} names a token service without HTTPS",
                 self.host()
