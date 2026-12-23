@@ -200,7 +200,7 @@ impl Refused {
             Self::Wrong => "The name or the password is not right".into(),
             Self::Nobody => {
                 "Dev login disabled, and this server has no people: it keeps them in its data \
-                 folder (--data-dir or CAVE_DATA_DIR)"
+                 folder (--data-dir or CAVE_DATA_DIR), and the log says why it does not"
                     .into()
             }
             Self::TooMany => TooMany.to_string(),
@@ -247,7 +247,7 @@ impl From<Refused> for Problem {
     fn from(refused: Refused) -> Self {
         if matches!(refused, Refused::Nobody) {
             let text = "this server keeps no people: it is in developer mode, or it has no data \
-                        folder";
+                        folder, or the log says why";
             return Self(StatusCode::CONFLICT, text.into());
         }
         Self(refused.status(), refused.text())

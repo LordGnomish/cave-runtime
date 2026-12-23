@@ -168,9 +168,10 @@ fn temporary_files(parent: &std::path::Path) -> anyhow::Result<TemporaryFolder> 
         .with_context(|| format!("no folder for temporary files in {place} (TMPDIR names another)"))
 }
 
-/// The people who can sign in. The server does without them if the folder takes
-/// no file, as it does without a token for the administrator. If the file is
-/// there and is not as it should be, it ends: it would begin with new ones.
+/// The people who can sign in. The server does the rest of its work without them
+/// if the folder takes no file for them, or if there is one that it cannot
+/// trust or read: a volume can set the permissions of the files anew at every
+/// start. It makes nobody in their place.
 async fn people_in(folder: &std::path::Path) -> anyhow::Result<Option<People>> {
     match People::open(folder).await {
         Ok((people, made)) => {
@@ -180,8 +181,8 @@ async fn people_in(folder: &std::path::Path) -> anyhow::Result<Option<People>> {
             }
             Ok(Some(people))
         }
-        Err(error @ PeopleError::NotKept { .. }) => {
-            tracing::warn!(%error, "nobody can sign in with a password");
+        Err(error @ (PeopleError::NotKept { .. } | PeopleError::Refused { .. })) => {
+            tracing::error!(%error, "nobody can sign in with a password until the next start");
             Ok(None)
         }
         Err(error) => Err(error.into()),

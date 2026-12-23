@@ -26,8 +26,7 @@ the runtime hits `v1.0`.
     session as well, for twelve hours, and ends with the others.
   - After three wrong tries the next ones from the same address wait, up to
     eight seconds, and after a hundred from everywhere all of them, up to two.
-    When 32 tries of one address or 512 of all are there at once, the next one
-    gets 429. Behind a proxy all have the address of the proxy.
+    The address of somebody behind a proxy is not read yet.
   - Every server has people and sessions of its own, also in a cluster: whoever
     signs in at one is not signed in at the others. Servers that share a data
     folder share them.
@@ -35,8 +34,14 @@ the runtime hits `v1.0`.
     `https`, which `CAVE_ALLOWED_ORIGINS` names.
   - The lines of `RUST_LOG=debug` about a request have its path without the
     query.
+  - A server that cannot trust or read `people.json` starts without it, says so
+    in the log, and nobody signs in with a password. It makes no new
+    administrator.
 - A sign-in at the registry ends with the token it began with, however often it
-  is renewed.
+  is renewed. With `local-admin-127.0.0.1-8080.token` as the password that is
+  two minutes at most, and a push that takes longer breaks off; before, it was
+  twelve hours. For more, sign in as a person with the role `developer`, who
+  stays signed in for twelve hours.
 - Signing out is `POST /api/auth/logout`, no `GET` any more.
 - The pages below `/admin/auth/` are for the administrator of the platform in
   the list of the routes as well. `/admin/auth` is for the one of a tenant too.

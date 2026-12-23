@@ -58,7 +58,6 @@ Only the user the server runs as can read them.
 |------|------------|--------------------|
 | `jwt.key` | The key that signs every token. The first start makes it, and it stays. | make a token for anybody, with any role |
 | `local-admin-127.0.0.1-8080.token` | A token for the administrator at this computer, for the server at the address and the port in its name. It is good for two minutes, and the server writes the next one when half of that is over. | do everything on this server that a token allows, until it ends |
-
 | `first-admin.password` | The password of `admin`, the administrator whom the first start makes. It goes away when `admin` has another password. | sign in as the administrator |
 | `people.json` | The people who can sign in, with the hashes of their passwords, and their sessions. | see who they are, and with write access decide it |
 
@@ -115,8 +114,7 @@ last line is for ada, who changes their own and needs no token for it.
 `cavectl user --help` shows the rest.
 
 A change of the password or of the roles signs a person out everywhere, and so
-does `cavectl user sign-out`. `docker login 127.0.0.1:8080` takes the name and
-the password of a person who has a role that reads.
+does `cavectl user sign-out`.
 
 People and sessions belong to one data folder. Each server of a cluster has its
 own.
@@ -189,7 +187,9 @@ token for anybody. It is for
   permissions of the files itself: a volume in Kubernetes with `fsGroup`, NFS
   with `root_squash`, SMB. There the server refuses its own key, at the first
   start or at a later one. A token that others could read it does not write
-  either; the log says so.
+  either; the log says so. **Nobody signs in with a password there** once the
+  volume has opened `people.json` to others: the server starts without it, and
+  the log says that too. Programs with a token go on.
 
 It needs at least 32 bytes (RFC 7518, section 3.2), and with fewer the server
 does not start:
@@ -214,8 +214,17 @@ every path.
 Whoever opens the portal by a name, `https://portal.example.com` for example,
 names that in `CAVE_ALLOWED_ORIGINS`; without it the browser cannot sign in.
 
-The server is a registry for images too. The password is a token, and the name
-does not count:
+The server is a registry for images too. Sign in with the name and the password
+of a person: with the role `developer` to push, with `viewer` to pull. It lasts
+for twelve hours.
+
+```bash
+docker login 127.0.0.1:8080 -u ada
+```
+
+A program without a person takes a token as the password, and the name does not
+count then. The sign-in lasts as long as the token does. With this one that is
+two minutes at most, so a push that takes longer breaks off:
 
 ```bash
 docker login 127.0.0.1:8080 -u me --password-stdin \
