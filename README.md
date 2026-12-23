@@ -1,6 +1,6 @@
 # Cave Runtime
 
-[![License: AGPL v3+](https://img.shields.io/badge/License-AGPL_v3+-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
+[![License: AGPL v3+](https://img.shields.io/badge/License-AGPL_v3+-blue.svg)](LICENSE)
 [![Rust: 1.85+](https://img.shields.io/badge/Rust-1.85+-orange.svg)](https://www.rust-lang.org/)
 [![Charter: v2 8-gate](https://img.shields.io/badge/Charter-v2_8--gate-green.svg)](#charter-v2-8-gates-per-crate)
 [![Honest fill-ratio](https://img.shields.io/badge/parity-honest_measured-brightgreen.svg)](docs/parity/parity-index.json)
