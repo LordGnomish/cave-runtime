@@ -2405,11 +2405,23 @@ name = "cave-scheduler"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "chrono",
  "dashmap",
+ "futures",
+ "http",
+ "k8s-openapi",
+ "kube",
  "proptest",
+ "rand 0.8.8",
+ "rcgen",
  "serde",
  "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tower",
  "tracing",
  "uuid",
 ]

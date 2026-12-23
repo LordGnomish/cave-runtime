@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! The apiserver of Kubernetes with an etcd, for the tests that compare with
+//! it. `CAVE_K8S_BIN` names the directory of the programs; what is missing
+//! there is fetched once. Without the variable these tests are left out.
+
+use rcgen::{CertificateParams, KeyPair};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+pub const VERSION: &str = "v1.36.0";
+const ETCD: &str = "v3.6.5";
+
+/// The programs, or why they cannot be had.
+pub fn programs() -> Result<PathBuf, String> {
+    let dir = std::env::var_os("CAVE_K8S_BIN").ok_or("CAVE_K8S_BIN is not set")?;
+    let dir = PathBuf::from(dir);
+    static ONCE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONCE.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for p in [
+        "kube-apiserver",
+        "kube-scheduler",
+        "kube-controller-manager",
+    ] {
+        if !dir.join(p).exists() {
+            let url = format!("https://dl.k8s.io/{VERSION}/bin/linux/amd64/{p}");
+            sh(&dir, &format!("curl -sSfL -o {p}.part {url} && echo \"$(curl -sSfL {url}.sha256)  {p}.part\" | sha256sum -c --quiet && chmod +x {p}.part && mv {p}.part {p}"))?;
+        }
+    }
+    if !dir.join("etcd").exists() {
+        let base = format!("https://github.com/etcd-io/etcd/releases/download/{ETCD}");
+        let name = format!("etcd-{ETCD}-linux-amd64");
+        sh(&dir, &format!("curl -sSfLO {base}/{name}.tar.gz && curl -sSfL {base}/SHA256SUMS | grep ' {name}.tar.gz$' | sha256sum -c --quiet && tar xzf {name}.tar.gz --strip-components=1 {name}/etcd && rm {name}.tar.gz"))?;
+    }
+    Ok(dir)
+}
+
+fn sh(dir: &Path, script: &str) -> Result<(), String> {
+    let out = Command::new("sh")
+        .arg("-ec")
+        .arg(script)
+        .current_dir(dir)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The programs, or a line that says that `test` is left out.
+pub fn programs_for(test: &str) -> Option<PathBuf> {
+    match programs() {
+        Ok(p) => Some(p),
+        Err(why) => {
+            println!("LEFT OUT {test}: {why}");
+            None
+        }
+    }
+}
+
+pub struct RealServer {
+    pub bin: PathBuf,
+    pub dir: tempfile::TempDir,
+    pub port: u16,
+    children: Vec<Child>,
+    token: String,
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+impl RealServer {
+    pub async fn start(bin: PathBuf) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |n: &str| dir.path().join(n).display().to_string();
+        let (port, client, peer) = (free_port(), free_port(), free_port());
+
+        // The certificate of the server and the key that signs the tokens of
+        // service accounts, made for this run only.
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        std::fs::write(at("server.crt"), cert.pem()).unwrap();
+        std::fs::write(at("server.key"), key.serialize_pem()).unwrap();
+        std::fs::write(at("sa.key"), KeyPair::generate().unwrap().serialize_pem()).unwrap();
+        let token = uuid::Uuid::new_v4().to_string();
+        let sched = uuid::Uuid::new_v4().to_string();
+        let kcm = uuid::Uuid::new_v4().to_string();
+        std::fs::write(
+            at("tokens.csv"),
+            format!(
+                "{token},admin,admin,system:masters\n{sched},system:kube-scheduler,sched\n\
+                 {kcm},system:kube-controller-manager,kcm\n"
+            ),
+        )
+        .unwrap();
+        for (file, t) in [("admin", &token), ("sched", &sched), ("kcm", &kcm)] {
+            let conf = serde_json::json!({"apiVersion": "v1", "kind": "Config", "current-context": "c",
+                "clusters": [{"name": "c", "cluster": {"server": format!("https://127.0.0.1:{port}"),
+                    "certificate-authority": at("server.crt")}}],
+                "users": [{"name": "u", "user": {"token": t}}],
+                "contexts": [{"name": "c", "context": {"cluster": "c", "user": "u"}}]});
+            std::fs::write(at(&format!("{file}.conf")), conf.to_string()).unwrap();
+        }
+        let mut me = RealServer {
+            bin,
+            port,
+            children: vec![],
+            token,
+            dir,
+        };
+        let etcd = format!("http://127.0.0.1:{client}");
+        let url = format!("http://127.0.0.1:{peer}");
+        me.spawn(
+            "etcd",
+            &[
+                "--data-dir",
+                &me.path("etcd"),
+                "--listen-client-urls",
+                &etcd,
+                "--advertise-client-urls",
+                &etcd,
+                "--listen-peer-urls",
+                &url,
+                "--initial-advertise-peer-urls",
+                &url,
+                "--initial-cluster",
+                &format!("default={url}"),
+                "--unsafe-no-fsync",
+            ],
+        );
+        me.spawn(
+            "kube-apiserver",
+            &[
+                "--etcd-servers",
+                &etcd,
+                "--secure-port",
+                &port.to_string(),
+                "--bind-address",
+                "127.0.0.1",
+                "--advertise-address",
+                "127.0.0.1",
+                "--tls-cert-file",
+                &me.path("server.crt"),
+                "--tls-private-key-file",
+                &me.path("server.key"),
+                "--service-account-issuer",
+                "https://kubernetes.default.svc",
+                "--service-account-key-file",
+                &me.path("sa.key"),
+                "--service-account-signing-key-file",
+                &me.path("sa.key"),
+                "--token-auth-file",
+                &me.path("tokens.csv"),
+                "--authorization-mode",
+                "RBAC",
+                "--service-cluster-ip-range",
+                "10.0.0.0/16",
+                "--disable-admission-plugins",
+                "ServiceAccount",
+                "--max-requests-inflight",
+                "2000",
+                "--max-mutating-requests-inflight",
+                "1000",
+            ],
+        );
+        let api: kube::Api<k8s_openapi::api::core::v1::Namespace> = kube::Api::all(me.client());
+        super::within(Duration::from_secs(90), "the apiserver answers", || async {
+            api.get_opt("default").await.is_ok_and(|n| n.is_some())
+        })
+        .await;
+        me
+    }
+
+    pub fn path(&self, name: &str) -> String {
+        self.dir.path().join(name).display().to_string()
+    }
+
+    /// Starts one of the programs; its output goes to `<name>.log`.
+    pub fn spawn(&mut self, name: &str, args: &[&str]) {
+        let log = std::fs::File::create(self.path(&format!("{name}.log"))).unwrap();
+        let child = Command::new(self.bin.join(name))
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        self.children.push(child);
+    }
+
+    /// The scheduler and the controllers of Kubernetes.
+    pub fn spawn_upstream(&mut self) {
+        let (sched, kcm) = (self.path("sched.conf"), self.path("kcm.conf"));
+        self.spawn(
+            "kube-scheduler",
+            &[
+                "--kubeconfig",
+                &sched,
+                "--leader-elect=false",
+                "--secure-port",
+                &free_port().to_string(),
+            ],
+        );
+        self.spawn(
+            "kube-controller-manager",
+            &[
+                "--kubeconfig",
+                &kcm,
+                "--leader-elect=false",
+                "--secure-port",
+                &free_port().to_string(),
+                "--root-ca-file",
+                &self.path("server.crt"),
+                "--service-account-private-key-file",
+                &self.path("sa.key"),
+                "--cert-dir",
+                &self.path("kcm"),
+            ],
+        );
+    }
+
+    pub fn client(&self) -> kube::Client {
+        self.client_of("admin")
+    }
+
+    /// A client for `admin`, `sched` or `kcm`, each with the rights it has in
+    /// Kubernetes.
+    pub fn client_of(&self, who: &str) -> kube::Client {
+        let text = std::fs::read_to_string(self.path(&format!("{who}.conf"))).unwrap();
+        let conf: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let mut c = kube::Config::new(format!("https://127.0.0.1:{}", self.port).parse().unwrap());
+        let pem = std::fs::read(self.path("server.crt")).unwrap();
+        c.root_cert = Some(vec![pem_body(&pem)]);
+        c.auth_info.token = Some(
+            conf["users"][0]["user"]["token"]
+                .as_str()
+                .unwrap()
+                .to_string()
+                .into(),
+        );
+        kube::Client::try_from(c).unwrap()
+    }
+
+    pub fn log(&self, name: &str) -> String {
+        std::fs::read_to_string(self.path(&format!("{name}.log"))).unwrap_or_default()
+    }
+}
+
+fn pem_body(pem: &[u8]) -> Vec<u8> {
+    use base64::Engine;
+    let text: String = std::str::from_utf8(pem)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .unwrap()
+}
+
+impl Drop for RealServer {
+    fn drop(&mut self) {
+        for c in self.children.iter_mut().rev() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}

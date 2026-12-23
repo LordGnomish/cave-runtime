@@ -21,6 +21,21 @@ uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 dashmap = "6"
+# The running scheduler: a client of the apiserver and the types it speaks.
+kube = { workspace = true }
+k8s-openapi = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+futures = { workspace = true }
+thiserror = { workspace = true }
+http = "1"
+tower = { workspace = true, features = ["util"] }
+rand = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"
+# The certificates and the signing key of the server the tests start.
+rcgen = { version = "0.13", features = ["pem"] }
+tempfile = "3"
+base64 = "0.22"
+
