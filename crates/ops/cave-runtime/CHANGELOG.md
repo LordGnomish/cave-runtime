@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A release has the server and `cavectl` for Linux on amd64 and arm64 and for
+  macOS on arm64, with SHA-256 sums, a list of parts and an attestation. The
+  image is built with a current Rust, for amd64 and arm64.
 - **Every route on port 8080 is for somebody.** `src/front_door/table.rs` says
   for whom: everybody, whoever is signed in, whoever reads or writes, the
   administrator of a tenant, or the administrator of the platform, who is also
