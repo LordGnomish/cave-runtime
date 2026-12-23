@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `pace` makes later tries of a password wait longer, by the address and for
+  everybody together, up to some seconds, and locks nobody out.
 - `people` keeps the people who use the server in the data folder: name, address
   for mail, roles, tenant, the record of the password, disabled or not. The
   first start makes an administrator. `people::Gate` reads tokens and knows
