@@ -32,6 +32,8 @@ the runtime hits `v1.0`.
 - `sbom generate` and `parity init` take `--version`. A debug build stopped
   with a panic, because the option clashed with the one that prints the
   version of `cavectl`.
+- The commands that `parity init` and `local-llm` print to go on with start with
+  `cavectl`. They named a program `cave`, which there is not.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

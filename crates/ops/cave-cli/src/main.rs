@@ -4238,7 +4238,7 @@ source_root = "src"
                     .join(".cave-daemon.stop");
                 match cmd {
                     DaemonSubCmd::Start => {
-                        println!("Starting cave-local-llm-daemon…  (Ctrl-C or `cave local-llm daemon stop` to halt)");
+                        println!("Starting cave-local-llm-daemon…  (Ctrl-C or `cavectl local-llm daemon stop` to halt)");
                         let mut child = std::process::Command::new("cave-local-llm-daemon")
                             .arg("start")
                             .spawn()
