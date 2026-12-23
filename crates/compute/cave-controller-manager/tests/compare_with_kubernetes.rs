@@ -10,7 +10,7 @@
 #[path = "../../cave-scheduler/tests/common/mod.rs"]
 mod common;
 
-use cave_controller_manager::run::ControllerManagerConfig;
+use cave_controller_manager::run::{CONTROLLERS, ControllerManagerConfig, run_as};
 use cave_scheduler::run::SchedulerConfig;
 use common::real::{RealServer, programs_for};
 use common::within;
@@ -79,20 +79,22 @@ impl Cluster {
         let mut server = RealServer::start(bin).await;
         let stop = CancellationToken::new();
         if ours {
-            // The rights are those that `run` says it needs, no more.
-            for b in cave_controller_manager::run::role_bindings("system:kube-controller-manager") {
-                let api = Api::all(server.client());
-                within(Duration::from_secs(20), "the roles are there", || async {
-                    api.create(&PostParams::default(), &b).await.is_ok()
-                })
-                .await;
+            // Each controller is its own ServiceAccount, with what the
+            // bootstrap policy gives to that and no more.
+            let mut clients = BTreeMap::new();
+            for name in CONTROLLERS {
+                clients.insert(name, server.client_of_account(name).await);
             }
             let config = ControllerManagerConfig {
                 root_ca: Some(std::fs::read_to_string(server.path("server.crt")).unwrap()),
                 ..Default::default()
             };
-            let kcm =
-                cave_controller_manager::run::run(server.client_of("kcm"), config, stop.clone());
+            let kcm = run_as(
+                server.client_of("kcm"),
+                move |name| clients[name].clone(),
+                config,
+                stop.clone(),
+            );
             tokio::spawn(kcm);
             let s = cave_scheduler::run::run(
                 server.client_of("sched"),

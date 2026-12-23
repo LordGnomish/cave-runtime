@@ -265,16 +265,32 @@ impl RealServer {
     pub fn client_of(&self, who: &str) -> kube::Client {
         let text = std::fs::read_to_string(self.path(&format!("{who}.conf"))).unwrap();
         let conf: serde_json::Value = serde_json::from_str(&text).unwrap();
+        self.client_with(conf["users"][0]["user"]["token"].as_str().unwrap())
+    }
+
+    /// A client for the ServiceAccount `name` in `kube-system`, which is made.
+    pub async fn client_of_account(&self, name: &str) -> kube::Client {
+        use k8s_openapi::api::authentication::v1::TokenRequest;
+        use k8s_openapi::api::core::v1::ServiceAccount;
+        let api: kube::Api<ServiceAccount> = kube::Api::namespaced(self.client(), "kube-system");
+        let account = super::from(serde_json::json!({"metadata": {"name": name}}));
+        super::within(Duration::from_secs(20), "the account is made", || async {
+            api.create(&Default::default(), &account).await.is_ok()
+        })
+        .await;
+        let ask: TokenRequest = super::from(serde_json::json!({"spec": {"audiences": []}}));
+        let got = api
+            .create_token_request(name, &Default::default(), &ask)
+            .await
+            .unwrap();
+        self.client_with(&got.status.unwrap().token)
+    }
+
+    fn client_with(&self, token: &str) -> kube::Client {
         let mut c = kube::Config::new(format!("https://127.0.0.1:{}", self.port).parse().unwrap());
         let pem = std::fs::read(self.path("server.crt")).unwrap();
         c.root_cert = Some(vec![pem_body(&pem)]);
-        c.auth_info.token = Some(
-            conf["users"][0]["user"]["token"]
-                .as_str()
-                .unwrap()
-                .to_string()
-                .into(),
-        );
+        c.auth_info.token = Some(token.to_string().into());
         super::kube_client(c)
     }
 

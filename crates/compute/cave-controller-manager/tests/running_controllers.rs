@@ -761,6 +761,67 @@ async fn a_job_can_be_held_run_out_of_time_and_be_cleaned_up() {
     .await;
 }
 
+// ── Identities ──
+
+#[tokio::test]
+async fn each_controller_writes_with_its_own_client() {
+    use cave_controller_manager::run::{CONTROLLERS, run_as};
+    let server = FakeServer::start().await;
+    let stop = CancellationToken::new();
+    let s = server.clone();
+    tokio::spawn(run_as(
+        server.client_as("main"),
+        move |name| s.client_as(name),
+        quick(),
+        stop.clone(),
+    ));
+    let r = Running { server, stop };
+    r.server
+        .create("deployments", deployment("web", 2, "example.com/web:1"));
+    r.server.create("jobs", job("once", json!({})));
+    r.until("all are there", || {
+        r.get("deployments", "web")["status"]["availableReplicas"] == 2
+            && r.get("jobs", "once")["status"]["active"] == 1
+    })
+    .await;
+    let root_ca = || r.server.get("configmaps", "default", "kube-root-ca.crt");
+    eventually("the certificate", || async { root_ca().is_some() }).await;
+    r.server.delete("deployments", "default", "web", None);
+    eventually("all are gone", || async {
+        r.server.list("replicasets").is_empty() && r.pods("web").is_empty()
+    })
+    .await;
+
+    let seen = r.server.seen();
+    let by = |method: &str, resource: &str| {
+        let mut all: Vec<&str> = seen
+            .iter()
+            .filter(|s| s.method == method && s.resource == resource)
+            .map(|s| s.caller.as_str())
+            .collect();
+        all.sort();
+        all.dedup();
+        all
+    };
+    assert_eq!(by("POST", "replicasets"), ["deployment-controller"]);
+    assert_eq!(
+        by("POST", "pods"),
+        ["job-controller", "replicaset-controller"]
+    );
+    assert_eq!(by("PUT", "jobs"), ["job-controller"]);
+    assert_eq!(by("POST", "configmaps"), ["root-ca-cert-publisher"]);
+    assert_eq!(
+        by("POST", "serviceaccounts"),
+        ["service-account-controller"]
+    );
+    assert_eq!(by("DELETE", "replicasets"), ["generic-garbage-collector"]);
+    assert_eq!(by("POST", "events"), ["main"]);
+    for s in &seen {
+        let known = ["main", "test"].contains(&&*s.caller) || CONTROLLERS.contains(&&*s.caller);
+        assert!(known, "who is {}", s.caller);
+    }
+}
+
 // ── CronJobs ──
 
 #[test]
