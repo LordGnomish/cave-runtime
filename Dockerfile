@@ -21,4 +21,7 @@ COPY cave-runtime.yaml /etc/cave/cave-runtime.yaml
 EXPOSE 8080 9090
 
 ENTRYPOINT ["cave-runtime"]
-CMD ["--config", "/etc/cave/cave-runtime.yaml"]
+# In a container 127.0.0.1 is the container alone, and a published port ends in
+# nothing. Who else reaches the server is then up to the port that is
+# published: `-p 127.0.0.1:8080:8080` is for this computer only.
+CMD ["--bind", "0.0.0.0", "--config", "/etc/cave/cave-runtime.yaml"]

@@ -88,7 +88,7 @@ impl ProfileSelector {
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct ServerConfig {
-    /// Listen address (default: 0.0.0.0)
+    /// Listen address (default: 127.0.0.1, which only this computer reaches)
     pub host: String,
     /// Listen port (default: 8080)
     pub port: u16,
@@ -191,7 +191,7 @@ pub struct ModuleConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            host: "0.0.0.0".into(),
+            host: "127.0.0.1".into(),
             port: 8080,
             metrics_port: 9090,
         }

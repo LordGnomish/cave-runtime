@@ -5,12 +5,15 @@
 //! Single binary that hosts all enabled platform modules.
 //! Native Okta/Keycloak auth, shared PostgreSQL, eBPF hooks.
 
+use anyhow::Context;
 use axum::{
     Router,
     response::{Html, IntoResponse},
     routing::get,
 };
+use cave_core::config::ServerConfig;
 use clap::{Parser, Subcommand};
+use std::net::IpAddr;
 use std::sync::Arc;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
@@ -42,6 +45,16 @@ struct Cli {
     /// Legacy: override listen port for implicit `serve`.
     #[arg(short, long, global = true)]
     port: Option<u16>,
+    /// Address to listen on. Only this computer reaches the default; `0.0.0.0`
+    /// is every IPv4 address the computer has.
+    #[arg(
+        long,
+        global = true,
+        env = "CAVE_BIND",
+        value_name = "ADDRESS",
+        default_value_t = default_address()
+    )]
+    bind: IpAddr,
     /// Cluster data dir. If `<data_dir>/cluster.json` exists, `serve` starts
     /// dedicated TLS listeners for cave-etcd (2379) and cave-apiserver (6443).
     /// Falls back to `$CAVE_DATA_DIR` or `$HOME/.cave/` when omitted.
@@ -49,6 +62,11 @@ struct Cli {
     data_dir: Option<std::path::PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+fn default_address() -> IpAddr {
+    let host = ServerConfig::default().host;
+    host.parse().expect("the default host is an IP address")
 }
 
 #[derive(Subcommand)]
@@ -494,11 +512,15 @@ async fn main() -> anyhow::Result<()> {
     let _ = cluster_handles; // handles run for the lifetime of the process
 
     // `cavectl` asks this port when it is not told another.
-    let port = cli
-        .port
-        .unwrap_or_else(|| cave_core::config::ServerConfig::default().port);
-    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
-    info!(port = port, "CAVE Runtime listening");
+    let port = cli.port.unwrap_or_else(|| ServerConfig::default().port);
+    let listener = tokio::net::TcpListener::bind((cli.bind, port))
+        .await
+        .with_context(|| format!("cannot listen on {} port {port}", cli.bind))?;
+    let address = listener.local_addr()?;
+    if !address.ip().to_canonical().is_loopback() {
+        tracing::warn!("{}", for_others(portal::auth::dev_mode_enabled()));
+    }
+    info!(%address, "CAVE Runtime listening");
     // `into_make_service_with_connect_info::<SocketAddr>()` is required by
     // every handler that extracts `ConnectInfo<SocketAddr>` (gateway proxy
     // fallback, DoH server, etc.). Without it, those handlers return
@@ -511,6 +533,18 @@ async fn main() -> anyhow::Result<()> {
     )
     .await?;
     Ok(())
+}
+
+/// What it means to listen on an address that is not for this computer alone.
+fn for_others(dev_mode: bool) -> &'static str {
+    if dev_mode {
+        "other computers can reach this server, and with CAVE_DEV_MODE everyone who does can \
+         have an administrator's token from it; with --bind 127.0.0.1 only this computer can"
+    } else {
+        "other computers can reach this server: what they send and get is not encrypted, tokens \
+         included, and some paths answer without a token; with --bind 127.0.0.1 only this \
+         computer can"
+    }
 }
 
 async fn portal() -> impl IntoResponse {

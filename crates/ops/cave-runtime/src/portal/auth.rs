@@ -74,7 +74,7 @@ fn jwt_secret() -> String {
     std::env::var("CAVE_JWT_SECRET").expect("CAVE_JWT_SECRET must be set (use any string for dev)")
 }
 
-fn dev_mode_enabled() -> bool {
+pub fn dev_mode_enabled() -> bool {
     std::env::var("CAVE_DEV_MODE")
         .map(|v| v == "true" || v == "1")
         .unwrap_or(false)
