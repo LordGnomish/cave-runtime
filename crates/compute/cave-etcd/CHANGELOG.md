@@ -7,6 +7,19 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- What a client meets over HTTP, as over gRPC:
+  - 400 for a key without a name, for a transaction that changes a key twice, for
+    one with more than 128 operations and for one that reads too much
+    (`CLIENTS.md`).
+  - Where writes go through Raft: 501 for transactions, for leases, for `prev_kv`
+    and for keys and values that are no text. A delete says how many keys there
+    were, and its end may be any bytes.
+  - Keys and permissions are any bytes. The end of a permission that was granted
+    over HTTP before may be another one than was asked for: look at the
+    permissions once with `role/get`.
+  - The stream of a watch has a comment every 15 seconds.
+- Before going back to an older version of this server, take back the permissions
+  whose key or end is no text in UTF-8, or the older one cannot read the snapshot.
 - etcd's own clients work: `router_with_bridge` has the gRPC services of etcd
   v3.6.10 beside the HTTP routes. `CLIENTS.md` has the commands of `etcdctl` one
   by one, and what is refused where writes go through Raft.
