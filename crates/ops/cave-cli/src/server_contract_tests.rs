@@ -8,7 +8,7 @@
 //! server has to answer, or has to hold afterwards: a status of 200 alone does
 //! not show that a key or a range arrived the way it was meant.
 
-use super::{Cli, apiserver_resource_path, run};
+use super::{Cli, run};
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::middleware::{Next, from_fn_with_state};
@@ -20,6 +20,7 @@ use cave_etcd::models::{
     KeyValue, LeaseGrantRequest, MemberAddRequest, PutRequest, RangeRequest, WatchConfig,
 };
 use cave_etcd::store::KvStore;
+use cavectl::kube::kinds::path as apiserver_resource_path;
 use clap::{CommandFactory, Parser};
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -96,7 +97,13 @@ impl Server {
 
     /// Runs `cavectl <args>` and returns the answer of the server to it.
     async fn ask(&self, args: &[&str]) -> Result<(u16, Value), String> {
-        let line = [&["cavectl", "--server", &self.url][..], args].concat();
+        // A table is the server's own answer to another question, and
+        // `tests/kubernetes_objects.rs` has it.
+        let line = [
+            &["cavectl", "--server", &self.url, "--format", "json"][..],
+            args,
+        ]
+        .concat();
         let cli = Cli::try_parse_from(line).map_err(|e| format!("not a command: {e}"))?;
         // What `run` makes of the answer is not the subject here.
         let _ = run(cli).await;
@@ -312,7 +319,16 @@ const ETCD: &[Case] = &[
     },
 ];
 
+/// One config map, `three` in the namespace `default`.
+const MANIFEST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/manifests/one.yaml");
+
 const APISERVER: &[Case] = &[
+    Case {
+        args: &["apiserver", "apply", "-f", MANIFEST],
+        understood: |server, answer| {
+            answer["metadata"]["name"] == "three" && server.has_configmap("default", "three")
+        },
+    },
     Case {
         args: &["apiserver", "get", "configmaps"],
         understood: |_, answer| names(answer) == ["one"],
@@ -361,37 +377,35 @@ const APISERVER: &[Case] = &[
     },
 ];
 
-/// What `cavectl apiserver` calls a resource, the kind of the list the server
-/// answers with, and the kind it looks a single object up by.
-const RESOURCES: &[(&str, &str, &str)] = &[
-    ("namespaces", "NamespaceList", "Namespace"),
-    ("nodes", "NodeList", "Node"),
-    (
-        "persistentvolumes",
-        "PersistentVolumeList",
-        "PersistentVolume",
-    ),
-    ("pods", "PodList", "Pod"),
-    ("services", "ServiceList", "Service"),
-    ("configmaps", "ConfigMapList", "ConfigMap"),
-    ("secrets", "SecretList", "Secret"),
-    ("serviceaccounts", "ServiceAccountList", "ServiceAccount"),
-    ("events", "EventList", "KubeEvent"),
-    ("endpoints", "EndpointsList", "Endpoints"),
-    (
-        "persistentvolumeclaims",
-        "PersistentVolumeClaimList",
-        "PersistentVolumeClaim",
-    ),
-    ("resourcequotas", "ResourceQuotaList", "ResourceQuota"),
-    ("limitranges", "LimitRangeList", "LimitRange"),
-    ("deployments", "DeploymentList", "Deployment"),
-    ("statefulsets", "StatefulSetList", "StatefulSet"),
-    ("daemonsets", "DaemonSetList", "DaemonSet"),
-    ("replicasets", "ReplicaSetList", "ReplicaSet"),
-    ("jobs", "JobList", "Job"),
-    ("cronjobs", "CronJobList", "CronJob"),
-    ("ingresses", "IngressList", "Ingress"),
+/// What `cavectl apiserver` calls a resource, and the kind of the list the
+/// server answers with.
+const RESOURCES: &[(&str, &str)] = &[
+    ("namespaces", "NamespaceList"),
+    ("nodes", "NodeList"),
+    ("persistentvolumes", "PersistentVolumeList"),
+    ("pods", "PodList"),
+    ("services", "ServiceList"),
+    ("configmaps", "ConfigMapList"),
+    ("secrets", "SecretList"),
+    ("serviceaccounts", "ServiceAccountList"),
+    ("events", "EventList"),
+    ("endpoints", "EndpointsList"),
+    ("persistentvolumeclaims", "PersistentVolumeClaimList"),
+    ("resourcequotas", "ResourceQuotaList"),
+    ("limitranges", "LimitRangeList"),
+    ("deployments", "DeploymentList"),
+    ("statefulsets", "StatefulSetList"),
+    ("daemonsets", "DaemonSetList"),
+    ("replicasets", "ReplicaSetList"),
+    ("jobs", "JobList"),
+    ("cronjobs", "CronJobList"),
+    ("ingresses", "IngressList"),
+    ("networkpolicies", "NetworkPolicyList"),
+    ("storageclasses", "StorageClassList"),
+    ("roles", "RoleList"),
+    ("rolebindings", "RoleBindingList"),
+    ("clusterroles", "ClusterRoleList"),
+    ("clusterrolebindings", "ClusterRoleBindingList"),
 ];
 
 /// Runs each case against a server of its own; the ones that fail, one a line.
@@ -422,24 +436,21 @@ async fn the_server_understands_every_apiserver_verb() {
     assert!(lines.is_empty(), "\n{lines}");
 }
 
-/// `cavectl` writes a namespace the way Kubernetes does. The server reads a
-/// format of its own, with other names and every field required, so this one
-/// verb does not work.
 #[tokio::test]
-async fn create_namespace_is_refused_while_the_server_does_not_read_the_kubernetes_format() {
+async fn create_namespace_creates_a_namespace() {
     let server = Server::start().await;
     let (status, answer) = server
         .ask(&["apiserver", "create-namespace", "new"])
         .await
         .unwrap();
-    assert_eq!(status, 422, "{answer}");
-    assert!(server.apiserver.get("Namespace", "", "new").is_err());
+    assert_eq!(status, 201, "{answer}");
+    assert!(server.apiserver.get("Namespace", "", "new").is_ok());
 }
 
 #[tokio::test]
 async fn the_server_has_every_resource_cavectl_knows() {
     let server = Server::start().await;
-    for (resource, list, kind) in RESOURCES {
+    for (resource, list) in RESOURCES {
         for all in [&[][..], &["-A"]] {
             let args = [&["apiserver", "get", resource][..], all].concat();
             let (status, answer) = server.ask(&args).await.unwrap();
@@ -451,9 +462,11 @@ async fn the_server_has_every_resource_cavectl_knows() {
         }
         for verb in ["get", "delete"] {
             let args = ["apiserver", verb, resource, "missing"];
-            let answer = server.ask(&args).await.unwrap();
-            let expected = format!("not found: {kind}/missing");
-            assert_eq!(answer, (404, expected.into()), "{args:?}");
+            let (status, answer) = server.ask(&args).await.unwrap();
+            assert_eq!((status, &answer["kind"]), (404, &"Status".into()));
+            assert_eq!(answer["details"]["name"], "missing", "{args:?}");
+            let message = answer["message"].as_str().unwrap();
+            assert!(message.starts_with(resource), "{args:?}: {message}");
         }
     }
 }
@@ -480,9 +493,9 @@ async fn a_name_stays_one_part_of_the_path() {
     let server = Server::start().await;
     for name in ["one?x", "one#x", "x/../one", "%6fne"] {
         let args = ["apiserver", "delete", "configmap", name];
-        let answer = server.ask(&args).await.unwrap();
-        let expected = format!("not found: ConfigMap/{name}");
-        assert_eq!(answer, (404, expected.into()));
+        let (status, answer) = server.ask(&args).await.unwrap();
+        let expected = format!("configmaps \"{name}\" not found");
+        assert_eq!((status, &answer["message"]), (404, &expected.into()));
         assert!(server.has_configmap("default", "one"), "{name}");
     }
 }
@@ -527,7 +540,10 @@ fn every_etcd_and_apiserver_verb_has_a_case() {
     }
 
     let cases = ETCD.iter().chain(APISERVER).map(|case| case.args.join(" "));
-    let covered: Vec<String> = cases.chain(["apiserver create-namespace".into()]).collect();
+    // These have a test of their own: one above, and one for the two requests
+    // of the other in `tests/kubernetes_objects.rs`.
+    let own = ["apiserver create-namespace", "apiserver describe"].map(String::from);
+    let covered: Vec<String> = cases.chain(own).collect();
     verbs.retain(|verb| !covered.iter().any(|line| line.starts_with(verb.as_str())));
     assert!(verbs.is_empty(), "without a case: {verbs:?}");
 }

@@ -317,6 +317,16 @@ fn read_permission(key: &str, end: &Option<String>) -> EtcdResult<(String, Optio
     Ok((text, end))
 }
 
+/// The key and the end of a permission in a client's own bytes. They are kept
+/// as text, so what is none is refused: there would be a permission for more
+/// or for less than was asked for.
+pub(crate) fn text_permission(key: Vec<u8>, end: Vec<u8>) -> EtcdResult<(String, Option<String>)> {
+    const NOT_TEXT: &str = "the key and the range_end of a permission are text in UTF-8";
+    let text = |bytes| String::from_utf8(bytes).map_err(|_| EtcdError::InvalidBytes(NOT_TEXT));
+    let (key, end) = (text(key)?, text(end)?);
+    Ok((key, Some(end).filter(|end| !end.is_empty())))
+}
+
 /// Decode base64 keys/values in PutRequest (etcd v3 API compat).
 fn decode_put_request(reading: &mut Reading, mut req: PutRequest) -> PutRequest {
     req.key = reading.text(&req.key);
@@ -513,7 +523,7 @@ async fn kv_put(
     // The apply daemon writes the key into the local KvStore on commit;
     // by the time the bridge returns Ok, this node has the entry.
     if let Some(Extension(b)) = bridge {
-        let lease = |store: &KvStore| store.lease_is_there(&req);
+        let lease = |store: &KvStore| store.lease_is_there(req.lease.unwrap_or(0));
         if let Err(e) = store.read_as(&caller, |judge| judge.put(&req), lease) {
             return ApiError::from(e).into_response();
         }

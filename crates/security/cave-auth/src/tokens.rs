@@ -5,28 +5,42 @@
 //! ## Token formats
 //!
 //! ```text
-//! PAT:            cave_pat_<32-hex-uuid>          (e.g. cave_pat_550e8400e29b41d4a716446655440000)
-//! Service token:  cave_svc_<32-hex-uuid>
+//! PAT:            cave_pat_<32 random bytes in base64url>
+//! Service token:  cave_svc_<32 random bytes in base64url>
 //! ```
 //!
-//! The raw token is returned ONCE on creation.  Only a SHA-256 hash is stored
-//! so a leaked token store cannot be replayed.
+//! The raw token is returned ONCE on creation.  Only a SHA-256 hash is stored,
+//! and an ID that has nothing in common with the token.
 //!
-//! ## In-memory store
+//! ## Where they are
 //!
-//! Phase 1 uses an in-memory `HashMap` protected by `tokio::sync::RwLock`.
-//! A future phase will back this with `cave-db` (PostgreSQL).
+//! In memory with [`TokenStore::new`], or in the file [`TOKENS`] of the data
+//! folder with [`TokenStore::in_folder`]. Several stores can have one folder: a
+//! change is on the disk when the function comes back, and counts for all of
+//! them from then on. An error means that nothing has changed.
+//!
+//! ## Who has a token
+//!
+//! [`TokenStore::read`] is the one question for a program that takes tokens. A
+//! token knows its owner by ID and has the roles of the time it was made, so
+//! the program says when they change ([`TokenStore::set_roles`]), and when the
+//! owner may not sign in any more ([`TokenStore::revoke_all_for_user`]).
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError, RwLock};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration, Utc};
+use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
 use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::claims::resolve_permissions;
+use crate::jwt_middleware::JwtClaims;
+#[cfg(unix)]
+use crate::kept_file::{KeptError, KeptFile};
 use cave_core::types::CaveRole;
 
 // ─── SHA-256 helper (ring) ────────────────────────────────────────────────────
@@ -34,6 +48,17 @@ use cave_core::types::CaveRole;
 fn sha256_hex(data: &[u8]) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, data);
     digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+const PERSONAL: &str = "cave_pat_";
+const SERVICE: &str = "cave_svc_";
+
+/// A new token: `prefix` and 32 bytes from the random source of the operating
+/// system, in base64url.
+pub(crate) fn random_token(prefix: &str) -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    format!("{prefix}{}", URL_SAFE_NO_PAD.encode(bytes))
 }
 
 // ─── Token data models ────────────────────────────────────────────────────────
@@ -78,6 +103,11 @@ impl PATScope {
     }
 }
 
+/// Whether one of `permissions` stands for `permission`.
+pub(crate) fn allow(permissions: &[String], permission: &str) -> bool {
+    permissions.iter().any(|one| covers(one, permission))
+}
+
 /// Whether `wide` stands for `narrow` and maybe for more.
 fn covers(wide: &str, narrow: &str) -> bool {
     wide == "*"
@@ -113,6 +143,9 @@ pub struct PatClaims {
     pub roles: Vec<CaveRole>,
     /// Resolved permission strings
     pub scopes: Vec<String>,
+    /// What is on a limited token, as it was asked for. What its owner may do
+    /// by something else than a role ends there too.
+    pub limits: Option<Vec<String>>,
     pub expires_at: DateTime<Utc>,
 }
 
@@ -141,24 +174,147 @@ pub struct ServiceTokenClaims {
     pub role: Option<CaveRole>,
     /// Its scopes, and the permissions of its role
     pub scopes: Vec<String>,
+    pub expires_at: DateTime<Utc>,
 }
 
 // ─── Token store ──────────────────────────────────────────────────────────────
 
-/// Thread-safe in-memory store for PATs and service tokens.
+/// The name of the file with the tokens.
+pub const TOKENS: &str = "tokens.json";
+/// How long the entry of a token stays that is over, for whoever asks what it
+/// was.
+const KEPT_AFTER_THE_END: Duration = Duration::days(30);
+/// How exact the last use is kept: not every use is worth a new file.
+const EXACT_TO: Duration = Duration::hours(1);
+
+/// Why a change was not kept.
+#[derive(Debug, thiserror::Error)]
+pub enum TokensError {
+    #[cfg(unix)]
+    #[error(transparent)]
+    Kept(#[from] KeptError),
+    #[error("the change of a token did not come to its end: {0}")]
+    Stopped(String),
+}
+
+/// All tokens, by the SHA-256 of the raw token.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Tokens {
+    personal: BTreeMap<String, PatEntry>,
+    service: BTreeMap<String, ServiceTokenEntry>,
+}
+
+enum Place {
+    Memory(RwLock<Arc<Tokens>>),
+    #[cfg(unix)]
+    Folder(KeptFile<Tokens>),
+}
+
+/// Who has a token, for whatever takes it in the place of a session.
+#[derive(Debug, Clone)]
+pub struct TokenHolder {
+    /// The user who has made a personal token
+    pub owner: Option<Uuid>,
+    /// What a session of the holder would say. A limited token gives no role.
+    pub claims: JwtClaims,
+    /// What is on the token, if that is a limit, see
+    /// [`crate::auth_middleware::AuthContext::is_within_limits`]
+    pub limits: Option<Vec<String>>,
+}
+
+/// Thread-safe store for PATs and service tokens.
 #[derive(Clone)]
 pub struct TokenStore {
-    /// Key = SHA-256(raw_token)
-    pats: Arc<RwLock<HashMap<String, PatEntry>>>,
-    service_tokens: Arc<RwLock<HashMap<String, ServiceTokenEntry>>>,
+    place: Arc<Place>,
 }
 
 impl TokenStore {
+    /// Tokens that end with the process.
     pub fn new(_signing_secret: &[u8]) -> Self {
         Self {
-            pats: Arc::new(RwLock::new(HashMap::new())),
-            service_tokens: Arc::new(RwLock::new(HashMap::new())),
+            place: Arc::new(Place::Memory(RwLock::default())),
         }
+    }
+
+    /// The tokens in `folder`, which is made if it is not there. A file that is
+    /// damaged or open to others is an error.
+    #[cfg(unix)]
+    pub fn in_folder(folder: &std::path::Path) -> Result<Self, TokensError> {
+        let name = TOKENS.trim_end_matches(".json");
+        Ok(Self {
+            place: Arc::new(Place::Folder(KeptFile::in_folder(folder, name)?)),
+        })
+    }
+
+    /// The tokens there are. With an error there are none, and it is in the
+    /// log.
+    fn now(&self) -> Arc<Tokens> {
+        match &*self.place {
+            Place::Memory(tokens) => tokens
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+            #[cfg(unix)]
+            Place::Folder(file) => file.now().unwrap_or_else(|error| {
+                tracing::error!(%error, "no personal or service token is taken");
+                Arc::default()
+            }),
+        }
+    }
+
+    /// Lets `work` change the tokens. It says whether it did. A change goes on
+    /// to its end when the request that asked for it does not.
+    async fn change<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Tokens) -> (T, bool) + Send + 'static,
+    ) -> Result<T, TokensError> {
+        let place = self.place.clone();
+        let changed = tokio::task::spawn_blocking(move || match &*place {
+            Place::Memory(tokens) => {
+                let mut tokens = tokens.write().unwrap_or_else(PoisonError::into_inner);
+                Ok(work(Arc::make_mut(&mut tokens)).0)
+            }
+            #[cfg(unix)]
+            Place::Folder(file) => Ok(file.change(|tokens| {
+                let since = Utc::now() - KEPT_AFTER_THE_END;
+                tokens.personal.retain(|_, entry| entry.expires_at > since);
+                tokens.service.retain(|_, entry| entry.expires_at > since);
+                work(tokens)
+            })?),
+        });
+        changed
+            .await
+            .unwrap_or_else(|e| Err(TokensError::Stopped(e.to_string())))
+    }
+
+    /// Who has `raw_token`, if it is a personal or a service token that is
+    /// good.
+    pub async fn read(&self, raw_token: &str) -> Option<TokenHolder> {
+        let claims = |sub: String, roles: &[CaveRole], ends: DateTime<Utc>| JwtClaims {
+            sub,
+            email: String::new(),
+            roles: roles.iter().filter_map(role_name).collect(),
+            tenant_id: None,
+            exp: usize::try_from(ends.timestamp()).unwrap_or_default(),
+        };
+        if raw_token.starts_with(PERSONAL) {
+            let token = self.validate_pat(raw_token).await?;
+            return Some(TokenHolder {
+                owner: Some(token.cave_uid),
+                claims: claims(token.cave_uid.to_string(), &token.roles, token.expires_at),
+                limits: token.limits,
+            });
+        }
+        if raw_token.starts_with(SERVICE) {
+            let token = self.validate_service_token(raw_token).await?;
+            let sub = format!("service:{}", token.service_name);
+            return Some(TokenHolder {
+                owner: None,
+                claims: claims(sub, token.role.as_slice(), token.expires_at),
+                limits: Some(token.scopes),
+            });
+        }
+        None
     }
 
     // ── PAT management ────────────────────────────────────────────────────
@@ -171,15 +327,12 @@ impl TokenStore {
         roles: Vec<CaveRole>,
         scope: PATScope,
         ttl_days: i64,
-    ) -> String {
-        let token_id = Uuid::new_v4();
-        let raw_token = format!("cave_pat_{}", token_id.simple());
-        let token_hash = sha256_hex(raw_token.as_bytes());
+    ) -> Result<String, TokensError> {
+        let raw_token = random_token(PERSONAL);
         let now = Utc::now();
-
         let entry = PatEntry {
-            token_id,
-            token_hash: token_hash.clone(),
+            token_id: Uuid::new_v4(),
+            token_hash: sha256_hex(raw_token.as_bytes()),
             cave_uid,
             label: label.to_string(),
             roles,
@@ -189,35 +342,51 @@ impl TokenStore {
             last_used: None,
             revoked: false,
         };
-
-        self.pats.write().await.insert(token_hash, entry);
+        self.change(move |tokens| {
+            tokens.personal.insert(entry.token_hash.clone(), entry);
+            ((), true)
+        })
+        .await?;
         info!(cave_uid = %cave_uid, label, ttl_days, "PAT created");
-        raw_token
+        Ok(raw_token)
     }
 
-    /// Validate a PAT and return its claims, updating `last_used`.
+    /// Validate a PAT and return its claims, updating `last_used`, which is
+    /// kept to the hour.
     pub async fn validate_pat(&self, raw_token: &str) -> Option<PatClaims> {
         let hash = sha256_hex(raw_token.as_bytes());
-        let mut store = self.pats.write().await;
-        let entry = store.get_mut(&hash)?;
+        let tokens = self.now();
+        let entry = tokens.personal.get(&hash)?;
+        let now = Utc::now();
 
         if entry.revoked {
             warn!(token_id = %entry.token_id, "PAT is revoked");
             return None;
         }
-        if entry.expires_at <= Utc::now() {
+        if entry.expires_at <= now {
             warn!(token_id = %entry.token_id, "PAT is expired");
             return None;
         }
 
-        entry.last_used = Some(Utc::now());
+        if entry.last_used.is_none_or(|last| now - last > EXACT_TO) {
+            let noted = self
+                .change(move |tokens| {
+                    let entry = tokens.personal.get_mut(&hash);
+                    let there = entry.map(|entry| entry.last_used = Some(now));
+                    ((), there.is_some())
+                })
+                .await;
+            if let Err(error) = noted {
+                warn!(%error, "the use of a token was not noted");
+            }
+        }
 
         let scopes = entry
             .scope
             .permissions(&resolve_permissions(&entry.roles, None));
-        let roles = match &entry.scope {
-            PATScope::Full => entry.roles.clone(),
-            PATScope::Limited(_) => Vec::new(),
+        let (roles, limits) = match &entry.scope {
+            PATScope::Full => (entry.roles.clone(), None),
+            PATScope::Limited(limits) => (Vec::new(), Some(limits.clone())),
         };
 
         Some(PatClaims {
@@ -225,64 +394,93 @@ impl TokenStore {
             cave_uid: entry.cave_uid,
             roles,
             scopes,
+            limits,
             expires_at: entry.expires_at,
         })
     }
 
     /// Notes that a user has other roles now, for the tokens they have
     /// already. A token keeps the roles of the time it was made until then.
-    pub async fn set_roles(&self, cave_uid: Uuid, roles: Vec<CaveRole>) {
-        for entry in self.pats.write().await.values_mut() {
-            if entry.cave_uid == cave_uid {
-                entry.roles = roles.clone();
+    pub async fn set_roles(&self, cave_uid: Uuid, roles: Vec<CaveRole>) -> Result<(), TokensError> {
+        self.change(move |tokens| {
+            let mut changed = false;
+            for entry in tokens.personal.values_mut() {
+                if entry.cave_uid == cave_uid && entry.roles != roles {
+                    entry.roles = roles.clone();
+                    changed = true;
+                }
             }
-        }
+            ((), changed)
+        })
+        .await
     }
 
-    /// Revoke a PAT belonging to `cave_uid`.
-    pub async fn revoke_pat(&self, token_id: Uuid, cave_uid: Uuid) -> bool {
-        let mut store = self.pats.write().await;
-        for entry in store.values_mut() {
-            if entry.token_id == token_id && entry.cave_uid == cave_uid {
-                entry.revoked = true;
-                info!(%token_id, %cave_uid, "PAT revoked");
-                return true;
-            }
+    /// Revoke a PAT belonging to `cave_uid`. `false` if there is none.
+    pub async fn revoke_pat(&self, token_id: Uuid, cave_uid: Uuid) -> Result<bool, TokensError> {
+        let revoked = self
+            .change(move |tokens| {
+                let entry = tokens
+                    .personal
+                    .values_mut()
+                    .find(|entry| entry.token_id == token_id && entry.cave_uid == cave_uid);
+                let found = entry.map(|entry| entry.revoked = true).is_some();
+                (found, found)
+            })
+            .await?;
+        if revoked {
+            info!(%token_id, %cave_uid, "PAT revoked");
+        } else {
+            warn!(%token_id, "PAT not found for revocation");
         }
-        warn!(%token_id, "PAT not found for revocation");
-        false
+        Ok(revoked)
     }
 
     /// Rotate a PAT: revoke the old one, create a new one with the same settings.
-    /// Returns the new raw token.
-    pub async fn rotate_pat(&self, token_id: Uuid, cave_uid: Uuid) -> Option<String> {
-        // Capture settings from old entry
-        let (label, roles, scope, ttl_days) = {
-            let store = self.pats.read().await;
-            let entry = store
-                .values()
-                .find(|e| e.token_id == token_id && e.cave_uid == cave_uid)?;
-            let ttl = (entry.expires_at - entry.created_at).num_days().max(1);
-            (
-                entry.label.clone(),
-                entry.roles.clone(),
-                entry.scope.clone(),
-                ttl,
-            )
-        };
-
-        self.revoke_pat(token_id, cave_uid).await;
-        let new_token = self
-            .create_pat(cave_uid, &label, roles, scope, ttl_days)
-            .await;
-        Some(new_token)
+    /// Returns the new raw token, and `None` for one that is revoked or over.
+    pub async fn rotate_pat(
+        &self,
+        token_id: Uuid,
+        cave_uid: Uuid,
+    ) -> Result<Option<String>, TokensError> {
+        let now = Utc::now();
+        let raw_token = random_token(PERSONAL);
+        let token_hash = sha256_hex(raw_token.as_bytes());
+        // One change: a revocation comes before all of it or after it.
+        let rotated = self
+            .change(move |tokens| {
+                let old = tokens.personal.values_mut().find(|e| {
+                    e.token_id == token_id
+                        && e.cave_uid == cave_uid
+                        && !e.revoked
+                        && e.expires_at > now
+                });
+                let Some(old) = old else {
+                    return (false, false);
+                };
+                old.revoked = true;
+                let new = PatEntry {
+                    token_id: Uuid::new_v4(),
+                    token_hash: token_hash.clone(),
+                    expires_at: now + (old.expires_at - old.created_at),
+                    created_at: now,
+                    last_used: None,
+                    revoked: false,
+                    ..old.clone()
+                };
+                tokens.personal.insert(token_hash, new);
+                (true, true)
+            })
+            .await?;
+        if rotated {
+            info!(%token_id, %cave_uid, "PAT rotated");
+        }
+        Ok(rotated.then_some(raw_token))
     }
 
     /// List PATs owned by `cave_uid` (metadata only, no raw tokens).
     pub async fn list_pats(&self, cave_uid: Uuid) -> Vec<PatEntry> {
-        self.pats
-            .read()
-            .await
+        self.now()
+            .personal
             .values()
             .filter(|e| e.cave_uid == cave_uid && !e.revoked)
             .cloned()
@@ -298,7 +496,7 @@ impl TokenStore {
         service_name: &str,
         scopes: Vec<String>,
         ttl_hours: i64,
-    ) -> String {
+    ) -> Result<String, TokensError> {
         self.new_service_token(service_name, None, scopes, ttl_hours)
             .await
     }
@@ -310,7 +508,7 @@ impl TokenStore {
         role: CaveRole,
         scopes: Vec<String>,
         ttl_hours: i64,
-    ) -> String {
+    ) -> Result<String, TokensError> {
         self.new_service_token(service_name, Some(role), scopes, ttl_hours)
             .await
     }
@@ -321,31 +519,30 @@ impl TokenStore {
         role: Option<CaveRole>,
         scopes: Vec<String>,
         ttl_hours: i64,
-    ) -> String {
-        let token_id = Uuid::new_v4();
-        let raw_token = format!("cave_svc_{}", token_id.simple());
-        let token_hash = sha256_hex(raw_token.as_bytes());
-
+    ) -> Result<String, TokensError> {
+        let raw_token = random_token(SERVICE);
         let entry = ServiceTokenEntry {
-            token_id,
-            token_hash: token_hash.clone(),
+            token_id: Uuid::new_v4(),
+            token_hash: sha256_hex(raw_token.as_bytes()),
             service_name: service_name.to_string(),
             scopes,
             role,
             expires_at: Utc::now() + Duration::hours(ttl_hours),
             revoked: false,
         };
-
-        self.service_tokens.write().await.insert(token_hash, entry);
+        self.change(move |tokens| {
+            tokens.service.insert(entry.token_hash.clone(), entry);
+            ((), true)
+        })
+        .await?;
         info!(service_name, ttl_hours, "Service token created");
-        raw_token
+        Ok(raw_token)
     }
 
     /// Validate a service token.
     pub async fn validate_service_token(&self, raw_token: &str) -> Option<ServiceTokenClaims> {
-        let hash = sha256_hex(raw_token.as_bytes());
-        let store = self.service_tokens.read().await;
-        let entry = store.get(&hash)?;
+        let tokens = self.now();
+        let entry = tokens.service.get(&sha256_hex(raw_token.as_bytes()))?;
 
         if entry.revoked {
             warn!(token_id = %entry.token_id, "Service token is revoked");
@@ -363,35 +560,50 @@ impl TokenStore {
             service_name: entry.service_name.clone(),
             role: entry.role.clone(),
             scopes,
+            expires_at: entry.expires_at,
         })
     }
 
-    /// Revoke a service token by ID.
-    pub async fn revoke_service_token(&self, token_id: Uuid) -> bool {
-        let mut store = self.service_tokens.write().await;
-        for entry in store.values_mut() {
-            if entry.token_id == token_id {
-                entry.revoked = true;
-                info!(%token_id, "Service token revoked");
-                return true;
-            }
+    /// Revoke a service token by ID. `false` if there is none.
+    pub async fn revoke_service_token(&self, token_id: Uuid) -> Result<bool, TokensError> {
+        let revoked = self
+            .change(move |tokens| {
+                let mut all = tokens.service.values_mut();
+                let entry = all.find(|entry| entry.token_id == token_id);
+                let found = entry.map(|entry| entry.revoked = true).is_some();
+                (found, found)
+            })
+            .await?;
+        if revoked {
+            info!(%token_id, "Service token revoked");
         }
-        false
+        Ok(revoked)
     }
 
-    /// Revoke ALL tokens (PATs + service tokens) for a user — used when Okta
-    /// deactivates the user via SCIM.
-    pub async fn revoke_all_for_user(&self, cave_uid: Uuid) {
-        let mut store = self.pats.write().await;
-        let mut count = 0usize;
-        for entry in store.values_mut() {
-            if entry.cave_uid == cave_uid && !entry.revoked {
-                entry.revoked = true;
-                count += 1;
-            }
-        }
+    /// Revoke all PATs of a user, who may not sign in any more. A service token
+    /// has no user.
+    pub async fn revoke_all_for_user(&self, cave_uid: Uuid) -> Result<(), TokensError> {
+        let count = self
+            .change(move |tokens| {
+                let mut count = 0usize;
+                for entry in tokens.personal.values_mut() {
+                    if entry.cave_uid == cave_uid && !entry.revoked {
+                        entry.revoked = true;
+                        count += 1;
+                    }
+                }
+                (count, count > 0)
+            })
+            .await?;
         if count > 0 {
             warn!(%cave_uid, revoked = count, "All PATs revoked for deactivated user");
         }
+        Ok(())
     }
+}
+
+/// The name of a role in the claims of a session.
+fn role_name(role: &CaveRole) -> Option<String> {
+    let name = serde_json::to_value(role).ok()?;
+    name.as_str().map(str::to_owned)
 }

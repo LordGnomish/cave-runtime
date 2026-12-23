@@ -139,7 +139,11 @@ pub async fn device_approve(
         )
             .into_response();
     }
-    let Some(user) = state.sign_in(&realm, &form.username, &form.password).await else {
+    let user = match state.sign_in(&realm, &form.username, &form.password).await {
+        Ok(user) => user,
+        Err(answer) => return answer,
+    };
+    let Some(user) = user else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error":"invalid_credentials"})),

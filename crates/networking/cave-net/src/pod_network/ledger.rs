@@ -60,6 +60,9 @@ struct Contents {
     version: u32,
     entries: BTreeMap<String, Entry>,
     last: LastGiven,
+    /// A number of its own for each data folder.
+    #[serde(default)]
+    owner: String,
     /// Goes up with every change, from one at the start; not in the file.
     #[serde(skip)]
     revision: u64,
@@ -87,7 +90,10 @@ impl LastGiven {
 #[derive(Debug)]
 pub(crate) struct Ledger {
     path: PathBuf,
+    /// Held only to look or to exchange, never while the disk is written.
     contents: Mutex<Contents>,
+    /// One change after the other.
+    writing: Mutex<()>,
     /// Held as long as this keeper lives; the kernel lets go of it when the
     /// process ends, however it ends.
     _lock: File,
@@ -116,10 +122,18 @@ impl Ledger {
             }
         })?;
         let path = dir.join(FILE);
-        let contents = read(&path)?;
+        let mut contents = read(&path)?;
+        if contents.owner.is_empty() {
+            contents.owner = uuid::Uuid::new_v4().simple().to_string();
+            write_whole(&path, &contents).map_err(NetworkError::io(format!(
+                "write the addresses to {}",
+                path.display()
+            )))?;
+        }
         Ok(Self {
             path,
             contents: Mutex::new(contents),
+            writing: Mutex::default(),
             _lock: lock,
         })
     }
@@ -228,16 +242,42 @@ impl Ledger {
 
     /// Works on a copy that counts only once it is on the disk.
     fn change<T>(&self, work: impl FnOnce(&mut Contents) -> Result<T>) -> Result<T> {
-        let mut contents = self.contents();
-        let mut next = contents.clone();
+        let _turn = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = self.contents().clone();
         let answer = work(&mut next)?;
         next.revision += 1;
-        write(&self.path, &next).map_err(NetworkError::io(format!(
+        self.write(&next)?;
+        *self.contents() = next;
+        Ok(answer)
+    }
+
+    fn write(&self, contents: &Contents) -> Result<()> {
+        write_whole(&self.path, contents).map_err(NetworkError::io(format!(
             "write the addresses to {}",
             self.path.display()
-        )))?;
-        *contents = next;
-        Ok(answer)
+        )))
+    }
+
+    /// Notes that a pod is going. This counts also when it cannot be written:
+    /// the addresses stay taken either way, and a pod must be able to go when
+    /// the disk is full.
+    pub(crate) fn mark_going(&self, id: &str) {
+        let _turn = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = self.contents().clone();
+        let Some(entry) = next.entries.get_mut(id) else {
+            return;
+        };
+        entry.attachment.state = AttachmentState::Detaching;
+        next.revision += 1;
+        if let Err(error) = self.write(&next) {
+            tracing::warn!(%error, id, "it is not on the disk that this pod is going");
+        }
+        *self.contents() = next;
+    }
+
+    /// Tells this folder from every other one.
+    pub(crate) fn owner(&self) -> String {
+        self.contents().owner.clone()
     }
 
     /// A thread that stopped in the middle of a change left the old contents,
@@ -279,6 +319,21 @@ fn lock_soon(file: &File) -> rustix::io::Result<()> {
     flock(file, FlockOperation::NonBlockingLockExclusive)
 }
 
+/// Reads a file that `write_whole` has written; nothing when there is none.
+pub(crate) fn read_whole<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    let bad = |reason: String| NetworkError::BadFile {
+        path: path.into(),
+        reason,
+    };
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|e| bad(e.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(bad(e.to_string())),
+    }
+}
+
 fn read(path: &Path) -> Result<Contents> {
     let bad = |reason: String| NetworkError::BadFile {
         path: path.into(),
@@ -291,6 +346,7 @@ fn read(path: &Path) -> Result<Contents> {
                 version: FILE_VERSION,
                 entries: BTreeMap::new(),
                 last: LastGiven::default(),
+                owner: String::new(),
                 revision: 1,
             })
         }
@@ -309,7 +365,8 @@ fn read(path: &Path) -> Result<Contents> {
     Ok(contents)
 }
 
-fn write(path: &Path, contents: &Contents) -> std::io::Result<()> {
+/// Puts a new file in the place of the old one, in one step.
+pub(crate) fn write_whole(path: &Path, contents: &impl Serialize) -> std::io::Result<()> {
     let new = path.with_extension("json.new");
     let mut file = OpenOptions::new()
         .create(true)

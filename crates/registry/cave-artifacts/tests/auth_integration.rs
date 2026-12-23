@@ -21,6 +21,7 @@ fn ctx(uid: Uuid, perms: &[&str]) -> AuthContext {
         groups: vec!["dev-team".into()],
         okta_claims: serde_json::json!({"sub": uid.to_string()}),
         token_type: TokenType::Jwt,
+        limits: None,
     }
 }
 
@@ -90,4 +91,31 @@ fn binding_with_full_role_binding_shape_round_trips_via_cave_auth_types() {
         bridge.resolve_project_role(alice, "acme", "library"),
         Some(HarborRole::Maintainer)
     );
+}
+
+/// A token that its owner has limited stays limited where the bindings of the
+/// owner decide.
+#[test]
+fn what_is_on_a_token_is_the_limit_for_the_bindings_of_its_owner() {
+    let bridge = HarborAuthBridge::new();
+    let alice = Uuid::new_v4();
+    bridge.bind_user_to_project_role(alice, "acme", "library", HarborRole::Developer);
+    let may = |limits: &[&str], permissions: &[&str], action: &str| {
+        let context = AuthContext {
+            roles: vec![],
+            token_type: TokenType::PersonalAccessToken,
+            limits: Some(limits.iter().map(|limit| limit.to_string()).collect()),
+            ..ctx(alice, permissions)
+        };
+        bridge.may_for_context(&context, "acme", "library", action)
+    };
+    assert!(!may(&["cave-flags:read"], &["cave-flags:read"], "push"));
+    assert!(!may(&["cave-flags:read"], &["cave-flags:read"], "pull"));
+    assert!(may(&["cave-artifacts:pull"], &[], "pull"));
+    assert!(!may(&["cave-artifacts:pull"], &[], "push"));
+    assert!(may(&["cave-artifacts:push"], &[], "push"));
+    assert!(may(&["cave-artifacts:*"], &[], "push"));
+    // Not more than the binding of the owner.
+    assert!(!may(&["cave-artifacts:*"], &[], "delete"));
+    assert!(!may(&[], &["*"], "pull"));
 }

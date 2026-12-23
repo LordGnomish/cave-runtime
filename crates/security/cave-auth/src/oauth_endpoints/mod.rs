@@ -31,7 +31,10 @@ pub mod revoke;
 #[cfg(test)]
 pub mod tests;
 
-use axum::Router;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -39,6 +42,7 @@ use tokio::sync::RwLock;
 use crate::keycloak::{
     client::ClientStore,
     realm::RealmStore,
+    token_endpoint::{REFRESH_TOKEN_TTL, session_to_end},
     user::{KeycloakUser, UserStore},
 };
 
@@ -441,9 +445,32 @@ impl CibaStore {
 
 // ─── Token revocation list (RFC 7009) ────────────────────────────────────────
 
+/// The tokens that were given back. An entry stays for as long as a token of
+/// this server can be good.
+///
+/// `keycloak::token_endpoint` asks it, if it is given the same store
+/// ([`crate::keycloak::token_endpoint::KeycloakTokenService::with_revocations`]).
 #[derive(Clone, Default)]
 pub struct RevocationStore {
-    inner: Arc<RwLock<std::collections::HashSet<String>>>,
+    inner: Arc<RwLock<Revoked>>,
+}
+
+/// Each by a hash, with the time from which on it does not matter.
+#[derive(Default)]
+struct Revoked {
+    tokens: HashMap<[u8; 32], i64>,
+    /// By the client that has given it back: a token, or a session with all
+    /// its tokens.
+    of_clients: HashMap<[u8; 32], i64>,
+}
+
+fn key(parts: &[&str]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part);
+    }
+    hash.finalize().into()
 }
 
 impl RevocationStore {
@@ -451,17 +478,57 @@ impl RevocationStore {
         Self::default()
     }
 
+    /// Notes a token, whoever has given it back.
     pub async fn revoke(&self, token: &str) {
-        self.inner.write().await.insert(token.to_string());
+        self.note(token, &[]).await;
     }
 
-    /// For the places that take tokens. None in this crate asks yet.
+    /// Notes a token that a client has given back, which has authenticated. It
+    /// counts for this client: nobody ends a token of somebody else (RFC 7009
+    /// section 2.1). With a refresh token goes the session.
+    pub async fn revoke_for(&self, realm: &str, client_id: &str, token: &str) {
+        let mut of_client = vec![key(&["token", realm, client_id, token])];
+        if let Some(name) = session_to_end(realm, token) {
+            of_client.push(key(&["session", realm, client_id, &name]));
+        }
+        self.note(token, &of_client).await;
+    }
+
+    async fn note(&self, token: &str, of_client: &[[u8; 32]]) {
+        let now = chrono::Utc::now().timestamp();
+        let until = now + REFRESH_TOKEN_TTL;
+        let mut revoked = self.inner.write().await;
+        revoked.tokens.retain(|_, until| *until > now);
+        revoked.of_clients.retain(|_, until| *until > now);
+        revoked.tokens.insert(key(&[token]), until);
+        let entries = of_client.iter().map(|entry| (*entry, until));
+        revoked.of_clients.extend(entries);
+    }
+
+    /// Whether anybody has given this token back.
     pub async fn is_revoked(&self, token: &str) -> bool {
-        self.inner.read().await.contains(token)
+        self.inner.read().await.tokens.contains_key(&key(&[token]))
+    }
+
+    /// Whether the client has given back this token of its own, or its session.
+    pub(crate) async fn is_over(
+        &self,
+        realm: &str,
+        client_id: &str,
+        token: &str,
+        session: &str,
+    ) -> bool {
+        let revoked = self.inner.read().await;
+        [("token", token), ("session", session)]
+            .iter()
+            .any(|(kind, what)| {
+                let entry = key(&[kind, realm, client_id, what]);
+                revoked.of_clients.contains_key(&entry)
+            })
     }
 
     pub async fn len(&self) -> usize {
-        self.inner.read().await.len()
+        self.inner.read().await.tokens.len()
     }
 }
 
@@ -503,10 +570,30 @@ impl OAuthEndpointsState {
             .is_some_and(|realm| realm.enabled)
     }
 
-    /// The user with this name and password, if the account is enabled.
-    async fn sign_in(&self, realm: &str, username: &str, password: &str) -> Option<KeycloakUser> {
-        self.users.sign_in(realm, username, password).await
+    /// The user with this name and password, if the account is enabled. The
+    /// error is the answer.
+    async fn sign_in(
+        &self,
+        realm: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<Option<KeycloakUser>, Response> {
+        let user = self.users.sign_in(realm, username, password).await;
+        user.map_err(|error| {
+            tracing::warn!(%error, "a sign-in was not checked");
+            come_again()
+        })
     }
+}
+
+/// The answer when a password cannot be checked now.
+pub(crate) fn come_again() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, "2")],
+        Json(serde_json::json!({"error": "temporarily_unavailable"})),
+    )
+        .into_response()
 }
 
 /// Build the full OAuth-endpoints router.
