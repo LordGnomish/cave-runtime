@@ -42,7 +42,8 @@ pub fn from<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> T {
 }
 
 /// A client. In a build of the whole workspace rustls has two providers, and
-/// one has to be named.
+/// one has to be named. `ring` is the one `kube` comes with.
+#[allow(deprecated)]
 pub fn kube_client(c: kube::Config) -> kube::Client {
     let _ = rustls::crypto::ring::default_provider().install_default();
     kube::Client::try_from(c).unwrap()

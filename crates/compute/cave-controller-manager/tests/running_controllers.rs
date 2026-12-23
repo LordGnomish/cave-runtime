@@ -734,7 +734,10 @@ async fn a_job_can_be_held_run_out_of_time_and_be_cleaned_up() {
         j["spec"]["suspend"] = json!(false)
     });
     eventually("it goes on", || async { r.open("held").len() == 1 }).await;
-    assert_eq!(condition(&r.get("jobs", "held"), "Suspended").0, "False");
+    eventually("it says so", || async {
+        condition(&r.get("jobs", "held"), "Suspended").0 == "False"
+    })
+    .await;
 
     r.server
         .create("jobs", job("late", json!({"activeDeadlineSeconds": 1})));

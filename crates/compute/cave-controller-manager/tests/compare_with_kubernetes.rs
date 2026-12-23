@@ -237,6 +237,9 @@ impl Cluster {
                 )
             })
             .collect();
+        // kube-apiserver says this about a Service that it meets while it is
+        // still taking stock of the addresses.
+        events.retain(|e| !e.ends_with(" by ipallocator-repair-controller"));
         events.sort();
         events.dedup();
         out.insert("Event".into(), events);
