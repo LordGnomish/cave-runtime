@@ -216,7 +216,7 @@ impl Mvcc {
         self.keep((main, sub), EventType::Put, Arc::new(kv));
     }
 
-    /// Forgets what nobody can ask for any more, once `revision` is the first
+    /// Drops what nobody can ask for any more, once `revision` is the first
     /// that can be read: a key keeps the value it had then
     /// (`keyIndex.compact`). A delete in that very revision stays, for a watch
     /// that starts there.
