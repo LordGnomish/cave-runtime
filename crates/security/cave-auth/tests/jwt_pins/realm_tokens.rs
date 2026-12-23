@@ -17,7 +17,7 @@ use axum::http::StatusCode;
 use cave_auth::keycloak::client::{ClientStore, CreateClientRequest};
 use cave_auth::keycloak::realm::{RealmRequest, RealmStore};
 use cave_auth::keycloak::token_endpoint::{self, KeycloakTokenService};
-use cave_auth::keycloak::user::{CreateUserRequest, UserStore};
+use cave_auth::keycloak::user::{CreateUserRequest, KeycloakUser, UserStore};
 use serde_json::json;
 
 use crate::{FAR_FUTURE, HS256_HEADER, bearer, fixtures, send};
@@ -46,22 +46,25 @@ async fn service() -> KeycloakTokenService {
         .await
         .expect("realm");
     let users = UserStore::new();
-    users
-        .create(
-            REALM,
-            CreateUserRequest {
-                username: "fixture-user".to_string(),
-                email: Some("fixture-user@example.com".to_string()),
-                email_verified: Some(true),
-                first_name: None,
-                last_name: None,
-                enabled: Some(true),
-                attributes: None,
-                password: Some("fixture-password".to_string()),
-            },
-        )
-        .await
-        .expect("user");
+    let request: CreateUserRequest = serde_json::from_value(json!({
+        "username": "fixture-user",
+        "email": "fixture-user@example.com",
+        "password": "fixture-password",
+    }))
+    .expect("a request");
+    let made = users.create("elsewhere", request).await.expect("user");
+    // The one the stored tokens are about.
+    let user = KeycloakUser {
+        id: "0b0e7a5c-4c1d-4a7e-9d43-5f6f3a0f2b11"
+            .parse()
+            .expect("an ID"),
+        realm_id: REALM.to_string(),
+        ..made
+    };
+    let id = user.id;
+    users.put(user).await.expect("user");
+    let set = users.set_password(REALM, id, "fixture-password").await;
+    set.expect("a password");
     let clients = ClientStore::new();
     clients
         .create(

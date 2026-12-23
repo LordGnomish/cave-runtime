@@ -237,6 +237,7 @@ mod tests {
             groups: vec![],
             okta_claims: serde_json::json!({}),
             token_type: TokenType::Jwt,
+            limits: None,
         }
     }
 

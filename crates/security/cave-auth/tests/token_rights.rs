@@ -161,3 +161,101 @@ async fn a_service_token_has_the_role_it_is_made_with() {
     assert_eq!(claims.role, Some(CaveRole::PlatformViewer));
     assert_eq!(may(&store, &token, &all).await, [true, false, false, true]);
 }
+
+#[tokio::test]
+async fn an_entry_says_nothing_about_its_token() {
+    let store = TokenStore::new(b"");
+    let roles = vec![CaveRole::Developer];
+    let token = store.create_pat(ALICE, "t", roles, PATScope::Full, 1).await;
+    let [entry] = &store.list_pats(ALICE).await[..] else {
+        panic!("one entry");
+    };
+    let entry = serde_json::to_string(entry).expect("JSON").replace('-', "");
+    let secret = token.strip_prefix("cave_pat_").expect("the prefix");
+    // 32 random bytes in base64url.
+    assert_eq!(secret.len(), 43);
+    for start in 0..=secret.len() - 8 {
+        assert!(!entry.contains(&secret[start..start + 8]), "{start}");
+    }
+    let service = store.create_service_token("s", vec![], 1).await;
+    let secret = service.strip_prefix("cave_svc_").expect("the prefix");
+    assert_eq!(secret.len(), 43);
+    let claims = store.validate_service_token(&service).await.expect("good");
+    assert!(!service.contains(&claims.token_id.simple().to_string()));
+}
+
+#[tokio::test]
+async fn a_token_that_is_over_is_not_renewed() {
+    let store = TokenStore::new(b"");
+    let create = |days| {
+        let store = store.clone();
+        async move {
+            let roles = vec![CaveRole::Developer];
+            store
+                .create_pat(ALICE, "t", roles, PATScope::Full, days)
+                .await;
+            let ids = store.list_pats(ALICE).await;
+            ids.iter().map(|entry| entry.token_id).next().expect("one")
+        }
+    };
+    let ended = create(0).await;
+    assert_eq!(store.rotate_pat(ended, ALICE).await, None);
+    store.revoke_all_for_user(ALICE).await;
+
+    let good = create(1).await;
+    assert_eq!(store.rotate_pat(good, Uuid::from_u128(2)).await, None);
+    let renewed = store.rotate_pat(good, ALICE).await.expect("renewed");
+    assert!(store.validate_pat(&renewed).await.is_some());
+    // It was revoked by that.
+    assert_eq!(store.rotate_pat(good, ALICE).await, None);
+    let [entry] = &store.list_pats(ALICE).await[..] else {
+        panic!("one entry");
+    };
+    store.revoke_all_for_user(ALICE).await;
+    assert_eq!(store.rotate_pat(entry.token_id, ALICE).await, None);
+}
+
+#[tokio::test]
+async fn what_is_on_a_token_is_the_limit_for_bindings_too() {
+    use cave_auth::auth_middleware::AuthContext;
+    use cave_auth::rbac::{BindingScope, RbacEngine, RoleBinding};
+    use cave_core::types::TokenType;
+
+    let engine = RbacEngine::new();
+    engine
+        .add_binding(RoleBinding {
+            binding_id: Uuid::from_u128(9),
+            cave_uid: ALICE,
+            role: "platform-admin".into(),
+            scope: BindingScope::Platform,
+        })
+        .await;
+    let context = |limits: Option<&[&str]>| AuthContext {
+        cave_uid: ALICE,
+        email: None,
+        roles: vec![],
+        permissions: vec![],
+        groups: vec![],
+        okta_claims: serde_json::json!({}),
+        token_type: TokenType::PersonalAccessToken,
+        limits: limits.map(|limits| limits.iter().map(|&one| one.to_owned()).collect()),
+    };
+    for (limits, expected) in [
+        (None, [true, true]),
+        (Some(&["cave-flags:read"][..]), [true, false]),
+        (Some(&["cave-flags:*"]), [true, true]),
+        (Some(&[]), [false, false]),
+    ] {
+        let context = context(limits);
+        let mut may = Vec::new();
+        for action in ["read", "write"] {
+            let scope = BindingScope::Platform;
+            may.push(
+                engine
+                    .is_allowed_for(&context, "cave-flags", action, &scope)
+                    .await,
+            );
+        }
+        assert_eq!(may, expected, "{limits:?}");
+    }
+}

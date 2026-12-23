@@ -28,6 +28,8 @@ struct Shown {
     /// another password at that moment.
     meanwhile: Arc<Mutex<Option<String>>>,
     broken: bool,
+    /// A change waits for as long as a test holds this.
+    held: Arc<Mutex<()>>,
 }
 
 impl Shown {
@@ -59,6 +61,7 @@ impl PasswordRecords for Shown {
         if self.broken {
             return Err(io::Error::other("no disk"));
         }
+        let _wait = self.held.lock().expect("a test that goes on");
         let mut records = self.records.lock().expect("records");
         records.insert((realm.into(), user), record.into());
         Ok(())
@@ -76,6 +79,7 @@ impl PasswordRecords for Shown {
     }
 
     fn remove(&self, realm: &str, user: Uuid) -> io::Result<()> {
+        let _wait = self.held.lock().expect("a test that goes on");
         let mut records = self.records.lock().expect("records");
         records.remove(&(realm.to_owned(), user));
         Ok(())
@@ -84,7 +88,8 @@ impl PasswordRecords for Shown {
 
 fn passwords(cost: Cost) -> (Passwords, Shown) {
     let shown = Shown::default();
-    (Passwords::new(Arc::new(shown.clone()), cost), shown)
+    let passwords = Passwords::new(Arc::new(shown.clone()), cost);
+    (passwords.expect("a cost Argon2 takes"), shown)
 }
 
 #[tokio::test]
@@ -131,7 +136,7 @@ async fn a_sign_in_brings_a_record_up_to_date() {
         iterations: 2,
         ..CHEAP
     };
-    let new = Passwords::new(Arc::new(shown.clone()), today);
+    let new = Passwords::new(Arc::new(shown.clone()), today).expect("a cost");
     // Not for a password that is wrong.
     assert!(!new.is_right("r", ID, "no").await);
     assert_eq!(shown.record(), before);
@@ -152,7 +157,7 @@ async fn a_password_that_was_set_meanwhile_stays() {
         iterations: 2,
         ..CHEAP
     };
-    let new = Passwords::new(Arc::new(shown.clone()), today);
+    let new = Passwords::new(Arc::new(shown.clone()), today).expect("a cost");
     *shown.meanwhile.lock().expect("records") = Some(newest.clone());
     assert!(new.is_right("r", ID, "pw").await);
     assert_eq!(shown.record(), newest);
@@ -203,7 +208,7 @@ async fn records_that_cannot_be_read_let_nobody_in() {
         broken: true,
         ..Shown::default()
     };
-    let passwords = Passwords::new(Arc::new(broken), CHEAP);
+    let passwords = Passwords::new(Arc::new(broken), CHEAP).expect("a cost");
     assert!(matches!(
         passwords.set("r", ID, "pw").await,
         Err(PasswordError::Records(_))
@@ -256,8 +261,102 @@ async fn the_users_of_a_realm_have_such_records() {
         broken: true,
         ..Shown::default()
     };
-    let users = UserStore::with_passwords(Passwords::new(Arc::new(broken), CHEAP));
+    let users = UserStore::with_passwords(Passwords::new(Arc::new(broken), CHEAP).expect("a cost"));
     let user = serde_json::from_value(json!({"username": "bob", "password": "pw"}));
     assert!(users.create("r", user.expect("a user")).await.is_err());
     assert!(users.get_by_username("r", "bob").await.is_none());
+}
+
+#[test]
+fn a_cost_that_argon2_does_not_take_is_refused_at_the_start() {
+    for cost in [
+        Cost {
+            iterations: 0,
+            ..CHEAP
+        },
+        Cost { lanes: 0, ..CHEAP },
+        Cost {
+            memory_kib: 7,
+            ..CHEAP
+        },
+    ] {
+        let passwords = Passwords::new(Arc::new(Shown::default()), cost);
+        assert!(matches!(passwords, Err(PasswordError::Cost(_))), "{cost:?}");
+    }
+}
+
+/// RFC 8265 section 4.2.2: the forms of a text that look the same are one
+/// password, and so are the blanks. Small and capital letters are not.
+#[tokio::test]
+async fn a_password_has_one_form_in_unicode() {
+    let (passwords, _) = passwords(CHEAP);
+    let composed = "caf\u{e9} \u{212b}";
+    passwords.set("r", ID, composed).await.expect("set");
+    for same in [
+        composed,
+        "cafe\u{301} A\u{30a}",
+        "caf\u{e9}\u{a0}\u{c5}",
+        "caf\u{e9}\u{3000}\u{c5}",
+    ] {
+        assert!(passwords.is_right("r", ID, same).await, "{same:?}");
+    }
+    for other in ["cafe A", "Caf\u{e9} \u{c5}", "caf\u{e9}\u{c5}"] {
+        assert!(!passwords.is_right("r", ID, other).await, "{other:?}");
+    }
+}
+
+/// A request can end at any moment, when its client goes away.
+#[tokio::test]
+async fn a_request_that_ends_early_leaves_nothing_half_done() {
+    let (passwords, shown) = passwords(CHEAP);
+    let users = UserStore::with_passwords(passwords);
+    let alice = || -> CreateUserRequest {
+        serde_json::from_value(json!({"username": "alice", "password": "pw"})).expect("a user")
+    };
+    let a_moment = || tokio::time::sleep(std::time::Duration::from_millis(100));
+
+    let held = shown.held.lock().expect("a test that goes on");
+    let request = tokio::spawn({
+        let (users, alice) = (users.clone(), alice());
+        async move { users.create("r", alice).await.is_ok() }
+    });
+    a_moment().await;
+    request.abort();
+    assert!(users.get_by_username("r", "alice").await.is_none());
+    drop(held);
+    let id = users
+        .create("r", alice())
+        .await
+        .expect("the name is free")
+        .id;
+    assert!(users.verify_password("r", id, "pw").await);
+
+    // While the record is there, so is the user, who can be deleted again.
+    let held = shown.held.lock().expect("a test that goes on");
+    let request = tokio::spawn({
+        let users = users.clone();
+        async move { users.delete("r", id).await }
+    });
+    a_moment().await;
+    request.abort();
+    assert!(users.get("r", id).await.is_some());
+    drop(held);
+    assert!(users.delete("r", id).await);
+    let records = shown.records.lock().expect("records");
+    assert!(!records.contains_key(&("r".to_owned(), id)));
+}
+
+#[tokio::test]
+async fn a_user_from_somewhere_else_keeps_its_id() {
+    let (passwords, _) = passwords(CHEAP);
+    let users = UserStore::with_passwords(passwords);
+    let request = serde_json::from_value(json!({"username": "alice"})).expect("a user");
+    let mut user = users.create("r", request).await.expect("a user");
+    assert!(users.put(user.clone()).await.is_err());
+    user.id = ID;
+    assert!(users.put(user.clone()).await.is_err(), "the name is taken");
+    user.username = "bob".into();
+    users.put(user).await.expect("kept");
+    let bob = users.get_by_username("r", "bob").await.expect("bob");
+    assert_eq!(bob.id, ID);
 }
