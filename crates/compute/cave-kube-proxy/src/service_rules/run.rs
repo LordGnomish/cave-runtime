@@ -359,9 +359,10 @@ impl<'a> Keeper<'a> {
     /// or that does not work.
     async fn change_or_replace(&mut self, new: &Table) -> Result<(), Error> {
         let [sets, maps] = fixed_names();
-        let there = self.nft.table(&self.config.table, &sets, &maps).await;
-        if let Some(parts) = there {
-            let old = Table::read(&parts);
+        let name = &self.config.table;
+        // A listing that fails is no reason to give up: then all is replaced.
+        let parts = self.nft.table(name, &sets, &maps).await;
+        if let Some(old) = parts.ok().and_then(|parts| Table::read(name, &parts)) {
             match self.nft.load(&new.instead_of(&old, self.config)).await {
                 Ok(()) => {
                     self.left_over = new.left_over(&old);

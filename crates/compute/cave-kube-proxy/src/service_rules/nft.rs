@@ -135,18 +135,18 @@ impl Nft {
         Ok(text)
     }
 
-    /// The table as JSON: first the names of what is in it, then the elements
-    /// of `sets` and `maps`. The clients in the other sets are not asked for;
-    /// there can be very many. Nothing when there is no table.
+    /// The table as JSON: first the chains of the family `inet`, then the
+    /// elements of `sets` and `maps`. The sets with clients are not asked for.
+    /// There can be very many in them, and the kernel sends all also when only
+    /// the names are wanted.
     pub(super) async fn table(
         &self,
         table: &str,
         sets: &[String],
         maps: &[String],
-    ) -> Option<Vec<Vec<u8>>> {
-        let args = ["-j", "-t", "list", "table", "inet", table];
-        let names = self.run(&args, "", Stdio::piped()).await.ok()?;
-        let mut parts = vec![names.stdout];
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        let args = ["-j", "list", "chains", "inet"];
+        let mut parts = vec![self.run(&args, "", Stdio::piped()).await?.stdout];
         let sets = sets.iter().map(|name| ("set", name));
         for (kind, name) in sets.chain(maps.iter().map(|name| ("map", name))) {
             let args = ["-j", "list", kind, "inet", table, name];
@@ -155,7 +155,7 @@ impl Nft {
                 parts.push(output.stdout);
             }
         }
-        Some(parts)
+        Ok(parts)
     }
 }
 
