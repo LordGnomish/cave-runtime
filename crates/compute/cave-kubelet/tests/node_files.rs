@@ -583,6 +583,28 @@ async fn nothing_is_deleted_through_a_mount() {
     scene.end().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_taken_away_is_not_made_again_by_an_update() {
+    if !needs::root("what_was_taken_away_is_not_made_again") {
+        return;
+    }
+    let scene = Scene::new();
+    scene
+        .cluster
+        .secret("login", "Opaque", &[("user", b"anna")]);
+    let pod = with_volume(json!({"secret": {"secretName": "login"}}), json!({}));
+    let around = scene.surroundings();
+    for _ in 0..200 {
+        scene.prepare(&pod).await.unwrap();
+        let clear = scene.volumes.clear("u-1");
+        let (cleared, refreshed) = tokio::join!(clear, scene.volumes.refresh(&pod, &around));
+        refreshed.unwrap();
+        cleared.unwrap();
+        assert!(!scene.place("v").exists());
+    }
+    scene.end().await;
+}
+
 // ── images ──────────────────────────────────────────────────────────────────
 
 #[test]
