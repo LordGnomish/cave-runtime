@@ -3,6 +3,7 @@
 //! Raft leader election tests.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use cave_ha::{
@@ -10,11 +11,12 @@ use cave_ha::{
     config::NodeConfig,
     metrics::Metrics,
     raft::{
+        messages::RaftMessage,
         node::RaftHandle,
         state_machine::NoopStateMachine,
         types::{NodeId, NodeInfo, Role},
     },
-    transport::memory::MemNetwork,
+    transport::{Transport, memory::MemNetwork},
 };
 use prometheus_client::registry::Registry;
 
@@ -29,10 +31,25 @@ async fn spawn_cluster(n: u32) -> (Vec<RaftHandle>, Arc<MemNetwork>) {
         check_quorum: true,
         ..Default::default()
     };
-    spawn_cluster_with(n, config).await
+    spawn_cluster_with(n, config, Arc::default()).await
 }
 
-async fn spawn_cluster_with(n: u32, config: NodeConfig) -> (Vec<RaftHandle>, Arc<MemNetwork>) {
+/// A transport that counts what is sent.
+struct Counted<T>(T, Arc<AtomicU64>);
+
+#[async_trait::async_trait]
+impl<T: Transport> Transport for Counted<T> {
+    async fn send(&self, to: NodeId, msg: RaftMessage) -> cave_ha::HaResult<()> {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        self.0.send(to, msg).await
+    }
+}
+
+async fn spawn_cluster_with(
+    n: u32,
+    config: NodeConfig,
+    sent: Arc<AtomicU64>,
+) -> (Vec<RaftHandle>, Arc<MemNetwork>) {
     let network = Arc::new(MemNetwork::new());
     let mut handles = Vec::new();
 
@@ -58,7 +75,7 @@ async fn spawn_cluster_with(n: u32, config: NodeConfig) -> (Vec<RaftHandle>, Arc
         let handle = cave_ha::raft::node::RaftNode::spawn(
             config,
             members.clone(),
-            Arc::new(transport),
+            Arc::new(Counted(transport, Arc::clone(&sent))),
             Arc::new(NoopStateMachine),
             metrics,
         );
@@ -202,12 +219,31 @@ async fn nodes_that_ask_at_the_same_moment_still_elect_one() {
         ..Default::default()
     };
     let clusters = (0..24).map(|_| async {
-        let (handles, _network) = spawn_cluster_with(3, config.clone()).await;
+        let (handles, _network) = spawn_cluster_with(3, config.clone(), Arc::default()).await;
         wait_for_leader(&handles, Duration::from_secs(20)).await
     });
     let leaders = futures::future::join_all(clusters).await;
     let without = leaders.iter().filter(|leader| leader.is_none()).count();
     assert_eq!(without, 0, "clusters without a leader, of 24");
+}
+
+/// A leader without anything new sends a heartbeat now and then, and nothing else.
+#[tokio::test]
+async fn a_cluster_with_nothing_to_do_rests() {
+    let sent = Arc::new(AtomicU64::new(0));
+    let config = NodeConfig {
+        heartbeat_interval: 2,
+        ..Default::default()
+    };
+    let (handles, _network) = spawn_cluster_with(3, config, Arc::clone(&sent)).await;
+    let leader = wait_for_leader(&handles, Duration::from_secs(30)).await;
+    assert!(leader.is_some());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = sent.load(Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let sent = sent.load(Ordering::Relaxed) - before;
+    // Five heartbeats to two nodes, and their answers, with room to spare.
+    assert!(sent <= 100, "{sent} messages in a second");
 }
 
 /// Pre-vote prevents unnecessary term increments during partitions.
