@@ -297,7 +297,7 @@ post("an ingress without a path type", f"{ns('wrong', NET)}/ingresses", obj(
 post("a rule without verbs", f"{ns('wrong', RBAC)}/roles", obj("rbac.authorization.k8s.io/v1", "Role", "a", rules=[
     {"apiGroups": [""], "resources": ["pods"], "verbs": []}]))
 step("no JSON", "POST", f"{W}/configmaps", "{not json", JSON, differs="the message of the JSON parser")
-step("another content type", "POST", f"{W}/configmaps", "a", "text/plain", differs="protobuf is missing")
+step("another content type", "POST", f"{W}/configmaps", "a", "text/plain")
 step("a method that is not there", "POST", f"{W}/configmaps/twice", {}, JSON)
 UNKNOWN = obj("v1", "ConfigMap", "unknown", data={"a": "1"}, colour="red")
 post("an unknown field, strict", f"{W}/configmaps?fieldValidation=Strict", UNKNOWN)
@@ -415,7 +415,7 @@ patch("a patch that makes it wrong", f"{D}/web", MERGE, {"spec": {"replicas": -2
 patch("a patch of an old version", f"{D}/web", MERGE, {"metadata": {"resourceVersion": "1"}, "spec": {"replicas": 3}})
 patch("a patch of what is not there", f"{D}/none", MERGE, {"spec": {"replicas": 3}})
 patch("a patch with an unknown field", f"{D}/web?fieldValidation=Strict", MERGE, {"spec": {"replica": 3}}, differs="the message has the whole object")
-step("a patch in another format", "PATCH", f"{D}/web", "a", "text/plain", differs="protobuf is missing")
+step("a patch in another format", "PATCH", f"{D}/web", "a", "text/plain", differs="the message names the types that are accepted")
 post("finalizers to be patched", f"{P}/configmaps", {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {
     "name": "f", "finalizers": ["example.com/a", "example.com/b"]}})
 patch("a strategic patch of a list of plain values", f"{P}/configmaps/f", STRATEGIC, {"metadata": {
@@ -514,7 +514,7 @@ get("config maps as a table", f"{L}/configmaps", accept=TABLE)
 get("one as a table", f"{L}/configmaps/c1", accept=TABLE)
 get("deployments as a table", f"{ns('update', APPS)}/deployments", accept=TABLE)
 get("services as a table", f"{U}/services/web", accept=TABLE)
-get("another format", f"{L}/configmaps", accept="text/html", differs="protobuf is missing")
+get("another format", f"{L}/configmaps", accept="text/html", differs="answers are not in protobuf")
 delete("a collection", f"{L}/configmaps?labelSelector=tier=front")
 get("what is left", f"{L}/configmaps")
 

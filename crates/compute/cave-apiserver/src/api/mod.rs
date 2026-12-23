@@ -19,6 +19,7 @@ pub mod managed_fields;
 pub mod network;
 pub mod patch;
 pub mod prepare;
+pub mod protobuf;
 pub mod quantity;
 pub mod refusal;
 pub mod schema;

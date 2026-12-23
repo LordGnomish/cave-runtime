@@ -85,12 +85,17 @@ pub struct Object {
     #[serde(default)]
     pub atomic: bool,
     pub fields: BTreeMap<String, Node>,
+    /// The names of the fields by their numbers in protobuf. One with a `+` is
+    /// the name of a [`part`].
+    #[serde(default)]
+    pub proto: BTreeMap<u32, String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct File {
     source: String,
     types: HashMap<String, Object>,
+    parts: HashMap<String, BTreeMap<u32, String>>,
 }
 
 static FILE: LazyLock<File> = LazyLock::new(|| {
@@ -116,8 +121,15 @@ pub fn object(name: &str) -> &'static Object {
     static NONE: Object = Object {
         atomic: false,
         fields: BTreeMap::new(),
+        proto: BTreeMap::new(),
     };
     FILE.types.get(name).unwrap_or(&NONE)
+}
+
+/// The fields, by their numbers in protobuf, of a message that is a part of an
+/// object in JSON.
+pub fn part(name: &str) -> Option<&'static BTreeMap<u32, String>> {
+    FILE.parts.get(name)
 }
 
 /// A node for an object of this type, as the root of a walk.

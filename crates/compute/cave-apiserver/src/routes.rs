@@ -11,6 +11,7 @@ use std::sync::Arc;
 /// they are missing.
 pub fn create_router(state: Arc<ResourceStore>) -> Router {
     serve::create_system_namespaces(&state);
+    serve::finish_namespaces(&state);
     serve::router()
         .route("/api/apiserver/health", get(health))
         .route("/api/apiserver/parity", get(parity))

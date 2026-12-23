@@ -466,6 +466,9 @@ impl ResourceStore {
     /// Deletes an object, or marks it to be deleted when what it waits for has
     /// happened: the time a pod has to end, the finalizers, and what belongs
     /// to it if that has to go first.
+    ///
+    /// A namespace that is not empty is only marked: [`Self::empty_namespace`]
+    /// deletes what is in it.
     pub fn delete_object(
         &self,
         kind: &Kind,
@@ -527,11 +530,8 @@ impl ResourceStore {
             self.commit(&mut state, WatchEventType::Modified, parse(marked)?)
                 .to_object()
         };
-        let below: Vec<Arc<Value>> = match kind.kind {
-            "Namespace" => state.content(name).map(Resource::to_object).collect(),
-            _ if how.propagation == Propagation::Foreground => {
-                state.dependents(&object).map(Resource::to_object).collect()
-            }
+        let below: Vec<Arc<Value>> = match how.propagation {
+            Propagation::Foreground => state.dependents(&object).map(Resource::to_object).collect(),
             _ => Vec::new(),
         };
         for object in below {
@@ -544,6 +544,29 @@ impl ResourceStore {
             .get(&key(kind, namespace, name))
             .map_or(object, Resource::to_object);
         Ok(Deleted { object, gone })
+    }
+
+    /// Deletes everything in a namespace that is to be deleted, and with the
+    /// last object the namespace.
+    pub fn empty_namespace(&self, name: &str, now: DateTime<Utc>) {
+        let mut state = self.write();
+        let namespace = state
+            .resources
+            .get(&("Namespace".into(), String::new(), name.into()));
+        if !namespace.is_some_and(|it| it.metadata().deletion_timestamp.is_some()) {
+            return;
+        }
+        let content: Vec<Arc<Value>> = state.content(name).map(Resource::to_object).collect();
+        for object in content {
+            // One may have gone with another.
+            let there = by_kind(text(&object, &["kind"]))
+                .map(|kind| key(kind, name, text(&object, &["metadata", "name"])))
+                .and_then(|key| state.resources.get(&key))
+                .map(Resource::to_object);
+            if let Some(object) = there {
+                self.delete_marked(&mut state, &object, Propagation::Background, now);
+            }
+        }
     }
 
     /// The objects of a kind that were there at `version`, or now for `None`,

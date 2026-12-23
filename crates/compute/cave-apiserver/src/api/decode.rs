@@ -30,6 +30,53 @@ pub fn decode(value: Value, node: &Node, unknown: &mut Vec<String>) -> Result<Va
     walk.value(value, node, "")
 }
 
+/// Reads what is a number or a boolean in YAML 1.1, which manifests are
+/// written in, and a text in YAML 1.2: `0644` in octal, `yes`, `no`, `on` and
+/// `off`. Only fields that are no text are looked at.
+pub fn plain_scalars(value: Value, node: &Node) -> Value {
+    match (node.kind, value) {
+        (Type::Object, Value::Object(mut fields)) => {
+            for (name, node) in node.fields() {
+                if let Some(value) = fields.get_mut(name) {
+                    *value = plain_scalars(value.take(), node);
+                }
+            }
+            Value::Object(fields)
+        }
+        (Type::Map, Value::Object(mut entries)) => {
+            if let Some(elem) = &node.elem {
+                for value in entries.values_mut() {
+                    *value = plain_scalars(value.take(), elem);
+                }
+            }
+            Value::Object(entries)
+        }
+        (Type::List, Value::Array(mut items)) => {
+            if let Some(elem) = &node.elem {
+                for value in &mut items {
+                    *value = plain_scalars(value.take(), elem);
+                }
+            }
+            Value::Array(items)
+        }
+        (Type::Int32 | Type::Int64, Value::String(text)) => {
+            let octal = text
+                .strip_prefix('0')
+                .filter(|digits| !digits.starts_with(['+', '-']));
+            match octal.map(|digits| i64::from_str_radix(digits, 8)) {
+                Some(Ok(number)) => number.into(),
+                _ => Value::String(text),
+            }
+        }
+        (Type::Bool, Value::String(text)) => match text.as_str() {
+            "y" | "Y" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" => true.into(),
+            "n" | "N" | "no" | "No" | "NO" | "off" | "Off" | "OFF" => false.into(),
+            _ => Value::String(text),
+        },
+        (_, value) => value,
+    }
+}
+
 struct Walk<'a> {
     unknown: &'a mut Vec<String>,
     /// The names of the fields around the value, for errors.

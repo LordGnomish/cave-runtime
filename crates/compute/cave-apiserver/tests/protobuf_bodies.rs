@@ -28,10 +28,25 @@ async fn post(url: &str, kind: &str, body: Vec<u8>) -> (u16, Value) {
 }
 
 /// Takes out what differs between two writes of the same body.
-fn comparable(mut object: Value) -> Value {
+fn comparable(object: Value) -> Value {
+    // The uid of a job is in its selector and labels too.
+    let uid = object["metadata"]["uid"].as_str().unwrap_or("none");
+    let text = object.to_string().replace(uid, "uid");
+    let mut object: Value = serde_json::from_str(&text).unwrap();
     if let Some(metadata) = object["metadata"].as_object_mut() {
         for field in ["uid", "creationTimestamp", "managedFields"] {
             metadata.remove(field);
+        }
+    }
+    // Every service gets a free address.
+    if object["spec"]["clusterIP"]
+        .as_str()
+        .is_some_and(|ip| ip.starts_with("10.96."))
+    {
+        object["spec"]["clusterIP"] = Value::Null;
+        object["spec"]["clusterIPs"] = Value::Null;
+        for port in object["spec"]["ports"].as_array_mut().into_iter().flatten() {
+            port["nodePort"] = Value::Null;
         }
     }
     // Protobuf has no difference between an empty list and none.

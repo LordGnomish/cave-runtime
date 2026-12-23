@@ -92,12 +92,15 @@ impl<'de> Visitor<'de> for Seed<'_> {
     }
 }
 
-/// Reads YAML as the JSON it stands for.
+/// Reads YAML as the JSON it stands for. What `0644` and `yes` are depends on
+/// the field, see [`super::decode::plain_scalars`].
 pub fn parse_yaml(yaml: &[u8]) -> Result<Value, String> {
-    let value = serde_yaml::Deserializer::from_slice(yaml)
+    let document = serde_yaml::Deserializer::from_slice(yaml)
         .next()
         .ok_or_else(|| "the document is empty".to_string())?;
-    Value::deserialize(value).map_err(|e| e.to_string())
+    let mut value = serde_yaml::Value::deserialize(document).map_err(|e| e.to_string())?;
+    value.apply_merge().map_err(|e| e.to_string())?;
+    serde_json::to_value(value).map_err(|e| e.to_string())
 }
 
 /// `field` below `path`.

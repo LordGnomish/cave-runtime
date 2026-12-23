@@ -14,7 +14,9 @@ use super::refusal::Refusal;
 use super::schema::root;
 use super::table::{self, Include};
 use super::validate::{validate, validate_update, Errors};
-use super::{base64, decode, defaults, discovery, json, network, patch, prepare, strategic};
+use super::{
+    base64, decode, defaults, discovery, json, network, patch, prepare, protobuf, strategic,
+};
 use crate::error::ApiError;
 use crate::selectors::{FieldOp, FieldSelector, LabelSelector};
 use crate::store::{Change, Deletion, Forgotten, Propagation, ResourceStore, WatchEventType};
@@ -37,7 +39,7 @@ type Parameters = HashMap<String, String>;
 /// The largest body the server reads, as in Kubernetes.
 const LARGEST_BODY: usize = 3 * 1024 * 1024;
 
-const BODIES: &str = "application/json, application/yaml";
+const BODIES: &str = "application/json, application/yaml, application/vnd.kubernetes.protobuf";
 const ANSWERS: &str = "application/json, application/yaml, application/json;stream=watch";
 const PATCHES: &str = "application/json-patch+json, application/merge-patch+json, \
      application/strategic-merge-patch+json, application/apply-patch+yaml";
@@ -129,6 +131,25 @@ pub fn create_system_namespaces(store: &ResourceStore) {
         prepare::for_create(&mut object, kind, "", Utc::now());
         // Somebody else may have been faster, which is as good.
         let _ = store.create_object(kind, object, false, |_, _| Ok(()));
+    }
+}
+
+/// How long a namespace that is deleted keeps what is in it. A client that
+/// deletes a manifest from top to bottom, the namespace first, finds the rest.
+///
+/// `namespaceDeletionGracePeriod` of pkg/controller/namespace/
+/// namespace_controller.go in kubernetes/kubernetes v1.34.0.
+const NAMESPACE_GRACE: Duration = Duration::from_secs(5);
+
+/// Goes on with the namespaces that were to be deleted when the program ended.
+pub fn finish_namespaces(store: &ResourceStore) {
+    let Some(kind) = super::kinds::by_kind("Namespace") else {
+        return;
+    };
+    let (_, namespaces) = store.list_objects(kind, "", None).unwrap_or_default();
+    for namespace in namespaces {
+        // The store looks whether it is to be deleted.
+        store.empty_namespace(text(&namespace, &["metadata", "name"]), Utc::now());
     }
 }
 
@@ -442,8 +463,9 @@ impl Call {
             .trim()
     }
 
-    /// The JSON of a body, and the fields that are in it twice.
-    fn parse(&self, body: &Bytes, kind: &str) -> Result<(Value, Vec<String>)> {
+    /// The JSON of a body, and the fields that are in it twice. `kind` is what
+    /// it should be, and `object` the type of that.
+    fn parse(&self, body: &Bytes, kind: &str, object: &str) -> Result<(Value, Vec<String>)> {
         match self.content_type() {
             "" | "application/json" => json::parse(body).map_err(|e| {
                 Refusal::bad_request(format!(
@@ -452,8 +474,11 @@ impl Call {
                 ))
             }),
             "application/yaml" => json::parse_yaml(body)
-                .map(|value| (value, Vec::new()))
+                .map(|value| (decode::plain_scalars(value, &root(object)), Vec::new()))
                 .map_err(|e| Refusal::bad_request(format!("error converting YAML to JSON: {e}"))),
+            "application/vnd.kubernetes.protobuf" => protobuf::read(body, object)
+                .map(|value| (value, Vec::new()))
+                .map_err(Refusal::bad_request),
             _ => Err(Refusal::unsupported_body(BODIES)),
         }
     }
@@ -724,7 +749,7 @@ impl Call {
 
     fn create(&self, body: &Bytes) -> Result<Response> {
         let options = self.write_options("CreateOptions")?;
-        let (sent, twice) = self.parse(body, self.kind.kind)?;
+        let (sent, twice) = self.parse(body, self.kind.kind, self.kind.object)?;
         let (mut object, warnings) = self.decode_own(sent, twice, options.validation)?;
         self.check_names(&object)?;
         let writer = Writer {
@@ -795,7 +820,12 @@ impl Call {
 
     fn update(&self, body: &Bytes) -> Result<Response> {
         let options = self.write_options("UpdateOptions")?;
-        let (sent, twice) = self.parse(body, self.kind.kind)?;
+        let object = if self.subresource == "scale" {
+            SCALE.3
+        } else {
+            self.kind.object
+        };
+        let (sent, twice) = self.parse(body, self.kind.kind, object)?;
         if self.subresource == "scale" {
             let (scale, warnings) = self.decode(sent, twice, SCALE, options.validation)?;
             self.check_names(&scale)?;
@@ -972,6 +1002,8 @@ impl Call {
         let config = json::parse_yaml(body)
             .map_err(|e| Refusal::bad_request(format!("error decoding YAML: {e}")))?;
         let is_scale = self.subresource == "scale";
+        let object = if is_scale { SCALE.3 } else { self.kind.object };
+        let config = decode::plain_scalars(config, &root(object));
         let expected = if is_scale {
             "autoscaling/v1".to_string()
         } else {
@@ -1087,7 +1119,7 @@ impl Call {
         const OPTIONS: &str = "io.k8s.apimachinery.pkg.apis.meta.v1.DeleteOptions";
         let mut options = json!({});
         if !body.is_empty() {
-            let (mut sent, twice) = self.parse(body, "DeleteOptions")?;
+            let (mut sent, twice) = self.parse(body, "DeleteOptions", OPTIONS)?;
             // Clients send them in the version of the group they delete from.
             set(&mut sent, &["apiVersion"], None);
             let names = ("", "v1", "DeleteOptions", OPTIONS);
@@ -1159,6 +1191,9 @@ impl Call {
                 }
                 other => Refusal::from_store(other, self.kind, &self.name),
             })?;
+        if self.kind.kind == "Namespace" && !deleted.gone && !how.dry_run {
+            self.empty_later(self.name.clone());
+        }
         if !deleted.gone || matches!(self.kind.kind, "Pod" | "Namespace") {
             return Ok(self.one(StatusCode::OK, &deleted.object));
         }
@@ -1173,6 +1208,15 @@ impl Call {
             "kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Success", "details": details,
         });
         Ok(self.answer.write(StatusCode::OK, &status))
+    }
+
+    /// Empties a namespace after [`NAMESPACE_GRACE`].
+    fn empty_later(&self, name: String) {
+        let store = self.store.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(NAMESPACE_GRACE).await;
+            store.empty_namespace(&name, Utc::now());
+        });
     }
 
     fn delete_collection(&self, body: &Bytes) -> Result<Response> {
@@ -1204,7 +1248,7 @@ impl Call {
     /// Puts a pod on a node.
     fn bind(&self, body: &Bytes) -> Result<Response> {
         let options = self.write_options("CreateOptions")?;
-        let (sent, twice) = self.parse(body, "Binding")?;
+        let (sent, twice) = self.parse(body, "Binding", "io.k8s.api.core.v1.Binding")?;
         let names = ("", "v1", "Binding", "io.k8s.api.core.v1.Binding");
         let (binding, _) = self.decode(sent, twice, names, options.validation)?;
         self.check_names(&binding)?;
@@ -1268,7 +1312,7 @@ impl Call {
     /// kind here that could speak against it: disruption budgets are missing.
     fn evict(&self, body: &Bytes) -> Result<Response> {
         let options = self.write_options("CreateOptions")?;
-        let (sent, twice) = self.parse(body, "Eviction")?;
+        let (sent, twice) = self.parse(body, "Eviction", "io.k8s.api.policy.v1.Eviction")?;
         let names = ("policy", "v1", "Eviction", "io.k8s.api.policy.v1.Eviction");
         let (eviction, _) = self.decode(sent, twice, names, options.validation)?;
         self.check_names(&eviction)?;

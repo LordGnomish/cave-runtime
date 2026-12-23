@@ -23,6 +23,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -68,10 +69,14 @@ type Node struct {
 type Type struct {
 	Atomic bool             `json:"atomic,omitempty"`
 	Fields map[string]*Node `json:"fields"`
+	// The names of the fields by their numbers in protobuf. A name with a "+"
+	// is that of a message in Parts, whose fields belong to this object.
+	Proto map[int]string `json:"proto"`
 }
 
 var (
 	types       = map[string]*Type{}
+	parts       = map[string]map[int]string{}
 	definitions map[string]map[string]any
 	quoted      = regexp.MustCompile("(?m)^ - `\"([^\"]*)\"`")
 )
@@ -138,6 +143,30 @@ func add(t reflect.Type) {
 	out.Atomic = definition["x-kubernetes-map-type"] == "atomic"
 	types[name(t)] = out
 	fields(t, definition, out)
+	out.Proto = numbers(t)
+}
+
+// numbers has the names of the fields of a message by their numbers.
+func numbers(t reflect.Type) map[int]string {
+	out := map[int]string{}
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		tag := strings.Split(f.Tag.Get("protobuf"), ",")
+		if len(tag) < 2 {
+			continue
+		}
+		number, err := strconv.Atoi(tag[1])
+		if err != nil {
+			panic(err)
+		}
+		field := strings.Split(f.Tag.Get("json"), ",")[0]
+		if field == "" {
+			field = "+" + name(f.Type)
+			parts[name(f.Type)] = numbers(f.Type)
+		}
+		out[number] = field
+	}
+	return out
 }
 
 func fields(t reflect.Type, definition map[string]any, out *Type) {
@@ -223,6 +252,7 @@ func main() {
 	if err := encoder.Encode(map[string]any{
 		"source": "kubernetes/kubernetes v1.34.0, Apache-2.0",
 		"types":  types,
+		"parts":  parts,
 	}); err != nil {
 		panic(err)
 	}
