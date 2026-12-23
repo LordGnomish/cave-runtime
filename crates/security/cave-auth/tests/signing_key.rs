@@ -172,7 +172,8 @@ fn a_folder_of_another_user_is_refused() {
 #[test]
 fn a_key_that_would_belong_to_another_user_is_not_made() {
     use nix::unistd::{Uid, setfsuid};
-    let folder = TempDir::new().unwrap();
+    // That user has to get there.
+    let folder = TempDir::new_in("/tmp").unwrap();
     set_mode(folder.path(), 0o777);
     let before = setfsuid(Uid::from_raw(12345));
     let made = in_folder(folder.path());

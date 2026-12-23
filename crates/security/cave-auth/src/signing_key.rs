@@ -72,7 +72,10 @@ impl fmt::Display for Origin {
 pub enum SigningKeyError {
     #[error("CAVE_JWT_SECRET is not set")]
     NotSet,
-    #[error("CAVE_JWT_SECRET is not text in UTF-8")]
+    #[error(
+        "CAVE_JWT_SECRET is not text in UTF-8: `openssl rand -hex 32` prints one that is, and \
+         without the variable the server makes its own"
+    )]
     NotText,
     #[error(
         "CAVE_JWT_SECRET has {0} bytes, and a key for HS256 needs at least 32 (RFC 7518, \
@@ -85,7 +88,17 @@ pub enum SigningKeyError {
          set CAVE_JWT_SECRET"
     )]
     NoFolder,
-    #[error("cannot make the signing key {}: {reason}", .file.display())]
+    #[error(
+        "the folder {} belongs to another user (uid {owner}), who decides what is in it: start \
+         the server as that user, name another folder with --data-dir, or set CAVE_JWT_SECRET",
+        .folder.display()
+    )]
+    FolderOfAnotherUser { folder: PathBuf, owner: u32 },
+    #[error(
+        "cannot make the signing key {}: {reason}: name another folder with --data-dir, or set \
+         CAVE_JWT_SECRET",
+        .file.display()
+    )]
     NotMade { file: PathBuf, reason: io::Error },
     #[error("the signing key {} {reason}", .file.display())]
     Refused { file: PathBuf, reason: Refusal },
@@ -93,26 +106,34 @@ pub enum SigningKeyError {
     NotSigned(jsonwebtoken::errors::Error),
 }
 
-/// What is wrong with a file that should have the key.
+/// What is wrong with a file that should have the key, and what to do about it.
+///
+/// `CAVE_JWT_SECRET` is always a way, and the only one that lasts where the
+/// system that keeps the files sets their owner or their permissions.
 #[derive(Debug, thiserror::Error)]
 pub enum Refusal {
-    #[error("cannot be read: {0}")]
+    #[error(
+        "cannot be read ({0}): start the server as the user it belongs to, name another folder \
+         with --data-dir, or set CAVE_JWT_SECRET"
+    )]
     Unreadable(#[from] io::Error),
-    #[error("is not a file")]
+    #[error("is not a file: take it away, and the next start makes one, or set CAVE_JWT_SECRET")]
     NotAFile,
     #[error(
         "belongs to another user (uid {0}), who can sign tokens with it: start the server as \
-         that user, or name another folder with --data-dir"
+         that user, name another folder with --data-dir, or set CAVE_JWT_SECRET"
     )]
     OfAnotherUser(u32),
     #[error(
         "is open to other users (mode {0:04o}), and whoever has read it can sign tokens: delete \
-         it, and the next start makes a new one, or `chmod 600` it if nobody has"
+         it, and the next start makes a new one, or `chmod 600` it if nobody has. If it is open \
+         again after that, something else sets the permissions there: name another folder with \
+         --data-dir, or set CAVE_JWT_SECRET"
     )]
     OpenToOthers(u32),
     #[error(
         "is damaged, it should be 64 hexadecimal digits: delete it, and the next start makes a \
-         new one"
+         new one, or set CAVE_JWT_SECRET"
     )]
     Damaged,
 }
@@ -153,13 +174,11 @@ pub use file::{in_folder, load};
 #[cfg(unix)]
 mod file {
     use super::{LEAST_BYTES, Origin, Refusal, SigningKey, SigningKeyError, from_environment};
-    use crate::private_file;
+    use crate::private_file::{self, Exposed};
     use cave_core::data_dir;
-    use nix::unistd::Uid;
     use rand::{RngCore, rngs::OsRng};
     use std::fs::{self, File};
     use std::io::{self, ErrorKind, Read};
-    use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
     /// The key for a program that starts, whose data folder is `folder`.
@@ -183,31 +202,43 @@ mod file {
 
     /// The key in `folder`, and whether it is a new one, because there was
     /// none. A file that is there is never written to.
+    ///
+    /// A new key is read back: no start goes on with one that the next start
+    /// would refuse.
     pub fn in_folder(folder: &Path) -> Result<(SigningKey, bool), SigningKeyError> {
         let file = folder.join(data_dir::SIGNING_KEY);
+        let not_made = |reason| SigningKeyError::NotMade {
+            file: file.clone(),
+            reason,
+        };
         // A link that leads nowhere is something that is there.
         let there = fs::symlink_metadata(&file);
-        if there.is_err_and(|e| e.kind() == ErrorKind::NotFound) {
-            match make(folder, &file) {
-                Ok(key) => return Ok((key, true)),
-                // Another start was faster, and its key is the one.
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-                Err(reason) => return Err(SigningKeyError::NotMade { file, reason }),
-            }
+        let missing = there.is_err_and(|e| e.kind() == ErrorKind::NotFound);
+        if missing {
+            private_file::make_folder(folder).map_err(not_made)?;
         }
+        // An error here is one that reading the file shows as well.
+        if let Ok(Some(owner)) = private_file::stranger_who_has(folder) {
+            let folder = folder.to_owned();
+            return Err(SigningKeyError::FolderOfAnotherUser { folder, owner });
+        }
+        let new = missing
+            && match make(&file) {
+                Ok(()) => true,
+                // Another start was faster, and its key is the one.
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
+                Err(reason) => return Err(not_made(reason)),
+            };
         match read(&file) {
-            Ok(key) => Ok((key, false)),
+            Ok(key) => Ok((key, new)),
             Err(reason) => Err(SigningKeyError::Refused { file, reason }),
         }
     }
 
-    fn make(folder: &Path, file: &Path) -> io::Result<SigningKey> {
+    fn make(file: &Path) -> io::Result<()> {
         let mut bytes = [0; LEAST_BYTES];
         OsRng.try_fill_bytes(&mut bytes).map_err(io::Error::other)?;
-        let key = SigningKey(hex::encode(bytes));
-        private_file::make_folder(folder)?;
-        private_file::create(file, &format!("{}\n", key.0))?;
-        Ok(key)
+        private_file::create(file, &format!("{}\n", hex::encode(bytes)))
     }
 
     fn read(file: &Path) -> Result<SigningKey, Refusal> {
@@ -217,14 +248,10 @@ mod file {
             return Err(Refusal::NotAFile);
         }
         let opened = File::open(file)?;
-        let about = opened.metadata()?;
-        if about.uid() != Uid::effective().as_raw() {
-            return Err(Refusal::OfAnotherUser(about.uid()));
-        }
-        let mode = about.mode() & 0o7777;
-        if mode & 0o077 != 0 {
-            return Err(Refusal::OpenToOthers(mode));
-        }
+        private_file::is_private(&opened.metadata()?).map_err(|exposed| match exposed {
+            Exposed::ToOwner(owner) => Refusal::OfAnotherUser(owner),
+            Exposed::ToOthers(mode) => Refusal::OpenToOthers(mode),
+        })?;
         const DIGITS: usize = 2 * LEAST_BYTES;
         let mut text = Vec::new();
         // The digits, the end of the line, and one byte that should not be
