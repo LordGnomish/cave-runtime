@@ -28,7 +28,6 @@
 
 use crate::error::{EtcdError, EtcdResult};
 use crate::models::KeyValue;
-use crate::models::PutRequest;
 use crate::store::KvStore;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -244,7 +243,8 @@ pub fn save_from_store(store: &KvStore, cluster_id: u64) -> Vec<u8> {
     let entries: Vec<KeyValue> = store
         .range(&crate::models::RangeRequest {
             key: "".into(),
-            range_end: Some("\u{ffff}".into()),
+            // No end: `\0` is what etcd writes for it.
+            range_end: Some("\0".into()),
             limit: None,
             revision: None,
             keys_only: false,
@@ -260,26 +260,18 @@ pub fn save_from_store(store: &KvStore, cluster_id: u64) -> Vec<u8> {
     b.encode()
 }
 
-/// Restore-from-snap.db startup path.  Parses, verifies, and writes every
-/// entry into a fresh [`KvStore`] in revision order.
+/// Restore-from-snap.db startup path.  Parses, verifies, and puts every entry
+/// into a fresh [`KvStore`] as it was: with its revisions and its version.  The
+/// store goes on after the revision of the snapshot; what is older is compacted.
 pub fn restore_into_store(buf: &[u8]) -> EtcdResult<(KvStore, SnapHeader)> {
     let parsed = parse_snap(buf)?;
     let store = KvStore::new();
 
-    // Replay in revision order so the new store ends up with a sensible
-    // current_revision.
-    let mut entries = parsed.entries.clone();
-    entries.sort_by_key(|e| e.mod_revision);
-    for kv in entries.iter() {
-        // Re-issue PUTs to rebuild MVCC state.  This bumps the store's
-        // revision counter naturally.
-        store.put(&PutRequest {
-            key: String::from_utf8_lossy(&kv.key).into_owned(),
-            value: String::from_utf8_lossy(&kv.value).into_owned(),
-            lease: None,
-            prev_kv: false,
-        });
+    for kv in &parsed.entries {
+        store.restore_key(kv.clone());
     }
+    store.continue_after(parsed.header.revision);
+    store.begins_at(parsed.header.revision);
 
     Ok((store, parsed.header))
 }
