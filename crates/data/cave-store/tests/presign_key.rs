@@ -6,6 +6,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use cave_store::s3::Admitted;
 use cave_store::s3::presigned::{self, PresignedUrlParams};
 use cave_store::{StoreState, router};
 use std::path::Path;
@@ -45,9 +46,12 @@ async fn status(state: &Arc<StoreState>, method: &str, path: &str) -> StatusCode
 /// A store with the object that [`signed_with`] is about.
 async fn with_object() -> Arc<StoreState> {
     let state = StoreState::in_memory();
-    assert_eq!(status(&state, "PUT", "/s3/bucket").await, StatusCode::OK);
-    let stored = status(&state, "PUT", "/s3/bucket/file.txt").await;
-    assert_eq!(stored, StatusCode::OK);
+    for path in ["/s3/bucket", "/s3/bucket/file.txt"] {
+        let request = Request::put(path).extension(Admitted);
+        let request = request.body(Body::from("text")).unwrap();
+        let answer = router(state.clone()).oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+    }
     state
 }
 

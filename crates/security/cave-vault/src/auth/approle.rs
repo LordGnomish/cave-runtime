@@ -300,7 +300,11 @@ pub async fn lookup_secret_id(
         .get(&rn)
         .and_then(|m| m.get(&accessor))
         .ok_or(VaultError::NotFound("secret id not found".into()))?;
-    Ok(VaultResponse::new().with_data(serde_json::to_value(entry).unwrap_or_default()))
+    let mut shown = serde_json::to_value(entry).unwrap_or_default();
+    if let Some(shown) = shown.as_object_mut() {
+        shown.remove("secret_id");
+    }
+    Ok(VaultResponse::new().with_data(shown))
 }
 
 pub async fn destroy_secret_id(
@@ -344,6 +348,10 @@ pub async fn login(
         .cloned()
         .ok_or_else(|| VaultError::Auth("invalid role_id".into()))?;
 
+    // The addresses the new token is bound to: those of the secret id, which
+    // are the narrower ones, or those of the role.
+    let mut bound_cidrs = role.token_bound_cidrs.clone();
+
     if role.bind_secret_id {
         let secret_id = body
             .secret_id
@@ -375,6 +383,9 @@ pub async fn login(
             }
             entry.uses_remaining -= 1;
         }
+        if !entry.cidr_list.is_empty() {
+            bound_cidrs = entry.cidr_list.clone();
+        }
     }
 
     drop(store);
@@ -384,6 +395,7 @@ pub async fn login(
         ttl: Some(format!("{}s", role.token_ttl)),
         renewable: Some(true),
         no_parent: Some(true),
+        bound_cidrs: Some(bound_cidrs),
         metadata: Some({
             let mut m = HashMap::new();
             m.insert("role_name".to_string(), role.role_name.clone());

@@ -58,20 +58,70 @@ pub struct PolicyRule {
 }
 
 impl PolicyRule {
+    /// Whether the rule is about `path`. A `*` at the end stands for any rest,
+    /// a `+` between slashes for one name.
     pub fn matches(&self, path: &str) -> bool {
-        if self.path.ends_with('*') {
-            let prefix = &self.path[..self.path.len() - 1];
-            path.starts_with(prefix)
-        } else if self.path.ends_with('+') {
-            let prefix = &self.path[..self.path.len() - 1];
-            if let Some(rest) = path.strip_prefix(prefix) {
-                !rest.contains('/')
+        let (pattern, any_rest) = match self.path.strip_suffix('*') {
+            Some(pattern) => (pattern, true),
+            None => (self.path.as_str(), false),
+        };
+        if !pattern.split('/').any(|name| name == "+") {
+            return if any_rest {
+                path.starts_with(pattern)
             } else {
-                false
-            }
-        } else {
-            self.path == path
+                path == pattern
+            };
         }
+        let mut names = path.split('/');
+        let mut wanted = pattern.split('/').peekable();
+        while let Some(want) = wanted.next() {
+            let Some(name) = names.next() else {
+                return false;
+            };
+            let fits = if any_rest && wanted.peek().is_none() {
+                return name.starts_with(want) || want == "+";
+            } else {
+                want == "+" || want == name
+            };
+            if !fits {
+                return false;
+            }
+        }
+        names.next().is_none()
+    }
+
+    /// The order of the rules that match one path: the greatest decides. The
+    /// rule for just that path comes first, then the one whose first `*` or
+    /// `+` is furthest to the right.
+    fn closeness(&self) -> (bool, usize, bool, std::cmp::Reverse<usize>, usize, &str) {
+        let any_rest = self.path.ends_with('*');
+        let mut wild = None;
+        let mut start = 0;
+        let mut any_names = 0;
+        for name in self.path.split('/') {
+            if name == "+" {
+                any_names += 1;
+                wild = wild.or(Some(start));
+            }
+            start += name.len() + 1;
+        }
+        let wild = wild.or(any_rest.then(|| self.path.len() - 1));
+        (
+            wild.is_none(),
+            wild.unwrap_or(self.path.len()),
+            !any_rest,
+            std::cmp::Reverse(any_names),
+            self.path.len(),
+            &self.path,
+        )
+    }
+
+    /// Whether the rule says nothing about the request but its path.
+    pub fn is_unconstrained(&self) -> bool {
+        self.allowed_parameters.is_empty()
+            && self.denied_parameters.is_empty()
+            && self.required_parameters.is_empty()
+            && self.min_wrapping_ttl_seconds == 0
     }
 
     pub fn allows(&self, cap: &Capability) -> bool {
@@ -143,7 +193,7 @@ impl Policy {
         let min_wrap_re = regex::Regex::new(r#"min_wrapping_ttl\s*=\s*"?([0-9]+)([smhd]?)"?"#)
             .map_err(|e| VaultError::Internal(e.to_string()))?;
 
-        for (path, body) in extract_path_blocks(&stripped) {
+        for (path, body) in extract_path_blocks(name, &stripped)? {
             let body = body.as_str();
             let mut capabilities = Vec::new();
             if let Some(cap_match) = cap_re.captures(body) {
@@ -152,17 +202,26 @@ impl Policy {
                     if cap_str.is_empty() {
                         continue;
                     }
-                    if let Some(cap) = Capability::from_str(cap_str) {
-                        capabilities.push(cap);
-                    }
+                    let Some(cap) = Capability::from_str(cap_str) else {
+                        return Err(VaultError::InvalidRequest(format!(
+                            "policy `{name}`: there is no capability `{cap_str}`"
+                        )));
+                    };
+                    capabilities.push(cap);
                 }
+            } else {
+                return Err(VaultError::InvalidRequest(format!(
+                    "policy `{name}`: `{path}` has no list of capabilities"
+                )));
             }
 
             let allowed_parameters = extract_inner_block(body, "allowed_parameters")
-                .map(|inner| extract_param_keys(&inner))
+                .map(|inner| extract_param_keys(name, &inner))
+                .transpose()?
                 .unwrap_or_default();
             let denied_parameters = extract_inner_block(body, "denied_parameters")
-                .map(|inner| extract_param_keys(&inner))
+                .map(|inner| extract_param_keys(name, &inner))
+                .transpose()?
                 .unwrap_or_default();
             let required_parameters = required_re
                 .captures(body)
@@ -205,19 +264,39 @@ impl Policy {
     }
 
     pub fn allows(&self, path: &str, cap: &Capability) -> bool {
-        let mut best: Option<&PolicyRule> = None;
-        let mut best_len = 0;
-        for rule in &self.rules {
-            if rule.matches(path) {
-                let rule_len = rule.path.trim_end_matches('*').trim_end_matches('+').len();
-                if rule_len > best_len {
-                    best_len = rule_len;
-                    best = Some(rule);
-                }
-            }
-        }
-        best.map_or(false, |r| r.allows(cap))
+        !deciding(self.rules.iter(), path, cap).is_empty()
     }
+}
+
+/// The rules that allow `cap` on `path`: those with the closest path of all
+/// that match, unless one of them has `deny`. For a list, `path` and `path/`
+/// are the same.
+fn deciding<'a>(
+    rules: impl Iterator<Item = &'a PolicyRule>,
+    path: &str,
+    cap: &Capability,
+) -> Vec<&'a PolicyRule> {
+    let directory = (*cap == Capability::List && !path.ends_with('/')).then(|| format!("{path}/"));
+    let is_about = |rule: &&PolicyRule| {
+        rule.matches(path) || directory.as_ref().is_some_and(|path| rule.matches(path))
+    };
+    let mut closest: Vec<&PolicyRule> = Vec::new();
+    for rule in rules.filter(is_about) {
+        match closest
+            .first()
+            .map(|known| rule.closeness().cmp(&known.closeness()))
+        {
+            Some(std::cmp::Ordering::Less) => {}
+            Some(std::cmp::Ordering::Equal) => closest.push(rule),
+            Some(std::cmp::Ordering::Greater) | None => closest = vec![rule],
+        }
+    }
+    let is_shut = |rule: &&PolicyRule| rule.capabilities.contains(&Capability::Deny);
+    if closest.iter().any(is_shut) {
+        return Vec::new();
+    }
+    closest.retain(|rule| rule.allows(cap));
+    closest
 }
 
 #[derive(Default)]
@@ -261,6 +340,22 @@ impl PolicyStore {
                     PolicyRule {
                         path: "sys/capabilities-self".to_string(),
                         capabilities: vec![Capability::Update],
+                        ..Default::default()
+                    },
+                    PolicyRule {
+                        path: "sys/wrapping/*".to_string(),
+                        capabilities: vec![Capability::Update],
+                        ..Default::default()
+                    },
+                    PolicyRule {
+                        path: "cubbyhole/*".to_string(),
+                        capabilities: vec![
+                            Capability::Create,
+                            Capability::Read,
+                            Capability::Update,
+                            Capability::Delete,
+                            Capability::List,
+                        ],
                         ..Default::default()
                     },
                     PolicyRule {
@@ -325,26 +420,48 @@ impl PolicyStore {
         if policy_names.contains(&"root".to_string()) {
             return true;
         }
-        for name in policy_names {
-            if let Some(policy) = self.policies.get(name) {
-                if policy.allows(path, cap) {
-                    return true;
-                }
-            }
+        !self.rules_for(policy_names, path, cap).is_empty()
+    }
+
+    /// The rules of all these policies that allow `cap` on `path`. Empty: none
+    /// does. The policy `root` allows everything and has the rule for it.
+    pub fn rules_for(
+        &self,
+        policy_names: &[String],
+        path: &str,
+        cap: &Capability,
+    ) -> Vec<&PolicyRule> {
+        if policy_names.iter().any(|name| name == "root") {
+            let root = self.policies.get("root");
+            return root.map_or_else(Vec::new, |root| root.rules.iter().collect());
         }
-        false
+        let held = policy_names
+            .iter()
+            .filter_map(|name| self.policies.get(name));
+        deciding(held.flat_map(|policy| &policy.rules), path, cap)
     }
 }
 
 /// Walk an HCL document and yield `(path, body)` for every
 /// `path "<x>" { … }` block. Brace-aware so nested `{ … }` blocks
 /// (e.g. `denied_parameters = { … }`) don't truncate the body.
-fn extract_path_blocks(hcl: &str) -> Vec<(String, String)> {
+///
+/// Anything else in the document is an error: a rule that is left out is
+/// missed by nobody until it was needed.
+fn extract_path_blocks(name: &str, hcl: &str) -> VaultResult<Vec<(String, String)>> {
+    let not_read = || {
+        VaultError::InvalidRequest(format!(
+            "policy `{name}`: only `path \"…\" {{ … }}` is understood"
+        ))
+    };
     let path_header = regex::Regex::new(r#"path\s+"([^"]+)"\s*\{"#).expect("static regex");
     let mut out = Vec::new();
     let bytes = hcl.as_bytes();
     let mut cursor = 0usize;
     while let Some(m) = path_header.find_at(hcl, cursor) {
+        if !hcl[cursor..m.start()].trim().is_empty() {
+            return Err(not_read());
+        }
         let header_end = m.end();
         let path = path_header
             .captures(&hcl[m.start()..])
@@ -370,11 +487,13 @@ fn extract_path_blocks(hcl: &str) -> Vec<(String, String)> {
             out.push((path, body.to_string()));
             cursor = idx;
         } else {
-            // unbalanced — skip the rest
-            break;
+            return Err(not_read());
         }
     }
-    out
+    if !hcl[cursor..].trim().is_empty() {
+        return Err(not_read());
+    }
+    Ok(out)
 }
 
 /// Locate `<key> = { … }` inside a path body and return the inner text.
@@ -470,13 +589,22 @@ fn split_csv_keep_quoted(input: &str) -> Vec<String> {
     out
 }
 
-/// Extract parameter keys from an HCL map body. Each entry has the
-/// form `"key" = [...values...]`; we only care about the keys here.
-fn extract_param_keys(body: &str) -> Vec<String> {
-    let key_re = regex::Regex::new(r#""([^"]+)"\s*=\s*\["#).expect("static regex");
+/// Extract parameter keys from an HCL map body. Each entry has the form
+/// `"key" = []`. A list of values is refused: the values are not compared.
+fn extract_param_keys(name: &str, body: &str) -> VaultResult<Vec<String>> {
+    let key_re = regex::Regex::new(r#""([^"]+)"\s*=\s*\[([^\]]*)\]"#).expect("static regex");
     key_re
         .captures_iter(body)
-        .map(|c| c[1].to_string())
+        .map(|c| {
+            if c[2].trim().is_empty() {
+                Ok(c[1].to_string())
+            } else {
+                Err(VaultError::InvalidRequest(format!(
+                    "policy `{name}`: the values of the parameter `{}` cannot be limited",
+                    &c[1]
+                )))
+            }
+        })
         .collect()
 }
 

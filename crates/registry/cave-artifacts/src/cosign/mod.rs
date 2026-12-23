@@ -11,16 +11,12 @@
 //!    uncompressed point encoding.
 //!
 //! 2. **`ml-dsa-65`** (a.k.a. dual-sign) — composite container holding
-//!    both an Ed25519 signature (real) and an ML-DSA-65 signature
-//!    (fixture today, slot reserved for a real PQC backend). This
+//!    both an Ed25519 signature and an ML-DSA-65 signature. This
 //!    re-uses [`cave_certs::pqc`] verbatim so the workspace ships
 //!    exactly one PQC composite implementation.
 //!
-//!    The workspace currently lacks a wired `pqcrypto-mldsa` /
-//!    `oqs-rs` dependency — the ML-DSA half is a deterministic
-//!    SHA-256-derived 3309-byte payload (FIPS 204 size). Swapping the
-//!    fixture for a real signer is a contained change inside
-//!    `cave_certs::pqc::pqc_fixture` once the dep lands.
+//! The handle of a key ([`PublicKeyHandle`]) has its public half and is enough
+//! to check a signature.
 //!
 //! The signature container conforms to the Cosign "simple signing"
 //! payload structure (cite: sigstore/cosign#1070, RFC 9162 §4):
@@ -59,7 +55,7 @@ pub const MODULE_NAME: &str = "cosign";
 pub enum Alg {
     /// FIPS 186-5 ECDSA over NIST P-256, real signer/verifier.
     EcdsaP256,
-    /// ADR-015 hybrid: Ed25519 (real) + ML-DSA-65 (fixture today).
+    /// ADR-015 hybrid: Ed25519 + ML-DSA-65.
     /// Cite: draft-ietf-lamps-pq-composite-sigs §3 composite container.
     MlDsa65,
 }
@@ -151,10 +147,7 @@ impl KeyPair {
     }
 
     /// Public-key handle suitable for advertising. ECDSA returns the
-    /// SubjectPublicKeyInfo PEM. PQC returns a JSON envelope carrying
-    /// the Ed25519 verifying key (base64) plus the ML-DSA fixture seed
-    /// reference (the seed itself stays secret in real deployments —
-    /// here the test surface exposes it for round-trip verification).
+    /// SubjectPublicKeyInfo PEM, the hybrid its two public keys in base64.
     pub fn public_handle(&self) -> Result<PublicKeyHandle, CosignError> {
         match self {
             KeyPair::EcdsaP256 { id, signing } => {
@@ -172,7 +165,7 @@ impl KeyPair {
                 Ok(PublicKeyHandle::MlDsa65 {
                     id: id.clone(),
                     classical_b64: base64_std(classical_pub.as_bytes()),
-                    pqc_seed_b64: base64_std(&hybrid.pqc_key_seed),
+                    pqc_public_b64: base64_std(&hybrid.pqc_public_key()),
                     expected_pqc_len: MLDSA65_SIG_LEN,
                 })
             }
@@ -193,9 +186,8 @@ pub enum PublicKeyHandle {
         id: String,
         /// Base64 of the 32-byte Ed25519 public key.
         classical_b64: String,
-        /// Base64 of the 32-byte ML-DSA fixture seed (real PQC
-        /// deployments will not export this — see module docs).
-        pqc_seed_b64: String,
+        /// Base64 of the 1952-byte ML-DSA-65 public key.
+        pqc_public_b64: String,
         expected_pqc_len: usize,
     },
 }
@@ -305,7 +297,7 @@ pub fn verify(key: &PublicKeyHandle, payload: &[u8], sig: &Signature) -> Result<
             PublicKeyHandle::MlDsa65 {
                 id,
                 classical_b64,
-                pqc_seed_b64,
+                pqc_public_b64,
                 ..
             },
             Signature::MlDsa65 { composite_b64, .. },
@@ -317,13 +309,9 @@ pub fn verify(key: &PublicKeyHandle, payload: &[u8], sig: &Signature) -> Result<
                 .map_err(|_| CosignError::MalformedKey("classical pubkey != 32 bytes".into()))?;
             let classical_pub = VerifyingKey::from_bytes(&classical_arr)
                 .map_err(|e| CosignError::MalformedKey(with_reason(&e)))?;
-            let seed_bytes = base64_decode(pqc_seed_b64)?;
-            let seed_arr: [u8; 32] = seed_bytes
-                .as_slice()
-                .try_into()
-                .map_err(|_| CosignError::MalformedKey("pqc seed != 32 bytes".into()))?;
+            let pqc_public = base64_decode(pqc_public_b64)?;
             let composite = base64_decode(composite_b64)?;
-            cave_certs::pqc::verify_dual(&composite, payload, &classical_pub, &seed_arr, id)
+            cave_certs::pqc::verify_dual(&composite, payload, &classical_pub, &pqc_public, id)
                 .map_err(CosignError::PqcCompositeFailed)
         }
         _ => unreachable!("alg mismatch caught above"),

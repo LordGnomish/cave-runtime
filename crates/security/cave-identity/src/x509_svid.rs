@@ -5,78 +5,73 @@
 //
 //! X.509-SVID issuance + verification + rotation.
 
+use crate::certificate;
 use crate::error::{IdentityError, Result};
 use crate::keys;
 use crate::models::{Bundle, RegistrationEntry, X509Svid};
 use crate::server_ca::{ServerCa, X509Authority2};
 use crate::spiffe_id::parse_spiffe_id;
-use chrono::{Duration, Utc};
+use chrono::{Duration, SubsecRound, Utc};
 use sha2::{Digest, Sha256};
 
-/// Issue an X.509-SVID for an entry.
-///
-/// Produces a placeholder DER (`SHA-256(spiffe_id||serial)`) — sufficient
-/// for the JWKS publication path + the verifier round-trip used by the
-/// integration tests. Real cert minting plugs into [`cave_pki`] via
-/// `ServerCa::sign_x509`, which is intentionally out of scope (see
-/// [[scope_cuts]] crypto-backend). The private key is a new P-256 key; the
-/// placeholder does not say which one.
+/// Clocks of others may be behind by this.
+const EARLIER: Duration = Duration::seconds(10);
+
+/// Issue an X.509-SVID for an entry: a new P-256 key, and a certificate for the
+/// SPIFFE ID, signed by the current intermediate and good for no longer than it.
 pub fn issue(ca: &ServerCa, entry: &RegistrationEntry) -> Result<X509Svid> {
     parse_spiffe_id(entry.spiffe_id.as_str())?;
     let int = ca.current_intermediate()?;
-    let serial = format!("{}-{}", entry.id, Utc::now().timestamp_micros());
-    let mut h = Sha256::new();
-    h.update(entry.spiffe_id.as_str().as_bytes());
-    h.update(b":");
-    h.update(serial.as_bytes());
-    h.update(b":");
-    h.update(&int.cert_der);
-    let leaf_der = h.finalize().to_vec();
     let ttl_seconds = if entry.x509_svid_ttl_seconds == 0 {
         3600
     } else {
         entry.x509_svid_ttl_seconds
     };
+    let now = Utc::now();
+    let end = (now + Duration::seconds(ttl_seconds as i64)).min(int.key.not_after);
+    // A certificate has whole seconds.
+    let end = end.trunc_subsecs(0);
+    if end <= now {
+        return Err(IdentityError::SvidIssuanceFailed(
+            "the intermediate has ended".into(),
+        ));
+    }
+    let start = (now - EARLIER).max(int.key.not_before);
+    let private_key_der = keys::generate()?;
+    let id = entry.spiffe_id.as_str();
     Ok(X509Svid {
         spiffe_id: entry.spiffe_id.clone(),
-        leaf_der,
-        intermediates_der: vec![int.cert_der.clone()],
-        private_key_der: keys::generate()?,
+        leaf_der: certificate::leaf(id, &private_key_der, &int, start, end)?,
+        intermediates_der: vec![int.cert_der],
+        private_key_der,
         hint: entry.hint.clone(),
-        expires_at: Utc::now() + Duration::seconds(ttl_seconds as i64),
+        expires_at: end,
     })
 }
 
-/// Verify an X.509-SVID against a trust bundle by recomputing the chain
-/// hash. Real verification would walk the X.509 chain + validate not-before,
-/// not-after, and the issuer signature.
+/// Verify an X.509-SVID against a trust bundle: the certificate is one of a
+/// workload and for the SPIFFE ID of the SVID, of the trust domain of the
+/// bundle, and every signature from it up to an authority of the bundle is
+/// good, as is the time of every certificate.
+///
+/// A tainted authority still counts: it is about to be replaced, and callers
+/// see it in the bundle.
 pub fn verify(svid: &X509Svid, bundle: &Bundle) -> Result<()> {
     if Utc::now() >= svid.expires_at {
         return Err(IdentityError::SvidVerificationFailed("expired".into()));
     }
-    if svid.intermediates_der.is_empty() {
-        return Err(IdentityError::SvidVerificationFailed(
-            "no intermediates".into(),
-        ));
-    }
-    if bundle.x509_authorities.is_empty() {
-        return Err(IdentityError::SvidVerificationFailed("empty bundle".into()));
-    }
-    // Check that some bundle authority "chains" — placeholder: at least one
-    // bundle authority appears as an intermediate or is bit-identical to
-    // an intermediate's first 16 bytes (Sha-256 prefix similarity).
-    let chain_ok = svid
-        .intermediates_der
+    let authorities: Vec<&[u8]> = bundle
+        .x509_authorities
         .iter()
-        .any(|i| bundle.x509_authorities.iter().any(|a| a.asn1_der == *i));
-    // Tainted authorities should still chain but mark the SVID as pending
-    // rotation; we accept here and let callers warn.
-    if !chain_ok {
-        return Err(IdentityError::SvidVerificationFailed(
-            "no matching authority".into(),
-        ));
-    }
-    Ok(())
+        .map(|authority| authority.asn1_der.as_slice())
+        .collect();
+    certificate::verify(
+        &bundle.trust_domain,
+        svid.spiffe_id.as_str(),
+        &svid.leaf_der,
+        &svid.intermediates_der,
+        &authorities,
+    )
 }
 
 /// Returns `true` when the SVID has crossed the SPIRE rotation threshold
@@ -145,9 +140,7 @@ mod tests {
     #[test]
     fn verify_accepts_own_chain() {
         let ca = fresh_ca();
-        // The bundle the verifier sees should hold the intermediate, not the
-        // root, since `intermediates_der` is hashed-not-real. Build one that
-        // matches `current_intermediate`.
+        // A bundle may name the intermediate itself as an authority.
         let int = ca.current_intermediate().unwrap();
         let bundle = Bundle {
             trust_domain: TrustDomain::new("example.org"),

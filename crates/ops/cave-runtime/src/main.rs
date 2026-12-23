@@ -14,6 +14,7 @@ use axum::{
 use cave_auth::local_token::{self, LocalToken};
 use cave_auth::signing_key::{self, SigningKey};
 use cave_core::config::ServerConfig;
+use cave_core::temporary_folder::{self, TemporaryFolder};
 use clap::{Parser, Subcommand};
 use cluster_runtime::ClusterRuntime;
 use futures::future::join_all;
@@ -141,14 +142,30 @@ async fn main() -> anyhow::Result<()> {
     signing_key::install(signing_key.clone());
 
     let settings = front_door::Settings::from_environment(signing_key.clone())?;
-    let app = modules(&signing_key, cli.data_dir.as_deref(), settings).await;
-    serve(cli, app, signing_key, data_dir, dev_mode).await
+    // Before the modules, because they need room there too.
+    let files = temporary_files(&std::env::temp_dir())?;
+    let data_folder = cli.data_dir.as_deref();
+    let app = modules(&signing_key, data_folder, files.path(), settings).await;
+    serve(cli, app, signing_key, data_dir, dev_mode, files).await
+}
+
+/// A folder in `parent` for the files that this server has while it runs. What
+/// servers that were killed have left there is removed first.
+fn temporary_files(parent: &std::path::Path) -> anyhow::Result<TemporaryFolder> {
+    const NAME: &str = "cave-runtime";
+    let place = parent.display();
+    if let Err(e) = temporary_folder::remove_abandoned(parent, NAME) {
+        tracing::warn!(folder = %place, error = %e, "files of an earlier server stay behind");
+    }
+    TemporaryFolder::new(parent, NAME)
+        .with_context(|| format!("no folder for temporary files in {place} (TMPDIR names another)"))
 }
 
 /// Every module the server has, behind the front door.
 async fn modules(
     signing_key: &SigningKey,
     data_dir: Option<&std::path::Path>,
+    temporary_files: &std::path::Path,
     front_door: front_door::Settings,
 ) -> Router {
     // Phase 1 states
@@ -250,7 +267,8 @@ async fn modules(
     let rollouts_state = Arc::new(cave_rollouts::RolloutsState::default());
 
     // Assets
-    let artifacts_state = Arc::new(cave_artifacts::ArtifactsState::default());
+    let artifacts_state = cave_artifacts::ArtifactsState::in_folder(temporary_files.to_owned());
+    let artifacts_state = Arc::new(artifacts_state);
 
     // Governance
     let tracker_state = Arc::new(cave_tracker::TrackerState::default());
@@ -471,6 +489,7 @@ async fn serve(
     signing_key: SigningKey,
     data_dir: Option<std::path::PathBuf>,
     dev_mode: bool,
+    temporary_files: TemporaryFolder,
 ) -> anyhow::Result<()> {
     // If the data dir is one of a cluster, the ports of the cluster open:
     // 2379 for etcd and 6443 for the apiserver, with TLS. One that cannot open
@@ -553,6 +572,10 @@ async fn serve(
         if let Err(e) = cluster.shutdown_persist().await {
             tracing::warn!(error = %e, "the snapshots are not written");
         }
+    }
+    // Nothing is dropped when a signal ends the process.
+    if let Err(e) = temporary_files.remove() {
+        tracing::warn!(error = %e, "temporary files stay behind");
     }
     match ended {
         Ok(signal) => {

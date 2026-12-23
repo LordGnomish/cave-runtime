@@ -202,8 +202,9 @@ async fn get_trace(
         Err(e) => return (StatusCode::BAD_REQUEST, format!("{}", e)).into_response(),
     };
 
+    let tenant_id = tenant_from_headers(&headers);
     let engine = QueryEngine::new(state.store.clone());
-    match engine.get_trace(trace_id).await {
+    match engine.get_trace(&tenant_id, trace_id).await {
         Ok(trace) => Json(serde_json::json!({
             "trace": trace_to_tempo(&trace)
         }))

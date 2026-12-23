@@ -7,6 +7,20 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The S3 side asks who may do what before every handler. A request is signed
+  with AWS signature version 4, in the header or in the URL, has a URL that
+  `/s3/presign` gave out, or was let in by the server in front. Everybody else
+  gets objects and lists only where the policy of the bucket allows it to `*`,
+  and 403 otherwise.
+- An S3 client uses the endpoint `…/s3` with path-style addresses, the access
+  key id `cave-access-key` and the value of `CAVE_STORE_SECRET` as its secret
+  access key. Without that variable the key is made at the start and only the
+  server knows it. Bodies in signed pieces (`aws-chunked`) are read.
+- A URL of `/s3/presign` needs all of its `X-Cave-` parameters and takes no
+  others, for GET, HEAD, PUT and DELETE alike. It is given out for these
+  methods and for at most 7 days.
+- Bucket policies: a statement with a `Condition` allows nothing, and one with
+  a field that is not known, such as `NotAction`, is refused with 400.
 - Presigned URLs are signed with the value of `CAVE_STORE_SECRET`, which has
   at least 32 bytes: with a shorter one the server does not start, and the
   message names the variable. Without it a store in memory, which is what

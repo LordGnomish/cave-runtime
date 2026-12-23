@@ -8,6 +8,9 @@
 //!   what a page of the server may do.
 //! - [`registry`] is the way in for `docker` and the like.
 //!
+//! A request to the store (`/s3`) can be signed for the store instead of having
+//! a token; the store then looks at the signature.
+//!
 //! What a handler gets has the `JwtClaims` of whoever asks in its
 //! extensions, if there is anybody.
 
@@ -30,6 +33,8 @@ use cave_auth::access::{Access, bound_to};
 use cave_auth::jwt_middleware::{read_token, token_of};
 use cave_auth::signing_key::SigningKey;
 use cave_auth::webhook_signature;
+use cave_store::s3::Admitted;
+use cave_store::s3::access::is_signed;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -106,6 +111,11 @@ async fn let_in(
     if registry::is_part(route) {
         return registry::enter(settings, request, next).await;
     }
+    // The store checks what is signed for it, and refuses the rest.
+    let is_store = route == "/s3" || route.starts_with("/s3/");
+    if is_store && is_signed(request.headers(), request.uri()) {
+        return next.run(request).await;
+    }
     if WEBHOOKS.contains(&route) && webhook_signature::is_there(request.headers()) {
         return webhook(settings, request, next).await;
     }
@@ -134,6 +144,9 @@ async fn let_in(
             request.headers_mut().insert(TENANT, tenant);
         }
         request.extensions_mut().insert(claims);
+    }
+    if is_store {
+        request.extensions_mut().insert(Admitted);
     }
     next.run(request).await
 }
