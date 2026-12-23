@@ -11,15 +11,20 @@
 //! `api/v3rpc/rpctypes/error.go`, and `runtime/errors.go` of grpc-gateway v2.
 
 use crate::b64;
-use crate::routes::{create_router, decisions, Rule};
+use crate::raft_bridge::test_doubles::RecordingBridge;
+use crate::routes::{create_router, create_router_with_bridge, decisions, Rule};
 use crate::store::KvStore;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use proptest::prelude::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashSet};
+use std::pin::Pin;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
 use tokio_stream::StreamExt;
 use tower::ServiceExt;
 
@@ -1476,5 +1481,584 @@ async fn every_route_has_a_decision_and_keeps_to_it() {
             _ => refused(call(&foo).await, DENIED),
         }
         passes(call(&root).await);
+    }
+}
+
+// ── Users without a password ──────────────────────────────────────────────
+
+/// `TestUserNoPasswordAdd` and `CheckPassword` in store.go: such a user is
+/// there, can have roles, and nobody signs in with a password as that user.
+#[tokio::test]
+async fn nobody_signs_in_as_a_user_without_a_password() {
+    let server = Server::guarded().await;
+    let root = server.root().await;
+    for (name, more) in [("x", json!({"password": ""})), ("y", json!({}))] {
+        let mut user = more;
+        user["name"] = json!(name);
+        user["options"] = json!({"no_password": true});
+        ok(server.admin(&root, "user/add", user).await);
+        // As in etcd, a password that is given later does not count either.
+        for password in ["", "p"] {
+            refused(server.sign_in(name, password).await, NOT_SIGNED_IN);
+            let change = json!({"name": name, "password": password});
+            ok(server.admin(&root, "user/changepw", change).await);
+            refused(server.sign_in(name, password).await, NOT_SIGNED_IN);
+        }
+    }
+    let server = restored(&server);
+    refused(server.sign_in("x", "").await, NOT_SIGNED_IN);
+    refused(server.sign_in("x", "p").await, NOT_SIGNED_IN);
+    // What the option says is the default, too.
+    let root = server.root().await;
+    let user = json!({"name": "z", "password": "p", "options": {"noPassword": false}});
+    ok(server.admin(&root, "user/add", user).await);
+    server.token("z", "p").await;
+}
+
+/// A hash instead of a password is not taken, and not dropped in silence: the
+/// user would have the empty password.
+#[tokio::test]
+async fn a_hashed_password_is_refused() {
+    let server = Server::guarded().await;
+    let root = server.root().await;
+    for (path, name) in [("user/add", "x"), ("user/changepw", "foo")] {
+        let body = json!({"name": name, "password": "", "hashedPassword": "aGFzaA=="});
+        let (status, _) = server.admin(&root, path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+    }
+    server.foo().await;
+}
+
+// ── Bytes as base-64 text ─────────────────────────────────────────────────
+
+/// Bytes are base-64 text in etcd's JSON. A permission in plain text would be
+/// for other keys than it says.
+#[tokio::test]
+async fn a_permission_is_written_in_base64() {
+    let server = Server::guarded().await;
+    let root = server.root().await;
+    for (key, end) in [
+        ("Keys", "Keyt!"),
+        ("key!", "a2V6"),
+        ("/data/", "/data0"),
+        ("key!", ""),
+    ] {
+        let mut perm = json!({"permType": "READ", "key": key});
+        if !end.is_empty() {
+            perm["range_end"] = json!(end);
+        }
+        let grant = json!({"name": "role-test", "perm": perm});
+        let (status, body) = server.admin(&root, "role/grant", grant).await;
+        assert_eq!((status.as_u16(), &body["code"]), (400, &json!(3)), "{key}");
+        let mut revoke = perm;
+        revoke["role"] = json!("role-test");
+        let (status, body) = server.admin(&root, "role/revoke", revoke).await;
+        assert_eq!((status.as_u16(), &body["code"]), (400, &json!(3)), "{key}");
+    }
+    let role = json!({"role": "role-test"});
+    let role = ok(server.admin(&root, "role/get", role).await);
+    assert_eq!(role["perm"], json!([]));
+}
+
+/// One request is read in one way: plain text throughout, or base-64.
+#[tokio::test]
+async fn a_request_is_not_read_half_as_base64_and_half_as_text() {
+    let server = Server::new();
+    let mixed = json!({"key": "Keys", "range_end": "Keyt!"});
+    let put = json!({"key": "Keys", "value": "plain text"});
+    for (path, body) in [
+        ("kv/range", mixed.clone()),
+        ("kv/deleterange", mixed.clone()),
+        ("watch", mixed.clone()),
+        ("kv/put", put.clone()),
+        (
+            "kv/txn",
+            json!({"compare": [{"key": "Keys", "value": "a text"}]}),
+        ),
+        ("kv/txn", json!({"success": [{"Range": mixed}]})),
+        (
+            "kv/txn",
+            json!({"compare": [{"key": "a key"}], "failure": [{"Txn": {"success": [{"Put": {"key": "Keys"}}]}}]}),
+        ),
+    ] {
+        let (status, body) = server.post(NOBODY, path, body).await;
+        assert_eq!((status.as_u16(), &body["code"]), (400, &json!(3)), "{path}");
+    }
+    assert_eq!(server.0.current_revision(), 1);
+    // An empty text is the same in both.
+    ok(server.post(NOBODY, "kv/put", json!({"key": "a key"})).await);
+    ok(server
+        .post(NOBODY, "kv/put", json!({"key": "a key", "value": "a text"}))
+        .await);
+    assert!(server.holds("a key"));
+}
+
+/// `key` and `range_end` as bytes.
+fn raw(key: &[u8], end: Option<&[u8]>) -> Value {
+    let mut keys = json!({ "key": b64::encode(key) });
+    if let Some(end) = end {
+        keys["range_end"] = json!(b64::encode(end));
+    }
+    keys
+}
+
+/// A range that begins where no text does begins with the first text behind
+/// that. Keys are text here, so one that is none cannot be named alone.
+#[tokio::test]
+async fn the_start_of_a_range_may_be_no_text() {
+    let server = Server::guarded().await;
+    let (root, foo) = (server.root().await, server.foo().await);
+    let all = ["п", "р", "\u{ff5e}", "\u{1f600}"];
+    for key in all {
+        ok(server.put(&root, key).await);
+    }
+    let count = |keys: Value| {
+        let (server, root) = (server.clone(), root.clone());
+        async move { ok(server.post(&root, "kv/range", keys).await)["count"].clone() }
+    };
+    assert_eq!(count(raw(&[0xfe], Some(b"\0"))).await, 0);
+    assert_eq!(count(raw(&[0xfe], Some(&[0xff]))).await, 0);
+    assert_eq!(count(raw(&[0xf0], Some(b"\0"))).await, 1);
+    assert_eq!(count(raw(&[0xd0], Some(&[0xd1]))).await, 1);
+    let delete = raw(&[0xfe], Some(b"\0"));
+    let done = ok(server.post(&root, "kv/deleterange", delete).await);
+    assert_eq!(done["deleted"], 0);
+
+    let grant = |keys: Value| {
+        let mut perm = keys;
+        perm["permType"] = json!("READ");
+        json!({"name": "role-test", "perm": perm})
+    };
+    for (key, end) in [(&[0xfe][..], Some(&[0xff][..])), (&[0xfe], None)] {
+        let answer = server.admin(&root, "role/grant", grant(raw(key, end)));
+        let (status, _) = answer.await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key:?}");
+    }
+    ok(server
+        .admin(&root, "role/grant", grant(raw(&[0xd0], Some(&[0xd1]))))
+        .await);
+    ok(server.get(&foo, "п", "").await);
+    for key in &all[1..] {
+        refused(server.get(&foo, key, "").await, DENIED);
+    }
+    let mut revoke = raw(&[0xd0], Some(&[0xd1]));
+    revoke["role"] = json!("role-test");
+    ok(server.admin(&root, "role/revoke", revoke).await);
+    refused(server.get(&foo, "п", "").await, DENIED);
+}
+
+// ── A request whose body comes later ──────────────────────────────────────
+
+/// The body of a request that says when the server asks for it.
+struct Later {
+    asked: Option<oneshot::Sender<()>>,
+    chunks: mpsc::Receiver<String>,
+}
+
+impl tokio_stream::Stream for Later {
+    type Item = Result<String, std::convert::Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Option<Self::Item>> {
+        if let Some(asked) = self.asked.take() {
+            let _ = asked.send(());
+        }
+        self.chunks.poll_recv(cx).map(|chunk| chunk.map(Ok))
+    }
+}
+
+/// A request that has been let in, and its body only after `meanwhile`.
+async fn in_two_parts(
+    server: &Server,
+    token: &str,
+    path: &str,
+    body: Value,
+    meanwhile: impl std::future::Future<Output = ()>,
+) -> Answer {
+    let (asked, wait) = oneshot::channel();
+    let (send, chunks) = mpsc::channel(1);
+    let asked = Some(asked);
+    let mut request =
+        Request::post(format!("/api/etcd/v3/{path}")).header("content-type", "application/json");
+    if token != NOBODY {
+        request = request.header("Authorization", token);
+    }
+    let request = request.body(Body::from_stream(Later { asked, chunks }));
+    let change = async {
+        wait.await.unwrap();
+        meanwhile.await;
+        send.send(body.to_string()).await.unwrap();
+        drop(send);
+    };
+    tokio::join!(server.request(request.unwrap()), change).0
+}
+
+/// Members are changed by whoever is root when it is done, not when the request
+/// began.
+#[tokio::test]
+async fn a_change_of_members_is_decided_when_it_is_done() {
+    let learner = json!({"peerURLs": ["http://192.0.2.1:2380"], "isLearner": true});
+    let requests = |id: &Value| {
+        [
+            ("cluster/member/add", learner.clone()),
+            ("cluster/member/remove", json!({"ID": id})),
+            (
+                "cluster/member/update",
+                json!({"ID": id, "peerURLs": ["http://192.0.2.9:2380"]}),
+            ),
+            ("cluster/member/promote", json!({"ID": id})),
+            (
+                "cluster/joint/enter",
+                json!({"adds": [learner], "removes": []}),
+            ),
+        ]
+    };
+    for i in 0..5 {
+        // The user is deleted.
+        let server = Server::guarded().await;
+        let root = server.root().await;
+        server.add_user(&root, "admin", "p", "of-admin").await;
+        let grant = json!({"user": "admin", "role": "root"});
+        ok(server.admin(&root, "user/grant", grant).await);
+        let admin = server.token("admin", "p").await;
+        let added = ok(server
+            .post(&root, "cluster/member/add", learner.clone())
+            .await);
+        let (path, body) = requests(&added["member"]["id"])[i].clone();
+        let members = || serde_json::to_value(server.0.member_list().members).unwrap();
+        let before = members();
+        let delete = async {
+            ok(server
+                .admin(&root, "user/delete", json!({"name": "admin"}))
+                .await);
+        };
+        let answer = in_two_parts(&server, &admin, path, body.clone(), delete).await;
+        refused(answer, BAD_TOKEN);
+        assert_eq!(members(), before, "{path}");
+        assert!(server.0.current_joint().is_none(), "{path}");
+
+        // Authentication is enabled.
+        ok(server.admin(&root, "disable", json!({})).await);
+        let enable = async {
+            ok(server.admin(NOBODY, "enable", json!({})).await);
+        };
+        let answer = in_two_parts(&server, NOBODY, path, body.clone(), enable).await;
+        refused(answer, USER_EMPTY);
+        assert_eq!(members(), before, "{path}");
+
+        // Nothing happens meanwhile.
+        let root = server.root().await;
+        ok(in_two_parts(&server, &root, path, body, async {}).await);
+    }
+}
+
+// ── What a watch is told ──────────────────────────────────────────────────
+
+/// The events of a stream until there are `n`, as type and key.
+async fn events(stream: &mut Events, n: usize) -> Vec<(String, String)> {
+    let mut seen = Vec::new();
+    while seen.len() < n {
+        let chunk = next(stream).await.expect("an event");
+        for line in chunk.lines().filter_map(|l| l.strip_prefix("data: ")) {
+            let event: Value = serde_json::from_str(line).unwrap();
+            let key: Vec<u8> = serde_json::from_value(event["kv"]["key"].clone()).unwrap();
+            let kind = event["event_type"].as_str().unwrap().to_string();
+            seen.push((kind, String::from_utf8(key).unwrap()));
+        }
+    }
+    seen
+}
+
+/// Keys that one request deletes have one revision and an event each.
+#[tokio::test]
+async fn a_watch_has_every_key_of_a_delete() {
+    let server = Server::new();
+    for key in ["k2", "k1", "k3"] {
+        ok(server.put(NOBODY, key).await);
+    }
+    let revision = server.0.current_revision();
+    let deleted = ok(server.delete(NOBODY, "k", "l").await);
+    assert_eq!(deleted["deleted"], 3);
+    let mut watch = keys("k", "l");
+    watch["start_revision"] = json!(revision + 1);
+    let made = ok(server.post(NOBODY, "watch", watch).await);
+    assert_eq!(made["events"].as_array().unwrap().len(), 3);
+    let query = format!("?watch_id={}", made["watch_id"]);
+    let mut stream = server.stream(NOBODY, &query).await.ok().unwrap();
+    let delete = |key: &str| ("Delete".to_string(), key.to_string());
+    let all = ["k1", "k2", "k3"].map(delete);
+    assert_eq!(events(&mut stream, 3).await, all);
+    // Each of them is gone then, and was there before.
+    for key in ["k1", "k2", "k3"] {
+        for (at, count) in [(revision, 1), (revision + 1, 0)] {
+            let mut range = keys(key, "");
+            range["revision"] = json!(at);
+            assert_eq!(
+                ok(server.post(NOBODY, "kv/range", range).await)["count"],
+                count
+            );
+        }
+    }
+}
+
+/// `ErrCompacted`: a watch that starts before what there still is says so.
+#[tokio::test]
+async fn a_watch_of_what_is_compacted_ends_with_the_error() {
+    const COMPACTED: &str = "etcdserver: mvcc: required revision has been compacted";
+    let server = Server::new();
+    let early = ok(server.post(NOBODY, "watch", keys("k", "l")).await);
+    for key in ["k1", "k2", "k3"] {
+        ok(server.put(NOBODY, key).await);
+    }
+    let revision = server.0.current_revision();
+    let compact = json!({ "revision": revision });
+    ok(server.post(NOBODY, "kv/compaction", compact).await);
+
+    let watch_from = |start: u64| {
+        let mut watch = keys("k", "l");
+        watch["start_revision"] = json!(start);
+        watch
+    };
+    let late = ok(server.post(NOBODY, "watch", watch_from(revision - 1)).await);
+    assert_eq!(
+        (&late["canceled"], &late["compact_revision"]),
+        (&json!(true), &json!(revision))
+    );
+    for id in [&early["watch_id"], &late["watch_id"]] {
+        let query = format!("?watch_id={id}");
+        let mut stream = server.stream(NOBODY, &query).await.ok().unwrap();
+        let last = next(&mut stream).await;
+        assert!(last
+            .as_ref()
+            .is_some_and(|event| { event.contains(&format!("\"compact_revision\":{revision}")) }));
+        is_canceled(last, COMPACTED);
+        assert_eq!(next(&mut stream).await, None);
+    }
+
+    // The revision itself is still there, as in etcd.
+    let made = ok(server.post(NOBODY, "watch", watch_from(revision)).await);
+    assert_eq!(made["events"].as_array().unwrap().len(), 1);
+    let mut old = keys("k", "l");
+    old["revision"] = json!(revision - 1);
+    refused(
+        server.post(NOBODY, "kv/range", old).await,
+        (400, 11, COMPACTED),
+    );
+    // What has not been written yet cannot be compacted, and the watches after
+    // it would have nothing to start with.
+    let future = json!({"revision": revision + 10});
+    refused(
+        server.post(NOBODY, "kv/compaction", future).await,
+        (
+            400,
+            11,
+            "etcdserver: mvcc: required revision is a future revision",
+        ),
+    );
+}
+
+// ── With a bridge ─────────────────────────────────────────────────────────
+
+impl Server {
+    /// Sends a request to a server that proposes its writes to `bridge`.
+    async fn bridged(
+        &self,
+        bridge: &Arc<RecordingBridge>,
+        token: &str,
+        path: &str,
+        body: Value,
+    ) -> Answer {
+        let app = create_router_with_bridge(self.0.clone(), Some(bridge.clone()));
+        let mut request = Request::post(format!("/api/etcd/v3/{path}"))
+            .header("content-type", "application/json");
+        if token != NOBODY {
+            request = request.header("Authorization", token);
+        }
+        let request = request.body(Body::from(body.to_string())).unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+}
+
+/// `ErrLeaseNotFound` in txn.go, before anything is proposed.
+#[tokio::test]
+async fn a_put_to_a_lease_that_is_not_there_is_not_proposed() {
+    let server = Server::new();
+    let bridge = Arc::new(RecordingBridge::leader());
+    let proposed = || bridge.propose_count.load(Ordering::Relaxed);
+    let put = |lease: i64| json!({"key": b("k"), "value": b("v"), "lease": lease});
+    refused(
+        server.bridged(&bridge, NOBODY, "kv/put", put(99)).await,
+        NO_LEASE,
+    );
+    assert_eq!(proposed(), 0);
+    let lease = server.lease(NOBODY).await;
+    ok(server.bridged(&bridge, NOBODY, "kv/put", put(lease)).await);
+    assert_eq!(proposed(), 1);
+}
+
+/// Users and roles are those of one node, so a cluster does not ask for them.
+#[tokio::test]
+async fn authentication_is_not_enabled_with_a_bridge() {
+    let server = Server::new();
+    server.add_user(NOBODY, "root", "root", "root").await;
+    let bridge = Arc::new(RecordingBridge::leader());
+    let enable = || server.bridged(&bridge, NOBODY, "auth/enable", json!({}));
+    assert_eq!(enable().await.0, StatusCode::BAD_REQUEST);
+    ok(server.put(NOBODY, "k").await);
+    ok(server.admin(NOBODY, "enable", json!({})).await);
+    refused(enable().await, USER_EMPTY);
+}
+
+// ── Sign-ins that wait ────────────────────────────────────────────────────
+
+/// Not more than some wait, and fewer of one name: the others get in.
+#[tokio::test]
+async fn sign_ins_do_not_wait_without_end() {
+    const TOO_MANY: Refusal = (429, 8, "etcdserver: too many requests");
+    let server = Server::guarded().await;
+    let hashing = server.0.auth.hashing.clone();
+    let all = hashing.available_permits() as u32;
+    let held = hashing.acquire_many(all).await.unwrap();
+    let sign_in = |name: String, password: &'static str| {
+        let server = server.clone();
+        tokio::spawn(async move { server.sign_in(&name, password).await })
+    };
+    let wrong: Vec<_> = (0..60).map(|_| sign_in("root".into(), "wrong")).collect();
+    let right = sign_in("foo".into(), "bar");
+    let others: Vec<_> = (0..500).map(|i| sign_in(format!("n{i}"), "p")).collect();
+    // Whoever is not let in is told so at once.
+    let refusals = async {
+        while wrong
+            .iter()
+            .chain(&others)
+            .filter(|t| t.is_finished())
+            .count()
+            < 60 + 500 - 128
+        {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), refusals)
+        .await
+        .expect("most are refused while nobody can sign in");
+    assert!(!right.is_finished());
+    drop(held);
+    ok(right.await.unwrap());
+    let mut waited = 0;
+    for task in wrong {
+        let answer = task.await.unwrap();
+        if answer.0 == StatusCode::TOO_MANY_REQUESTS {
+            refused(answer, TOO_MANY);
+        } else {
+            refused(answer, NOT_SIGNED_IN);
+            waited += 1;
+        }
+    }
+    assert!((1..=10).contains(&waited), "{waited} of one name waited");
+    for task in others {
+        task.await.unwrap();
+    }
+    // Places are free again.
+    server.root().await;
+}
+
+// ── Comparisons and leases ────────────────────────────────────────────────
+
+/// `applyCompare` in txn.go: a comparison may be for a range, and has to be so
+/// for every key in it.
+#[tokio::test]
+async fn a_comparison_may_be_for_a_range() {
+    let server = Server::guarded().await;
+    let (root, foo) = (server.root().await, server.foo().await);
+    for key in ["k1", "k2", "k2"] {
+        ok(server.put(&root, key).await);
+    }
+    let compare = |end: &str, what: Value| {
+        let mut compare = keys("k", end);
+        for (name, value) in what.as_object().unwrap() {
+            compare[name] = value.clone();
+        }
+        json!({ "compare": [compare] })
+    };
+    for (what, end, succeeds) in [
+        (
+            json!({"target": "Version", "result": "Greater", "version": 0}),
+            "l",
+            true,
+        ),
+        (
+            json!({"target": "Version", "result": "Equal", "version": 1}),
+            "l",
+            false,
+        ),
+        (
+            json!({"target": "Version", "result": "Equal", "version": 1}),
+            "k2",
+            true,
+        ),
+        (
+            json!({"target": "Version", "result": "Less", "version": 2}),
+            "\0",
+            false,
+        ),
+        (
+            json!({"target": "Value", "result": "Equal", "value": b("v")}),
+            "l",
+            true,
+        ),
+        (
+            json!({"target": "Value", "result": "Greater", "value": b("u")}),
+            "l",
+            true,
+        ),
+        (
+            json!({"target": "Value", "result": "Less", "value": b("u")}),
+            "l",
+            false,
+        ),
+        // Where there is no key, a comparison of the value fails in any case.
+        (
+            json!({"target": "Value", "result": "NotEqual", "value": b("u")}),
+            "k0",
+            false,
+        ),
+        (json!({"target": "Value", "result": "Equal"}), "k0", false),
+        (
+            json!({"target": "Version", "result": "Equal", "version": 0}),
+            "k0",
+            true,
+        ),
+    ] {
+        let answer = ok(server
+            .post(&root, "kv/txn", compare(end, what.clone()))
+            .await);
+        assert_eq!(answer["succeeded"], succeeds, "{what} up to {end:?}");
+    }
+    // It asks for the permission to read all of it.
+    ok(server.grant(&root, "role-test", "READ", "k", "k2").await);
+    let version = json!({"target": "Version"});
+    ok(server
+        .post(&foo, "kv/txn", compare("k2", version.clone()))
+        .await);
+    refused(
+        server.post(&foo, "kv/txn", compare("l", version)).await,
+        DENIED,
+    );
+}
+
+/// `minLeaseTTL` in lessor.go: a shorter lease gets the shortest there is.
+#[tokio::test]
+async fn a_lease_has_a_shortest_time() {
+    let server = Server::new();
+    for (ttl, granted) in [(i64::MIN, 2), (-1, 2), (0, 2), (1, 2), (2, 2), (3, 3)] {
+        let lease = ok(server
+            .post(NOBODY, "lease/grant", json!({ "TTL": ttl }))
+            .await);
+        assert_eq!(lease["TTL"], granted, "{ttl}");
+        let id = lease["ID"].as_i64().unwrap();
+        let left = ok(server.on_lease(NOBODY, "timetolive", id).await);
+        assert_eq!(left["granted_ttl"].as_i64(), Some(granted));
     }
 }

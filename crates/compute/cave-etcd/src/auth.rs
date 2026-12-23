@@ -215,7 +215,7 @@ pub(crate) struct AuthStore {
     /// The hash a password is compared with when there is no such user.
     nobody: OnceLock<String>,
     /// As many passwords are hashed at a time as there are processors.
-    hashing: Arc<Semaphore>,
+    pub(crate) hashing: Arc<Semaphore>,
 }
 
 impl AuthStore {
