@@ -40,6 +40,7 @@ EXPOSE 8080 9090
 # and not in the command, so that it stays when somebody gives another command,
 # and `-e CAVE_BIND=127.0.0.1` counts, for one that only its pod may reach.
 ENV CAVE_BIND=0.0.0.0
+
 # /health answers without a token. It is asked on the default port; a container
 # that is started with another --port needs a check of its own.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s \
