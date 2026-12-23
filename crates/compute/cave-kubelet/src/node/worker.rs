@@ -1217,3 +1217,23 @@ fn read_start(file: &std::path::Path, most: usize) -> std::io::Result<Vec<u8>> {
     file.take(most as u64).read_to_end(&mut content)?;
     Ok(content)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn work_that_goes_on_is_not_begun_again() {
+        let mut helpers = tokio::task::JoinSet::new();
+        let (go, waits) = std::sync::mpsc::channel::<()>();
+        let mut one = OneAtATime::default();
+        assert!(one.begin(|| helpers.spawn_blocking(move || waits.recv().unwrap_or(()))));
+        for _ in 0..3 {
+            assert!(!one.begin(|| helpers.spawn(async {})));
+        }
+        go.send(()).unwrap();
+        helpers.join_next().await;
+        assert!(one.begin(|| helpers.spawn(async {})));
+        assert_eq!(helpers.len(), 1);
+    }
+}

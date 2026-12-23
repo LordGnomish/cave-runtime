@@ -14,7 +14,8 @@ use cave_kubelet::node::clock::Clock;
 use cave_kubelet::node::compute::Limits;
 use cave_kubelet::node::images::{ImageLimits, ImageSource, KnownImage};
 use cave_kubelet::node::runtime::{
-    labels, CreateError, NetworkPod, Output, PodNetwork, Runtime, Sandbox, Seen, SeenPhase,
+    labels, CreateError, LookError, NetworkPod, Output, PodNetwork, Runtime, Sandbox, Seen,
+    SeenPhase,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
@@ -38,6 +39,14 @@ struct Inner {
     deaf: BTreeSet<String>,
     no_program: BTreeSet<String>,
     requests: Vec<ContainerRequest>,
+    /// How long it takes to make a container.
+    slow: Duration,
+    /// Nobody can be asked about a container.
+    mute: bool,
+    /// Commands cannot be run at all.
+    no_commands: bool,
+    /// Commands that never end.
+    endless: BTreeSet<String>,
 }
 
 pub struct Fake {
@@ -92,6 +101,46 @@ impl Fake {
         self.inner().no_program.insert(name.into());
     }
 
+    pub fn slow(&self, time: Duration) {
+        self.inner().slow = time;
+    }
+
+    pub fn mute(&self, mute: bool) {
+        self.inner().mute = mute;
+        self.changed.notify_waiters();
+    }
+
+    pub fn no_commands(&self, none: bool) {
+        self.inner().no_commands = none;
+    }
+
+    pub fn endless(&self, command: &str) {
+        self.inner().endless.insert(command.into());
+    }
+
+    /// The numbers of the containers `name` that are there.
+    pub fn attempts(&self, name: &str) -> Vec<u32> {
+        let inner = self.inner();
+        let all = inner.containers.values();
+        let all = all.filter(|seen| seen.labels[labels::CONTAINER] == name);
+        let mut all: Vec<u32> = all
+            .map(|seen| seen.labels[labels::ATTEMPT].parse().unwrap())
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// Somebody takes the running container `name` away.
+    pub fn take(&self, name: &str) {
+        let mut inner = self.inner();
+        inner.containers.retain(|_, seen| {
+            seen.labels[labels::CONTAINER] != name
+                || !matches!(seen.phase, SeenPhase::Running { .. })
+        });
+        drop(inner);
+        self.changed.notify_waiters();
+    }
+
     /// Containers, sandboxes and cgroups that are there.
     pub fn there(&self) -> (usize, usize, usize) {
         let inner = self.inner();
@@ -138,14 +187,26 @@ impl Fake {
         self.changed.notify_waiters();
     }
 
+    fn look(&self, id: Uuid) -> Result<Seen, LookError> {
+        let inner = self.inner();
+        if inner.mute {
+            return Err(LookError::Other("the engine does not answer".into()));
+        }
+        let found = inner.containers.get(&id).cloned();
+        found.ok_or_else(|| LookError::NotFound("there is no such container".into()))
+    }
+
     /// Wait until somebody ended the container, or removed it.
     async fn end_of(&self, id: Uuid) {
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            let seen = self.inner().containers.get(&id).cloned();
-            if seen.is_none_or(|seen| matches!(seen.phase, SeenPhase::Ended { .. })) {
+            let (seen, mute) = {
+                let inner = self.inner();
+                (inner.containers.get(&id).cloned(), inner.mute)
+            };
+            if mute || seen.is_none_or(|seen| matches!(seen.phase, SeenPhase::Ended { .. })) {
                 return;
             }
             changed.await;
@@ -193,8 +254,18 @@ impl Runtime for Fake {
         };
         let name = name_of(&seen);
         self.note(format!("create {name}"));
+        let slow = self.inner().slow;
+        if !slow.is_zero() {
+            tokio::time::sleep(slow).await;
+        }
         if self.inner().no_program.contains(&name) {
             return Err(CreateError::Program("executable file not found".into()));
+        }
+        if let Some(log) = &request.log_path {
+            // One that was full once.
+            std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+            std::fs::write(log, "").unwrap();
+            std::fs::write(format!("{}.1", log.display()), "").unwrap();
         }
         let mut inner = self.inner();
         inner.requests.push(request);
@@ -215,12 +286,12 @@ impl Runtime for Fake {
         Ok(())
     }
 
-    async fn state(&self, id: Uuid) -> Result<Seen, String> {
-        let found = self.inner().containers.get(&id).cloned();
-        found.ok_or_else(|| "there is no such container".into())
+    async fn state(&self, id: Uuid) -> Result<Seen, LookError> {
+        self.look(id)
     }
 
-    async fn wait(&self, id: Uuid) -> Result<Seen, String> {
+    async fn wait(&self, id: Uuid) -> Result<Seen, LookError> {
+        self.look(id)?;
         // The first who waits plays the life that was planned.
         let planned = {
             let mut inner = self.inner();
@@ -238,11 +309,11 @@ impl Runtime for Fake {
             }
         }
         self.end_of(id).await;
-        self.state(id).await
+        self.look(id)
     }
 
     async fn stop(&self, id: Uuid, grace: Duration) -> Result<(), String> {
-        let name = name_of(&self.state(id).await?);
+        let name = name_of(&self.look(id).map_err(|e| e.to_string())?);
         self.note(format!("stop {name} {}", grace.as_secs()));
         if self.inner().deaf.contains(&name) {
             tokio::time::sleep(grace).await;
@@ -265,6 +336,12 @@ impl Runtime for Fake {
     async fn exec(&self, _: Uuid, command: &[String]) -> Result<Output, String> {
         let command = command.join(" ");
         self.note(format!("exec {command}"));
+        if self.inner().no_commands {
+            return Err("there is no room for a new process".into());
+        }
+        if self.inner().endless.contains(&command) {
+            std::future::pending::<()>().await;
+        }
         Ok(Output {
             exit_code: self.inner().commands.get(&command).copied().unwrap_or(0),
             text: format!("{command} said so"),
@@ -323,6 +400,8 @@ pub struct FakeImages {
     pub endless: Mutex<BTreeSet<String>>,
     pub pulled: Mutex<Vec<String>>,
     pub credentials: Mutex<Vec<AuthScheme>>,
+    /// How many times images were to be removed.
+    pub cleaned: Mutex<u32>,
 }
 
 fn image(name: &str) -> OciImage {
@@ -373,6 +452,7 @@ impl ImageSource for FakeImages {
         _: u64,
         _: chrono::DateTime<chrono::Utc>,
     ) -> std::io::Result<Vec<OciImage>> {
+        *self.cleaned.lock().unwrap() += 1;
         Ok(vec![])
     }
 }
@@ -383,6 +463,8 @@ pub struct FakeNetwork {
     pub attached: Mutex<Vec<NetworkPod>>,
     /// How many times attaching still fails.
     pub failures: Mutex<u32>,
+    /// How many times detaching still fails.
+    pub stuck: Mutex<u32>,
 }
 
 #[async_trait]
@@ -407,6 +489,13 @@ impl PodNetwork for FakeNetwork {
     }
 
     async fn detach(&self, pod: &NetworkPod) -> Result<(), String> {
+        {
+            let mut stuck = self.stuck.lock().unwrap();
+            if *stuck > 0 {
+                *stuck -= 1;
+                return Err("the network does not answer".into());
+            }
+        }
         let mut attached = self.attached.lock().unwrap();
         attached.retain(|there| there.sandbox != pod.sandbox);
         Ok(())
