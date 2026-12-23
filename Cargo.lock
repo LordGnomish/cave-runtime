@@ -951,6 +951,7 @@ dependencies = [
  "cave-acme",
  "chrono",
  "ed25519-dalek",
+ "ml-dsa",
  "proptest",
  "rand 0.8.8",
  "rcgen",
@@ -1045,6 +1046,7 @@ dependencies = [
  "serde_yaml",
  "thiserror 2.0.21",
  "tokio",
+ "tower",
  "tracing",
  "uuid",
 ]
@@ -1615,6 +1617,7 @@ dependencies = [
  "jsonwebtoken",
  "proptest",
  "rand 0.8.8",
+ "rcgen",
  "regex",
  "ring",
  "serde",
@@ -1624,6 +1627,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
@@ -2721,6 +2725,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
+ "tower",
  "tracing",
  "uuid",
 ]
@@ -5439,22 +5444,6 @@ dependencies = [
  "shake",
  "signature 3.0.0",
  "zeroize",
-]
-
-[[package]]
-name = "ml-dsa"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "add6b9d92e496f16f4526d68ff29da1483aba4b119baeab8bed3b9e3544a6f3d"
-dependencies = [
- "const-oid 0.10.3",
- "crypto-common 0.2.2",
- "ctutils",
- "hybrid-array",
- "module-lattice",
- "pkcs8",
- "shake",
- "signature 3.0.0",
 ]
 
 [[package]]
