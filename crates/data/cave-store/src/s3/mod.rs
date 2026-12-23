@@ -9,6 +9,7 @@ pub mod notification;
 pub mod policy;
 pub mod presigned;
 pub mod routes;
+pub mod sigv4;
 pub mod store;
 pub mod types;
 pub mod xml;
