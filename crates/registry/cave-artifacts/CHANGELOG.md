@@ -22,6 +22,8 @@ the runtime hits `v1.0`.
     unsupported algorithm OID: 1.3.132.0.34" for a P-384 key); before, it
     gave the expected one. For a PEM text with another label it says
     `expecting "BEGIN PUBLIC KEY"`; before, `expecting "PUBLIC KEY"`.
+    For a structure with something in it that does not belong there it can
+    use other words, or give other numbers of octets.
 
 - Ed25519 library: `ed25519-dalek` 2.2.0 -> 3.0.0. What `cosign::sign` and
   `cosign::verify` sign, accept and refuse with an `ml-dsa-65` key is

@@ -531,6 +531,45 @@ fn other_texts_of_the_same_private_key_are_read_too() {
     }
 }
 
+/// `OneAsymmetricKey` (RFC 5958 section 2) can be extended: further fields may
+/// follow the key, its attributes and the public key. They are skipped,
+/// whatever their tag is and whatever the type of the element in them.
+#[test]
+fn a_further_field_behind_the_private_key_is_skipped() {
+    // The tag, the length and one element. A tag number above 30 takes a
+    // second octet (X.690 section 8.1.2.4).
+    let fields: [(&str, &[u8]); 5] = [
+        ("[2] with NULL", &[0xa2, 0x02, 0x05, 0x00]),
+        ("[31] with NULL", &[0xbf, 0x1f, 0x02, 0x05, 0x00]),
+        ("[2] with a RELATIVE-OID", &[0xa2, 0x03, 0x0d, 0x01, 0x41]),
+        ("[2] with a GeneralString", &[0xa2, 0x03, 0x1b, 0x01, 0x41]),
+        (
+            "[2] with an element of tag number 31",
+            &[0xa2, 0x04, 0x9f, 0x1f, 0x01, 0x41],
+        ),
+    ];
+    for curve in CURVES {
+        let named = named_curve(curve.oid);
+        let public = public_key_field(&point(curve));
+        let key = ec_private_key(1, &bytes(curve.private), &public);
+        let outer_public = outer_public_key_field(&point(curve));
+        let written = pem(PRIVATE, &private_der(curve));
+        for (tried, field) in fields {
+            for (version, behind) in [
+                (0, field.to_vec()),
+                (1, [&outer_public[..], field].concat()),
+            ] {
+                let tried = format!("{:?}, version {version}: {tried}", curve.curve);
+                let text = pem(PRIVATE, &private_key_info(version, &named, &key, &behind));
+                let key = EcdsaSigningKey::from_pkcs8_pem(&text, curve.curve);
+                assert_eq!(verdict(key.as_ref()), ACCEPTED, "{tried}");
+                let key = key.unwrap_or_else(|_| unreachable!("accepted"));
+                assert_eq!(key.to_pkcs8_pem().expect("a PEM text"), written, "{tried}");
+            }
+        }
+    }
+}
+
 #[test]
 fn another_text_around_a_private_key_is_refused() {
     let mut cases = Vec::new();
@@ -733,8 +772,9 @@ fn another_structure_than_the_one_of_a_private_key_is_refused() {
 
 /// The name of the curve stands in the `PrivateKeyInfo`. It may stand in the
 /// `ECPrivateKey` again, once, and then it is the same name. The attributes
-/// behind the key are a constructed field, and a further field holds one
-/// element.
+/// behind the key are a constructed field. A second one is a further field
+/// like any other: it stands behind the public key, if there is one, and
+/// holds one element.
 #[test]
 fn a_private_key_whose_fields_contradict_each_other_is_refused() {
     let mut cases = Vec::new();
@@ -748,11 +788,16 @@ fn a_private_key_whose_fields_contradict_each_other_is_refused() {
         primitive[0] = CONTEXT_0_PRIMITIVE;
         // The one attribute of the field, twice.
         let two = der(CONTEXT_0, &[&attributes[2..], &attributes[2..]].concat());
-        let read = |fields: &[u8], behind: &[u8]| {
+        // An OCTET STRING in the constructed form, which DER does not have
+        // (X.690 section 10.2).
+        let unknown = der(CONTEXT_0, &[0x24, 0x01, 0x00]);
+        let read_version = |version: u8, fields: &[u8], behind: &[u8]| {
             let key = ec_private_key(1, &private, fields);
-            let info = private_key_info(0, &named_curve(curve.oid), &key, behind);
+            let info = private_key_info(version, &named_curve(curve.oid), &key, behind);
             read_private(curve, &pem(PRIVATE, &info))
         };
+        let read = |fields: &[u8], behind: &[u8]| read_version(0, fields, behind);
+        let public_behind = outer_public_key_field(&point(curve));
         let another_curve = "PKCS#8 ASN.1 error: malformed ASN.1 DER value for OBJECT IDENTIFIER";
         for (tried, ended) in [
             ("the name of another curve", read(&other, &[])),
@@ -779,6 +824,21 @@ fn a_private_key_whose_fields_contradict_each_other_is_refused() {
                 "attributes, and a second such field with two elements",
                 read(&public, &[&attributes[..], &two].concat()),
                 "PKCS#8 ASN.1 error: trailing data at end of DER message: ",
+            ),
+            (
+                "attributes, and a second such field with an element DER does not have",
+                read(&public, &[&attributes[..], &unknown].concat()),
+                "PKCS#8 ASN.1 error: unknown/unsupported ASN.1 DER tag: 0x24 at DER byte ",
+            ),
+            (
+                "attributes twice in front of the public key",
+                read_version(
+                    1,
+                    &public,
+                    &[&attributes[..], &attributes, &public_behind].concat(),
+                ),
+                "PKCS#8 ASN.1 error: malformed ASN.1 DER value for \
+                 CONTEXT-SPECIFIC [1] (constructed) at DER byte ",
             ),
             (
                 "attributes that are not constructed",
