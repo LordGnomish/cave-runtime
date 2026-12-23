@@ -1,0 +1,65 @@
+name: Smoke
+
+# What docs/quickstart.md says, done with programs that were built here:
+#   1. scripts/quickstart_smoke.sh   — start the server, ask it, stop it.
+#   2. scripts/raft_3node_smoke.sh   — three nodes, and one of them goes away.
+#
+# It builds with the current stable Rust, as the page does. The jobs in ci.yml
+# that are pinned to 1.85 say something else: what our own code may use.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "docs/quickstart.md"
+      - "docs/parity/parity-index.json"
+      - "scripts/quickstart_smoke.sh"
+      - "scripts/raft_3node_smoke.sh"
+      - ".github/workflows/smoke.yml"
+  pull_request:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The first two are the ones of ci.yml: they are part of the name of its cache.
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+concurrency:
+  group: smoke-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  smoke:
+    name: Quickstart and three nodes
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The cache of "Check (stable)" in ci.yml, which alone writes it: it
+          # has the crates and what their build scripts have made.
+          shared-key: ci-stable
+          save-if: false
+      - name: Install protoc
+        # For the build script of etcd-client, as in ci.yml.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - name: Build the server and cavectl
+        run: cargo build --locked -p cave-runtime -p cavectl --bins
+        env:
+          # Debug information makes the build 15 GB and is not read here. Set
+          # for this step only: the cache above goes by such names as well.
+          CARGO_PROFILE_DEV_DEBUG: "0"
+      - name: The quickstart
+        run: scripts/quickstart_smoke.sh target/debug/cave-runtime target/debug/cavectl
+      - name: Three nodes
+        run: SKIP_BUILD=1 scripts/raft_3node_smoke.sh

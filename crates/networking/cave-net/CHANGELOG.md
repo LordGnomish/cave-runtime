@@ -7,6 +7,17 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `pod_network`: a network for the real pods of one node. `attach` gives a
+  network namespace an address of the pod range, a wire to a bridge, a way out
+  and ports of the node; `detach` takes them away; the addresses are kept in a
+  file over a restart, and what a crash left is removed at the next start. CNI
+  plugins are used when an operator has configured some. Linux only, not yet
+  called by the kubelet; see `docs/pod-network.md`.
+- The routes say what is so: `GET /api/net/pods` lists the pods of that network
+  (503 while it is not running), nobody gets an address over HTTP any more, and
+  `POST /api/net/check` says that policies are not enforced. The model of
+  policies looks at peers, ports, egress and every policy, and its addresses
+  are no longer given out twice.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

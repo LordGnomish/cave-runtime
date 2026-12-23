@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-/// Kubernetes plugin — service discovery from the Kubernetes API.
+/// Kubernetes plugin: the addresses of Services as they were at the start.
+///
+/// It lists the Services and Endpoints of the configured namespaces once, in
+/// `ready`, and does not watch them. It answers A, AAAA and CNAME questions
+/// about the names of Services; there is no SRV or PTR record, no name of an
+/// endpoint or a pod, and no negative answer. The names of a running cluster
+/// are those of [`crate::cluster`].
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
