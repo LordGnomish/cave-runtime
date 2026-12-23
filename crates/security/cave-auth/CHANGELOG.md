@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `private_file` is public, for other crates that write files with a secret, and
+  has `close`, which takes a file or a folder away from everybody but its owner.
 - `signing_key` is where the key of the HS256 tokens comes from, those of
   `auth_routes` and of the portal of cave-runtime: `current()` has the key that
   the program chose with `load` and `install`, or else the value of
