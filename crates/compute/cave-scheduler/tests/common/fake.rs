@@ -364,8 +364,9 @@ impl FakeServer {
             obj["metadata"]["namespace"].as_str().unwrap_or("default")
         } else {
             ""
-        };
-        self.insert(r, ns, obj)
+        }
+        .to_string();
+        self.insert(r, &ns, obj)
             .unwrap_or_else(|_| panic!("cannot create {resource}"))
     }
 
