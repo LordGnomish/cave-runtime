@@ -10,7 +10,7 @@
 use axum::{
     Router,
     body::Bytes,
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{Method, StatusCode, header},
     response::Response,
     routing::{any, get},
@@ -29,11 +29,15 @@ use crate::harbor::{
 
 // ── Router ────────────────────────────────────────────────────────────────────
 
+/// The longest body of a request, in bytes: 10 GiB.
+const LARGEST_LAYER: usize = 10 << 30;
+
 pub fn router(state: Arc<RegistryState>) -> Router {
     Router::new()
         .route("/v2/", get(version_check))
         .route("/v2/_catalog", get(catalog))
         .route("/v2/{*path}", any(dispatch))
+        .layer(DefaultBodyLimit::max(LARGEST_LAYER))
         .with_state(state)
 }
 
