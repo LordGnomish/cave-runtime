@@ -196,6 +196,20 @@ pub fn verify_checkpoint(images_dir: &Path) -> CriResult<()> {
     Ok(())
 }
 
+/// [`verify_checkpoint`], and that it is one of the container `id`.
+pub(crate) fn verify_for(images_dir: &Path, id: uuid::Uuid) -> CriResult<()> {
+    verify_checkpoint(images_dir)?;
+    let manifest = read_manifest(images_dir)?;
+    if manifest.container_id == id {
+        Ok(())
+    } else {
+        Err(CriError::Runtime(format!(
+            "the checkpoint of the container {} does not match {id}",
+            manifest.container_id
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

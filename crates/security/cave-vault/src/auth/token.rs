@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 use crate::VaultState;
+use crate::core::Capability;
 use crate::error::{VaultError, VaultResult};
 use crate::response::VaultResponse;
-use crate::token::CreateTokenParams;
+use crate::token::{CreateTokenParams, VaultToken};
 use axum::{
     Router,
     extract::{Extension, Json, State},
@@ -22,6 +23,48 @@ fn extract_token(headers: &HeaderMap) -> VaultResult<String> {
         .ok_or(VaultError::BadToken)
 }
 
+/// What `caller` may ask of a new token on `path`. Without `sudo` there it has the policies of `caller` or fewer, `caller` as its parent and
+/// an id of the server's choice; only a `root` token makes another one. The
+/// addresses that `caller` is bound to are those of the new token as well.
+async fn within_the_rights_of(
+    state: &VaultState,
+    caller: &VaultToken,
+    path: &str,
+    mut params: CreateTokenParams,
+) -> VaultResult<CreateTokenParams> {
+    if caller.num_uses > 0 {
+        return Err(VaultError::PermissionDenied);
+    }
+    let holds = |name: &str| caller.policies.iter().any(|held| held == name);
+    let has_sudo = {
+        let policies = state.policy_store.read().await;
+        policies.check(&caller.policies, path, &Capability::Sudo)
+    };
+    let asked = params.policies.as_deref().unwrap_or_default();
+    if !holds("root") && asked.iter().any(|name| name == "root") {
+        return Err(VaultError::PermissionDenied);
+    }
+    if !has_sudo {
+        let is_more = asked.iter().any(|name| !holds(name));
+        let is_special =
+            params.id.is_some() || params.no_parent == Some(true) || params.period.is_some();
+        if is_more || is_special {
+            return Err(VaultError::PermissionDenied);
+        }
+        if !holds("default") {
+            params.no_default_policy = Some(true);
+        }
+    }
+    if !caller.bound_cidrs.is_empty() {
+        match params.bound_cidrs {
+            Some(_) if !has_sudo => return Err(VaultError::PermissionDenied),
+            Some(_) => {}
+            None => params.bound_cidrs = Some(caller.bound_cidrs.clone()),
+        }
+    }
+    Ok(params)
+}
+
 pub async fn create_token(
     State(state): State<Arc<VaultState>>,
     headers: HeaderMap,
@@ -31,6 +74,7 @@ pub async fn create_token(
     let ts = state.token_store.read().await;
     let caller = ts.lookup(&token_str).ok_or(VaultError::BadToken)?.clone();
     drop(ts);
+    let params = within_the_rights_of(&state, &caller, "auth/token/create", params).await?;
 
     let mut ts = state.token_store.write().await;
     let new_token = ts.create(&params, Some(&caller))?;
@@ -43,11 +87,11 @@ pub async fn create_orphan_token(
     Json(mut params): Json<CreateTokenParams>,
 ) -> Result<VaultResponse, VaultError> {
     let token_str = extract_token(&headers)?;
-    {
-        let ts = state.token_store.read().await;
-        let _ = ts.lookup(&token_str).ok_or(VaultError::BadToken)?;
-    }
+    let ts = state.token_store.read().await;
+    let caller = ts.lookup(&token_str).ok_or(VaultError::BadToken)?.clone();
+    drop(ts);
     params.no_parent = Some(true);
+    let params = within_the_rights_of(&state, &caller, "auth/token/create-orphan", params).await?;
     let mut ts = state.token_store.write().await;
     let new_token = ts.create(&params, None)?;
     Ok(VaultResponse::new().with_auth(new_token.to_auth_info()))
@@ -100,7 +144,11 @@ pub async fn lookup_accessor(
     let token = ts
         .lookup_by_accessor(&accessor)
         .ok_or(VaultError::TokenNotFound)?;
-    Ok(VaultResponse::new().with_data(serde_json::to_value(token).unwrap_or_default()))
+    let mut shown = serde_json::to_value(token).unwrap_or_default();
+    // An accessor is there to speak of a token without having it.
+    shown["id"] = json!("");
+    shown["parent"] = json!(null);
+    Ok(VaultResponse::new().with_data(shown))
 }
 
 #[derive(Deserialize)]

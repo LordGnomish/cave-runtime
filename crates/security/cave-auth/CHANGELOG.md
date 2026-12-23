@@ -21,6 +21,8 @@ the runtime hits `v1.0`.
   signed in with, also when they are renewed.
 - `webhook_signature::can_be_good` says by the headers alone that a request is
   not good.
+- `access`: an empty `tenant_id`, one with blanks around it, and the reserved
+  names `anonymous`, `default` and `fake` count as no tenant.
 - `passwords` keeps passwords as Argon2id records (RFC 9106) with the
   parameters of OWASP, each with a salt of its own, and makes a record anew at
   a sign-in when the parameters have changed. `PasswordRecords` is the

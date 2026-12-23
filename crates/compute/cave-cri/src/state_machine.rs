@@ -5,12 +5,11 @@
 //! Legal transitions mirror containerd's task.go state model:
 //!
 //! ```text
-//! Created  -> Running  (start)
+//! Created  -> Running  (start, once: a container is not started again)
 //! Running  -> Paused   (pause)
 //! Running  -> Stopped  (stop / kill)
 //! Paused   -> Running  (unpause)
 //! Paused   -> Stopped  (stop / kill)
-//! Stopped  -> Running  (start restart)
 //! *        -> delete   (only if not Running)
 //! ```
 
@@ -42,7 +41,7 @@ fn status_name(s: &ContainerStatus) -> &'static str {
 }
 
 pub fn check_start(status: &ContainerStatus) -> CriResult<()> {
-    validate(status, "start", &["Created", "Stopped"])
+    validate(status, "start", &["Created"])
 }
 
 pub fn check_stop(status: &ContainerStatus) -> CriResult<()> {
@@ -97,6 +96,18 @@ pub fn check_processes(status: &ContainerStatus) -> CriResult<()> {
     validate(status, "list processes in", &["Running"])
 }
 
+pub fn check_stats(status: &ContainerStatus) -> CriResult<()> {
+    validate(status, "read the usage of a", &["Running", "Paused"])
+}
+
+pub fn check_update(status: &ContainerStatus) -> CriResult<()> {
+    validate(
+        status,
+        "change the limits of a",
+        &["Created", "Running", "Paused"],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,8 +120,8 @@ mod tests {
     }
 
     #[test]
-    fn start_from_stopped_ok() {
-        assert!(check_start(&ContainerStatus::Stopped).is_ok());
+    fn start_from_stopped_err() {
+        assert!(check_start(&ContainerStatus::Stopped).is_err());
     }
 
     #[test]

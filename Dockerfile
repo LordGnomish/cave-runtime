@@ -7,7 +7,7 @@
 # The Rust here is a current stable one, which the crates in Cargo.lock need.
 # `rust-version` in Cargo.toml is another thing: what our own code may use.
 
-FROM rust:1.97-alpine AS base
+FROM rust:1.100-alpine AS base
 # protoc for etcd-client; the rest for OpenSSL, which is linked into the program.
 RUN apk add --no-cache mimalloc2 musl-dev openssl-dev openssl-libs-static pkgconf protobuf-dev protoc
 WORKDIR /build
@@ -34,7 +34,7 @@ RUN find crates tools -name '*.rs' -exec touch {} + \
     && rm -rf target
 
 # Runtime image
-FROM alpine:3.24
+FROM alpine:3.25
 
 # The program runs as a user of its own. The user's home is the data folder,
 # the only place it may write to. The number is fixed: a folder of the host that

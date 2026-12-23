@@ -20,10 +20,6 @@ use source::{product_sources, take_out_tests, tokens};
 use std::fs;
 use std::path::Path;
 
-/// Crates that other branches are changing at the moment. The list goes when
-/// those are merged.
-const CHANGED_ELSEWHERE: &[&str] = &["cave-cri", "cave-etcd"];
-
 /// What has the shape of a fixed secret and is none: the end of the file, the
 /// finding, and why.
 const ALLOWED: &[(&str, &str, &str)] = &[
@@ -88,8 +84,7 @@ fn no_known_shape_of_a_fixed_secret_is_in_a_product_source() {
     for area in fs::read_dir(&crates).unwrap() {
         for one in fs::read_dir(area.unwrap().path()).unwrap() {
             let folder = one.unwrap().path();
-            let name = folder.file_name().unwrap().to_str().unwrap();
-            if CHANGED_ELSEWHERE.contains(&name) || !folder.join("src").is_dir() {
+            if !folder.join("src").is_dir() {
                 continue;
             }
             for (file, tokens) in product_sources(&folder.join("src")) {

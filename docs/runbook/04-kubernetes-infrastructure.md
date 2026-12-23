@@ -1088,6 +1088,45 @@ other way to take a certificate back. If the files cannot be closed, the cluster
 does not start. A folder from a volume that belongs to another user has to be
 given to the user of the program first.
 
+### After a restart
+
+A cluster has the last value of every key in etcd after a restart, after a
+`kill -9` as well: 2379 answers a change when it is on the disk. If it cannot be
+written there, the answer is a 500 that says so.
+
+| File | What is in it |
+|---|---|
+| `etcd/snapshot.bin` | every key, and the users and roles of etcd; written at every start, every minute and at the end |
+| `etcd/wal.log` | every change of a key. It grows, and nothing makes it shorter |
+| `apiserver/snapshot.json`, `apiserver/wal.log` | the same for the objects of the apiserver |
+
+An end by SIGTERM keeps everything. After a `kill -9` two things can be missing:
+the last objects of the apiserver, which answers before it writes, and what has
+changed in the users and roles of etcd since the last snapshot.
+
+A copy of these files is a backup, also one that is made while the cluster runs.
+
+A snapshot that cannot be read ends the start, and the message names the file.
+Put the one from a backup in its place, or move it away: the next start then
+takes every change from the log. Users and roles are in the snapshot alone.
+
+**Before an update, stop the server and make a copy of the data folder.** Up to
+this version a restart could bring an older value of a key back, or a key that
+was deleted. The first start of the new version goes through the whole log once,
+in its order, and the last values are there again. The same happens if somebody
+has gone back to an older version in between. One from before etcd had users and
+roles does not keep those.
+
+The log of an older version is not always whole, and that start does not notice
+it yet. Older values can then come back, and the snapshot that had the newer ones
+is written over:
+
+- after the disk was full, or the power has failed, while that version wrote;
+- after its log had a line with `WAL subscriber lagged - events lost`.
+
+In both cases the copy has the newer values, in `etcd/snapshot.bin`. The older
+version shows them when it is started with the copy.
+
 ### A cluster from before the ports asked for a certificate
 
 It goes on with its folder and its `admin.kubeconfig`; there is no new `init`.
@@ -1133,6 +1172,7 @@ As the Kubernetes ecosystem matures—particularly with features like Karpenter,
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
+| 2.3 | 2026-12-23 | Platform Team | §4.13: what is there after a restart and after an update |
 | 2.2 | 2026-12-23 | Platform Team | Added §4.13, a cluster of `cave-runtime` and who may use its ports |
 | 2.1 | 2026-03-08 | Platform Team | Added Talos v1.12 features, Karpenter integration, 24-month roadmap |
 | 2.0 | 2025-12-15 | Platform Team | Initial production release, Cilium CNI documentation |

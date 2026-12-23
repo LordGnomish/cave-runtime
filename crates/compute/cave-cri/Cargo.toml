@@ -14,16 +14,22 @@ tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
-nix = { version = "0.29", features = ["process", "mount", "sched", "signal", "hostname", "fs"] }
+nix = { version = "0.29", features = ["process", "mount", "sched", "signal", "hostname", "fs", "user", "resource"] }
 reqwest = { version = "0.12", features = ["json"] }
 sha2 = "0.10"
 flate2 = "1"
 tar = "0.4"
+xattr = "1"
+zstd = "0.13"
+rustix = { version = "1", features = ["fs", "net", "process"] }
 thiserror = "1"
 dashmap = "6"
 async-trait = "0.1"
+# An answer that is sent while it is made (`axum::body::Body::from_stream`).
+futures-util = { version = "0.3", default-features = false }
 
 [dev-dependencies]
+rustix = { version = "1", features = ["net"] }
 hex = "0.4"
 proptest = "1"
 tempfile = "3"

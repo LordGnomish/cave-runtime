@@ -9,6 +9,7 @@ mod defaults;
 mod files;
 mod nodes;
 mod peers;
+mod restarts;
 mod rights;
 mod tokens;
 mod who;

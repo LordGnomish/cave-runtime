@@ -260,6 +260,30 @@ pub struct Subscription {
     pub reason: Option<String>,
 }
 
+/// What a later answer shows of an entity: everything but its secret, which is
+/// in the answer that makes it.
+trait WithoutSecret {
+    fn without_secret(self) -> Self;
+}
+
+impl WithoutSecret for Application {
+    fn without_secret(mut self) -> Self {
+        self.client_secret = None;
+        self
+    }
+}
+
+impl WithoutSecret for Subscription {
+    fn without_secret(mut self) -> Self {
+        self.api_key = None;
+        self
+    }
+}
+
+fn without_secrets<T: WithoutSecret>(all: Vec<T>) -> Json<Vec<T>> {
+    Json(all.into_iter().map(T::without_secret).collect())
+}
+
 // ── Store ─────────────────────────────────────────────────────────────────────
 
 /// Gravitee store — separate from the Kong `GatewayStore`, indexed by id.
@@ -1023,7 +1047,7 @@ async fn create_application(
 }
 
 async fn list_applications(State(s): State<GraviteeRouterState>) -> Json<Vec<Application>> {
-    Json(s.grav.list_applications())
+    without_secrets(s.grav.list_applications())
 }
 
 async fn get_application(
@@ -1031,7 +1055,7 @@ async fn get_application(
     Path(id): Path<Uuid>,
 ) -> impl IntoResponse {
     match s.grav.get_application(&id) {
-        Some(a) => (StatusCode::OK, Json(a)).into_response(),
+        Some(a) => (StatusCode::OK, Json(a.without_secret())).into_response(),
         None => GraviteeError::ApplicationNotFound(id).into_response(),
     }
 }
@@ -1051,7 +1075,7 @@ async fn list_subs_for_app(
     State(s): State<GraviteeRouterState>,
     Path(app_id): Path<Uuid>,
 ) -> Json<Vec<Subscription>> {
-    Json(s.grav.list_subscriptions_for_application(&app_id))
+    without_secrets(s.grav.list_subscriptions_for_application(&app_id))
 }
 
 #[derive(Deserialize)]
@@ -1071,7 +1095,7 @@ async fn subscribe(
 }
 
 async fn list_subscriptions(State(s): State<GraviteeRouterState>) -> Json<Vec<Subscription>> {
-    Json(s.grav.list_subscriptions())
+    without_secrets(s.grav.list_subscriptions())
 }
 
 async fn get_subscription(
@@ -1079,7 +1103,7 @@ async fn get_subscription(
     Path(id): Path<Uuid>,
 ) -> impl IntoResponse {
     match s.grav.get_subscription(&id) {
-        Some(sub) => (StatusCode::OK, Json(sub)).into_response(),
+        Some(sub) => (StatusCode::OK, Json(sub.without_secret())).into_response(),
         None => GraviteeError::SubscriptionNotFound(id).into_response(),
     }
 }
@@ -1106,7 +1130,7 @@ async fn reject_subscription(
     Json(body): Json<RejectBody>,
 ) -> impl IntoResponse {
     match s.grav.reject_subscription(&id, body.reason) {
-        Ok(sub) => (StatusCode::OK, Json(sub)).into_response(),
+        Ok(sub) => (StatusCode::OK, Json(sub.without_secret())).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -1116,7 +1140,7 @@ async fn close_subscription(
     Path(id): Path<Uuid>,
 ) -> impl IntoResponse {
     match s.grav.close_subscription(&id) {
-        Ok(sub) => (StatusCode::OK, Json(sub)).into_response(),
+        Ok(sub) => (StatusCode::OK, Json(sub.without_secret())).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -1126,7 +1150,7 @@ async fn pause_subscription(
     Path(id): Path<Uuid>,
 ) -> impl IntoResponse {
     match s.grav.pause_subscription(&id) {
-        Ok(sub) => (StatusCode::OK, Json(sub)).into_response(),
+        Ok(sub) => (StatusCode::OK, Json(sub.without_secret())).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -1136,7 +1160,7 @@ async fn resume_subscription(
     Path(id): Path<Uuid>,
 ) -> impl IntoResponse {
     match s.grav.resume_subscription(&id) {
-        Ok(sub) => (StatusCode::OK, Json(sub)).into_response(),
+        Ok(sub) => (StatusCode::OK, Json(sub.without_secret())).into_response(),
         Err(e) => e.into_response(),
     }
 }

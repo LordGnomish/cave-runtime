@@ -2,9 +2,12 @@
 // Copyright 2026 Cave Runtime contributors
 //! Data models for the container runtime.
 
+use crate::content::digest::{Digest, DigestAlgorithm};
+use crate::error::{CriError, CriResult};
+use crate::manifest_list::Platform;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -45,7 +48,22 @@ pub struct Container {
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
+    /// What the first process returned, or 128 and the number of the signal
+    /// that ended it. `None` as long as the container has not ended, and if
+    /// nobody saw how it did; `message` says so then.
     pub exit_code: Option<i32>,
+    /// The signal that ended it.
+    #[serde(default)]
+    pub signal: Option<i32>,
+    /// Whether the kernel ended it for the memory it took.
+    #[serde(default)]
+    pub oom_killed: bool,
+    /// What there is to say about its state.
+    #[serde(default)]
+    pub message: Option<String>,
+    /// The pod sandbox it belongs to.
+    #[serde(default)]
+    pub sandbox_id: Option<Uuid>,
     pub rootfs_path: PathBuf,
     pub log_path: PathBuf,
     pub health: Option<HealthStatus>,
@@ -151,8 +169,14 @@ pub struct SelinuxLabel {
 /// OCI image metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OciImage {
+    /// The reference it was pulled by.
     pub reference: String,
+    /// The digest of the configuration, which is the id of the image.
     pub digest: String,
+    /// The digest of the manifest or index the reference led to: what
+    /// `name@digest` names, and Kubernetes shows as `imageID`.
+    #[serde(default)]
+    pub manifest_digest: Option<String>,
     pub layers: Vec<OciLayer>,
     pub config: ImageConfig,
     pub size_bytes: u64,
@@ -167,15 +191,95 @@ pub struct OciLayer {
     pub local_path: Option<PathBuf>,
 }
 
+/// What an image says about running it (image-spec, config.md).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ImageConfig {
     pub entrypoint: Vec<String>,
     pub cmd: Vec<String>,
     pub env: HashMap<String, String>,
     pub working_dir: Option<String>,
+    /// `user`, `uid`, `user:group`, `uid:gid` and so on; the names are those
+    /// of the `/etc/passwd` and `/etc/group` in the image.
     pub user: Option<String>,
     pub exposed_ports: Vec<String>,
     pub labels: HashMap<String, String>,
+    /// The signal that asks a container of this image to end, such as
+    /// `SIGQUIT` or `SIGRTMIN+3`. `SIGTERM` if there is none.
+    #[serde(default)]
+    pub stop_signal: Option<String>,
+    /// Folders the image wants a volume for.
+    #[serde(default)]
+    pub volumes: Vec<String>,
+    /// The digests of the unpacked layers, base first.
+    #[serde(default)]
+    pub diff_ids: Vec<String>,
+}
+
+impl ImageConfig {
+    /// Read the configuration blob of an image. Returns the platform it is
+    /// for as well.
+    pub fn from_blob(blob: &[u8]) -> CriResult<(Self, Platform)> {
+        let file: ConfigFile = serde_json::from_slice(blob)
+            .map_err(|e| CriError::Image(format!("the image configuration cannot be read: {e}")))?;
+        let run = file.config.unwrap_or_default();
+        let text = |value: Option<String>| value.filter(|v| !v.is_empty());
+        let config = Self {
+            entrypoint: run.entrypoint.unwrap_or_default(),
+            cmd: run.cmd.unwrap_or_default(),
+            env: run
+                .env
+                .unwrap_or_default()
+                .iter()
+                .map(|entry| entry.split_once('=').unwrap_or((entry, "")))
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            working_dir: text(run.working_dir),
+            user: text(run.user),
+            exposed_ports: run.exposed_ports.unwrap_or_default().into_keys().collect(),
+            labels: run.labels.unwrap_or_default(),
+            stop_signal: text(run.stop_signal),
+            volumes: run.volumes.unwrap_or_default().into_keys().collect(),
+            diff_ids: file.rootfs.diff_ids.unwrap_or_default(),
+        };
+        let platform = Platform {
+            architecture: file.architecture.unwrap_or_default(),
+            os: file.os.unwrap_or_default(),
+            variant: text(file.variant),
+            ..Default::default()
+        };
+        Ok((config, platform))
+    }
+}
+
+/// The configuration blob as it is written: the names are mixed, and what
+/// is not set can be missing, empty or `null`.
+#[derive(Deserialize)]
+struct ConfigFile {
+    architecture: Option<String>,
+    os: Option<String>,
+    variant: Option<String>,
+    config: Option<RunConfig>,
+    #[serde(default)]
+    rootfs: RootFs,
+}
+
+#[derive(Default, Deserialize)]
+struct RootFs {
+    diff_ids: Option<Vec<String>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct RunConfig {
+    user: Option<String>,
+    exposed_ports: Option<BTreeMap<String, serde_json::Value>>,
+    env: Option<Vec<String>>,
+    entrypoint: Option<Vec<String>>,
+    cmd: Option<Vec<String>>,
+    volumes: Option<BTreeMap<String, serde_json::Value>>,
+    working_dir: Option<String>,
+    labels: Option<HashMap<String, String>>,
+    stop_signal: Option<String>,
 }
 
 /// OCI manifest (Docker Registry HTTP API v2).
@@ -226,6 +330,49 @@ pub struct ImageReference {
 }
 
 impl ImageReference {
+    /// [`ImageReference::parse`] for a reference that comes from outside:
+    /// one that does not follow the grammar is refused.
+    ///
+    /// The grammar is the one of the distribution project
+    /// (`reference/reference.go`): `[host[:port]/]path[:tag][@digest]`. A
+    /// reference that passed has no part that means something else in a
+    /// URL or a path.
+    pub fn parse_checked(reference: &str) -> CriResult<Self> {
+        let refuse = |why: &str| {
+            Err(CriError::Image(format!(
+                "{:?} is not an image reference: {why}",
+                without_user(reference)
+            )))
+        };
+        if reference.matches('@').count() > 1 {
+            return refuse("more than one `@`");
+        }
+        let parsed = Self::parse(reference);
+        if parsed.registry.len() + 1 + parsed.repository.len() > 255 {
+            return refuse("the name is longer than 255 characters");
+        }
+        if !is_registry_host(&parsed.registry) {
+            return refuse("the registry has to be a host name or address with an optional port");
+        }
+        if !parsed.repository.split('/').all(is_path_component) {
+            return refuse(
+                "the parts of the name are lower-case letters and digits, \
+                 with single `.`, `_`, `__` or dashes between them",
+            );
+        }
+        if parsed.tag.as_deref().is_some_and(|tag| !is_tag(tag)) {
+            return refuse("the tag is malformed");
+        }
+        if let Some(digest) = &parsed.digest {
+            match Digest::parse(digest) {
+                Ok(d) if d.algorithm() != DigestAlgorithm::Sha384 => {}
+                Ok(_) => return refuse("the digest has to be a sha256 or sha512"),
+                Err(why) => return refuse(&why.to_string()),
+            }
+        }
+        Ok(parsed)
+    }
+
     pub fn parse(reference: &str) -> Self {
         let (ref_without_digest, digest) = if let Some(idx) = reference.find('@') {
             (&reference[..idx], Some(reference[idx + 1..].to_string()))
@@ -246,30 +393,16 @@ impl ImageReference {
             (ref_without_digest, None)
         };
 
-        let (registry, repository) = if ref_without_tag.contains('/') {
-            let first_slash = ref_without_tag.find('/').unwrap();
-            let maybe_registry = &ref_without_tag[..first_slash];
-            if maybe_registry.contains('.')
-                || maybe_registry.contains(':')
-                || maybe_registry == "localhost"
-            {
-                (
-                    maybe_registry.to_string(),
-                    ref_without_tag[first_slash + 1..].to_string(),
-                )
-            } else {
-                ("docker.io".to_string(), ref_without_tag.to_string())
-            }
-        } else {
-            (
-                "docker.io".to_string(),
-                format!("library/{}", ref_without_tag),
-            )
+        let (registry, name) = match ref_without_tag.split_once('/') {
+            Some((host, name)) if host.contains(['.', ':']) || host == "localhost" => (host, name),
+            _ => ("docker.io", ref_without_tag),
         };
-
+        // The official images of Docker Hub have no owner in their name, with
+        // and without the host (distribution `reference/normalize.go`).
+        let official = matches!(registry, "docker.io" | "index.docker.io") && !name.contains('/');
         Self {
-            registry,
-            repository,
+            registry: registry.to_string(),
+            repository: format!("{}{name}", if official { "library/" } else { "" }),
             tag,
             digest,
         }
@@ -285,6 +418,76 @@ impl ImageReference {
         }
         s
     }
+}
+
+/// `reference` for a message. In the address of a web page a user can stand
+/// before an `@`, with a password. Before the one of a digest stands a name.
+fn without_user(reference: &str) -> String {
+    let digest = reference
+        .rfind('@')
+        .filter(|at| {
+            let algorithm = reference[at + 1..].split(':').next();
+            matches!(algorithm, Some("sha256" | "sha384" | "sha512"))
+        })
+        .unwrap_or(reference.len());
+    match reference[..digest].rfind('@') {
+        Some(at) => format!("...{}", &reference[at..]),
+        None => reference.to_string(),
+    }
+}
+
+/// `host[:port]`, where the host is a name, an IPv4 address or an IPv6
+/// address in brackets.
+fn is_registry_host(registry: &str) -> bool {
+    let (host, port) = match registry.rsplit_once(':') {
+        // The colons of `[::1]` are no port separator.
+        Some((host, port)) if !port.ends_with(']') => (host, Some(port)),
+        _ => (registry, None),
+    };
+    let port_ok = port.is_none_or(|p| {
+        p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n != 0)
+    });
+    let host_ok = match host.strip_prefix('[') {
+        Some(v6) => v6
+            .strip_suffix(']')
+            .is_some_and(|v6| v6.parse::<std::net::Ipv6Addr>().is_ok()),
+        None => host.split('.').all(is_host_label),
+    };
+    port_ok && host_ok
+}
+
+/// One part of a host name: letters, digits, and dashes in between.
+pub(crate) fn is_host_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+}
+
+/// `[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*`
+fn is_path_component(component: &str) -> bool {
+    let is_word = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let bytes = component.as_bytes();
+    if !bytes.first().copied().is_some_and(is_word) || !bytes.last().copied().is_some_and(is_word) {
+        return false;
+    }
+    component
+        .split(|c: char| c.is_ascii() && is_word(c as u8))
+        .filter(|separator| !separator.is_empty())
+        .all(|separator| {
+            matches!(separator, "." | "_" | "__") || separator.bytes().all(|b| b == b'-')
+        })
+}
+
+/// `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`
+fn is_tag(tag: &str) -> bool {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    tag.len() <= 128
+        && tag.bytes().next().is_some_and(word)
+        && tag.bytes().all(|b| word(b) || b == b'.' || b == b'-')
 }
 
 /// Pod sandbox specification.
@@ -355,9 +558,11 @@ pub struct Sandbox {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContainerProcess {
     pub pid: u32,
+    /// The number of the user. Names are different in every container.
     pub user: String,
     pub command: String,
-    pub cpu_percent: f64,
+    /// `None` for a single look, which cannot tell.
+    pub cpu_percent: Option<f64>,
     pub memory_bytes: u64,
 }
 
@@ -384,8 +589,10 @@ pub struct ContainerStats {
     pub container_id: Uuid,
     pub timestamp: DateTime<Utc>,
     pub cgroup: CgroupStats,
-    pub cpu_percent: f64,
-    pub memory_percent: f64,
+    /// `None` for a single look, which cannot tell.
+    pub cpu_percent: Option<f64>,
+    /// How much of its limit it uses; `None` without a limit.
+    pub memory_percent: Option<f64>,
 }
 
 /// Snapshot kind.
@@ -519,9 +726,14 @@ pub struct ContainerUpdate {
 /// Result of exec-in-container.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecResult {
+    /// What the command returned, or 128 and the number of the signal that
+    /// ended it.
     pub exit_code: i32,
     pub stdout: String,
     pub stderr: String,
+    /// Whether there was more output than is kept.
+    #[serde(default)]
+    pub truncated: bool,
     pub duration_ms: u64,
 }
 
@@ -763,6 +975,152 @@ mod tests {
             digest: Some("sha256:abc".into()),
         };
         assert_eq!(r.full_reference(), "docker.io/library/nginx@sha256:abc");
+    }
+
+    /// distribution `reference/normalize.go`: on Docker Hub a name without
+    /// an owner is one of the official images, with and without the host.
+    #[test]
+    fn a_short_name_on_docker_hub_is_an_official_image() {
+        for (reference, name) in [
+            ("busybox", "docker.io/library/busybox"),
+            ("docker.io/busybox", "docker.io/library/busybox"),
+            ("docker.io/busybox:1.36", "docker.io/library/busybox:1.36"),
+            ("index.docker.io/busybox", "index.docker.io/library/busybox"),
+            ("docker.io/library/busybox", "docker.io/library/busybox"),
+            ("docker.io/example/busybox", "docker.io/example/busybox"),
+            // Every other registry has the names it has.
+            ("quay.io/busybox", "quay.io/busybox"),
+            ("localhost:5000/busybox", "localhost:5000/busybox"),
+        ] {
+            let parsed = ImageReference::parse_checked(reference).unwrap();
+            assert_eq!(parsed.full_reference(), name, "{reference}");
+        }
+        assert!(ImageReference::parse_checked("docker.io/").is_err());
+    }
+
+    // --- references from outside ---
+
+    #[test]
+    fn a_reference_that_follows_the_grammar_is_accepted() {
+        let hex = "0123456789abcdef".repeat(4);
+        for reference in [
+            "busybox",
+            "busybox:1.36",
+            "library/busybox",
+            "docker.io/library/busybox:latest",
+            "quay.io/prometheus/node-exporter:v1.8.2",
+            "ghcr.io/a/b_c/d--e/f.g:_tag.1-x",
+            "localhost/app",
+            "localhost:5000/app:v1",
+            "127.0.0.1:5000/app",
+            "[::1]:5000/app",
+            "REGISTRY.example.com/app",
+        ] {
+            let parsed = ImageReference::parse_checked(reference)
+                .unwrap_or_else(|e| panic!("{reference}: {e}"));
+            assert_eq!(parsed.digest, None);
+        }
+        let parsed =
+            ImageReference::parse_checked(&format!("quay.io/a/b:v1@sha256:{hex}")).unwrap();
+        assert_eq!(parsed.registry, "quay.io");
+        assert_eq!(parsed.repository, "a/b");
+        assert_eq!(parsed.tag.as_deref(), Some("v1"));
+        assert_eq!(parsed.digest, Some(format!("sha256:{hex}")));
+    }
+
+    #[test]
+    fn a_reference_that_breaks_the_grammar_is_refused() {
+        let long_tag = format!("a:{}", "t".repeat(129));
+        let long_name = format!("quay.io/{}", "n/".repeat(130) + "n");
+        for reference in [
+            "",
+            "Upper",
+            "a/B",
+            ".",
+            "..",
+            "a/..",
+            "../a",
+            "a//b",
+            "/a",
+            "a/",
+            "a:",
+            "a: b",
+            "a b",
+            "a\nb",
+            "a\0b",
+            "a?b",
+            "a#b",
+            "a%2fb",
+            "a\\b",
+            "-a",
+            "a-",
+            "a___b",
+            "a..b",
+            "a:.tag",
+            "a:-tag",
+            "a@b@c",
+            "a@sha256:",
+            "a@sha256:abc",
+            "a@md5:0123",
+            "registry.example.com:0/a",
+            "registry.example.com:65536/a",
+            "registry.example.com:x/a",
+            "registry..example.com/a",
+            "-registry.example.com/a",
+            "user@registry.example.com/a",
+            "https://registry.example.com/a",
+            "[::1/a",
+            "[nonsense]:5000/a",
+            long_tag.as_str(),
+            long_name.as_str(),
+        ] {
+            match ImageReference::parse_checked(reference) {
+                Err(crate::error::CriError::Image(why)) => {
+                    assert!(why.contains("not an image reference"), "{why}")
+                }
+                other => panic!("{reference:?} must be refused, got {other:?}"),
+            }
+        }
+    }
+
+    /// A reference is no address of a web page with a user in front of it. If
+    /// somebody writes one, it is not repeated.
+    #[test]
+    fn a_user_in_a_reference_is_not_repeated() {
+        let hex = "0123456789abcdef".repeat(4);
+        for (reference, shown) in [
+            (
+                "alice:word@registry.example.com/a",
+                "...@registry.example.com/a",
+            ),
+            (
+                "alice:word@registry.example.com:5000",
+                "...@registry.example.com:5000",
+            ),
+            (
+                "https://alice:word@registry.example.com/a",
+                "...@registry.example.com/a",
+            ),
+            (
+                &format!("alice:word@registry.example.com/a@sha256:{hex}"),
+                &format!("...@registry.example.com/a@sha256:{hex}"),
+            ),
+            (
+                "alice:wo@rd@registry.example.com/a",
+                "...@registry.example.com/a",
+            ),
+            // Nothing is hidden where nobody is named.
+            ("registry.example.com/A", "registry.example.com/A"),
+            ("a@sha256:abc", "a@sha256:abc"),
+        ] {
+            let why = ImageReference::parse_checked(reference)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                why.contains(&format!("{shown:?} is not an image reference")),
+                "{why}"
+            );
+        }
     }
 
     // --- Enum serialization round-trips ---
