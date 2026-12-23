@@ -745,7 +745,9 @@ fn full_capability_set() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{ContainerSpec, NetworkMode, ResourceLimits, RestartPolicy};
+    use crate::models::{
+        ContainerSpec, NetworkMode, ResourceLimits, RestartPolicy, SecurityContext,
+    };
 
     fn basic_spec() -> ContainerSpec {
         ContainerSpec {
@@ -1026,6 +1028,100 @@ mod tests {
     fn generate_readonly_paths_include_proc_sys() {
         let spec = generate(&basic_spec(), &PathBuf::from("/merged"), "abc123");
         assert!(spec.linux.readonly_paths.contains(&"/proc/sys".to_string()));
+    }
+
+    /// What tells about the computer and not about the container.
+    #[test]
+    fn what_shows_the_work_of_the_computer_is_masked() {
+        let cpus = tempfile::tempdir().unwrap();
+        for path in [
+            "cpu0/thermal_throttle",
+            "cpu1",
+            "cpu12/thermal_throttle",
+            "cpufreq",
+        ] {
+            std::fs::create_dir_all(cpus.path().join(path)).unwrap();
+        }
+        let masked = masked_paths(cpus.path());
+        for path in [
+            "/proc/interrupts",
+            "/proc/kcore",
+            "/proc/keys",
+            "/sys/firmware",
+        ] {
+            assert!(masked.contains(&path.to_string()), "{path}");
+        }
+        let throttle: Vec<&String> = masked.iter().filter(|p| p.contains("throttle")).collect();
+        let of = |cpu: &str| format!("{}/{cpu}/thermal_throttle", cpus.path().display());
+        assert_eq!(throttle, [&of("cpu0"), &of("cpu12")]);
+
+        let spec = generate(&basic_spec(), &PathBuf::from("/merged"), "abc123");
+        let here = masked_paths(std::path::Path::new("/sys/devices/system/cpu"));
+        assert_eq!(spec.linux.masked_paths, here);
+    }
+
+    /// The lines are masks in which every capability has the bit of its
+    /// number (capabilities(7), proc_pid_status(5)).
+    #[test]
+    fn the_capabilities_of_a_process_are_read() {
+        let status = |permitted: &str, bounding: &str| {
+            format!("Name:\tx\nCapInh:\t0\nCapPrm:\t{permitted}\nCapEff:\t0\nCapBnd:\t{bounding}\n")
+        };
+        let all = "000001ffffffffff";
+        assert_eq!(
+            capabilities_in(&status(all, all)).unwrap(),
+            full_capability_set()
+        );
+        // Without CAP_SYS_RESOURCE, which has the number 24.
+        let but_one = capabilities_in(&status(all, "000001fffeffffff")).unwrap();
+        assert_eq!(but_one.len(), 40);
+        assert!(!but_one.contains(&"CAP_SYS_RESOURCE".to_string()));
+        assert_eq!(capabilities_in(&status("1", all)).unwrap(), ["CAP_CHOWN"]);
+        assert_eq!(
+            capabilities_in(&status("10000200000", all)).unwrap(),
+            ["CAP_CHECKPOINT_RESTORE", "CAP_SYS_ADMIN"]
+        );
+        assert!(capabilities_in(&status("0", all)).unwrap().is_empty());
+        // One that is newer than this list has no name here.
+        assert_eq!(
+            capabilities_in(&status("ffffffffffffffff", all))
+                .unwrap()
+                .len(),
+            41
+        );
+        assert!(capabilities_in("Name:\tx\n").is_err());
+        assert!(capabilities_in(&status("no mask", all)).is_err());
+    }
+
+    /// "All" is all that there is to give. What is asked for by name is
+    /// passed on, so that the container says if it cannot have it.
+    #[test]
+    fn all_capabilities_are_those_this_program_has() {
+        let own = ["CAP_CHOWN", "CAP_KILL", "CAP_SYS_ADMIN"].map(String::from);
+        let with = |security: SecurityContext| {
+            let mut spec = generate(&basic_spec(), &PathBuf::from("/merged"), "abc123");
+            apply_security_context_with(&mut spec, &security, &own);
+            spec.process.capabilities
+        };
+        let privileged = with(SecurityContext {
+            privileged: true,
+            ..Default::default()
+        });
+        assert_eq!(privileged.bounding, own);
+        let names = |list: &[&str]| list.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        let all = with(SecurityContext {
+            capabilities_add: names(&["ALL", "SYS_TIME"]),
+            capabilities_drop: names(&["KILL"]),
+            ..Default::default()
+        });
+        assert_eq!(all.bounding, ["CAP_CHOWN", "CAP_SYS_ADMIN", "CAP_SYS_TIME"]);
+        assert_eq!(all.effective, all.bounding);
+        // The ordinary ones are the same for everybody.
+        let ordinary = with(SecurityContext::default());
+        assert_eq!(
+            ordinary.bounding,
+            OciCapabilities::default_container().bounding
+        );
     }
 
     // ── against `runc spec` ───────────────────────────────────────────────────

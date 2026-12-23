@@ -367,6 +367,38 @@ mod tests {
         assert_eq!(rules(&profile, "clone3").len(), 1);
     }
 
+    /// The address families that containerd and Docker both allow. The ones
+    /// between a virtual machine and its computer (`AF_VSOCK`, 40) and to
+    /// the cryptography of the kernel (`AF_ALG`, 38) are not among them.
+    #[test]
+    fn a_socket_has_one_of_the_ordinary_families() {
+        let profile = default_profile(&caps(&["CAP_NET_ADMIN", "CAP_NET_RAW"]));
+        let families = |name: &str| {
+            let rules = rules(&profile, name);
+            let values = rules.iter().map(|rule| {
+                assert_eq!(
+                    (rule.action.as_str(), rule.args.len()),
+                    ("SCMP_ACT_ALLOW", 1)
+                );
+                // The rules for one call are joined with "or", so each of
+                // them has to name what it allows.
+                let condition = &rule.args[0];
+                assert_eq!((condition.index, condition.op.as_str()), (0, "SCMP_CMP_EQ"));
+                condition.value
+            });
+            values.collect::<Vec<u64>>()
+        };
+        let sockets = families("socket");
+        // Unix, IPv4, IPv6, netlink, packets, CAN, TIPC, Bluetooth, XDP.
+        for family in [1, 2, 10, 16, 17, 29, 30, 31, 44] {
+            assert!(sockets.contains(&family), "{family}");
+        }
+        for family in [0, 3, 38, 40, 46, 255] {
+            assert!(!sockets.contains(&family), "{family}");
+        }
+        assert_eq!(families("socketpair"), [1, 30]);
+    }
+
     #[test]
     fn the_architectures_are_those_of_this_computer() {
         for (arch, first) in [

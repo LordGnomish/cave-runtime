@@ -247,6 +247,86 @@ async fn a_number_is_a_user_and_not_a_name() {
     assert_eq!(result.stdout, "1000\n2000\n");
 }
 
+/// The mask of the capabilities that this program can give: those it has and
+/// is allowed to have.
+fn own_capabilities() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let mask = |name: &str| {
+        let line = status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .unwrap();
+        u64::from_str_radix(line.trim(), 16).unwrap()
+    };
+    mask("CapPrm:") & mask("CapBnd:")
+}
+
+/// A privileged container has what cave-runtime has itself, the devices of
+/// the computer, and no filter. That is for its root: another user in it is
+/// another user.
+#[tokio::test]
+async fn a_privileged_container_has_the_rights_of_this_program() {
+    let name = "a_privileged_container_has_the_rights_of_this_program";
+    let Some(world) = World::new(name).await else {
+        return;
+    };
+    let image = world.shell().await;
+    let script = "grep -E '^(Cap(Inh|Prm|Eff|Bnd|Amb)|NoNewPrivs|Seccomp):' /proc/self/status \
+                  | tr -d '\\t'; [ -c /dev/kmsg ] && echo has the devices; \
+                  [ -s /proc/interrupts ] && echo sees the computer";
+    let own = format!("{:016x}", own_capabilities());
+    let none = "0".repeat(16);
+
+    let mut request = world.request(script);
+    request.security.privileged = true;
+    let lines = world.output(request.clone(), &image).await;
+    let expected = |has: &str| {
+        let mut lines = vec![
+            format!("CapInh:{none}"),
+            format!("CapPrm:{has}"),
+            format!("CapEff:{has}"),
+            format!("CapBnd:{own}"),
+            format!("CapAmb:{none}"),
+        ];
+        lines.extend(["NoNewPrivs:0", "Seccomp:0"].map(String::from));
+        lines.extend(["has the devices", "sees the computer"].map(String::from));
+        lines
+    };
+    assert_eq!(lines, expected(&own));
+
+    request.security.run_as_user = Some(1000);
+    let lines = world.output(request, &image).await;
+    assert_eq!(lines, expected(&none));
+}
+
+/// `ALL` is all that cave-runtime has, and nothing else of a privileged
+/// container.
+#[tokio::test]
+async fn all_capabilities_can_be_added() {
+    let Some(world) = World::new("all_capabilities_can_be_added").await else {
+        return;
+    };
+    let image = world.shell().await;
+    let mut request = world.request(
+        "grep -E '^(CapEff|Seccomp):' /proc/self/status | tr -d '\\t'; \
+         [ -c /dev/kmsg ] || echo no devices; \
+         [ -s /proc/interrupts ] || echo does not see the computer",
+    );
+    request.security.capabilities_add = vec!["ALL".into()];
+    let lines = world.output(request.clone(), &image).await;
+    assert_eq!(lines[0], format!("CapEff:{:016x}", own_capabilities()));
+    assert_eq!(
+        lines[1..],
+        ["Seccomp:2", "no devices", "does not see the computer"]
+    );
+
+    // One by one they are all that is asked for.
+    request.security.capabilities_drop = vec!["ALL".into()];
+    request.security.capabilities_add = vec!["KILL".into()];
+    let lines = world.output(request, &image).await;
+    assert_eq!(lines[0], "CapEff:0000000000000020");
+}
+
 /// Names are looked up in files of the image. What is no ordinary file there
 /// is not even opened, because opening a device can do something.
 #[tokio::test]
@@ -354,7 +434,27 @@ async fn a_rust_program_runs_with_the_default_profile() {
 }
 
 async fn inside() {
+    use rustix::io::Errno;
+    use rustix::net::{socket, socketpair, AddressFamily, SocketFlags, SocketType};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // Sockets of the ordinary families, and none to the computer around a
+    // virtual machine or to the cryptography of the kernel.
+    let refused = |family: u16| {
+        let family = AddressFamily::from_raw(family);
+        socket(family, SocketType::SEQPACKET, None).err() == Some(Errno::PERM)
+    };
+    let families: Vec<u16> = (1..46).filter(|family| refused(*family)).collect();
+    assert_eq!(
+        families,
+        [3, 4, 5, 6, 11, 12, 19, 20, 23, 25, 34, 37, 38, 40]
+    );
+    let pair = |family| {
+        let flags = SocketFlags::empty();
+        socketpair(family, SocketType::STREAM, flags, None).map(drop)
+    };
+    assert_eq!(pair(AddressFamily::UNIX), Ok(()));
+    assert_eq!(pair(AddressFamily::VSOCK), Err(Errno::PERM));
+
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
