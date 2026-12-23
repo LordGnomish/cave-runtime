@@ -1,5 +1,199 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+//! Which user and groups a container runs as.
+//!
+//! A pod gives numbers, an image gives a name or number for the user and,
+//! after a colon, for the group. Names are looked up in the `/etc/passwd`
+//! and `/etc/group` of the image. These files, and every link on the way to
+//! them, are made by whoever made the image, so they are opened with the
+//! root file system as the top: no link leads out of it.
+
+use crate::error::{CriError, CriResult};
+use crate::models::SecurityContext;
+use crate::oci_spec::OciUser;
+use std::path::Path;
+
+/// `/etc/passwd` and `/etc/group` are read up to this size.
+const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
+struct User {
+    name: String,
+    uid: u32,
+    gid: u32,
+}
+
+struct Group {
+    name: String,
+    gid: u32,
+    members: Vec<String>,
+}
+
+/// The user and groups for a container with the root file system `rootfs`.
+///
+/// `user` is what the container or its image says, `security` what the pod
+/// says, which counts more. The groups that `/etc/group` lists the user in
+/// are added, as are the supplemental groups of the pod. A number that is
+/// not in the files stands for itself, with the group 0 if none is given.
+pub(crate) fn resolve(
+    rootfs: &Path,
+    user: Option<&str>,
+    security: &SecurityContext,
+) -> CriResult<OciUser> {
+    let wanted = match security.run_as_user {
+        Some(uid) => uid.to_string(),
+        None => user.filter(|u| !u.is_empty()).unwrap_or("0").to_string(),
+    };
+    let (user, group) = match wanted.split_once(':') {
+        Some((user, group)) => (user, Some(group)),
+        None => (wanted.as_str(), None),
+    };
+    if user.is_empty() || group.is_some_and(|g| g.is_empty() || g.contains(':')) {
+        return Err(CriError::Runtime(format!(
+            "{wanted:?} is no user: expected `user` or `user:group`"
+        )));
+    }
+
+    let users = users(&read_inside(rootfs, "etc/passwd")?);
+    let groups = groups(&read_inside(rootfs, "etc/group")?);
+    // A name can consist of digits, so names come first.
+    let entry = users
+        .iter()
+        .find(|u| u.name == user)
+        .or_else(|| users.iter().find(|u| Some(u.uid) == number(user)));
+    let uid = entry.map(|u| u.uid).or_else(|| number(user));
+    let Some(uid) = uid else {
+        return Err(CriError::Runtime(format!(
+            "the user {user:?} is not in the /etc/passwd of the image"
+        )));
+    };
+    let gid = match (security.run_as_group, group) {
+        (Some(gid), _) => gid,
+        (None, Some(group)) => groups
+            .iter()
+            .find(|g| g.name == group)
+            .map(|g| g.gid)
+            .or_else(|| number(group))
+            .ok_or_else(|| {
+                CriError::Runtime(format!(
+                    "the group {group:?} is not in the /etc/group of the image"
+                ))
+            })?,
+        (None, None) => entry.map_or(0, |u| u.gid),
+    };
+    if security.run_as_non_root && uid == 0 {
+        return Err(CriError::Runtime(format!(
+            "the pod asks for runAsNonRoot, and {wanted:?} is root"
+        )));
+    }
+
+    let member_of = groups
+        .iter()
+        .filter(|g| entry.is_some_and(|u| g.members.contains(&u.name)))
+        .map(|g| g.gid);
+    let mut additional_gids = vec![gid];
+    for gid in member_of.chain(security.supplemental_groups.iter().copied()) {
+        if !additional_gids.contains(&gid) {
+            additional_gids.push(gid);
+        }
+    }
+    Ok(OciUser {
+        uid,
+        gid,
+        additional_gids,
+    })
+}
+
+/// A user or group id. The largest number means "leave it as it is" to the
+/// kernel and is none.
+fn number(text: &str) -> Option<u32> {
+    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let id = digits.then(|| text.parse().ok()).flatten()?;
+    (id != u32::MAX).then_some(id)
+}
+
+/// `name:password:uid:gid:gecos:home:shell`. Lines that are none are left
+/// out, as the C library does.
+fn users(passwd: &str) -> Vec<User> {
+    let line = |line: &str| {
+        let mut fields = line.split(':');
+        Some(User {
+            name: fields.next().filter(|n| !n.is_empty())?.to_string(),
+            uid: number(fields.nth(1)?)?,
+            gid: number(fields.next()?)?,
+        })
+    };
+    passwd.lines().filter_map(line).collect()
+}
+
+/// `name:password:gid:member,member`.
+fn groups(group: &str) -> Vec<Group> {
+    let line = |line: &str| {
+        let mut fields = line.split(':');
+        Some(Group {
+            name: fields.next().filter(|n| !n.is_empty())?.to_string(),
+            gid: number(fields.nth(1)?)?,
+            members: fields
+                .next()
+                .unwrap_or("")
+                .split(',')
+                .map(|member| member.trim().to_string())
+                .filter(|member| !member.is_empty())
+                .collect(),
+        })
+    };
+    group.lines().filter_map(line).collect()
+}
+
+/// The content of the file `name` as a process sees it whose top folder is
+/// `rootfs`; empty if there is none.
+///
+/// openat2(2) with `RESOLVE_IN_ROOT` lets the kernel do this: links are
+/// followed below `rootfs`, also while a container changes them.
+#[cfg(target_os = "linux")]
+fn read_inside(rootfs: &Path, name: &str) -> CriResult<String> {
+    use nix::errno::Errno;
+    use nix::fcntl::{openat2, OFlag, OpenHow, ResolveFlag};
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+
+    let failed = |why: String| CriError::Runtime(format!("/{name} of the image: {why}"));
+    let top = std::fs::File::open(rootfs).map_err(|e| failed(e.to_string()))?;
+    let how = OpenHow::new()
+        // Without waiting for the other side of a fifo.
+        .flags(OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK | OFlag::O_NOCTTY)
+        .resolve(ResolveFlag::RESOLVE_IN_ROOT | ResolveFlag::RESOLVE_NO_MAGICLINKS);
+    let fd = match openat2(top.as_raw_fd(), name, how) {
+        Ok(fd) => fd,
+        Err(Errno::ENOENT | Errno::ENOTDIR) => return Ok(String::new()),
+        Err(Errno::ENOSYS) => {
+            return Err(failed(
+                "containers need Linux 5.6 or later (openat2)".into(),
+            ))
+        }
+        Err(e) => return Err(failed(e.to_string())),
+    };
+    // The same open file once more, this time as one that closes itself.
+    let again = std::path::PathBuf::from(format!("/proc/self/fd/{fd}"));
+    let opened = match std::fs::metadata(&again) {
+        Ok(meta) if meta.is_file() => std::fs::File::open(&again),
+        Ok(_) => Err(std::io::Error::other("it is no file")),
+        Err(e) => Err(e),
+    };
+    nix::unistd::close(fd).ok();
+    let mut content = Vec::new();
+    opened
+        .and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut content))
+        .map_err(|e| failed(e.to_string()))?;
+    if content.len() as u64 > MAX_FILE_BYTES {
+        return Err(failed(format!("it is larger than {MAX_FILE_BYTES} bytes")));
+    }
+    Ok(String::from_utf8_lossy(&content).into_owned())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_inside(_rootfs: &Path, _name: &str) -> CriResult<String> {
+    Err(CriError::Runtime("containers need Linux".into()))
+}
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {

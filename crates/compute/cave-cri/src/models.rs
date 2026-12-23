@@ -439,7 +439,7 @@ fn is_registry_host(registry: &str) -> bool {
 }
 
 /// One part of a host name: letters, digits, and dashes in between.
-fn is_host_label(label: &str) -> bool {
+pub(crate) fn is_host_label(label: &str) -> bool {
     !label.is_empty()
         && label.len() <= 63
         && label

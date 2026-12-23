@@ -5,7 +5,8 @@
 //! Produces the JSON spec passed to runc/crun.  Follows the OCI Runtime
 //! Specification: https://github.com/opencontainers/runtime-spec/blob/main/config.md
 
-use crate::models::{ContainerSpec, Mount, MountType};
+use crate::models::{ContainerSpec, Mount, MountType, NetworkMode};
+use crate::seccomp::default_profile;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -35,6 +36,26 @@ pub struct OciProcess {
     #[serde(rename = "noNewPrivileges")]
     pub no_new_privileges: bool,
     pub rlimits: Vec<OciRlimit>,
+    /// How early the kernel ends it when memory runs out, from -1000 to
+    /// 1000. Without a value it would have that of its parent.
+    #[serde(
+        rename = "oomScoreAdj",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub oom_score_adj: Option<i32>,
+    #[serde(
+        rename = "apparmorProfile",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub apparmor_profile: Option<String>,
+    #[serde(
+        rename = "selinuxLabel",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub selinux_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,6 +146,30 @@ pub struct OciLinux {
     pub readonly_paths: Vec<String>,
     #[serde(rename = "cgroupsPath")]
     pub cgroups_path: String,
+    /// Devices in `/dev` besides those every container has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<OciDevice>,
+    /// Whether mounts of the container are seen outside, and the other way.
+    #[serde(
+        rename = "rootfsPropagation",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rootfs_propagation: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OciDevice {
+    pub path: String,
+    /// `c` or `b`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub major: i64,
+    pub minor: i64,
+    #[serde(rename = "fileMode")]
+    pub file_mode: u32,
+    pub uid: u32,
+    pub gid: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -135,14 +180,34 @@ pub struct OciNamespace {
     pub path: Option<String>,
 }
 
+/// What is not limited is left out: an empty object could be read as a
+/// limit of zero.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OciResources {
+    #[serde(default, skip_serializing_if = "is_default")]
     pub cpu: OciCpu,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub memory: OciMemory,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub pids: OciPids,
+    /// Which devices may be used, on top of those every container has. The
+    /// rules count from first to last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<OciDeviceRule>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OciDeviceRule {
+    pub allow: bool,
+    /// `r`, `w` and `m` (mknod). Without type and numbers for all devices.
+    pub access: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OciCpu {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shares: Option<u64>,
@@ -152,7 +217,7 @@ pub struct OciCpu {
     pub period: Option<u64>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OciMemory {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
@@ -160,7 +225,7 @@ pub struct OciMemory {
     pub swap: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OciPids {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
@@ -170,14 +235,34 @@ pub struct OciPids {
 pub struct OciSeccomp {
     #[serde(rename = "defaultAction")]
     pub default_action: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub architectures: Vec<String>,
+    #[serde(default)]
     pub syscalls: Vec<OciSyscall>,
+    /// What a profile from a file has besides, such as `flags`.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OciSyscall {
     pub names: Vec<String>,
     pub action: String,
+    /// The error number for `SCMP_ACT_ERRNO`; `EPERM` if there is none.
+    #[serde(rename = "errnoRet", default, skip_serializing_if = "Option::is_none")]
+    pub errno_ret: Option<u32>,
+    /// Conditions that all have to hold.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<OciSeccompArg>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OciSeccompArg {
+    pub index: u32,
+    pub value: u64,
+    #[serde(rename = "valueTwo", default)]
+    pub value_two: u64,
+    pub op: String,
 }
 
 // ── Default system mounts (same as containerd / Docker) ──────────────────────
@@ -211,6 +296,7 @@ fn default_mounts() -> Vec<OciMount> {
                 "newinstance".into(),
                 "ptmxmode=0666".into(),
                 "mode=0620".into(),
+                "gid=5".into(),
             ],
         },
         OciMount {
@@ -242,199 +328,30 @@ fn default_mounts() -> Vec<OciMount> {
                 "ro".into(),
             ],
         },
+        // `cgroup` stands for either version: the runtime shows the container
+        // its own part of what the computer has.
         OciMount {
             destination: "/sys/fs/cgroup".into(),
-            mount_type: "cgroup2".into(),
-            source: "cgroup2".into(),
+            mount_type: "cgroup".into(),
+            source: "cgroup".into(),
             options: vec![
                 "nosuid".into(),
                 "noexec".into(),
                 "nodev".into(),
                 "relatime".into(),
+                "ro".into(),
             ],
         },
     ]
 }
 
-fn default_seccomp() -> OciSeccomp {
-    OciSeccomp {
-        default_action: "SCMP_ACT_ERRNO".into(),
-        architectures: vec![
-            "SCMP_ARCH_X86_64".into(),
-            "SCMP_ARCH_X86".into(),
-            "SCMP_ARCH_X32".into(),
-        ],
-        syscalls: vec![OciSyscall {
-            names: vec![
-                "accept".into(),
-                "accept4".into(),
-                "access".into(),
-                "arch_prctl".into(),
-                "bind".into(),
-                "brk".into(),
-                "capget".into(),
-                "capset".into(),
-                "chdir".into(),
-                "chmod".into(),
-                "chown".into(),
-                "clone".into(),
-                "close".into(),
-                "connect".into(),
-                "dup".into(),
-                "dup2".into(),
-                "dup3".into(),
-                "epoll_create".into(),
-                "epoll_create1".into(),
-                "epoll_ctl".into(),
-                "epoll_pwait".into(),
-                "epoll_wait".into(),
-                "eventfd".into(),
-                "eventfd2".into(),
-                "execve".into(),
-                "execveat".into(),
-                "exit".into(),
-                "exit_group".into(),
-                "faccessat".into(),
-                "fchmod".into(),
-                "fchmodat".into(),
-                "fchown".into(),
-                "fchownat".into(),
-                "fcntl".into(),
-                "fdatasync".into(),
-                "fgetxattr".into(),
-                "flistxattr".into(),
-                "flock".into(),
-                "fork".into(),
-                "fsetxattr".into(),
-                "fstat".into(),
-                "fstatfs".into(),
-                "fsync".into(),
-                "ftruncate".into(),
-                "futex".into(),
-                "getcwd".into(),
-                "getdents".into(),
-                "getdents64".into(),
-                "getegid".into(),
-                "geteuid".into(),
-                "getgid".into(),
-                "getgroups".into(),
-                "getpeername".into(),
-                "getpgrp".into(),
-                "getpid".into(),
-                "getppid".into(),
-                "getrandom".into(),
-                "getrlimit".into(),
-                "getsockname".into(),
-                "getsockopt".into(),
-                "gettid".into(),
-                "gettimeofday".into(),
-                "getuid".into(),
-                "kill".into(),
-                "lchown".into(),
-                "listen".into(),
-                "lseek".into(),
-                "lstat".into(),
-                "madvise".into(),
-                "mkdir".into(),
-                "mkdirat".into(),
-                "mknod".into(),
-                "mknodat".into(),
-                "mlock".into(),
-                "mmap".into(),
-                "mount".into(),
-                "mprotect".into(),
-                "munlock".into(),
-                "munmap".into(),
-                "nanosleep".into(),
-                "newfstatat".into(),
-                "open".into(),
-                "openat".into(),
-                "pause".into(),
-                "pipe".into(),
-                "pipe2".into(),
-                "poll".into(),
-                "ppoll".into(),
-                "prctl".into(),
-                "pread64".into(),
-                "prlimit64".into(),
-                "pwrite64".into(),
-                "read".into(),
-                "readlink".into(),
-                "readlinkat".into(),
-                "readv".into(),
-                "recv".into(),
-                "recvfrom".into(),
-                "recvmmsg".into(),
-                "recvmsg".into(),
-                "rename".into(),
-                "renameat".into(),
-                "renameat2".into(),
-                "rmdir".into(),
-                "rt_sigaction".into(),
-                "rt_sigprocmask".into(),
-                "rt_sigreturn".into(),
-                "rt_sigsuspend".into(),
-                "rt_sigtimedwait".into(),
-                "sched_getaffinity".into(),
-                "sched_getparam".into(),
-                "sched_getscheduler".into(),
-                "sched_yield".into(),
-                "send".into(),
-                "sendfile".into(),
-                "sendmmsg".into(),
-                "sendmsg".into(),
-                "sendto".into(),
-                "set_robust_list".into(),
-                "setgid".into(),
-                "setgroups".into(),
-                "setitimer".into(),
-                "setpgid".into(),
-                "setrlimit".into(),
-                "setsid".into(),
-                "setsockopt".into(),
-                "setuid".into(),
-                "sigaltstack".into(),
-                "socket".into(),
-                "socketpair".into(),
-                "stat".into(),
-                "statfs".into(),
-                "statx".into(),
-                "symlink".into(),
-                "symlinkat".into(),
-                "sysinfo".into(),
-                "tgkill".into(),
-                "time".into(),
-                "timer_create".into(),
-                "timer_delete".into(),
-                "timer_getoverrun".into(),
-                "timer_gettime".into(),
-                "timer_settime".into(),
-                "timerfd_create".into(),
-                "timerfd_gettime".into(),
-                "timerfd_settime".into(),
-                "tkill".into(),
-                "truncate".into(),
-                "umask".into(),
-                "uname".into(),
-                "unlink".into(),
-                "unlinkat".into(),
-                "utime".into(),
-                "utimensat".into(),
-                "utimes".into(),
-                "vfork".into(),
-                "wait4".into(),
-                "waitid".into(),
-                "write".into(),
-                "writev".into(),
-            ],
-            action: "SCMP_ACT_ALLOW".into(),
-        }],
-    }
-}
-
 // ── Builder ───────────────────────────────────────────────────────────────────
 
 /// Generate an OCI runtime spec from a container spec + merged rootfs path.
+///
+/// This is the specification of an ordinary container. What the image and
+/// the pod say comes on top of it: the crate puts both together when a
+/// container is created.
 pub fn generate(spec: &ContainerSpec, rootfs: &PathBuf, container_id: &str) -> OciSpec {
     let args = build_args(spec);
     let env = build_env(spec);
@@ -444,6 +361,8 @@ pub fn generate(spec: &ContainerSpec, rootfs: &PathBuf, container_id: &str) -> O
     for m in &spec.mounts {
         mounts.push(user_mount(m));
     }
+    let capabilities = OciCapabilities::default_container();
+    let seccomp = default_profile(&capabilities.bounding);
 
     OciSpec {
         oci_version: "1.0.2-dev".into(),
@@ -457,13 +376,18 @@ pub fn generate(spec: &ContainerSpec, rootfs: &PathBuf, container_id: &str) -> O
             args,
             env,
             cwd,
-            capabilities: OciCapabilities::default_container(),
+            capabilities,
             no_new_privileges: true,
+            // The soft limit is one that `select(2)` can live with. Programs
+            // that need more files raise it up to the hard one.
             rlimits: vec![OciRlimit {
                 kind: "RLIMIT_NOFILE".into(),
-                hard: 1024,
+                hard: 524_288,
                 soft: 1024,
             }],
+            oom_score_adj: None,
+            apparmor_profile: None,
+            selinux_label: None,
         },
         root: OciRoot {
             path: rootfs.to_string_lossy().into_owned(),
@@ -475,28 +399,7 @@ pub fn generate(spec: &ContainerSpec, rootfs: &PathBuf, container_id: &str) -> O
             .unwrap_or_else(|| container_id[..12.min(container_id.len())].to_string()),
         mounts,
         linux: OciLinux {
-            namespaces: vec![
-                OciNamespace {
-                    kind: "pid".into(),
-                    path: None,
-                },
-                OciNamespace {
-                    kind: "ipc".into(),
-                    path: None,
-                },
-                OciNamespace {
-                    kind: "uts".into(),
-                    path: None,
-                },
-                OciNamespace {
-                    kind: "mount".into(),
-                    path: None,
-                },
-                OciNamespace {
-                    kind: "network".into(),
-                    path: None,
-                },
-            ],
+            namespaces: namespaces(&spec.network_mode),
             resources: OciResources {
                 cpu: OciCpu {
                     shares: spec.resources.cpu_shares,
@@ -514,8 +417,14 @@ pub fn generate(spec: &ContainerSpec, rootfs: &PathBuf, container_id: &str) -> O
                 pids: OciPids {
                     limit: spec.resources.pids_limit.map(|v| v as i64),
                 },
+                // Nothing but null, zero, random and the like, which the
+                // runtime adds itself.
+                devices: vec![OciDeviceRule {
+                    allow: false,
+                    access: "rwm".into(),
+                }],
             },
-            seccomp: Some(default_seccomp()),
+            seccomp: Some(seccomp),
             masked_paths: vec![
                 "/proc/acpi".into(),
                 "/proc/asound".into(),
@@ -526,6 +435,7 @@ pub fn generate(spec: &ContainerSpec, rootfs: &PathBuf, container_id: &str) -> O
                 "/proc/timer_stats".into(),
                 "/proc/sched_debug".into(),
                 "/proc/scsi".into(),
+                "/sys/devices/virtual/powercap".into(),
                 "/sys/firmware".into(),
             ],
             readonly_paths: vec![
@@ -536,9 +446,33 @@ pub fn generate(spec: &ContainerSpec, rootfs: &PathBuf, container_id: &str) -> O
                 "/proc/sysrq-trigger".into(),
             ],
             cgroups_path: format!("/cave/{}", container_id),
+            devices: vec![],
+            rootfs_propagation: None,
         },
         annotations: HashMap::new(),
     }
+}
+
+/// The namespaces of a container. Its network is one of its own, in which
+/// there is nothing but a loopback interface, or with `Host` that of the
+/// computer. A network that pods share does not exist yet, so `Bridge` and
+/// `None` are the same here.
+fn namespaces(network: &NetworkMode) -> Vec<OciNamespace> {
+    let mut kinds = vec!["pid", "ipc", "uts", "mount"];
+    if !matches!(network, NetworkMode::Host) {
+        kinds.push("network");
+    }
+    // Where there is one tree of cgroups, a container sees its own part.
+    if crate::cgroup::is_unified() {
+        kinds.push("cgroup");
+    }
+    kinds
+        .into_iter()
+        .map(|kind| OciNamespace {
+            kind: kind.into(),
+            path: None,
+        })
+        .collect()
 }
 
 /// Write config.json to container bundle directory.
@@ -567,6 +501,8 @@ fn build_env(spec: &ContainerSpec) -> Vec<String> {
     if !env.iter().any(|e| e.starts_with("PATH=")) {
         env.push("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into());
     }
+    // The map has no order of its own.
+    env.sort();
     env
 }
 
@@ -649,32 +585,39 @@ pub fn apply_security_context(spec: &mut OciSpec, sec: &crate::models::SecurityC
         spec.linux.masked_paths.clear();
         spec.linux.readonly_paths.clear();
         spec.linux.seccomp = None;
+        // It may gain what it has anyway.
+        spec.process.no_new_privileges = false;
+        spec.linux.resources.devices = vec![OciDeviceRule {
+            allow: true,
+            access: "rwm".into(),
+        }];
+        spec.linux.devices = host_devices();
+        for mount in &mut spec.mounts {
+            if matches!(mount.destination.as_str(), "/sys" | "/sys/fs/cgroup") {
+                mount.options.retain(|option| option != "ro");
+            }
+        }
     } else {
-        // Add then remove caps. Drops apply AFTER adds (matches CRI semantics).
+        // As containerd does it: `ALL` says where to start, with everything
+        // or with nothing, and the single names count after that. So
+        // `drop: [ALL]` with something added gives just that. Drops apply
+        // AFTER adds.
+        let names = |list: &[String]| -> Vec<String> {
+            list.iter().map(|cap| normalise_cap(cap)).collect()
+        };
+        let (add, drop) = (names(&sec.capabilities_add), names(&sec.capabilities_drop));
+        let has_all = |list: &[String]| list.iter().any(|cap| cap == "ALL");
         let mut caps = std::collections::BTreeSet::new();
-        caps.extend(spec.process.capabilities.bounding.iter().cloned());
-        for add in &sec.capabilities_add {
-            caps.insert(normalise_cap(add));
+        if has_all(&add) {
+            caps.extend(full_capability_set());
+        } else {
+            caps.extend(spec.process.capabilities.bounding.iter().cloned());
         }
-        for drop in &sec.capabilities_drop {
-            caps.remove(&normalise_cap(drop));
-        }
-        // Special-case: "ALL" in drops removes everything
-        if sec
-            .capabilities_drop
-            .iter()
-            .any(|c| normalise_cap(c) == "ALL")
-        {
+        if has_all(&drop) {
             caps.clear();
         }
-        // And "ALL" in adds expands to the full set
-        if sec
-            .capabilities_add
-            .iter()
-            .any(|c| normalise_cap(c) == "ALL")
-        {
-            caps = full_capability_set().into_iter().collect();
-        }
+        caps.extend(add.into_iter().filter(|cap| cap != "ALL"));
+        caps.retain(|cap| !drop.contains(cap));
         let cap_vec: Vec<String> = caps.into_iter().collect();
         spec.process.capabilities = OciCapabilities {
             bounding: cap_vec.clone(),
@@ -684,22 +627,57 @@ pub fn apply_security_context(spec: &mut OciSpec, sec: &crate::models::SecurityC
             inheritable: vec![],
         };
 
-        match sec.seccomp_profile.as_ref() {
-            Some(crate::models::SeccompProfile::Unconfined) => {
-                spec.linux.seccomp = None;
-            }
-            Some(crate::models::SeccompProfile::RuntimeDefault) | None => {
-                if spec.linux.seccomp.is_none() {
-                    spec.linux.seccomp = Some(default_seccomp());
+        spec.linux.seccomp = match sec.seccomp_profile.as_ref() {
+            Some(crate::models::SeccompProfile::Unconfined) => None,
+            // The profile of a file takes the place of this one when the
+            // container is created, or the container is not.
+            Some(crate::models::SeccompProfile::Localhost(_))
+            | Some(crate::models::SeccompProfile::RuntimeDefault)
+            | None => Some(default_profile(&spec.process.capabilities.bounding)),
+        };
+    }
+}
+
+/// The devices of this computer, for a privileged container. Terminals and
+/// what is mounted below `/dev` belong to the container itself.
+#[cfg(target_os = "linux")]
+fn host_devices() -> Vec<OciDevice> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    fn walk(dir: &std::path::Path, found: &mut Vec<OciDevice>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let (Some(name), Ok(meta)) = (path.to_str(), std::fs::symlink_metadata(&path)) else {
+                continue;
+            };
+            let kind = meta.file_type();
+            if kind.is_dir() {
+                let own = ["/dev/pts", "/dev/shm", "/dev/fd", "/dev/mqueue"];
+                if !own.contains(&name) {
+                    walk(&path, found);
                 }
-            }
-            Some(crate::models::SeccompProfile::Localhost(_path)) => {
-                // Profile loading is the runtime's job; mark as set so the
-                // generator doesn't fall back to RuntimeDefault.
-                spec.linux.seccomp = Some(default_seccomp());
+            } else if (kind.is_char_device() || kind.is_block_device())
+                && !matches!(name, "/dev/console" | "/dev/ptmx")
+            {
+                found.push(OciDevice {
+                    path: name.to_string(),
+                    kind: if kind.is_char_device() { "c" } else { "b" }.into(),
+                    major: nix::sys::stat::major(meta.rdev()) as i64,
+                    minor: nix::sys::stat::minor(meta.rdev()) as i64,
+                    file_mode: meta.mode() & 0o7777,
+                    uid: meta.uid(),
+                    gid: meta.gid(),
+                });
             }
         }
     }
+    let mut found = Vec::new();
+    walk(std::path::Path::new("/dev"), &mut found);
+    found
+}
+
+#[cfg(not(target_os = "linux"))]
+fn host_devices() -> Vec<OciDevice> {
+    Vec::new()
 }
 
 fn normalise_cap(s: &str) -> String {

@@ -13,6 +13,20 @@ const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const CAVE_CGROUP_PREFIX: &str = "cave";
 const DEFAULT_TENANT: &str = "default";
 
+/// Whether this computer has the one tree of cgroup v2 at `/sys/fs/cgroup`,
+/// and not the trees of v1 with one per controller.
+pub(crate) fn is_unified() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use nix::sys::statfs::{statfs, CGROUP2_SUPER_MAGIC};
+        statfs(CGROUP_ROOT).is_ok_and(|fs| fs.filesystem_type() == CGROUP2_SUPER_MAGIC)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// Handle to a container's cgroup. The `tenant_id` segment is part of the
 /// canonical path so every container's cgroup tree is hard-isolated by
 /// tenant. Mirrors containerd v2.2.3

@@ -1,5 +1,420 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+//! From what a pod and an image say to the specification a container is
+//! started with (`config.json`, runtime-spec, config.md).
+//!
+//! [`crate::oci_spec::generate`] makes the specification of an ordinary
+//! container. Here it gets the command line of pod and image, the user from
+//! the files of the image, the files every container has its own of
+//! (`/etc/hosts`, `/etc/hostname`, `/etc/resolv.conf`), the mounts of the
+//! pod and its security context. Everything that comes from outside is
+//! checked before it is written down.
+
+use crate::error::{CriError, CriResult};
+use crate::image_user;
+use crate::models::{
+    is_host_label, ContainerSpec, DnsConfig, LogConfig, Mount, MountPropagation, MountType,
+    NetworkMode, OciImage, ResourceLimits, SeccompProfile, SecurityContext, SelinuxLabel,
+};
+use crate::oci_spec::{self, OciSeccomp, OciSpec};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use uuid::Uuid;
+
+/// What a container is made from, besides its image.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContainerRequest {
+    pub spec: ContainerSpec,
+    /// Note that `allow_privilege_escalation` is `false` here if nobody
+    /// says otherwise, while Kubernetes takes it for `true`.
+    #[serde(default)]
+    pub security: SecurityContext,
+    /// The name servers for `/etc/resolv.conf`; `None` for those of this
+    /// computer.
+    #[serde(default)]
+    pub dns: Option<DnsConfig>,
+    /// The file for the log, an absolute path. `None` for one that is
+    /// removed together with the container.
+    #[serde(default)]
+    pub log_path: Option<PathBuf>,
+    #[serde(default)]
+    pub log: LogConfig,
+    /// The cgroup below which the container gets its own, such as
+    /// `/kubepods/burstable/pod…`.
+    #[serde(default)]
+    pub cgroup_parent: Option<String>,
+    /// How early the kernel ends the container when the computer runs out
+    /// of memory: from -1000, never, to 1000, first.
+    #[serde(default)]
+    pub oom_score_adj: i32,
+    /// The pod sandbox the container belongs to.
+    #[serde(default)]
+    pub sandbox_id: Option<Uuid>,
+}
+
+impl From<ContainerSpec> for ContainerRequest {
+    fn from(spec: ContainerSpec) -> Self {
+        Self {
+            spec,
+            security: SecurityContext::default(),
+            dns: None,
+            log_path: None,
+            log: LogConfig::default(),
+            cgroup_parent: None,
+            oom_score_adj: 0,
+            sandbox_id: None,
+        }
+    }
+}
+
+/// Where a container is made.
+pub(crate) struct Place<'a> {
+    pub id: &'a str,
+    /// The folder of the container.
+    pub dir: &'a Path,
+    /// Its root file system, already in place.
+    pub rootfs: &'a Path,
+    pub cgroups_path: String,
+}
+
+fn invalid<T>(why: String) -> CriResult<T> {
+    Err(CriError::Runtime(why))
+}
+
+/// Make the specification for a container and write the files it mounts.
+pub(crate) fn prepare(
+    request: &ContainerRequest,
+    image: &OciImage,
+    place: &Place<'_>,
+) -> CriResult<OciSpec> {
+    let spec = &request.spec;
+    let security = &request.security;
+    let hostname = hostname(spec, place.id)?;
+    let mut mounts = checked_mounts(&spec.mounts)?;
+    let working_dir = spec
+        .working_dir
+        .as_deref()
+        .or(image.config.working_dir.as_deref())
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or("/");
+    if working_dir.contains('\0') {
+        return invalid("the working directory has a NUL byte".into());
+    }
+    let effective = ContainerSpec {
+        command: command_line(spec, image)?,
+        args: vec![],
+        env: environment(spec, image, &hostname)?,
+        mounts: vec![],
+        resources: checked_limits(&spec.resources)?,
+        working_dir: Some(Path::new("/").join(working_dir).display().to_string()),
+        hostname: Some(hostname.clone()),
+        ..spec.clone()
+    };
+    let mut made = oci_spec::generate(&effective, &place.rootfs.to_path_buf(), place.id);
+    oci_spec::apply_security_context(&mut made, security);
+
+    let user = spec.user.as_deref().or(image.config.user.as_deref());
+    made.process.user = image_user::resolve(place.rootfs, user, security)?;
+    if !(-1000..=1000).contains(&request.oom_score_adj) {
+        return invalid(format!(
+            "oom_score_adj has to be from -1000 to 1000, not {}",
+            request.oom_score_adj
+        ));
+    }
+    made.process.oom_score_adj = Some(request.oom_score_adj);
+    made.process.apparmor_profile = security.apparmor_profile.clone();
+    made.process.selinux_label = match &security.selinux_label {
+        Some(label) => Some(selinux_label(label)?),
+        None => None,
+    };
+    if let (false, Some(SeccompProfile::Localhost(path))) =
+        (security.privileged, &security.seccomp_profile)
+    {
+        made.linux.seccomp = Some(seccomp_from_file(Path::new(path))?);
+    }
+    made.linux.cgroups_path = place.cgroups_path.clone();
+    made.linux.resources.memory.swap = made
+        .linux
+        .resources
+        .memory
+        .limit
+        .filter(|_| swap_can_be_limited());
+
+    let own = own_files(request, &hostname, place.dir, security.readonly_rootfs)?;
+    for file in own {
+        // The pod counts more: the kubelet, for one, has its own hosts file.
+        if !mounts.iter().any(|m| m.destination == file.destination) {
+            mounts.push(file);
+        }
+    }
+    if mounts
+        .iter()
+        .any(|m| m.propagation == MountPropagation::Bidirectional)
+    {
+        made.linux.rootfs_propagation = Some("rshared".into());
+    }
+    oci_spec::apply_volume_mounts(&mut made, &mounts);
+    // What is mounted into another mount has to come after it.
+    made.mounts
+        .sort_by_key(|m| Path::new(&m.destination).components().count());
+    Ok(made)
+}
+
+/// What the container runs: `command` and `args` of the pod and
+/// `entrypoint` and `cmd` of the image, as in the table of the Kubernetes
+/// documentation ("Define a Command and Arguments for a Container"). A
+/// command of the pod stands alone, its arguments replace those of the
+/// image.
+fn command_line(spec: &ContainerSpec, image: &OciImage) -> CriResult<Vec<String>> {
+    let (program, args) = match (spec.command.is_empty(), spec.args.is_empty()) {
+        (false, _) => (&spec.command, &spec.args),
+        (true, false) => (&image.config.entrypoint, &spec.args),
+        (true, true) => (&image.config.entrypoint, &image.config.cmd),
+    };
+    let line: Vec<String> = program.iter().chain(args).cloned().collect();
+    if line.first().is_none_or(|program| program.is_empty()) {
+        return invalid(format!(
+            "there is no command: neither the container nor the image {} has one",
+            image.reference
+        ));
+    }
+    if line.iter().any(|part| part.contains('\0')) {
+        return invalid("an argument of the command has a NUL byte".into());
+    }
+    Ok(line)
+}
+
+fn environment(
+    spec: &ContainerSpec,
+    image: &OciImage,
+    hostname: &str,
+) -> CriResult<HashMap<String, String>> {
+    let mut env: HashMap<String, String> = HashMap::new();
+    env.insert("HOSTNAME".into(), hostname.into());
+    for (name, value) in image.config.env.iter().chain(&spec.env) {
+        if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
+            return invalid(format!("{name:?} cannot be an environment variable"));
+        }
+        env.insert(name.clone(), value.clone());
+    }
+    Ok(env)
+}
+
+/// The name of the container: the one it is given, that of the computer if
+/// it shares its network, or the start of its id.
+fn hostname(spec: &ContainerSpec, id: &str) -> CriResult<String> {
+    match &spec.hostname {
+        Some(name) if name.len() <= 64 && name.split('.').all(is_host_label) => Ok(name.clone()),
+        Some(name) => invalid(format!("{name:?} is no host name")),
+        None if matches!(spec.network_mode, NetworkMode::Host) => nix::unistd::gethostname()
+            .map(|name| name.to_string_lossy().into_owned())
+            .map_err(|e| CriError::Runtime(format!("this computer has no name: {e}"))),
+        None => Ok(id.chars().take(12).collect()),
+    }
+}
+
+/// Write the files a container has its own of, and return the mounts for
+/// them.
+fn own_files(
+    request: &ContainerRequest,
+    hostname: &str,
+    dir: &Path,
+    read_only: bool,
+) -> CriResult<Vec<Mount>> {
+    let shares_network = matches!(request.spec.network_mode, NetworkMode::Host);
+    let of_this_computer = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    let hosts = if shares_network {
+        of_this_computer("/etc/hosts")
+    } else {
+        // There is no address the container has besides loopback.
+        format!(
+            "127.0.0.1\tlocalhost\n\
+             ::1\tlocalhost ip6-localhost ip6-loopback\n\
+             fe00::\tip6-localnet\n\
+             ff00::\tip6-mcastprefix\n\
+             ff02::1\tip6-allnodes\n\
+             ff02::2\tip6-allrouters\n\
+             127.0.1.1\t{hostname}\n"
+        )
+    };
+    let resolv_conf = match &request.dns {
+        Some(dns) => resolv_conf(dns)?,
+        None => of_this_computer("/etc/resolv.conf"),
+    };
+    let folder = dir.join("etc");
+    std::fs::create_dir_all(&folder)?;
+    let mut mounts = Vec::new();
+    for (name, content) in [
+        ("hosts", hosts),
+        ("hostname", format!("{hostname}\n")),
+        ("resolv.conf", resolv_conf),
+    ] {
+        use std::os::unix::fs::PermissionsExt;
+        let path = folder.join(name);
+        std::fs::write(&path, content)?;
+        // Whoever the container runs as has to be able to read it.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+        mounts.push(Mount {
+            source: path,
+            destination: Path::new("/etc").join(name),
+            read_only,
+            mount_type: MountType::Bind,
+            propagation: MountPropagation::Private,
+        });
+    }
+    Ok(mounts)
+}
+
+fn resolv_conf(dns: &DnsConfig) -> CriResult<String> {
+    let word = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_graphic());
+    let mut text = String::new();
+    if let Some(bad) = dns.searches.iter().find(|s| !word(s) || s.len() > 253) {
+        return invalid(format!("{bad:?} is no search domain"));
+    }
+    if !dns.searches.is_empty() {
+        text.push_str(&format!("search {}\n", dns.searches.join(" ")));
+    }
+    for server in &dns.servers {
+        if server.parse::<std::net::IpAddr>().is_err() {
+            return invalid(format!("{server:?} is no address of a name server"));
+        }
+        text.push_str(&format!("nameserver {server}\n"));
+    }
+    if let Some(bad) = dns.options.iter().find(|o| !word(o)) {
+        return invalid(format!("{bad:?} is no option for resolv.conf"));
+    }
+    if !dns.options.is_empty() {
+        text.push_str(&format!("options {}\n", dns.options.join(" ")));
+    }
+    Ok(text)
+}
+
+/// Files below `/proc` that may be mounted over: they only show numbers.
+/// The OCI runtimes refuse all others.
+const PROC_FILES: [&str; 8] = [
+    "cpuinfo",
+    "diskstats",
+    "loadavg",
+    "meminfo",
+    "slabinfo",
+    "stat",
+    "swaps",
+    "uptime",
+];
+
+/// The mounts of the pod with destinations in one form: absolute, and
+/// without anything that leads up.
+fn checked_mounts(mounts: &[Mount]) -> CriResult<Vec<Mount>> {
+    let mut checked = Vec::new();
+    for mount in mounts {
+        let refuse = |why: &str| {
+            invalid(format!(
+                "the mount of {:?} at {:?} is refused: {why}",
+                mount.source, mount.destination
+            ))
+        };
+        let mut destination = PathBuf::from("/");
+        let mut parts = Vec::new();
+        for component in mount.destination.components() {
+            match component {
+                Component::Normal(part) => {
+                    destination.push(part);
+                    parts.push(part);
+                }
+                Component::RootDir | Component::CurDir => {}
+                _ => return refuse("the destination leads up"),
+            }
+        }
+        let Some(name) = destination.to_str().filter(|name| !name.contains('\0')) else {
+            return refuse("the destination is no text");
+        };
+        if parts.is_empty() {
+            return refuse("nothing can be mounted over the whole root file system");
+        }
+        if let Some(below) = name.strip_prefix("/proc") {
+            let file = below.strip_prefix('/').unwrap_or(below);
+            let is_below = below.is_empty() || below.starts_with('/');
+            if is_below && !PROC_FILES.contains(&file) {
+                return refuse("/proc belongs to the container");
+            }
+        }
+        let mut mount = Mount {
+            destination: destination.clone(),
+            ..mount.clone()
+        };
+        if matches!(mount.mount_type, MountType::Tmpfs) {
+            mount.source = "tmpfs".into();
+        } else {
+            let source = &mount.source;
+            let leads_up = source.components().any(|c| c == Component::ParentDir);
+            if !source.is_absolute() || leads_up {
+                return refuse("the source has to be an absolute path without `..`");
+            }
+            if source.to_str().is_none() {
+                return refuse("the source is no text");
+            }
+            if let Err(e) = std::fs::metadata(source) {
+                return refuse(&format!("the source cannot be used: {e}"));
+            }
+        }
+        checked.push(mount);
+    }
+    Ok(checked)
+}
+
+/// Zero means "not limited" in a pod and would mean "nothing at all" or an
+/// error further down.
+fn checked_limits(limits: &ResourceLimits) -> CriResult<ResourceLimits> {
+    let largest = i64::MAX as u64;
+    for (name, value) in [("memory", limits.memory_limit), ("pids", limits.pids_limit)] {
+        if value.is_some_and(|v| v > largest) {
+            return invalid(format!("the limit for {name} is larger than {largest}"));
+        }
+    }
+    Ok(ResourceLimits {
+        // The range of the kernel.
+        cpu_shares: limits
+            .cpu_shares
+            .filter(|v| *v != 0)
+            .map(|v| v.clamp(2, 262_144)),
+        cpu_quota: limits.cpu_quota.filter(|v| *v > 0),
+        memory_limit: limits.memory_limit.filter(|v| *v != 0),
+        pids_limit: limits.pids_limit.filter(|v| *v != 0),
+    })
+}
+
+/// A container at its memory limit does not go on in the swap space, so the
+/// limit is set for both together. On cgroup v1 that takes a kernel that
+/// counts it; on v2 the runtimes leave it out where it is missing.
+fn swap_can_be_limited() -> bool {
+    crate::cgroup::is_unified()
+        || Path::new("/sys/fs/cgroup/memory/memory.memsw.limit_in_bytes").exists()
+}
+
+fn selinux_label(label: &SelinuxLabel) -> CriResult<String> {
+    let parts = [&label.user, &label.role, &label.kind, &label.level];
+    let parts: Vec<&str> = parts.into_iter().flatten().map(String::as_str).collect();
+    if parts.len() != 4 || parts.iter().any(|part| part.is_empty()) {
+        return invalid("an SELinux label needs user, role, type and level".into());
+    }
+    Ok(parts.join(":"))
+}
+
+/// A seccomp profile in the form of the runtime specification.
+fn seccomp_from_file(path: &Path) -> CriResult<OciSeccomp> {
+    let failed = |why: String| {
+        CriError::Runtime(format!(
+            "the seccomp profile {} cannot be used: {why}",
+            path.display()
+        ))
+    };
+    if !path.is_absolute() {
+        return Err(failed("its path has to be absolute".into()));
+    }
+    let content = std::fs::read(path).map_err(|e| failed(e.to_string()))?;
+    serde_json::from_slice(&content).map_err(|e| failed(e.to_string()))
+}
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
@@ -340,7 +755,7 @@ mod tests {
             .filter(|m| Path::new(&m.source) == there)
             .map(|m| m.destination.as_str())
             .collect();
-        assert_eq!(own, ["/data/x", "/srv"]);
+        assert_eq!(own, ["/srv", "/data/x"]);
     }
 
     /// A mount into another one has to come after it.
