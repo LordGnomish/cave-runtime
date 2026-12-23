@@ -42,7 +42,7 @@ use tokio::sync::RwLock;
 use crate::keycloak::{
     client::ClientStore,
     realm::RealmStore,
-    token_endpoint::{REFRESH_TOKEN_TTL, session_to_end},
+    token_endpoint::{GivenBack, REFRESH_TOKEN_TTL, given_back},
     user::{KeycloakUser, UserStore},
 };
 
@@ -445,8 +445,8 @@ impl CibaStore {
 
 // ─── Token revocation list (RFC 7009) ────────────────────────────────────────
 
-/// The tokens that were given back. An entry stays for as long as a token of
-/// this server can be good.
+/// The tokens that were given back. An entry stays for as long as the token or
+/// its session can be good.
 ///
 /// `keycloak::token_endpoint` asks it, if it is given the same store
 /// ([`crate::keycloak::token_endpoint::KeycloakTokenService::with_revocations`]).
@@ -455,14 +455,16 @@ pub struct RevocationStore {
     inner: Arc<RwLock<Revoked>>,
 }
 
-/// Each by a hash, with the time from which on it does not matter.
+/// By a hash of what is over, with the time from which on it does not matter.
 #[derive(Default)]
 struct Revoked {
-    tokens: HashMap<[u8; 32], i64>,
-    /// By the client that has given it back: a token, or a session with all
-    /// its tokens.
-    of_clients: HashMap<[u8; 32], i64>,
+    entries: HashMap<[u8; 32], i64>,
+    /// When the entries were last looked through.
+    tidied: i64,
 }
+
+/// How often the entries are looked through, in seconds.
+const TIDY_EVERY: i64 = 60;
 
 fn key(parts: &[&str]) -> [u8; 32] {
     let mut hash = Sha256::new();
@@ -478,39 +480,50 @@ impl RevocationStore {
         Self::default()
     }
 
-    /// Notes a token, whoever has given it back.
+    /// Revokes a token for everybody: this is for the server itself.
     pub async fn revoke(&self, token: &str) {
-        self.note(token, &[]).await;
+        let until = chrono::Utc::now().timestamp() + REFRESH_TOKEN_TTL;
+        self.note(key(&["any", token]), until).await;
     }
 
     /// Notes a token that a client has given back, which has authenticated. It
-    /// counts for this client: nobody ends a token of somebody else (RFC 7009
-    /// section 2.1). With a refresh token goes the session.
+    /// counts if this server has given it to this client (RFC 7009 section
+    /// 2.1); nothing is kept of any other text. With a refresh token goes the
+    /// session.
     pub async fn revoke_for(&self, realm: &str, client_id: &str, token: &str) {
-        let mut of_client = vec![key(&["token", realm, client_id, token])];
-        if let Some(name) = session_to_end(realm, token) {
-            of_client.push(key(&["session", realm, client_id, &name]));
+        match given_back(realm, client_id, token) {
+            Some(GivenBack::Token { until }) => {
+                let entry = key(&["token", realm, client_id, token]);
+                self.note(entry, until).await;
+            }
+            Some(GivenBack::Session { name }) => {
+                let until = chrono::Utc::now().timestamp() + REFRESH_TOKEN_TTL;
+                let entry = key(&["session", realm, client_id, &name]);
+                self.note(entry, until).await;
+            }
+            None => {}
         }
-        self.note(token, &of_client).await;
     }
 
-    async fn note(&self, token: &str, of_client: &[[u8; 32]]) {
+    async fn note(&self, entry: [u8; 32], until: i64) {
         let now = chrono::Utc::now().timestamp();
-        let until = now + REFRESH_TOKEN_TTL;
         let mut revoked = self.inner.write().await;
-        revoked.tokens.retain(|_, until| *until > now);
-        revoked.of_clients.retain(|_, until| *until > now);
-        revoked.tokens.insert(key(&[token]), until);
-        let entries = of_client.iter().map(|entry| (*entry, until));
-        revoked.of_clients.extend(entries);
+        // Both ways: a clock can be set back.
+        if (now - revoked.tidied).abs() >= TIDY_EVERY {
+            revoked.entries.retain(|_, until| *until > now);
+            revoked.tidied = now;
+        }
+        revoked.entries.insert(entry, until);
     }
 
-    /// Whether anybody has given this token back.
+    /// Whether the server has revoked this token.
     pub async fn is_revoked(&self, token: &str) -> bool {
-        self.inner.read().await.tokens.contains_key(&key(&[token]))
+        let revoked = self.inner.read().await;
+        revoked.entries.contains_key(&key(&["any", token]))
     }
 
-    /// Whether the client has given back this token of its own, or its session.
+    /// Whether this token of the client is over: the server has revoked it, or
+    /// the client has given it or its session back.
     pub(crate) async fn is_over(
         &self,
         realm: &str,
@@ -518,17 +531,24 @@ impl RevocationStore {
         token: &str,
         session: &str,
     ) -> bool {
+        let entries = [
+            key(&["any", token]),
+            key(&["token", realm, client_id, token]),
+            key(&["session", realm, client_id, session]),
+        ];
         let revoked = self.inner.read().await;
-        [("token", token), ("session", session)]
+        entries
             .iter()
-            .any(|(kind, what)| {
-                let entry = key(&[kind, realm, client_id, what]);
-                revoked.of_clients.contains_key(&entry)
-            })
+            .any(|entry| revoked.entries.contains_key(entry))
     }
 
+    /// How many entries there are.
     pub async fn len(&self) -> usize {
-        self.inner.read().await.tokens.len()
+        self.inner.read().await.entries.len()
+    }
+
+    pub async fn is_empty(&self) -> bool {
+        self.len().await == 0
     }
 }
 
@@ -604,4 +624,22 @@ pub fn oauth_endpoints_router(state: OAuthEndpointsState) -> Router {
         .merge(ciba::router(state.clone()))
         .merge(revoke::router(state.clone()))
         .merge(par::router(state))
+}
+
+#[cfg(test)]
+mod given_back_tests {
+    use super::RevocationStore;
+
+    #[tokio::test]
+    async fn what_was_given_back_goes_when_it_does_not_matter_any_more() {
+        let store = RevocationStore::new();
+        let now = chrono::Utc::now().timestamp();
+        store.note([1; 32], now - 1).await;
+        // The entries are looked through once a minute.
+        store.note([2; 32], now + 100).await;
+        assert_eq!(store.len().await, 2);
+        store.inner.write().await.tidied = now - 61;
+        store.note([3; 32], now + 100).await;
+        assert_eq!(store.len().await, 2);
+    }
 }
