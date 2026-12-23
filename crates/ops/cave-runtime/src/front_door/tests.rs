@@ -192,13 +192,15 @@ async fn a_page_for_a_tenant_opens_for_its_administrator() {
         let address = path.split('/').map(part).collect::<Vec<_>>().join("/");
         let answer = send(&app, "GET", &address, &headers).await;
         let refused = answer.status() == StatusCode::FORBIDDEN;
-        // Some pages give this status to a name that is not there, too.
+        // Some pages give this status to a name that is not there, too. These
+        // are the words of `AuthError` about a role and a permission.
         let page = to_bytes(answer.into_body(), 1 << 22);
         let page = match refused {
             true => String::from_utf8(page.await.unwrap().to_vec()).unwrap(),
             false => String::new(),
         };
-        match refused && !page.contains("not found") {
+        let by_role = ["cannot access", "missing permission"];
+        match by_role.iter().any(|words| page.contains(words)) {
             true => closed.push(path),
             false => opened += 1,
         }
