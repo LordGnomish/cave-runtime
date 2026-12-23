@@ -11,9 +11,11 @@ spec:
     metadata: {labels: {app: web}, annotations: {example.com/note: hello}}
     spec:
       terminationGracePeriodSeconds: 5
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: web
           image: example.com/web:1
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           ports: [{containerPort: 8080, name: http}]
           resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {memory: 128Mi}}
 ---
@@ -27,7 +29,12 @@ spec:
   selector: {matchLabels: {app: whole}}
   template:
     metadata: {labels: {app: whole}}
-    spec: {containers: [{name: c, image: "example.com/whole:1"}]}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: c
+          image: example.com/whole:1
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -37,7 +44,12 @@ spec:
   selector: {matchLabels: {app: held}}
   template:
     metadata: {labels: {app: held}}
-    spec: {containers: [{name: c, image: "example.com/held:1"}]}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: c
+          image: example.com/held:1
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -51,7 +63,11 @@ spec:
     metadata: {labels: {app: nowhere}}
     spec:
       nodeSelector: {disk: none}
-      containers: [{name: c, image: "example.com/nowhere:1"}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: c
+          image: example.com/nowhere:1
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 ---
 apiVersion: v1
 kind: Service
@@ -122,7 +138,11 @@ spec:
     metadata: {labels: {app: agent}}
     spec:
       nodeSelector: {kubernetes.io/os: linux}
-      containers: [{name: c, image: "example.com/agent:1"}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: c
+          image: example.com/agent:1
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -135,7 +155,11 @@ spec:
     spec:
       nodeSelector: {disk: fast}
       tolerations: [{operator: Exists}]
-      containers: [{name: c, image: "example.com/manual:1"}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: c
+          image: example.com/manual:1
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -147,9 +171,11 @@ spec:
   template:
     metadata: {labels: {app: db}}
     spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: c
           image: example.com/db:1
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           volumeMounts: [{name: tmp, mountPath: /tmp}]
       volumes: [{name: tmp, emptyDir: {}}]
 ---
@@ -166,7 +192,11 @@ spec:
   template:
     metadata: {labels: {app: queue}}
     spec:
-      containers: [{name: c, image: "example.com/queue:1"}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: c
+          image: example.com/queue:1
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -178,7 +208,11 @@ spec:
     metadata: {labels: {ends: well}}
     spec:
       restartPolicy: Never
-      containers: [{name: c, image: "example.com/once:1"}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: c
+          image: example.com/once:1
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -191,7 +225,11 @@ spec:
     metadata: {labels: {ends: well}}
     spec:
       restartPolicy: Never
-      containers: [{name: c, image: "example.com/indexed:1"}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: c
+          image: example.com/indexed:1
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -202,7 +240,11 @@ spec:
     metadata: {labels: {ends: badly}}
     spec:
       restartPolicy: Never
-      containers: [{name: c, image: "example.com/broken:1"}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: c
+          image: example.com/broken:1
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -213,7 +255,11 @@ spec:
     metadata: {labels: {ends: never}}
     spec:
       restartPolicy: Never
-      containers: [{name: c, image: "example.com/slow:1"}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: c
+          image: example.com/slow:1
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -223,7 +269,11 @@ spec:
   template:
     spec:
       restartPolicy: Never
-      containers: [{name: c, image: "example.com/asleep:1"}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: c
+          image: example.com/asleep:1
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -234,7 +284,11 @@ spec:
     metadata: {labels: {ends: well}}
     spec:
       restartPolicy: Never
-      containers: [{name: c, image: "example.com/brief:1"}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: c
+          image: example.com/brief:1
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -248,7 +302,11 @@ spec:
     metadata: {labels: {ends: badly}}
     spec:
       restartPolicy: Never
-      containers: [{name: c, image: "example.com/judged:1"}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: c
+          image: example.com/judged:1
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -264,7 +322,11 @@ spec:
         metadata: {labels: {ends: never}}
         spec:
           restartPolicy: OnFailure
-          containers: [{name: c, image: "example.com/minutely:1"}]
+          securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: c
+              image: example.com/minutely:1
+              securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -276,4 +338,8 @@ spec:
       template:
         spec:
           restartPolicy: OnFailure
-          containers: [{name: c, image: "example.com/later:1"}]
+          securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: c
+              image: example.com/later:1
+              securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
