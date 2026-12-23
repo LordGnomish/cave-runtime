@@ -49,15 +49,18 @@ has. The server does not encrypt what it sends. Before other computers may
 reach it, put something in front of it that does: a proxy with TLS.
 
 The first page of the portal, the sign-in, the health and the parity figures
-are for everybody. For the rest a request needs a token. Nobody has to invent
-a secret for that: the server keeps two files in the data folder, `$HOME/.cave`
-unless `--data-dir` or `CAVE_DATA_DIR` names another one. Only the user the
-server runs as can read them.
+are for everybody. For the rest somebody signs in, or a request has a token.
+Nobody has to invent a secret for that: the server keeps these files in the data
+folder, `$HOME/.cave` unless `--data-dir` or `CAVE_DATA_DIR` names another one.
+Only the user the server runs as can read them.
 
 | File | What it is | Whoever has it can |
 |------|------------|--------------------|
 | `jwt.key` | The key that signs every token. The first start makes it, and it stays. | make a token for anybody, with any role |
 | `local-admin-127.0.0.1-8080.token` | A token for the administrator at this computer, for the server at the address and the port in its name. It is good for two minutes, and the server writes the next one when half of that is over. | do everything on this server that a token allows, until it ends |
+
+| `first-admin.password` | The password of `admin`, the administrator whom the first start makes. It goes away when `admin` has another password. | sign in as the administrator |
+| `people.json` | The people who can sign in, with the hashes of their passwords, and their sessions. | see who they are, and with write access decide it |
 
 The server takes the file with the token away when it ends by Ctrl-C or `kill`.
 One that is killed with `kill -9`, or that crashes, leaves it behind, and three
@@ -94,6 +97,29 @@ well.
 prints the reason on standard error and ends with 3 (no valid token, or not
 allowed), 4 (not found), 5 (conflict), 6 (the server failed or is not there)
 or 1 (anything else).
+
+### People
+
+Open `http://127.0.0.1:8080/login` and sign in as `admin` with the password in
+`~/.cave/first-admin.password`. `/admin/people` is where the administrator adds
+other people and says what they may do. On the command line it is:
+
+```bash
+cavectl user add ada --role developer
+cavectl user list
+cavectl user passwd ada --own
+```
+
+`cavectl` asks for the passwords; a password has 15 characters or more. The
+last line is for ada, who changes their own and needs no token for it.
+`cavectl user --help` shows the rest.
+
+A change of the password or of the roles signs a person out everywhere, and so
+does `cavectl user sign-out`. `docker login 127.0.0.1:8080` takes the name and
+the password of a person who has a role that reads.
+
+People and sessions belong to one data folder. Each server of a cluster has its
+own.
 
 ## 2. Prerequisites
 

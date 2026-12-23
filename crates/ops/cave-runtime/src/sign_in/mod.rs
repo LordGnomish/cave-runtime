@@ -245,11 +245,12 @@ impl From<PeopleError> for Problem {
 
 impl From<Refused> for Problem {
     fn from(refused: Refused) -> Self {
-        let status = match refused {
-            Refused::Nobody => StatusCode::CONFLICT,
-            _ => refused.status(),
-        };
-        Self(status, refused.text())
+        if matches!(refused, Refused::Nobody) {
+            let text = "this server keeps no people: it is in developer mode, or it has no data \
+                        folder";
+            return Self(StatusCode::CONFLICT, text.into());
+        }
+        Self(refused.status(), refused.text())
     }
 }
 

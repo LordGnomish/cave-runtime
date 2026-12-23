@@ -7,6 +7,34 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **People sign in with a name and a password.** The first start makes the
+  administrator `admin` and writes the password into `first-admin.password` in
+  the data folder, a file that only the user reads whom the server runs as. It
+  goes away when the administrator has another password. In developer mode
+  nothing has changed.
+  - `/admin/people` in the portal and `cavectl user` add and remove people, set
+    their roles, tenant and password, and disable them. They are in
+    `people.json` in the data folder, passwords as Argon2id. A password has 15
+    characters or more, of any kind. There is always one administrator.
+  - Everybody changes their own password at `/account/password` or with
+    `cavectl user passwd NAME --own`.
+  - A session ends at the server: when somebody signs out, there or on all
+    devices (`/account/sessions`), and all of a person when their password or
+    roles change, or they are disabled or removed. It stays ended after a
+    restart. A session at the portal is good for eight hours.
+  - `docker login` takes the name and the password of a person. That is a
+    session as well, for twelve hours, and ends with the others.
+  - After three wrong tries the next ones from the same address wait, up to
+    eight seconds, and after a hundred from everywhere all of them, up to two.
+    When 32 tries of one address or 512 of all are there at once, the next one
+    gets 429. Behind a proxy all have the address of the proxy.
+  - Every server has people and sessions of its own, also in a cluster: whoever
+    signs in at one is not signed in at the others. Servers that share a data
+    folder share them.
+  - The cookie of the session is `Secure` when the portal is at an origin with
+    `https`, which `CAVE_ALLOWED_ORIGINS` names.
+  - The lines of `RUST_LOG=debug` about a request have its path without the
+    query.
 - A sign-in at the registry ends with the token it began with, however often it
   is renewed.
 - Signing out is `POST /api/auth/logout`, no `GET` any more.

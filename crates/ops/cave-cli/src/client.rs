@@ -400,6 +400,14 @@ impl ApiClient {
         self.finish(resp).await
     }
 
+    /// Gets an answer and returns it instead of printing it.
+    pub async fn fetch(&self, path: &str) -> Result<Value> {
+        let url = format!("{}{path}", self.base_url);
+        let sent = self.request(Method::GET, &url).send().await;
+        let resp = sent.with_context(|| format!("Failed to connect to {}", shown(&url)))?;
+        serde_json::from_str(&self.accepted(resp).await?).context("The answer is not JSON")
+    }
+
     pub async fn post(&self, path: &str, body: Value) -> Result<()> {
         let resp = self
             .send_with_leader_redirect(Method::POST, path, Some(body), None::<Vec<u8>>)

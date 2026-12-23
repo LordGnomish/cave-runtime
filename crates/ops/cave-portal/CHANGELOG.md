@@ -7,6 +7,12 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `/admin/people` shows the people of the server. `/account/password` and
+  `/account/sessions` are for everybody who is signed in, with any role, and
+  show their own; cave-runtime has the routes, since it has the people. The
+  page asks for the password that the server asks for, 15 characters or more
+  (NIST SP 800-63B-4, section 3.1.1.2); before, it asked for eight, of four
+  kinds.
 - "Sign out" and the other actions of the command palette are sent with `POST`.
 - **The pages take from the session who they are for.** A handler that takes a
   `Session` runs only for somebody who is signed in as the administrator of the

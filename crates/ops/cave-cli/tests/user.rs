@@ -52,7 +52,6 @@ fn every_command_asks_for_its_route() {
     let two = format!("{PASSWORD}\n{ANOTHER}\n");
     let user = "/api/auth/users";
     let ada = |what: &str| format!("{user}/ada{what}");
-    sends(&["list"], "", Method::GET, user, None);
     sends(
         &["add", "ada", "--role", "viewer"],
         &one,
@@ -118,6 +117,34 @@ fn every_command_asks_for_its_route() {
         None,
     );
     sends(&["remove", "ada"], "", Method::DELETE, &ada(""), None);
+}
+
+#[test]
+fn the_list_has_the_roles_of_everybody() {
+    let server = MockServer::start();
+    let ada = json!({
+        "name": "ada", "email": "ada@example.com", "roles": ["tenant_admin", "auditor"],
+        "tenant": "acme", "disabled": true, "added": 1_000_000_000, "sessions": 2,
+    });
+    server.mock(|when, then| {
+        when.method(Method::GET).path("/api/auth/users");
+        then.status(200).json_body(json!([ada]));
+    });
+    let output = user(&server, &["list"], "");
+    let shown = String::from_utf8(output.stdout).unwrap();
+    for part in [
+        "ada",
+        "tenant_admin, auditor",
+        "acme",
+        "2001-09-09",
+        "disabled",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    // A program gets what the server says.
+    let output = user(&server, &["list", "--format", "json"], "");
+    let shown: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(shown, json!([ada]));
 }
 
 /// For a script: the file is one that only its owner reads.

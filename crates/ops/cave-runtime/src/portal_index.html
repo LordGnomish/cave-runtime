@@ -338,7 +338,7 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:-apple-
     const j = await r.json();
     const lab = document.getElementById('userlabel');
     if (j.authenticated) {
-      lab.textContent = `${j.email} · ${(j.roles || []).join(',')}`;
+      lab.textContent = `${j.email || j.sub} · ${(j.roles || []).join(',')}`;
     } else {
       lab.textContent = 'sign in';
       document.getElementById('userbadge').onclick = () => location.href = '/login';

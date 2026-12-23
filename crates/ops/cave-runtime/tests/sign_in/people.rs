@@ -239,6 +239,7 @@ fn developer_mode_is_as_it_was() {
     assert!(!home.path().join(".cave/people.json").exists());
     let (status, answer) = server.ask("GET", "/api/auth/users", &cookie, "");
     assert_eq!(status, 409, "{answer}");
+    assert!(answer.contains("developer mode"), "{answer}");
 }
 
 #[test]

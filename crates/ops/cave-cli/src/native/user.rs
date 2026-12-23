@@ -9,7 +9,7 @@
 use crate::client::{ApiClient, is_this_computer};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
@@ -77,7 +77,11 @@ const USERS: &str = "/api/auth/users";
 
 pub async fn dispatch(client: &ApiClient, cmd: UserCmd) -> Result<()> {
     match cmd {
-        UserCmd::List => client.get(USERS).await,
+        UserCmd::List => {
+            let people = client.fetch(USERS).await?;
+            client.show(&people, &table(&people));
+            Ok(())
+        }
         UserCmd::Add {
             name,
             rights: Rights { roles, tenant },
@@ -125,6 +129,29 @@ pub async fn dispatch(client: &ApiClient, cmd: UserCmd) -> Result<()> {
         UserCmd::SignOut { name } => client.delete(&path(&name, "/sessions")?).await,
         UserCmd::Remove { name } => client.delete(&path(&name, "")?).await,
     }
+}
+
+/// The list for a person who reads it.
+fn table(people: &Value) -> Value {
+    let row = |person: &Value| {
+        let roles = person["roles"].as_array().into_iter().flatten();
+        let roles: Vec<_> = roles.filter_map(Value::as_str).collect();
+        let added = person["added"].as_i64().unwrap_or_default();
+        let added = chrono::DateTime::from_timestamp(added, 0);
+        json!({
+            "name": person["name"],
+            "roles": roles.join(", "),
+            "tenant": person["tenant"],
+            "email": person["email"],
+            "state": match person["disabled"].as_bool() {
+                Some(true) => "disabled",
+                _ => "can sign in",
+            },
+            "sessions": person["sessions"],
+            "added": added.map(|time| time.format("%Y-%m-%d").to_string()),
+        })
+    };
+    people.as_array().into_iter().flatten().map(row).collect()
 }
 
 /// The path of one person. The names the server takes mean nothing else in an
