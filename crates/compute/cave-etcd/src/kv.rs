@@ -776,7 +776,9 @@ mod tests {
             }
         }
         let is_deleted = |deletes: &[pb::DeleteRangeRequest], key: &[u8]| {
-            let mut spans = deletes.iter().map(|d| Keys::new(&d.key, &d.range_end));
+            // `NewStringAffineInterval` has no meaning of its own for this end.
+            let deletes = deletes.iter().filter(|d| d.range_end != b"\0");
+            let mut spans = deletes.map(|d| Keys::new(&d.key, &d.range_end));
             spans.any(|span| span.contains(key))
         };
         for request in requests() {
