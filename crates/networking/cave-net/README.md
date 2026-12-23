@@ -4,7 +4,7 @@ The network of the pods of a node, and a model of Cilium.
 
 ## Status
 
-- `src/pod_network/` gives real pods a real network on one Linux node: a
+- `src/pod_network/` gives real pods a real network on Linux nodes: a
   bridge, addresses, mapped ports and network policies, or the CNI plugins of
   an operator. See
   `docs/pod-network.md`.

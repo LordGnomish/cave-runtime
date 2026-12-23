@@ -5,7 +5,9 @@
 //! [`NodeNetwork::attach`] gives a network namespace, which the container
 //! runtime has made, an address of the pod range of the node, a wire to the
 //! bridge `cave0`, a default route and its ports of the node.
-//! [`NodeNetwork::detach`] takes all of it away again. Where an operator has
+//! [`NodeNetwork::detach`] takes all of it away again.
+//! [`NodeNetwork::apply_policies`] keeps the network policies of the cluster,
+//! and [`NodeNetwork::apply_nodes`] makes the way to the pods of other nodes. Where an operator has
 //! configured CNI plugins, these do the work in place of the bridge.
 //!
 //! No unsafe code and no C library: `ip`, `bridge` and `nft` are run as

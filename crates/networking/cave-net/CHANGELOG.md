@@ -13,6 +13,8 @@ the runtime hits `v1.0`.
   file over a restart, and what a crash left is removed at the next start. CNI
   plugins are used when an operator has configured some. Linux only, not yet
   called by the kubelet; see `docs/pod-network.md`.
+- Pods on several nodes reach each other with their own addresses, by routes or
+  a VXLAN tunnel, from the nodes that somebody tells.
 - Network policies (networking.k8s.io/v1) are kept for the pods of a node, from
   a state of the cluster that somebody tells; `POST /api/net/check` answers from
   the rules that are loaded. All packets of pods go through the node.

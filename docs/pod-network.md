@@ -73,7 +73,9 @@ network.detach(&container_id).await?;
 | Rules for port mappings, masquerading and policies | table `inet cave0_pods` |
 | Rules for what a pod may send | table `bridge cave0_pods` |
 | Addresses and what is attached | `pod-network.json` in the data folder |
-| The last state of the cluster | `policies.json` in the data folder |
+| Tunnel to nodes behind a router | `cave0x` |
+| Routes to other nodes | `proto 201` |
+| The last state of the cluster | `policies.json`, `nodes.json` there |
 
 Interfaces, routes and tables of others are not touched. These settings of the
 kernel are changed and stay changed after `remove`, because others may have
@@ -137,6 +139,35 @@ each family of addresses. For a pod of another node it knows one half.
 With 100 pods and 50 policies a change took 45 ms on a machine with four cores,
 and the throughput of one connection was the same with and without policies
 (about 16 Gbit/s).
+
+### Several nodes
+
+`apply_nodes` takes the nodes of the cluster with their pod ranges
+(`spec.podCIDRs`) and addresses, and makes the way to their pods.
+`follow_nodes` does it for everything that a `NodeSource` tells.
+
+- Pods reach pods of other nodes with their own addresses, IPv4 and IPv6.
+- To a node that shares a network with this one leads a route. To a node behind
+  a router leads a VXLAN tunnel, since the router does not know the ranges of
+  the pods. `tunnel` in the settings can ask for the tunnel always or never.
+- Nothing is learned over the tunnel. Its hardware addresses follow from the
+  pod ranges, so the nodes need not tell them to each other. It uses UDP port
+  8474 (`tunnel_port`), which has to be open between the nodes and the same on
+  all of them. Packets for it are taken from known nodes only.
+- **The tunnel does not encrypt.** Who can read the network between the nodes
+  can read what pods send each other. With routes it is the same.
+- A pod that sends more than fits through the tunnel is told so by its own node
+  and sends less, so the MTU of the pods stays that of the network.
+- A node that cannot be used is named in the answer: its range overlaps with
+  another one, somebody else has a route to it, or there is no way. The others
+  are reached all the same, and a route of somebody else is not touched.
+- The routes stay while a node is away, and go when it leaves the cluster. The
+  nodes are kept in `nodes.json`, so a restart changes nothing.
+- The range of a node comes with the settings, as `podCIDRs` of its own node
+  object. When the cluster says something else later, the answer says so.
+
+On one machine with four cores, one connection moved about 14 Gbit/s between
+nodes over a route and 5 Gbit/s through the tunnel.
 
 ### To the outside and from there
 
@@ -204,8 +235,9 @@ before it cleans up.
 
 ## What does not work yet
 
-- **Several nodes.** A pod reaches pods of its own node only. The way to the
-  ranges of other nodes (routes or a tunnel) is missing.
+- **Encryption between nodes.** WireGuard would give it.
+- **Finding out what the cluster looks like.** Somebody has to tell the nodes,
+  pods and policies; there is no watch of the API server here.
 - **Services.** No cluster addresses and no node ports of services; no DNS.
 - **Mapped ports on `localhost`.** From the node, use one of its addresses. A
   mapping that asks for a loopback address is refused.
