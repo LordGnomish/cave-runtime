@@ -1540,6 +1540,62 @@ mod apiserver_persist {
             assert!(last < version(&next), "{last} and {}", version(&next));
         }
 
+        /// A program that ends right after its start, and does so again and
+        /// again, leaves nothing of its changes on the disk.
+        #[tokio::test]
+        async fn a_run_that_left_no_record_does_not_leave_its_versions_to_the_next() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let mut last = 0;
+            for run in 0..4 {
+                let store = restore(tmp.path()).await.unwrap();
+                assert_eq!(store.list_all().len(), 0, "nothing was written");
+                let first = version(&store.create(ns_resource("first")).unwrap());
+                assert!(last < first, "run {run}: {last} and {first}");
+                last = version(&store.update(ns_resource("first")).unwrap());
+            }
+        }
+
+        /// A second program on the same directory reads the files, and ends
+        /// because the ports are taken. It must not leave a snapshot that
+        /// claims to have changes it has not seen: the records of the first
+        /// program would be passed over at the next start.
+        #[tokio::test]
+        async fn a_second_start_on_the_same_directory_hides_no_change_of_the_first() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let first = Arc::into_inner(restore(tmp.path()).await.unwrap()).unwrap();
+            let before = logged(tmp.path(), first, async |store| {
+                store.create(ns_resource("before")).unwrap();
+                drop(restore(tmp.path()).await.unwrap());
+                store.create(ns_resource("after")).unwrap();
+                store.delete("Namespace", "", "before").unwrap();
+                held(store)
+            })
+            .await;
+            let restored = restore(tmp.path()).await.unwrap();
+            assert_eq!(held(&restored), before);
+            assert_eq!(names(&restored), ["Namespace/after"]);
+        }
+
+        /// The next snapshot takes its name, so the file would be gone.
+        #[tokio::test]
+        async fn a_snapshot_that_cannot_be_read_is_kept() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let dir = tmp.path().join("apiserver");
+            std::fs::create_dir_all(&dir).unwrap();
+            let cut_off = &OLD_SNAPSHOT[..OLD_SNAPSHOT.len() / 2];
+            std::fs::write(dir.join("snapshot.json"), cut_off).unwrap();
+            let store = restore(tmp.path()).await.unwrap();
+            persist_snapshot(tmp.path(), &store).await.unwrap();
+
+            let kept: Vec<Vec<u8>> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|file| file.unwrap().path())
+                .filter(|path| path.to_string_lossy().contains("unreadable"))
+                .map(|path| std::fs::read(path).unwrap())
+                .collect();
+            assert_eq!(kept, [cut_off]);
+        }
+
         // ── Files of the program from before the store gave versions ──────
 
         // Written by cave-runtime at 71d266fd: a cluster of one node, objects

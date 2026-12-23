@@ -157,7 +157,29 @@ fn versions_that_are_left_out_are_not_given() {
     store.skip_versions(1000);
     let second = store.create(settings("b", "1")).unwrap();
     assert!(version(&second) > version(&first) + 1000);
-    assert_eq!(store.snapshot().resource_version, version(&second));
+}
+
+/// A snapshot has two numbers. Records up to the first are passed over when a
+/// log is repeated, so it is the version of the last change that is in the
+/// snapshot; versions go on above the second.
+#[test]
+fn a_snapshot_does_not_claim_changes_for_versions_that_were_left_out() {
+    let store = ResourceStore::new();
+    let last = store.create(settings("a", "1")).unwrap();
+    store.skip_versions(1000);
+    let snapshot = through_json(&store.snapshot());
+    assert_eq!(snapshot.resource_version, version(&last));
+    assert_eq!(snapshot.highest_version, version(&last) + 1000);
+
+    let restored = ResourceStore::new();
+    restored.restore_snapshot(snapshot.clone());
+    let elsewhere = settings_at(version(&last) + 1, "b", "of another process");
+    assert!(restored.restore_change(WatchEvent {
+        event_type: WatchEventType::Added,
+        resource: elsewhere,
+    }));
+    let next = restored.create(settings("c", "1")).unwrap();
+    assert!(version(&next) > snapshot.highest_version);
 }
 
 // ── Files from before the store gave versions ─────────────────────────────────
@@ -249,11 +271,15 @@ fn a_saved_object_without_a_version_that_can_be_used_gets_one() {
 
 #[test]
 fn a_snapshot_that_is_neither_form_is_an_error() {
-    for text in ["", "{", "[{}]", "{}", "17", "null", r#"{"items":[]}"#] {
+    let without_versions = r#"{"items":[]}"#;
+    for text in ["", "{", "[{}]", "{}", "17", "null", without_versions] {
         assert!(Snapshot::from_json(text.as_bytes()).is_err(), "{text:?}");
     }
     let empty = Snapshot::from_json(b" \n[]").unwrap();
     assert_eq!((empty.resource_version, empty.items.len()), (0, 0));
     let form = serde_json::to_value(ResourceStore::new().snapshot()).unwrap();
-    assert_eq!(form, json!({ "resource_version": 1, "items": [] }));
+    assert_eq!(
+        form,
+        json!({ "resource_version": 1, "highest_version": 1, "items": [] })
+    );
 }
