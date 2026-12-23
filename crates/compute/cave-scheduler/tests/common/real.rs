@@ -283,7 +283,7 @@ impl RealServer {
             .create_token_request(name, &Default::default(), &ask)
             .await
             .unwrap();
-        self.client_with(&got.status.unwrap().token)
+        self.client_with(&got.status.unwrap().token.unwrap())
     }
 
     fn client_with(&self, token: &str) -> kube::Client {

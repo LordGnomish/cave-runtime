@@ -21,7 +21,8 @@ const TEXT: &str = "Contains a CA bundle that can be used to verify the kube-api
     internal endpoints such as the internal service IP or kubernetes.default.svc. No other usage is \
     guaranteed across distributions of Kubernetes clusters.";
 
-pub fn start(ctx: &Arc<Ctx>) -> Work {
+/// `ctx` makes the accounts, `publisher` the certificates.
+pub fn start(ctx: &Arc<Ctx>, publisher: &Arc<Ctx>) -> Work {
     let q: Arc<WorkQueue<String>> = Arc::default();
     let to = q.clone();
     ctx.s.namespaces.on_change(move |d| {
@@ -39,10 +40,10 @@ pub fn start(ctx: &Arc<Ctx>) -> Work {
     ctx.s
         .root_cas
         .on_change(move |d| to.add(d.object().metadata.namespace.clone().unwrap_or_default()));
-    let (c, stop) = (ctx.clone(), ctx.stop.clone());
+    let (c, p, stop) = (ctx.clone(), publisher.clone(), ctx.stop.clone());
     q.work("namespace-start", 5, stop, move |ns| {
-        let c = c.clone();
-        async move { sync(&c, &ns).await }
+        let (c, p) = (c.clone(), p.clone());
+        async move { sync(&c, &p, &ns).await }
     })
     .boxed()
 }
@@ -55,7 +56,7 @@ fn accept<T>(r: kube::Result<T>) -> Result {
     }
 }
 
-async fn sync(ctx: &Ctx, ns: &str) -> Result {
+async fn sync(ctx: &Ctx, publisher: &Ctx, ns: &str) -> Result {
     let Some(n) = ctx.s.namespaces.get(ns) else {
         return Ok(());
     };
@@ -87,7 +88,7 @@ async fn sync(ctx: &Ctx, ns: &str) -> Result {
                 ..Default::default()
             };
             m.metadata.annotations = Some([(NOTE.to_string(), TEXT.to_string())].into());
-            accept(ctx.create(&ctx.s.root_cas, &m).await)
+            accept(publisher.create(&ctx.s.root_cas, &m).await)
         }
         Some(m) => {
             let noted = m
@@ -104,7 +105,7 @@ async fn sync(ctx: &Ctx, ns: &str) -> Result {
                 .annotations
                 .get_or_insert_with(BTreeMap::new)
                 .insert(NOTE.into(), TEXT.into());
-            ctx.replace(&ctx.s.root_cas, &m).await?;
+            publisher.replace(&ctx.s.root_cas, &m).await?;
             Ok(())
         }
     }

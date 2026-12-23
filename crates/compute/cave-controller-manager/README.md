@@ -17,8 +17,13 @@ kube-controller-manager 1.36.
 - node life cycle, eviction by taints, pods that no kubelet will end
 - PodDisruptionBudget, ResourceQuota
 
-`run::ROLES` lists the ClusterRoles of the bootstrap policy it needs, and
-`run::role_bindings(user)` binds them to one user.
+`run::run_as(client, client_of, config, stop)` is the same with a client for
+each controller. `run::CONTROLLERS` are their names, which are those of their
+ServiceAccounts in `kube-system`; the bootstrap policy of Kubernetes gives each
+what it needs. Making the accounts and their tokens is up to the caller.
+
+With `run` one identity does everything. `run::ROLES` lists the ClusterRoles it
+needs, and `run::role_bindings(user)` binds them to one user.
 
 Not there: HorizontalPodAutoscaler, binding of volumes, certificates, tokens
 of service accounts, cloud load balancers, pod CIDRs, resource claims,

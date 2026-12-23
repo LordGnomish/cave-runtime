@@ -10,8 +10,9 @@ the runtime hits `v1.0`.
 - The controllers run: `run::run(client, config, stop)` holds a Lease and runs
   the garbage collector and the controllers for ReplicaSets, Deployments, Jobs,
   CronJobs, DaemonSets, StatefulSets, endpoint slices, namespaces, silent
-  nodes, disruption budgets and quotas against an apiserver. `run::ROLES` are
-  the ClusterRoles it needs.
+  nodes, disruption budgets and quotas against an apiserver. `run::run_as`
+  gives each controller a client of its own; `run::ROLES` are the ClusterRoles
+  that one identity for all of them needs.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

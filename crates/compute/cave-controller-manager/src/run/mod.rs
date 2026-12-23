@@ -44,6 +44,7 @@ use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use k8s_openapi::api::rbac::v1::{ClusterRoleBinding, RoleRef, Subject};
 use kube::api::ListParams;
 use kube::{Api, Client};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -102,9 +103,30 @@ impl Default for ControllerManagerConfig {
     }
 }
 
-/// The ClusterRoles this program needs, all of them from the bootstrap policy
-/// of Kubernetes. Upstream binds the roles of the controllers to one
-/// ServiceAccount each; here one identity has them all, see [`role_bindings`].
+/// The controllers, by the name of their ServiceAccount in `kube-system`. The
+/// bootstrap policy of Kubernetes binds the ClusterRole
+/// `system:controller:<name>` to each, so [`run_as`] needs no other rights.
+pub const CONTROLLERS: [&str; 16] = [
+    "generic-garbage-collector",
+    "replicaset-controller",
+    "deployment-controller",
+    "job-controller",
+    "ttl-after-finished-controller",
+    "endpointslice-controller",
+    "namespace-controller",
+    "daemon-set-controller",
+    "statefulset-controller",
+    "cronjob-controller",
+    "node-controller",
+    "pod-garbage-collector",
+    "service-account-controller",
+    "root-ca-cert-publisher",
+    "disruption-controller",
+    "resourcequota-controller",
+];
+
+/// The ClusterRoles that [`run`] needs, where one identity has them all, see
+/// [`role_bindings`]. They are from the bootstrap policy of Kubernetes.
 pub const ROLES: [&str; 17] = [
     "system:kube-controller-manager",
     "system:controller:generic-garbage-collector",
@@ -191,26 +213,45 @@ stores! {
     leases: Lease,
 }
 
-/// What every controller has.
+/// What every controller has. The client is its own, the rest is shared.
+#[derive(Clone)]
 struct Ctx {
     client: Client,
     config: ControllerManagerConfig,
     events: Recorder,
-    s: Stores,
+    s: Arc<Stores>,
     /// Every resource that can be deleted, only with the metadata.
-    all: gc::Resources,
+    all: Arc<gc::Resources>,
     stop: CancellationToken,
 }
 
 type Work = BoxFuture<'static, ()>;
 
-/// Runs the controllers until `stop`, or until the lease is lost. Then nothing
-/// is written any more, and the caller may call it again.
+/// [`run_as`] with one identity for everything. It needs the rights of
+/// [`role_bindings`].
 pub async fn run(
     client: Client,
     config: ControllerManagerConfig,
     stop: CancellationToken,
 ) -> Result<(), RunError> {
+    let same = client.clone();
+    run_as(client, move |_| same.clone(), config, stop).await
+}
+
+/// Runs the controllers until `stop`, or until the lease is lost. Then nothing
+/// is written any more, and the caller may call it again.
+///
+/// `client` holds the lease, reads and writes the events; that is what
+/// `system:kube-controller-manager` may do. What a controller changes goes
+/// through the client that `client_of` gives for its name, one of
+/// [`CONTROLLERS`].
+pub async fn run_as(
+    client: Client,
+    client_of: impl Fn(&str) -> Client + Send,
+    config: ControllerManagerConfig,
+    stop: CancellationToken,
+) -> Result<(), RunError> {
+    let clients: HashMap<&str, Client> = CONTROLLERS.map(|c| (c, client_of(c))).into();
     let elector = config
         .leader
         .clone()
@@ -227,7 +268,7 @@ pub async fn run(
     let _guard = end.clone().drop_guard();
     let _closed = CloseOnDrop(gate.clone());
     let client = gated(client, gate.clone());
-    let ctx = Arc::new(Ctx {
+    let ctx = Ctx {
         events: Recorder::start(
             client.clone(),
             EventApi::Core,
@@ -237,29 +278,45 @@ pub async fn run(
         ),
         client: client.clone(),
         config,
-        s: Stores::default(),
-        all: gc::Resources::default(),
+        s: Arc::default(),
+        all: Arc::default(),
         stop: end.clone(),
-    });
+    };
+    let own: HashMap<&str, Arc<Ctx>> = clients
+        .into_iter()
+        .map(|(name, c)| {
+            let client = gated(c, gate.clone());
+            (
+                name,
+                Arc::new(Ctx {
+                    client,
+                    ..ctx.clone()
+                }),
+            )
+        })
+        .collect();
 
     // Each registers what it wants to know before anything is read.
     let work: Vec<Work> = vec![
-        gc::start(&ctx),
-        replicaset::start(&ctx),
-        deployment::start(&ctx),
-        job::start(&ctx),
-        job::start_ttl(&ctx),
-        endpoints::start(&ctx),
-        namespace::start(&ctx),
-        daemonset::start(&ctx),
-        statefulset::start(&ctx),
-        cronjob::start(&ctx),
-        node_lifecycle::start(&ctx),
-        node_lifecycle::start_eviction(&ctx),
-        node_lifecycle::start_pod_gc(&ctx),
-        accounts::start(&ctx),
-        disruption::start(&ctx),
-        quota::start(&ctx),
+        gc::start(&own["generic-garbage-collector"]),
+        replicaset::start(&own["replicaset-controller"]),
+        deployment::start(&own["deployment-controller"]),
+        job::start(&own["job-controller"]),
+        job::start_ttl(&own["ttl-after-finished-controller"]),
+        endpoints::start(&own["endpointslice-controller"]),
+        namespace::start(&own["namespace-controller"]),
+        daemonset::start(&own["daemon-set-controller"]),
+        statefulset::start(&own["statefulset-controller"]),
+        cronjob::start(&own["cronjob-controller"]),
+        node_lifecycle::start(&own["node-controller"]),
+        node_lifecycle::start_eviction(&own["node-controller"]),
+        node_lifecycle::start_pod_gc(&own["pod-garbage-collector"]),
+        accounts::start(
+            &own["service-account-controller"],
+            &own["root-ca-cert-publisher"],
+        ),
+        disruption::start(&own["disruption-controller"]),
+        quota::start(&own["resourcequota-controller"]),
     ];
     ctx.s.follow(&client, &end);
     let ended = async {
