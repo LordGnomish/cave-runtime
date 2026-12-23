@@ -12,7 +12,7 @@ For each non-infra crate the script emits one row:
   | Crate | admin/X.rs | Upstream UI | URL | Score | LOC | Priority | Notes |
 
 Where:
-  * `admin/X.rs` is "✓" if `crates/cave-portal/src/admin/<short>.rs`
+  * `admin/X.rs` is "✓" if `crates/ops/cave-portal/src/admin/<short>.rs`
     exists (short = strip "cave-", swap "-" for "_"), else "—".
   * `Score` ∈ {none, scaffold, partial, complete}:
       - `none`     no admin page on disk
@@ -37,9 +37,10 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from crate_dirs import crate_dirs
+
 REPO = Path(__file__).resolve().parents[1]
-CRATES = REPO / "crates"
-ADMIN = REPO / "crates/cave-portal/src/admin"
+ADMIN = REPO / "crates/ops/cave-portal/src/admin"
 OUT = REPO / "docs/parity/portal-ui-audit-2026-05-11.md"
 
 # Infra / scaffold crates excluded from the upstream-UI audit. Aligned
@@ -285,11 +286,7 @@ def score_for(crate: str, loc: int) -> str:
 
 
 def all_crates() -> list[str]:
-    out = []
-    for p in sorted(CRATES.iterdir()):
-        if p.is_dir() and (p / "Cargo.toml").is_file():
-            out.append(p.name)
-    return out
+    return sorted(p.name for p in crate_dirs(REPO) if (p / "Cargo.toml").is_file())
 
 
 def emit_rows() -> list[dict]:

@@ -16,6 +16,7 @@
 //! /apis/apps/v1/namespaces/{ns}/deployments — Deployment CRUD
 //! ```
 
+pub mod access;
 pub mod admission;
 pub mod admission_initializer;
 pub mod aggregated_apiserver;

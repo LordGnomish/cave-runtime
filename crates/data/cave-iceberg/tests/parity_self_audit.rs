@@ -16,7 +16,9 @@ const TODAY: &str = "2026-05-30";
 const FLOOR_FILL_RATIO: f64 = 0.95;
 
 fn workspace_root() -> PathBuf {
+    // The crate sits in crates/<area>/<crate>: three folders up.
     let mut p: PathBuf = [env!("CARGO_MANIFEST_DIR")].iter().collect();
+    p.pop();
     p.pop();
     p.pop();
     p
@@ -101,9 +103,10 @@ fn assertion_4_parity_ratio_source_is_manifest() {
 fn assertion_5_cave_iceberg_is_workspace_member() {
     let root = workspace_root();
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read root Cargo.toml");
+    // One entry per area; the root Cargo.toml says why.
     assert!(
-        cargo.contains("\"crates/cave-iceberg\""),
-        "root Cargo.toml [workspace.members] must list \"crates/cave-iceberg\""
+        cargo.contains("\"crates/data/*\"") || cargo.contains("\"crates/data/cave-iceberg\""),
+        "root Cargo.toml [workspace.members] must list \"crates/data/*\" or \"crates/data/cave-iceberg\""
     );
 }
 

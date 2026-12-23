@@ -57,7 +57,8 @@ pub enum GitError {
 /// Minimal git surface used by [`TddAnalyzer`]. Mockable for tests.
 pub trait GitInspector: Send + Sync {
     /// Return commits reachable from `branch` but not from `base`,
-    /// oldest-first. Empty vec if branch is at or behind base.
+    /// oldest-first. Empty vec if branch is at or behind base. The files of
+    /// a merge commit are those it changes itself, not those it brings.
     fn commits_between(&self, base: &str, branch: &str) -> Result<Vec<CommitInfo>, GitError>;
 
     /// Read a file as it exists at `sha`. Returns Ok(None) if the path
@@ -101,22 +102,23 @@ impl ShellGitInspector {
 
 impl GitInspector for ShellGitInspector {
     fn commits_between(&self, base: &str, branch: &str) -> Result<Vec<CommitInfo>, GitError> {
-        // `git log --reverse --pretty=format:'%H%x00%s' base..branch`
+        // `git log --reverse --pretty=format:'%H%x00%P%x00%s' base..branch`
         // %x00 = literal NUL separator so subjects with `|` survive.
         let range = format!("{}..{}", base, branch);
-        let log = self.run(&["log", "--reverse", "--pretty=format:%H%x00%s", &range])?;
+        let log = self.run(&["log", "--reverse", "--pretty=format:%H%x00%P%x00%s", &range])?;
 
         let mut commits = Vec::new();
         for line in log.lines() {
             if line.trim().is_empty() {
                 continue;
             }
-            let mut parts = line.splitn(2, '\0');
+            let mut parts = line.splitn(3, '\0');
             let sha = parts
                 .next()
                 .ok_or_else(|| GitError::Parse(format!("missing sha: {line:?}")))?
                 .trim()
                 .to_string();
+            let parents = parts.next().unwrap_or("").split_whitespace().count();
             let subject = parts.next().unwrap_or("").trim().to_string();
 
             // `git show --name-status --pretty=format: <sha>` lists touched files.
@@ -124,8 +126,7 @@ impl GitInspector for ShellGitInspector {
                 "show",
                 "--name-status",
                 "--pretty=format:",
-                "-m",
-                "--first-parent",
+                what_a_merge_shows(parents),
                 &sha,
             ])?;
             let files = parse_name_status(&names);
@@ -151,6 +152,22 @@ impl GitInspector for ShellGitInspector {
             return Ok(None);
         }
         Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()))
+    }
+}
+
+/// The option that makes `git show` list what a commit changes itself. The work
+/// that a merge brings is that of other commits, and those are judged on their
+/// own; what is left is what somebody has done in the merge.
+fn what_a_merge_shows(parents: usize) -> &'static str {
+    match parents {
+        // Compares with the merge git makes of the two parents by itself, so a
+        // file that both sides changed is listed only if somebody touched it
+        // up. Needs git 2.35.
+        2 => "--remerge-diff",
+        // Git cannot do that for more than two; this lists the files that are
+        // different from those of every parent.
+        3.. => "-c",
+        _ => "--first-parent",
     }
 }
 

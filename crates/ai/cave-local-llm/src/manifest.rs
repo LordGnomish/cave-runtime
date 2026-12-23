@@ -3,7 +3,7 @@
 //! Parity manifest reader — wraps `cave_kernel::parity::ParityManifest` with filesystem I/O
 //! and missing-function detection.
 
-use cave_kernel::parity::ParityManifest;
+use cave_kernel::parity::{ParityManifest, find_crate_dir};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -23,8 +23,9 @@ pub enum ManifestError {
 
 pub type ManifestResult<T> = Result<T, ManifestError>;
 
-/// Reads and parses `parity.manifest.toml` located at
-/// `<workspace_root>/crates/<crate_name>/parity.manifest.toml`.
+/// Reads and parses the `parity.manifest.toml` of the crate `crate_name`, which
+/// sits in `<workspace_root>/crates/<area>/<crate_name>` or directly below
+/// `crates`.
 ///
 /// Returns the parsed manifest together with the crate root path so callers
 /// can resolve relative source file paths.
@@ -32,7 +33,11 @@ pub fn read_crate_manifest(
     crate_name: &str,
     workspace_root: &Path,
 ) -> ManifestResult<(ParityManifest, PathBuf)> {
-    let crate_root = workspace_root.join("crates").join(crate_name);
+    let crate_root =
+        find_crate_dir(workspace_root, crate_name).ok_or_else(|| ManifestError::NotFound {
+            path: workspace_root.join("crates").join(crate_name),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "no crate of this name"),
+        })?;
     let manifest_path = crate_root.join("parity.manifest.toml");
 
     let content =

@@ -65,7 +65,6 @@
 - **Platform** — sovereign deployment için seçilen OSS uygulamalar + ortak deployment kararları.
 - **Runtime (Cave Runtime)** — bu OSS'leri unified Rust ile reimpl eden Cloud OS. Platform'dan inherit + Cloud OS override + Runtime-independent ADR'ler.
 - **Pipeline** — Platform için geliştiriliyor (CI/CD scaffolding). **Mümkünse Runtime'da da kullanılır** (dogfooding — Cave Runtime'ın kendi CI/CD'si).
-- **MuleForge** — kesinlikle Platform için (Mule → Spring Boot/Camel migration tool).
 
 ### Inheritance Model — Refined (Burak 2026-04-25)
 **Platform ADR'leri tek kaynak (single source of truth) sub-projeler kendileriyle alakalı olanları inherit eder.**
@@ -73,8 +72,7 @@
 ```
 Platform (üst, ADR'ler burada)
   ├─ Runtime: Platform'dan inherit + Cloud OS override + independent
-  ├─ Pipeline: Platform'dan CI/CD-related inherit
-  └─ MuleForge: Platform'dan migration-related inherit
+  └─ Pipeline: Platform'dan CI/CD-related inherit
 ```
 
 Yani bir ADR Pipeline-spesifik olsa bile (örn. Buildah CI tool seçimi), **Platform ADR'sidir**, Pipeline onu inherit eder. Sub-proje ADR'lerini sıfırdan yazmayız; ekleme veya override yaparız.
@@ -143,7 +141,7 @@ Workflow doc'a "ADR Review Calendar" section eklenecek.
 - **Decision (2026-04-25):** **PLATFORM ADR (Pipeline inherits)** — meta-pipeline pattern, BUILD side only.
 - **Refined understanding (Burak 2026-04-25):**
   - 27-stage = **iskelet pattern**, language adapter ile parametrize edilir
-  - **Per-project adapters:** Platform=opentofu, Runtime=rust, Backstage=node, Java API=java, Python MCP=python, MuleForge=hibrit (rust+node)
+  - **Per-project adapters:** Platform=opentofu, Runtime=rust, Backstage=node, Java API=java, Python MCP=python
   - **CI ≠ CD**: ADR-010 BUILD side (image + manifests + SBOM + provenance). Deploy composition AYRI ADR'lerde.
   - **Deploy composition** (Crossplane XR + multi-resource):
     - K8s manifest + cave-pg DB XR + cave-cache XR + cave-gateway Route XR + cave-vault secret XR + cave-streams topic XR
