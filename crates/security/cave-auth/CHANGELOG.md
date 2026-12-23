@@ -59,6 +59,9 @@ the runtime hits `v1.0`.
   client; `revoke_for` has the realm and the client.
 - The SCIM routes read `active` in all forms of RFC 7644 3.5.1 and 3.5.2, and in
   the ones that providers write; a value that is neither true nor false is 400.
+- `rbac`: `is_allowed_for` and `is_allowed_on_resource_for`, which know the
+  limits of a token, are the questions of the engine; the two that take only the
+  ID of a user are not public any more.
 - `IssuerKeys::new` makes the key of an issuer of credentials from a
   `cave_core::secret_key::SecretKey`, in the place of `IssuerKeys::test`.
 - `signing_key` gets the key in the data folder from
