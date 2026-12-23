@@ -136,11 +136,7 @@ impl Resources {
             .push(Arc::new(f));
     }
 
-    pub fn known(&self) -> Vec<Known> {
-        self.known.read().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    fn of_kind(&self, api_version: &str, kind: &str) -> Option<Known> {
+    pub fn of_kind(&self, api_version: &str, kind: &str) -> Option<Known> {
         let group = api_version.split_once('/').map_or("", |(g, _)| g);
         let k = self.known.read().unwrap_or_else(|e| e.into_inner());
         k.iter()

@@ -9,22 +9,22 @@
 //! expectations of upstream. The types are those of `k8s-openapi`, the rules
 //! those of kube-controller-manager 1.36.
 
-//~mod accounts;
+mod accounts;
 mod common;
-//~mod cronjob;
-//~mod daemonset;
+mod cronjob;
+mod daemonset;
 mod deployment;
-//~mod disruption;
-//~mod endpoints;
+mod disruption;
+mod endpoints;
 mod gc;
-//~mod history;
-//~mod job;
-//~mod namespace;
-//~mod node_lifecycle;
-//~mod quota;
+mod history;
+mod job;
+mod namespace;
+mod node_lifecycle;
+mod quota;
 mod replicaset;
-//~pub mod schedule;
-//~mod statefulset;
+pub mod schedule;
+mod statefulset;
 
 use cave_scheduler::client::events::{EventApi, Recorder};
 use cave_scheduler::client::gate::{WriteGate, gated};
@@ -112,7 +112,7 @@ macro_rules! stores {
                 $(
                     let mut lp = ListParams::default();
                     if stringify!($field) == "root_cas" {
-                        lp = lp.fields(&format!("metadata.name={}", /*~*/"kube-root-ca.crt"));
+                        lp = lp.fields(&format!("metadata.name={}", accounts::ROOT_CA));
                     }
                     self.$field.clone().spawn(Api::<$kind>::all(client.clone()), lp, stop.clone());
                 )*
@@ -200,19 +200,19 @@ pub async fn run(
         gc::start(&ctx),
         replicaset::start(&ctx),
         deployment::start(&ctx),
-        //~job::start(&ctx),
-        //~job::start_ttl(&ctx),
-        //~endpoints::start(&ctx),
-        //~namespace::start(&ctx),
-        //~daemonset::start(&ctx),
-        //~statefulset::start(&ctx),
-        //~cronjob::start(&ctx),
-        //~node_lifecycle::start(&ctx),
-        //~node_lifecycle::start_eviction(&ctx),
-        //~node_lifecycle::start_pod_gc(&ctx),
-        //~accounts::start(&ctx),
-        //~disruption::start(&ctx),
-        //~quota::start(&ctx),
+        job::start(&ctx),
+        job::start_ttl(&ctx),
+        endpoints::start(&ctx),
+        namespace::start(&ctx),
+        daemonset::start(&ctx),
+        statefulset::start(&ctx),
+        cronjob::start(&ctx),
+        node_lifecycle::start(&ctx),
+        node_lifecycle::start_eviction(&ctx),
+        node_lifecycle::start_pod_gc(&ctx),
+        accounts::start(&ctx),
+        disruption::start(&ctx),
+        quota::start(&ctx),
     ];
     ctx.s.follow(&client, &end);
     let ended = async {

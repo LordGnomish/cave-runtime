@@ -158,7 +158,12 @@ fn merge(target: &mut Value, patch: &Value, strategic: bool) {
             "ownerReferences" => Some("uid"),
             _ => None,
         };
-        if v.is_null() {
+        if let Some(field) = k.strip_prefix("$deleteFromPrimitiveList/") {
+            let gone = v.as_array().unwrap();
+            if let Some(list) = t.get_mut(field).and_then(|l| l.as_array_mut()) {
+                list.retain(|x| !gone.contains(x));
+            }
+        } else if v.is_null() {
             t.remove(k);
         } else if let (true, Some(by), Some(items)) = (strategic, by, v.as_array()) {
             let list = t.entry(k.clone()).or_insert_with(|| json!([]));

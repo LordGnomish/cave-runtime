@@ -30,6 +30,7 @@ fn quick() -> ControllerManagerConfig {
         leader: None,
         root_ca: Some("the certificate".into()),
         job_backoff: Duration::from_millis(400),
+        quota_period: Duration::from_millis(500),
         ..Default::default()
     }
 }
@@ -85,8 +86,12 @@ impl Running {
             p["metadata"]["namespace"].as_str().unwrap(),
             p["metadata"]["name"].as_str().unwrap(),
         );
+        // The node the pod asks for, or the first one.
+        let node = Some(wanted_node(p))
+            .filter(|n| !n.is_empty())
+            .unwrap_or("n1".into());
         self.server.edit("pods", ns, name, |p| {
-            p["spec"]["nodeName"] = json!("n1");
+            p["spec"]["nodeName"] = json!(node);
             p["status"] = status;
         });
     }
@@ -928,29 +933,7 @@ async fn a_daemon_set_has_a_pod_on_every_node_that_fits() {
         .unwrap()
         .len();
     assert_eq!(tolerates, 6);
-    // The kubelet of this test puts every pod on n1; here the wish counts.
-    let run = || {
-        for p in r.pods("agent").iter().filter(|p| !is_ready(p)) {
-            let (name, n) = (
-                p["metadata"]["name"].as_str().unwrap().to_string(),
-                wanted_node(p),
-            );
-            r.make_ready(p);
-            r.server.edit("pods", "default", &name, |p| {
-                p["spec"]["nodeName"] = json!(n)
-            });
-        }
-        for p in r.server.list("pods") {
-            if !p["metadata"]["deletionTimestamp"].is_null() {
-                r.server.edit(
-                    "pods",
-                    "default",
-                    p["metadata"]["name"].as_str().unwrap(),
-                    |p| p["metadata"]["deletionGracePeriodSeconds"] = json!(0),
-                );
-            }
-        }
-    };
+    let run = || r.kubelet();
     eventually("both ready", || async {
         run();
         r.get("daemonsets", "agent")["status"]["numberReady"] == 2
