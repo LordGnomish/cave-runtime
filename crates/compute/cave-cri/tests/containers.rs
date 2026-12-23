@@ -1022,6 +1022,39 @@ async fn an_end_that_nobody_saw_is_said_to_be_unknown() {
     assert!(state.message.unwrap().contains("unknown"));
 }
 
+/// The OCI runtime keeps what it knows in a folder below `/run`. If that is
+/// lost while a container runs, nobody can be asked about it any more. It is
+/// not waited for, the others are shown as before, and it can be removed.
+#[tokio::test]
+async fn a_container_the_oci_runtime_forgot_can_be_removed() {
+    let Some(world) = World::new("a_container_the_oci_runtime_forgot_can_be_removed").await else {
+        return;
+    };
+    let engine = world.engine();
+    let image = world.shell().await;
+    let lost = world.start(world.request("exec sleep 1000"), &image).await;
+    let other = world.start(world.request("exec sleep 1000"), &image).await;
+    let pid = engine.state(lost).await.unwrap().pid.unwrap();
+    std::fs::remove_dir_all(world.dir.join("run/oci").join(lost.to_string())).unwrap();
+
+    let state = tokio::time::timeout(LONG / 2, engine.state(lost)).await;
+    let state = state.expect("it is waited for").unwrap();
+    match &state.status {
+        ContainerStatus::Failed(why) => assert!(why.contains("does not know"), "{why}"),
+        status => panic!("{status:?}"),
+    }
+    assert_eq!(state.pid, Some(pid), "it still runs");
+    let list = tokio::time::timeout(LONG / 2, engine.list()).await;
+    let list = list.expect("it is waited for").unwrap();
+    assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), [lost, other]);
+    assert_eq!(list[1].status, ContainerStatus::Running);
+
+    engine.remove(lost, true).await.unwrap();
+
+    assert!(!Path::new(&format!("/proc/{pid}")).exists());
+    assert_eq!(engine.list().await.unwrap().len(), 1);
+}
+
 /// Two programs that look after the same containers would undo each other's
 /// work.
 #[tokio::test]
