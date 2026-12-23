@@ -33,3 +33,4 @@ rustix = { version = "1", features = ["net", "thread"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rustls-pemfile = "2"
 uuid = { workspace = true }
+tracing-subscriber = { workspace = true }

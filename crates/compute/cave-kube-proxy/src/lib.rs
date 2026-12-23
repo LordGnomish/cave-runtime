@@ -23,6 +23,7 @@ pub mod nftables;
 pub mod nodeport;
 pub mod proxy_config;
 pub mod service;
+pub mod service_rules;
 pub mod sync_runner;
 pub mod topology;
 

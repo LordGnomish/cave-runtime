@@ -124,6 +124,8 @@ impl ClusterDns {
         }
         info!(addresses = ?self.addresses, "answering questions about the cluster");
         stop.await;
+        // The ports are free when this function returns.
+        tasks.shutdown().await;
         Ok(())
     }
 }

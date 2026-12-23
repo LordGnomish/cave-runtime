@@ -89,6 +89,7 @@ impl Net {
             &[
                 "route add 198.51.100.128/25 via 203.0.113.1",
                 "route add 192.0.2.0/24 via 203.0.113.1",
+                "route add 10.77.0.1/32 via 203.0.113.1",
             ],
         )?;
         self.ip("far", &["route add default via 198.51.100.1"])?;
@@ -116,7 +117,11 @@ impl Net {
             let (pod, port) = (format!("pod{i}"), format!("pod{i}"));
             self.veth(&port, &pod)?;
             let address = format!("addr add 10.77.0.{}/24 dev eth0", 11 + i);
-            self.ip("node", &[&format!("link set {port} master br0")])?;
+            let member = format!("link set {port} master br0");
+            // As the pod network does it: with br_netfilter a pod that calls
+            // itself gets the frame back over its own port.
+            let hairpin = format!("link set dev {port} type bridge_slave hairpin on");
+            self.ip("node", &[&member, &hairpin])?;
             self.ip(&pod, &[&address, "route add default via 10.77.0.1"])?;
             if self.ipv6 {
                 let address = format!("addr add fd77::{}/64 dev eth0", 11 + i);

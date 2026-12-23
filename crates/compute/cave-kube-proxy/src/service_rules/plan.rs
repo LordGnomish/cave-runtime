@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! From services and endpoints to rules.
+
+use super::cluster::{Cluster, Endpoint, Key, Port, Protocol, Service};
+use super::config::ServiceRulesConfig;
+use super::table::Table;
+use ipnet::IpNet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+
+/// An address and a port.
+pub(super) type Place = (IpAddr, u16);
+
+/// Where datagrams of services arrive, and the endpoints that work.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Datagrams {
+    pub(super) by_address: BTreeMap<Place, BTreeSet<Place>>,
+    /// By family (true for IPv4) and number, on the addresses of the node.
+    pub(super) by_node_port: BTreeMap<(bool, u16), BTreeSet<Place>>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Plan {
+    pub(super) table: Table,
+    pub(super) datagrams: Datagrams,
+    /// Port and number of ready endpoints here, for each service with a
+    /// health port.
+    pub(super) health: BTreeMap<Key, (u16, usize)>,
+}
+
+pub(super) fn plan(cluster: &Cluster, config: &ServiceRulesConfig) -> Plan {
+    let mut plan = Plan::default();
+    for (key, service) in cluster.services() {
+        if let Some(port) = service.health_port {
+            let count = cluster.ready_here(key, &config.node);
+            plan.health.insert(key.clone(), (port, count));
+        }
+        for ipv4 in [true, false] {
+            // One address of each family at most.
+            let ip = service.cluster_ips.iter().find(|ip| ip.is_ipv4() == ipv4);
+            let Some(&ip) = ip else { continue };
+            for port in &service.ports {
+                let endpoints = cluster.endpoints(key, port, ipv4);
+                let front = Front {
+                    key,
+                    service,
+                    port,
+                    ip,
+                    config,
+                };
+                let usable = Usable::choose(&endpoints, &front, cluster.zone());
+                front.rules(&mut plan.table, &usable);
+                if port.protocol == Protocol::Udp {
+                    let serving = endpoints.iter().filter(|(_, e)| e.serving);
+                    let serving: BTreeSet<Place> = serving.map(|(place, _)| *place).collect();
+                    for ip in std::iter::once(ip).chain(front.outside_ips()) {
+                        let by_address = &mut plan.datagrams.by_address;
+                        by_address.insert((ip, port.number), serving.clone());
+                    }
+                    if let Some(number) = port.node_port {
+                        let by_node_port = &mut plan.datagrams.by_node_port;
+                        by_node_port.insert((ipv4, number), serving);
+                    }
+                }
+            }
+        }
+    }
+    plan
+}
+
+/// One port of a service in one family of addresses.
+struct Front<'a> {
+    key: &'a Key,
+    service: &'a Service,
+    port: &'a Port,
+    ip: IpAddr,
+    config: &'a ServiceRulesConfig,
+}
+
+/// The endpoints that get traffic (`CategorizeEndpoints` in
+/// pkg/proxy/topology.go).
+#[derive(Debug, Default)]
+struct Usable {
+    everywhere: Vec<Place>,
+    here: Vec<Place>,
+    /// Whether any endpoint works anywhere.
+    any: bool,
+    /// Those of this node, for the way of a pod to itself.
+    of_node: BTreeSet<Place>,
+}
+
+impl Usable {
+    fn choose(
+        endpoints: &BTreeMap<Place, &Endpoint>,
+        front: &Front<'_>,
+        zone: Option<&str>,
+    ) -> Self {
+        let node = front.config.node.as_str();
+        let is_here = |e: &Endpoint| e.node.as_deref() == Some(node);
+        let ready = |e: &Endpoint| e.ready;
+        let ending = |e: &Endpoint| e.serving && e.terminating;
+        // Those that are ready, or else those that end and still work.
+        let choose = |wanted: &dyn Fn(&Endpoint) -> bool| -> Vec<Place> {
+            let pick = |state: &dyn Fn(&Endpoint) -> bool| -> Vec<Place> {
+                let picked = endpoints.iter().filter(|(_, e)| state(e) && wanted(e));
+                picked.map(|(place, _)| *place).collect()
+            };
+            let places = pick(&ready);
+            match places.is_empty() {
+                true => pick(&ending),
+                false => places,
+            }
+        };
+        // Hints count when every ready endpoint has one and one of them is
+        // for this node, or for its zone.
+        let is_ready = || endpoints.values().filter(|e| e.ready);
+        let for_node = |e: &Endpoint| e.for_nodes.iter().any(|n| n == node);
+        let for_zone = |e: &Endpoint| e.for_zones.iter().any(|z| Some(z.as_str()) == zone);
+        let everywhere = if is_ready().all(|e| !e.for_nodes.is_empty())
+            && is_ready().any(|e| for_node(e))
+        {
+            choose(&for_node)
+        } else if is_ready().all(|e| !e.for_zones.is_empty()) && is_ready().any(|e| for_zone(e)) {
+            choose(&for_zone)
+        } else {
+            choose(&|_| true)
+        };
+        Self {
+            everywhere,
+            here: choose(&is_here),
+            any: endpoints.values().any(|e| ready(e) || ending(e)),
+            of_node: endpoints
+                .iter()
+                .filter(|(_, e)| is_here(e))
+                .map(|(place, _)| *place)
+                .collect(),
+        }
+    }
+}
+
+/// An address and a port as nftables writes them.
+fn target((ip, port): Place) -> String {
+    match ip {
+        IpAddr::V4(ip) => format!("{ip}:{port}"),
+        IpAddr::V6(ip) => format!("[{ip}]:{port}"),
+    }
+}
+
+/// The networks of one family, joined where they overlap, as nftables takes
+/// them. Nothing when there are none.
+pub(super) fn networks(nets: &[IpNet], ipv4: bool) -> Option<String> {
+    let nets: Vec<IpNet> = nets
+        .iter()
+        .filter(|net| net.addr().is_ipv4() == ipv4)
+        .copied()
+        .collect();
+    let nets = IpNet::aggregate(&nets);
+    if nets.is_empty() {
+        return None;
+    }
+    let texts: Vec<String> = nets.iter().map(IpNet::to_string).collect();
+    Some(format!("{{ {} }}", texts.join(", ")))
+}
+
+pub(super) fn mark(mark: u32) -> String {
+    format!("meta mark set meta mark | {mark:#x}")
+}
+
+impl Front<'_> {
+    fn ipv4(&self) -> bool {
+        self.ip.is_ipv4()
+    }
+
+    fn family(&self) -> (&'static str, char) {
+        if self.ipv4() {
+            ("ip", '4')
+        } else {
+            ("ip6", '6')
+        }
+    }
+
+    fn outside_ips(&self) -> impl Iterator<Item = IpAddr> {
+        let ips = self.service.external_ips.iter();
+        ips.chain(&self.service.balancer_ips)
+            .filter(|ip| ip.is_ipv4() == self.ipv4())
+            .copied()
+    }
+
+    /// The name of a chain of this port. Names of Kubernetes have at most 63
+    /// characters, those of nftables 255.
+    fn chain(&self, kind: &str) -> String {
+        let (namespace, name) = self.key;
+        let number = self.port.number;
+        let protocol = self.port.protocol.name();
+        let family = self.family().1;
+        format!("{kind}{family}/{namespace}/{name}/{protocol}/{number}")
+    }
+
+    fn rules(&self, table: &mut Table, usable: &Usable) {
+        let service = self.service;
+        let (_, family) = self.family();
+        let protocol = self.port.protocol.name();
+        let at = |ip: IpAddr| format!("{ip} . {protocol} . {}", self.port.number);
+        let is_outside = self.port.node_port.is_some() || self.outside_ips().next().is_some();
+        let (everywhere, here) = (self.chain("all"), self.chain("here"));
+        if !usable.everywhere.is_empty() && (!service.internal_local || is_outside) {
+            self.spread(table, &everywhere, &usable.everywhere);
+        }
+        let uses_here = service.internal_local || service.external_local && is_outside;
+        if !usable.here.is_empty() && uses_here {
+            self.spread(table, &here, &usable.here);
+        }
+        for place in &usable.of_node {
+            let (ip, port) = place;
+            let key = format!("{ip} . {ip} . {protocol} . {port}");
+            table.element(&format!("itself{family}"), key, None);
+        }
+
+        // From inside.
+        table.element(&format!("cluster_ips{family}"), self.ip.to_string(), None);
+        let (chain, places) = match service.internal_local {
+            true => (&here, &usable.here),
+            false => (&everywhere, &usable.everywhere),
+        };
+        let verdict = if !places.is_empty() {
+            table.element(&format!("services{family}"), at(self.ip), goto(chain));
+            "accept"
+        } else if usable.any {
+            "drop"
+        } else {
+            "goto refuse"
+        };
+        table.element(&format!("front{family}"), at(self.ip), Some(verdict.into()));
+
+        // From outside.
+        if !is_outside {
+            return;
+        }
+        let refuse = (!usable.any).then(|| "goto refuse".to_string());
+        let out = self.chain("out");
+        if usable.any {
+            table.chain(out.clone(), self.outside_rules(usable, &everywhere, &here));
+        }
+        if let Some(number) = self.port.node_port {
+            let key = format!("{protocol} . {number}");
+            match &refuse {
+                None => table.element(&format!("node_ports{family}"), key, goto(&out)),
+                refuse => table.element(&format!("front_ports{family}"), key, refuse.clone()),
+            }
+        }
+        let sources = self.sources();
+        if let Some(sources) = sources.as_ref() {
+            let mut rules = Vec::new();
+            if let Some(nets) = sources {
+                let (family, _) = self.family();
+                let verdict = refuse.as_deref().unwrap_or("accept");
+                rules.push(format!("{family} saddr {nets} {verdict}"));
+            }
+            rules.push("drop".into());
+            table.chain(self.chain("from"), rules);
+        }
+        for ip in self.outside_ips() {
+            if usable.any {
+                table.element(&format!("services{family}"), at(ip), goto(&out));
+            }
+            // An address can be both; then the networks count.
+            let verdict = match service.balancer_ips.contains(&ip) && sources.is_some() {
+                true => goto(&self.chain("from")),
+                false => refuse.clone(),
+            };
+            if verdict.is_some() {
+                table.element(&format!("front{family}"), at(ip), verdict);
+            }
+        }
+    }
+
+    /// Whether there are limits on who reaches the balancer, and the networks
+    /// of this family that do. As in kube-proxy, limits that are all of the
+    /// other family do not count for this one.
+    fn sources(&self) -> Option<Option<String>> {
+        let sources = self.service.balancer_sources.as_ref()?;
+        let ours = networks(sources, self.ipv4());
+        let is_balanced = |ip: &IpAddr| ip.is_ipv4() == self.ipv4();
+        let is_balanced = self.service.balancer_ips.iter().any(is_balanced);
+        (is_balanced && (ours.is_some() || sources.is_empty())).then_some(ours)
+    }
+
+    fn outside_rules(&self, usable: &Usable, everywhere: &str, here: &str) -> Vec<String> {
+        let mark = mark(self.config.masquerade_mark);
+        if !self.service.external_local {
+            // The answer has to come back here, wherever the endpoint is.
+            return match usable.everywhere.is_empty() {
+                true => vec!["drop".into()],
+                false => vec![mark, format!("goto {everywhere}")],
+            };
+        }
+        let mut rules = Vec::new();
+        if !usable.everywhere.is_empty() {
+            // Pods and the node itself are not outside; for them it is as if
+            // the balancer had sent them to a node with an endpoint.
+            if let Some(pods) = networks(&self.config.pod_ranges, self.ipv4()) {
+                let (family, _) = self.family();
+                rules.push(format!("{family} saddr {pods} goto {everywhere}"));
+            }
+            rules.push(format!("fib saddr type local {mark}"));
+            rules.push(format!("fib saddr type local goto {everywhere}"));
+        }
+        rules.push(match usable.here.is_empty() {
+            true => "drop".into(),
+            false => format!("goto {here}"),
+        });
+        rules
+    }
+
+    /// A chain that takes one of the endpoints.
+    fn spread(&self, table: &mut Table, chain: &str, places: &[Place]) {
+        let (family, _) = self.family();
+        let protocol = self.port.protocol.name();
+        let to = format!("meta l4proto {protocol} dnat {family} to");
+        let Some(seconds) = self.service.affinity else {
+            let rule = match places {
+                [place] => format!("{to} {}", target(*place)),
+                _ => {
+                    let places = places.iter().enumerate();
+                    let map: Vec<String> = places
+                        .map(|(i, (ip, port))| format!("{i} : {ip} . {port}"))
+                        .collect();
+                    let count = map.len();
+                    let map = map.join(", ");
+                    format!("{to} numgen random mod {count} map {{ {map} }}")
+                }
+            };
+            return table.chain(chain.into(), vec![rule]);
+        };
+        // Each endpoint has a set of the clients that belong to it.
+        let mut rules = Vec::new();
+        let mut map = Vec::new();
+        for (i, place) in places.iter().enumerate() {
+            let (ip, port) = place;
+            let ip = ip.to_string().replace(':', ".");
+            let own = format!("{}/{ip}/{port}", self.chain("to"));
+            rules.push(format!("{family} saddr @{own} goto {own}"));
+            map.push(format!("{i} : goto {own}"));
+            table.clients(own.clone(), self.ipv4());
+            let remember = format!("update @{own} {{ {family} saddr timeout {seconds}s }}");
+            table.chain(own, vec![remember, format!("{to} {}", target(*place))]);
+        }
+        let count = map.len();
+        let map = map.join(", ");
+        rules.push(format!("numgen random mod {count} vmap {{ {map} }}"));
+        table.chain(chain.into(), rules);
+    }
+}
+
+fn goto(chain: &str) -> Option<String> {
+    Some(format!("goto {chain}"))
+}
