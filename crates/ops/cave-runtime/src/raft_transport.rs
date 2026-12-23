@@ -13,7 +13,8 @@
 //!   known peer over the cluster's CA-pinned TLS.
 //! * Exposes `POST /raft/message` on the apiserver listener — peers
 //!   send `Heartbeat`s here; received heartbeats bump the local
-//!   `last_seen` map.
+//!   `last_seen` map. The number in a message is the one in the certificate
+//!   of the node that sends it ([`Peer`](crate::cluster_access::Peer)).
 //! * Exposes `GET /api/v1/cluster/members` for operators to see who
 //!   the local node knows about.
 //! * Tracks a "term" counter that increments on the local node's
@@ -39,10 +40,11 @@
 //! contract is intentionally chosen so the missing pieces can land
 //! without breaking the existing wire format.
 
-use anyhow::{Context, Result};
+use crate::cluster_access;
+use anyhow::Result;
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
+use cave_apiserver::access::Refusal;
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -90,6 +92,18 @@ pub enum RaftMessage {
         from: NodeId,
         new_peer: Peer,
     },
+}
+
+impl RaftMessage {
+    /// The node that the message says it is from.
+    fn from(&self) -> NodeId {
+        match self {
+            Self::Heartbeat { from, .. }
+            | Self::AppendEntries { from, .. }
+            | Self::RequestVote { from, .. }
+            | Self::MemberAdd { from, .. } => *from,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -215,9 +229,11 @@ pub struct RaftListenerState {
 }
 
 pub async fn handle_raft_message(
+    peer: cluster_access::Peer,
     State(state): State<RaftListenerState>,
     Json(msg): Json<RaftMessage>,
-) -> Result<Json<RaftAck>, (StatusCode, String)> {
+) -> Result<Json<RaftAck>, Refusal> {
+    peer.speaks_for(msg.from())?;
     let term = state.registry.current_term();
     match msg {
         RaftMessage::Heartbeat {
@@ -323,25 +339,10 @@ pub struct MembersListResponse {
 /// Spawn the heartbeat tick: every 1s, fan out a `Heartbeat` to every
 /// known peer except the local node. Errors are logged and discarded —
 /// missing a heartbeat is non-fatal at this scaffolding stage.
-pub async fn heartbeat_loop(registry: Arc<PeerRegistry>, ca_pem: String) -> Result<()> {
-    let pinned_cert = if ca_pem.is_empty() {
-        None
-    } else {
-        Some(
-            reqwest::Certificate::from_pem(ca_pem.as_bytes())
-                .context("parse pinned CA for raft heartbeat client")?,
-        )
-    };
-    let mut builder = reqwest::Client::builder()
-        .danger_accept_invalid_hostnames(true)
-        .timeout(std::time::Duration::from_secs(2));
-    if let Some(c) = pinned_cert {
-        builder = builder.add_root_certificate(c);
-    } else {
-        builder = builder.danger_accept_invalid_certs(true);
-    }
-    let client = builder.build().context("build heartbeat http client")?;
-
+///
+/// `client` shows the certificate of this node and checks that the other side
+/// is the host in the address of the peer (`cluster_tls::client`).
+pub async fn heartbeat_loop(registry: Arc<PeerRegistry>, client: reqwest::Client) {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
     tick.tick().await;
     loop {
@@ -521,6 +522,7 @@ mod tests {
             registry: registry.clone(),
         };
         let ack = handle_raft_message(
+            cluster_access::Peer::number(2),
             State(state),
             Json(RaftMessage::Heartbeat {
                 from: 2,
@@ -542,6 +544,7 @@ mod tests {
             registry: registry.clone(),
         };
         let _ = handle_raft_message(
+            cluster_access::Peer::number(1),
             State(state),
             Json(RaftMessage::MemberAdd {
                 from: 1,
@@ -564,6 +567,7 @@ mod tests {
             registry: registry.clone(),
         };
         let ack = handle_raft_message(
+            cluster_access::Peer::number(2),
             State(state),
             Json(RaftMessage::RequestVote {
                 from: 2,

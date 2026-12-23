@@ -2,14 +2,19 @@
 // Copyright 2026 Cave Runtime contributors
 //! RBAC SubjectAccessReview (SAR) evaluator.
 //!
-//! Upstream: kubernetes/kubernetes v1.30.0
+//! Upstream: kubernetes/kubernetes v1.36.0
 //!   * `staging/src/k8s.io/api/authorization/v1/types.go` (`SubjectAccessReview`).
 //!   * `plugin/pkg/auth/authorizer/rbac/rbac.go` (`RBACAuthorizer.Authorize`).
-//!   * `plugin/pkg/auth/authorizer/rbac/subject_locator.go`.
+//!   * `pkg/apis/rbac/v1/evaluation_helpers.go` (what a rule matches).
+//!   * `pkg/registry/rbac/validation/rule.go` (`VisitRulesFor`) and
+//!     `policy_comparator.go` (`Covers`).
 //!
 //! Given a SAR (user, groups, optional resourceAttributes), produce an
 //! allow/deny decision by walking RoleBindings/ClusterRoleBindings against
 //! the registered Roles/ClusterRoles. Verbs match exactly (or `*`).
+//!
+//! The roles and bindings are given one by one, or taken from the store of the
+//! apiserver ([`RbacAuthorizer::from_store`]).
 //!
 //! Tenant invariant: each subject is bound to a tenant_id. Cross-tenant SAR
 //! is denied with `cross-tenant-not-permitted` regardless of role rules — a
@@ -17,11 +22,16 @@
 //! tenant B even if its rules look permissive. Cluster-scoped resources are
 //! evaluated under the subject's own tenant only.
 
+use crate::resources::{self, Resource};
+use crate::store::ResourceStore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// The API group of roles and bindings, and of the users and groups in them.
+pub(crate) const API_GROUP: &str = "rbac.authorization.k8s.io";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceAttributes {
     pub namespace: String,
     pub verb: String,
@@ -52,7 +62,7 @@ pub struct SubjectAccessReviewSpec {
     pub non_resource_attributes: Option<NonResourceAttributes>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SubjectAccessReviewStatus {
     pub allowed: bool,
     pub denied: bool,
@@ -66,15 +76,17 @@ pub struct SubjectAccessReview {
     pub status: SubjectAccessReviewStatus,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PolicyRule {
     pub api_groups: Vec<String>,
+    /// `pods`, or with a subresource `pods/status`. `*` is all of them, and
+    /// `*/status` the status of every resource.
     pub resources: Vec<String>,
     pub verbs: Vec<String>,
     pub resource_names: Vec<String>,
-    /// Sub-resources allowed by this rule (e.g. `pods/status`,
-    /// `pods/exec`). Mirrors upstream PolicyRule.Resources entries that
-    /// include a slash.
+    /// Subresources of the `resources` in this rule, by themselves: `status`.
+    /// `*` is all of them. A stored rule has none of these: there a
+    /// subresource stands in `resources`, behind a slash.
     #[serde(default)]
     pub subresources: Vec<String>,
     /// Non-resource URL paths this rule grants access to. Mirrors
@@ -126,6 +138,36 @@ impl RbacAuthorizer {
         }
     }
 
+    /// What `store` has at this moment about `user` and `groups`: the bindings
+    /// for the whole cluster and those in `namespace` that name one of them,
+    /// and the roles of these. A store is one tenant, with an empty id.
+    ///
+    /// An object that is not where its kind belongs is left out, a ClusterRole
+    /// in a namespace for example: nobody can read or delete it by its name.
+    pub fn from_store(
+        store: &ResourceStore,
+        user: &str,
+        groups: &[String],
+        namespace: &str,
+    ) -> Self {
+        let this = Self::new();
+        let mut bindings = store.list("ClusterRoleBinding", "");
+        // For the store an empty namespace is all of them.
+        if !namespace.is_empty() {
+            bindings.extend(store.list("RoleBinding", namespace));
+        }
+        for binding in bindings.into_iter().filter_map(stored_binding) {
+            if !subject_matches(&binding, user, groups) {
+                continue;
+            }
+            if let Some(role) = stored_role(store, &binding) {
+                this.upsert_role(role);
+                this.upsert_binding(binding);
+            }
+        }
+        this
+    }
+
     pub fn upsert_role(&self, role: Role) {
         let mut inner = self.inner.lock().unwrap();
         if role.namespace.is_empty() {
@@ -144,9 +186,32 @@ impl RbacAuthorizer {
         }
     }
 
+    /// Adds a binding, or puts it in the place of the one with its name.
     pub fn upsert_binding(&self, binding: Binding) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.bindings.push(binding);
+        let bindings = &mut self.inner.lock().unwrap().bindings;
+        let same = |b: &&mut Binding| {
+            b.tenant_id == binding.tenant_id
+                && b.namespace == binding.namespace
+                && b.name == binding.name
+        };
+        match bindings.iter_mut().find(same) {
+            Some(before) => *before = binding,
+            None => bindings.push(binding),
+        }
+    }
+
+    /// The rules of a user in `namespace`, those for the whole cluster
+    /// included. For `""` only the latter (`validation/rule.go::RulesFor`).
+    pub fn rules_for(
+        &self,
+        tenant: &str,
+        user: &str,
+        groups: &[String],
+        namespace: &str,
+    ) -> Vec<PolicyRule> {
+        let inner = self.inner.lock().unwrap();
+        let bound = inner.bound(tenant, user, groups, namespace);
+        bound.flat_map(|(_, role)| role.rules.clone()).collect()
     }
 
     pub fn review(&self, mut sar: SubjectAccessReview) -> SubjectAccessReview {
@@ -177,49 +242,23 @@ impl RbacAuthorizer {
             }
         };
         let inner = self.inner.lock().unwrap();
-        let subject_tenant = sar.spec.tenant_id.clone();
-        // Walk bindings whose subject matches and whose tenant matches the SAR
-        // subject's tenant. Cross-tenant lookups are explicitly disallowed.
-        for b in inner.bindings.iter() {
-            if b.tenant_id != subject_tenant {
-                continue; // tenant_id invariant: never resolve other-tenant bindings
-            }
-            // Namespaced binding only applies inside its namespace; cluster
-            // binding applies anywhere within the same tenant.
-            if !b.namespace.is_empty() && b.namespace != attrs.namespace {
-                continue;
-            }
-            if !subject_matches(&b.subjects, &sar.spec.user, &sar.spec.groups) {
-                continue;
-            }
-            // Resolve role.
-            let role: Option<&Role> = match b.role_kind.as_str() {
-                "ClusterRole" => inner
-                    .cluster_roles
-                    .get(&(b.tenant_id.clone(), b.role_name.clone())),
-                "Role" => inner.roles.get(&(
-                    b.tenant_id.clone(),
-                    b.namespace.clone(),
-                    b.role_name.clone(),
-                )),
-                _ => None,
-            };
-            let Some(role) = role else { continue };
-            if rule_allows(&role.rules, &attrs) {
-                sar.status = SubjectAccessReviewStatus {
-                    allowed: true,
-                    denied: false,
-                    reason: format!("RBAC: allowed by binding {}/{}", b.namespace, b.name),
-                    evaluation_error: String::new(),
-                };
-                return sar;
-            }
-        }
-        sar.status = SubjectAccessReviewStatus {
-            allowed: false,
-            denied: false,
-            reason: "no matching policy rule".into(),
-            evaluation_error: String::new(),
+        let spec = &sar.spec;
+        let gives = inner
+            .bound(&spec.tenant_id, &spec.user, &spec.groups, &attrs.namespace)
+            .find(|(_, role)| rule_allows(&role.rules, &attrs));
+        sar.status = match gives {
+            Some((b, _)) => SubjectAccessReviewStatus {
+                allowed: true,
+                denied: false,
+                reason: format!("RBAC: allowed by binding {}/{}", b.namespace, b.name),
+                evaluation_error: String::new(),
+            },
+            None => SubjectAccessReviewStatus {
+                allowed: false,
+                denied: false,
+                reason: "no matching policy rule".into(),
+                evaluation_error: String::new(),
+            },
         };
         sar
     }
@@ -230,43 +269,31 @@ impl RbacAuthorizer {
         nra: NonResourceAttributes,
     ) -> SubjectAccessReview {
         let inner = self.inner.lock().unwrap();
-        let subject_tenant = sar.spec.tenant_id.clone();
-        for b in inner.bindings.iter() {
-            if b.tenant_id != subject_tenant {
-                continue;
-            }
-            // NonResource rules only live inside ClusterRoles upstream
-            // (`apis/rbac/validation/validation.go::validateClusterRole`).
-            if b.role_kind != "ClusterRole" {
-                continue;
-            }
-            if !subject_matches(&b.subjects, &sar.spec.user, &sar.spec.groups) {
-                continue;
-            }
-            let Some(role) = inner
-                .cluster_roles
-                .get(&(b.tenant_id.clone(), b.role_name.clone()))
-            else {
-                continue;
-            };
-            if non_resource_rule_allows(&role.rules, &nra) {
-                sar.status = SubjectAccessReviewStatus {
-                    allowed: true,
-                    denied: false,
-                    reason: format!(
-                        "RBAC: allowed (non-resource) by ClusterRoleBinding {}",
-                        b.name
-                    ),
-                    evaluation_error: String::new(),
-                };
-                return sar;
-            }
-        }
-        sar.status = SubjectAccessReviewStatus {
-            allowed: false,
-            denied: false,
-            reason: "no matching non-resource policy rule".into(),
-            evaluation_error: String::new(),
+        let spec = &sar.spec;
+        // A path is in no namespace, so only what is bound for the whole
+        // cluster gives it. NonResource rules only live inside ClusterRoles
+        // upstream (`apis/rbac/validation/validation.go::validateClusterRole`).
+        let gives = inner
+            .bound(&spec.tenant_id, &spec.user, &spec.groups, "")
+            .find(|(b, role)| {
+                b.role_kind == "ClusterRole" && non_resource_rule_allows(&role.rules, &nra)
+            });
+        sar.status = match gives {
+            Some((b, _)) => SubjectAccessReviewStatus {
+                allowed: true,
+                denied: false,
+                reason: format!(
+                    "RBAC: allowed (non-resource) by ClusterRoleBinding {}",
+                    b.name
+                ),
+                evaluation_error: String::new(),
+            },
+            None => SubjectAccessReviewStatus {
+                allowed: false,
+                denied: false,
+                reason: "no matching non-resource policy rule".into(),
+                evaluation_error: String::new(),
+            },
         };
         sar
     }
@@ -278,75 +305,263 @@ impl Default for RbacAuthorizer {
     }
 }
 
-fn subject_matches(subjects: &[Subject], user: &str, groups: &[String]) -> bool {
-    for s in subjects {
-        match s.kind.as_str() {
-            "User" if s.name == user => return true,
-            "Group" if groups.iter().any(|g| g == &s.name) => return true,
-            "ServiceAccount" => {
-                let qual = format!("system:serviceaccount:{}:{}", s.namespace, s.name);
-                if user == qual {
-                    return true;
-                }
-            }
-            _ => {}
+impl RbacInner {
+    /// The bindings that name `user` or one of `groups`, with their roles:
+    /// those for the whole cluster, and those in `namespace`. The ones of
+    /// another tenant are never among them.
+    fn bound<'a>(
+        &'a self,
+        tenant: &'a str,
+        user: &'a str,
+        groups: &'a [String],
+        namespace: &'a str,
+    ) -> impl Iterator<Item = (&'a Binding, &'a Role)> + 'a {
+        self.bindings
+            .iter()
+            .filter(move |b| b.tenant_id == tenant)
+            // Namespaced binding only applies inside its namespace; cluster
+            // binding applies anywhere within the same tenant.
+            .filter(move |b| b.namespace.is_empty() || b.namespace == namespace)
+            .filter(move |b| subject_matches(b, user, groups))
+            .filter_map(|b| Some((b, self.role_of(b)?)))
+    }
+
+    fn role_of(&self, b: &Binding) -> Option<&Role> {
+        match b.role_kind.as_str() {
+            "ClusterRole" => self
+                .cluster_roles
+                .get(&(b.tenant_id.clone(), b.role_name.clone())),
+            "Role" => self.roles.get(&(
+                b.tenant_id.clone(),
+                b.namespace.clone(),
+                b.role_name.clone(),
+            )),
+            _ => None,
         }
     }
-    false
+}
+
+/// `validation/rule.go::appliesToUser`.
+fn subject_matches(binding: &Binding, user: &str, groups: &[String]) -> bool {
+    binding.subjects.iter().any(|s| match s.kind.as_str() {
+        "User" => s.name == user,
+        "Group" => groups.iter().any(|g| g == &s.name),
+        "ServiceAccount" => {
+            // Without a namespace it is one of the namespace of the binding.
+            let namespace = match s.namespace.as_str() {
+                "" => &binding.namespace,
+                own => own,
+            };
+            !namespace.is_empty() && user == format!("system:serviceaccount:{namespace}:{}", s.name)
+        }
+        _ => false,
+    })
 }
 
 fn rule_allows(rules: &[PolicyRule], attrs: &ResourceAttributes) -> bool {
-    for r in rules {
-        let group_ok = r.api_groups.iter().any(|g| g == "*" || g == &attrs.group);
-        // Resources match: `pods` matches `pods` (no subresource); for a
-        // subresource request, `pods/status` must appear in `subresources`
-        // OR `pods/status` literal string must appear in `resources`. That
-        // mirrors upstream where `Resources` is read like
-        // `<resource>[/<subresource>]` strings.
-        let res_ok = if attrs.subresource.is_empty() {
-            r.resources.iter().any(|x| x == "*" || x == &attrs.resource)
-        } else {
-            let combined = format!("{}/{}", attrs.resource, attrs.subresource);
-            r.resources
-                .iter()
-                .any(|x| x == "*" || x == &combined || x == &format!("{}/*", attrs.resource))
-                || r.subresources
-                    .iter()
-                    .any(|s| s == "*" || s == &attrs.subresource)
-        };
-        let verb_ok = r.verbs.iter().any(|v| v == "*" || v == &attrs.verb);
-        let name_ok =
-            r.resource_names.is_empty() || r.resource_names.iter().any(|n| n == &attrs.name);
-        if group_ok && res_ok && verb_ok && name_ok {
-            return true;
-        }
+    let one_of = |list: &[String], value: &str| list.iter().any(|x| x == "*" || x == value);
+    rules.iter().any(|r| {
+        one_of(&r.verbs, &attrs.verb)
+            && one_of(&r.api_groups, &attrs.group)
+            && resource_matches(r, attrs)
+            // A request that names no object is not about one of these.
+            && (r.resource_names.is_empty() || r.resource_names.contains(&attrs.name))
+    })
+}
+
+/// Resources match: `pods` matches `pods` and none of its subresources; for a
+/// request of a subresource, `pods/status`, `*/status` or `*` has to be there
+/// (`evaluation_helpers.go::ResourceMatches`).
+fn resource_matches(rule: &PolicyRule, attrs: &ResourceAttributes) -> bool {
+    let has = |list: &[String], value: &str| list.iter().any(|x| x == value);
+    let (resource, subresource) = (&attrs.resource, &attrs.subresource);
+    if has(&rule.resources, "*") {
+        return true;
     }
-    false
+    if subresource.is_empty() {
+        return has(&rule.resources, resource);
+    }
+    has(&rule.resources, &format!("{resource}/{subresource}"))
+        || has(&rule.resources, &format!("*/{subresource}"))
+        || has(&rule.resources, resource)
+            && (has(&rule.subresources, "*") || has(&rule.subresources, subresource))
 }
 
 fn non_resource_rule_allows(rules: &[PolicyRule], nra: &NonResourceAttributes) -> bool {
-    for r in rules {
-        if r.non_resource_urls.is_empty() {
-            continue;
+    rules.iter().any(|r| {
+        r.verbs.iter().any(|v| v == "*" || v == &nra.verb)
+            && r.non_resource_urls
+                .iter()
+                .any(|url| path_covers(url, &nra.path))
+    })
+}
+
+/// Upstream supports a trailing `*` wildcard suffix on NonResourceURL paths
+/// (validation.go::ValidateNonResourceURL).
+fn path_covers(url: &str, path: &str) -> bool {
+    url == path || url.strip_suffix('*').is_some_and(|p| path.starts_with(p))
+}
+
+// ── What gives more than somebody has ─────────────────────────────────────────
+
+/// What `wanted` gives and none of the rules in `held` does, in pieces of one
+/// verb on one resource or path (`policy_comparator.go::Covers`). Nothing is
+/// missing if this is empty.
+pub fn not_covered(held: &[PolicyRule], wanted: &[PolicyRule]) -> Vec<PolicyRule> {
+    let mut missing = Vec::new();
+    for piece in wanted.iter().flat_map(pieces) {
+        if !held.iter().any(|rule| covers(rule, &piece)) && !missing.contains(&piece) {
+            missing.push(piece);
         }
-        let verb_ok = r.verbs.iter().any(|v| v == "*" || v == &nra.verb);
-        if !verb_ok {
-            continue;
-        }
-        for url in &r.non_resource_urls {
-            // Upstream supports a trailing `*` wildcard suffix on
-            // NonResourceURL paths (validation.go::ValidateNonResourceURL).
-            if url == "*" || url == &nra.path {
-                return true;
-            }
-            if let Some(prefix) = url.strip_suffix('*') {
-                if nra.path.starts_with(prefix) {
-                    return true;
-                }
+    }
+    missing
+}
+
+/// A rule in pieces that have at most one group, resource, verb and name, or
+/// one path and one verb (`policy_comparator.go::BreakdownRule`).
+fn pieces(rule: &PolicyRule) -> Vec<PolicyRule> {
+    let one = |value: &String| vec![value.clone()];
+    let mut resources = rule.resources.clone();
+    if !rule.subresources.is_empty() {
+        // Given by themselves they can be any of them. To hold every resource
+        // is enough for that, and nothing less is.
+        resources.push("*".into());
+    }
+    let names: Vec<Vec<String>> = match rule.resource_names.as_slice() {
+        [] => vec![vec![]],
+        names => names.iter().map(one).collect(),
+    };
+    let mut pieces = Vec::new();
+    for group in &rule.api_groups {
+        for resource in &resources {
+            for verb in &rule.verbs {
+                pieces.extend(names.iter().map(|names| PolicyRule {
+                    api_groups: one(group),
+                    resources: one(resource),
+                    verbs: one(verb),
+                    resource_names: names.clone(),
+                    ..Default::default()
+                }));
             }
         }
     }
-    false
+    for url in &rule.non_resource_urls {
+        pieces.extend(rule.verbs.iter().map(|verb| PolicyRule {
+            non_resource_urls: one(url),
+            verbs: one(verb),
+            ..Default::default()
+        }));
+    }
+    pieces
+}
+
+/// Whether `rule` gives all of `piece` (`policy_comparator.go::ruleCovers`).
+fn covers(rule: &PolicyRule, piece: &PolicyRule) -> bool {
+    let all = |held: &[String], wanted: &[String]| {
+        held.iter().any(|x| x == "*") || wanted.iter().all(|x| held.contains(x))
+    };
+    let resource = |wanted: &String| match wanted.split_once('/') {
+        _ if rule.resources.iter().any(|x| x == "*" || x == wanted) => true,
+        Some((_, subresource)) => rule.resources.contains(&format!("*/{subresource}")),
+        None => false,
+    };
+    let path = |wanted: &String| {
+        let mut urls = rule.non_resource_urls.iter();
+        urls.any(|url| path_covers(url, wanted))
+    };
+    let names = rule.resource_names.is_empty()
+        || !piece.resource_names.is_empty()
+            && piece
+                .resource_names
+                .iter()
+                .all(|name| rule.resource_names.contains(name));
+    all(&rule.verbs, &piece.verbs)
+        && all(&rule.api_groups, &piece.api_groups)
+        && piece.resources.iter().all(resource)
+        && piece.non_resource_urls.iter().all(path)
+        && names
+}
+
+// ── The objects of the apiserver ──────────────────────────────────────────────
+
+/// A stored binding, or `None` for one that cannot give anything.
+pub(crate) fn stored_binding(resource: Resource) -> Option<Binding> {
+    let (metadata, subjects, role, in_a_namespace) = match resource {
+        Resource::RoleBinding(b) => (b.metadata, b.subjects, b.role_ref, true),
+        Resource::ClusterRoleBinding(b) => (b.metadata, b.subjects, b.role_ref, false),
+        _ => return None,
+    };
+    // Upstream refuses to store the others (`apis/rbac/validation`): a binding
+    // for the whole cluster takes a role that is for the whole cluster.
+    let kind_fits = match role.kind.as_str() {
+        "ClusterRole" => true,
+        "Role" => in_a_namespace,
+        _ => false,
+    };
+    let group_fits = is_api_group(&role.api_group);
+    if metadata.namespace.is_empty() == in_a_namespace || !kind_fits || !group_fits {
+        return None;
+    }
+    Some(Binding {
+        tenant_id: String::new(),
+        namespace: metadata.namespace,
+        name: metadata.name,
+        subjects: subjects.into_iter().filter_map(stored_subject).collect(),
+        role_kind: role.kind,
+        role_name: role.name,
+    })
+}
+
+fn stored_subject(subject: resources::Subject) -> Option<Subject> {
+    let group = subject.api_group.unwrap_or_default();
+    let fits = match subject.kind.as_str() {
+        "User" | "Group" => is_api_group(&group),
+        "ServiceAccount" => group.is_empty(),
+        _ => false,
+    };
+    fits.then(|| Subject {
+        kind: subject.kind,
+        name: subject.name,
+        namespace: subject.namespace.unwrap_or_default(),
+    })
+}
+
+/// Left out it is this one (`pkg/apis/rbac/v1/defaults.go`).
+fn is_api_group(group: &str) -> bool {
+    group.is_empty() || group == API_GROUP
+}
+
+/// The role that `binding` names, as it is in `store`.
+pub(crate) fn stored_role(store: &ResourceStore, binding: &Binding) -> Option<Role> {
+    let namespace = match binding.role_kind.as_str() {
+        "ClusterRole" => "",
+        _ => binding.namespace.as_str(),
+    };
+    let role = store.get(&binding.role_kind, namespace, &binding.role_name);
+    let rules = match role.ok()? {
+        Resource::Role(role) => role.rules,
+        Resource::ClusterRole(role) => role.rules,
+        _ => return None,
+    };
+    Some(Role {
+        tenant_id: String::new(),
+        namespace: namespace.into(),
+        name: binding.role_name.clone(),
+        rules: rules.into_iter().map(PolicyRule::from).collect(),
+    })
+}
+
+impl From<resources::PolicyRule> for PolicyRule {
+    fn from(rule: resources::PolicyRule) -> Self {
+        Self {
+            api_groups: rule.api_groups,
+            resources: rule.resources,
+            verbs: rule.verbs,
+            resource_names: rule.resource_names,
+            subresources: vec![],
+            non_resource_urls: rule.non_resource_urls,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1007,40 +1222,43 @@ mod tests {
         assert_eq!(r.spec.tenant_id, "acme", "tenant_id invariant");
     }
 
-    /// Upstream parity: `TestRBAC_SubresourceWildcard`
-    /// (rbac_test.go — `pods/*` grants verbs on every pod subresource).
+    /// Upstream: `pkg/apis/rbac/v1/evaluation_helpers.go::ResourceMatches`. The
+    /// star stands in front of the slash, for one subresource of every
+    /// resource. Behind it, it is not a wildcard, and `pods/*` gives nothing.
     #[test]
-    fn test_subresource_wildcard_pods_star_grants_status_and_log() {
-        let auth = RbacAuthorizer::new();
-        auth.upsert_role(Role {
-            tenant_id: "acme".into(),
-            namespace: "default".into(),
-            name: "pods-all-sub".into(),
-            rules: vec![PolicyRule {
-                api_groups: vec!["".into()],
-                resources: vec!["pods/*".into()],
-                verbs: vec!["get".into()],
-                ..Default::default()
-            }],
-        });
-        auth.upsert_binding(Binding {
-            tenant_id: "acme".into(),
-            namespace: "default".into(),
-            name: "alice-pods-sub".into(),
-            subjects: vec![user_sub("alice")],
-            role_kind: "Role".into(),
-            role_name: "pods-all-sub".into(),
-        });
-        for sub in ["status", "log", "exec"] {
-            let mut sar = sar_for("alice", "acme", "default", "get", "pods");
-            sar.spec.resource_attributes.as_mut().unwrap().subresource = sub.into();
-            let r = auth.review(sar);
-            assert!(
-                r.status.allowed,
-                "pods/{} should be allowed under pods/* rule",
-                sub
-            );
-            assert_eq!(r.spec.tenant_id, "acme", "tenant_id invariant for {}", sub);
+    fn test_subresource_wildcard_stands_in_front_of_the_slash() {
+        for (resource, granted) in [("*/status", &["status"][..]), ("pods/*", &[])] {
+            let auth = RbacAuthorizer::new();
+            auth.upsert_role(Role {
+                tenant_id: "acme".into(),
+                namespace: "default".into(),
+                name: "pods-all-sub".into(),
+                rules: vec![PolicyRule {
+                    api_groups: vec!["".into()],
+                    resources: vec![resource.into()],
+                    verbs: vec!["get".into()],
+                    ..Default::default()
+                }],
+            });
+            auth.upsert_binding(Binding {
+                tenant_id: "acme".into(),
+                namespace: "default".into(),
+                name: "alice-pods-sub".into(),
+                subjects: vec![user_sub("alice")],
+                role_kind: "Role".into(),
+                role_name: "pods-all-sub".into(),
+            });
+            for sub in ["", "status", "log", "exec"] {
+                let mut sar = sar_for("alice", "acme", "default", "get", "pods");
+                sar.spec.resource_attributes.as_mut().unwrap().subresource = sub.into();
+                let r = auth.review(sar);
+                assert_eq!(
+                    r.status.allowed,
+                    granted.contains(&sub),
+                    "pods/{sub} under a {resource} rule"
+                );
+                assert_eq!(r.spec.tenant_id, "acme", "tenant_id invariant for {}", sub);
+            }
         }
     }
 

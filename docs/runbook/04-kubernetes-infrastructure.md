@@ -1,7 +1,7 @@
 # CAVE Platform Runbook §04 — Kubernetes Infrastructure
 
-**Document Version:** 2.1
-**Last Updated:** 2026-03-08
+**Document Version:** 2.2
+**Last Updated:** 2026-12-23
 **Status:** Production
 **Audience:** Platform Engineers, Site Reliability Engineers, Operations Teams
 
@@ -933,6 +933,192 @@ CAVE meets NIS2 requirements (EU Directive 2022/2555):
 
 ---
 
+## 4.13 A Cluster of `cave-runtime`
+
+`cave-runtime cluster init` makes the folder of a cluster, and `cave-runtime
+--data-dir <folder>` runs a node of it: the apiserver on port 6443 and etcd on
+port 2379, both with TLS. This section is about who may use these two ports. The
+portal and the rest of the program on port 8080 have nothing to do with it; see
+the [quickstart](../quickstart.md).
+
+In the examples `$CAVE` is the folder, `/var/lib/cave` if `init` was not told
+another one.
+
+### Who is there
+
+Everybody on the two ports is who their certificate says. It has to be from the
+authority of the cluster (`pki/ca.crt`), for a client, and good at this moment;
+with any other one there is no connection. The common name is the user and the
+organizations are the groups, as in Kubernetes. Nothing in a request can say
+who somebody is.
+
+| Certificate | User | Group | What it is for |
+|---|---|---|---|
+| `pki/admin.crt`, and in `kubeconfig/admin.kubeconfig` | `system:admin` | `cave-cluster:<cluster>` | the administrator |
+| `pki/peer.crt` | `system:cave-peer:<node id>` | `system:cave-peers` | this node of the control plane, for the others |
+| `kubelet/tls.crt` in the folder of `cluster join` | `system:node:<node name>` | `system:nodes` | a node |
+| `pki/scheduler.crt`, `pki/controller-manager.crt`, `pki/kubelet.crt` | `system:<component>` | `cave-cluster:<cluster>` | nothing yet: they have no role |
+
+### Who may do what
+
+| | without a certificate | a node | a node of the control plane | everybody else |
+|---|---|---|---|---|
+| 6443: `GET` of `/healthz`, `/livez`, `/readyz`, `/version`, `/api/v1/bootstrap/ca` | yes | yes | yes | yes |
+| 6443: `POST` of `/api/v1/bootstrap/join` and `/api/v1/certificatesigningrequests` | with a token for new nodes in the body | the same | the same | the same |
+| 6443: its own Node object | no | read, create, update | with a role | with a role |
+| 6443: `/raft/rpc`, `/raft/message`, `/api/v1/cluster/propose` | no | no | with its own number | no |
+| 6443: everything else | no | with a role | with a role | with a role |
+| 2379: everything, `/healthz` included | no connection | no | yes | the administrator and the group `system:masters` |
+
+"With a role" means what [RBAC](https://kubernetes.io/docs/reference/access-authn-authz/rbac/)
+means in Kubernetes: the kinds Role, ClusterRole, RoleBinding and
+ClusterRoleBinding that are in the apiserver at the moment of the request. The
+group `system:masters` needs no role. Nobody can write a role or a binding that
+gives more than they have themselves, unless a role gives them the verb
+`escalate` or `bind`. No role gives etcd: it holds everything.
+
+An answer of 401 says that there was no certificate, and 403 that this user may
+not do it, with a `Status` that names the user, the verb and the resource.
+
+### Asking the ports
+
+```bash
+curl --cacert "$CAVE/pki/ca.crt" --cert "$CAVE/pki/admin.crt" --key "$CAVE/pki/admin.key" \
+  https://127.0.0.1:6443/api/v1/nodes
+curl --cacert "$CAVE/pki/ca.crt" --cert "$CAVE/pki/admin.crt" --key "$CAVE/pki/admin.key" \
+  https://127.0.0.1:2379/api/etcd/health
+cave-runtime cluster status --kubeconfig "$CAVE/kubeconfig/admin.kubeconfig"
+kubectl --kubeconfig "$CAVE/kubeconfig/admin.kubeconfig" get --raw /api/v1/nodes
+```
+
+The host in the address has to be one that the certificate of the port names:
+the one after `--advertise-address`, or `localhost`. A check of the health of
+6443 needs no certificate, only the authority: `curl --cacert "$CAVE/pki/ca.crt"
+https://127.0.0.1:6443/healthz`. One of etcd does.
+
+The objects of this apiserver do not have the field names of Kubernetes yet, so
+`kubectl get --raw`, which shows an answer as it is, is the command of `kubectl`
+to use.
+
+### Letting somebody in
+
+A certificate says who they are. Whoever has `pki/ca.key` can make one:
+
+```bash
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  -keyout alice.key -out alice.csr -subj "/CN=alice/O=developers"
+openssl x509 -req -in alice.csr -CA "$CAVE/pki/ca.crt" -CAkey "$CAVE/pki/ca.key" \
+  -set_serial "0x$(openssl rand -hex 16)" -days 90 -out alice.crt \
+  -extfile <(echo extendedKeyUsage=clientAuth)
+```
+
+There is no list of certificates that no longer count, so give them a short
+life. A role says what they may do. The simplest way to add one is
+`manifests/rbac.yaml`, in the form of Kubernetes, and a restart of the node:
+
+```yaml
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: see-deployments
+rules:
+- apiGroups: ["apps"]
+  resources: ["deployments"]
+  verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: developers-see-deployments
+  namespace: demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: see-deployments
+subjects:
+- kind: Group
+  name: developers
+  apiGroup: rbac.authorization.k8s.io
+```
+
+A start puts every object of `manifests/rbac.yaml` and
+`manifests/namespaces.yaml` into the apiserver that it has not put there before,
+and never writes over one that is there. So after the first time the apiserver
+is the place to change or delete it, and what is deleted there stays away. What
+has been put there is noted in the ConfigMap `cave-cluster-defaults` in the
+namespace `kube-system`; without its line in there, a start puts an object there
+again.
+
+The nodes of a control plane share what is in etcd. The objects of the apiserver
+they do not share yet: each has its own, roles and bindings included. A role
+counts on the node that it was written to, so write it to every node whose port
+is asked.
+
+`kubectl` asks `/api` and `/apis` first. For somebody who is not an
+administrator that takes a ClusterRole with `nonResourceURLs: ["/api", "/api/*",
+"/apis", "/apis/*"]` and the verb `get`, bound to the group
+`system:authenticated`, which everybody with a certificate is in.
+
+If the administrator has no role any more, a certificate with `/O=system:masters`
+is the way back in, made as above.
+
+### New nodes
+
+```bash
+cave-runtime cluster join --bootstrap-token <token> --node-name worker-1 \
+  --master-address https://192.0.2.1:6443 --ca-bundle ca.crt --data-dir /var/lib/cave
+```
+
+`ca.crt` is a copy of `pki/ca.crt`. Without `--ca-bundle` the node takes the
+authority that the address gives it the first time, and has no way to know
+whether it is the right one. The address is one that the certificate of the
+master names, and the name of the node a DNS name in lower case. The certificate
+that the node gets says its name, is good for a year and only for a client,
+whatever else the request says. The token is in `bootstrap-tokens.json`; it has
+no end date yet.
+
+### The files
+
+Whoever can read `pki/ca.key` can be anybody in the cluster, so nobody but the
+user that the program runs as reads the folder. `init` and `join` make it that
+way. A start closes what it finds open and says so in its log; if somebody else
+could have read it, a new `cluster init` is the clean way, because there is no
+other way to take a certificate back. If the files cannot be closed, the cluster
+does not start. A folder from a volume that belongs to another user has to be
+given to the user of the program first.
+
+### A cluster from before the ports asked for a certificate
+
+It goes on with its folder and its `admin.kubeconfig`; there is no new `init`.
+
+1. Stop all nodes of the control plane and start all of them with the new
+   version. One that is still without it cannot talk to the others: it shows no
+   certificate, so what it sends is answered with 401 (`raft rpc non-2xx` in its
+   log). If it is the leader, the updated nodes get nothing from it.
+2. The first start closes the files, makes `pki/peer.crt` with `pki/ca.key`, and
+   puts the administrator's role and binding and the namespaces `default`,
+   `kube-system`, `kube-public` and `cave-system` into the apiserver. A node of a
+   cluster with several needs `pki/ca.key` for that; without it, it does not
+   start and says so.
+3. Look at the roles and bindings that are in the apiserver already. They meant
+   nothing until now and count from this start on:
+
+   ```bash
+   for kind in clusterroles clusterrolebindings roles rolebindings; do
+     curl -s --cacert "$CAVE/pki/ca.crt" --cert "$CAVE/pki/admin.crt" \
+       --key "$CAVE/pki/admin.key" \
+       "https://127.0.0.1:6443/apis/rbac.authorization.k8s.io/v1/$kind"
+   done
+   ```
+
+4. Whatever used the ports without a certificate needs one now, a check of the
+   health of etcd included.
+5. A cluster that cannot start ends the program with the reason. Before, the
+   server went on without the two ports.
+
+---
+
 ## Conclusion
 
 The CAVE Kubernetes infrastructure is purpose-built for operational simplicity, security, and multi-cloud flexibility. By standardizing on Talos Linux for self-managed clusters and AKS for managed deployments, CAVE achieves a consistent developer experience while maintaining the operational efficiency and immutability guarantees required for enterprise production workloads.
@@ -947,6 +1133,7 @@ As the Kubernetes ecosystem matures—particularly with features like Karpenter,
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
+| 2.2 | 2026-12-23 | Platform Team | Added §4.13, a cluster of `cave-runtime` and who may use its ports |
 | 2.1 | 2026-03-08 | Platform Team | Added Talos v1.12 features, Karpenter integration, 24-month roadmap |
 | 2.0 | 2025-12-15 | Platform Team | Initial production release, Cilium CNI documentation |
 | 1.0 | 2025-09-01 | Platform Team | Draft, early stage CAVE development |

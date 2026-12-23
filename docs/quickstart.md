@@ -182,7 +182,9 @@ Each node runs the same single binary. Raft consensus is provided by
 > **Not there yet.** No program has the commands below; the block shows the
 > plan. `cavectl` cannot start a cluster. `cave-runtime cluster` can, with
 > other options: `scripts/raft_3node_smoke.sh` starts three nodes on one
-> machine with them.
+> machine with them. Its ports, 6443 and 2379, ask for a certificate: who may
+> do what there, and how to ask them with `curl`, is in
+> [section 4.13 of the runbook](runbook/04-kubernetes-infrastructure.md#413-a-cluster-of-cave-runtime).
 
 ```text
 # Node 1 (seed)

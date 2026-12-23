@@ -7,7 +7,12 @@
 //! namespaces. The actual control-plane processes are started by
 //! `cave-runtime serve` against the same data dir.
 
+use crate::cluster_runtime::{etcd_port, is_node_name};
+use crate::cluster_tls::Authority;
+use crate::{cluster_defaults, cluster_files, cluster_tls};
 use anyhow::{Context, Result, anyhow};
+use cave_apiserver::access::{PEERS, peer_user};
+use cave_auth::private_file;
 use clap::Subcommand;
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
@@ -190,8 +195,10 @@ pub fn init(
     let etcd_dir = data_dir.join("etcd");
     let kubeconfig_dir = data_dir.join("kubeconfig");
     let manifests_dir = data_dir.join("manifests");
+    // Also one that is there already, with what somebody has put into it.
+    cluster_files::close(data_dir)?;
     for d in [&pki_dir, &etcd_dir, &kubeconfig_dir, &manifests_dir] {
-        fs::create_dir_all(d).with_context(|| format!("create {}", d.display()))?;
+        private_file::make_folder(d).with_context(|| format!("create {}", d.display()))?;
     }
 
     // CA path: when `reuse_existing_ca` is set and `pki/ca.{crt,key}`
@@ -201,28 +208,20 @@ pub fn init(
     // validate in a multi-node setup (each peer must trust a common
     // root). When the flag is unset, behaviour is unchanged.
     let root_cn = format!("cave-runtime root CA ({})", cluster_name);
-    let (ca_cert_pem, ca_key_pem, ca_cert, ca_key) = if reuse_existing_ca
+    let (ca_cert_pem, ca_cert, ca_key) = if reuse_existing_ca
         && pki_dir.join("ca.crt").exists()
         && pki_dir.join("ca.key").exists()
     {
         let ca_cert_pem = fs::read_to_string(pki_dir.join("ca.crt"))
             .with_context(|| format!("read {}", pki_dir.join("ca.crt").display()))?;
-        let ca_key_pem = fs::read_to_string(pki_dir.join("ca.key"))
-            .with_context(|| format!("read {}", pki_dir.join("ca.key").display()))?;
-        let ca_key =
-            KeyPair::from_pem(&ca_key_pem).map_err(|e| anyhow!("parse existing ca.key: {e}"))?;
-        let params = CertificateParams::from_ca_cert_pem(&ca_cert_pem)
-            .map_err(|e| anyhow!("parse existing ca.crt: {e}"))?;
-        let ca_cert = params
-            .self_signed(&ca_key)
-            .map_err(|e| anyhow!("re-derive existing CA: {e}"))?;
+        let (ca_cert, ca_key) = signing_authority(data_dir, &ca_cert_pem)?;
         info!("cluster init: reusing existing CA from pki/ca.crt");
-        (ca_cert_pem, ca_key_pem, ca_cert, ca_key)
+        (ca_cert_pem, ca_cert, ca_key)
     } else {
-        let g = generate_root_ca(&root_cn)?;
-        fs::write(pki_dir.join("ca.crt"), &g.0)?;
-        fs::write(pki_dir.join("ca.key"), &g.1)?;
-        g
+        let (ca_cert_pem, ca_key_pem, ca_cert, ca_key) = generate_root_ca(&root_cn)?;
+        fs::write(pki_dir.join("ca.crt"), &ca_cert_pem)?;
+        write_secret(&pki_dir.join("ca.key"), &ca_key_pem)?;
+        (ca_cert_pem, ca_cert, ca_key)
     };
 
     let advertise_host = advertise_address
@@ -234,11 +233,13 @@ pub fn init(
         let (leaf_cert, leaf_key) =
             generate_leaf(&ca_cert, &ca_key, component, cluster_name, &advertise_host)?;
         fs::write(pki_dir.join(format!("{}.crt", component)), &leaf_cert)?;
-        fs::write(pki_dir.join(format!("{}.key", component)), &leaf_key)?;
+        write_secret(&pki_dir.join(format!("{}.key", component)), &leaf_key)?;
     }
 
+    make_peer_certificate(data_dir, &ca_cert, &ca_key, node_id)?;
+
     let sa_key = KeyPair::generate().map_err(|e| anyhow!("sa keypair: {e}"))?;
-    fs::write(pki_dir.join("sa.key"), sa_key.serialize_pem())?;
+    write_secret(&pki_dir.join("sa.key"), &sa_key.serialize_pem())?;
     fs::write(pki_dir.join("sa.pub"), sa_key.public_key_pem())?;
 
     let admin_crt = fs::read_to_string(pki_dir.join("admin.crt"))?;
@@ -251,12 +252,13 @@ pub fn init(
         &admin_crt,
         &admin_key,
     );
-    fs::write(&kubeconfig_path, kubeconfig)?;
+    write_secret(&kubeconfig_path, &kubeconfig)?;
 
-    fs::write(manifests_dir.join("rbac.yaml"), default_rbac_yaml())?;
+    // The first start puts them into the store of the apiserver.
+    fs::write(manifests_dir.join("rbac.yaml"), cluster_defaults::RBAC)?;
     fs::write(
         manifests_dir.join("namespaces.yaml"),
-        default_namespaces_yaml(),
+        cluster_defaults::NAMESPACES,
     )?;
 
     // Mint a bootstrap token so workers can join.  Stored as a JSON file the
@@ -270,12 +272,10 @@ pub fn init(
                 .unwrap_or_else(|_| String::from("unknown")),
         }]
     });
-    fs::write(
-        data_dir.join("bootstrap-tokens.json"),
-        serde_json::to_string_pretty(&token_file)?,
+    write_secret(
+        &data_dir.join(cluster_files::TOKENS),
+        &serde_json::to_string_pretty(&token_file)?,
     )?;
-    // etcd snapshot dir — serve restores from `snapshot.bin` if it exists.
-    fs::create_dir_all(&etcd_dir)?;
 
     let parsed_peers: Vec<String> = peers_csv
         .split(',')
@@ -343,6 +343,11 @@ pub fn init(
     Ok(())
 }
 
+/// Writes a file that only its owner reads, from the moment it exists.
+fn write_secret(path: &Path, text: &str) -> Result<()> {
+    private_file::replace(path, text).with_context(|| format!("write {}", path.display()))
+}
+
 fn mint_bootstrap_token() -> String {
     // 32 hex chars (128 bits) is plenty for a bootstrap token.  Source from
     // the OS RNG via uuid v4 (already a dependency) and strip dashes.
@@ -382,7 +387,7 @@ fn generate_leaf(
     params.distinguished_name.push(DnType::CommonName, &cn);
     params.distinguished_name.push(
         DnType::OrganizationName,
-        format!("cave-cluster:{}", cluster_name),
+        cluster_defaults::group_of(cluster_name),
     );
     params.not_before = OffsetDateTime::now_utc();
     params.not_after = OffsetDateTime::now_utc() + Duration::days(365);
@@ -423,6 +428,105 @@ fn generate_leaf(
     Ok((cert.pem(), key.serialize_pem()))
 }
 
+/// The authority of the cluster in `folder` with its key, to sign with.
+/// `certificate` is `pki/ca.crt`.
+fn signing_authority(folder: &Path, certificate: &str) -> Result<(rcgen::Certificate, KeyPair)> {
+    let file = folder.join("pki/ca.key");
+    let key = fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
+    let key = KeyPair::from_pem(&key).map_err(|e| anyhow!("parse {}: {e}", file.display()))?;
+    let params = CertificateParams::from_ca_cert_pem(certificate)
+        .map_err(|e| anyhow!("parse existing ca.crt: {e}"))?;
+    let certificate = params
+        .self_signed(&key)
+        .map_err(|e| anyhow!("re-derive existing CA: {e}"))?;
+    Ok((certificate, key))
+}
+
+// ── The certificate of a node of the control plane ───────────────────────────
+
+/// How long before its end a node makes itself a new one, if it can.
+const PEER_MARGIN: StdDuration = StdDuration::from_secs(30 * 24 * 60 * 60);
+
+fn peer_files(folder: &Path) -> [PathBuf; 2] {
+    ["peer.crt", "peer.key"].map(|name| folder.join("pki").join(name))
+}
+
+/// Makes the certificate that node `number` of the control plane shows to the
+/// others, `pki/peer.crt`, with its key. It is for clients only, and says no
+/// more than which node this is. Returns both in PEM.
+fn make_peer_certificate(
+    folder: &Path,
+    ca_cert: &rcgen::Certificate,
+    ca_key: &KeyPair,
+    number: u64,
+) -> Result<String> {
+    let key = KeyPair::generate().map_err(|e| anyhow!("peer keypair: {e}"))?;
+    let certificate = client_certificate(&peer_user(number), PEERS)
+        .signed_by(&key, ca_cert, ca_key)
+        .map_err(|e| anyhow!("peer sign: {e}"))?;
+    let [certificate_file, key_file] = peer_files(folder);
+    let (certificate, key) = (certificate.pem(), key.serialize_pem());
+    write_secret(&key_file, &key)?;
+    fs::write(&certificate_file, &certificate)
+        .with_context(|| format!("write {}", certificate_file.display()))?;
+    Ok(certificate + &key)
+}
+
+/// A certificate for a client that is `user` in `group`, and nothing else.
+pub fn client_certificate(user: &str, group: &str) -> CertificateParams {
+    let mut params = CertificateParams::default();
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params.distinguished_name.push(DnType::CommonName, user);
+    params
+        .distinguished_name
+        .push(DnType::OrganizationName, group);
+    // The clock of the other side can be behind this one, as Kubernetes has it
+    // (`pkg/controller/certificates/signer/signer.go`, `backdate`).
+    params.not_before = OffsetDateTime::now_utc() - Duration::minutes(5);
+    params.not_after = OffsetDateTime::now_utc() + Duration::days(365);
+    params.is_ca = IsCa::ExplicitNoCa;
+    params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyEncipherment,
+    ];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    params
+}
+
+/// What node `number` talks to the other nodes of the control plane with: it
+/// shows them the certificate in `pki/peer.crt`.
+///
+/// If there is none that they would take for this node, because the cluster is
+/// from before there were any or because it is about to end, one is made. That
+/// takes `pki/ca.key`, which every node of the control plane has.
+pub fn client_for_peers(
+    folder: &Path,
+    authority: &Authority,
+    number: u64,
+) -> Result<reqwest::Client> {
+    let client = |pem: &str| {
+        let timeout = StdDuration::from_secs(2);
+        cluster_tls::client(&authority.pem, Some(pem), timeout)
+    };
+    let there = || {
+        let [certificate, key] = peer_files(folder).map(|file| fs::read_to_string(file).ok());
+        let pem = certificate? + &key?;
+        let who = authority.recognizes(&pem, PEER_MARGIN).ok()?;
+        // The client looks whether the key is the one of the certificate.
+        let fits = who.peer_number() == Some(number);
+        fits.then(|| client(&pem).ok()).flatten()
+    };
+    if let Some(client) = there() {
+        return Ok(client);
+    }
+    let made = signing_authority(folder, &authority.pem)
+        .and_then(|(certificate, key)| make_peer_certificate(folder, &certificate, &key, number))
+        .context("cannot make the certificate that this node shows to the others")?;
+    let [file, _] = peer_files(folder);
+    info!(file = %file.display(), number, "made the certificate of this node for the others");
+    client(&made)
+}
+
 pub fn render_kubeconfig(
     cluster_name: &str,
     advertise_address: &str,
@@ -450,33 +554,6 @@ pub fn render_kubeconfig(
     )
 }
 
-fn default_rbac_yaml() -> &'static str {
-    "# Default RBAC: cluster-admin role + binding for the bootstrap admin user.\n\
-     apiVersion: rbac.authorization.k8s.io/v1\n\
-     kind: ClusterRole\n\
-     metadata:\n  name: cluster-admin\n\
-     rules:\n\
-     - apiGroups: [\"*\"]\n  resources: [\"*\"]\n  verbs: [\"*\"]\n\
-     - nonResourceURLs: [\"*\"]\n  verbs: [\"*\"]\n\
-     ---\n\
-     apiVersion: rbac.authorization.k8s.io/v1\n\
-     kind: ClusterRoleBinding\n\
-     metadata:\n  name: cave-cluster-admin\n\
-     roleRef:\n\
-       apiGroup: rbac.authorization.k8s.io\n\
-       kind: ClusterRole\n\
-       name: cluster-admin\n\
-     subjects:\n\
-     - kind: User\n  name: system:admin\n  apiGroup: rbac.authorization.k8s.io\n"
-}
-
-fn default_namespaces_yaml() -> &'static str {
-    "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: default\n---\n\
-     apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kube-system\n---\n\
-     apiVersion: v1\nkind: Namespace\nmetadata:\n  name: kube-public\n---\n\
-     apiVersion: v1\nkind: Namespace\nmetadata:\n  name: cave-system\n"
-}
-
 pub async fn join(
     data_dir: &Path,
     bootstrap_token: &str,
@@ -488,12 +565,22 @@ pub async fn join(
     if bootstrap_token.len() < 16 {
         return Err(anyhow!("bootstrap_token too short (need >= 16 chars)"));
     }
-    fs::create_dir_all(data_dir)?;
+    cluster_files::close(data_dir)?;
     let resolved_node_name = if node_name.is_empty() {
-        hostname().unwrap_or_else(|| format!("cave-worker-{}", uuid::Uuid::new_v4().simple()))
+        // In lower case, as the kubelet has it (`pkg/util/node::GetHostname`).
+        hostname()
+            .map(|name| name.to_lowercase())
+            .unwrap_or_else(|| format!("cave-worker-{}", uuid::Uuid::new_v4().simple()))
     } else {
         node_name.to_string()
     };
+    // The master would refuse it, but the token would be with it by then.
+    if !is_node_name(&resolved_node_name) {
+        return Err(anyhow!(
+            "{resolved_node_name:?} cannot be the name of a node: it has to be a DNS name in \
+             lower case; name another one with --node-name"
+        ));
+    }
 
     let base = if master_address.starts_with("http://") || master_address.starts_with("https://") {
         master_address.to_string()
@@ -507,13 +594,10 @@ pub async fn join(
     let (ca_pem, pin_source) = resolve_master_ca(&base, ca_bundle, &cached_ca_path).await?;
     info!(source = pin_source, "master CA pinned");
 
-    let pinned_cert = reqwest::Certificate::from_pem(ca_pem.as_bytes())
-        .context("parse pinned master CA as reqwest::Certificate")?;
-    let client = reqwest::Client::builder()
-        .add_root_certificate(pinned_cert)
-        .danger_accept_invalid_hostnames(true) // self-signed leaf may not have a matching SAN for the operator's address
-        .timeout(StdDuration::from_secs(10))
-        .build()?;
+    // The token goes to the master and to nobody else: the other side has a
+    // certificate of this CA that names the host in the address, which is the
+    // one the master advertises.
+    let client = cluster_tls::client(&ca_pem, None, StdDuration::from_secs(10))?;
 
     // ── Step 2: bootstrap-token POST ─────────────────────────────────────
     let join_url = format!("{}/api/v1/bootstrap/join", base);
@@ -718,10 +802,10 @@ async fn request_kubelet_certificate(
         .ok_or_else(|| anyhow!("CSR response missing `ca` field"))?;
 
     let kubelet_dir = data_dir.join("kubelet");
-    fs::create_dir_all(&kubelet_dir)
+    private_file::make_folder(&kubelet_dir)
         .with_context(|| format!("create {}", kubelet_dir.display()))?;
     fs::write(kubelet_dir.join("tls.crt"), signed_pem)?;
-    fs::write(kubelet_dir.join("tls.key"), kubelet_kp.serialize_pem())?;
+    write_secret(&kubelet_dir.join("tls.key"), &kubelet_kp.serialize_pem())?;
     fs::write(kubelet_dir.join("ca.crt"), ca_pem)?;
     Ok(())
 }
@@ -737,59 +821,89 @@ fn hostname() -> Option<String> {
     })
 }
 
-pub async fn status(kubeconfig_path: &Path) -> Result<()> {
-    let raw = fs::read_to_string(kubeconfig_path)
-        .with_context(|| format!("read kubeconfig {}", kubeconfig_path.display()))?;
-    let yaml: serde_yaml::Value = serde_yaml::from_str(&raw).context("parse kubeconfig YAML")?;
-    let server = yaml
-        .get("clusters")
-        .and_then(|c| c.get(0))
-        .and_then(|c0| c0.get("cluster"))
-        .and_then(|c| c.get("server"))
-        .and_then(|s| s.as_str())
-        .ok_or_else(|| anyhow!("kubeconfig: clusters[0].cluster.server missing"))?
-        .to_string();
-    let cluster_name = yaml
-        .get("clusters")
-        .and_then(|c| c.get(0))
-        .and_then(|c0| c0.get("name"))
-        .and_then(|s| s.as_str())
-        .unwrap_or("<unknown>")
-        .to_string();
+/// What a kubeconfig says about its cluster and its user: those of the current
+/// context, or without one the first of each.
+struct Kubeconfig {
+    cluster: String,
+    server: String,
+    /// The authority of the cluster, in PEM.
+    authority: String,
+    /// The certificate of the user and its key, in PEM.
+    identity: Option<String>,
+}
 
-    println!("Cluster:    {}", cluster_name);
-    println!("Server:     {}", server);
+impl Kubeconfig {
+    fn read(file: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(file)?;
+        let yaml: serde_yaml::Value = serde_yaml::from_str(&raw)?;
+        let entry = |list: &str, name: &serde_yaml::Value| -> serde_yaml::Value {
+            let entries = yaml[list].as_sequence();
+            let mut entries = entries.into_iter().flatten();
+            let entry = match name {
+                serde_yaml::Value::Null => entries.next(),
+                name => entries.find(|entry| &entry["name"] == name),
+            };
+            entry.cloned().unwrap_or_default()
+        };
+        let context = entry("contexts", &yaml["current-context"]);
+        let cluster = entry("clusters", &context["context"]["cluster"]);
+        let user = &entry("users", &context["context"]["user"])["user"];
 
-    // Prefer the cluster's own CA from the kubeconfig's
-    // `certificate-authority-data` blob — that is the strongest pin we have
-    // when we're acting as the admin. Fall back to "no verification" only if
-    // the blob is missing so this command still tells you something useful
-    // for an out-of-band kubeconfig.
-    let ca_blob_b64 = yaml
-        .get("clusters")
-        .and_then(|c| c.get(0))
-        .and_then(|c0| c0.get("cluster"))
-        .and_then(|c| c.get("certificate-authority-data"))
-        .and_then(|s| s.as_str());
-    let client = match ca_blob_b64 {
-        Some(b64) => {
-            use base64::Engine as _;
-            let pem = base64::engine::general_purpose::STANDARD
-                .decode(b64)
-                .context("decode certificate-authority-data")?;
-            let cert = reqwest::Certificate::from_pem(&pem)
-                .context("parse certificate-authority-data as PEM")?;
-            reqwest::Client::builder()
-                .add_root_certificate(cert)
-                .danger_accept_invalid_hostnames(true)
-                .timeout(StdDuration::from_secs(3))
-                .build()?
-        }
-        None => reqwest::Client::builder()
-            .danger_accept_invalid_certs(true)
-            .timeout(StdDuration::from_secs(3))
-            .build()?,
+        let folder = file.parent().unwrap_or(Path::new(""));
+        let pem = |entry: &serde_yaml::Value, field| pem_in(entry, field, folder);
+        let authority = pem(&cluster["cluster"], "certificate-authority")?.ok_or_else(|| {
+            anyhow!(
+                "it has no authority (certificate-authority-data) for its cluster, so nobody \
+                 could tell whether a server that answers is the right one"
+            )
+        })?;
+        let identity = match (pem(user, "client-certificate")?, pem(user, "client-key")?) {
+            (Some(certificate), Some(key)) => Some(certificate + "\n" + &key),
+            _ => None,
+        };
+        let text = |value: &serde_yaml::Value| value.as_str().map(str::to_owned);
+        Ok(Self {
+            cluster: text(&cluster["name"]).unwrap_or_else(|| "<unknown>".into()),
+            server: text(&cluster["cluster"]["server"])
+                .ok_or_else(|| anyhow!("it has no server for its cluster"))?,
+            authority,
+            identity,
+        })
+    }
+}
+
+/// A PEM text in a kubeconfig: in base64 as `<field>-data`, or in the file that
+/// `<field>` names, seen from the folder of the kubeconfig.
+fn pem_in(entry: &serde_yaml::Value, field: &str, folder: &Path) -> Result<Option<String>> {
+    use base64::Engine as _;
+    if let Some(data) = entry[format!("{field}-data")].as_str() {
+        let pem = base64::engine::general_purpose::STANDARD.decode(data);
+        let pem = pem.map_err(anyhow::Error::from);
+        let pem = pem.and_then(|pem| Ok(String::from_utf8(pem)?));
+        return Ok(Some(pem.with_context(|| format!("{field}-data"))?));
+    }
+    let Some(file) = entry[field].as_str().map(|file| folder.join(file)) else {
+        return Ok(None);
     };
+    let pem = fs::read_to_string(&file);
+    Ok(Some(pem.with_context(|| format!("{}", file.display()))?))
+}
+
+pub async fn status(kubeconfig_path: &Path) -> Result<()> {
+    let config = Kubeconfig::read(kubeconfig_path)
+        .with_context(|| format!("cannot use the kubeconfig {}", kubeconfig_path.display()))?;
+    let server = config.server;
+    // The server has to be the one of the cluster, and is asked as the user of
+    // the kubeconfig: etcd answers nobody else, and neither does the list of
+    // the nodes.
+    let client = cluster_tls::client(
+        &config.authority,
+        config.identity.as_deref(),
+        StdDuration::from_secs(3),
+    )?;
+
+    println!("Cluster:    {}", config.cluster);
+    println!("Server:     {}", server);
 
     // apiserver /healthz
     let api_url = format!("{}/healthz", server.trim_end_matches('/'));
@@ -804,11 +918,11 @@ pub async fn status(kubeconfig_path: &Path) -> Result<()> {
             );
         }
         Err(e) => {
-            println!("apiserver:  UNREACHABLE — {}", e);
+            println!("apiserver:  UNREACHABLE — {}", cluster_tls::reason(&e));
         }
     }
 
-    // etcd /healthz on port 2379 of the same host.
+    // etcd on the same host.
     if let Some(etcd_url) = etcd_url_from_apiserver(&server) {
         match client.get(&etcd_url).send().await {
             Ok(resp) => {
@@ -821,7 +935,7 @@ pub async fn status(kubeconfig_path: &Path) -> Result<()> {
                 );
             }
             Err(e) => {
-                println!("etcd:       UNREACHABLE — {}", e);
+                println!("etcd:       UNREACHABLE — {}", cluster_tls::reason(&e));
             }
         }
     }
@@ -847,11 +961,12 @@ pub async fn status(kubeconfig_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Where etcd is on the node whose apiserver is `server`: for
+/// https://127.0.0.1:6443 on port 2379.
 fn etcd_url_from_apiserver(server: &str) -> Option<String> {
-    // server looks like https://127.0.0.1:6443 — swap the port for 2379.
-    let trimmed = server.trim_end_matches('/');
-    let (scheme_host, _port) = trimmed.rsplit_once(':')?;
-    Some(format!("{}:2379/api/etcd/health", scheme_host))
+    let (scheme_host, port) = server.trim_end_matches('/').rsplit_once(':')?;
+    let port = etcd_port(port.parse().ok()?);
+    Some(format!("{scheme_host}:{port}/api/etcd/health"))
 }
 
 pub fn destroy(data_dir: &Path, force: bool) -> Result<()> {
@@ -966,6 +1081,46 @@ mod tests {
         assert!(!ca_b64.contains('\n'));
     }
 
+    /// The one of the current context, as `kubectl` has it, with the texts in
+    /// it or in files beside it.
+    #[test]
+    fn a_kubeconfig_is_read_by_its_current_context() {
+        use base64::Engine as _;
+        let tmp = TempDir::new().unwrap();
+        let encoded = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+        for (name, text) in [("ca.crt", "CA 2"), ("me.crt", "CRT 2"), ("me.key", "KEY 2")] {
+            fs::write(tmp.path().join(name), text).unwrap();
+        }
+        let config = |context: &str| {
+            let text = format!(
+                "{context}\ncontexts:\n- name: a\n  context: {{cluster: one, user: me}}\n\
+                 - name: b\n  context: {{cluster: two, user: you}}\nclusters:\n- name: one\n  \
+                 cluster:\n    server: https://192.0.2.1:6443\n    \
+                 certificate-authority-data: {}\n- name: two\n  cluster:\n    \
+                 server: https://192.0.2.2:6443\n    certificate-authority: ca.crt\nusers:\n\
+                 - name: you\n  user: {{client-certificate: me.crt, client-key: me.key}}\n\
+                 - name: me\n  user: {{client-certificate-data: {}, client-key-data: {}}}\n",
+                encoded("CA 1"),
+                encoded("CRT 1"),
+                encoded("KEY 1"),
+            );
+            let file = tmp.path().join("config");
+            fs::write(&file, text).unwrap();
+            let read = Kubeconfig::read(&file).unwrap();
+            [
+                read.cluster,
+                read.server,
+                read.authority,
+                read.identity.unwrap(),
+            ]
+        };
+        let one = ["one", "https://192.0.2.1:6443", "CA 1", "CRT 1\nKEY 1"];
+        assert_eq!(config("current-context: a"), one);
+        assert_eq!(config(""), one, "without a context the first of each");
+        let two = ["two", "https://192.0.2.2:6443", "CA 2", "CRT 2\nKEY 2"];
+        assert_eq!(config("current-context: b"), two);
+    }
+
     #[tokio::test]
     async fn join_rejects_short_token() {
         let tmp = TempDir::new().unwrap();
@@ -1012,6 +1167,9 @@ mod tests {
     fn etcd_url_swaps_port_to_2379() {
         let u = super::etcd_url_from_apiserver("https://10.0.0.5:6443").unwrap();
         assert_eq!(u, "https://10.0.0.5:2379/api/etcd/health");
+        let u = super::etcd_url_from_apiserver("https://192.0.2.5:6453/").unwrap();
+        assert_eq!(u, "https://192.0.2.5:2389/api/etcd/health");
+        assert_eq!(super::etcd_url_from_apiserver("https://192.0.2.5"), None);
     }
 
     #[test]
