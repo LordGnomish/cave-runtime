@@ -9,9 +9,9 @@
 //! So a new file is looked at before the text is in it.
 
 use nix::unistd::Uid;
-use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
+use std::fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use uuid::Uuid;
 
@@ -75,6 +75,27 @@ pub fn create(file: &Path, text: &str) -> io::Result<()> {
 /// opens it meanwhile gets the one or the other.
 pub fn replace(file: &Path, text: &str) -> io::Result<()> {
     write(file, text, looked_at, |draft| fs::rename(draft, file))
+}
+
+/// The permissions of everybody but the owner.
+const OF_OTHERS: u32 = 0o077;
+
+/// Takes a file or a folder away from everybody but its owner, for one that
+/// was made in another way, and says whether it was open. Somebody else can
+/// have read it before that.
+pub fn close(path: &Path) -> io::Result<bool> {
+    let mode = |path| Ok::<_, io::Error>(fs::metadata(path)?.permissions().mode());
+    let before = mode(path)?;
+    if before & OF_OTHERS == 0 {
+        return Ok(false);
+    }
+    fs::set_permissions(path, Permissions::from_mode(before & 0o700))?;
+    // Some file systems have no permissions and say yes to this.
+    if mode(path)? & OF_OTHERS != 0 {
+        let why = "it is still open to other users";
+        return Err(io::Error::new(ErrorKind::PermissionDenied, why));
+    }
+    Ok(true)
 }
 
 fn looked_at(made: &File) -> io::Result<()> {

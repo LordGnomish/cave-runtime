@@ -4,6 +4,8 @@
 # Boots three cave-runtime nodes on 127.0.0.1, lets them elect a
 # leader via the Raft consensus layer, then exercises:
 #
+#   * without a certificate → 401 on the apiserver port, no connection to etcd
+#   * the administrator does not speak for a node → 403
 #   * write-to-leader → all three converge (replication)
 #   * write-to-follower → 503 + Location: <leader_url>  (redirect)
 #   * cavectl auto-redirect on 503  (client retry policy)
@@ -52,6 +54,13 @@ need() { command -v "$1" >/dev/null 2>&1 || { echo "missing: $1"; exit 2; }; }
 need curl
 need jq
 
+# Both ports ask who is there. The three nodes have one authority, so the
+# administrator that node 1 has made is known to all of them. The certificate
+# of a node names 127.0.0.1, and curl checks that.
+PKI=$TMPROOT/node1/pki
+nobody() { curl -s --cacert "$PKI/ca.crt" "$@"; }
+admin() { nobody --cert "$PKI/admin.crt" --key "$PKI/admin.key" "$@"; }
+
 # ── build ───────────────────────────────────────────────────────────────────
 if [ -z "${SKIP_BUILD:-}" ]; then
   echo "==> cargo build (debug profile) — may take a minute"
@@ -72,6 +81,9 @@ mkdir -p "$LOG_DIR"
 # node1 first, then copy node1's `pki/ca.{crt,key}` into nodes 2 + 3
 # before their inits. The init re-signs the per-component leaves
 # against the existing CA when present.
+#
+# With the key of the authority each init also makes the certificate that
+# its node shows to the other two, `pki/peer.crt`.
 #
 # In production this is handled by `cluster join`, which fetches the
 # leader's CA via TOFU + cache (`docs/synergy/cluster-csr-ca-wal-2026-05-12.md`).
@@ -123,7 +135,7 @@ sleep 6  # election + heartbeat settle
 echo "==> querying /api/v1/cluster/leader"
 LEADER_URL=""
 for port in $PORT1 $PORT2 $PORT3; do
-  info=$(curl --max-time 3 -sk "https://127.0.0.1:$port/api/v1/cluster/leader" || true)
+  info=$(admin --max-time 3 "https://127.0.0.1:$port/api/v1/cluster/leader" || true)
   echo "  $port → $info"
   url=$(echo "$info" | jq -r '.leader_url // empty')
   [ -n "$url" ] && LEADER_URL="$url" && break
@@ -132,7 +144,7 @@ if [ -z "$LEADER_URL" ]; then
   echo "FAIL: no leader after 6 s — full leader_info per node:"
   for port in $PORT1 $PORT2 $PORT3; do
     echo "--- $port ---"
-    curl --max-time 3 -sk "https://127.0.0.1:$port/api/v1/cluster/leader" || true
+    admin --max-time 3 "https://127.0.0.1:$port/api/v1/cluster/leader" || true
     echo
   done
   echo "(serve logs in $LOG_DIR/serve{1,2,3}.log)"
@@ -140,12 +152,37 @@ if [ -z "$LEADER_URL" ]; then
 fi
 echo "  leader: $LEADER_URL"
 
+# ── who is not known, and who is not a node ─────────────────────────────────
+echo "==> the same without a certificate, and a vote from the administrator"
+VOTE='{"type":"RequestVote","term":1000,"candidate_id":2,"last_log_index":0,"last_log_term":0}'
+for port in $PORT1 $PORT2 $PORT3; do
+  url="https://127.0.0.1:$port"
+  asked=$(nobody --max-time 5 -o /dev/null -w '%{http_code}' "$url/api/v1/cluster/leader" || true)
+  voted=$(nobody --max-time 5 -o /dev/null -w '%{http_code}' "$url/raft/rpc" \
+    -H 'content-type: application/json' -d "$VOTE" || true)
+  by_admin=$(admin --max-time 5 -o /dev/null -w '%{http_code}' "$url/raft/rpc" \
+    -H 'content-type: application/json' -d "$VOTE" || true)
+  if [ "$asked $voted $by_admin" != "401 401 403" ]; then
+    echo "FAIL: $url answered $asked and $voted without a certificate and $by_admin to the" \
+      "administrator (expected 401, 401 and 403)"
+    exit 1
+  fi
+done
+echo "  apiserver: 401 without a certificate, 403 for the vote ✓"
+for port in $ETCD1 $ETCD2 $ETCD3; do
+  if nobody --max-time 5 -o /dev/null "https://127.0.0.1:$port/healthz"; then
+    echo "FAIL: etcd:$port answers without a certificate"
+    exit 1
+  fi
+done
+echo "  etcd: no connection without a certificate ✓"
+
 # ── write to leader, read from all three ────────────────────────────────────
 echo "==> PUT /v3/kv/put on leader, then RANGE on every node"
 KEY_B64=$(printf %s "/smoke/foo" | base64)
 VAL_B64=$(printf %s "bar" | base64)
 LEADER_ETCD_URL=$(echo "$LEADER_URL" | sed -E 's,:([0-9]+),:'"$(($(echo "$LEADER_URL" | sed -E 's,.*:([0-9]+).*,\1,') - 4064))"',')
-PUT_RESP=$(curl --max-time 8 -sk -w "\nHTTP %{http_code}" -X POST "$LEADER_ETCD_URL/api/etcd/v3/kv/put" \
+PUT_RESP=$(admin --max-time 8 -w "\nHTTP %{http_code}" -X POST "$LEADER_ETCD_URL/api/etcd/v3/kv/put" \
   -H 'content-type: application/json' \
   -d "{\"key\":\"$KEY_B64\",\"value\":\"$VAL_B64\",\"lease\":null,\"prev_kv\":false}")
 echo "  PUT response: $PUT_RESP" | head -c 400
@@ -153,7 +190,7 @@ echo
 echo "$PUT_RESP" >"$LOG_DIR/put.json"
 sleep 1
 for port in $ETCD1 $ETCD2 $ETCD3; do
-  body=$(curl --max-time 5 -sk -X POST "https://127.0.0.1:$port/api/etcd/v3/kv/range" \
+  body=$(admin --max-time 5 -X POST "https://127.0.0.1:$port/api/etcd/v3/kv/range" \
     -H 'content-type: application/json' \
     -d "{\"key\":\"$KEY_B64\",\"range_end\":null,\"limit\":null,\"revision\":null,\"keys_only\":false,\"count_only\":false}")
   # KeyValue.value is `Vec<u8>` serialised as a JSON int-array, then
@@ -174,7 +211,7 @@ done
 echo "==> PUT on a follower, expect 503 + Location header"
 FOLLOWER_URL=""
 for port in $PORT1 $PORT2 $PORT3; do
-  role=$(curl --max-time 3 -sk "https://127.0.0.1:$port/api/v1/cluster/leader" | jq -r '.role')
+  role=$(admin --max-time 3 "https://127.0.0.1:$port/api/v1/cluster/leader" | jq -r '.role')
   if [ "$role" = "Follower" ]; then
     FOLLOWER_URL="https://127.0.0.1:$port"
     break
@@ -182,11 +219,11 @@ for port in $PORT1 $PORT2 $PORT3; do
 done
 [ -n "$FOLLOWER_URL" ] || { echo "FAIL: no follower found"; exit 1; }
 FOLLOWER_ETCD_URL=$(echo "$FOLLOWER_URL" | sed -E 's,:([0-9]+),:'"$(($(echo "$FOLLOWER_URL" | sed -E 's,.*:([0-9]+).*,\1,') - 4064))"',')
-STATUS=$(curl --max-time 5 -sk -o /dev/null -w '%{http_code}' \
+STATUS=$(admin --max-time 5 -o /dev/null -w '%{http_code}' \
   -X POST "$FOLLOWER_ETCD_URL/api/etcd/v3/kv/put" \
   -H 'content-type: application/json' \
   -d "{\"key\":\"$KEY_B64\",\"value\":\"$VAL_B64\",\"lease\":null,\"prev_kv\":false}" || true)
-LOC=$(curl --max-time 5 -sk -D - -o /dev/null \
+LOC=$(admin --max-time 5 -D - -o /dev/null \
   -X POST "$FOLLOWER_ETCD_URL/api/etcd/v3/kv/put" \
   -H 'content-type: application/json' \
   -d "{\"key\":\"$KEY_B64\",\"value\":\"$VAL_B64\",\"lease\":null,\"prev_kv\":false}" \
@@ -215,14 +252,14 @@ sleep 8  # election + heartbeat
 NEW_LEADER_URL=""
 for port in $PORT1 $PORT2 $PORT3; do
   [ "$port" = "$LEADER_PORT" ] && continue
-  url=$(curl --max-time 3 -sk "https://127.0.0.1:$port/api/v1/cluster/leader" | jq -r '.leader_url // empty')
+  url=$(admin --max-time 3 "https://127.0.0.1:$port/api/v1/cluster/leader" | jq -r '.leader_url // empty')
   [ -n "$url" ] && [ "$url" != "$LEADER_URL" ] && NEW_LEADER_URL="$url" && break
 done
 if [ -z "$NEW_LEADER_URL" ]; then
   echo "FAIL: no new leader 8 s after killing $LEADER_URL"
   for port in $PORT1 $PORT2 $PORT3; do
     [ "$port" = "$LEADER_PORT" ] && continue
-    echo "  $port → $(curl --max-time 3 -sk https://127.0.0.1:$port/api/v1/cluster/leader)"
+    echo "  $port → $(admin --max-time 3 https://127.0.0.1:$port/api/v1/cluster/leader)"
   done
   exit 1
 fi
@@ -233,7 +270,7 @@ echo "==> PUT after failover on new leader"
 KEY2_B64=$(printf %s "/smoke/after-failover" | base64)
 VAL2_B64=$(printf %s "ok" | base64)
 NEW_LEADER_ETCD_URL=$(echo "$NEW_LEADER_URL" | sed -E 's,:([0-9]+),:'"$(($(echo "$NEW_LEADER_URL" | sed -E 's,.*:([0-9]+).*,\1,') - 4064))"',')
-curl --max-time 5 -sk -X POST "$NEW_LEADER_ETCD_URL/api/etcd/v3/kv/put" \
+admin --max-time 5 -X POST "$NEW_LEADER_ETCD_URL/api/etcd/v3/kv/put" \
   -H 'content-type: application/json' \
   -d "{\"key\":\"$KEY2_B64\",\"value\":\"$VAL2_B64\",\"lease\":null,\"prev_kv\":false}" \
   >/dev/null
@@ -241,7 +278,7 @@ sleep 1
 LEADER_ETCD_PORT=$((LEADER_PORT - 4064))
 for port in $ETCD1 $ETCD2 $ETCD3; do
   [ "$port" = "$LEADER_ETCD_PORT" ] && continue
-  got=$(curl --max-time 5 -sk -X POST "https://127.0.0.1:$port/api/etcd/v3/kv/range" \
+  got=$(admin --max-time 5 -X POST "https://127.0.0.1:$port/api/etcd/v3/kv/range" \
     -H 'content-type: application/json' \
     -d "{\"key\":\"$KEY2_B64\",\"range_end\":null,\"limit\":null,\"revision\":null,\"keys_only\":false,\"count_only\":false}" \
     | jq -r '.kvs[0].value // empty | join(",")' \
@@ -257,4 +294,4 @@ done
 
 echo
 echo "SMOKE PASS — Raft consensus end-to-end ✓"
-echo "  replication ✓  follower-redirect ✓  failover ✓  catch-up not asserted (would re-spawn killed node)"
+echo "  certificates ✓  replication ✓  follower-redirect ✓  failover ✓  catch-up not asserted (would re-spawn killed node)"
