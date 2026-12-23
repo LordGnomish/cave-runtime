@@ -49,6 +49,9 @@ pub enum NetworkError {
     #[error("{command} did not end within {seconds} seconds and was stopped")]
     ProgramTimeout { command: String, seconds: u64 },
 
+    #[error("a program of an earlier run still runs and cannot be ended; it reads {0}")]
+    ProgramStillRuns(PathBuf),
+
     #[error("the network namespace {path} is not usable: {reason}")]
     Namespace { path: PathBuf, reason: String },
 

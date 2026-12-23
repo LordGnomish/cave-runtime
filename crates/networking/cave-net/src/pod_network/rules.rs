@@ -87,27 +87,115 @@ fn link_local(ips: &[IpAddr]) -> Ipv6Addr {
     ])
 }
 
-/// Both tables. Naming a table before it is deleted makes the deletion work
-/// also when it is not there.
+/// Both tables, to be loaded after `empty`.
 pub(crate) fn load(settings: &RuleSettings<'_>, attachments: &[Attachment]) -> String {
     let attachments: Vec<&Attachment> = attachments
         .iter()
         .filter(|a| a.state != AttachmentState::Detaching)
         .collect();
-    let mut text = unload(settings.bridge);
+    let mut text = String::new();
     routed(&mut text, settings, &attachments);
     bridged(&mut text, settings.bridge, &attachments);
+    format!("{}{text}", entries(&text))
+}
+
+/// The chains that packets enter by, still without rules. They come first, so
+/// that a list of the rules looks the same however often they were exchanged.
+fn entries(text: &str) -> String {
+    let mut entries = String::new();
+    let lines: Vec<&str> = text.lines().collect();
+    for (n, line) in lines.iter().enumerate() {
+        let next = lines.get(n + 1).unwrap_or(&"");
+        if line.starts_with("table ") || *line == "}" {
+            let _ = writeln!(entries, "{line}");
+        } else if line.starts_with("\tchain ") && next.contains(" hook ") {
+            let _ = writeln!(entries, "{line}\n{next}\n\t}}");
+        }
+    }
+    entries
+}
+
+/// Takes everything out of the tables but the chains that packets enter by.
+///
+/// To load a table anew after deleting it is one step as well, but not for a
+/// packet that is on its way: the kernel puts a new chain in front of the old
+/// one with the same priority. A packet that passes the new one just before
+/// the step, and the old one just after it, meets no rules in either.
+pub(crate) fn empty(bridge: &str, before: &[Object]) -> String {
+    let table = table_name(bridge);
+    let mut text = String::new();
+    for family in FAMILIES {
+        let _ = writeln!(text, "table {family} {table}\nflush table {family} {table}");
+    }
+    for object in before {
+        let (family, kind, name) = (&object.family, &object.kind, &object.name);
+        let _ = writeln!(text, "delete {kind} {family} {table} {name}");
+    }
     text
 }
 
-pub(crate) fn unload(bridge: &str) -> String {
+pub(crate) const FAMILIES: [&str; 2] = ["inet", "bridge"];
+
+/// A set, or a chain that others lead to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Object {
+    family: String,
+    kind: String,
+    name: String,
+}
+
+/// The objects in rules that `load` has written.
+pub(crate) fn objects(text: &str) -> Vec<Object> {
+    let mut found = Vec::new();
+    let mut family = "";
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words[..] {
+            ["table", of, _, "{"] => family = of,
+            [kind @ ("chain" | "set"), name, "{"] => {
+                let entered = lines.peek().is_some_and(|l| l.contains(" hook "));
+                if !entered {
+                    found.push(Object {
+                        family: family.into(),
+                        kind: kind.into(),
+                        name: name.into(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The same from the answers of `nft --json list table`.
+pub(crate) fn objects_loaded(bridge: &str, answer: &serde_json::Value) -> Vec<Object> {
+    let table = table_name(bridge);
+    let all = answer["nftables"].as_array();
+    all.into_iter()
+        .flatten()
+        .filter_map(|object| {
+            let (kind, object) = object.as_object()?.iter().next()?;
+            let text = |key: &str| object[key].as_str().unwrap_or("").to_string();
+            let ours = text("table") == table && FAMILIES.contains(&&*text("family"));
+            let is_led_to = matches!(&**kind, "chain" | "set") && object.get("hook").is_none();
+            (ours && is_led_to).then(|| Object {
+                family: text("family"),
+                kind: kind.clone(),
+                name: text("name"),
+            })
+        })
+        // A chain can lead to another one, but every rule is gone by then.
+        .collect()
+}
+
+/// Deletes those of our tables that are there.
+pub(crate) fn unload(bridge: &str, there: &[&str]) -> String {
     let table = table_name(bridge);
     let mut text = String::new();
-    for family in ["inet", "bridge"] {
-        let _ = writeln!(
-            text,
-            "table {family} {table}\ndelete table {family} {table}"
-        );
+    for family in there {
+        let _ = writeln!(text, "delete table {family} {table}");
     }
     text
 }
@@ -212,7 +300,7 @@ fn bridged(text: &mut String, bridge: &str, attachments: &[&Attachment]) {
             .collect();
         let _ = writeln!(
             advertised,
-            "		icmpv6 type nd-neighbor-advert iifname \"{port}\" @th,64,128 != {{ {} }} drop",
+            "		iifname \"{port}\" @th,64,128 != {{ {} }} drop",
             own.join(", ")
         );
         for ip in &ips {
@@ -228,14 +316,17 @@ fn bridged(text: &mut String, bridge: &str, attachments: &[&Attachment]) {
     let _ = write!(
         text,
         "table bridge {} {{
-{}{}{}	chain prerouting {{
+{}{}{}	chain advertised {{
+{advertised}	}}
+	chain prerouting {{
 		type filter hook prerouting priority -300; policy accept;
 		iifname != \"{}*\" accept
 		iifname . ether saddr != @hardware drop
 		ether type arp iifname . arp saddr ip @ipv4 iifname . arp saddr ether @hardware accept
 		ether type ip iifname . ip saddr @ipv4 accept
 		icmpv6 type nd-router-advert drop
-{advertised}		ether type ip6 ip6 saddr :: icmpv6 type {{ nd-neighbor-solicit, mld2-listener-report }} accept
+		icmpv6 type nd-neighbor-advert jump advertised
+		ether type ip6 ip6 saddr :: icmpv6 type {{ nd-neighbor-solicit, mld2-listener-report }} accept
 		ether type ip6 iifname . ip6 saddr @ipv6 accept
 		drop
 	}}
