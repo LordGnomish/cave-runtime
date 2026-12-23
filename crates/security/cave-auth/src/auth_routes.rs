@@ -26,6 +26,9 @@ pub struct CreateTokenRequest {
     pub sub: String,
     pub email: String,
     pub roles: Vec<String>,
+    /// The tenant the roles that begin with `tenant` are for.
+    #[serde(default)]
+    pub tenant_id: Option<String>,
 }
 
 /// Response for token creation.
@@ -67,6 +70,7 @@ pub async fn create_token(
         sub: req.sub,
         email: req.email,
         roles: req.roles,
+        tenant_id: req.tenant_id,
         exp,
     };
 

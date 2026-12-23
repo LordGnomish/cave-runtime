@@ -10,6 +10,77 @@ the runtime hits `v1.0`.
 - A release has the server and `cavectl` for Linux on amd64 and arm64 and for
   macOS on arm64, with SHA-256 sums, a list of parts and an attestation. The
   image is built with a current Rust, for amd64 and arm64.
+- **Every route on port 8080 is for somebody.** `src/front_door/table.rs` says
+  for whom: everybody, whoever is signed in, whoever reads or writes, the
+  administrator of a tenant, or the administrator of the platform, who is also
+  the one for a route that is not in the table. `tests/fixtures/routes.txt` has
+  all of them. Before, this was up to a list in `main.rs` and to each module.
+  What a person has to change:
+  - A token needs a role: `viewer` or `platform_viewer` reads, `developer` or
+    `module_admin` reads and writes in the modules, `platform_admin` does
+    everything, `auditor` reads logs, findings and incidents. The names may
+    have a hyphen instead of the underscore. Etcd, the state of the cluster,
+    pipelines, and whatever gives rights or has secrets are for
+    `platform_admin`. A role that is not enough gets 403.
+  - `tenant_admin`, `tenant_developer` and `tenant_viewer` need the tenant in
+    the token, `tenant_id`. They are for the pages of the portal (the first
+    one), the logs and the traces, and the server chooses the tenant there,
+    whatever `X-Scope-OrgID` says.
+  - Logs and traces need a token to be written and to be read, and so do the
+    pages and figures of the portal except the first page, the sign-in, the
+    health and the parity. A program that knows only a name and a password
+    sends the token as the password (`Authorization: Basic`).
+  - `docker login 127.0.0.1:8080` takes any name and a token as the password,
+    in developer mode also a user of the sign-in page. It lasts for twelve
+    hours. `push` needs a role that writes, `pull` one that reads.
+  - `CAVE_WEBHOOK_SECRET` is the secret of the webhooks of the deployments and
+    the pipelines: a request with a good `X-Hub-Signature-256` or
+    `X-Gitlab-Token` needs no token.
+  - A page of another origin gets an answer, and may change something, only if
+    `CAVE_ALLOWED_ORIGINS` names its origin (`https://portal.example.com`, with
+    commas between several). Whoever opens the portal by a name instead of an
+    IP address or `localhost`, or through a proxy, has to name that origin too.
+  - Every answer has a content security policy, `X-Content-Type-Options`,
+    `X-Frame-Options` and `Referrer-Policy`. No other page can show the portal
+    in a frame, and HTML from a module or from the object store runs nothing.
+- The ports of a cluster know who is there, and what they may do. A cluster
+  that exists goes on with its folder and its `admin.kubeconfig`; what its
+  operator has to know is in `docs/runbook/04-kubernetes-infrastructure.md`,
+  section 4.13.
+  - 6443 and 2379 check the certificate of a client against `pki/ca.crt`. On
+    2379 there is no connection without one. On 6443 it is nobody's: that may
+    `GET` `/healthz`, `/livez`, `/readyz`, `/version` and
+    `/api/v1/bootstrap/ca`, send the two `POST` of a new node, and gets 401 for
+    the rest. Before, both ports asked nobody for a certificate.
+  - The roles and bindings in the apiserver decide what somebody may do on 6443,
+    at the moment of the request (`cave_apiserver::access`). 2379 is for
+    `system:masters`, the administrator and the nodes of the control plane.
+  - The nodes of a control plane show each other a certificate,
+    `pki/peer.crt`, and the number in what they send is the one in it. What
+    an older node sends is refused, as it shows none, so all nodes of a control
+    plane have to be updated together.
+  - Every client of these ports, `cluster join` and `cluster status` included,
+    checks that the other side has a certificate of the cluster for the host in
+    the address.
+  - The first start puts the administrator's role and binding and four
+    namespaces from `manifests/` into the apiserver, each of them once: what
+    somebody deletes or changes there stays that way. `init` writes
+    `manifests/rbac.yaml` as valid YAML; the file from before is read, too.
+  - A certificate for a new node says its name and nothing else that stands in
+    the request, and is for a client. The name is a DNS name in lower case.
+  - A wrong token for new nodes gets one answer whatever is wrong with it, and
+    is compared in constant time. One of fewer than 16 characters is none.
+  - Private keys, `admin.kubeconfig`, `bootstrap-tokens.json` and the folder of
+    a cluster are for their owner only. A start closes what is open to others
+    and says so in the log, and does not go on if it cannot.
+  - `cluster status` shows the administrator's certificate, so it can count the
+    nodes, and asks etcd at the port that belongs to the one of the apiserver.
+    With a kubeconfig that has no authority it ends with an error.
+  - A cluster that cannot open its ports ends the program with the reason;
+    before, the server went on without them. The folder that `--data-dir` or
+    `CAVE_DATA_DIR` names is the only one that is looked at for a cluster;
+    before, another one was used if there was none in it. With port 0 in
+    `--advertise-address` the system picks both ports.
 - A first start needs no setting, and is for the computer it is on:
   - The server listens on 127.0.0.1; it was every address of the computer.
     `--bind <address>` or `CAVE_BIND` names another one, which whoever needs

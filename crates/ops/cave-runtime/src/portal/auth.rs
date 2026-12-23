@@ -95,18 +95,12 @@ pub async fn do_login(Form(body): Form<LoginForm>) -> Response {
             .into_response();
     }
 
-    let user = match DEV_USERS
-        .iter()
-        .find(|u| u.username == body.username && u.password == body.password)
-    {
-        Some(u) => u,
-        None => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "Invalid credentials" })),
-            )
-                .into_response();
-        }
+    let Some(user) = dev_user(&body.username, &body.password) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Invalid credentials" })),
+        )
+            .into_response();
     };
 
     let token = match issue_jwt_for(user) {
@@ -202,15 +196,32 @@ fn decode_session(token: &str) -> Option<JwtClaims> {
     decode::<JwtClaims>(token, &key, &v).ok().map(|t| t.claims)
 }
 
+fn dev_user(name: &str, password: &str) -> Option<&'static DevUser> {
+    let mut users = DEV_USERS.iter();
+    users.find(|user| user.username == name && user.password == password)
+}
+
+/// What a session of the user with this name and this password says. There are
+/// users in developer mode only.
+pub fn dev_claims(name: &str, password: &str) -> Option<JwtClaims> {
+    let user = dev_user(name, password).filter(|_| dev_mode_enabled());
+    user.map(claims_of)
+}
+
 fn issue_jwt_for(user: &DevUser) -> Result<String, SigningKeyError> {
+    signing_key::current()?.sign(&claims_of(user))
+}
+
+fn claims_of(user: &DevUser) -> JwtClaims {
     let exp = (Utc::now().timestamp() + SESSION_TTL_SECS) as usize;
-    let claims = JwtClaims {
+    JwtClaims {
         sub: user.email.to_string(),
         email: user.email.to_string(),
         roles: user.roles.iter().map(|r| r.to_string()).collect(),
+        // `*` is every tenant: the administrator of the platform.
+        tenant_id: Some(user.tenant.to_string()).filter(|tenant| tenant != "*"),
         exp,
-    };
-    signing_key::current()?.sign(&claims)
+    }
 }
 
 pub fn router() -> Router {

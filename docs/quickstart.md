@@ -45,14 +45,14 @@ has at `/api/parity`.
 
 The server listens on `127.0.0.1`: only this computer reaches it. `--bind`
 or `CAVE_BIND` names another address, `0.0.0.0` for every one the computer
-has. The server does not encrypt what it sends, and some of its paths answer
-without a token. Before other computers may reach it, put something in front
-of it that does both: TLS, and a check of who asks.
+has. The server does not encrypt what it sends. Before other computers may
+reach it, put something in front of it that does: a proxy with TLS.
 
-For the rest a request needs a token. Nobody has to invent a secret for that:
-the server keeps two files in the data folder, `$HOME/.cave` unless
-`--data-dir` or `CAVE_DATA_DIR` names another one. Only the user the server
-runs as can read them.
+The first page of the portal, the sign-in, the health and the parity figures
+are for everybody. For the rest a request needs a token. Nobody has to invent
+a secret for that: the server keeps two files in the data folder, `$HOME/.cave`
+unless `--data-dir` or `CAVE_DATA_DIR` names another one. Only the user the
+server runs as can read them.
 
 | File | What it is | Whoever has it can |
 |------|------------|--------------------|
@@ -142,6 +142,8 @@ Nothing has to be set. This is what a start looks at:
 | `CAVE_BIND` | `--bind` | `127.0.0.1` |
 | `CAVE_JWT_SECRET` | | the key in the data folder, see section 1 |
 | `CAVE_DEV_MODE` | | off |
+| `CAVE_ALLOWED_ORIGINS` | | only the pages of the server itself, by IP address or `localhost` |
+| `CAVE_WEBHOOK_SECRET` | | a webhook needs a token |
 | `RUST_LOG` | | `cave_runtime=info,tower_http=info` |
 
 The data folder belongs to the user the server runs as, or to root, and is on
@@ -176,6 +178,23 @@ Leave it off on a server that anybody else can reach. Tokens count in the mode
 they were given out in: after the next start without `CAVE_DEV_MODE` the ones
 from this mode are worth nothing.
 
+What a token is good for is up to the roles in it: `viewer` reads, `developer`
+reads and writes in the modules, `platform_admin` does everything, and
+`tenant_admin` sees the pages of the tenant that the token names in
+`tenant_id`. `crates/ops/cave-runtime/tests/fixtures/routes.txt` says it for
+every path.
+
+Whoever opens the portal by a name, `https://portal.example.com` for example,
+names that in `CAVE_ALLOWED_ORIGINS`; without it the browser cannot sign in.
+
+The server is a registry for images too. The password is a token, and the name
+does not count:
+
+```bash
+docker login 127.0.0.1:8080 -u me --password-stdin \
+  < ~/.cave/local-admin-127.0.0.1-8080.token
+```
+
 `cave-runtime --help` lists the options. There are no required external SaaS
 dependencies — Cave Runtime is sovereign by construction.
 
@@ -208,7 +227,9 @@ Each node runs the same single binary. Raft consensus is provided by
 > **Not there yet.** No program has the commands below; the block shows the
 > plan. `cavectl` cannot start a cluster. `cave-runtime cluster` can, with
 > other options: `scripts/raft_3node_smoke.sh` starts three nodes on one
-> machine with them.
+> machine with them. Its ports, 6443 and 2379, ask for a certificate: who may
+> do what there, and how to ask them with `curl`, is in
+> [section 4.13 of the runbook](runbook/04-kubernetes-infrastructure.md#413-a-cluster-of-cave-runtime).
 
 ```text
 # Node 1 (seed)

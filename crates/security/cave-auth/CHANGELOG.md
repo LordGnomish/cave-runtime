@@ -7,6 +7,13 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `access` has the roles of the server, read by one function, and what each may
+  do. `registry_token` has the tokens of the image registry, `webhook_signature`
+  checks the signature of a webhook. `JwtClaims` can have a `tenant_id`, which
+  `POST /api/auth/token` takes too. `jwt_middleware` also reads a token that is
+  the password of `Authorization: Basic`.
+- `private_file` is public, for other crates that write files with a secret, and
+  has `close`, which takes a file or a folder away from everybody but its owner.
 - `signing_key` is where the key of the HS256 tokens comes from, those of
   `auth_routes`, of `keycloak::token_endpoint` and of the portal of
   cave-runtime: `current()` has the key that the program chose with `load` and
