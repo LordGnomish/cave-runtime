@@ -6,6 +6,7 @@
 use super::{caller, Answer, Server};
 use crate::error::EtcdError;
 use crate::models::{self, AlarmAction, AlarmType};
+use crate::mvcc::Keys;
 use crate::pb::{self, cluster_server::Cluster, maintenance_server::Maintenance};
 use crate::store::KvStore;
 use crate::{bolt, kv, version};
@@ -257,10 +258,16 @@ impl KvStore {
         }
         let mut hash = crate::crc32c::Crc32c::new();
         hash.write(b"key");
+        // `WriteKeyValue`: what the compaction has left of a key counts while
+        // it is what the key has, or if there is no key at all.
+        let every_key = Keys::new(b"\0", b"\0");
+        let none_is_there = keys.at(every_key, revision).next().is_none();
         for (rev, entry) in keys.history().take_while(|(rev, _)| rev.0 <= revision) {
-            let is_delete = matches!(entry.event_type, models::EventType::Delete);
-            if is_delete && rev.0 == keys.compacted {
-                continue;
+            if rev.0 <= keys.compacted {
+                let is_kept = none_is_there || keys.is_last(*rev, &entry.kv.key, revision);
+                if entry.is_delete() || !is_kept {
+                    continue;
+                }
             }
             let (key, value) = kv::stored(*rev, entry);
             hash.write(&key);

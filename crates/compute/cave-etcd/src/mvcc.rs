@@ -63,7 +63,7 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    fn is_delete(&self) -> bool {
+    pub fn is_delete(&self) -> bool {
         matches!(self.event_type, EventType::Delete)
     }
 
@@ -118,6 +118,14 @@ impl Mvcc {
             let until = revs.partition_point(|(main, _)| *main <= revision);
             let entry = self.history.get(revs[..until].last()?)?;
             (!entry.is_delete()).then_some(&entry.kv)
+        })
+    }
+
+    /// Whether `rev` is the last change of its key up to a revision.
+    pub fn is_last(&self, rev: Rev, key: &[u8], revision: u64) -> bool {
+        self.index.get(key).is_some_and(|revs| {
+            let until = revs.partition_point(|(main, _)| *main <= revision);
+            revs[..until].last() == Some(&rev)
         })
     }
 
