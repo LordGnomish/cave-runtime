@@ -29,6 +29,7 @@ use tracing::info;
 
 mod cluster;
 mod cluster_runtime;
+mod front_door;
 mod portal;
 mod raft_apply;
 mod raft_command;

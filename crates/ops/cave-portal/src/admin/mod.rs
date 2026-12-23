@@ -2405,6 +2405,92 @@ mod router_tests {
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
+    fn session(role: &str, tenant: Option<&str>) -> cave_auth::jwt_middleware::JwtClaims {
+        cave_auth::jwt_middleware::JwtClaims {
+            sub: "somebody".into(),
+            email: "somebody@example.com".into(),
+            roles: vec![role.into()],
+            tenant_id: tenant.map(str::to_owned),
+            exp: 9_999_999_999,
+        }
+    }
+
+    /// The answer to somebody with `session`, or to nobody.
+    async fn ask(
+        uri: &str,
+        session: Option<cave_auth::jwt_middleware::JwtClaims>,
+    ) -> axum::response::Response {
+        let mut request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        if let Some(session) = session {
+            request.extensions_mut().insert(session);
+        }
+        let app = router(Arc::new(AdminState::seeded()));
+        app.oneshot(request).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn no_page_is_for_nobody() {
+        for uri in [
+            "/admin/etcd?tenant_id=acme",
+            "/admin/vault",
+            "/admin/adr",
+            "/admin/audit",
+            "/admin/kubelet?tenant_id=acme",
+            "/account/profile?tenant_id=acme",
+            "/t/acme/dashboard?tenant_id=acme",
+            "/api/events/stream?tenant_id=acme",
+        ] {
+            assert_eq!(
+                ask(uri, None).await.status(),
+                StatusCode::UNAUTHORIZED,
+                "{uri}"
+            );
+            let nobody_special = session("viewer", Some("acme"));
+            let answer = ask(uri, Some(nobody_special)).await;
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_administrator_of_a_tenant_sees_that_tenant() {
+        let own = || Some(session("tenant_admin", Some("acme")));
+        for uri in ["/admin/etcd", "/admin/etcd?tenant_id=acme"] {
+            let answer = ask(uri, own()).await;
+            assert_eq!(answer.status(), StatusCode::OK, "{uri}");
+            assert!(body_text(answer).await.contains("/cfg/feature_x"), "{uri}");
+        }
+        for uri in [
+            "/admin/etcd?tenant_id=other",
+            "/t/other/dashboard",
+            "/admin/cluster/live",
+            "/admin/contributions",
+            "/admin/upstream",
+        ] {
+            assert_eq!(
+                ask(uri, own()).await.status(),
+                StatusCode::FORBIDDEN,
+                "{uri}"
+            );
+        }
+        let without = ask("/admin/etcd", Some(session("tenant_admin", None))).await;
+        assert_eq!(without.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn the_administrator_of_the_platform_chooses_a_tenant() {
+        let admin = || Some(session("platform_admin", None));
+        let answer = ask("/admin/etcd?tenant_id=acme", admin()).await;
+        assert!(body_text(answer).await.contains("/cfg/feature_x"));
+        assert_eq!(ask("/admin/adr", admin()).await.status(), StatusCode::OK);
+        for uri in ["/admin/etcd?tenant_id=No%20tenant", "/t/%3Cb%3E/dashboard"] {
+            assert_eq!(
+                ask(uri, admin()).await.status(),
+                StatusCode::BAD_REQUEST,
+                "{uri}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn admin_compliance_route_renders_behavioral_parity_card() {
         // End-to-end mount smoke: drive the router through `/admin/compliance`
@@ -2536,16 +2622,11 @@ mod router_tests {
             "EtcdKVTab",
             "acme"
         );
-        let app = router(Arc::new(AdminState::seeded()));
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/admin/etcd?tenant_id=acme")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let resp = ask(
+            "/admin/etcd?tenant_id=acme",
+            Some(session("platform_admin", None)),
+        )
+        .await;
         assert_eq!(resp.status(), StatusCode::OK);
         let body = body_text(resp).await;
         assert!(body.contains("/cfg/feature_x"));
@@ -2559,16 +2640,11 @@ mod router_tests {
             "tenantUrlGuard",
             "acme"
         );
-        let app = router(Arc::new(AdminState::seeded()));
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/t/acme/dashboard?tenant_id=evil")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let resp = ask(
+            "/t/acme/dashboard?tenant_id=evil",
+            Some(session("platform_admin", None)),
+        )
+        .await;
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
 
@@ -2579,16 +2655,11 @@ mod router_tests {
             "SecretsPage",
             "acme"
         );
-        let app = router(Arc::new(AdminState::seeded()));
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/admin/vault?tenant_id=acme")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let resp = ask(
+            "/admin/vault?tenant_id=acme",
+            Some(session("platform_admin", None)),
+        )
+        .await;
         let body = body_text(resp).await;
         assert!(body.contains("metadata only"));
         assert!(body.contains("kv/db"));
@@ -2602,16 +2673,11 @@ mod router_tests {
             "listUsers",
             "acme"
         );
-        let app = router(Arc::new(AdminState::seeded()));
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/admin/auth?tenant_id=acme")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let resp = ask(
+            "/admin/auth?tenant_id=acme",
+            Some(session("platform_admin", None)),
+        )
+        .await;
         assert_eq!(resp.status(), StatusCode::OK);
         let body = body_text(resp).await;
         assert!(body.contains("alice"));
