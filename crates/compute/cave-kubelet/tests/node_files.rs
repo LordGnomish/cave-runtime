@@ -73,13 +73,19 @@ impl Scene {
     fn mounts(&self, pod: &Pod) -> Result<Vec<(PathBuf, bool)>, String> {
         let container = &pod.spec.as_ref().unwrap().containers[0];
         let mounts = self.volumes.mounts(pod, container, &Default::default())?;
-        Ok(mounts.into_iter().map(|m| (m.source, m.read_only)).collect())
+        Ok(mounts
+            .into_iter()
+            .map(|m| (m.source, m.read_only))
+            .collect())
     }
 
     async fn end(self) {
         self.volumes.remove("u-1").await.unwrap();
         assert!(!self.dir.path().join("pods/u-1").exists());
-        assert_eq!(mounts::below(self.dir.path()).unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(
+            mounts::below(self.dir.path()).unwrap(),
+            Vec::<PathBuf>::new()
+        );
     }
 }
 
@@ -127,11 +133,24 @@ fn references_are_replaced_and_can_be_written_out() {
 #[tokio::test]
 async fn the_environment_comes_from_everywhere() {
     let scene = Scene::new();
-    scene.cluster.config_map("settings", json!({"MODE": "fast", "A=B": "left out"}));
-    scene.cluster.secret("login", "Opaque", &[("user", b"anna")]);
-    scene.cluster.service("shop", "my-db", "10.43.0.7", &[(Some("sql"), 5432)]);
-    scene.cluster.service("default", "kubernetes", "10.43.0.1", &[(Some("https"), 443)]);
-    scene.cluster.service("shop", "headless", "None", &[(None, 80)]);
+    scene
+        .cluster
+        .config_map("settings", json!({"MODE": "fast", "A=B": "left out"}));
+    scene
+        .cluster
+        .secret("login", "Opaque", &[("user", b"anna")]);
+    scene
+        .cluster
+        .service("shop", "my-db", "10.43.0.7", &[(Some("sql"), 5432)]);
+    scene.cluster.service(
+        "default",
+        "kubernetes",
+        "10.43.0.1",
+        &[(Some("https"), 443)],
+    );
+    scene
+        .cluster
+        .service("shop", "headless", "None", &[(None, 80)]);
     let pod = pod(json!({
         "nodeName": "n1", "serviceAccountName": "robot",
         "containers": [{
@@ -160,7 +179,8 @@ async fn the_environment_comes_from_everywhere() {
         }]
     }));
     let container = &pod.spec.as_ref().unwrap().containers[0];
-    let made = env::of_container(&pod, container, &scene.surroundings(), &*scene.cluster);
+    let around = scene.surroundings();
+    let made = env::of_container(&pod, container, &around, &*scene.cluster);
     let made = made.await.unwrap();
     for (name, value) in [
         ("S_MODE", "fast"),
@@ -188,7 +208,9 @@ async fn the_environment_comes_from_everywhere() {
 #[tokio::test]
 async fn what_the_environment_needs_and_is_not_there_is_named() {
     let scene = Scene::new();
-    scene.cluster.config_map("settings", json!({"MODE": "fast"}));
+    scene
+        .cluster
+        .config_map("settings", json!({"MODE": "fast"}));
     for (entry, words) in [
         (
             json!({"env": [{"name": "A", "valueFrom": {
@@ -211,7 +233,8 @@ async fn what_the_environment_needs_and_is_not_there_is_named() {
         }
         let pod = pod(json!({"containers": [container]}));
         let container = &pod.spec.as_ref().unwrap().containers[0];
-        let made = env::of_container(&pod, container, &scene.surroundings(), &*scene.cluster);
+        let around = scene.surroundings();
+        let made = env::of_container(&pod, container, &around, &*scene.cluster);
         assert_eq!(made.await.unwrap_err(), words);
     }
 }
@@ -282,15 +305,23 @@ async fn a_config_map_becomes_files_and_changes_with_it() {
         return;
     }
     let scene = Scene::new();
-    scene.cluster.config_map("settings", json!({"a": "1", "b": "2"}));
+    scene
+        .cluster
+        .config_map("settings", json!({"a": "1", "b": "2"}));
     let source = json!({"configMap": {"name": "settings", "defaultMode": 0o600, "items": [
         {"key": "a", "path": "a"}, {"key": "b", "path": "deep/er/b", "mode": 0o400}
     ]}});
     let pod = with_volume(source, json!({}));
     scene.prepare(&pod).await.unwrap();
     let place = scene.place("v");
-    assert_eq!((read(place.join("a")), read(place.join("deep/er/b"))), ("1".into(), "2".into()));
-    assert_eq!((mode(place.join("a")), mode(place.join("deep/er/b"))), (0o600, 0o400));
+    assert_eq!(
+        (read(place.join("a")), read(place.join("deep/er/b"))),
+        ("1".into(), "2".into())
+    );
+    assert_eq!(
+        (mode(place.join("a")), mode(place.join("deep/er/b"))),
+        (0o600, 0o400)
+    );
     // It cannot be written to, whatever the mount says.
     assert_eq!(scene.mounts(&pod).unwrap(), [(place.clone(), true)]);
 
@@ -299,7 +330,9 @@ async fn a_config_map_becomes_files_and_changes_with_it() {
     let before = std::fs::read_link(place.join("..data")).unwrap();
     scene.prepare(&pod).await.unwrap();
     assert_eq!(std::fs::read_link(place.join("..data")).unwrap(), before);
-    scene.cluster.config_map("settings", json!({"a": "10", "b": "2"}));
+    scene
+        .cluster
+        .config_map("settings", json!({"a": "10", "b": "2"}));
     scene.prepare(&pod).await.unwrap();
     assert_eq!(read(place.join("a")), "10");
     let folders = std::fs::read_dir(&place).unwrap().count();
@@ -338,9 +371,14 @@ async fn a_missing_source_is_an_error_unless_it_is_optional() {
     let pod = with_volume(optional, json!({}));
     scene.prepare(&pod).await.unwrap();
     // It fills when the secret comes.
-    scene.cluster.secret("login", "Opaque", &[("user", b"\xff\x00")]);
+    scene
+        .cluster
+        .secret("login", "Opaque", &[("user", b"\xff\x00")]);
     scene.prepare(&pod).await.unwrap();
-    assert_eq!(std::fs::read(scene.place("v").join("user")).unwrap(), b"\xff\x00");
+    assert_eq!(
+        std::fs::read(scene.place("v").join("user")).unwrap(),
+        b"\xff\x00"
+    );
     scene.end().await;
 }
 
@@ -350,7 +388,9 @@ async fn secrets_are_never_on_the_disk() {
         return;
     }
     let scene = Scene::new();
-    scene.cluster.secret("login", "Opaque", &[("user", b"anna")]);
+    scene
+        .cluster
+        .secret("login", "Opaque", &[("user", b"anna")]);
     let pod = with_volume(json!({"secret": {"secretName": "login"}}), json!({}));
     scene.prepare(&pod).await.unwrap();
     assert_eq!(mounts::below(scene.dir.path()).unwrap(), [scene.place("v")]);
@@ -364,7 +404,9 @@ async fn a_projected_volume_puts_all_in_one_folder() {
         return;
     }
     let scene = Scene::new();
-    scene.cluster.config_map("ca", json!({"ca.crt": "certificate"}));
+    scene
+        .cluster
+        .config_map("ca", json!({"ca.crt": "certificate"}));
     let source = json!({"projected": {"defaultMode": 0o444, "sources": [
         {"serviceAccountToken": {"path": "token", "expirationSeconds": 3600}},
         {"configMap": {"name": "ca"}},
@@ -383,7 +425,10 @@ async fn a_projected_volume_puts_all_in_one_folder() {
     assert_eq!(read(place.join("namespace")), "shop");
     let labels = "app=\"web\"\ntier=\"front \\\"end\\\"\"";
     assert_eq!(read(place.join("labels")), labels);
-    assert_eq!(read(place.join("annotations")), "example.org/note=\"two\\nlines\"");
+    assert_eq!(
+        read(place.join("annotations")),
+        "example.org/note=\"two\\nlines\""
+    );
     // The token is used until four fifths of its time are over.
     scene.prepare(&pod).await.unwrap();
     assert_eq!(read(place.join("token")), token);
@@ -460,7 +505,10 @@ async fn a_volume_nobody_here_can_make_is_an_error() {
     let source = json!({"persistentVolumeClaim": {"claimName": "data"}});
     let why = scene.prepare(&with_volume(source, json!({}))).await;
     let why = why.unwrap_err();
-    assert!(why.contains("\"v\"") && why.contains("persistentVolumeClaim"), "{why}");
+    assert!(
+        why.contains("\"v\"") && why.contains("persistentVolumeClaim"),
+        "{why}"
+    );
 }
 
 #[tokio::test]
@@ -488,7 +536,14 @@ async fn a_part_of_a_volume_can_be_mounted_and_nothing_outside_of_it() {
     assert_eq!(read(source.join("note")), "x");
     link(&outside, "absolute");
     link(Path::new("../../../../outside"), "relative");
-    for sub in ["absolute", "relative", "relative/mine", "absolute/new", "../x", "/etc"] {
+    for sub in [
+        "absolute",
+        "relative",
+        "relative/mine",
+        "absolute/new",
+        "../x",
+        "/etc",
+    ] {
         assert!(scene.mounts(&of(sub)).is_err(), "{sub}");
     }
     assert!(!outside.join("new").exists());
@@ -557,7 +612,11 @@ fn a_pull_secret_is_used_for_its_registry_only() {
     assert_eq!(of("registry.example.com/team/app:v1"), both);
     assert_eq!(of("registry.example.com/teams/app:v1"), [basic("anna")]);
     assert_eq!(of("a.example.net:5000/app"), [basic("many")]);
-    for other in ["example.org/app", "a.b.example.net:5000/app", "a.example.net/app"] {
+    for other in [
+        "example.org/app",
+        "a.b.example.net:5000/app",
+        "a.example.net/app",
+    ] {
         assert_eq!(of(other), [], "{other}");
     }
     // The older form has no `auths` around it.

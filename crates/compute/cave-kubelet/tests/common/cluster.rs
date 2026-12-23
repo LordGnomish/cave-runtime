@@ -166,7 +166,11 @@ impl Cluster for TestCluster {
 
     async fn delete_pod(&self, _: &str, name: &str, uid: &str) -> Result<(), String> {
         let mut inner = self.here()?;
-        if inner.pods.get(name).is_some_and(|pod| pod["metadata"]["uid"] == uid) {
+        if inner
+            .pods
+            .get(name)
+            .is_some_and(|pod| pod["metadata"]["uid"] == uid)
+        {
             inner.pods.remove(name);
         }
         Ok(())
