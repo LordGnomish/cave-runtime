@@ -324,6 +324,7 @@ pub fn stitch_partials(entries: Vec<CriLogEntry>) -> Vec<CriLogEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::LogConfig;
     use chrono::TimeZone;
     use tempfile::tempdir;
 
@@ -669,5 +670,267 @@ mod tests {
         let stitched = stitch_partials(raw);
         assert_eq!(stitched.len(), 1);
         assert_eq!(stitched[0].message, s);
+    }
+
+    // ── reading what a container writes ───────────────────────────────────────
+
+    /// A container writes bytes. A line that is no UTF-8 is shown with
+    /// replacement characters, and the lines after it are read.
+    #[test]
+    fn bytes_that_are_no_text_do_not_end_the_reading() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("c.log");
+        let mut content = b"2024-04-26T12:00:00Z stdout F a\xff\xfeb\n".to_vec();
+        content.extend_from_slice(b"2024-04-26T12:00:01Z stdout F after\n");
+        std::fs::write(&path, content).unwrap();
+        let entries = read_file(&path).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].message, "a\u{fffd}\u{fffd}b");
+        assert_eq!(entries[1].message, "after");
+    }
+
+    /// The end of a file that is being written can be half a line.
+    #[test]
+    fn a_line_that_is_still_being_written_is_not_read() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("c.log");
+        std::fs::write(
+            &path,
+            "2024-04-26T12:00:00Z stdout F whole\n2024-04-26T12:00:01Z stdout F ha",
+        )
+        .unwrap();
+        let entries = read_file(&path).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].message, "whole");
+    }
+
+    // ── LogWriter ─────────────────────────────────────────────────────────────
+
+    fn small(max_size_bytes: u64, max_files: u32) -> LogConfig {
+        LogConfig {
+            max_size_bytes,
+            max_files,
+        }
+    }
+
+    /// Stream, tag and message of everything in the log at `path`.
+    fn written(path: &Path) -> Vec<(Stream, LogTag, String)> {
+        read_logs(path, &LogOptions::default())
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.stream, e.tag, e.message))
+            .collect()
+    }
+
+    /// Output is written when it comes. What is not a whole line yet is a
+    /// partial one, so nothing waits in memory.
+    #[test]
+    fn a_writer_writes_output_as_it_comes() {
+        use LogTag::{Full, Partial};
+        use Stream::{Stderr, Stdout};
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("c.log");
+        let mut log = LogWriter::open(&path, &LogConfig::default()).unwrap();
+        log.write(Stdout, b"one\ntw");
+        assert_eq!(
+            written(&path),
+            [
+                (Stdout, Full, "one".into()),
+                (Stdout, Partial, "tw".to_string())
+            ]
+        );
+        log.write(Stderr, b"wrong\n");
+        log.write(Stdout, b"o\n\nthree");
+        log.write(Stdout, b"\n");
+        log.write(Stdout, b"no end");
+        log.finish(Stdout);
+        assert_eq!(
+            written(&path)[2..],
+            [
+                (Stderr, Full, "wrong".to_string()),
+                (Stdout, Full, "o".into()),
+                (Stdout, Full, "".into()),
+                (Stdout, Partial, "three".into()),
+                (Stdout, Full, "".into()),
+                (Stdout, Partial, "no end".into()),
+            ]
+        );
+        assert_eq!(log.lost_bytes(), 0);
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(&path).unwrap().permissions().mode()
+        };
+        assert_eq!(mode & 0o777, 0o640, "a log is not for everybody");
+    }
+
+    #[test]
+    fn a_writer_keeps_bytes_as_they_are() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("c.log");
+        let mut log = LogWriter::open(&path, &LogConfig::default()).unwrap();
+        log.write(Stream::Stdout, b"\xff\x00\xfe\r\nnext\n");
+        let content = std::fs::read(&path).unwrap();
+        let first = content.split(|b| *b == b'\n').next().unwrap();
+        assert!(first.ends_with(b" stdout F \xff\x00\xfe\r"));
+        assert_eq!(written(&path)[1].2, "next");
+    }
+
+    /// A character that arrives in two pieces is written in one, or every
+    /// reader that looks at one line at a time sees two broken halves.
+    #[test]
+    fn a_writer_does_not_split_a_character() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("c.log");
+        let mut log = LogWriter::open(&path, &LogConfig::default()).unwrap();
+        let wave = "🌊".as_bytes();
+        log.write(Stream::Stdout, &[b"a", &wave[..3]].concat());
+        log.write(Stream::Stdout, &[&wave[3..], b"b\n"].concat());
+        // Only the beginning of one: it is written after all.
+        log.write(Stream::Stdout, &wave[..2]);
+        log.finish(Stream::Stdout);
+        let messages: Vec<String> = written(&path).into_iter().map(|e| e.2).collect();
+        assert_eq!(messages, ["a", "🌊b", "\u{fffd}"]);
+
+        let long = "ü".repeat(MAX_LINE_BYTES);
+        log.write(Stream::Stdout, format!("x{long}\n").as_bytes());
+        let entries = written(&path).split_off(3);
+        assert!(entries.len() >= 3);
+        assert!(entries.iter().all(|e| e.2.len() <= MAX_LINE_BYTES));
+        let whole: String = entries.into_iter().map(|e| e.2).collect();
+        assert_eq!(whole, format!("x{long}"));
+    }
+
+    fn numbers(path: &Path) -> Vec<u32> {
+        let entries = written(path).into_iter();
+        entries.map(|(_, _, m)| m.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn rotation_loses_nothing_and_keeps_the_limit() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("c.log");
+        let mut log = LogWriter::open(&path, &small(2_000, 10)).unwrap();
+        for n in 0..300u32 {
+            log.write(Stream::Stdout, format!("{n}\n").as_bytes());
+        }
+        assert_eq!(numbers(&path), (0..300).collect::<Vec<_>>());
+        let files: Vec<u64> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().metadata().unwrap().len())
+            .collect();
+        assert!(files.len() > 5, "{files:?}");
+        assert!(files.iter().all(|len| *len <= 2_000), "{files:?}");
+
+        // With fewer files the oldest lines go, and never any in between.
+        let path = dir.path().join("few.log");
+        let mut log = LogWriter::open(&path, &small(2_000, 3)).unwrap();
+        for n in 0..1_000u32 {
+            log.write(Stream::Stdout, format!("{n}\n").as_bytes());
+        }
+        let kept = numbers(&path);
+        assert_eq!(kept, (1_000 - kept.len() as u32..1_000).collect::<Vec<_>>());
+        assert!(kept.len() > 80, "{}", kept.len());
+        let files = std::fs::read_dir(dir.path()).unwrap();
+        let few = files.filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with("few.log")
+        });
+        assert_eq!(few.count(), 3);
+
+        // One file is one that starts again.
+        let path = dir.path().join("one.log");
+        let mut log = LogWriter::open(&path, &small(2_000, 1)).unwrap();
+        for n in 0..1_000u32 {
+            log.write(Stream::Stdout, format!("{n}\n").as_bytes());
+        }
+        assert!(!dir.path().join("one.log.1").exists());
+        assert_eq!(*numbers(&path).last().unwrap(), 999);
+        assert_eq!(log.lost_bytes(), 0);
+    }
+
+    /// Whoever reads while the files move on sees every line once.
+    #[test]
+    fn reading_during_rotation_sees_every_line_once() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("c.log");
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut log = LogWriter::open(&path, &small(20_000, 10)).unwrap();
+                for n in 0..3_000u32 {
+                    log.write(Stream::Stdout, format!("{n}\n").as_bytes());
+                }
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            loop {
+                let last_round = done.load(std::sync::atomic::Ordering::SeqCst);
+                let seen = numbers(&path);
+                assert_eq!(seen, (0..seen.len() as u32).collect::<Vec<_>>());
+                if last_round {
+                    assert_eq!(seen.len(), 3_000);
+                    break;
+                }
+            }
+        });
+    }
+
+    /// Output that cannot be written is given up and counted. Holding it
+    /// would fill the memory, and waiting would stop the container.
+    #[test]
+    fn a_log_that_cannot_be_written_is_no_obstacle() {
+        let dir = tempdir().unwrap();
+        let folder = dir.path().join("logs");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("c.log");
+        let mut log = LogWriter::open(&path, &small(500, 5)).unwrap();
+        log.write(Stream::Stdout, b"before\n");
+        std::fs::remove_dir_all(&folder).unwrap();
+        for _ in 0..100 {
+            log.write(Stream::Stdout, &[b'x'; 99]);
+        }
+        assert!(log.lost_bytes() > 9_000, "{}", log.lost_bytes());
+
+        std::fs::create_dir(&folder).unwrap();
+        let lost = log.lost_bytes();
+        log.write(Stream::Stdout, b"after\n");
+        assert_eq!(log.lost_bytes(), lost);
+        assert_eq!(written(&path).last().unwrap().2, "after");
+    }
+
+    #[test]
+    fn a_log_path_that_is_no_file_is_refused() {
+        let dir = tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(at("elsewhere"), b"other file").unwrap();
+        std::os::unix::fs::symlink(at("elsewhere"), at("link")).unwrap();
+        std::fs::create_dir(at("folder")).unwrap();
+        nix::unistd::mkfifo(&at("fifo"), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        for name in ["link", "folder", "fifo"] {
+            // Opening a fifo to write to it would wait for a reader.
+            let (tx, rx) = std::sync::mpsc::channel();
+            let path = at(name);
+            std::thread::spawn(move || {
+                tx.send(LogWriter::open(&path, &LogConfig::default()).is_err())
+            });
+            let refused = rx.recv_timeout(std::time::Duration::from_secs(10));
+            assert_eq!(refused, Ok(true), "{name}");
+        }
+        assert_eq!(std::fs::read(at("elsewhere")).unwrap(), b"other file");
+    }
+
+    /// A log goes on where it was: a file that is there is not overwritten.
+    #[test]
+    fn a_writer_continues_a_file_that_is_there() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("c.log");
+        for part in ["1\n", "2\n"] {
+            let mut log = LogWriter::open(&path, &small(100, 5)).unwrap();
+            log.write(Stream::Stdout, part.as_bytes());
+        }
+        assert_eq!(numbers(&path), [1, 2]);
+        let mut log = LogWriter::open(&path, &small(100, 5)).unwrap();
+        log.write(Stream::Stdout, b"3\n");
+        assert_eq!(numbers(&path), [1, 2, 3]);
+        assert!(dir.path().join("c.log.1").exists(), "its size counts");
     }
 }
