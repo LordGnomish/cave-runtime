@@ -73,6 +73,11 @@ const CREATION: Duration = Duration::from_secs(120);
 /// How long the end of a container may take after it was killed. Only the
 /// kernel can hold it up, for example while a disk does not answer.
 const DEATH: Duration = Duration::from_secs(60);
+/// How long the monitor of a container that has ended may take to write down
+/// everything about it before somebody who asks gets an answer without that.
+/// Processes that are left behind and could still write something are given
+/// up earlier.
+const LAST_OUTPUT: Duration = Duration::from_secs(5);
 /// How much of each output of a command is kept, the limit of the other
 /// implementations of the CRI.
 const MAX_EXEC_OUTPUT: usize = 16 * 1024 * 1024;
@@ -674,17 +679,28 @@ impl Engine {
             // It ended while it was looked at.
         }
         // The monitor is writing down how it ended.
+        let begin = Instant::now();
         loop {
             // In this order: it writes the file and then ends.
             let lives = monitor_lives(&dir);
-            let end = read_json::<ExitRecord>(&dir.join(files::EXIT))?;
-            if end.is_some() || !lives {
-                let nobody_saw = end.is_none();
+            if let Some(end) = read_json::<ExitRecord>(&dir.join(files::EXIT))? {
+                container.end(Some(end));
+                return Ok(container);
+            }
+            let end = read_json::<ExitRecord>(&dir.join(files::ENDED));
+            let end = end.ok().flatten();
+            let since = end.as_ref().map(|end| Utc::now() - end.finished_at);
+            let since = since.and_then(|since| since.to_std().ok());
+            let late = begin.elapsed().max(since.unwrap_or_default()) > LAST_OUTPUT;
+            if late || !lives {
+                let message = match (&end, lives) {
+                    (Some(_), true) => "its last output is not yet in its log",
+                    (Some(_), false) => "its last output is lost: its monitor ended before",
+                    (None, true) => "its monitor has not yet said how it ended",
+                    (None, false) => "unknown: its monitor ended before it",
+                };
                 container.end(end);
-                if nobody_saw {
-                    let unknown = "unknown: its monitor ended before it";
-                    container.message = Some(unknown.into());
-                }
+                container.message = Some(message.into());
                 return Ok(container);
             }
             tokio::time::sleep(Duration::from_millis(5)).await;

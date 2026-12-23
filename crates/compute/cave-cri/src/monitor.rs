@@ -22,7 +22,9 @@
 //!    are two pipes to the monitor.
 //! 3. It writes `created.json`, or `failed.json` with the reason.
 //! 4. It copies the output into the log and waits for the end.
-//! 5. It writes `exit.json` and ends, which frees the lock.
+//! 5. It writes `ended.json`, which says how the container ended, waits
+//!    until the rest of the output is in the log, though not for ever, writes
+//!    `exit.json` and ends, which frees the lock.
 //!
 //! `start`, `kill`, `delete` and the rest are not its business: whoever
 //! wants them calls the OCI runtime.
@@ -79,7 +81,12 @@ pub mod files {
     pub const FAILED: &str = "failed.json";
     /// [`super::Started`], written by whoever starts the container.
     pub const STARTED: &str = "started.json";
-    /// [`super::ExitRecord`]: the container has ended.
+    /// [`super::ExitRecord`]: the container has ended, and its output may
+    /// still be on its way to the log. For whoever does not want to wait
+    /// for that.
+    pub const ENDED: &str = "ended.json";
+    /// [`super::ExitRecord`]: the container has ended, and everything is
+    /// written down.
     pub const EXIT: &str = "exit.json";
     /// What the monitor itself has to say.
     pub const MESSAGES: &str = "monitor.log";
@@ -249,7 +256,7 @@ mod on_linux {
     use std::io::{Read, Write};
     use std::os::fd::OwnedFd;
     use std::process::Stdio;
-    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -414,7 +421,8 @@ mod on_linux {
         std::fs::write("/proc/self/oom_score_adj", "-999").ok();
 
         let log = LogWriter::open(&config.log_path, &config.log).map_err(|e| e.to_string())?;
-        let (output, stdout, stderr) = Output::to(log).map_err(|e| format!("output: {e}"))?;
+        let (output, stdout, stderr) =
+            Output::to(Arc::new(Mutex::new(log))).map_err(|e| format!("output: {e}"))?;
         let pid = create(&config, folder, stdout, stderr)?;
 
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
@@ -475,19 +483,21 @@ mod on_linux {
                 .oom_kills()
                 .unwrap_or(0)
                 .saturating_sub(self.oom_kills_before);
-            let lost_log_bytes = self.output.finish();
             let (exit_code, signal) = (status.exit_status(), status.terminating_signal());
             let killed = signal == Some(9) || exit_code == Some(128 + 9);
             let started: Option<Started> = read_json(&folder.join(files::STARTED)).ok().flatten();
-            let record = ExitRecord {
+            let mut record = ExitRecord {
                 exit_code,
                 signal,
                 started_at: started.map(|started| started.at),
                 finished_at,
                 oom_killed: killed && oom_kills > 0,
                 oom_kills,
-                lost_log_bytes,
+                lost_log_bytes: 0,
             };
+            // Without this one everybody just has to wait for the next.
+            write_json(&folder.join(files::ENDED), &record).ok();
+            record.lost_log_bytes = self.output.finish();
             // This is what the monitor is for, so it is not given up easily.
             for attempt in 0.. {
                 match write_record(folder, &record) {
@@ -534,23 +544,27 @@ mod on_linux {
 
     /// The output of the container on its way into the log.
     struct Output {
-        log: Arc<Mutex<LogWriter>>,
         progress: Arc<Progress>,
         ended: Receiver<()>,
         copies: u32,
     }
 
+    /// How far the output is, in bytes. This can be read while somebody has
+    /// the log and does not get on with it.
     #[derive(Default)]
     struct Progress {
-        bytes: AtomicU64,
-        writing: AtomicU32,
+        /// What is in the log or lost.
+        done: AtomicU64,
+        /// What is being written now.
+        writing: AtomicU64,
+        /// What could not be written.
+        lost: AtomicU64,
     }
 
     impl Output {
         /// Two pipes whose content goes into `log`. Returns the ends for
         /// standard output and standard error of the container.
-        fn to(log: LogWriter) -> std::io::Result<(Self, OwnedFd, OwnedFd)> {
-            let log = Arc::new(Mutex::new(log));
+        fn to(log: Arc<Mutex<LogWriter>>) -> std::io::Result<(Self, OwnedFd, OwnedFd)> {
             let progress = Arc::new(Progress::default());
             let (sender, ended) = std::sync::mpsc::channel();
             let pipe = |stream: Stream, sender: Sender<()>| -> std::io::Result<OwnedFd> {
@@ -567,7 +581,6 @@ mod on_linux {
             let stdout = pipe(Stream::Stdout, sender.clone())?;
             let stderr = pipe(Stream::Stderr, sender)?;
             let output = Self {
-                log,
                 progress,
                 ended,
                 copies: 2,
@@ -579,28 +592,33 @@ mod on_linux {
         /// behind can keep a pipe open for ever: if nothing moves any more,
         /// that is the end too. Returns how many bytes were lost.
         fn finish(self) -> u64 {
+            self.finish_after(SILENCE, MAX_SILENCES)
+        }
+
+        /// [`Output::finish`], which looks every `silence` whether something
+        /// moves, and `max` times at the most: the disk of the log can stand
+        /// still. What is on its way then is lost.
+        fn finish_after(self, silence: Duration, max: u32) -> u64 {
+            let now = |bytes: &AtomicU64| bytes.load(Ordering::SeqCst);
             let mut left = self.copies;
             let mut silences = 0;
-            let mut before = self.progress.bytes.load(Ordering::SeqCst);
+            let mut before = now(&self.progress.done);
             while left > 0 {
-                match self.ended.recv_timeout(SILENCE) {
+                match self.ended.recv_timeout(silence) {
                     Ok(()) => left -= 1,
                     Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => {
                         silences += 1;
-                        let now = self.progress.bytes.load(Ordering::SeqCst);
-                        let writing = self.progress.writing.load(Ordering::SeqCst) > 0;
-                        if (now == before && !writing) || silences == MAX_SILENCES {
+                        let done = now(&self.progress.done);
+                        let writing = now(&self.progress.writing) > 0;
+                        if (done == before && !writing) || silences == max {
                             break;
                         }
-                        before = now;
+                        before = done;
                     }
                 }
             }
-            self.log
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .lost_bytes()
+            now(&self.progress.lost) + now(&self.progress.writing)
         }
     }
 
@@ -608,22 +626,28 @@ mod on_linux {
     /// memory this takes: a container that writes faster than the disk
     /// waits for the disk.
     fn copy(mut from: File, stream: Stream, log: &Mutex<LogWriter>, progress: &Progress) {
-        let lock = || log.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let write = |work: &dyn Fn(&mut LogWriter)| {
+            let mut log = log.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            work(&mut log);
+            // The other stream has the same log and must not be quicker.
+            progress.lost.store(log.lost_bytes(), Ordering::SeqCst);
+        };
         let mut buffer = vec![0u8; 32 * 1024];
         loop {
             match from.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(n) => {
-                    progress.writing.fetch_add(1, Ordering::SeqCst);
-                    lock().write(stream, &buffer[..n]);
-                    progress.bytes.fetch_add(n as u64, Ordering::SeqCst);
-                    progress.writing.fetch_sub(1, Ordering::SeqCst);
+                    let bytes = n as u64;
+                    progress.writing.fetch_add(bytes, Ordering::SeqCst);
+                    write(&|log| log.write(stream, &buffer[..n]));
+                    progress.done.fetch_add(bytes, Ordering::SeqCst);
+                    progress.writing.fetch_sub(bytes, Ordering::SeqCst);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
-        lock().finish(stream);
+        write(&|log| log.finish(stream));
     }
 
     #[cfg(test)]
