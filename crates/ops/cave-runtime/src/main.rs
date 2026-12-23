@@ -11,6 +11,7 @@ use axum::{
     response::{Html, IntoResponse},
     routing::get,
 };
+use cave_auth::signing_key;
 use cave_core::config::ServerConfig;
 use clap::{Parser, Subcommand};
 use std::net::IpAddr;
@@ -55,7 +56,8 @@ struct Cli {
         default_value_t = default_address()
     )]
     bind: IpAddr,
-    /// Cluster data dir. If `<data_dir>/cluster.json` exists, `serve` starts
+    /// Data dir. It holds the key the server signs its tokens with, which the
+    /// first start makes. If `<data_dir>/cluster.json` exists, `serve` starts
     /// dedicated TLS listeners for cave-etcd (2379) and cave-apiserver (6443).
     /// Falls back to `$CAVE_DATA_DIR` or `$HOME/.cave/` when omitted.
     #[arg(long, global = true)]
@@ -101,6 +103,11 @@ async fn main() -> anyhow::Result<()> {
     }
 
     info!(version = env!("CARGO_PKG_VERSION"), config = %cli.config, "Starting CAVE Unified Runtime");
+
+    let data_dir = cave_core::data_dir::find(cli.data_dir.as_deref());
+    let (signing_key, origin) = signing_key::load(data_dir.as_deref())?;
+    info!(from = %origin, "signing key");
+    signing_key::install(signing_key.clone());
 
     // Phase 1 states
     let net_state = cave_net::new_state();
@@ -378,11 +385,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(cave_cost_alloc::router(cost_alloc_state))
         // SCIM 2.0 provisioning
         .merge(cave_auth::okta::scim_router(std::sync::Arc::new(
-            cave_auth::TokenStore::new(
-                std::env::var("CAVE_JWT_SECRET")
-                    .expect("CAVE_JWT_SECRET must be set (use any string for dev)")
-                    .as_bytes(),
-            ),
+            cave_auth::TokenStore::new(signing_key.as_str().as_bytes()),
         )))
         // New crates (this session)
         .merge(cave_oncall::router(oncall_state))
@@ -431,8 +434,7 @@ async fn main() -> anyhow::Result<()> {
         ))
         .layer(axum::Extension(Arc::new(
             cave_auth::jwt_middleware::AuthState {
-                jwt_secret: std::env::var("CAVE_JWT_SECRET")
-                    .expect("CAVE_JWT_SECRET must be set (use any string for dev)"),
+                jwt_secret: signing_key.as_str().to_owned(),
                 bypass_paths: vec![
                     "_exact:/".into(),
                     "/health".into(),

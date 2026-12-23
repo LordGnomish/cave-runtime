@@ -818,6 +818,7 @@ dependencies = [
  "jsonwebtoken",
  "lettre",
  "libgssapi",
+ "nix",
  "p256",
  "p384",
  "p521",
