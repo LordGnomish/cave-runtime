@@ -804,6 +804,27 @@ async fn after_the_computer_was_started_again_the_pod_is_made_again() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_container_in_a_sandbox_that_is_lost_does_not_run_beside_its_next() {
+    let mut scene = Scene::new();
+    let pod = scene.give(one()).await;
+    scene.until_running().await;
+    scene.pods.close().await;
+    scene.engine.lose_sandboxes();
+    scene.restart().await;
+    scene.pods.update(pod.clone()).await;
+    let again = |s: &Scene| s.container(0)["restartCount"] == 1;
+    scene.until("it runs again", again).await;
+    scene.until_running().await;
+    assert_eq!(scene.engine.running(), ["a"]);
+    assert_eq!(scene.engine.there().1, 1);
+    let log = scene.engine.log();
+    let at = |line: &str| log.iter().position(|l| l == line).unwrap();
+    assert!(at("stop a 2") < at("remove sandbox"), "{log:?}");
+    scene.delete(&pod, 1).await;
+    scene.until_gone().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_pods_go_on_while_the_cluster_is_away() {
     let mut scene = Scene::new();
     let pod = scene.give(one()).await;

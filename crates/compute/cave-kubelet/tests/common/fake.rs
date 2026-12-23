@@ -213,6 +213,13 @@ impl Fake {
         }
     }
 
+    /// Nothing can be started in the sandboxes any more. What runs goes on.
+    pub fn lose_sandboxes(&self) {
+        for sandbox in self.inner().sandboxes.values_mut() {
+            sandbox.ready = false;
+        }
+    }
+
     /// The computer is started again: nothing runs and no sandbox is good.
     pub fn restart_computer(&self) {
         let ids: Vec<Uuid> = self.inner().containers.keys().copied().collect();

@@ -336,6 +336,24 @@ async fn a_sandbox_whose_init_ended_is_not_ready_and_can_be_removed() {
     pods.end(&pod).await;
 }
 
+/// A service with file systems of its own (`PrivateTmp`) loses them when it is
+/// started again: the files are there, and no namespaces any more.
+#[tokio::test]
+async fn a_sandbox_whose_files_are_no_namespaces_is_not_ready() {
+    let test = "a_sandbox_whose_files_are_no_namespaces_is_not_ready";
+    let Some(pods) = Pods::new(test).await else {
+        return;
+    };
+    let pod = pods.create(sandbox("web")).await;
+    let file = pod.network_namespace().unwrap();
+    nix::mount::umount2(&file, nix::mount::MntFlags::MNT_DETACH).unwrap();
+    assert!(file.exists());
+    let found = pods.sandboxes.list().await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(!found[0].ready);
+    pods.end(&pod).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn removing_is_possible_twice_and_together_with_others() {
     let Some(pods) = Pods::new("removing_is_possible_twice").await else {
