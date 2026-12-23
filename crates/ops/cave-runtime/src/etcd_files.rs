@@ -43,7 +43,7 @@ use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use cave_etcd::models::{EventType, WatchEvent};
-use cave_etcd::snap_db::{restore_into_store, save_from_store};
+use cave_etcd::snap_db::restore_into_store;
 use cave_etcd::store::KvStore;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -473,6 +473,7 @@ async fn until_it_is_kept(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cave_etcd::snap_db::save_from_store;
 
     fn record<'a>(op: u8, revision: u64, key: &'a str, value: &'a str) -> Record<'a> {
         Record {
