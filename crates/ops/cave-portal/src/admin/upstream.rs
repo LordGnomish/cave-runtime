@@ -926,6 +926,14 @@ mod tests {
 
     // ── 2026-05-13: watchd panel ────────────────────────────────
 
+    /// The panel without the path of its file, which it shows as its source.
+    /// Here that is a temporary folder, whose name can contain any word.
+    fn without_source_path(html: &str, path: &Path) -> String {
+        let shown = escape(&path.display().to_string());
+        assert!(html.contains(&shown), "the panel names its source: {html}");
+        html.replace(&shown, "")
+    }
+
     fn write_event(
         sink: &JsonlSink,
         module: &str,
@@ -1026,7 +1034,7 @@ mod tests {
             RequestCtx::developer_as("tenant1", &[Permission::UpstreamRead], Persona::TenantAdmin);
         let html = render_watchd_panel_in(&tenant_ctx, &path, 10);
         assert!(html.contains("cave-vault"));
-        assert!(!html.contains("cave-runtime"));
+        assert!(!without_source_path(&html, &path).contains("cave-runtime"));
         // Tenant note is shown.
         assert!(html.contains("Tenant view"));
     }
@@ -1249,7 +1257,7 @@ mod tests {
             RequestCtx::developer_as("tenant1", &[Permission::UpstreamRead], Persona::TenantAdmin);
         let html = render_auto_port_panel_in(&tenant, &path, 10);
         assert!(html.contains("cave-vault"));
-        assert!(!html.contains("cave-runtime"));
+        assert!(!without_source_path(&html, &path).contains("cave-runtime"));
         assert!(html.contains("Tenant view"));
     }
 
