@@ -36,6 +36,9 @@ serde_yaml.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 
+# Where the server listens unless it is told otherwise.
+cave-core = { path = "../../core/cave-core" }
+
 # In-process dispatchers (eksik-sweep 2026-05-24):
 cave-bench = { path = "../../security/cave-bench" }
 cave-falco = { path = "../../security/cave-falco" }
@@ -44,3 +47,7 @@ cave-falco = { path = "../../security/cave-falco" }
 proptest = "1"
 tokio = { workspace = true, features = ["full", "test-util"] }
 httpmock = "0.9"
+# The routers of the server, which the tests send the requests of cavectl to.
+axum = { workspace = true }
+cave-apiserver = { path = "../../compute/cave-apiserver" }
+cave-etcd = { path = "../../compute/cave-etcd" }

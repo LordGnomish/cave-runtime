@@ -13,9 +13,9 @@ git clone https://github.com/LordGnomish/cave-runtime && cd cave-runtime
 rustup default 1.85                                   # toolchain
 cargo build --workspace --release
 CAVE_JWT_SECRET=dev ./target/release/cave-runtime &   # portal on :8080
-./target/release/cave --help                          # cavectl
-./target/release/cave etcd put /hello world           # cave-native verb
-./target/release/cave etcdctl get /hello              # upstream-parity verb
+./target/release/cavectl --help                       # the command line
+./target/release/cavectl etcd put /hello world        # needs a token, see below
+./target/release/cavectl etcd get /hello              # shows /hello and world
 curl -s http://localhost:8080/api/portal/parity | jq  # live parity index
 curl -s http://localhost:8080/healthz                 # liveness
 kill %1
@@ -23,6 +23,16 @@ kill %1
 
 That is the whole loop: clone, build, run, exercise, stop. Everything
 else on this page is detail on top of those ten lines.
+
+`cavectl` asks the server on `http://localhost:8080`; `--server` or
+`CAVE_SERVER` names another one. **As they stand, the two `etcd` lines are
+refused** with `HTTP 401 Unauthorized`: the server wants a token, which
+`cavectl` takes from `--token` or `CAVE_TOKEN`, and this page does not say
+yet how to get one for local development.
+
+When the server refuses a command, `cavectl` prints the reason on standard
+error and ends with 3 (no valid token, or not allowed), 4 (not found),
+5 (conflict), 6 (the server failed or is not there) or 1 (anything else).
 
 ## 2. Prerequisites
 
@@ -60,13 +70,13 @@ CAVE_JWT_SECRET=dev cargo run -p cave-runtime
 # → http://localhost:8080/metrics    Prometheus metrics (cave-metrics)
 ```
 
-Smoke-test the control plane:
+Smoke-test the control plane (with a token, as in section 1):
 
 ```bash
-cave etcd put /demo/foo bar
-cave etcd watch /demo --from-rev=0 &
-cave apiserver get pods -A
-cave scheduler dump-state
+cavectl etcd put /demo/foo bar
+cavectl etcd watch /demo/ --prefix    # registers a watch and prints its id
+cavectl apiserver get pods -A         # empty: cavectl cannot create a pod yet
+cavectl scheduler nodes
 ```
 
 ## 5. Multi-node cluster (3-node, Raft quorum)
@@ -74,7 +84,12 @@ cave scheduler dump-state
 Each node runs the same single binary. Raft consensus is provided by
 `cave-kernel` and shared across every stateful module.
 
-```bash
+> **Not there yet.** No program has the commands below; the block shows the
+> plan. `cavectl` cannot start a cluster. `cave-runtime cluster` can, with
+> other options: `scripts/raft_3node_smoke.sh` starts three nodes on one
+> machine with them.
+
+```text
 # Node 1 (seed)
 cave cluster init --node-id=n1 --listen=10.0.0.11 \
                   --advertise=10.0.0.11 --raft-port=2380
@@ -117,8 +132,8 @@ A production deployment typically uses:
 6. **TLS:** managed by `cave-certs` (ACME) and `cave-vault` (issuing CA).
    PQC-hybrid handshake by default per
    [ADR-GOLDEN-003](adr/ADR-GOLDEN-003-no-backcompat-pqc.md).
-7. **Backup:** `cave-backup` runs scheduled snapshots; restore is
-   `cave backup restore --to=<timestamp>`.
+7. **Backup:** `cave-backup` runs scheduled snapshots; `cavectl` has no
+   working command to restore one yet.
 8. **Observability:** built-in `cave-metrics` (Prometheus parity),
    `cave-logs` (Loki parity), `cave-dashboard` (Grafana parity),
    `cave-oncall` (paging). All four reachable from the portal.

@@ -7,7 +7,7 @@ use crate::store::ResourceStore;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
-    routing::get,
+    routing::{get, MethodRouter},
     Json, Router,
 };
 use std::sync::Arc;
@@ -265,9 +265,76 @@ pub fn create_router(state: Arc<ResourceStore>) -> Router {
             "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/{name}",
             get(get_clusterrolebinding).delete(delete_clusterrolebinding),
         )
+        // ── Namespaced resources, listed for every namespace ──────────────
+        .route("/api/v1/pods", list_all("PodList", "Pod"))
+        .route("/api/v1/services", list_all("ServiceList", "Service"))
+        .route("/api/v1/configmaps", list_all("ConfigMapList", "ConfigMap"))
+        .route("/api/v1/secrets", list_all("SecretList", "Secret"))
+        .route(
+            "/api/v1/serviceaccounts",
+            list_all("ServiceAccountList", "ServiceAccount"),
+        )
+        .route("/api/v1/events", list_all("EventList", "KubeEvent"))
+        .route("/api/v1/endpoints", list_all("EndpointsList", "Endpoints"))
+        .route(
+            "/api/v1/persistentvolumeclaims",
+            list_all("PersistentVolumeClaimList", "PersistentVolumeClaim"),
+        )
+        .route(
+            "/api/v1/resourcequotas",
+            list_all("ResourceQuotaList", "ResourceQuota"),
+        )
+        .route(
+            "/api/v1/limitranges",
+            list_all("LimitRangeList", "LimitRange"),
+        )
+        .route(
+            "/apis/apps/v1/deployments",
+            list_all("DeploymentList", "Deployment"),
+        )
+        .route(
+            "/apis/apps/v1/statefulsets",
+            list_all("StatefulSetList", "StatefulSet"),
+        )
+        .route(
+            "/apis/apps/v1/daemonsets",
+            list_all("DaemonSetList", "DaemonSet"),
+        )
+        .route(
+            "/apis/apps/v1/replicasets",
+            list_all("ReplicaSetList", "ReplicaSet"),
+        )
+        .route("/apis/batch/v1/jobs", list_all("JobList", "Job"))
+        .route(
+            "/apis/batch/v1/cronjobs",
+            list_all("CronJobList", "CronJob"),
+        )
+        .route(
+            "/apis/networking.k8s.io/v1/ingresses",
+            list_all("IngressList", "Ingress"),
+        )
+        .route(
+            "/apis/networking.k8s.io/v1/networkpolicies",
+            list_all("NetworkPolicyList", "NetworkPolicy"),
+        )
+        .route(
+            "/apis/rbac.authorization.k8s.io/v1/roles",
+            list_all("RoleList", "Role"),
+        )
+        .route(
+            "/apis/rbac.authorization.k8s.io/v1/rolebindings",
+            list_all("RoleBindingList", "RoleBinding"),
+        )
         // Parity
         .route("/api/apiserver/parity", get(parity))
         .with_state(state)
+}
+
+/// Lists the objects of a namespaced kind in every namespace.
+fn list_all(list: &'static str, kind: &'static str) -> MethodRouter<Arc<ResourceStore>> {
+    get(move |State(s): S| async move {
+        Json(serde_json::json!({"kind": list, "items": s.list(kind, "")}))
+    })
 }
 
 // ── Parity ────────────────────────────────────────────────────────────────────

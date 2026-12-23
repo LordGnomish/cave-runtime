@@ -27,6 +27,7 @@ cave-scheduler = { path = "../../compute/cave-scheduler" }
 cave-controller-manager = { path = "../../compute/cave-controller-manager" }
 cave-cloud-controller-manager = { path = "../../compute/cave-cloud-controller-manager" }
 cave-cri = { path = "../../compute/cave-cri" }
+cave-core = { path = "../../core/cave-core" }
 cave-kernel = { path = "../../core/cave-kernel" }
 cave-auth = { path = "../../security/cave-auth" }
 cave-upstream = { path = "../cave-upstream" }

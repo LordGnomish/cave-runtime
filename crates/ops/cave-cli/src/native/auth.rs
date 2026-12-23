@@ -349,7 +349,7 @@ impl AuthCmd {
                         // happens here, hence no PreparedRequest.
                         let realm = realm_or_default(args.realm.as_deref());
                         let server = std::env::var("CAVE_SERVER")
-                            .unwrap_or_else(|_| "http://localhost:3000".into());
+                            .unwrap_or_else(|_| crate::client::default_server());
                         let url = format!(
                             "{server}/api/auth/realms/{realm}/protocol/openid-connect/auth\
                          ?client_id={cid}&response_type=code\
