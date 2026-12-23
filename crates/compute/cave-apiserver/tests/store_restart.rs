@@ -235,9 +235,9 @@ fn an_old_log_is_repeated_in_its_order() {
     assert!(version(&next) > 500);
 }
 
-/// 0 says "no version", and the store does not get to 2^53 on its own: an
-/// object with one of these gets a version, as every other has one, and the
-/// counter does not start from there.
+/// 0 says "no version", and above 2^64 - 1 there is none: an object with one
+/// of these gets a version, as every other has one, and the counter does not
+/// start from there.
 #[test]
 fn a_saved_object_without_a_version_that_can_be_used_gets_one() {
     let restored = ResourceStore::new();
@@ -250,7 +250,7 @@ fn a_saved_object_without_a_version_that_can_be_used_gets_one() {
     assert_eq!(version(&good), 7);
     for name in ["none", "too-high"] {
         let read = restored.get("ConfigMap", NS, name).unwrap();
-        assert!((1..1 << 53).contains(&version(&read)), "{name}");
+        assert!((1..100).contains(&version(&read)), "{name}");
         assert_eq!(value(&restored, name).as_deref(), Some("kept"));
         let written = restored.update(read.clone()).unwrap();
         assert!(version(&read) < version(&written), "{name}");
@@ -267,6 +267,51 @@ fn a_saved_object_without_a_version_that_can_be_used_gets_one() {
         }));
     }
     assert_eq!(held(&next), held(&restored));
+}
+
+/// Whatever number a client once sent, it has no effect on what is written
+/// after that: the next start finds all of it in the snapshot and the log.
+#[test]
+fn an_odd_version_in_an_old_file_does_not_spoil_the_changes_after_it() {
+    let record = |event_type, resource| WatchEvent {
+        event_type,
+        resource,
+    };
+    let limits = [1 << 40, 1 << 52, 1 << 53, 1 << 63];
+    let around = limits.iter().flat_map(|at| [at - 1, *at, at + 1]);
+    for odd in around.chain([0, 1, 2, u64::MAX - 1, u64::MAX]) {
+        let first = ResourceStore::new();
+        first.restore_snapshot(old_form(&[
+            settings_at(odd, "odd", "1"),
+            settings_at(1, "deleted", "1"),
+        ]));
+        first.skip_versions(1_000_000);
+        let at_the_start = through_json(&first.snapshot());
+        let (first, new_records) = with_events(first, |store| {
+            store.update(settings("odd", "2")).unwrap();
+            store.create(settings("added", "1")).unwrap();
+            store.delete("ConfigMap", NS, "deleted").unwrap();
+        });
+        let last = version(&new_records[2].resource);
+
+        for snapshot in [at_the_start, through_json(&first.snapshot())] {
+            let second = ResourceStore::new();
+            second.restore_snapshot(snapshot);
+            // The log still has the old records in front of the new ones.
+            for old in [
+                record(WatchEventType::Added, settings_at(odd, "odd", "0")),
+                record(WatchEventType::Deleted, settings_at(odd, "odd", "0")),
+            ] {
+                assert!(!second.restore_change(old), "{odd}");
+            }
+            for new in new_records.clone() {
+                second.restore_change(new);
+            }
+            assert_eq!(held(&second), held(&first), "{odd}");
+            let next = second.create(settings("next", "1")).unwrap();
+            assert!(last < version(&next), "{odd}");
+        }
+    }
 }
 
 #[test]
