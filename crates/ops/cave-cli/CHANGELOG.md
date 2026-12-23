@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `cavectl kubelet` has no `assign`, `start`, `stop` and `remove` any more. A
+  kubelet takes its pods from the apiserver, and the server answers these calls
+  with 501.
 - `cavectl apply -f`, `get`, `describe` and `delete` for the objects of
   Kubernetes. `cavectl apiserver` has the same verbs.
   - `apply` takes files, directories and the standard input, in YAML or JSON,

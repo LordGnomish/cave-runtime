@@ -7,6 +7,7 @@ use super::cluster::Cluster;
 use super::compute::{self, Amounts};
 use super::config::NodeConfig;
 use super::images::ImageSource;
+use super::measure::{self, Addresses};
 use super::record::Record;
 use super::runtime::{labels, HostPort, PodNetwork, Runtime};
 use super::state::{PodEnd, PodState};
@@ -74,6 +75,7 @@ pub struct Shared {
     /// Held for reading from the moment an image is looked for until its
     /// container is made, and for writing while images are removed.
     pub images_used: RwLock<()>,
+    pub addresses: Addresses,
     admitted: Mutex<BTreeMap<String, (Amounts, Vec<HostPort>)>>,
     events: mpsc::Sender<Event>,
     views: DashMap<String, View>,
@@ -114,11 +116,14 @@ impl Shared {
     /// pod is refused.
     fn admit(&self, uid: &str, pod: &Pod, was_here: bool) -> Option<PodEnd> {
         let (requests, ports) = (compute::requests(pod), host_ports(pod));
+        let problem = invalid(pod);
+        if problem.is_some() {
+            return problem;
+        }
         let mut admitted = lock(&self.admitted);
         if !was_here {
             let config = &self.parts.config;
-            let problem = invalid(pod)
-                .or_else(|| refused_sysctl(config, pod))
+            let problem = refused_sysctl(config, pod)
                 .or_else(|| no_room(config, &admitted, &requests))
                 .or_else(|| no_port(&admitted, &ports));
             if problem.is_some() {
@@ -147,7 +152,7 @@ fn is_name(name: &str, dots: bool) -> bool {
 
 /// Names of containers and volumes become those of folders. The apiserver
 /// has looked at them, and it is looked at here again.
-fn invalid(pod: &Pod) -> Option<PodEnd> {
+pub(super) fn invalid(pod: &Pod) -> Option<PodEnd> {
     let spec = pod.spec.as_ref()?;
     let init = spec.init_containers.iter().flatten();
     let containers = init.chain(&spec.containers).map(|c| &c.name);
@@ -272,10 +277,13 @@ impl Pods {
                 cluster.event(&pod, is_warning, &reason, &message).await;
             }
         });
+        let given = parts.config.host_ips.clone();
+        let addresses = Addresses::new(given, measure::addresses);
         let shared = Shared {
             volumes: Volumes::new(parts.config.root.join("pods"), parts.cluster.clone()),
             parts,
             images_used: RwLock::new(()),
+            addresses,
             admitted: Mutex::default(),
             events,
             views: DashMap::new(),
@@ -299,14 +307,14 @@ impl Pods {
     }
 
     pub fn view(&self, namespace: &str, name: &str) -> Option<View> {
-        let is_it = |view: &View| {
+        let views = self.shared.views.iter();
+        let found = views.filter(|view| {
             let meta = &view.pod.metadata;
             meta.namespace.as_deref() == Some(namespace) && meta.name.as_deref() == Some(name)
-        };
+        });
         // An older one with this name can still be ending.
-        let mut found: Vec<View> = self.views().into_iter().filter(is_it).collect();
-        found.sort_by_key(|view| view.state.started_at);
-        found.pop()
+        let found = found.max_by_key(|view| view.state.started_at);
+        found.map(|view| view.value().clone())
     }
 
     /// Find what an earlier kubelet left, and go on with the pods that are
