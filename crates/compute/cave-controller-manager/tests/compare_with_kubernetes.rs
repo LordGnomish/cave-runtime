@@ -135,7 +135,7 @@ impl Cluster {
             .await
             .unwrap();
         // The quota only lets in what comes after the first count.
-        for doc in include_str!("manifests/all.yaml").split("\n---\n") {
+        for doc in include_str!("manifests/all.objects").split("\n---\n") {
             let v: Value = kube_yaml(doc);
             let kind = v["kind"].as_str().unwrap().to_string();
             let o: DynamicObject = serde_json::from_value(v).unwrap();
