@@ -19,13 +19,17 @@
 //! * [`binding`]       — HTTP-Redirect (deflate + base64 + URL)
 //!   and HTTP-POST (base64) bindings. The two transport encodings
 //!   any SAML deployment hits in practice.
+//! * [`web_sso`]       — [`web_sso::verify_response`]: from the octets
+//!   of a Response to the subject that is signed in, with the
+//!   signature, the addresses, the request and the times checked.
+//! * [`xml_signature`] — verification of XML signatures with a key of
+//!   the identity provider, over the canonical form (`exc-c14n`) of
+//!   the element that is then read.
 //! * [`signature`]     — RSA-SHA256 sign + verify over the
-//!   pre-canonicalized bytes of a SAML message. XML
-//!   canonicalization (`exc-c14n`) is a separate concern — see
-//!   the limitation note on [`signature::SignedDocument`]. The
-//!   unified [`signature::sign`] / [`signature::verify`] entry
-//!   points dispatch by [`signature::Algorithm`] across RSA-SHA256
-//!   plus the three ECDSA variants from [`signing_ecdsa`].
+//!   bytes the caller supplies. The unified [`signature::sign`] /
+//!   [`signature::verify`] entry points dispatch by
+//!   [`signature::Algorithm`] across RSA-SHA256 plus the three
+//!   ECDSA variants from [`signing_ecdsa`].
 //! * [`signing_ecdsa`] — ECDSA-SHA256/384/512 over NIST P-256 /
 //!   P-384 / P-521 (XMLDSig 2.0, RFC 4051 §2.2.3). Signatures are
 //!   raw R||S concatenation, padded to curve scalar size; PKCS#8
@@ -36,16 +40,18 @@
 //!
 //! ## Honest limitations
 //!
-//! * Full XML canonicalization is **not** implemented. The
-//!   sign / verify path operates over pre-canonicalized bytes
-//!   the caller supplies. A real production IdP integration
-//!   still needs a c14n implementation; the framework is in
-//!   place but the canonicalization step is intentionally
-//!   pluggable.
+//! * [`response::Response::from_xml`] and the other `from_xml` readers
+//!   read a message and verify nothing. For a Response from an
+//!   identity provider use [`web_sso::verify_response`] or
+//!   [`broker::SamlBroker::process_signed_response`]; for another
+//!   signed message read what
+//!   [`xml_signature::verify_document`] returns.
+//! * Signing covers bytes ([`signature`]); a `<ds:Signature>` element is
+//!   not written for SAML 2.0 messages.
 //! * Encrypted Assertions (`<saml:EncryptedAssertion>`) are not
-//!   decrypted: [`response::Response::from_xml`] refuses a Response
-//!   that carries one with a parse error. Decryption requires XML-Enc
-//!   key-transport which is its own RFC. Tracked, not landed.
+//!   decrypted: a Response that carries one is refused. Decryption
+//!   requires XML-Enc key-transport which is its own RFC. Tracked, not
+//!   landed.
 //! * Artifact Resolution binding (back-channel) is out of scope —
 //!   the two front-channel bindings (Redirect + POST) cover
 //!   every IdP cave customers federate with.
@@ -58,6 +64,8 @@ pub mod metadata;
 pub mod response;
 pub mod signature;
 pub mod signing_ecdsa;
+pub mod web_sso;
+pub mod xml_signature;
 
 // ── A1 mission additions (Keycloak v22.0.0 SAML broker port) ────────────────
 // Appended-only — never edit the originals above.
@@ -66,6 +74,7 @@ pub mod bindings;
 pub mod name_id;
 pub(crate) mod xml_elements;
 pub(crate) mod xml_text;
+pub(crate) mod xml_tree;
 
 #[cfg(test)]
 mod tests_a1;

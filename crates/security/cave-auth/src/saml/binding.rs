@@ -23,6 +23,7 @@ use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 
 use super::SamlError;
+use super::xml_tree::MAX_DOCUMENT;
 
 /// Spec URN for HTTP-Redirect.
 pub const BINDING_REDIRECT: &str = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect";
@@ -49,10 +50,22 @@ pub fn redirect_decode(encoded: &str) -> Result<Vec<u8>, SamlError> {
     let deflated = B64
         .decode(encoded)
         .map_err(|err| SamlError::Binding(format!("base64: {err}")))?;
-    let mut d = DeflateDecoder::new(deflated.as_slice());
+    inflate(&deflated)
+}
+
+/// Inflates a message. One that is longer than any document the readers
+/// take is refused, before all of it is in memory.
+pub(crate) fn inflate(deflated: &[u8]) -> Result<Vec<u8>, SamlError> {
     let mut out = Vec::new();
-    d.read_to_end(&mut out)
+    DeflateDecoder::new(deflated)
+        .take(MAX_DOCUMENT as u64 + 1)
+        .read_to_end(&mut out)
         .map_err(|err| SamlError::Binding(format!("inflate: {err}")))?;
+    if out.len() > MAX_DOCUMENT {
+        return Err(SamlError::Binding(format!(
+            "inflate: more than {MAX_DOCUMENT} octets"
+        )));
+    }
     Ok(out)
 }
 
