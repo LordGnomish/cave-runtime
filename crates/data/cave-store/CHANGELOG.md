@@ -15,9 +15,11 @@ the runtime hits `v1.0`.
   owner only.
 - What an operator sees: a presigned URL from before the update is answered
   with 403, and so is one from before a restart if the variable is not set.
-  Ask `/s3/presign` for a new one.
+  Ask `/s3/presign` for a new one. Several servers take each other's URLs only
+  with the same value in the variable.
 - `StoreState::s3_secret_key` is a `cave_core::secret_key::SecretKey`.
-- The token that `/v3/auth/authenticate` answers with is random.
+- The token that `/v3/auth/authenticate` answers with is random. It is not
+  kept, and no request is compared with it.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

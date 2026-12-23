@@ -88,6 +88,8 @@ pub enum SecretKeyError {
         variable: &'static str,
         bytes: usize,
     },
+    #[error("{0} begins or ends with a blank or a line end, which would be a part of the key")]
+    BlanksAround(&'static str),
     #[error("the operating system gives no random bytes: {0}")]
     NoRandom(String),
     #[error("cannot make the key {}: {reason}", .file.display())]
@@ -142,6 +144,9 @@ pub fn from_value(
     let text = value
         .into_string()
         .map_err(|_| SecretKeyError::NotText(variable))?;
+    if text.trim() != text {
+        return Err(SecretKeyError::BlanksAround(variable));
+    }
     let bytes = text.len();
     if bytes < LEAST_BYTES {
         return Err(SecretKeyError::TooShort { variable, bytes });

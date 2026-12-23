@@ -254,7 +254,7 @@ impl AuthManager {
         if user.password_hash != hash_password(password) {
             return Err(StoreError::PermissionDenied);
         }
-        // What etcd calls a simple token: it says nothing, and nobody guesses it.
+        // What etcd calls a simple token, a random text. It is not kept.
         Ok(SecretKey::random()?.as_str().to_owned())
     }
 }
