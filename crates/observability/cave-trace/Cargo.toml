@@ -27,5 +27,6 @@ tracing = { workspace = true }
 base64 = "0.22"
 
 [dev-dependencies]
+tower = { workspace = true, features = ["util"] }
 proptest = "1"
 tokio = { workspace = true }

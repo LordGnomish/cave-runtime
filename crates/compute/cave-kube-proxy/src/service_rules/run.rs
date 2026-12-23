@@ -3,29 +3,27 @@
 //! Watches the cluster and keeps the rules of the node up to date.
 
 use super::ServiceRulesError as Error;
-use super::cluster::{Cluster, Tracked, key};
+use super::cluster::{Cluster, Key, Tracked, key};
 use super::config::ServiceRulesConfig;
 use super::flows::Flows;
 use super::health::HealthPorts;
+use super::http::{ROOM, serve, state};
 use super::nft::Nft;
 use super::plan::{Plan, plan};
-use super::table::{FIXED_CHAINS, Table, has_fixed_rules, remove};
-use axum::Router;
-use axum::http::StatusCode;
-use axum::routing::get;
+use super::table::{FIXED_CHAINS, Table, fixed_names, has_fixed_rules, remove};
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::{Node, Service};
 use k8s_openapi::api::discovery::v1::EndpointSlice;
 use k8s_openapi::api::rbac::v1::PolicyRule;
 use kube::Api;
 use kube::runtime::watcher::{self, Event, watcher};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
@@ -84,8 +82,8 @@ impl Shared {
 ///
 /// An apiserver that is away is no error: rules of an earlier run stay as
 /// they are until everything is known, and after that it goes on with what it
-/// knows. An error comes only before anything is changed, or when the table
-/// cannot be removed at the end.
+/// knows. An error comes before anything is changed, when the table cannot be
+/// removed at the end, or when a part of the program ends; the rules stay then.
 pub async fn run(
     client: kube::Client,
     config: ServiceRulesConfig,
@@ -103,7 +101,12 @@ pub async fn run(
     if let Some(address) = config.http_listen {
         let listener = TcpListener::bind(address).await;
         let listener = listener.map_err(|source| Error::Listen { address, source })?;
-        tasks.spawn(serve_http(listener, Arc::clone(&shared)));
+        let room = Arc::new(Semaphore::new(ROOM));
+        let shared = Arc::clone(&shared);
+        tasks.spawn(serve(listener, room, move |path| {
+            let is_ready = shared.ready.load(Ordering::Relaxed);
+            state(path, is_ready, "the rules for services are not up to date")
+        }));
     }
     let all = watcher::Config::default();
     let this_node = all
@@ -121,57 +124,66 @@ pub async fn run(
     ));
     tasks.spawn(follow::<Node>(client, this_node, Arc::clone(&shared)));
 
-    let mut keeper = Keeper {
-        flows: Flows::new(config.program_timeout),
-        config: &config,
-        nft: &nft,
-        loaded: None,
-        left_over: BTreeSet::new(),
-        health: HealthPorts::default(),
-    };
-    let mut again = Instant::now() + config.check_every;
+    let mut keeper = Keeper::new(&config, &nft);
+    let mut next_look = Instant::now() + config.check_every;
     let mut rest = Instant::now();
-    loop {
+    let end = loop {
         // Only here it stops, so a change of the rules is never half done.
         let is_news = tokio::select! {
-            () = &mut stop => break,
+            end = stopped(stop.as_mut(), &mut tasks) => break end,
             () = async {
                 tokio::time::sleep_until(rest).await;
                 shared.news.notified().await;
             } => true,
-            () = tokio::time::sleep_until(again) => false,
+            () = tokio::time::sleep_until(next_look) => false,
         };
         let known = shared.cluster().knows_everything();
         if is_news && known {
             tokio::time::sleep(GATHER).await;
         }
         let start = Instant::now();
+        // Also when there is news all the time.
+        let look = start >= next_look;
+        let mut pause = config.check_every;
         if known {
             let changed = shared.cluster().take_changed();
-            let result = keeper.keep(&shared, changed, !is_news).await;
+            let result = keeper.keep(&shared, changed, look).await;
             shared.ready.store(result.is_ok(), Ordering::Relaxed);
             if let Err(error) = &result {
                 error!(%error, "the rules for services are not up to date");
-                again = Instant::now() + TRY_AGAIN;
-                continue;
+            }
+            if result.is_err() || !keeper.left_over.is_empty() {
+                pause = pause.min(TRY_AGAIN);
             }
         }
         // A big cluster that changes all the time does not take all the time
         // of the node.
-        rest = Instant::now() + start.elapsed();
-        let pause = match keeper.left_over.is_empty() {
-            true => config.check_every,
-            false => config.check_every.min(TRY_AGAIN),
+        let now = Instant::now();
+        rest = now + start.elapsed();
+        next_look = match look {
+            true => now + pause,
+            false => next_look.min(now + pause),
         };
-        again = Instant::now() + pause;
-    }
+    };
     // The ports are free when this function returns.
     tasks.shutdown().await;
     keeper.health.close().await;
     if config.remove_at_stop {
         nft.load(&remove(&config.table)).await?;
     }
-    Ok(())
+    end
+}
+
+/// Waits until `stop` is done, or until one of the tasks ends, which none
+/// does by itself.
+async fn stopped(stop: impl Future<Output = ()>, tasks: &mut JoinSet<()>) -> Result<(), Error> {
+    tokio::select! {
+        () = stop => Ok(()),
+        Some(end) = tasks.join_next() => {
+            error!(?end, "a part of the program ended");
+            Err(Error::Ended)
+        }
+    }
 }
 
 struct Loaded {
@@ -187,11 +199,28 @@ struct Keeper<'a> {
     loaded: Option<Loaded>,
     /// Chains that are empty and can be deleted.
     left_over: BTreeSet<String>,
+    /// Services that `nft` does not take, and what it was asked about each.
+    left_out: BTreeMap<Key, String>,
+    /// The warnings that were said already.
+    said: BTreeSet<String>,
     flows: Flows,
     health: HealthPorts,
 }
 
-impl Keeper<'_> {
+impl<'a> Keeper<'a> {
+    fn new(config: &'a ServiceRulesConfig, nft: &'a Nft) -> Self {
+        Self {
+            config,
+            nft,
+            loaded: None,
+            left_over: BTreeSet::new(),
+            left_out: BTreeMap::new(),
+            said: BTreeSet::new(),
+            flows: Flows::new(config.program_timeout),
+            health: HealthPorts::new(),
+        }
+    }
+
     /// Loads what is new. With `look` it first looks whether the rules are
     /// still there.
     async fn keep(&mut self, shared: &Shared, changed: bool, look: bool) -> Result<(), Error> {
@@ -201,17 +230,31 @@ impl Keeper<'_> {
         if !changed && self.loaded.is_some() && !self.health.has_failed() {
             return Ok(());
         }
-        let new = plan(&shared.cluster(), self.config);
+        self.look_at_left_out(shared).await;
+        let mut new = self.plan(shared);
         let old = self.loaded.take();
-        let fixed = match &old {
+        let stepped = match &old {
             Some(old) => match self.step(&old.plan.table, &new.table).await {
-                Ok(()) => old.fixed.clone(),
+                Ok(()) => Some(old.fixed.clone()),
                 Err(error) => {
                     warn!(%error, "loading all rules again");
+                    None
+                }
+            },
+            None => None,
+        };
+        let fixed = match stepped {
+            Some(fixed) => fixed,
+            None => match self.load(&new.table).await {
+                Ok(fixed) => fixed,
+                Err(error) => {
+                    if !self.leave_out(shared).await {
+                        return Err(error);
+                    }
+                    new = self.plan(shared);
                     self.load(&new.table).await?
                 }
             },
-            None => self.load(&new.table).await?,
         };
         if old.is_none_or(|old| old.plan.datagrams != new.datagrams) {
             self.flows.forget_stale(&new.datagrams).await;
@@ -219,6 +262,72 @@ impl Keeper<'_> {
         self.health.set(&new.health, self.config).await;
         self.loaded = Some(Loaded { plan: new, fixed });
         Ok(())
+    }
+
+    fn plan(&mut self, shared: &Shared) -> Plan {
+        let left_out = self.left_out.keys().cloned().collect();
+        let plan = plan(&shared.cluster(), self.config, &left_out);
+        for warning in plan.warnings.difference(&self.said) {
+            warn!("{warning}");
+        }
+        self.said.clone_from(&plan.warnings);
+        plan
+    }
+
+    /// A script that loads these services and no others.
+    fn only(&self, shared: &Shared, keys: &[Key]) -> String {
+        let cluster = shared.cluster();
+        let keys: BTreeSet<&Key> = keys.iter().collect();
+        let others = cluster.services().map(|(key, _)| key);
+        let others = others.filter(|key| !keys.contains(key)).cloned();
+        let plan = plan(&cluster, self.config, &others.collect());
+        plan.table.whole(self.config)
+    }
+
+    /// Looks again at the services that are left out and have changed.
+    async fn look_at_left_out(&mut self, shared: &Shared) {
+        for (key, before) in std::mem::take(&mut self.left_out) {
+            let script = self.only(shared, std::slice::from_ref(&key));
+            if script == before {
+                self.left_out.insert(key, before);
+            } else if let Err(error) = self.nft.check(&script).await {
+                error!(service = ?key, %error, "there are still no rules for this service");
+                self.left_out.insert(key, script);
+            }
+        }
+    }
+
+    /// Finds the services because of which the rules cannot be loaded, by
+    /// trying half of them at a time. Returns whether there are any.
+    async fn leave_out(&mut self, shared: &Shared) -> bool {
+        // Without any service there is nothing to refuse, unless it is not
+        // about them.
+        if self.nft.check(&self.only(shared, &[])).await.is_err() {
+            return false;
+        }
+        let all: Vec<Key> = {
+            let cluster = shared.cluster();
+            let keys = cluster.services().map(|(key, _)| key);
+            let is_in = |key: &&Key| !self.left_out.contains_key(*key);
+            keys.filter(is_in).cloned().collect()
+        };
+        let mut parts = vec![all];
+        let mut found = false;
+        while let Some(mut part) = parts.pop() {
+            let script = self.only(shared, &part);
+            let Err(error) = self.nft.check(&script).await else {
+                continue;
+            };
+            if part.len() > 1 {
+                parts.push(part.split_off(part.len() / 2));
+                parts.push(part);
+            } else if let Some(key) = part.pop() {
+                error!(service = ?key, %error, "there are no rules for this service");
+                self.left_out.insert(key, script);
+                found = true;
+            }
+        }
+        found
     }
 
     /// Compares the chains that are always there with what they were. If
@@ -246,28 +355,34 @@ impl Keeper<'_> {
         Ok(())
     }
 
-    /// Whether there was a table and it is up to date now.
-    async fn change_what_is_there(&mut self, new: &Table) -> bool {
-        let Some(json) = self.nft.table(&self.config.table).await else {
-            return false;
-        };
-        let old = Table::read(&json);
-        if let Err(error) = self.nft.load(&new.instead_of(&old, self.config)).await {
-            warn!(%error, "replacing the whole table");
-            return false;
+    /// Changes the table that is there, or makes a new one when there is none
+    /// or that does not work.
+    async fn change_or_replace(&mut self, new: &Table) -> Result<(), Error> {
+        let [sets, maps] = fixed_names();
+        let name = &self.config.table;
+        // A listing that fails is no reason to give up: then all is replaced.
+        let parts = self.nft.table(name, &sets, &maps).await;
+        if let Some(old) = parts.ok().and_then(|parts| Table::read(name, &parts)) {
+            match self.nft.load(&new.instead_of(&old, self.config)).await {
+                Ok(()) => {
+                    self.left_over = new.left_over(&old);
+                    return Ok(());
+                }
+                Err(error @ Error::Refused { .. }) => {
+                    warn!(%error, "replacing the whole table");
+                }
+                Err(error) => return Err(error),
+            }
         }
-        self.left_over = new.left_over(&old);
-        true
+        self.nft.load(&new.whole(self.config)).await
     }
 
     async fn load(&mut self, new: &Table) -> Result<String, Error> {
         self.left_over.clear();
         let start = Instant::now();
-        if !self.change_what_is_there(new).await {
-            self.nft.load(&new.whole(self.config)).await?;
-        }
+        self.change_or_replace(new).await?;
         info!(took = ?start.elapsed(), "loaded the rules for services");
-        let fixed = self.fixed_chains().await?;
+        let fixed = self.fixed_chains().await.unwrap_or_default();
         // Somebody can change them before they are listed. What is remembered
         // then is not like anything, and the next look loads them again.
         let is_ours = has_fixed_rules(&fixed, self.config);
@@ -344,19 +459,85 @@ where
     }
 }
 
-async fn serve_http(listener: TcpListener, shared: Arc<Shared>) {
-    let ready = move || async move {
-        if shared.ready.load(Ordering::Relaxed) {
-            (StatusCode::OK, "OK")
-        } else {
-            let why = "the rules for services are not up to date";
-            (StatusCode::SERVICE_UNAVAILABLE, why)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    /// A folder with a small `nft` that refuses every script about an address
+    /// that ends in `.66` and writes the others down.
+    fn small_nft(name: &str) -> (PathBuf, Nft) {
+        let folder = std::env::temp_dir().join(format!("cave-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in *list*) exit 1;; esac\nscript=$(cat)\n\
+             case \"$script\" in *.66*) echo 'Error: value too large' >&2; exit 1;; esac\n\
+             case \"$*\" in *-c*) ;; *) echo \"$script\" > {}/loaded;; esac\n",
+            folder.display()
+        );
+        let program = folder.join("nft");
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        let nft = Nft::with(program, &folder.join("lock"));
+        (folder, nft)
+    }
+
+    fn put(shared: &Shared, name: &str, ip: &str) {
+        let service: Service = serde_json::from_value(json!({
+            "metadata": { "namespace": "shop", "name": name },
+            "spec": { "clusterIP": ip, "ports": [{ "port": 80 }] },
+        }))
+        .unwrap();
+        service.put(&mut shared.cluster());
+    }
+
+    fn loaded(folder: &Path) -> String {
+        std::fs::read_to_string(folder.join("loaded")).unwrap_or_default()
+    }
+
+    /// One service that nft does not take is left out, and the others work.
+    #[tokio::test]
+    async fn a_service_that_is_refused_stands_alone() {
+        let (folder, nft) = small_nft("alone");
+        let config = ServiceRulesConfig::new("node-a");
+        let shared = Shared::default();
+        for i in 1..=20 {
+            put(&shared, &format!("s{i}"), &format!("192.0.2.{i}"));
         }
-    };
-    let app = Router::new()
-        .route("/ready", get(ready))
-        .route("/health", get(|| async { "OK" }));
-    if let Err(error) = axum::serve(listener, app).await {
-        warn!(%error, "no more answers over HTTP");
+        put(&shared, "s7", "192.0.2.66");
+        put(&shared, "s15", "198.51.100.66");
+        let mut keeper = Keeper::new(&config, &nft);
+        keeper.keep(&shared, true, false).await.unwrap();
+        let text = loaded(&folder);
+        for i in (1..=20).filter(|i| ![7, 15].contains(i)) {
+            assert!(text.contains(&format!("192.0.2.{i} . tcp . 80")), "{i}");
+        }
+        assert_eq!(keeper.left_out.len(), 2);
+
+        // It stays out while others change, and comes back when it is right.
+        put(&shared, "s21", "192.0.2.21");
+        keeper.keep(&shared, true, false).await.unwrap();
+        assert!(loaded(&folder).contains("192.0.2.21"));
+        assert_eq!(keeper.left_out.len(), 2);
+        put(&shared, "s7", "192.0.2.77");
+        keeper.keep(&shared, true, false).await.unwrap();
+        assert!(loaded(&folder).contains("192.0.2.77"));
+        assert_eq!(keeper.left_out.len(), 1);
+        for file in ["nft", "loaded", "lock"] {
+            std::fs::remove_file(folder.join(file)).unwrap();
+        }
+        std::fs::remove_dir(&folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_task_is_noticed() {
+        let mut tasks = JoinSet::new();
+        tasks.spawn(std::future::pending::<()>());
+        assert!(stopped(std::future::ready(()), &mut tasks).await.is_ok());
+        tasks.spawn(async { panic!("a part of the program ends") });
+        let end = stopped(std::future::pending(), &mut tasks).await;
+        assert!(matches!(end, Err(Error::Ended)), "{end:?}");
     }
 }

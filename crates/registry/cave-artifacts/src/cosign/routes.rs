@@ -112,8 +112,7 @@ async fn health(State(state): State<Arc<CosignState>>) -> Json<serde_json::Value
         "status": "ok",
         "module": "cosign",
         "supported_algorithms": ["ecdsa-p256", "ml-dsa-65"],
-        "pqc_backend": "fixture",
-        "pqc_backend_note": "ML-DSA-65 half is a deterministic fixture (cave_certs::pqc::pqc_fixture); real signer wired when pqcrypto-mldsa or oqs-rs lands in workspace deps",
+        "pqc_backend": "ml-dsa",
         "counters": c,
     }))
 }

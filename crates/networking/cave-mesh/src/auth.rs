@@ -117,7 +117,8 @@ impl AuthEngine {
     // ─── JWT Validation ──────────────────────────────────────
 
     /// Validate a JWT using the configured HMAC secret (HS256). Without one
-    /// no token is valid.
+    /// no token is valid. The token has a `sub` and an `exp` that has not
+    /// passed, and its `nbf` has come if it has one.
     pub fn validate_jwt(&self, token: &str) -> MeshResult<HashMap<String, Value>> {
         let key = self.hmac_key.as_ref().ok_or_else(|| {
             MeshError::Jwt(format!(
@@ -126,10 +127,15 @@ impl AuthEngine {
         })?;
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_exp = true;
+        validation.validate_nbf = true;
         validation.set_required_spec_claims(&["sub"]);
 
         let data = decode::<HashMap<String, Value>>(token, key, &validation)
             .map_err(|e| MeshError::Jwt(e.to_string()))?;
+        // One that is there and is no time has been refused as that.
+        if !data.claims.contains_key("exp") {
+            return Err(MeshError::Jwt("Missing required claim: exp".into()));
+        }
         Ok(data.claims)
     }
 

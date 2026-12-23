@@ -212,8 +212,8 @@ async fn cluster_health(State(s): State<AppState>, Path(name): Path<String>) -> 
 async fn get_kubeconfig(State(s): State<AppState>, Path(name): Path<String>) -> impl IntoResponse {
     match s.cluster.store.get(&name) {
         Ok(cluster) => {
-            let token = crate::kubeconfig::generate_token(&cluster, "cave-admin", "kube-system");
-            match generate(&cluster, CredentialType::ServiceAccountToken(token)) {
+            // This server has no key that the cluster knows.
+            match generate(&cluster, CredentialType::None) {
                 Ok(kc) => match to_yaml(&kc) {
                     Ok(yaml) => (StatusCode::OK, [("content-type", "application/yaml")], yaml)
                         .into_response(),

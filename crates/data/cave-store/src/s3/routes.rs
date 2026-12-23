@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::StoreState;
+use crate::s3::access::{self, ACCESS_KEY};
 use crate::s3::presigned;
 use crate::s3::store::{DeleteObjectEntry, ObjectStore};
 use crate::s3::types::{
@@ -37,7 +38,7 @@ fn xml_response(status: StatusCode, body: String) -> Response {
     (status, [(header::CONTENT_TYPE, XML_CONTENT_TYPE)], body).into_response()
 }
 
-fn s3_error(status: StatusCode, code: &str, message: &str, resource: &str) -> Response {
+pub(super) fn s3_error(status: StatusCode, code: &str, message: &str, resource: &str) -> Response {
     xml_response(status, xml::error_response(code, message, resource))
 }
 
@@ -70,14 +71,6 @@ struct ObjectQuery {
     #[serde(rename = "versionId")]
     version_id: Option<String>,
     tagging: Option<String>,
-    #[serde(rename = "X-Cave-Algorithm")]
-    cave_algorithm: Option<String>,
-    #[serde(rename = "X-Cave-Credential")]
-    cave_credential: Option<String>,
-    #[serde(rename = "X-Cave-Expires")]
-    cave_expires: Option<i64>,
-    #[serde(rename = "X-Cave-Signature")]
-    cave_signature: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -494,19 +487,6 @@ async fn put_object(
         return upload_part(state, upload_id.clone(), part_number, body).await;
     }
 
-    // Presigned URL verification
-    if let (Some(alg), Some(cred), Some(exp), Some(sig)) = (
-        &q.cave_algorithm,
-        &q.cave_credential,
-        q.cave_expires,
-        &q.cave_signature,
-    ) {
-        let secret = state.s3_secret_key.as_bytes();
-        if let Err(e) = presigned::verify("PUT", &bucket, &key, cred, exp, sig, secret) {
-            return store_error_response(e, &format!("/{bucket}/{key}"));
-        }
-    }
-
     // Copy source
     if let Some(copy_src) = headers
         .get("x-amz-copy-source")
@@ -624,16 +604,6 @@ async fn get_object(
 ) -> Response {
     if q.tagging.is_some() {
         return get_object_tagging_handler(state, bucket, key, q.version_id.as_deref()).await;
-    }
-
-    // Presigned URL check
-    if let (Some(cred), Some(exp), Some(sig)) =
-        (&q.cave_credential, q.cave_expires, &q.cave_signature)
-    {
-        let secret = state.s3_secret_key.as_bytes();
-        if let Err(e) = presigned::verify("GET", &bucket, &key, cred, exp, sig, secret) {
-            return store_error_response(e, &format!("/{bucket}/{key}"));
-        }
     }
 
     // Range header
@@ -954,15 +924,23 @@ struct PresignRequest {
 async fn generate_presigned_url(
     State(state): State<Arc<StoreState>>,
     axum::Json(req): axum::Json<PresignRequest>,
-) -> axum::Json<serde_json::Value> {
+) -> Response {
     let params = presigned::PresignedUrlParams {
         bucket: req.bucket,
         key: req.key,
         method: req.method,
         expires_in_secs: req.expires_in,
-        access_key: "cave-access-key".to_string(),
+        access_key: ACCESS_KEY.to_string(),
         extra_headers: HashMap::new(),
     };
+    if let Err(reason) = presigned::check(&params) {
+        return s3_error(
+            StatusCode::BAD_REQUEST,
+            "InvalidArgument",
+            reason,
+            "/presign",
+        );
+    }
     let url = presigned::generate(
         "http://localhost:9000",
         &params,
@@ -972,11 +950,14 @@ async fn generate_presigned_url(
         "url": url.url,
         "expires_at": url.expires_at,
     }))
+    .into_response()
 }
 
 // ── Router ────────────────────────────────────────────────────────────────────
 
+/// The routes of S3. Each asks [`access::check`] first.
 pub fn s3_router(state: Arc<StoreState>) -> Router {
+    let check = axum::middleware::from_fn_with_state(state.clone(), access::check);
     Router::new()
         // Service-level
         .route("/", get(list_buckets))
@@ -993,6 +974,7 @@ pub fn s3_router(state: Arc<StoreState>) -> Router {
         .route("/{bucket}/{*key}", head(head_object))
         .route("/{bucket}/{*key}", delete(delete_object))
         .route("/{bucket}/{*key}", post(post_object))
+        .route_layer(check)
         .with_state(state)
 }
 

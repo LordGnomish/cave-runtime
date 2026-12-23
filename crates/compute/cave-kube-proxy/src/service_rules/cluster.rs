@@ -147,6 +147,8 @@ impl Service {
         };
         let affinity = spec.session_affinity.as_deref() == Some("ClientIP");
         let seconds = |t: i32| u32::try_from(t).ok().filter(|t| *t > 0);
+        // Kubernetes allows a day at most.
+        let seconds = |t: i32| seconds(t).map(|t| t.min(86_400));
         let ports = spec.ports.iter().flatten().filter_map(|port| {
             Some(Port {
                 name: port.name.clone().unwrap_or_default(),

@@ -1,35 +1,88 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! ip-restriction plugin — allow/deny by CIDR or exact IP.
+//!
+//! Settings, those of Kong 3.9: `allow`, `deny` or both, each a list with at
+//! least one address or network, of which `deny` counts first; `status`
+//! (`403`) and `message` of the answer to the others.
+//!
+//! The address is the one of the connection. What a request says about it in
+//! `X-Forwarded-For` or `X-Real-IP` is not used, so behind another proxy the
+//! address is that of the proxy.
 
+use super::consumer;
 use super::{GatewayPlugin, PluginCtx, PluginResult};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use ipnet::IpNet;
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Value, json};
 use std::net::IpAddr;
-use std::str::FromStr;
 
 pub struct IpRestrictionPlugin;
 
-fn ip_matches(ip_str: &str, patterns: &[&str]) -> bool {
-    let ip = match IpAddr::from_str(ip_str) {
-        Ok(a) => a,
-        Err(_) => return false,
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Settings {
+    allow: Option<Vec<String>>,
+    deny: Option<Vec<String>>,
+    status: Option<u16>,
+    message: Option<String>,
+}
+
+struct Rule {
+    allow: Option<Vec<IpNet>>,
+    deny: Option<Vec<IpNet>>,
+    status: StatusCode,
+    message: String,
+}
+
+fn networks(name: &str, list: Option<Vec<String>>) -> Result<Option<Vec<IpNet>>, String> {
+    let Some(list) = list else {
+        return Ok(None);
     };
-    for p in patterns {
-        if let Ok(net) = IpNet::from_str(p) {
-            if net.contains(&ip) {
-                return true;
-            }
-        } else if let Ok(exact) = IpAddr::from_str(p) {
-            if exact == ip {
-                return true;
-            }
-        }
+    if list.is_empty() {
+        return Err(format!("{name} is empty"));
     }
-    false
+    let read = |text: &String| {
+        let network = text.parse::<IpNet>();
+        network
+            .or_else(|_| text.parse::<IpAddr>().map(IpNet::from))
+            .map_err(|_| format!("{name}: `{text}` is not an address or a network"))
+    };
+    list.iter().map(read).collect::<Result<_, _>>().map(Some)
+}
+
+impl Rule {
+    fn read(config: &Value) -> Result<Self, String> {
+        let settings: Settings = consumer::read(config)?;
+        if settings.allow.is_none() && settings.deny.is_none() {
+            return Err("there is `allow`, `deny` or both".into());
+        }
+        let status = settings.status.unwrap_or(403);
+        let status = StatusCode::from_u16(status)
+            .ok()
+            .filter(|status| status.is_client_error() || status.is_server_error())
+            .ok_or("status is between 400 and 599")?;
+        let message = settings.message;
+        Ok(Self {
+            allow: networks("allow", settings.allow)?,
+            deny: networks("deny", settings.deny)?,
+            status,
+            message: message.unwrap_or_else(|| "Your IP address is not allowed".into()),
+        })
+    }
+
+    fn allows(&self, address: IpAddr) -> bool {
+        let is_in = |list: &Vec<IpNet>| list.iter().any(|network| network.contains(&address));
+        !self.deny.as_ref().is_some_and(is_in) && self.allow.as_ref().is_none_or(is_in)
+    }
+}
+
+/// Why `config` cannot be the settings of this plugin, if so.
+pub fn check_config(config: &Value) -> Result<(), String> {
+    Rule::read(config).map(|_| ())
 }
 
 #[async_trait]
@@ -39,44 +92,18 @@ impl GatewayPlugin for IpRestrictionPlugin {
     }
 
     async fn access(&self, ctx: &mut PluginCtx, config: &Value) -> PluginResult {
-        let allow: Vec<&str> = config["allow"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
-            .unwrap_or_default();
-
-        let deny: Vec<&str> = config["deny"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
-            .unwrap_or_default();
-
-        // Respect X-Forwarded-For if configured
-        let ip = ctx
-            .headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.split(',').next().map(str::trim).map(String::from))
-            .unwrap_or_else(|| ctx.client_ip.clone());
-
-        if !deny.is_empty() && ip_matches(&ip, &deny) {
-            return PluginResult::Halt(
-                (
-                    StatusCode::FORBIDDEN,
-                    axum::Json(serde_json::json!({"message": "Your IP address is not allowed"})),
-                )
-                    .into_response(),
-            );
+        let rule = match Rule::read(config) {
+            Ok(rule) => rule,
+            Err(reason) => return consumer::unreadable(ctx, self.name(), &reason),
+        };
+        // An IPv4 address on an IPv6 socket is the IPv4 address.
+        let address = ctx.client_ip.parse::<IpAddr>();
+        let address = address.map(|address| address.to_canonical());
+        if address.is_ok_and(|address| rule.allows(address)) {
+            return PluginResult::Continue;
         }
-
-        if !allow.is_empty() && !ip_matches(&ip, &allow) {
-            return PluginResult::Halt(
-                (
-                    StatusCode::FORBIDDEN,
-                    axum::Json(serde_json::json!({"message": "Your IP address is not allowed"})),
-                )
-                    .into_response(),
-            );
-        }
-
-        PluginResult::Continue
+        let body = axum::Json(json!({"message": rule.message}));
+        PluginResult::Halt((rule.status, body).into_response())
     }
 }
 

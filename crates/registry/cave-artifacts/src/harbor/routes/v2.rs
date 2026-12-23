@@ -9,8 +9,8 @@
 
 use axum::{
     Router,
-    body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, State},
+    body::Body,
+    extract::{Path, Query, State},
     http::{Method, StatusCode, header},
     response::Response,
     routing::{any, get},
@@ -21,23 +21,23 @@ use crate::harbor::{
     RegistryState,
     models::{
         Catalog, ERR_BLOB_UNKNOWN, ERR_BLOB_UPLOAD_INVALID, ERR_BLOB_UPLOAD_UNKNOWN,
-        ERR_DIGEST_INVALID, ERR_MANIFEST_UNKNOWN, ERR_NAME_UNKNOWN, ERR_UNSUPPORTED,
-        ReferrersResponse, RegistryErrors, TagList, V2Op, classify_v2_path,
+        ERR_DIGEST_INVALID, ERR_MANIFEST_UNKNOWN, ERR_NAME_UNKNOWN, ERR_SIZE_INVALID,
+        ERR_UNSUPPORTED, ReferrersResponse, RegistryErrors, TagList, V2Op, classify_v2_path,
     },
-    storage::RegistryStorage,
+    storage::UploadError,
 };
 
 // ── Router ────────────────────────────────────────────────────────────────────
 
-/// The longest body of a request, in bytes: 10 GiB.
-const LARGEST_LAYER: usize = 10 << 30;
+/// The longest manifest, in bytes: 4 MiB, what the distribution specification
+/// wants every registry to take.
+const LARGEST_MANIFEST: usize = 4 << 20;
 
 pub fn router(state: Arc<RegistryState>) -> Router {
     Router::new()
         .route("/v2/", get(version_check))
         .route("/v2/_catalog", get(catalog))
         .route("/v2/{*path}", any(dispatch))
-        .layer(DefaultBodyLimit::max(LARGEST_LAYER))
         .with_state(state)
 }
 
@@ -115,7 +115,7 @@ async fn dispatch(
     Query(query): Query<HashMap<String, String>>,
     State(state): State<Arc<RegistryState>>,
     headers: axum::http::HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     match classify_v2_path(&path) {
         V2Op::TagsList(name) => tags_list(state, &name, &query).await,
@@ -140,7 +140,7 @@ async fn dispatch(
         }
 
         V2Op::BlobUploadSession(name, uuid) => match method {
-            Method::PATCH => patch_upload(state, &name, &uuid, headers, body).await,
+            Method::PATCH => patch_upload(state, &name, &uuid, body).await,
             Method::PUT => complete_upload(state, &name, &uuid, &query, body).await,
             Method::DELETE => cancel_upload(state, &name, &uuid).await,
             _ => method_not_allowed(),
@@ -218,8 +218,15 @@ async fn put_manifest(
     name: &str,
     reference: &str,
     headers: axum::http::HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
+    let Ok(body) = axum::body::to_bytes(body, LARGEST_MANIFEST).await else {
+        return registry_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            ERR_SIZE_INVALID,
+            "the manifest is longer than 4 MiB, or broke off",
+        );
+    };
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -294,23 +301,25 @@ async fn get_blob(
     digest: &str,
     head_only: bool,
 ) -> Response {
-    match state.storage.get_blob(digest).await {
-        None => registry_error(StatusCode::NOT_FOUND, ERR_BLOB_UNKNOWN, "blob unknown"),
-        Some(data) => {
-            let size = data.len();
-            let builder = Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, "application/octet-stream")
-                .header(header::CONTENT_LENGTH, size)
-                .header("Docker-Content-Digest", digest);
-
-            if head_only {
-                builder.body(axum::body::Body::empty()).unwrap()
-            } else {
-                builder.body(axum::body::Body::from(data)).unwrap()
-            }
+    let unknown = || registry_error(StatusCode::NOT_FOUND, ERR_BLOB_UNKNOWN, "blob unknown");
+    let Some(length) = state.storage.blob_length(digest).await else {
+        return unknown();
+    };
+    let body = if head_only {
+        Body::empty()
+    } else {
+        match state.storage.blob_body(digest).await {
+            Some(body) => body,
+            None => return unknown(),
         }
-    }
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_LENGTH, length)
+        .header("Docker-Content-Digest", digest)
+        .body(body)
+        .unwrap()
 }
 
 async fn delete_blob(state: Arc<RegistryState>, name: &str, digest: &str) -> Response {
@@ -359,29 +368,39 @@ async fn initiate_upload(
         .unwrap()
 }
 
-async fn patch_upload(
-    state: Arc<RegistryState>,
-    name: &str,
-    uuid: &str,
-    _headers: axum::http::HeaderMap,
-    body: Bytes,
-) -> Response {
-    match state.storage.patch_upload(uuid, body).await {
-        None => registry_error(
-            StatusCode::NOT_FOUND,
-            ERR_BLOB_UPLOAD_UNKNOWN,
-            "upload session not found",
-        ),
-        Some(offset) => Response::builder()
+fn upload_error(error: &UploadError) -> Response {
+    let (status, code) = match error {
+        UploadError::Unknown => (StatusCode::NOT_FOUND, ERR_BLOB_UPLOAD_UNKNOWN),
+        UploadError::TooLong(_) => (StatusCode::PAYLOAD_TOO_LARGE, ERR_SIZE_INVALID),
+        UploadError::BrokenOff => (StatusCode::BAD_REQUEST, ERR_BLOB_UPLOAD_INVALID),
+        UploadError::Digest => {
+            let message = "digest mismatch — blob corrupted";
+            return registry_error(StatusCode::BAD_REQUEST, ERR_BLOB_UPLOAD_INVALID, message);
+        }
+        UploadError::Storage(error) => {
+            tracing::error!(%error, "a layer cannot be stored");
+            let message = "the layer cannot be stored";
+            let status = StatusCode::INTERNAL_SERVER_ERROR;
+            return registry_error(status, ERR_BLOB_UPLOAD_INVALID, message);
+        }
+    };
+    registry_error(status, code, &error.to_string())
+}
+
+async fn patch_upload(state: Arc<RegistryState>, name: &str, uuid: &str, body: Body) -> Response {
+    let sent = state.storage.append_upload(uuid, body.into_data_stream());
+    match sent.await {
+        Err(error) => upload_error(&error),
+        Ok(length) => Response::builder()
             .status(StatusCode::ACCEPTED)
             .header(
                 header::LOCATION,
                 format!("/v2/{}/blobs/uploads/{}", name, uuid),
             )
             .header("Docker-Upload-UUID", uuid)
-            .header("Range", format!("0-{}", offset.saturating_sub(1)))
+            .header("Range", format!("0-{}", length.saturating_sub(1)))
             .header(header::CONTENT_LENGTH, 0)
-            .body(axum::body::Body::empty())
+            .body(Body::empty())
             .unwrap(),
     }
 }
@@ -391,39 +410,27 @@ async fn complete_upload(
     name: &str,
     uuid: &str,
     query: &HashMap<String, String>,
-    body: Bytes,
+    body: Body,
 ) -> Response {
-    let digest = match query.get("digest") {
-        Some(d) => d.clone(),
-        None => {
-            return registry_error(
-                StatusCode::BAD_REQUEST,
-                ERR_DIGEST_INVALID,
-                "digest query parameter required",
-            );
-        }
-    };
-
-    match state.storage.complete_upload(uuid, body, &digest).await {
-        Err("upload session not found") => registry_error(
-            StatusCode::NOT_FOUND,
-            ERR_BLOB_UPLOAD_UNKNOWN,
-            "upload session not found",
-        ),
-        Err(_) => registry_error(
+    let Some(digest) = query.get("digest") else {
+        return registry_error(
             StatusCode::BAD_REQUEST,
-            ERR_BLOB_UPLOAD_INVALID,
-            "digest mismatch — blob corrupted",
-        ),
-        Ok((final_digest, _repo)) => Response::builder()
+            ERR_DIGEST_INVALID,
+            "digest query parameter required",
+        );
+    };
+    let sent = state.storage.append_upload(uuid, body.into_data_stream());
+    if let Err(error) = sent.await {
+        return upload_error(&error);
+    }
+    match state.storage.finish_upload(uuid, digest).await {
+        Err(error) => upload_error(&error),
+        Ok(digest) => Response::builder()
             .status(StatusCode::CREATED)
-            .header(
-                header::LOCATION,
-                format!("/v2/{}/blobs/{}", name, final_digest),
-            )
-            .header("Docker-Content-Digest", final_digest.as_str())
+            .header(header::LOCATION, format!("/v2/{}/blobs/{}", name, digest))
+            .header("Docker-Content-Digest", digest.as_str())
             .header(header::CONTENT_LENGTH, 0)
-            .body(axum::body::Body::empty())
+            .body(Body::empty())
             .unwrap(),
     }
 }
