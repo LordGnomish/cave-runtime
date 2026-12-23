@@ -84,6 +84,23 @@ impl<S: CredentialStore> AuthenticationManager<S> {
             ));
         }
 
+        // §7.2 step 6 — the user handle, if there is one, is the one of the
+        // owner of the credential.
+        if resp
+            .user_handle
+            .as_ref()
+            .is_some_and(|handle| *handle != stored.user_handle)
+        {
+            return Err(WebAuthnError::Authentication(
+                "userHandle mismatch with stored credential".into(),
+            ));
+        }
+        if opts.rp_id != self.rp_id {
+            return Err(WebAuthnError::Authentication(
+                "the options are for another RP ID".into(),
+            ));
+        }
+
         // §7.2 step 3-6 — clientDataJSON.
         let cd = client_data::parse(&resp.client_data_json)?;
         client_data::verify(&cd, ClientDataType::Get, &opts.challenge, &self.origin)?;
@@ -117,7 +134,17 @@ impl<S: CredentialStore> AuthenticationManager<S> {
         signed.extend_from_slice(&cd_hash);
         cose::verify(&stored.public_key, &signed, &resp.signature)?;
 
-        // §7.2 step 11 — sign-count.
+        // §7.2 step 19 — BE is fixed at registration.
+        let backup_eligible = auth.flags.contains(AuthFlags::BE);
+        if stored.backup_eligible != backup_eligible {
+            return Err(WebAuthnError::Authentication(format!(
+                "BE flag changed after registration: stored={} incoming={backup_eligible}",
+                stored.backup_eligible
+            )));
+        }
+
+        // §7.2 step 11 — sign-count. The store is updated last, when
+        // everything else is accepted.
         // If both stored and incoming are zero, no replay check applies (W3C
         // explicitly allows this). Otherwise incoming MUST be greater.
         if !(stored.sign_count == 0 && auth.sign_count == 0) && auth.sign_count <= stored.sign_count
@@ -135,13 +162,11 @@ impl<S: CredentialStore> AuthenticationManager<S> {
         }
 
         // §7.2 — backup-state-change detection (passkey roaming).
-        let bs_now = auth.flags.contains(AuthFlags::BS);
-        stored.backup_state = bs_now;
-        // Sanity: BE flag cannot transition from false→true post-registration.
-        if !stored.backup_eligible && auth.flags.contains(AuthFlags::BE) {
-            return Err(WebAuthnError::Authentication(
-                "BE flag changed false->true after registration".into(),
-            ));
+        let backup_state = auth.flags.contains(AuthFlags::BS);
+        if stored.backup_state != backup_state {
+            self.store
+                .update_backup_state(&resp.credential_id, backup_state)?;
+            stored.backup_state = backup_state;
         }
         Ok(stored)
     }

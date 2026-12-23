@@ -95,21 +95,10 @@ pub fn parse(raw: &[u8]) -> Result<AuthenticatorData, WebAuthnError> {
         }
         let credential_id = raw[offset..offset + cred_id_len].to_vec();
         offset += cred_id_len;
-        // COSE_Key is the rest of the buffer up to the extensions block (or
-        // EOF when ED=0). Use a peeking decode: ciborium will stop reading
-        // after the first complete item; we record how many bytes it
-        // consumed by re-encoding (CBOR is deterministic for the COSE_Key
-        // canonical form).
-        let cose_start = offset;
-        let val = cbor::decode(&raw[cose_start..])?;
-        let cose_bytes = cbor::encode(&val)?;
-        // Sanity — re-encoded length must not exceed remaining buffer.
-        if cose_bytes.len() > raw.len() - cose_start {
-            return Err(WebAuthnError::AuthenticatorData(
-                "COSE_Key re-encoded longer than slice".into(),
-            ));
-        }
-        offset += cose_bytes.len();
+        // The COSE_Key is one CBOR item; the extensions follow it.
+        let (_, length) = cbor::decode_prefix(&raw[offset..])?;
+        let cose_bytes = raw[offset..offset + length].to_vec();
+        offset += length;
         Some(AttestedCredentialData {
             aaguid,
             credential_id,
@@ -119,11 +108,31 @@ pub fn parse(raw: &[u8]) -> Result<AuthenticatorData, WebAuthnError> {
         None
     };
 
-    let extensions_raw = if flags.contains(AuthFlags::ED) && offset < raw.len() {
-        Some(raw[offset..].to_vec())
-    } else {
+    // The flag says whether one CBOR map of extensions follows; nothing
+    // else does.
+    let rest = &raw[offset..];
+    let extensions_raw = if flags.contains(AuthFlags::ED) {
+        if !matches!(cbor::decode(rest)?, ciborium::value::Value::Map(_)) {
+            return Err(WebAuthnError::AuthenticatorData(
+                "the extensions are not a map".into(),
+            ));
+        }
+        Some(rest.to_vec())
+    } else if rest.is_empty() {
         None
+    } else {
+        return Err(WebAuthnError::AuthenticatorData(format!(
+            "{} octets after the end",
+            rest.len()
+        )));
     };
+
+    // §6.1.3: a credential that is not eligible for backup is not backed up.
+    if flags.contains(AuthFlags::BS) && !flags.contains(AuthFlags::BE) {
+        return Err(WebAuthnError::AuthenticatorData(
+            "BS flag set without BE".into(),
+        ));
+    }
 
     Ok(AuthenticatorData {
         rp_id_hash,

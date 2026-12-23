@@ -75,6 +75,8 @@ pub enum StoreError {
     // Storage/IO errors
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("{0}")]
+    SecretKey(#[from] cave_core::secret_key::SecretKeyError),
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
     #[error("internal error: {0}")]

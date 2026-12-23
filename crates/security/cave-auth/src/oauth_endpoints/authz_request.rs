@@ -15,13 +15,15 @@
 //! 4. If `response_type` contains an implicit/hybrid component then `nonce`
 //!    becomes mandatory (OIDC Core §3.2.2.10 / §3.3.2.11).
 //! 5. PKCE: `code_challenge_method` defaults to `plain`; when present
-//!    `code_challenge` must be 43..=128 chars from the unreserved set.
+//!    `code_challenge` must be 43..=128 chars from the unreserved set. A
+//!    public client has to send one ([`require_challenge`]).
 //! 6. `max_age`, `prompt`, `login_hint` are surfaced as parsed fields but
 //!    only `prompt=none` short-circuits (returns `login_required`).
 
 use serde::{Deserialize, Serialize};
 
-use super::pkce::PkceMethod;
+use super::pkce::{PkceMethod, is_valid_verifier};
+use crate::keycloak::client::KeycloakClient;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthzRequest {
@@ -122,11 +124,12 @@ pub fn validate(req: AuthzRequest) -> Result<ValidatedAuthzRequest, AuthzError> 
                     AuthzError::new("invalid_request", "invalid code_challenge_method")
                 })?,
             };
-            let len = ch.len();
-            if !(43..=128).contains(&len) {
+            // A challenge has the grammar of a verifier (RFC 7636 section
+            // 4.2).
+            if !is_valid_verifier(ch) {
                 return Err(AuthzError::new(
                     "invalid_request",
-                    "code_challenge length 43..=128",
+                    "code_challenge is 43..=128 unreserved characters",
                 ));
             }
             Some((ch.clone(), m))
@@ -145,6 +148,21 @@ pub fn validate(req: AuthzRequest) -> Result<ValidatedAuthzRequest, AuthzError> 
         response_kinds: kinds,
         challenge,
     })
+}
+
+/// A public client has to send a challenge (RFC 9700 section 2.1.1), unless
+/// its setting [`KeycloakClient::pkce_optional`] exempts it.
+pub(super) fn require_challenge(
+    client: &KeycloakClient,
+    request: &ValidatedAuthzRequest,
+) -> Result<(), AuthzError> {
+    if client.public_client && !client.pkce_optional && request.challenge.is_none() {
+        return Err(AuthzError::new(
+            "invalid_request",
+            "code_challenge required",
+        ));
+    }
+    Ok(())
 }
 
 /// Parse the OAuth `response_type` token list. Keycloak treats this

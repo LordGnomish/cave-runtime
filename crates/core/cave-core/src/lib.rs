@@ -7,6 +7,7 @@
 //! - **Tenant model** (Principle 8): Three-tier isolation (soft/hard/dedicated)
 //! - **Identity types** (ADR-129): Canonical `cave_uid` user identity
 //! - **Error types**: Unified error handling with HTTP status codes
+//! - **Secret keys**: from the environment, or made at the first start
 //! - **Configuration**: YAML-based runtime config with profile-aware defaults
 
 pub mod config;
@@ -14,6 +15,7 @@ pub mod data_dir;
 pub mod error;
 pub mod labels;
 pub mod profile;
+pub mod secret_key;
 pub mod tenant;
 pub mod types;
 pub mod wal;

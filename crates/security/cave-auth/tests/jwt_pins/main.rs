@@ -7,6 +7,7 @@
 //!   `jwt_middleware` reads them.
 //! * `realm_tokens` — the HS256 access and refresh tokens of
 //!   `keycloak::token_endpoint`.
+//! * `realm_grants` — who gets a realm token: the client and the user.
 //! * `provider_tokens` — RS256 tokens of an identity provider, verified
 //!   with the keys of its JWKS document by `middleware` and by
 //!   `auth_middleware`.
@@ -29,6 +30,7 @@ use tower::ServiceExt;
 
 mod fixtures;
 mod provider_tokens;
+mod realm_grants;
 mod realm_tokens;
 mod session_tokens;
 

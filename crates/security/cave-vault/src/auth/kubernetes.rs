@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+use super::outside_token;
 use crate::VaultState;
 use crate::error::{VaultError, VaultResult};
 use crate::response::VaultResponse;
@@ -24,11 +25,15 @@ fn extract_token(headers: &HeaderMap) -> VaultResult<String> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
 pub struct KubernetesConfig {
     pub kubernetes_host: String,
     pub kubernetes_ca_cert: String,
     pub token_reviewer_jwt: String,
     pub disable_local_ca_jwt: bool,
+    /// Public keys as PEM that the cluster signs the tokens of service
+    /// accounts with.
+    pub pem_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,6 +41,9 @@ pub struct KubernetesRole {
     pub name: String,
     pub bound_service_account_names: Vec<String>,
     pub bound_service_account_namespaces: Vec<String>,
+    /// The `aud` that a token has to have. Empty: any or none.
+    #[serde(default)]
+    pub audience: String,
     pub token_ttl: i64,
     pub token_max_ttl: i64,
     pub token_policies: Vec<String>,
@@ -53,6 +61,7 @@ pub async fn configure(
     Json(body): Json<KubernetesConfig>,
 ) -> Result<VaultResponse, VaultError> {
     let _token = extract_token(&headers)?;
+    outside_token::check_keys("pem_keys", &body.pem_keys)?;
     let mut store = state.kubernetes_store.write().await;
     store.config = body;
     Ok(VaultResponse::new())
@@ -64,13 +73,25 @@ pub async fn read_config(
 ) -> Result<VaultResponse, VaultError> {
     let _token = extract_token(&headers)?;
     let store = state.kubernetes_store.read().await;
-    Ok(VaultResponse::new().with_data(serde_json::to_value(&store.config).unwrap_or_default()))
+    let mut shown = serde_json::to_value(&store.config).unwrap_or_default();
+    // Whether there is a token, and not which one.
+    if let Some(shown) = shown.as_object_mut() {
+        shown.remove("token_reviewer_jwt");
+        let is_set = !store.config.token_reviewer_jwt.is_empty();
+        shown.insert("token_reviewer_jwt_set".into(), is_set.into());
+    }
+    Ok(VaultResponse::new().with_data(shown))
 }
 
+/// What a client writes. A name that is not here is refused: the role would be
+/// wider than the client thinks.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateRoleRequest {
     pub bound_service_account_names: Vec<String>,
     pub bound_service_account_namespaces: Vec<String>,
+    #[serde(default)]
+    pub audience: String,
     pub token_ttl: Option<String>,
     pub token_max_ttl: Option<String>,
     pub token_policies: Option<Vec<String>>,
@@ -88,6 +109,7 @@ pub async fn create_role(
         name: role_name.clone(),
         bound_service_account_names: body.bound_service_account_names,
         bound_service_account_namespaces: body.bound_service_account_namespaces,
+        audience: body.audience,
         token_ttl: body
             .token_ttl
             .as_deref()
@@ -141,25 +163,15 @@ pub async fn list_roles(
     Ok(VaultResponse::new().with_data(json!({ "keys": keys })))
 }
 
-/// Decode a JWT without verification (base64 decode the payload).
-fn decode_jwt_payload(jwt: &str) -> Option<serde_json::Value> {
-    use base64::Engine as _;
-    let parts: Vec<&str> = jwt.splitn(3, '.').collect();
-    if parts.len() < 2 {
-        return None;
-    }
-    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(parts[1])
-        .ok()?;
-    serde_json::from_slice(&payload).ok()
-}
-
 #[derive(Deserialize)]
 pub struct LoginRequest {
     pub role: String,
     pub jwt: String,
 }
 
+/// A login with the token of a service account that one of the keys in
+/// `pem_keys` has signed. The server does not ask the cluster
+/// (`TokenReview`).
 pub async fn login(
     State(state): State<Arc<VaultState>>,
     Json(body): Json<LoginRequest>,
@@ -171,9 +183,17 @@ pub async fn login(
         .ok_or_else(|| VaultError::RoleNotFound(body.role.clone()))?
         .clone();
 
-    // Decode JWT to extract service account info
-    let claims =
-        decode_jwt_payload(&body.jwt).ok_or_else(|| VaultError::Auth("invalid JWT".into()))?;
+    if store.config.pem_keys.is_empty() {
+        return Err(VaultError::InvalidRequest(
+            "there is no key to check the token with: set pem_keys in the configuration of this \
+             auth method"
+                .into(),
+        ));
+    }
+    let claims = outside_token::claims(&body.jwt, &store.config.pem_keys, &[])?;
+    if !role.audience.is_empty() && !outside_token::is_for(&claims, &role.audience) {
+        return Err(VaultError::Auth("audience mismatch".into()));
+    }
 
     let sub = claims.get("sub").and_then(|v| v.as_str()).unwrap_or("");
 

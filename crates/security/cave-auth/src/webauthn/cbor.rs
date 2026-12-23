@@ -13,12 +13,50 @@ use std::io::Cursor;
 
 use super::WebAuthnError;
 
-/// Decode a single CBOR item from a byte slice.
+/// Decode a single CBOR item from a byte slice. The item is all of it, and
+/// a map has each key once (RFC 8949 section 5.6).
 ///
 /// Mirrors `AttestationObjectConverter#readAttestationObject` (webauthn4j)
 /// which calls `ObjectMapper#readValue`.
 pub fn decode(bytes: &[u8]) -> Result<Value, WebAuthnError> {
-    ciborium::de::from_reader(Cursor::new(bytes)).map_err(|e| WebAuthnError::Cbor(e.to_string()))
+    let (value, length) = decode_prefix(bytes)?;
+    if length != bytes.len() {
+        return Err(WebAuthnError::Cbor(format!(
+            "{} octets after the item",
+            bytes.len() - length
+        )));
+    }
+    Ok(value)
+}
+
+/// Decode the CBOR item at the start of `bytes`, and return it with the
+/// number of octets it takes.
+pub fn decode_prefix(bytes: &[u8]) -> Result<(Value, usize), WebAuthnError> {
+    let mut reader = Cursor::new(bytes);
+    let value: Value =
+        ciborium::de::from_reader(&mut reader).map_err(|e| WebAuthnError::Cbor(e.to_string()))?;
+    check_unique_keys(&value)?;
+    // The reader is over a slice in memory, so its position fits.
+    Ok((value, reader.position() as usize))
+}
+
+fn check_unique_keys(value: &Value) -> Result<(), WebAuthnError> {
+    match value {
+        Value::Map(entries) => {
+            let mut keys = std::collections::HashSet::with_capacity(entries.len());
+            for (key, value) in entries {
+                if !keys.insert(encode(key)?) {
+                    return Err(WebAuthnError::Cbor("a map has a key twice".into()));
+                }
+                check_unique_keys(key)?;
+                check_unique_keys(value)?;
+            }
+            Ok(())
+        }
+        Value::Array(items) => items.iter().try_for_each(check_unique_keys),
+        Value::Tag(_, inner) => check_unique_keys(inner),
+        _ => Ok(()),
+    }
 }
 
 /// Encode a CBOR value to bytes. Used by tests and by the credential-public-

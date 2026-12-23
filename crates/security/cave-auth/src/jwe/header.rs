@@ -69,7 +69,15 @@ pub enum JweHeaderError {
     UnsupportedEnc(String),
     #[error("header JSON parse failed: {0}")]
     Json(String),
+    #[error("header parameter {0:?} is not supported")]
+    UnsupportedParameter(&'static str),
 }
+
+/// Parameters that change how a token is decrypted or say that something
+/// has to be understood: the list of critical parameters (RFC 7516 section
+/// 4.1.13), compression (section 4.1.3), and the two inputs of the key
+/// derivation (RFC 7518 sections 4.6.1.2 and 4.6.1.3).
+const UNSUPPORTED: [&str; 4] = ["crit", "zip", "apu", "apv"];
 
 impl JweHeader {
     pub fn new(alg: KeyAgreementAlg, enc: ContentEncAlg) -> Self {
@@ -96,8 +104,16 @@ impl JweHeader {
         serde_json::to_string(self).expect("JweHeader is always Serialize")
     }
 
+    /// Reads a header. One with a parameter that is not supported and
+    /// cannot be passed over is refused.
     pub fn from_json(s: &[u8]) -> Result<Self, JweHeaderError> {
-        serde_json::from_slice(s).map_err(|e| JweHeaderError::Json(e.to_string()))
+        let json = |e: serde_json::Error| JweHeaderError::Json(e.to_string());
+        let members: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(s).map_err(json)?;
+        if let Some(name) = UNSUPPORTED.iter().find(|name| members.contains_key(**name)) {
+            return Err(JweHeaderError::UnsupportedParameter(name));
+        }
+        serde_json::from_slice(s).map_err(json)
     }
 }
 

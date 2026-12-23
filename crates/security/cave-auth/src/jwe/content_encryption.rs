@@ -219,8 +219,7 @@ fn decrypt_a128cbc_hs256(
 ) -> Result<Vec<u8>, ContentEncError> {
     let (mac_key, enc_key) = cek.split_at(16);
     let expected = hmac_tag(mac_key, aad, iv, ciphertext)?;
-    // Constant-time compare via slice eq is acceptable here (tag is 16B fixed).
-    if expected != auth_tag {
+    if !crate::checks::ct_eq(&expected, auth_tag) {
         return Err(ContentEncError::HmacMismatch);
     }
     let mut buf = ciphertext.to_vec();

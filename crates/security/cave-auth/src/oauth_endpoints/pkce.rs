@@ -73,15 +73,7 @@ pub fn verify(verifier: &str, challenge: &str, method: PkceMethod) -> Result<(),
         return Err("invalid_grant");
     }
     let expected = compute_challenge(verifier, method);
-    // Constant-time-ish compare: lengths first then byte-wise.
-    if expected.len() != challenge.len() {
-        return Err("invalid_grant");
-    }
-    let mut diff = 0u8;
-    for (a, b) in expected.bytes().zip(challenge.bytes()) {
-        diff |= a ^ b;
-    }
-    if diff == 0 {
+    if crate::checks::ct_eq(expected.as_bytes(), challenge.as_bytes()) {
         Ok(())
     } else {
         Err("invalid_grant")

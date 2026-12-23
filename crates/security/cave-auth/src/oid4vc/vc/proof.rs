@@ -26,7 +26,7 @@ use base64::Engine as _;
 // The alphabet of the Multibase header `u`: RFC 4648 section 5 (`-` and
 // `_`), without padding. "Controlled Identifiers v1.0" (W3C), section 2.4.
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -96,6 +96,15 @@ pub fn sign_credential(
 }
 
 /// Verify a credential's proof against the supplied verifier key.
+///
+/// Also checked: the purpose of the proof is `assertionMethod`, its
+/// `verificationMethod` is a key of the issuer (the issuer, or its DID with
+/// a fragment), and the time is between `validFrom` and `validUntil`, where
+/// they are there.
+///
+/// Not checked: whether the credential was revoked (`credentialStatus` is
+/// not read), and who presents it. That `verifying_key` is the key the
+/// issuer publishes is up to the caller.
 pub fn verify_credential(
     vc: &VerifiableCredential,
     verifying_key: &VerifyingKey,
@@ -115,6 +124,12 @@ pub fn verify_credential(
         return Err(Oid4vcError::Signature(format!(
             "unsupported cryptosuite: {}",
             proof.cryptosuite
+        )));
+    }
+    if proof.proof_purpose != PURPOSE_ASSERTION {
+        return Err(Oid4vcError::Signature(format!(
+            "unsupported proof purpose: {}",
+            proof.proof_purpose
         )));
     }
     if !proof.proof_value.starts_with('u') {
@@ -149,10 +164,35 @@ pub fn verify_credential(
     hasher.update(&credential_canon);
     let digest = hasher.finalize();
 
+    // Without keys of small order, which have signatures for any message.
     verifying_key
-        .verify(&digest, &sig)
+        .verify_strict(&digest, &sig)
         .map_err(|e| Oid4vcError::Signature(format!("ed25519: {}", with_reason(&e))))?;
+
+    let issuer = vc.issuer.id();
+    let method = proof.verification_method.as_str();
+    if issuer.is_empty() || method.split('#').next() != Some(issuer) {
+        return Err(Oid4vcError::Signature(
+            "verificationMethod is not a key of the issuer".into(),
+        ));
+    }
+    let now = chrono::Utc::now();
+    if let Some(from) = &vc.valid_from {
+        if now < timestamp("validFrom", from)? {
+            return Err(Oid4vcError::Signature("not valid yet".into()));
+        }
+    }
+    if let Some(until) = &vc.valid_until {
+        if now >= timestamp("validUntil", until)? {
+            return Err(Oid4vcError::Signature("not valid any more".into()));
+        }
+    }
     Ok(())
+}
+
+fn timestamp(name: &str, text: &str) -> Result<chrono::DateTime<chrono::FixedOffset>, Oid4vcError> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .map_err(|e| Oid4vcError::Parse(format!("{name}: {e}")))
 }
 
 /// The text of an error of the `signature` crate together with its reason.

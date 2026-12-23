@@ -12,9 +12,9 @@
 //
 //  - Compute verificationData = authData || clientDataHash
 //  - If x5c present (basic attestation):
-//      verify sig over verificationData with x5c[0]'s public key
-//      (caller is expected to chain-validate x5c separately; cave-auth
-//      treats unknown roots as a policy decision — we mark a flag).
+//      verify sig over verificationData with x5c[0]'s public key, check
+//      the certificate as §8.2.1 asks for, and follow the chain to a trust
+//      anchor of the relying party
 //  - If x5c absent (self-attestation):
 //      sig MUST be valid under the *credentialPublicKey* from authData.
 //      The attestation alg MUST equal the credential alg.
@@ -25,6 +25,11 @@ use crate::webauthn::CoseAlg;
 use crate::webauthn::WebAuthnError;
 use crate::webauthn::cbor;
 use crate::webauthn::cose;
+use crate::x509;
+use x509_parser::der_parser::oid::Oid;
+use x509_parser::oid_registry;
+use x509_parser::prelude::{AttributeTypeAndValue, X509Certificate, X509Version};
+use x509_parser::public_key::PublicKey;
 
 #[derive(Debug, Clone)]
 pub struct PackedAttStmt {
@@ -50,6 +55,11 @@ pub fn parse(stmt: &Value) -> Result<PackedAttStmt, WebAuthnError> {
         Some(_) => return Err(WebAuthnError::Attestation("packed: x5c not array".into())),
         None => Vec::new(),
     };
+    // Without certificates the member is not there: an empty list is
+    // neither of the two forms.
+    if x5c.is_empty() && cbor::map_get_str(stmt, "x5c").is_some() {
+        return Err(WebAuthnError::Attestation("packed: x5c is empty".into()));
+    }
     Ok(PackedAttStmt { alg, sig, x5c })
 }
 
@@ -80,6 +90,128 @@ pub fn verify_self(
     data.extend_from_slice(auth_data_raw);
     data.extend_from_slice(client_data_hash);
     cose::verify(credential_key, &data, &stmt.sig)
+}
+
+/// The extension with the AAGUID of the authenticator model,
+/// `id-fido-gen-ce-aaguid` (§8.2.1).
+const OID_AAGUID: &[u64] = &[1, 3, 6, 1, 4, 1, 45724, 1, 1, 4];
+
+/// Verify a packed attestation statement with certificates (§8.2):
+///
+/// * the signature is one of the key of the first certificate, with `alg`;
+/// * that certificate has the version, the subject and the basic constraints
+///   of §8.2.1, and the AAGUID extension, if it has one, is not critical and
+///   has the AAGUID of the authenticator data;
+/// * the chain ends at one of `anchors` (certificates in DER). Without an
+///   anchor nothing is trusted, and the statement is refused.
+///
+/// An anchor is trusted for every AAGUID: the metadata of the FIDO Alliance,
+/// which has the anchors by AAGUID, is not read. Revocation is not checked.
+pub fn verify_with_certificates(
+    stmt: &PackedAttStmt,
+    auth_data_raw: &[u8],
+    client_data_hash: &[u8],
+    aaguid: &[u8; 16],
+    anchors: &[Vec<u8>],
+    at: chrono::DateTime<chrono::Utc>,
+) -> Result<(), WebAuthnError> {
+    let refused = |reason: String| WebAuthnError::Attestation(format!("packed: {reason}"));
+    let first = stmt
+        .x5c
+        .first()
+        .ok_or_else(|| refused("no certificate".into()))?;
+    let certificate = x509::parse(first).map_err(refused)?;
+    let key = certificate_key(&certificate, stmt.alg).map_err(refused)?;
+    let data = [auth_data_raw, client_data_hash].concat();
+    cose::verify(&key, &data, &stmt.sig)?;
+    check_certificate(&certificate, aaguid).map_err(refused)?;
+    x509::check_chain(&stmt.x5c, anchors, at).map_err(refused)
+}
+
+/// The public key of `certificate` for signatures with `alg`.
+fn certificate_key(
+    certificate: &X509Certificate<'_>,
+    alg: CoseAlg,
+) -> Result<cose::CoseKey, String> {
+    let info = certificate.public_key();
+    let octets: &[u8] = &info.subject_public_key.data;
+    let other = || "the key of the certificate is not one for alg".to_string();
+    match alg {
+        CoseAlg::Es256 if x509::curve(info) == Some(oid_registry::OID_EC_P256) => {
+            // The uncompressed form: 4, then x and y.
+            let (Some((4, point)), 65) = (octets.split_first(), octets.len()) else {
+                return Err(other());
+            };
+            let (x, y) = point.split_at(32);
+            let (Ok(x), Ok(y)) = (x.try_into(), y.try_into()) else {
+                return Err(other());
+            };
+            Ok(cose::CoseKey::Es256 { x, y })
+        }
+        CoseAlg::EdDsa if info.algorithm.algorithm == oid_registry::OID_SIG_ED25519 => {
+            let x = octets.try_into().map_err(|_| other())?;
+            Ok(cose::CoseKey::EdDsa { x })
+        }
+        CoseAlg::Rs256 if info.algorithm.algorithm == oid_registry::OID_PKCS1_RSAENCRYPTION => {
+            match info.parsed() {
+                Ok(PublicKey::RSA(key)) => Ok(cose::CoseKey::Rs256 {
+                    n: key.modulus.to_vec(),
+                    e: key.exponent.to_vec(),
+                }),
+                _ => Err(other()),
+            }
+        }
+        _ => Err(other()),
+    }
+}
+
+/// The requirements of §8.2.1.
+fn check_certificate(certificate: &X509Certificate<'_>, aaguid: &[u8; 16]) -> Result<(), String> {
+    if certificate.version() != X509Version::V3 {
+        return Err("the certificate does not have version 3".into());
+    }
+    let subject = certificate.subject();
+    let field = |name: &str, mut values: Vec<&AttributeTypeAndValue<'_>>| {
+        let value = match (values.pop(), values.is_empty()) {
+            (Some(value), true) => value.as_str().unwrap_or_default().to_owned(),
+            _ => return Err(format!("the subject does not have one {name}")),
+        };
+        if value.is_empty() {
+            return Err(format!("the subject has no text as {name}"));
+        }
+        Ok(value)
+    };
+    let country = field("C", subject.iter_country().collect())?;
+    if country.len() != 2 || !country.bytes().all(|b| b.is_ascii_uppercase()) {
+        return Err("C of the subject is not a country code".into());
+    }
+    field("O", subject.iter_organization().collect())?;
+    field("CN", subject.iter_common_name().collect())?;
+    if field("OU", subject.iter_organizational_unit().collect())? != "Authenticator Attestation" {
+        return Err("OU of the subject is not \"Authenticator Attestation\"".into());
+    }
+
+    let constraints = certificate
+        .basic_constraints()
+        .map_err(|e| format!("basic constraints: {e}"))?;
+    if constraints.is_some_and(|constraints| constraints.value.ca) {
+        return Err("the certificate is the one of an authority".into());
+    }
+
+    let oid = Oid::from(OID_AAGUID).map_err(|_| "the identifier of the extension")?;
+    let extension = certificate
+        .get_extension_unique(&oid)
+        .map_err(|e| format!("AAGUID extension: {e}"))?;
+    if let Some(extension) = extension {
+        if extension.critical {
+            return Err("the AAGUID extension is critical".into());
+        }
+        // An OCTET STRING of 16 octets in the one of the extension.
+        if extension.value.strip_prefix(&[0x04, 0x10]) != Some(&aaguid[..]) {
+            return Err("the certificate is for another AAGUID".into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
