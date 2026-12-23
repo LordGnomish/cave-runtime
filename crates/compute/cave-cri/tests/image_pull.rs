@@ -124,6 +124,36 @@ fn cache_name(digest: &str) -> String {
     digest.replace(':', "_")
 }
 
+// ── a pull that is cut off ──────────────────────────────────────────────────
+
+/// When the whole program ends in the middle of a pull, the part of a blob it
+/// had stays. The next pull removes it, but nothing somebody still writes.
+#[tokio::test]
+async fn what_a_pull_that_was_cut_off_left_is_removed() {
+    use nix::fcntl::{Flock, FlockArg};
+    let registry = registry_with_image().await;
+    let cache = tempfile::tempdir().unwrap();
+    let folder = cache.path().join("blobs");
+    std::fs::create_dir(&folder).unwrap();
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    let part = |name: &str| {
+        let file = std::fs::File::create(folder.join(name)).unwrap();
+        file.set_modified(long_ago).unwrap();
+        file
+    };
+    part(".sha256_aa.1.tmp");
+    let _in_use = Flock::lock(part(".sha256_bb.2.tmp"), FlockArg::LockExclusive).unwrap();
+    std::fs::File::create(folder.join(".sha256_cc.3.tmp")).unwrap();
+    part("sha256_dd");
+
+    pull(&registry, cache.path()).await.unwrap();
+
+    let blobs = blobs(cache.path());
+    let left: Vec<&String> = blobs.iter().filter(|name| name.starts_with('.')).collect();
+    assert_eq!(left, [".sha256_bb.2.tmp", ".sha256_cc.3.tmp"]);
+    assert!(blobs.contains(&"sha256_dd".to_string()));
+}
+
 // ── index ───────────────────────────────────────────────────────────────────
 
 /// An index leads to the manifest for this computer, in the media types of
