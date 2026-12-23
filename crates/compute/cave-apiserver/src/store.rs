@@ -491,7 +491,7 @@ impl ResourceStore {
         let marked = marked(&stored, kind, how, now);
         let waits = !items(&marked, &["metadata", "finalizers"]).is_empty()
             || grace_of(&marked) > 0
-            || kind.kind == "Namespace" && state.has_content(name)
+            || kind.kind == "Namespace" && (state.has_content(name) || waits_for_others(&marked))
             || how.propagation == Propagation::Foreground
                 && state.dependents(&stored).next().is_some();
         if how.dry_run {
@@ -1038,6 +1038,13 @@ fn next_of(stored: &Resource, mut sent: Resource) -> Resource {
             .get("spec")
             .cloned()
             .unwrap_or_default();
+        if resource.kind() == "EndpointSlice" {
+            // It has no spec: everything counts, and of its metadata the labels.
+            let mut slice = Value::clone(&resource.to_object());
+            let labels = at(&slice, &["metadata", "labels"]).cloned();
+            set(&mut slice, &["metadata"], labels);
+            return slice;
+        }
         if resource.kind() == "Pod" {
             // The node of a pod is chosen for it, which is no change of what
             // is wanted.
@@ -1106,7 +1113,7 @@ const FOREGROUND: &str = "foregroundDeletion";
 /// The namespaces that are always there.
 const PERMANENT_NAMESPACES: [&str; 3] = ["default", "kube-public", "kube-system"];
 
-fn check_preconditions(stored: &Value, how: &Deletion) -> ApiResult<()> {
+pub(crate) fn check_preconditions(stored: &Value, how: &Deletion) -> ApiResult<()> {
     let refuse = |what: &str, wanted: &str, found: &str, why: &str| {
         Err(ApiError::Conflict(format!(
             "the {what} in the precondition ({wanted}) does not match the {what} in record \
@@ -1188,13 +1195,21 @@ fn remove_finalizer(object: &mut Value, name: &str) {
     set(object, &["metadata", "finalizers"], finalizers);
 }
 
+/// Whether a namespace has a finalizer in its spec that somebody else takes
+/// away. The one of Kubernetes stands for the content, which the store sees to.
+fn waits_for_others(namespace: &Value) -> bool {
+    items(namespace, &["spec", "finalizers"])
+        .iter()
+        .any(|finalizer| finalizer != "kubernetes")
+}
+
 /// Whether an object is marked to be deleted and has nothing to wait for.
 fn is_finished(object: &Value, state: &State) -> bool {
     at(object, &["metadata", "deletionTimestamp"]).is_some()
         && items(object, &["metadata", "finalizers"]).is_empty()
         && grace_of(object) == 0
         && !(text(object, &["kind"]) == "Namespace"
-            && state.has_content(text(object, &["metadata", "name"])))
+            && (state.has_content(text(object, &["metadata", "name"])) || waits_for_others(object)))
 }
 
 impl Default for ResourceStore {

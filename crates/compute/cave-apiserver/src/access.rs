@@ -12,7 +12,7 @@
 //! |---|---|---|---|---|
 //! | the seven in [`OPEN`] | yes | yes | yes | yes |
 //! | those in [`BETWEEN_PEERS`] | 401 | 403 | yes, with its own number | 403 |
-//! | its own Node object | 401 | get, create, update, patch | a rule | a rule |
+//! | what [`node_access`] names | 401 | yes | a rule | a rule |
 //! | another path in [`PATHS`] | 401 | a rule | a rule | a rule |
 //! | a resource in [`RESOURCES`] | 401 | a rule | a rule | a rule |
 //! | a path that is in none of them | 401 | 403, or 404 for who may ask every path | | |
@@ -27,6 +27,7 @@
 //! kubernetes/kubernetes v1.36.0 (Apache-2.0), where the comments name a file.
 
 use crate::api::kinds;
+use crate::node_access::{self, May};
 use crate::rbac::{
     not_covered, stored_binding, stored_role, NonResourceAttributes, PolicyRule, RbacAuthorizer,
     ResourceAttributes, SubjectAccessReview, SubjectAccessReviewSpec, API_GROUP as RBAC,
@@ -131,6 +132,14 @@ const PATHS: &[&str] = &[
     "/apis/rbac.authorization.k8s.io/v1",
     "/apis/storage.k8s.io",
     "/apis/storage.k8s.io/v1",
+    "/apis/coordination.k8s.io",
+    "/apis/coordination.k8s.io/v1",
+    "/apis/discovery.k8s.io",
+    "/apis/discovery.k8s.io/v1",
+    "/apis/events.k8s.io",
+    "/apis/events.k8s.io/v1",
+    "/apis/policy",
+    "/apis/policy/v1",
     "/openapi/v3",
     "/openapi/v3/api/v1",
     "/openapi/v3/apis/apps/v1",
@@ -138,6 +147,10 @@ const PATHS: &[&str] = &[
     "/openapi/v3/apis/networking.k8s.io/v1",
     "/openapi/v3/apis/rbac.authorization.k8s.io/v1",
     "/openapi/v3/apis/storage.k8s.io/v1",
+    "/openapi/v3/apis/coordination.k8s.io/v1",
+    "/openapi/v3/apis/discovery.k8s.io/v1",
+    "/openapi/v3/apis/events.k8s.io/v1",
+    "/openapi/v3/apis/policy/v1",
     "/api/apiserver/health",
     "/api/apiserver/parity",
     // Of the ports of a cluster, in cave-runtime.
@@ -191,7 +204,7 @@ const STATUS: &[&str] = &["status"];
 const AND_SCALE: &[&str] = &["status", "scale"];
 
 const RESOURCES: &[ResourcePath] = &[
-    of_the_cluster("", "namespaces", STATUS),
+    of_the_cluster("", "namespaces", &["status", "finalize"]),
     of_the_cluster("", "nodes", STATUS),
     of_the_cluster("", "persistentvolumes", STATUS),
     // This one is in cave-runtime, for the port of a cluster.
@@ -206,15 +219,22 @@ const RESOURCES: &[ResourcePath] = &[
     in_namespaces("", "persistentvolumeclaims", STATUS),
     in_namespaces("", "resourcequotas", STATUS),
     in_namespaces("", "limitranges", &[]),
+    in_namespaces("", "replicationcontrollers", AND_SCALE),
     in_namespaces("apps", "deployments", AND_SCALE),
     in_namespaces("apps", "statefulsets", AND_SCALE),
     in_namespaces("apps", "daemonsets", STATUS),
     in_namespaces("apps", "replicasets", AND_SCALE),
+    in_namespaces("apps", "controllerrevisions", &[]),
     in_namespaces("batch", "jobs", STATUS),
     in_namespaces("batch", "cronjobs", STATUS),
     in_namespaces("networking.k8s.io", "ingresses", STATUS),
     in_namespaces("networking.k8s.io", "networkpolicies", &[]),
     of_the_cluster("storage.k8s.io", "storageclasses", &[]),
+    of_the_cluster("storage.k8s.io", "csinodes", &[]),
+    in_namespaces("coordination.k8s.io", "leases", &[]),
+    in_namespaces("discovery.k8s.io", "endpointslices", &[]),
+    in_namespaces("events.k8s.io", "events", &[]),
+    in_namespaces("policy", "poddisruptionbudgets", STATUS),
     in_namespaces(RBAC, "roles", &[]),
     in_namespaces(RBAC, "rolebindings", &[]),
     of_the_cluster(RBAC, "clusterroles", &[]),
@@ -255,8 +275,8 @@ pub fn asked(method: &Method, uri: &Uri) -> Option<Asked> {
     };
     let (namespace, plural, parts) = match parts {
         // A namespace is in itself: what is bound in it can be about it.
-        // `status` below it is its own, and no resource in it.
-        ["namespaces", name] | ["namespaces", name, "status"] => {
+        // `status` and `finalize` below it are its own, and no resources in it.
+        ["namespaces", name] | ["namespaces", name, "status" | "finalize"] => {
             (Some(*name), "namespaces", &parts[1..])
         }
         ["namespaces", namespace, plural, parts @ ..] => (Some(*namespace), *plural, parts),
@@ -398,11 +418,13 @@ impl Access {
         let check = match (&what, who.node_name()) {
             (Asked::Resource(object), _) if by_a_rule && gives_rights(object) => Check::Rights,
             _ if by_a_rule => return Decision::Allowed,
-            (Asked::Resource(object), Some(node)) => match on_its_own_node(node, object) {
-                Some(true) => return Decision::Allowed,
-                Some(false) => Check::OwnNode(node.into()),
-                None => return refused(&what),
-            },
+            (Asked::Resource(object), Some(node)) => {
+                match node_access::decide(&self.store, node, object, uri) {
+                    May::Yes => return Decision::Allowed,
+                    May::Named(kind) => Check::Named(kind, node.into()),
+                    May::No => return refused(&what),
+                }
+            }
             _ => return refused(&what),
         };
         let Asked::Resource(what) = what else {
@@ -481,21 +503,6 @@ fn groups_of(who: &Identity) -> Vec<String> {
     groups
 }
 
-/// Whether a node may do this because it is about its own Node object:
-/// `Some(false)` if that depends on the object in the body. It cannot delete
-/// it, as in Kubernetes: a new one would be without what an operator has noted
-/// on it, taints for example.
-fn on_its_own_node(node: &str, what: &ResourceAttributes) -> Option<bool> {
-    if (&*what.group, &*what.resource, &*what.subresource) != ("", "nodes", "") {
-        return None;
-    }
-    match what.verb.as_str() {
-        "get" | "update" | "patch" if what.name == node => Some(true),
-        "create" => Some(false),
-        _ => None,
-    }
-}
-
 /// Whether it writes a role or a binding.
 fn gives_rights(what: &ResourceAttributes) -> bool {
     what.group == RBAC && matches!(what.verb.as_str(), "create" | "update" | "patch")
@@ -513,8 +520,8 @@ pub struct ObjectCheck {
 }
 
 enum Check {
-    /// It is the Node object of this node.
-    OwnNode(String),
+    /// It is an object of this kind with the name of the node.
+    Named(&'static str, String),
     /// It gives nobody more than its writer has: "Privilege escalation
     /// prevention and bootstrapping" in the documentation, and
     /// `pkg/registry/rbac/*/policybased/storage.go`.
@@ -526,10 +533,11 @@ impl ObjectCheck {
     /// so what is looked at here is what is stored.
     pub fn examine(&self, body: &[u8]) -> Result<(), Refusal> {
         match (&self.check, self.what.resource.as_str()) {
-            (Check::OwnNode(node), _) => {
-                let sent = read(body, "Node")?;
+            (Check::Named(kind, node), _) => {
+                let sent = read(body, kind)?;
                 let sent = sent.metadata();
-                match sent.name == *node && sent.namespace.is_empty() {
+                let here = [&self.what.namespace, ""].contains(&&*sent.namespace);
+                match sent.name == *node && here {
                     true => Ok(()),
                     false => Err(self.refused_for(&sent.name, "")),
                 }

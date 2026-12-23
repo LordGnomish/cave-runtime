@@ -13,9 +13,9 @@ use super::managed_fields::{apply, track, Writer};
 use super::refusal::Refusal;
 use super::schema::root;
 use super::table::{self, Include};
-use super::validate::{validate, validate_update, Errors};
+use super::validate::{selects, validate_new, validate_status, validate_update, Errors};
 use super::{
-    base64, decode, defaults, discovery, json, network, patch, prepare, protobuf, strategic,
+    base64, decode, defaults, discovery, events, json, network, patch, prepare, protobuf, strategic,
 };
 use crate::error::ApiError;
 use crate::selectors::{FieldOp, FieldSelector, LabelSelector};
@@ -104,6 +104,7 @@ pub fn router() -> Router<Store> {
         for (there, below, methods) in [
             (kind.status, "status", view),
             (kind.scale, "scale", view),
+            (kind.kind == "Namespace", "finalize", MethodFilter::PUT),
             (kind.kind == "Pod", "binding", MethodFilter::POST),
             (kind.kind == "Pod", "eviction", MethodFilter::POST),
         ] {
@@ -334,7 +335,7 @@ async fn handle(
         (Method::POST, true, _) if !whole => call.create(&body),
         (Method::DELETE, true, _) if !whole => call.delete_collection(&body),
         (Method::GET, false, "" | "status" | "scale") => call.read(),
-        (Method::PUT, false, "" | "status" | "scale") => call.update(&body),
+        (Method::PUT, false, "" | "status" | "scale" | "finalize") => call.update(&body),
         (Method::PATCH, false, "" | "status" | "scale") => call.patch(&body),
         (Method::DELETE, false, "") => call.delete(&body),
         (Method::POST, false, "binding") => call.bind(&body),
@@ -582,7 +583,9 @@ impl Call {
 
     fn stored(&self, name: &str) -> Result<Arc<Value>> {
         let found = self.store.object(self.kind, &self.namespace, name);
-        found.ok_or_else(|| Refusal::not_found(self.kind, name))
+        found
+            .map(|object| events::to_shown(object, self.kind))
+            .ok_or_else(|| Refusal::not_found(self.kind, name))
     }
 
     fn refused(&self, name: &str) -> impl Fn(ApiError) -> Refusal + '_ {
@@ -659,6 +662,10 @@ impl Call {
                  up in the list.",
             ),
         })?;
+        let objects: Vec<_> = objects
+            .into_iter()
+            .map(|object| events::to_shown(object, self.kind))
+            .collect();
         let after =
             |object: &&Arc<Value>| start.as_ref().is_none_or(|start| place(object) > *start);
         let mut objects = objects
@@ -772,6 +779,10 @@ impl Call {
             at: Utc::now(),
         };
         track(&Value::Null, &mut object, self.kind, writer);
+        let mut warnings = warnings;
+        if self.kind.kind == "EndpointSlice" && text(&object, &["addressType"]) == "FQDN" {
+            warnings.push("spec.addressType: FQDN endpoints are deprecated".into());
+        }
         let stored = self.store_new(object, options.dry_run)?;
         Ok(with_warnings(
             self.one(StatusCode::CREATED, &stored),
@@ -805,10 +816,11 @@ impl Call {
             let name = text(&object, &["metadata", "name"]).to_string();
             prepare::for_create(&mut object, kind, &self.namespace, Utc::now());
             with_defaults(&mut object, kind);
-            let errors = validate(&object, kind);
+            let errors = validate_new(&object, kind);
             if !errors.0.is_empty() {
                 return Err(Refusal::invalid(kind, &name, errors));
             }
+            let object = events::to_stored(object, kind);
             let mut refused = None;
             let created = self
                 .store
@@ -827,7 +839,7 @@ impl Call {
                 Err(error) => {
                     return Err(refused.unwrap_or_else(|| Refusal::from_store(error, kind, &name)))
                 }
-                Ok(created) => return Ok(created),
+                Ok(created) => return Ok(events::to_shown(created, kind)),
             }
         }
     }
@@ -854,7 +866,7 @@ impl Call {
         // These can be created by an update, too.
         let creates = matches!(
             self.kind.kind,
-            "Endpoints" | "Event" | "LimitRange" | "Service"
+            "Endpoints" | "Event" | "LimitRange" | "Service" | "Lease"
         ) || self.kind.group == super::kinds::RBAC;
         if creates
             && self.subresource.is_empty()
@@ -879,6 +891,14 @@ impl Call {
                 &warnings,
             ));
         }
+        // Of these only somebody who knows the last state writes the next.
+        if matches!(self.kind.kind, "Lease" | "PodDisruptionBudget") && version(&object) == 0 {
+            let mut errors = Errors::default();
+            let why = "must be specified for an update";
+            errors.invalid("metadata.resourceVersion", &0.into(), why);
+            let (plural, group) = (self.kind.plural, self.kind.group);
+            return Err(Refusal::invalid_kind(plural, group, &self.name, errors));
+        }
         let written = self.replace(&options, |_, _| Ok((object.clone(), true)))?;
         Ok(with_warnings(self.one(StatusCode::OK, &written), &warnings))
     }
@@ -893,6 +913,7 @@ impl Call {
     ) -> Result<Arc<Value>> {
         let (kind, name) = (self.kind, self.name.as_str());
         let written = self.store.change_object(kind, &self.namespace, name, options.dry_run, |live, services| {
+            let live = &events::to_shown(live.clone(), kind);
             let writer = Writer { manager: &options.manager, subresource: self.subresource, at: Utc::now() };
             let (mut new, untracked) = change(live, writer)?;
             let named = version(&new);
@@ -913,9 +934,18 @@ impl Call {
             if self.subresource == "status" {
                 new = prepare::for_status(live, &new, writer.at);
                 with_defaults(&mut new, kind);
-                return Ok(new);
+                let errors = validate_status(&new, kind);
+                return if errors.0.is_empty() {
+                    Ok(new)
+                } else {
+                    Err(Refusal::invalid(kind, name, errors))
+                };
             }
+            let finalizers = at(&new, &["spec", "finalizers"]).cloned();
             prepare::for_update(live, &mut new, kind);
+            if self.subresource == "finalize" {
+                set(&mut new, &["spec", "finalizers"], finalizers);
+            }
             if kind.kind == "Service" {
                 network::keep(live, &mut new);
             }
@@ -925,12 +955,14 @@ impl Call {
                 errors = network::allocate(&mut new, services, stored_uid).err().unwrap_or_default();
             }
             if errors.0.is_empty() {
-                Ok(new)
+                Ok(events::to_stored(new, kind))
             } else {
                 Err(Refusal::invalid(kind, name, errors))
             }
         });
-        written.map_err(self.refused(name))?
+        written
+            .map_err(self.refused(name))?
+            .map(|written| events::to_shown(written, kind))
     }
 
     fn patch(&self, body: &Bytes) -> Result<Response> {
@@ -1160,6 +1192,12 @@ impl Call {
         let orphans = options.get("orphanDependents") == Some(&Value::Bool(true));
         let propagation = match text(&options, &["propagationPolicy"]) {
             "" if orphans => Propagation::Orphan,
+            // As it was before there was a garbage collector.
+            "" if self.kind.kind == "ReplicationController"
+                && options.get("orphanDependents").is_none() =>
+            {
+                Propagation::Orphan
+            }
             "" | "Background" => Propagation::Background,
             "Foreground" => Propagation::Foreground,
             "Orphan" => Propagation::Orphan,
@@ -1195,7 +1233,7 @@ impl Call {
 
     fn delete(&self, body: &Bytes) -> Result<Response> {
         let how = self.deletion(body)?;
-        let deleted = self
+        let mut deleted = self
             .store
             .delete_object(self.kind, &self.namespace, &self.name, &how, Utc::now())
             .map_err(|error| match error {
@@ -1205,6 +1243,7 @@ impl Call {
                 }
                 other => Refusal::from_store(other, self.kind, &self.name),
             })?;
+        deleted.object = events::to_shown(deleted.object, self.kind);
         if self.kind.kind == "Namespace" && !deleted.gone && !how.dry_run {
             self.empty_later(self.name.clone());
         }
@@ -1239,6 +1278,9 @@ impl Call {
         let listed = self.store.list_objects(self.kind, &self.namespace, None);
         // The state of now is always known.
         let (version, mut objects) = listed.unwrap_or_default();
+        for object in &mut objects {
+            *object = events::to_shown(object.clone(), self.kind);
+        }
         objects.retain(|object| filter.matches(object));
         for object in &mut objects {
             let place = |field: &str| text(object, &["metadata", field]).to_string();
@@ -1247,7 +1289,9 @@ impl Call {
                 .store
                 .delete_object(self.kind, &namespace, &name, &how, Utc::now())
             {
-                Ok(deleted) if !deleted.gone => *object = deleted.object,
+                Ok(deleted) if !deleted.gone => {
+                    *object = events::to_shown(deleted.object, self.kind);
+                }
                 Ok(_) | Err(ApiError::NotFound { .. }) => {}
                 Err(error) => return Err(Refusal::from_store(error, self.kind, &name)),
             }
@@ -1322,8 +1366,9 @@ impl Call {
         Ok(self.answer.write(StatusCode::CREATED, &created_status()))
     }
 
-    /// Deletes a pod for somebody who wants its node to be empty. There is no
-    /// kind here that could speak against it: disruption budgets are missing.
+    /// Deletes a pod for somebody who wants its node to be empty, if the
+    /// disruption budget of the pod allows it
+    /// (`pkg/registry/core/pod/storage/eviction.go`).
     fn evict(&self, body: &Bytes) -> Result<Response> {
         let options = self.write_options("CreateOptions")?;
         let (sent, twice) = self.parse(body, "Eviction", "io.k8s.api.policy.v1.Eviction")?;
@@ -1337,30 +1382,178 @@ impl Call {
             Some(text(&wanted, &["preconditions", field]).to_string())
                 .filter(|text| !text.is_empty())
         };
-        let how = Deletion {
+        let mut how = Deletion {
             grace_period: wanted.get("gracePeriodSeconds").and_then(Value::as_i64),
             uid: precondition("uid"),
             version: precondition("resourceVersion"),
             dry_run: options.dry_run || !items(&wanted, &["dryRun"]).is_empty(),
             ..Deletion::default()
         };
+        let pod = self.stored(&self.name)?;
+        let phase = text(&pod, &["status", "phase"]);
+        let ended = matches!(phase, "Succeeded" | "Failed")
+            || at(&pod, &["metadata", "deletionTimestamp"]).is_some();
+        // Nobody misses a pod that does not run, as long as it does not. A pod
+        // that has changed since is looked at again by whoever asked.
+        let mut budget = None;
+        let mut bound = phase == "Pending" && !ended;
+        if !ended && !bound {
+            budget = self.budget_of(&pod)?;
+            if let Some(budget) = &budget {
+                let ready = items(&pod, &["status", "conditions"])
+                    .iter()
+                    .any(|c| c["type"] == "Ready" && c["status"] == "True");
+                if !ready && allows_sick_pods(budget) {
+                    bound = true;
+                } else {
+                    self.take_from(budget, how.dry_run)?;
+                }
+            }
+        }
+        let by_client = how.version.is_some();
+        if bound && !by_client {
+            how.version = Some(text(&pod, &["metadata", "resourceVersion"]).into());
+        }
+        self.evict_now(how).map_err(|refusal| match &budget {
+            Some(budget) if bound && !by_client && refusal.code == StatusCode::CONFLICT => {
+                Refusal::budget_is_processed(text(budget, &["metadata", "name"]))
+            }
+            _ => refusal,
+        })?;
+        Ok(self.answer.write(StatusCode::CREATED, &created_status()))
+    }
+
+    /// Notes on the pod why it goes, and deletes it.
+    fn evict_now(&self, mut how: Deletion) -> Result<()> {
+        let conflict = |why: &str| Refusal::conflict_on("Pod", "", &self.name, why);
         if !how.dry_run {
-            // Only a note for whoever looks at the pod while it ends.
-            let noted = self.store.change_object(self.kind, &self.namespace, &self.name, false, |live, _| {
-                let mut pod = Value::clone(live);
-                set_condition(&mut pod, json!({
-                    "type": "DisruptionTarget", "status": "True", "reason": "EvictionByEvictionAPI",
-                    "message": "Eviction API: evicting",
-                }));
-                Ok::<_, Refusal>(pod)
-            });
-            noted.map_err(self.refused(&self.name))??;
+            let noted = self.store.change_object(
+                self.kind,
+                &self.namespace,
+                &self.name,
+                false,
+                |live, _| {
+                    crate::store::check_preconditions(live, &how).map_err(|e| match e {
+                        ApiError::Conflict(why) => conflict(&why),
+                        other => Refusal::from_store(other, self.kind, &self.name),
+                    })?;
+                    let mut pod = Value::clone(live);
+                    set_condition(
+                        &mut pod,
+                        json!({
+                            "type": "DisruptionTarget", "status": "True",
+                            "reason": "EvictionByEvictionAPI", "message": "Eviction API: evicting",
+                        }),
+                    );
+                    Ok::<_, Refusal>(pod)
+                },
+            );
+            let noted = noted.map_err(self.refused(&self.name))??;
+            if how.version.is_some() {
+                how.version = Some(text(&noted, &["metadata", "resourceVersion"]).into());
+            }
         }
         self.store
             .delete_object(self.kind, &self.namespace, &self.name, &how, Utc::now())
-            .map_err(self.refused(&self.name))?;
-        Ok(self.answer.write(StatusCode::CREATED, &created_status()))
+            .map_err(|error| match error {
+                ApiError::Conflict(why) => conflict(&why),
+                other => Refusal::from_store(other, self.kind, &self.name),
+            })?;
+        Ok(())
     }
+
+    /// The disruption budget that is about a pod.
+    fn budget_of(&self, pod: &Value) -> Result<Option<Arc<Value>>> {
+        let none = json!({});
+        let labels = at(pod, &["metadata", "labels"]).unwrap_or(&none);
+        let listed = self.store.list_objects(budgets(), &self.namespace, None);
+        let (_, mut all) = listed.unwrap_or_default();
+        all.retain(|budget| {
+            at(budget, &["spec", "selector"]).is_some_and(|selector| selects(selector, labels))
+        });
+        if all.len() > 1 {
+            return Err(Refusal::internal(
+                "This pod has more than one PodDisruptionBudget, which the eviction subresource \
+                 does not support.",
+            ));
+        }
+        Ok(all.pop())
+    }
+
+    /// Counts the pod as missing in the status of its budget, if one more may
+    /// be. The controller takes it from the list when the pod is gone.
+    fn take_from(&self, budget: &Value, dry_run: bool) -> Result<()> {
+        const MOST: usize = 2000;
+        let kind = budgets();
+        let name = text(budget, &["metadata", "name"]);
+        let taken = self
+            .store
+            .change_object(kind, &self.namespace, name, dry_run, |live, _| {
+                let status = |field: &str| {
+                    at(live, &["status", field])
+                        .and_then(Value::as_i64)
+                        .unwrap_or_default()
+                };
+                let generation = at(live, &["metadata", "generation"]).and_then(Value::as_i64);
+                if status("observedGeneration") < generation.unwrap_or_default() {
+                    return Err(Refusal::budget_is_processed(name));
+                }
+                let left = status("disruptionsAllowed");
+                if left < 0 {
+                    let why = "pdb disruptions allowed is negative";
+                    return Err(Refusal::forbidden(kind, name, why));
+                }
+                if json::entries(live, &["status", "disruptedPods"]).count() > MOST {
+                    let why = "DisruptedPods map too big - too many evictions not confirmed by \
+                         PDB controller";
+                    return Err(Refusal::forbidden(kind, name, why));
+                }
+                if left == 0 {
+                    let (healthy, desired) = (status("currentHealthy"), status("desiredHealthy"));
+                    return Err(Refusal::budget_is_spent(name, healthy, desired));
+                }
+                let mut budget = Value::clone(live);
+                set(&mut budget, &["status", "disruptionsAllowed"], Some((left - 1).into()));
+                let now: Value = decode::write_time(Utc::now()).into();
+                set(&mut budget, &["status", "disruptedPods", &self.name], Some(now.clone()));
+                if left == 1 {
+                    let mut conditions = items(live, &["status", "conditions"]).to_vec();
+                    conditions.retain(|c| c["type"] != "DisruptionAllowed");
+                    conditions.push(json!({
+                        "type": "DisruptionAllowed", "status": "False", "reason": "InsufficientPods",
+                        "message": "", "observedGeneration": status("observedGeneration"),
+                        "lastTransitionTime": now,
+                    }));
+                    set(&mut budget, &["status", "conditions"], Some(conditions.into()));
+                }
+                let writer = Writer {
+                    manager: "kube-apiserver",
+                    subresource: "status",
+                    at: Utc::now(),
+                };
+                track(live, &mut budget, kind, writer);
+                Ok(budget)
+            });
+        taken
+            .map_err(|error| Refusal::from_store(error, kind, name))?
+            .map(|_| ())
+    }
+}
+
+fn budgets() -> &'static Kind {
+    super::kinds::by_kind("PodDisruptionBudget").expect("it is in the table of kinds")
+}
+
+/// Whether a pod that is not ready may go without being counted.
+fn allows_sick_pods(budget: &Value) -> bool {
+    let status = |field: &str| {
+        at(budget, &["status", field])
+            .and_then(Value::as_i64)
+            .unwrap_or_default()
+    };
+    let (healthy, desired) = (status("currentHealthy"), status("desiredHealthy"));
+    text(budget, &["spec", "unhealthyPodEvictionPolicy"]) == "AlwaysAllow"
+        || healthy >= desired && desired > 0
 }
 
 fn created_status() -> Value {
@@ -1428,7 +1621,12 @@ fn scale_of(object: &Value) -> Value {
     );
     let mut status = json!({ "replicas": replicas("status").unwrap_or_else(|| 0.into()) });
     if let Some(selector) = at(object, &["spec", "selector"]) {
-        let selector = prepare::selector_text(selector);
+        // That of a replication controller is only labels.
+        let labels = json!({ "matchLabels": selector });
+        let selector = prepare::selector_text(match text(object, &["kind"]) {
+            "ReplicationController" => &labels,
+            _ => selector,
+        });
         if !selector.is_empty() {
             status["selector"] = selector.into();
         }
@@ -1491,6 +1689,18 @@ fn selectable(kind: &Kind) -> &'static [&'static str] {
             "status.podIP",
             "status.nominatedNodeName",
         ],
+        "Event" if kind.group == events::GROUP => &[
+            "regarding.kind",
+            "regarding.namespace",
+            "regarding.name",
+            "regarding.uid",
+            "regarding.apiVersion",
+            "regarding.resourceVersion",
+            "regarding.fieldPath",
+            "reason",
+            "reportingController",
+            "type",
+        ],
         "Event" => &[
             "involvedObject.kind",
             "involvedObject.namespace",
@@ -1508,7 +1718,7 @@ fn selectable(kind: &Kind) -> &'static [&'static str] {
         "Namespace" => &["status.phase"],
         "Node" => &["spec.unschedulable"],
         "Service" => &["spec.clusterIP", "spec.type"],
-        "ReplicaSet" => &["status.replicas"],
+        "ReplicaSet" | "ReplicationController" => &["status.replicas"],
         "Job" => &["status.successful"],
         _ => &[],
     }
@@ -1567,6 +1777,9 @@ impl Filter {
     fn field(&self, object: &Value, field: &str) -> String {
         let path: Vec<&str> = match (self.kind.kind, field) {
             ("Job", "status.successful") => vec!["status", "succeeded"],
+            ("Event", "source") if text(object, &["source", "component"]).is_empty() => {
+                vec!["reportingComponent"]
+            }
             ("Event", "source") => vec!["source", "component"],
             _ => field.split('.').collect(),
         };
@@ -1656,7 +1869,8 @@ impl Call {
             let (version, objects) = listed.unwrap_or_default();
             watch.seen = version;
             if !from_now {
-                for object in &objects {
+                for object in objects {
+                    let object = &events::to_shown(object, watch.call.kind);
                     if !watch.filter.matches(object) {
                         continue;
                     }
@@ -1737,19 +1951,20 @@ impl Watch {
     /// What a change is for this watch: one that makes an object match is an
     /// addition, and one after which it does not is a deletion.
     fn event(&mut self, change: &Change) -> Option<Bytes> {
+        let shown = |object: &Arc<Value>| events::to_shown(object.clone(), self.call.kind);
+        let (object, before) = (shown(&change.object), change.before.as_ref().map(shown));
         let deleted = matches!(change.event_type, WatchEventType::Deleted);
-        let is = !deleted && self.filter.matches(&change.object);
-        let was = change
-            .before
+        let is = !deleted && self.filter.matches(&object);
+        let was = before
             .as_ref()
             .is_some_and(|before| self.filter.matches(before));
         match (was, is) {
             (false, false) => None,
-            (false, true) => Some(self.line("ADDED", &change.object)),
-            (true, true) => Some(self.line("MODIFIED", &change.object)),
-            (true, false) if deleted => Some(self.line("DELETED", &change.object)),
+            (false, true) => Some(self.line("ADDED", &object)),
+            (true, true) => Some(self.line("MODIFIED", &object)),
+            (true, false) if deleted => Some(self.line("DELETED", &object)),
             (true, false) => {
-                let mut before = change.before.as_deref().cloned().unwrap_or_default();
+                let mut before = before.as_deref().cloned().unwrap_or_default();
                 let version = change.version.to_string();
                 set(
                     &mut before,
