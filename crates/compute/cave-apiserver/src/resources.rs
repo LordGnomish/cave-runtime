@@ -1,27 +1,105 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! Kubernetes resource types — full core API surface parity.
+//! The fields of the Kubernetes objects that the program itself works with.
+//!
+//! The types here are views. An object that a client has sent can have many
+//! more fields than its type here, and none of them gets lost: a [`Resource`]
+//! carries the whole object along, and what is written of it is that object
+//! with the changes that were made to the view. So a controller can read a pod
+//! from the store, change one field and write it back.
+//!
+//! The JSON of a [`Resource`] is the one of Kubernetes. It is also read in the
+//! form the program wrote until 2026, with the Rust names of the fields
+//! (`api_version`, `resource_version`), because files on the disk have it.
+//! The types alone, without `Resource` around them, write only the fields they
+//! have.
+//!
+//! ## Why neither these types nor those of `k8s-openapi` are what is stored
+//!
+//! The store and the wire hold the JSON itself, checked against the schema of
+//! Kubernetes 1.34 ([`crate::api::schema`]). `k8s-openapi` has all fields, but
+//! not what a server needs to know about them: which are written when they are
+//! empty, by which key a list is merged, what an apply owns. It drops unknown
+//! fields without a word, and its version would decide which Kubernetes this
+//! server is. The server needs the schema for patches and applies anyway, so
+//! it is the one description there is; `k8s-openapi` and `kube` are the clients
+//! that the tests check it with.
 
+use crate::api::{decode, defaults, json, kinds, schema, wire};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Common metadata for all K8s resources.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ObjectMeta {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub generate_name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub namespace: String,
+    #[serde(with = "wire::uid", skip_serializing_if = "Uuid::is_nil")]
     pub uid: Uuid,
     /// Given by the store with every write; 0 where there is none, as in an
     /// object that was never stored. A writer sends back the one it has read.
+    #[serde(
+        alias = "resource_version",
+        with = "wire::version",
+        skip_serializing_if = "wire::is_zero"
+    )]
     pub resource_version: u64,
+    /// Counts the changes of the spec, for the kinds that Kubernetes counts
+    /// them for. Given by the store.
+    #[serde(skip_serializing_if = "wire::is_zero")]
+    pub generation: u64,
+    #[serde(
+        alias = "creation_timestamp",
+        with = "wire::time",
+        skip_serializing_if = "wire::is_no_time"
+    )]
     pub creation_timestamp: DateTime<Utc>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub labels: HashMap<String, String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub annotations: HashMap<String, String>,
+    #[serde(alias = "owner_references", skip_serializing_if = "Vec::is_empty")]
     pub owner_references: Vec<OwnerReference>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub finalizers: Vec<String>,
+    /// When the object may go. It is there until its finalizers are gone and,
+    /// for a pod, until its containers have ended.
+    #[serde(
+        alias = "deletion_timestamp",
+        with = "wire::optional_time",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub deletion_timestamp: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deletion_grace_period_seconds: Option<i64>,
+    /// The object that this is the metadata of.
+    #[serde(skip)]
+    pub whole: Whole,
+}
+
+/// An object with all its fields, as it was read; nothing for one that was
+/// made here. It goes along with the metadata, so that a view that is written
+/// back does not lose what it does not have.
+#[derive(Clone, Default)]
+pub struct Whole(Option<Arc<Value>>);
+
+impl std::fmt::Debug for Whole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "Whole(..)"
+        } else {
+            "Whole(none)"
+        })
+    }
 }
 
 impl ObjectMeta {
@@ -30,32 +108,40 @@ impl ObjectMeta {
             name: name.to_string(),
             namespace: namespace.to_string(),
             uid: Uuid::new_v4(),
-            resource_version: 0,
             creation_timestamp: Utc::now(),
-            labels: HashMap::new(),
-            annotations: HashMap::new(),
-            owner_references: vec![],
-            finalizers: vec![],
-            deletion_timestamp: None,
+            ..Self::default()
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct OwnerReference {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(with = "wire::uid")]
     pub uid: Uuid,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ObjectReference {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub namespace: String,
+    #[serde(alias = "api_version", skip_serializing_if = "Option::is_none")]
     pub api_version: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "wire::optional_uid"
+    )]
     pub uid: Option<Uuid>,
 }
 
@@ -72,32 +158,43 @@ impl Default for ObjectReference {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct LocalObjectReference {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
 }
 
 // ── Shared selector ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct LabelSelector {
+    #[serde(alias = "match_labels", skip_serializing_if = "HashMap::is_empty")]
     pub match_labels: HashMap<String, String>,
+    #[serde(alias = "match_expressions", skip_serializing_if = "Vec::is_empty")]
     pub match_expressions: Vec<LabelSelectorRequirement>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct LabelSelectorRequirement {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub operator: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<String>,
 }
 
 // ── Pod / Container primitives ───────────────────────────────────────────────
 
 /// Pod resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Pod {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: PodSpec,
@@ -105,14 +202,26 @@ pub struct Pod {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PodSpec {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub containers: Vec<ContainerDef>,
+    #[serde(alias = "init_containers", skip_serializing_if = "Vec::is_empty")]
     pub init_containers: Vec<ContainerDef>,
+    #[serde(alias = "restart_policy", skip_serializing_if = "String::is_empty")]
     pub restart_policy: String,
+    #[serde(
+        alias = "service_account_name",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub service_account_name: Option<String>,
+    #[serde(alias = "node_name", skip_serializing_if = "Option::is_none")]
     pub node_name: Option<String>,
+    #[serde(alias = "node_selector", skip_serializing_if = "HashMap::is_empty")]
     pub node_selector: HashMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tolerations: Vec<Toleration>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<Volume>,
 }
 
@@ -131,155 +240,263 @@ impl Default for PodSpec {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ContainerDef {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub image: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<EnvVar>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<ContainerPort>,
     pub resources: ResourceRequirements,
+    #[serde(alias = "volume_mounts", skip_serializing_if = "Vec::is_empty")]
     pub volume_mounts: Vec<VolumeMount>,
+    #[serde(alias = "liveness_probe", skip_serializing_if = "Option::is_none")]
     pub liveness_probe: Option<Probe>,
+    #[serde(alias = "readiness_probe", skip_serializing_if = "Option::is_none")]
     pub readiness_probe: Option<Probe>,
+    #[serde(alias = "image_pull_policy", skip_serializing_if = "String::is_empty")]
     pub image_pull_policy: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct EnvVar {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    #[serde(alias = "value_from", skip_serializing_if = "Option::is_none")]
     pub value_from: Option<EnvVarSource>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct EnvVarSource {
+    #[serde(alias = "config_map_key_ref", skip_serializing_if = "Option::is_none")]
     pub config_map_key_ref: Option<KeyRef>,
+    #[serde(alias = "secret_key_ref", skip_serializing_if = "Option::is_none")]
     pub secret_key_ref: Option<KeyRef>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct KeyRef {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ContainerPort {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(alias = "container_port", deserialize_with = "wire::port")]
     pub container_port: u16,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub protocol: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ResourceRequirements {
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub requests: HashMap<String, String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub limits: HashMap<String, String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct VolumeMount {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(alias = "mount_path", skip_serializing_if = "String::is_empty")]
     pub mount_path: String,
+    #[serde(alias = "read_only")]
     pub read_only: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Probe {
+    #[serde(alias = "http_get", skip_serializing_if = "Option::is_none")]
     pub http_get: Option<HttpGetAction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exec: Option<ExecAction>,
+    #[serde(alias = "tcp_socket", skip_serializing_if = "Option::is_none")]
     pub tcp_socket: Option<TcpSocketAction>,
+    #[serde(alias = "initial_delay_seconds")]
     pub initial_delay_seconds: u32,
+    #[serde(alias = "period_seconds")]
     pub period_seconds: u32,
+    #[serde(alias = "timeout_seconds")]
     pub timeout_seconds: u32,
+    #[serde(alias = "failure_threshold")]
     pub failure_threshold: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct HttpGetAction {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub path: String,
+    #[serde(deserialize_with = "wire::port")]
     pub port: u16,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ExecAction {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct TcpSocketAction {
+    #[serde(deserialize_with = "wire::port")]
     pub port: u16,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Toleration {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub operator: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub effect: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Volume {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(alias = "config_map", skip_serializing_if = "Option::is_none")]
     pub config_map: Option<ConfigMapVolumeSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub secret: Option<SecretVolumeSource>,
+    #[serde(alias = "empty_dir", skip_serializing_if = "Option::is_none")]
     pub empty_dir: Option<EmptyDirVolumeSource>,
+    #[serde(alias = "host_path", skip_serializing_if = "Option::is_none")]
     pub host_path: Option<HostPathVolumeSource>,
+    #[serde(
+        alias = "persistent_volume_claim",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub persistent_volume_claim: Option<PersistentVolumeClaimVolumeSource>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ConfigMapVolumeSource {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct SecretVolumeSource {
+    #[serde(alias = "secret_name", skip_serializing_if = "String::is_empty")]
     pub secret_name: String,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct EmptyDirVolumeSource {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub medium: Option<String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct HostPathVolumeSource {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub path: String,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PersistentVolumeClaimVolumeSource {
+    #[serde(alias = "claim_name", skip_serializing_if = "String::is_empty")]
     pub claim_name: String,
+    #[serde(alias = "read_only")]
     pub read_only: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PodStatus {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub phase: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub conditions: Vec<PodCondition>,
+    #[serde(
+        rename = "hostIP",
+        alias = "host_ip",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub host_ip: Option<String>,
+    #[serde(
+        rename = "podIP",
+        alias = "pod_ip",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pod_ip: Option<String>,
+    #[serde(alias = "container_statuses", skip_serializing_if = "Vec::is_empty")]
     pub container_statuses: Vec<ContainerStatus>,
+    #[serde(
+        alias = "start_time",
+        skip_serializing_if = "Option::is_none",
+        with = "wire::optional_time"
+    )]
     pub start_time: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PodCondition {
+    #[serde(
+        rename = "type",
+        alias = "condition_type",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub condition_type: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub status: String,
+    #[serde(alias = "last_transition_time", with = "wire::time")]
     pub last_transition_time: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ContainerStatus {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
     pub ready: bool,
+    #[serde(alias = "restart_count")]
     pub restart_count: u32,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub image: String,
     pub started: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PodTemplateSpec {
+    #[serde(serialize_with = "wire::template_metadata")]
     pub metadata: ObjectMeta,
     pub spec: PodSpec,
 }
@@ -296,10 +513,12 @@ impl Default for PodTemplateSpec {
 // ── Deployment ───────────────────────────────────────────────────────────────
 
 /// Deployment resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Deployment {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: DeploymentSpec,
@@ -307,6 +526,7 @@ pub struct Deployment {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct DeploymentSpec {
     pub replicas: u32,
     pub selector: LabelSelector,
@@ -328,42 +548,77 @@ impl Default for DeploymentSpec {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct DeploymentStrategy {
+    #[serde(
+        rename = "type",
+        alias = "strategy_type",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub strategy_type: String,
+    #[serde(alias = "rolling_update", skip_serializing_if = "Option::is_none")]
     pub rolling_update: Option<RollingUpdateDeployment>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct RollingUpdateDeployment {
+    #[serde(
+        alias = "max_unavailable",
+        skip_serializing_if = "String::is_empty",
+        with = "wire::number_or_text"
+    )]
     pub max_unavailable: String,
+    #[serde(
+        alias = "max_surge",
+        skip_serializing_if = "String::is_empty",
+        with = "wire::number_or_text"
+    )]
     pub max_surge: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct DeploymentStatus {
     pub replicas: u32,
+    #[serde(alias = "ready_replicas")]
     pub ready_replicas: u32,
+    #[serde(alias = "available_replicas")]
     pub available_replicas: u32,
+    #[serde(alias = "updated_replicas")]
     pub updated_replicas: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub conditions: Vec<DeploymentCondition>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct DeploymentCondition {
+    #[serde(
+        rename = "type",
+        alias = "condition_type",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub condition_type: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub status: String,
+    #[serde(alias = "last_transition_time", with = "wire::time")]
     pub last_transition_time: DateTime<Utc>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub reason: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub message: String,
 }
 
 // ── Scale (status subresource) ────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Scale {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: ScaleSpec,
@@ -371,23 +626,28 @@ pub struct Scale {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ScaleSpec {
     pub replicas: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ScaleStatus {
     pub replicas: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub selector: Option<String>,
 }
 
 // ── StatefulSet ───────────────────────────────────────────────────────────────
 
 /// StatefulSet resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct StatefulSet {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: StatefulSetSpec,
@@ -395,11 +655,17 @@ pub struct StatefulSet {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct StatefulSetSpec {
     pub replicas: u32,
     pub selector: LabelSelector,
     pub template: PodTemplateSpec,
+    #[serde(alias = "service_name", skip_serializing_if = "String::is_empty")]
     pub service_name: String,
+    #[serde(
+        alias = "volume_claim_templates",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub volume_claim_templates: Vec<PersistentVolumeClaim>,
 }
 
@@ -416,22 +682,30 @@ impl Default for StatefulSetSpec {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct StatefulSetStatus {
     pub replicas: u32,
+    #[serde(alias = "ready_replicas")]
     pub ready_replicas: u32,
+    #[serde(alias = "current_replicas")]
     pub current_replicas: u32,
+    #[serde(alias = "updated_replicas")]
     pub updated_replicas: u32,
+    #[serde(alias = "current_revision", skip_serializing_if = "String::is_empty")]
     pub current_revision: String,
+    #[serde(alias = "update_revision", skip_serializing_if = "String::is_empty")]
     pub update_revision: String,
 }
 
 // ── DaemonSet ─────────────────────────────────────────────────────────────────
 
 /// DaemonSet resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct DaemonSet {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: DaemonSetSpec,
@@ -439,9 +713,11 @@ pub struct DaemonSet {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct DaemonSetSpec {
     pub selector: LabelSelector,
     pub template: PodTemplateSpec,
+    #[serde(alias = "update_strategy")]
     pub update_strategy: DaemonSetUpdateStrategy,
 }
 
@@ -457,27 +733,41 @@ impl Default for DaemonSetSpec {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct DaemonSetUpdateStrategy {
+    #[serde(
+        rename = "type",
+        alias = "update_strategy_type",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub update_strategy_type: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct DaemonSetStatus {
+    #[serde(alias = "desired_number_scheduled")]
     pub desired_number_scheduled: u32,
+    #[serde(alias = "current_number_scheduled")]
     pub current_number_scheduled: u32,
+    #[serde(alias = "number_ready")]
     pub number_ready: u32,
+    #[serde(alias = "number_available")]
     pub number_available: u32,
+    #[serde(alias = "number_unavailable")]
     pub number_unavailable: u32,
 }
 
 // ── ReplicaSet ────────────────────────────────────────────────────────────────
 
 /// ReplicaSet resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ReplicaSet {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: ReplicaSetSpec,
@@ -485,6 +775,7 @@ pub struct ReplicaSet {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ReplicaSetSpec {
     pub replicas: u32,
     pub selector: LabelSelector,
@@ -502,19 +793,24 @@ impl Default for ReplicaSetSpec {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ReplicaSetStatus {
     pub replicas: u32,
+    #[serde(alias = "ready_replicas")]
     pub ready_replicas: u32,
+    #[serde(alias = "available_replicas")]
     pub available_replicas: u32,
 }
 
 // ── Job / CronJob ─────────────────────────────────────────────────────────────
 
 /// Job resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Job {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: JobSpec,
@@ -522,11 +818,24 @@ pub struct Job {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct JobSpec {
     pub template: PodTemplateSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completions: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallelism: Option<u32>,
+    #[serde(
+        alias = "backoff_limit",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub backoff_limit: Option<u32>,
+    #[serde(
+        alias = "active_deadline_seconds",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub active_deadline_seconds: Option<u64>,
 }
 
@@ -543,19 +852,32 @@ impl Default for JobSpec {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct JobStatus {
     pub active: u32,
     pub succeeded: u32,
     pub failed: u32,
+    #[serde(
+        alias = "completion_time",
+        skip_serializing_if = "Option::is_none",
+        with = "wire::optional_time"
+    )]
     pub completion_time: Option<DateTime<Utc>>,
+    #[serde(
+        alias = "start_time",
+        skip_serializing_if = "Option::is_none",
+        with = "wire::optional_time"
+    )]
     pub start_time: Option<DateTime<Utc>>,
 }
 
 /// CronJob resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct CronJob {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: CronJobSpec,
@@ -563,12 +885,24 @@ pub struct CronJob {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct CronJobSpec {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub schedule: String,
+    #[serde(alias = "job_template")]
     pub job_template: JobTemplateSpec,
+    #[serde(alias = "concurrency_policy", skip_serializing_if = "String::is_empty")]
     pub concurrency_policy: String,
     pub suspend: bool,
+    #[serde(
+        alias = "successful_jobs_history_limit",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub successful_jobs_history_limit: Option<u32>,
+    #[serde(
+        alias = "failed_jobs_history_limit",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub failed_jobs_history_limit: Option<u32>,
 }
 
@@ -586,7 +920,9 @@ impl Default for CronJobSpec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct JobTemplateSpec {
+    #[serde(serialize_with = "wire::template_metadata")]
     pub metadata: ObjectMeta,
     pub spec: JobSpec,
 }
@@ -601,19 +937,33 @@ impl Default for JobTemplateSpec {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct CronJobStatus {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub active: Vec<ObjectReference>,
+    #[serde(
+        alias = "last_schedule_time",
+        skip_serializing_if = "Option::is_none",
+        with = "wire::optional_time"
+    )]
     pub last_schedule_time: Option<DateTime<Utc>>,
+    #[serde(
+        alias = "last_successful_time",
+        skip_serializing_if = "Option::is_none",
+        with = "wire::optional_time"
+    )]
     pub last_successful_time: Option<DateTime<Utc>>,
 }
 
 // ── Ingress ───────────────────────────────────────────────────────────────────
 
 /// Ingress resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Ingress {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: IngressSpec,
@@ -621,128 +971,185 @@ pub struct Ingress {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct IngressSpec {
+    #[serde(alias = "ingress_class_name", skip_serializing_if = "Option::is_none")]
     pub ingress_class_name: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<IngressRule>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tls: Vec<IngressTLS>,
+    #[serde(alias = "default_backend", skip_serializing_if = "Option::is_none")]
     pub default_backend: Option<IngressBackend>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct IngressRule {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub http: Option<HTTPIngressRuleValue>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct HTTPIngressRuleValue {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<HTTPIngressPath>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct HTTPIngressPath {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub path: String,
+    #[serde(alias = "path_type", skip_serializing_if = "String::is_empty")]
     pub path_type: String,
     pub backend: IngressBackend,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct IngressBackend {
     pub service: IngressServiceBackend,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct IngressServiceBackend {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
     pub port: ServiceBackendPort,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ServiceBackendPort {
+    #[serde(deserialize_with = "wire::port")]
     pub number: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct IngressTLS {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
+    #[serde(alias = "secret_name", skip_serializing_if = "Option::is_none")]
     pub secret_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct IngressStatus {
+    #[serde(alias = "load_balancer")]
     pub load_balancer: IngressLoadBalancerStatus,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct IngressLoadBalancerStatus {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ingress: Vec<IngressLoadBalancerIngress>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct IngressLoadBalancerIngress {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
 }
 
 // ── NetworkPolicy ─────────────────────────────────────────────────────────────
 
 /// NetworkPolicy resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct NetworkPolicy {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: NetworkPolicySpec,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct NetworkPolicySpec {
+    #[serde(alias = "pod_selector")]
     pub pod_selector: LabelSelector,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ingress: Vec<NetworkPolicyIngressRule>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub egress: Vec<NetworkPolicyEgressRule>,
+    #[serde(alias = "policy_types", skip_serializing_if = "Vec::is_empty")]
     pub policy_types: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct NetworkPolicyIngressRule {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub from: Vec<NetworkPolicyPeer>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<NetworkPolicyPort>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct NetworkPolicyEgressRule {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub to: Vec<NetworkPolicyPeer>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<NetworkPolicyPort>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct NetworkPolicyPeer {
+    #[serde(alias = "pod_selector", skip_serializing_if = "Option::is_none")]
     pub pod_selector: Option<LabelSelector>,
+    #[serde(alias = "namespace_selector", skip_serializing_if = "Option::is_none")]
     pub namespace_selector: Option<LabelSelector>,
+    #[serde(alias = "ip_block", skip_serializing_if = "Option::is_none")]
     pub ip_block: Option<IPBlock>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct IPBlock {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub cidr: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub except: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct NetworkPolicyPort {
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "wire::optional_port"
+    )]
     pub port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
 }
 
 // ── Storage ───────────────────────────────────────────────────────────────────
 
 /// PersistentVolume resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PersistentVolume {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: PersistentVolumeSpec,
@@ -750,12 +1157,23 @@ pub struct PersistentVolume {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PersistentVolumeSpec {
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub capacity: HashMap<String, String>,
+    #[serde(alias = "access_modes", skip_serializing_if = "Vec::is_empty")]
     pub access_modes: Vec<String>,
+    #[serde(
+        rename = "persistentVolumeReclaimPolicy",
+        alias = "reclaim_policy",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub reclaim_policy: String,
+    #[serde(alias = "storage_class_name", skip_serializing_if = "Option::is_none")]
     pub storage_class_name: Option<String>,
+    #[serde(alias = "volume_mode", skip_serializing_if = "Option::is_none")]
     pub volume_mode: Option<String>,
+    #[serde(alias = "claim_ref", skip_serializing_if = "Option::is_none")]
     pub claim_ref: Option<ObjectReference>,
 }
 
@@ -773,9 +1191,13 @@ impl Default for PersistentVolumeSpec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PersistentVolumeStatus {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub phase: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
 
@@ -790,10 +1212,12 @@ impl Default for PersistentVolumeStatus {
 }
 
 /// PersistentVolumeClaim resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PersistentVolumeClaim {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: PersistentVolumeClaimSpec,
@@ -801,11 +1225,16 @@ pub struct PersistentVolumeClaim {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PersistentVolumeClaimSpec {
+    #[serde(alias = "access_modes", skip_serializing_if = "Vec::is_empty")]
     pub access_modes: Vec<String>,
     pub resources: ResourceRequirements,
+    #[serde(alias = "storage_class_name", skip_serializing_if = "Option::is_none")]
     pub storage_class_name: Option<String>,
+    #[serde(alias = "volume_name", skip_serializing_if = "Option::is_none")]
     pub volume_name: Option<String>,
+    #[serde(alias = "volume_mode", skip_serializing_if = "Option::is_none")]
     pub volume_mode: Option<String>,
 }
 
@@ -822,9 +1251,13 @@ impl Default for PersistentVolumeClaimSpec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PersistentVolumeClaimStatus {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub phase: String,
+    #[serde(alias = "access_modes", skip_serializing_if = "Vec::is_empty")]
     pub access_modes: Vec<String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub capacity: HashMap<String, String>,
 }
 
@@ -839,177 +1272,267 @@ impl Default for PersistentVolumeClaimStatus {
 }
 
 /// StorageClass resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct StorageClass {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub provisioner: String,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub parameters: HashMap<String, String>,
+    #[serde(alias = "reclaim_policy", skip_serializing_if = "Option::is_none")]
     pub reclaim_policy: Option<String>,
+    #[serde(alias = "volume_binding_mode", skip_serializing_if = "Option::is_none")]
     pub volume_binding_mode: Option<String>,
+    #[serde(alias = "allow_volume_expansion")]
     pub allow_volume_expansion: bool,
 }
 
 // ── RBAC ──────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PolicyRule {
+    #[serde(alias = "api_groups", skip_serializing_if = "Vec::is_empty")]
     pub api_groups: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub verbs: Vec<String>,
+    #[serde(alias = "resource_names", skip_serializing_if = "Vec::is_empty")]
     pub resource_names: Vec<String>,
     /// Paths that are no resource, `nonResourceURLs` in Kubernetes. An object
     /// from before this field has none.
-    #[serde(default)]
+    #[serde(
+        rename = "nonResourceURLs",
+        alias = "non_resource_urls",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub non_resource_urls: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct RoleRef {
+    #[serde(alias = "api_group", skip_serializing_if = "String::is_empty")]
     pub api_group: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Subject {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    #[serde(alias = "api_group", skip_serializing_if = "Option::is_none")]
     pub api_group: Option<String>,
 }
 
 /// Role resource (namespaced).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Role {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<PolicyRule>,
 }
 
 /// ClusterRole resource (cluster-scoped).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ClusterRole {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<PolicyRule>,
+    #[serde(alias = "aggregation_rule", skip_serializing_if = "Option::is_none")]
     pub aggregation_rule: Option<AggregationRule>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AggregationRule {
+    #[serde(
+        alias = "cluster_role_selectors",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub cluster_role_selectors: Vec<LabelSelector>,
 }
 
 /// RoleBinding resource (namespaced).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct RoleBinding {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub subjects: Vec<Subject>,
+    #[serde(alias = "role_ref")]
     pub role_ref: RoleRef,
 }
 
 /// ClusterRoleBinding resource (cluster-scoped).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ClusterRoleBinding {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub subjects: Vec<Subject>,
+    #[serde(alias = "role_ref")]
     pub role_ref: RoleRef,
 }
 
 // ── Core v1 resources ─────────────────────────────────────────────────────────
 
 /// Service resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Service {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: ServiceSpec,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ServiceSpec {
+    #[serde(
+        rename = "type",
+        alias = "service_type",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub service_type: String,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub selector: HashMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<ServicePort>,
+    #[serde(
+        rename = "clusterIP",
+        alias = "cluster_ip",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cluster_ip: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ServicePort {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(deserialize_with = "wire::port")]
     pub port: u16,
+    #[serde(alias = "target_port", deserialize_with = "wire::port")]
     pub target_port: u16,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub protocol: String,
 }
 
 /// ConfigMap resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ConfigMap {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub data: HashMap<String, String>,
 }
 
 /// Secret resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Secret {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub data: HashMap<String, String>,
+    #[serde(
+        rename = "type",
+        alias = "secret_type",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub secret_type: String,
 }
 
 /// Namespace resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Namespace {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub status: NamespaceStatus,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct NamespaceStatus {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub phase: String,
 }
 
 /// ServiceAccount resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ServiceAccount {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<ObjectReference>,
+    #[serde(alias = "image_pull_secrets", skip_serializing_if = "Vec::is_empty")]
     pub image_pull_secrets: Vec<LocalObjectReference>,
+    #[serde(
+        alias = "automount_service_account_token",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub automount_service_account_token: Option<bool>,
 }
 
 /// Node resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Node {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: NodeSpec,
@@ -1017,26 +1540,48 @@ pub struct Node {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct NodeSpec {
+    #[serde(
+        rename = "podCIDR",
+        alias = "pod_cidr",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pod_cidr: Option<String>,
+    #[serde(
+        rename = "providerID",
+        alias = "provider_id",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub provider_id: Option<String>,
     pub unschedulable: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub taints: Vec<Taint>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Taint {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub effect: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct NodeStatus {
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub capacity: HashMap<String, String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub allocatable: HashMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub conditions: Vec<NodeCondition>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub addresses: Vec<NodeAddress>,
+    #[serde(alias = "node_info")]
     pub node_info: NodeSystemInfo,
 }
 
@@ -1052,91 +1597,163 @@ impl Default for NodeStatus {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct NodeCondition {
+    #[serde(
+        rename = "type",
+        alias = "condition_type",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub condition_type: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub status: String,
+    #[serde(alias = "last_transition_time", with = "wire::time")]
     pub last_transition_time: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct NodeAddress {
+    #[serde(
+        rename = "type",
+        alias = "address_type",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub address_type: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub address: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct NodeSystemInfo {
+    #[serde(
+        rename = "machineID",
+        alias = "machine_id",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub machine_id: String,
+    #[serde(alias = "kernel_version", skip_serializing_if = "String::is_empty")]
     pub kernel_version: String,
+    #[serde(alias = "os_image", skip_serializing_if = "String::is_empty")]
     pub os_image: String,
+    #[serde(
+        alias = "container_runtime_version",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub container_runtime_version: String,
+    #[serde(alias = "kubelet_version", skip_serializing_if = "String::is_empty")]
     pub kubelet_version: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub architecture: String,
+    #[serde(alias = "operating_system", skip_serializing_if = "String::is_empty")]
     pub operating_system: String,
 }
 
 /// Event resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct KubeEvent {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
+    #[serde(alias = "involved_object")]
     pub involved_object: ObjectReference,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub reason: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub message: String,
+    #[serde(
+        rename = "type",
+        alias = "event_type",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub event_type: String,
     pub count: u32,
+    #[serde(
+        alias = "first_timestamp",
+        skip_serializing_if = "Option::is_none",
+        with = "wire::optional_time"
+    )]
     pub first_timestamp: Option<DateTime<Utc>>,
+    #[serde(
+        alias = "last_timestamp",
+        skip_serializing_if = "Option::is_none",
+        with = "wire::optional_time"
+    )]
     pub last_timestamp: Option<DateTime<Utc>>,
     pub source: EventSource,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct EventSource {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub component: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
 }
 
 /// Endpoints resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Endpoints {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub subsets: Vec<EndpointSubset>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct EndpointSubset {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub addresses: Vec<EndpointAddress>,
+    #[serde(alias = "not_ready_addresses", skip_serializing_if = "Vec::is_empty")]
     pub not_ready_addresses: Vec<EndpointAddress>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<EndpointPort>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct EndpointAddress {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub ip: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
+    #[serde(alias = "target_ref", skip_serializing_if = "Option::is_none")]
     pub target_ref: Option<ObjectReference>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct EndpointPort {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(deserialize_with = "wire::port")]
     pub port: u16,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub protocol: String,
 }
 
 /// ResourceQuota resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ResourceQuota {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: ResourceQuotaSpec,
@@ -1144,58 +1761,86 @@ pub struct ResourceQuota {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ResourceQuotaSpec {
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub hard: HashMap<String, String>,
+    #[serde(alias = "scope_selector", skip_serializing_if = "Option::is_none")]
     pub scope_selector: Option<ScopeSelector>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ScopeSelector {
+    #[serde(alias = "match_expressions", skip_serializing_if = "Vec::is_empty")]
     pub match_expressions: Vec<ScopedResourceSelectorRequirement>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ScopedResourceSelectorRequirement {
+    #[serde(alias = "scope_name", skip_serializing_if = "String::is_empty")]
     pub scope_name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub operator: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ResourceQuotaStatus {
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub hard: HashMap<String, String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub used: HashMap<String, String>,
 }
 
 /// LimitRange resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct LimitRange {
+    #[serde(alias = "api_version", skip_serializing_if = "String::is_empty")]
     pub api_version: String,
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub kind: String,
     pub metadata: ObjectMeta,
     pub spec: LimitRangeSpec,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct LimitRangeSpec {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<LimitRangeItem>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct LimitRangeItem {
+    #[serde(
+        rename = "type",
+        alias = "limit_type",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub limit_type: String,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub max: HashMap<String, String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub min: HashMap<String, String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub default: HashMap<String, String>,
+    #[serde(alias = "default_request", skip_serializing_if = "HashMap::is_empty")]
     pub default_request: HashMap<String, String>,
 }
 
 // ── Generic resource wrapper ──────────────────────────────────────────────────
 
 /// All resource types as a single enum for the store.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind")]
+///
+/// Its JSON is the whole object in the form of Kubernetes, see the
+/// [module](self).
+#[derive(Debug, Clone)]
 pub enum Resource {
     // Core v1 — namespaced
     Pod(Pod),
@@ -1331,6 +1976,148 @@ impl Resource {
     }
     pub fn namespace(&self) -> &str {
         &self.metadata().namespace
+    }
+}
+
+/// Calls a macro with the name of every kind in [`Resource`].
+macro_rules! for_every_kind {
+    ($call:ident) => {
+        $call!(
+            Pod Service ConfigMap Secret ServiceAccount KubeEvent Endpoints ResourceQuota
+            LimitRange PersistentVolumeClaim Namespace Node PersistentVolume Deployment
+            StatefulSet DaemonSet ReplicaSet Job CronJob Ingress NetworkPolicy StorageClass Role
+            ClusterRole RoleBinding ClusterRoleBinding
+        )
+    };
+}
+
+impl Resource {
+    /// What the table of kinds says about this one.
+    pub fn api_kind(&self) -> &'static kinds::Kind {
+        kinds::by_kind(self.kind()).expect("`every_kind_is_in_the_table` holds")
+    }
+
+    /// The view on a whole object, which it carries along.
+    ///
+    /// Fails if `kind` is none of these, or if a value does not fit a type
+    /// here. An object that was decoded with the schema fits.
+    pub fn from_object(object: Arc<Value>) -> Result<Self, String> {
+        let kind = json::text(&object, &["kind"]);
+        let kind = kinds::by_kind(kind).ok_or_else(|| format!("there is no kind {kind:?}"))?;
+        let mut resource = Self::view(wire::without_nulls(&object), kind)?;
+        resource.metadata_mut().whole = Whole(Some(object));
+        Ok(resource)
+    }
+
+    fn view(object: Value, kind: &kinds::Kind) -> Result<Self, String> {
+        macro_rules! read {
+            ($($kind:ident)*) => {
+                match kind.stored {
+                    $(stringify!($kind) => {
+                        let mut read: $kind =
+                            serde_json::from_value(object).map_err(|e| e.to_string())?;
+                        read.kind = kind.kind.to_string();
+                        read.api_version = kind.api_version();
+                        Self::$kind(read)
+                    })*
+                    other => return Err(format!("there is no kind {other:?}")),
+                }
+            };
+        }
+        Ok(for_every_kind!(read))
+    }
+
+    /// The fields that the view has.
+    fn fields(&self) -> Value {
+        macro_rules! write {
+            ($($kind:ident)*) => {
+                match self {
+                    $(Self::$kind(one) => serde_json::to_value(one),)*
+                }
+            };
+        }
+        // A map with text for keys can always be written.
+        for_every_kind!(write).unwrap_or_default()
+    }
+
+    /// The whole object: the one this was read from with the changes that were
+    /// made since, or what the view has if it was made here.
+    pub fn to_object(&self) -> Arc<Value> {
+        let kind = self.api_kind();
+        let now = self.fields();
+        let whole = self.metadata().whole.0.as_ref();
+        let mut object = match whole {
+            Some(whole) => {
+                let before = Self::view(wire::without_nulls(whole), kind).map(|r| r.fields());
+                match before {
+                    Ok(before) if before == now => return whole.clone(),
+                    Ok(before) => wire::carry_over(whole, &before, &now),
+                    Err(_) => now,
+                }
+            }
+            None => now,
+        };
+        let fields = json::fields(&mut object);
+        fields.insert("kind".into(), kind.kind.into());
+        fields.insert("apiVersion".into(), kind.api_version().into());
+        if whole.is_none() {
+            let node = schema::root(kind.object);
+            decode::normalise(&mut object, &node);
+        }
+        Arc::new(object)
+    }
+
+    /// Reads an object of the kind `kind` from the JSON that a client sends:
+    /// like the routes, with the names the API has and no others.
+    pub(crate) fn from_body(body: &[u8], kind: &kinds::Kind) -> Result<Self, String> {
+        let (sent, _) = json::parse(body).map_err(|e| e.to_string())?;
+        if !sent.is_object() {
+            return Err("it is no object".into());
+        }
+        let node = schema::root(kind.object);
+        let mut object = decode::decode(sent, &node, &mut Vec::new())?;
+        json::fields(&mut object).insert("kind".into(), kind.kind.into());
+        decode::normalise(&mut object, &node);
+        defaults::set_defaults(&mut object, kind);
+        decode::normalise(&mut object, &node);
+        Self::from_object(Arc::new(object))
+    }
+
+    /// Reads the JSON of an object, in the form of Kubernetes or in the old
+    /// one of this program. A value that is stored is there, whatever a client
+    /// may send now, so one that Kubernetes would refuse stays as it is.
+    fn from_json(object: Value) -> Result<Self, String> {
+        let name = json::text(&object, &["kind"]);
+        let kind = kinds::by_kind(name).ok_or_else(|| format!("there is no kind {name:?}"))?;
+        let node = schema::root(kind.object);
+        let mut object = if object.get("api_version").is_some() {
+            let mut old = Self::view(wire::without_nulls(&object), kind)?;
+            if let Self::Secret(secret) = &mut old {
+                secret.data.values_mut().for_each(wire::make_base64);
+            }
+            Arc::unwrap_or_clone(old.to_object())
+        } else {
+            object
+        };
+        if let Ok(decoded) = decode::decode(object.clone(), &node, &mut Vec::new()) {
+            object = decoded;
+        }
+        decode::normalise(&mut object, &node);
+        defaults::set_defaults(&mut object, kind);
+        decode::normalise(&mut object, &node);
+        Self::from_object(Arc::new(object))
+    }
+}
+
+impl Serialize for Resource {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        self.to_object().serialize(to)
+    }
+}
+
+impl<'de> Deserialize<'de> for Resource {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        Self::from_json(Value::deserialize(from)?).map_err(serde::de::Error::custom)
     }
 }
 

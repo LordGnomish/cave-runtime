@@ -7,6 +7,23 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `cavectl apply -f`, `get`, `describe` and `delete` for the objects of
+  Kubernetes. `cavectl apiserver` has the same verbs.
+  - `apply` takes files, directories and the standard input, in YAML or JSON,
+    and lets the server apply them (server-side apply). A field that somebody
+    else has set to another value is a conflict, exit code 5;
+    `--force-conflicts` takes it over. `--dry-run` changes nothing.
+  - `get` shows the table the server makes, with `--wide` every column, and
+    `-l` selects by labels. An empty list is `No resources found` on standard
+    error. With `--format json` or `yaml` it is the whole object, as before.
+  - `delete -f` deletes what is in a manifest. `delete` waits until the objects
+    are gone, and `--no-wait` does not.
+  - After an object that is refused the others are still tried. The exit code
+    is the one of the last error.
+- `apiserver get`, `describe` and `delete` know network policies, storage
+  classes and the four kinds of access rules, and names like
+  `deployments.apps`.
+- `apiserver create-namespace` works; the server refused what it sent.
 - An error that the server answers in JSON with a `message`, as the etcd API
   does, is shown as that message.
 - Without `--token` or `CAVE_TOKEN` a server on the same computer gets the token
