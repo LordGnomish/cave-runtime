@@ -62,7 +62,8 @@ pub fn permissive(command: &Command) -> Command {
 pub struct Server {
     child: Child,
     readers: Vec<JoinHandle<()>>,
-    output: Arc<Mutex<String>>,
+    /// What it has written until now.
+    pub output: Arc<Mutex<String>>,
     /// The address in its log.
     pub address: SocketAddr,
 }

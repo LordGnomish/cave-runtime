@@ -1673,24 +1673,55 @@ mod apiserver_persist {
             assert_eq!(names(&restored), ["Namespace/after"]);
         }
 
-        /// The next snapshot takes its name, so the file would be gone.
+        /// There is no start with less than there was, and the file stays where
+        /// it is.
         #[tokio::test]
         async fn a_snapshot_that_cannot_be_read_is_kept() {
             let tmp = tempfile::TempDir::new().unwrap();
-            let dir = tmp.path().join("apiserver");
-            std::fs::create_dir_all(&dir).unwrap();
+            let file = tmp.path().join("apiserver/snapshot.json");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             let cut_off = &OLD_SNAPSHOT[..OLD_SNAPSHOT.len() / 2];
-            std::fs::write(dir.join("snapshot.json"), cut_off).unwrap();
-            let store = restore(tmp.path()).await.unwrap();
-            persist_snapshot(tmp.path(), &store).await.unwrap();
+            std::fs::write(&file, cut_off).unwrap();
+            let Err(error) = restore(tmp.path()).await else {
+                panic!("it starts")
+            };
+            let error = format!("{error:#}");
+            assert!(error.contains(file.to_str().unwrap()), "{error}");
+            assert_eq!(std::fs::read(&file).unwrap(), cut_off);
+        }
 
-            let kept: Vec<Vec<u8>> = std::fs::read_dir(&dir)
-                .unwrap()
-                .map(|file| file.unwrap().path())
-                .filter(|path| path.to_string_lossy().contains("unreadable"))
-                .map(|path| std::fs::read(path).unwrap())
-                .collect();
-            assert_eq!(kept, [cut_off]);
+        /// The power can go in the middle of a write.
+        #[tokio::test]
+        async fn a_part_of_a_record_hides_no_later_change() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            for name in ["first", "second", "third"] {
+                let store = Arc::into_inner(restore(tmp.path()).await.unwrap()).unwrap();
+                logged(tmp.path(), store, async |store| {
+                    store.create(ns_resource(name)).unwrap();
+                })
+                .await;
+                let log = tmp.path().join("apiserver/wal.log");
+                let mut log = std::fs::OpenOptions::new().append(true).open(log).unwrap();
+                std::io::Write::write_all(&mut log, &[40, 0, 0, 0, 0, 9]).unwrap();
+            }
+            let restored = restore(tmp.path()).await.unwrap();
+            let expected = ["Namespace/first", "Namespace/second", "Namespace/third"];
+            assert_eq!(names(&restored), expected);
+        }
+
+        /// The snapshot of every minute and the one at the end can fall together.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn two_snapshots_do_not_take_each_others_files() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let store = Arc::new(ResourceStore::new());
+            let mut all = tokio::task::JoinSet::new();
+            for _ in 0..64 {
+                let (dir, store) = (tmp.path().to_owned(), store.clone());
+                all.spawn(async move { persist_snapshot(&dir, &store).await });
+            }
+            while let Some(written) = all.join_next().await {
+                written.unwrap().unwrap();
+            }
         }
 
         // ── Files of the program from before the store gave versions ──────
