@@ -625,4 +625,34 @@ mod on_linux {
         }
         lock().finish(stream);
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A disk can stand still, and whoever writes to it with it. The end
+        /// of the container is written down without the last output.
+        #[test]
+        fn a_log_that_stands_still_is_not_waited_for() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = LogWriter::open(&dir.path().join("c.log"), &LogConfig::default());
+            let log = Arc::new(Mutex::new(log.unwrap()));
+            let (output, stdout, stderr) = Output::to(log.clone()).unwrap();
+            // Whoever wants to write waits from here on.
+            let still = log.lock().unwrap();
+            File::from(stdout).write_all(b"on its way\n").unwrap();
+            drop(stderr);
+            while output.progress.writing.load(Ordering::SeqCst) == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let (sender, finished) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let lost = output.finish_after(Duration::from_millis(20), 3);
+                sender.send(lost).ok();
+            });
+            let lost = finished.recv_timeout(Duration::from_secs(30));
+            assert_eq!(lost, Ok(11));
+            drop(still);
+        }
+    }
 }

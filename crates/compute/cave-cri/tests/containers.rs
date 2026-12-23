@@ -22,11 +22,13 @@ mod world;
 use cave_cri::error::CriError;
 use cave_cri::log_v2::Stream;
 use cave_cri::models::{
-    ContainerStatus, ContainerUpdate, Mount, MountType, NetworkMode, ResourceLimits,
+    Container, ContainerStatus, ContainerUpdate, Mount, MountType, NetworkMode, ResourceLimits,
     SecurityContext,
 };
 use cave_cri::runtime::ContainerEngine;
 use layer::Layer;
+use nix::sys::signal::{kill, Signal};
+use nix::unistd::Pid;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -1184,6 +1186,154 @@ async fn what_is_left_of_a_half_made_container_is_cleaned_up() {
     assert_eq!(world.mounts().len(), 1, "{:?}", world.mounts());
 }
 
+/// A field of `/proc/<pid>/stat` behind the name: the state is the first.
+fn stat_field(pid: u32, number: usize) -> String {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let fields = stat.rsplit(')').next().unwrap().split_whitespace();
+    fields.skip(number).next().unwrap().to_string()
+}
+
+/// The monitor of a container is the parent of its first process.
+fn monitor_of(pid: u32) -> Pid {
+    Pid::from_raw(stat_field(pid, 1).parse().unwrap())
+}
+
+/// A container that ends with the code 3 as soon as [`let_go`] says so.
+const WAITS: &str = "echo ready; until [ -e /tmp/go ]; do sleep 0.02; done; echo last; exit 3";
+
+/// Let a container with the script [`WAITS`] end, and wait until it has.
+async fn let_go(world: &World, id: Uuid) {
+    let pid = world.engine().state(id).await.unwrap().pid.unwrap();
+    let touched = world.engine().exec(id, &exec(&["touch", "/tmp/go"])).await;
+    assert_eq!(touched.unwrap().exit_code, 0);
+    let process = format!("/proc/{pid}");
+    while Path::new(&process).exists() && stat_field(pid, 0) != "Z" {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Wait until everything is known about a container that has ended.
+async fn whole_end(world: &World, id: Uuid) -> Container {
+    let begin = Instant::now();
+    loop {
+        let ended = world.engine().wait(id).await.unwrap();
+        if ended.message.is_none() || begin.elapsed() > LONG {
+            return ended;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// How a container ended is written down by its monitor. If that takes
+/// longer than usual, the container is shown without it, and all others are
+/// shown as well.
+#[tokio::test]
+async fn a_monitor_that_stands_still_holds_up_nobody_else() {
+    let name = "a_monitor_that_stands_still_holds_up_nobody_else";
+    let Some(world) = World::new(name).await else {
+        return;
+    };
+    let (engine, image) = (world.engine(), world.shell().await);
+    let id = world.start(world.request(WAITS), &image).await;
+    let other = world.start(world.request("exec sleep 1000"), &image).await;
+    world.until_line(id, "ready").await;
+    let monitor = monitor_of(engine.state(id).await.unwrap().pid.unwrap());
+
+    kill(monitor, Signal::SIGSTOP).unwrap();
+    let_go(&world, id).await;
+    let found = tokio::time::timeout(LONG / 2, engine.list()).await;
+    kill(monitor, Signal::SIGCONT).unwrap();
+
+    let found = found.expect("everybody waits for one").unwrap();
+    let [late, running] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!((late.id, running.id), (id, other));
+    assert_eq!(late.status, ContainerStatus::Stopped);
+    assert_eq!((late.exit_code, late.pid), (None, None));
+    assert!(
+        late.message.as_ref().unwrap().contains("not yet"),
+        "{late:?}"
+    );
+    assert_eq!(running.status, ContainerStatus::Running);
+
+    let ended = whole_end(&world, id).await;
+    assert_eq!((ended.exit_code, ended.message), (Some(3), None));
+}
+
+/// The log of a container can be on a disk of its own, and that can stand
+/// still, like that of a server that is gone. The end of the container is
+/// known all the same.
+#[tokio::test]
+async fn a_log_that_stands_still_does_not_hide_the_end() {
+    /// Run a line of shell. Returns whether it worked.
+    fn shell(line: String) -> bool {
+        let call = std::process::Command::new("sh")
+            .args(["-c", &line])
+            .output();
+        call.unwrap().status.success()
+    }
+    /// A disk in a file, which stands still or not.
+    struct Disk(PathBuf);
+    impl Disk {
+        fn new(dir: &Path) -> Option<Self> {
+            let (image, disk) = (dir.join("image"), dir.join("disk"));
+            let (image, name) = (image.display(), disk.display());
+            shell(format!(
+                "command -v fsfreeze && truncate -s 32M {image} && mkfs.ext4 -q {image} \
+                 && mkdir {name} && mount -o loop {image} {name}"
+            ))
+            .then(|| Self(disk))
+        }
+        fn stands_still(&self, still: bool) -> bool {
+            let option = if still { "--freeze" } else { "--unfreeze" };
+            shell(format!("fsfreeze {option} {}", self.0.display()))
+        }
+    }
+    impl Drop for Disk {
+        fn drop(&mut self) {
+            self.stands_still(false);
+            assert!(shell(format!("umount {}", self.0.display())) || std::thread::panicking());
+        }
+    }
+
+    let name = "a_log_that_stands_still_does_not_hide_the_end";
+    let Some(world) = World::new(name).await else {
+        return;
+    };
+    let Some(disk) = Disk::new(&world.dir) else {
+        needs::left_out(
+            name,
+            "it needs a disk in a file that can be made to stand still",
+        );
+        return;
+    };
+    let (engine, image) = (world.engine(), world.shell().await);
+    let mut request = world.request(WAITS);
+    request.log_path = Some(disk.0.join("c.log"));
+    let id = world.start(request, &image).await;
+    world.until_line(id, "ready").await;
+
+    assert!(disk.stands_still(true));
+    let_go(&world, id).await;
+    let found = tokio::time::timeout(LONG / 2, engine.list()).await;
+    assert!(disk.stands_still(false));
+
+    let found = found.expect("everybody waits for one disk").unwrap();
+    let late = &found[0];
+    assert_eq!(late.status, ContainerStatus::Stopped);
+    assert_eq!((late.exit_code, late.signal), (Some(3), None));
+    assert!(
+        late.finished_at.is_some() && late.message.is_some(),
+        "{late:?}"
+    );
+
+    let ended = whole_end(&world, id).await;
+    assert_eq!((ended.exit_code, ended.message), (Some(3), None));
+    assert_eq!(world.lines(id, Stream::Stdout).await, ["ready", "last"]);
+    engine.remove(id, false).await.unwrap();
+}
+
 /// Without its monitor a container goes on, but nobody sees how it ends.
 /// That is said and not guessed.
 #[tokio::test]
@@ -1194,13 +1344,8 @@ async fn an_end_that_nobody_saw_is_said_to_be_unknown() {
     let engine = world.engine();
     let image = world.shell().await;
     let id = world.start(world.request("exec sleep 1000"), &image).await;
-    let monitor = nix::unistd::Pid::from_raw({
-        let state = engine.state(id).await.unwrap();
-        let stat = std::fs::read_to_string(format!("/proc/{}/stat", state.pid.unwrap())).unwrap();
-        let fields = stat.rsplit(')').next().unwrap();
-        fields.split_whitespace().nth(1).unwrap().parse().unwrap()
-    });
-    nix::sys::signal::kill(monitor, nix::sys::signal::Signal::SIGKILL).unwrap();
+    let monitor = monitor_of(engine.state(id).await.unwrap().pid.unwrap());
+    kill(monitor, Signal::SIGKILL).unwrap();
     while Path::new(&format!("/proc/{monitor}/exe")).exists() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }

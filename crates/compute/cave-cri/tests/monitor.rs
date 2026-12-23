@@ -436,6 +436,22 @@ fn a_process_that_stays_behind_is_not_waited_for() {
     kill(Pid::from_raw(left), Signal::SIGKILL).unwrap();
 }
 
+/// How a container ended is known before its output is complete.
+#[test]
+fn the_end_is_known_before_the_output_is_complete() {
+    let mut scene = Scene::new("sleep 60 & echo $! ; exit 6");
+    scene.create();
+    scene.start();
+    let first: ExitRecord = scene.wait_for(files::ENDED);
+    // Somebody may still write something.
+    assert!(!scene.has(files::EXIT));
+    let record = scene.end();
+    assert_eq!(first, record);
+    assert_eq!((record.exit_code, record.lost_log_bytes), (Some(6), 0));
+    let left: i32 = scene.lines(Stream::Stdout)[0].parse().unwrap();
+    kill(Pid::from_raw(left), Signal::SIGKILL).unwrap();
+}
+
 /// The record has its place on the disk from the beginning, so it can be
 /// written when nothing else can.
 #[test]
