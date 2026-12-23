@@ -65,17 +65,26 @@ impl Tools {
 
     /// Asks `ip` something; the answer is JSON.
     pub(crate) fn ask_ip(&self, args: &[&str]) -> Result<Vec<serde_json::Value>> {
+        self.ask(&self.ip, args)
+    }
+
+    fn ask(&self, program: &Path, args: &[&str]) -> Result<Vec<serde_json::Value>> {
         let args: Vec<&str> = std::iter::once("-json")
             .chain(args.iter().copied())
             .collect();
-        let text = self.run(&self.ip, &args)?;
+        let text = self.run(program, &args)?;
         if text.trim().is_empty() {
             return Ok(Vec::new());
         }
         serde_json::from_str(&text).map_err(|e| NetworkError::Program {
-            command: describe(&self.ip, &args),
+            command: describe(program, &args),
             message: format!("the answer is not JSON ({e}); is this iproute2?"),
         })
+    }
+
+    /// Asks `bridge` something; the answer is JSON.
+    pub(crate) fn ask_bridge(&self, args: &[&str]) -> Result<Vec<serde_json::Value>> {
+        self.ask(self.bridge_program()?, args)
     }
 
     pub(crate) fn ip(&self, script: &str) -> Result<()> {

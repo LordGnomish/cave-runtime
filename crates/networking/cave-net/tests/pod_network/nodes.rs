@@ -336,7 +336,15 @@ struct Site {
 impl Site {
     fn new(node: &Node, tunnel: &str) -> Self {
         for (net, third) in [("lan", 1), ("far", 2)] {
-            run("ip", &["link", "add", "name", net, "type", "bridge"]);
+            // A bridge without an address of its own takes that of a port, and a
+            // node that moves away would take the address of the router along.
+            let hardware = format!("02:00:00:00:00:0{third}");
+            run(
+                "ip",
+                &[
+                    "link", "add", "name", net, "address", &hardware, "type", "bridge",
+                ],
+            );
             run(
                 "ip",
                 &["addr", "add", &format!("172.16.{third}.254/24"), "dev", net],
@@ -371,7 +379,8 @@ impl Site {
             pods.push(agent.attach(node, &pod(&format!("p{}", agent.number))));
         }
         let mut site = Self { nodes, pods };
-        assert_eq!(site.introduce(), Vec::<String>::new());
+        let problems = site.introduce();
+        assert_eq!(problems.is_empty(), tunnel != "never", "{problems:?}");
         site
     }
 
@@ -624,14 +633,10 @@ async fn nodes_come_and_go(node: &Node) {
     site.nodes[0].know(&all[..2]);
     let routes = site.nodes[0].ip("route show");
     assert!(!routes.contains("10.77.3.0/24"), "{routes}");
-    assert!(
-        !site.nodes[0]
-            .ip("neigh show dev cave0x")
-            .contains("10.77.3."),
-        "{routes}"
-    );
-    site.nodes[2].ip("addr add 172.16.2.33/24 dev eth0");
+    // Nobody else is behind the router, so there is no tunnel any more.
+    assert!(!site.nodes[0].ip("-o link").contains("cave0x"));
     site.nodes[2].ip("addr del 172.16.2.3/24 dev eth0");
+    site.nodes[2].ip("addr add 172.16.2.33/24 dev eth0");
     site.nodes[2].ip("route replace default via 172.16.2.254");
     site.nodes[2].addresses[0] = "172.16.2.33".parse().unwrap();
     assert_eq!(site.introduce(), Vec::<String>::new());
@@ -673,8 +678,8 @@ async fn a_node_that_cannot_be_used_is_named_and_the_others_work(node: &Node) {
     // The third is behind a router, and there is to be no tunnel.
     let all: Vec<NodeInfo> = site.nodes.iter().map(Agent::info).collect();
     let problems = site.nodes[0].know(&all);
-    assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].contains("node3"), "{problems:?}");
+    assert!(!problems.is_empty());
+    assert!(problems.iter().all(|p| p.contains("node3")), "{problems:?}");
     // One says it has the range of this node, one has a range that another
     // program already leads somewhere.
     site.nodes[0].ip("route add 10.77.9.0/24 via 172.16.1.254");

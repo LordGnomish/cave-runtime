@@ -20,6 +20,7 @@ mod error;
 mod ledger;
 mod netns;
 mod node;
+mod nodes;
 mod policy;
 mod range;
 mod rules;
@@ -34,6 +35,7 @@ mod policy_tests;
 pub use config::NodeNetworkConfig;
 pub use error::{NetworkError, Result};
 pub use node::NodeNetwork;
+pub use nodes::{ClusterNodes, NodeInfo, NodeSource, Tunnel};
 pub use policy::{
     ClusterState, Connection, ContainerPort, EgressRule, IngressRule, IpBlock, LabelExpression,
     LabelSelector, NamespaceInfo, NetworkPolicy, NetworkPolicyPeer, NetworkPolicyPort,

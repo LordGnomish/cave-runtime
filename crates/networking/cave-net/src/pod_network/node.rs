@@ -8,6 +8,7 @@ use super::config::NodeNetworkConfig;
 use super::error::{NetworkError, Result};
 use super::ledger::{read_whole, write_whole, Entry, Ledger};
 use super::netns::NetNs;
+use super::nodes::{ClusterNodes, NodeSource, Others, Plan};
 use super::policy::{
     ClusterState, Compiled, Connection, LocalPod, Packet, PodRef, PolicySource, Verdict,
 };
@@ -44,6 +45,9 @@ struct Inner {
     notes: Vec<String>,
     busy: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     policies: Mutex<Policies>,
+    nodes: Mutex<Nodes>,
+    /// Held while the way to other nodes is made, which can take long.
+    connecting: Mutex<()>,
     rules: Mutex<Loaded>,
     /// Calls hold it for reading; `remove` waits for them and sets it.
     removed: RwLock<bool>,
@@ -59,16 +63,27 @@ struct Policies {
     revision: u64,
 }
 
+/// The nodes somebody told us of, kept in a file for the same reason.
+#[derive(Debug, Default)]
+struct Nodes {
+    path: PathBuf,
+    cluster: ClusterNodes,
+    others: Arc<Others>,
+    revision: u64,
+}
+
 /// What the loaded rules were made from.
 #[derive(Debug, Default)]
 struct Loaded {
     ledger: u64,
     policies: u64,
+    nodes: u64,
     text: String,
     compiled: Arc<Compiled>,
 }
 
 const POLICIES_FILE: &str = "policies.json";
+const NODES_FILE: &str = "nodes.json";
 
 impl NodeNetwork {
     /// Starts the network of this node. `running` are the container ids of
@@ -124,7 +139,7 @@ impl NodeNetwork {
     /// example after a firewall has flushed every table. It changes nothing
     /// that is right.
     pub async fn repair(&self) -> Result<()> {
-        self.call(|inner| inner.ensure_node()).await
+        self.call(|inner| inner.ensure_node().map(drop)).await
     }
 
     /// Keeps the network policies of this state of the cluster from now on, in
@@ -157,6 +172,46 @@ impl NodeNetwork {
             }
         }
         Ok(())
+    }
+
+    /// Makes the way to the pods of the other nodes, and takes away that to
+    /// nodes that are gone. The answer names nodes that cannot be reached, and
+    /// why; the others are.
+    pub async fn apply_nodes(&self, nodes: ClusterNodes) -> Result<Vec<String>> {
+        self.call(move |inner| inner.apply_nodes(nodes)).await
+    }
+
+    /// Applies the nodes each time a source tells them, until it ends or the
+    /// network is removed. What fails is tried again each minute, for a
+    /// network of the node may come up later.
+    pub async fn follow_nodes(&self, mut source: impl NodeSource) -> Result<()> {
+        const LATER: std::time::Duration = std::time::Duration::from_secs(60);
+        let mut last = None;
+        loop {
+            let mut next = std::pin::pin!(source.next());
+            let told = loop {
+                tokio::select! {
+                    told = &mut next => break told,
+                    () = tokio::time::sleep(LATER), if last.is_some() => {
+                        last = self.try_nodes(last.take()).await?;
+                    }
+                }
+            };
+            let Some(nodes) = told else { return Ok(()) };
+            last = self.try_nodes(Some(nodes)).await?;
+        }
+    }
+
+    /// Gives the nodes back when there is something to try again.
+    async fn try_nodes(&self, nodes: Option<ClusterNodes>) -> Result<Option<ClusterNodes>> {
+        let Some(nodes) = nodes else { return Ok(None) };
+        match self.apply_nodes(nodes.clone()).await {
+            Ok(problems) if problems.is_empty() => return Ok(None),
+            Ok(problems) => problems.iter().for_each(|p| tracing::warn!("{p}")),
+            Err(NetworkError::Removed) => return Err(NetworkError::Removed),
+            Err(error) => tracing::error!(%error, "the way to other nodes was not made"),
+        }
+        Ok(Some(nodes))
     }
 
     /// Whether the loaded rules let a pod begin this connection.
@@ -227,6 +282,13 @@ impl Inner {
             path,
             revision: 1,
         };
+        let path = config.data_dir.join(NODES_FILE);
+        let nodes = Nodes {
+            cluster: read_whole(&path)?.unwrap_or_default(),
+            path,
+            others: Arc::default(),
+            revision: 1,
+        };
         let mut inner = Self {
             ledger,
             tools,
@@ -236,19 +298,24 @@ impl Inner {
                 mtu: config.mtu,
                 masquerade: config.masquerade,
                 no_masquerade_to: config.no_masquerade_to.clone(),
+                tunnel: config.tunnel,
+                tunnel_port: config.tunnel_port,
             },
             cni,
             network: found.network,
             notes: found.skipped.iter().map(|e| e.to_string()).collect(),
             busy: Mutex::default(),
             policies: Mutex::new(policies),
+            nodes: Mutex::new(nodes),
+            connecting: Mutex::default(),
             rules: Mutex::default(),
             removed: RwLock::new(false),
         };
         let notes = inner.remove_what_does_not_run(running)?;
         inner.notes.extend(notes);
         inner.check_ranges_of_entries()?;
-        inner.ensure_node()?;
+        let notes = inner.ensure_node()?;
+        inner.notes.extend(notes);
         for warning in inner.warnings() {
             tracing::warn!("{warning}");
         }
@@ -521,31 +588,80 @@ impl Inner {
         self.network.is_none() || !self.on_bridge().is_empty()
     }
 
-    fn ensure_node(&self) -> Result<()> {
+    /// The answer is what is wrong with the way to other nodes.
+    fn ensure_node(&self) -> Result<Vec<String>> {
         if !self.needs_bridge() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         self.bridge.ensure(&self.tools)?;
         *lock(&self.rules) = Loaded::default();
-        self.load_rules()
+        // Without this the pods of this node would still reach each other, so
+        // it is no reason not to start.
+        self.connect_nodes(None).or_else(|error| {
+            self.load_rules()?;
+            Ok(vec![format!(
+                "the way to other nodes was not made: {error}"
+            )])
+        })
     }
 
-    /// Loads the rules for the pods and policies as they are now, unless
-    /// another call has just done it: of many calls at the same time a few
-    /// load for all.
+    fn apply_nodes(&self, cluster: ClusterNodes) -> Result<Vec<String>> {
+        if !self.needs_bridge() {
+            return Ok(vec!["the pods on this node have their network from CNI plugins, and those make the way to other nodes".into()]);
+        }
+        self.connect_nodes(Some(cluster))
+    }
+
+    /// First the rules, then the way: nothing comes through the tunnel before
+    /// it is known who may use it. Without new nodes the last ones count.
+    fn connect_nodes(&self, told: Option<ClusterNodes>) -> Result<Vec<String>> {
+        let _turn = lock(&self.connecting);
+        let cluster = {
+            let mut nodes = lock(&self.nodes);
+            if let Some(cluster) = told.filter(|c| *c != nodes.cluster) {
+                write_whole(&nodes.path, &cluster).map_err(NetworkError::io(format!(
+                    "write the nodes to {}",
+                    nodes.path.display()
+                )))?;
+                nodes.cluster = cluster;
+            }
+            nodes.cluster.clone()
+        };
+        let mut plan = Plan::new(&self.tools, &self.bridge, &cluster)?;
+        {
+            let mut nodes = lock(&self.nodes);
+            nodes.others = Arc::new(plan.others(&self.bridge));
+            nodes.revision += 1;
+        }
+        self.load_rules()?;
+        plan.carry_out(&self.tools, &self.bridge)?;
+        Ok(plan.problems)
+    }
+
+    /// Loads the rules for the pods, policies and nodes as they are now,
+    /// unless another call has just done it: of many calls at the same time a
+    /// few load for all.
     fn load_rules(&self) -> Result<()> {
+        let nodes = lock(&self.nodes);
+        self.load_rules_for(&nodes)
+    }
+
+    fn load_rules_for(&self, nodes: &Nodes) -> Result<()> {
         let needed = (self.ledger.revision(), lock(&self.policies).revision);
         let mut loaded = lock(&self.rules);
-        if loaded.ledger >= needed.0 && loaded.policies >= needed.1 {
+        if loaded.ledger >= needed.0
+            && loaded.policies >= needed.1
+            && loaded.nodes >= nodes.revision
+        {
             return Ok(());
         }
-        let next = self.rules_now();
+        let next = self.rules_now(nodes);
         self.tools.nft(&next.text)?;
         *loaded = next;
         Ok(())
     }
 
-    fn rules_now(&self) -> Loaded {
+    fn rules_now(&self, nodes: &Nodes) -> Loaded {
         let (ledger, entries) = self.ledger.snapshot();
         let (policies, state) = {
             let policies = lock(&self.policies);
@@ -569,7 +685,8 @@ impl Inner {
         Loaded {
             ledger,
             policies,
-            text: self.bridge.rules(&attachments, &compiled),
+            nodes: nodes.revision,
+            text: self.bridge.rules(&attachments, &compiled, &nodes.others),
             compiled: Arc::new(compiled),
         }
     }
@@ -587,9 +704,10 @@ impl Inner {
             }
             policies.revision
         };
+        let nodes = lock(&self.nodes);
         let mut loaded = lock(&self.rules);
         if self.needs_bridge() && loaded.policies < revision {
-            let next = self.rules_now();
+            let next = self.rules_now(&nodes);
             // Most of what happens in a cluster changes nothing on a node.
             if next.text != loaded.text {
                 self.tools.nft(&next.text)?;

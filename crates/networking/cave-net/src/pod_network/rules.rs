@@ -6,6 +6,7 @@
 //! frames of the bridge. They are always loaded whole and in one step, so
 //! what is loaded never depends on what was there before.
 
+use super::nodes::Others;
 use super::policy::Compiled;
 use super::range::Range;
 use super::types::{Attachment, AttachmentState};
@@ -18,6 +19,7 @@ pub(crate) struct RuleSettings<'a> {
     pub(crate) ranges: &'a [Range],
     pub(crate) masquerade: bool,
     pub(crate) no_masquerade_to: &'a [IpNet],
+    pub(crate) others: &'a Others,
 }
 
 pub(crate) fn table_name(bridge: &str) -> String {
@@ -62,7 +64,10 @@ pub(crate) fn hardware_address(ips: &[IpAddr]) -> String {
 
 /// The link-local address the kernel makes from a hardware address.
 fn link_local(ips: &[IpAddr]) -> Ipv6Addr {
-    let mac = hardware_address(ips);
+    link_local_of(&hardware_address(ips))
+}
+
+pub(crate) fn link_local_of(mac: &str) -> Ipv6Addr {
     let mut octets = mac
         .split(':')
         .map(|part| u8::from_str_radix(part, 16).unwrap_or(0));
@@ -165,7 +170,8 @@ fn routed(
         if !settings.masquerade {
             continue;
         }
-        for net in settings.no_masquerade_to {
+        let others = &settings.others.ranges;
+        for net in settings.no_masquerade_to.iter().chain(others) {
             if net.addr().is_ipv4() == range.is_ipv4() {
                 let _ = writeln!(text, "		{family} saddr {range} {family} daddr {net} return");
             }
@@ -176,6 +182,7 @@ fn routed(
         );
     }
     text.push_str("	}\n");
+    strangers(text, settings);
     policies.write(text, bridge);
     // Every packet between pods leaves by the interface it came in by, and the
     // kernel would tell the sender to go there directly.
@@ -189,6 +196,50 @@ fn routed(
 }}
 "
     );
+}
+
+/// Packets that say they come from a pod and come from somewhere else.
+fn strangers(text: &mut String, settings: &RuleSettings<'_>) {
+    let bridge = settings.bridge;
+    text.push_str(
+        "	chain strangers {\n		type filter hook prerouting priority -300; policy accept;\n",
+    );
+    for range in settings.ranges {
+        let family = family(range.is_ipv4());
+        let _ = writeln!(
+            text,
+            "		iifname != {{ \"{bridge}\", \"lo\" }} {family} saddr {range} drop"
+        );
+    }
+    if let Some(tunnel) = &settings.others.tunnel {
+        let port = tunnel.port;
+        for (family, ipv4) in [("ip", true), ("ip6", false)] {
+            let nodes: Vec<String> = tunnel
+                .nodes
+                .iter()
+                .filter(|n| n.is_ipv4() == ipv4)
+                .map(|n| n.to_string())
+                .collect();
+            if !nodes.is_empty() {
+                let nodes = nodes.join(", ");
+                let _ = writeln!(
+                    text,
+                    "		udp dport {port} {family} saddr {{ {nodes} }} accept"
+                );
+            }
+        }
+        let _ = writeln!(text, "		udp dport {port} fib daddr type local drop");
+        for range in &tunnel.ranges {
+            let family = family(range.addr().is_ipv4());
+            let _ = writeln!(
+                text,
+                "		iifname \"{}\" {family} saddr {range} accept",
+                tunnel.device
+            );
+        }
+        let _ = writeln!(text, "		iifname \"{}\" drop", tunnel.device);
+    }
+    text.push_str("	}\n");
 }
 
 fn port_rules(text: &mut String, attachment: &Attachment, ip: IpAddr) {
@@ -303,6 +354,7 @@ mod tests {
             ranges: &ranges,
             masquerade: true,
             no_masquerade_to,
+            others: &Others::default(),
         };
         load(&settings, attachments, &Compiled::default())
     }

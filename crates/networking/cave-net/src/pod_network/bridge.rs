@@ -15,6 +15,7 @@
 
 use super::error::{NetworkError, Result};
 use super::netns::NetNs;
+use super::nodes::{self, Others, Tunnel};
 use super::policy::Compiled;
 use super::range::Range;
 use super::rules::{self, RuleSettings};
@@ -26,7 +27,7 @@ use std::net::IpAddr;
 use std::path::Path;
 
 /// The mark on the bridge that says it is ours.
-const ALIAS: &str = "cave-net";
+pub(crate) const ALIAS: &str = "cave-net";
 /// Without a way out of the node there is nothing to take the MTU from.
 const USUAL_MTU: u32 = 1500;
 
@@ -37,6 +38,8 @@ pub(crate) struct Bridge {
     pub(crate) mtu: Option<u32>,
     pub(crate) masquerade: bool,
     pub(crate) no_masquerade_to: Vec<IpNet>,
+    pub(crate) tunnel: Tunnel,
+    pub(crate) tunnel_port: u16,
 }
 
 impl Bridge {
@@ -158,7 +161,8 @@ impl Bridge {
         for route in &routes {
             let destination = text(route, "dst");
             let device = text(route, "dev");
-            if device == self.name {
+            // Routes to other nodes are ours, and brought up to date later.
+            if device == self.name || nodes::is_ours(route) {
                 continue;
             }
             let net = destination.parse::<IpNet>().ok().or_else(|| {
@@ -179,7 +183,7 @@ impl Bridge {
         Ok(())
     }
 
-    fn mtu(&self, tools: &Tools) -> Result<u32> {
+    pub(crate) fn mtu(&self, tools: &Tools) -> Result<u32> {
         if let Some(mtu) = self.mtu {
             return Ok(mtu);
         }
@@ -354,12 +358,18 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn rules(&self, attachments: &[Attachment], policies: &Compiled) -> String {
+    pub(crate) fn rules(
+        &self,
+        attachments: &[Attachment],
+        policies: &Compiled,
+        others: &Others,
+    ) -> String {
         let settings = RuleSettings {
             bridge: &self.name,
             ranges: &self.ranges,
             masquerade: self.masquerade,
             no_masquerade_to: &self.no_masquerade_to,
+            others,
         };
         rules::load(&settings, attachments, policies)
     }
@@ -412,6 +422,7 @@ impl Bridge {
     }
 
     pub(crate) fn remove(&self, tools: &Tools) -> Result<()> {
+        nodes::remove(tools, self)?;
         let links = tools.ask_ip(&["link", "show"])?;
         let ours = |l: &Value| text(l, "ifname") == self.name && text(l, "ifalias") == ALIAS;
         if links.iter().any(ours) {
@@ -461,7 +472,7 @@ fn conntrack_family(ip: IpAddr) -> &'static str {
     }
 }
 
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
@@ -490,7 +501,7 @@ pub(crate) fn addresses(links: &[Value]) -> Vec<IpNet> {
 /// Before an interface is up: its addresses come from us and from no router.
 /// Nobody else on the bridge can have them, so they need no second of asking
 /// around, in which the kernel could not look for a neighbour.
-fn prepare_for_ipv6(interface: &str) -> Result<()> {
+pub(crate) fn prepare_for_ipv6(interface: &str) -> Result<()> {
     set_sysctl(&format!("ipv6/conf/{interface}/disable_ipv6"), "0")?;
     set_sysctl(&format!("ipv6/conf/{interface}/accept_ra"), "0")?;
     set_sysctl(&format!("ipv6/conf/{interface}/accept_dad"), "0")
