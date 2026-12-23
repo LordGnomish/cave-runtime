@@ -10,6 +10,8 @@
 //!    `cave_upstream::TRACKED_PROJECTS` table with parity progress bars,
 //!    ADR refs, status badges. Replaces the JS-driven `/upstream` page;
 //!    persona-gated to `PlatformAdmin` (cross-tenant control-plane data).
+//!    Below it, for the same persona, the parity manifests that cannot be
+//!    read or parsed, when there are any.
 //! 2. **Legacy seeded list** — the per-tenant `UpstreamProject`
 //!    fixtures that pre-date the watch daemon. Still rendered so
 //!    existing tests + dashboard semantics don't change.
@@ -23,8 +25,8 @@ use crate::admin::permission::{Permission, Persona, RequestCtx};
 use crate::admin::render::{escape, page_shell_full, table, table_html as render_table_html};
 use crate::admin::state::{AdminState, UpstreamProject, scope};
 use crate::admin::types::Cite;
-use cave_kernel::parity::DiscoveredReport;
 use cave_kernel::parity::types::ParityReport;
+use cave_kernel::parity::{ManifestProblem, scan_workspace};
 use cave_upstream::projects::TrackedProject;
 use cave_upstream::{TRACKED_PROJECTS, adr_links};
 use cave_upstream_watchd::auto_port::{AutoPortStatus, DispatchedRecord};
@@ -224,8 +226,10 @@ pub struct TrackerRow {
     pub adr_refs: Vec<String>,
     /// 0.0 – 1.0 from the manifest's [parity] fill_ratio (preferred)
     /// or the kernel heuristic. `-1.0` when no manifest report exists
-    /// (rendered as "—").
+    /// (rendered as text).
     pub parity_overall: f32,
+    /// There is a manifest, but it cannot be read or parsed.
+    pub manifest_unusable: bool,
     /// `"synced"` / `"behind"` / `"pending"` derived from
     /// `parity_overall` thresholds (same buckets as `/api/upstream/tracker`).
     pub parity_status: String,
@@ -241,18 +245,34 @@ fn parity_status_label(overall: f32) -> &'static str {
     }
 }
 
+/// What the parity manifests of a workspace say.
+#[derive(Debug, Clone, Default)]
+pub struct ParityIndex {
+    /// Keyed by both crate-dir name AND the manifest's bare module name (so
+    /// lookups by either spelling succeed).
+    pub reports: HashMap<String, ParityReport>,
+    /// The manifests that give no report, and why.
+    pub problems: Vec<ManifestProblem>,
+}
+
+impl ParityIndex {
+    fn manifest_unusable(&self, crate_name: &str) -> bool {
+        self.problems
+            .iter()
+            .filter_map(|p| p.path.parent()?.file_name())
+            .any(|dir| dir == crate_name)
+    }
+}
+
 /// Build tracker rows from in-memory TRACKED_PROJECTS + a pre-computed
 /// parity index. Pure function — easy to unit test. The caller is
 /// responsible for the parity index (which is built off the filesystem
 /// once per request).
-pub fn build_tracker_rows(
-    projects: &[TrackedProject],
-    parity_by_crate: &HashMap<String, ParityReport>,
-) -> Vec<TrackerRow> {
+pub fn build_tracker_rows(projects: &[TrackedProject], index: &ParityIndex) -> Vec<TrackerRow> {
     projects
         .iter()
         .map(|p| {
-            let parity = parity_by_crate.get(p.cave_module);
+            let parity = index.reports.get(p.cave_module);
             let (overall, status) = match parity {
                 Some(r) => (r.overall, parity_status_label(r.overall).to_string()),
                 None => (-1.0, "pending".to_string()),
@@ -267,28 +287,59 @@ pub fn build_tracker_rows(
                     .map(|s| s.to_string())
                     .collect(),
                 parity_overall: overall,
+                manifest_unusable: parity.is_none() && index.manifest_unusable(p.cave_module),
                 parity_status: status,
             }
         })
         .collect()
 }
 
-/// Discover every parity manifest under `workspace_root` and return
-/// the report keyed by both crate-dir name AND the manifest's bare
-/// module name (so lookups by either spelling succeed). Pure I/O —
+/// Discover every parity manifest under `workspace_root`. Pure I/O —
 /// callers should run this on a blocking thread for non-trivial trees.
-pub fn build_parity_index_at(workspace_root: &Path) -> HashMap<String, ParityReport> {
-    let reports: Vec<DiscoveredReport> = cave_kernel::parity::discover_workspace(workspace_root);
-    let mut idx = HashMap::new();
-    for d in reports {
+pub fn build_parity_index_at(workspace_root: &Path) -> ParityIndex {
+    let found = scan_workspace(workspace_root);
+    let mut reports = HashMap::new();
+    for d in found.reports {
         if let Some(crate_dir) = d.manifest_path.parent() {
             if let Some(name) = crate_dir.file_name().and_then(|s| s.to_str()) {
-                idx.insert(name.to_string(), d.report.clone());
+                reports.insert(name.to_string(), d.report.clone());
             }
         }
-        idx.entry(d.report.module.clone()).or_insert(d.report);
+        reports.entry(d.report.module.clone()).or_insert(d.report);
     }
-    idx
+    ParityIndex {
+        reports,
+        problems: found.problems,
+    }
+}
+
+/// The manifests that give no report, with the reason. A crate with one of
+/// them has no ratio in the tracker, and one that is not tracked would be
+/// missing without a trace. Persona-gated like the tracker; an empty string
+/// when there is nothing to say.
+pub fn render_manifest_problems(
+    ctx: &RequestCtx,
+    workspace_root: &Path,
+    problems: &[ManifestProblem],
+) -> String {
+    if !ctx.persona.is_platform() || problems.is_empty() {
+        return String::new();
+    }
+    let rows: Vec<Vec<String>> = problems
+        .iter()
+        .map(|p| {
+            let path = p.path.strip_prefix(workspace_root).unwrap_or(&p.path);
+            vec![path.display().to_string(), p.reason.clone()]
+        })
+        .collect();
+    format!(
+        r#"<section class="mb-6 p-3 rounded border-2 border-amber-400 bg-amber-50 text-amber-900">
+  <h2 class="text-lg font-semibold mb-2">Parity manifests that give no report ({n})</h2>
+  {tbl}
+</section>"#,
+        n = rows.len(),
+        tbl = table(&["manifest", "reason"], &rows),
+    )
 }
 
 fn status_cell_class(status: &str) -> &'static str {
@@ -319,7 +370,9 @@ pub fn render_tracker_section(ctx: &RequestCtx, rows: &[TrackerRow]) -> String {
     let body_rows: String = rows
         .iter()
         .map(|r| {
-            let pct_text = if r.parity_overall < 0.0 {
+            let pct_text = if r.manifest_unusable {
+                r#"<span class="text-amber-700">unusable manifest</span>"#.to_string()
+            } else if r.parity_overall < 0.0 {
                 r#"<span class="text-gray-400">no manifest</span>"#.to_string()
             } else {
                 format!("{}%", (r.parity_overall * 100.0).round() as i32)
@@ -421,6 +474,7 @@ pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, UpstreamVi
         let parity_index = build_parity_index_at(&workspace);
         let rows = build_tracker_rows(TRACKED_PROJECTS, &parity_index);
         render_tracker_section(ctx, &rows)
+            + &render_manifest_problems(ctx, &workspace, &parity_index.problems)
     } else {
         String::new()
     };
@@ -703,8 +757,9 @@ mod tests {
                 phase: 1,
             },
         ];
-        let mut idx: HashMap<String, ParityReport> = HashMap::new();
-        idx.insert("cave-net".into(), fake_parity_report("cave-net", 0.9179));
+        let mut idx = ParityIndex::default();
+        idx.reports
+            .insert("cave-net".into(), fake_parity_report("cave-net", 0.9179));
 
         let rows = build_tracker_rows(&projects, &idx);
         assert_eq!(rows.len(), 2);
@@ -742,6 +797,7 @@ mod tests {
             category: "networking".into(),
             adr_refs: vec!["ADR-004".into()],
             parity_overall: 0.92,
+            manifest_unusable: false,
             parity_status: "synced".into(),
         };
         let html = render_tracker_section(&tenant_ctx, &[row]);
@@ -759,6 +815,7 @@ mod tests {
                 category: "networking".into(),
                 adr_refs: vec!["ADR-004".into(), "ADR-014".into()],
                 parity_overall: 0.9179,
+                manifest_unusable: false,
                 parity_status: "synced".into(),
             },
             TrackerRow {
@@ -768,6 +825,7 @@ mod tests {
                 category: "test".into(),
                 adr_refs: vec![],
                 parity_overall: -1.0,
+                manifest_unusable: false,
                 parity_status: "pending".into(),
             },
         ];
@@ -808,6 +866,7 @@ mod tests {
             category: "<script>alert(1)</script>".into(),
             adr_refs: vec!["<adr>".into()],
             parity_overall: 0.5,
+            manifest_unusable: false,
             parity_status: "behind".into(),
         };
         let html = render_tracker_section(&plat, &[row]);

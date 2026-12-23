@@ -6,12 +6,15 @@
 //! matrix the maintainer can refresh. Data is computed from the
 //! filesystem at request time:
 //!
-//! * Backend signal      — `crates/<c>/src/**/*.rs` line count + `#[test]`
+//! * Backend signal      — `<c>/src/**/*.rs` line count + `#[test]`
 //!                         and `#[ignore]` and `unimplemented!()` tallies
-//! * Portal signal       — `crates/cave-portal/src/admin/<short>.rs` exists
-//! * cavectl signal      — `crates/cave-cli/src/main.rs` mentions the crate
+//! * Portal signal       — `cave-portal/src/admin/<short>.rs` exists
+//! * cavectl signal      — `cave-cli/src/main.rs` mentions the crate
 //! * Observability sig.  — `observability/{alerts,dashboards}/<c>.{yml,json}`
-//! * Upstream version    — `crates/<c>/parity.manifest.toml` `[upstream]`
+//! * Upstream version    — `<c>/parity.manifest.toml` `[upstream]`
+//!
+//! `<c>` is the folder of the crate, `crates/<area>/<crate>` or
+//! `crates/<crate>`; `cave_kernel::parity::find_crate_dir` finds it.
 //!
 //! The 4-track score is the percentage of the four tracks that are present
 //! (backend always counts as present here — every member crate has src).
@@ -25,6 +28,7 @@
 use crate::admin::permission::{Permission, RequestCtx};
 use crate::admin::render::{escape, page_shell_full, table, table_html};
 use crate::admin::types::Cite;
+use cave_kernel::parity::{crate_dirs, find_crate_dir};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -927,8 +931,11 @@ pub struct IgnoredTest {
 /// file (workspace-relative), line, and the next visible `fn name` so
 /// the drill-down can render a clickable list.
 pub fn scan_ignored_tests(workspace_root: &Path, crate_name: &str) -> Vec<IgnoredTest> {
-    let src_root = workspace_root.join("crates").join(crate_name).join("src");
     let mut out = Vec::new();
+    let Some(crate_root) = find_crate_dir(workspace_root, crate_name) else {
+        return out;
+    };
+    let src_root = crate_root.join("src");
     walk_rs_files_with_path(&src_root, workspace_root, &mut |content, rel| {
         let lines: Vec<&str> = content.lines().collect();
         for (idx, line) in lines.iter().enumerate() {
@@ -968,7 +975,7 @@ pub fn scan_ignored_tests(workspace_root: &Path, crate_name: &str) -> Vec<Ignore
     out
 }
 
-/// One commit touching a crate, as surfaced by `git log -- crates/<name>`.
+/// One commit touching a crate, as surfaced by `git log -- <folder of the crate>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitRow {
     pub sha: String,
@@ -985,7 +992,12 @@ pub fn recent_commits_for_crate(
     limit: u32,
 ) -> Vec<CommitRow> {
     use std::process::Command;
-    let path_spec = format!("crates/{crate_name}");
+    let Some(crate_root) = find_crate_dir(workspace_root, crate_name) else {
+        return Vec::new();
+    };
+    let path_spec = crate_root
+        .strip_prefix(workspace_root)
+        .unwrap_or(&crate_root);
     let output = Command::new("git")
         .arg("-C")
         .arg(workspace_root)
@@ -993,7 +1005,7 @@ pub fn recent_commits_for_crate(
         .arg(format!("-n{limit}"))
         .arg("--pretty=format:%h %s")
         .arg("--")
-        .arg(&path_spec)
+        .arg(path_spec)
         .output();
     let stdout = match output {
         Ok(o) if o.status.success() => o.stdout,
@@ -1052,11 +1064,8 @@ pub fn build_crate_detail(
     attach_parity_index(&mut single, &index);
     let compliance = single.crates.pop().expect("single-crate snapshot");
     let ignored_tests = scan_ignored_tests(workspace_root, crate_name);
-    let manifest_path = workspace_root
-        .join("crates")
-        .join(crate_name)
-        .join("parity.manifest.toml");
-    let parity_manifest_raw = fs::read_to_string(&manifest_path).ok();
+    let parity_manifest_raw = find_crate_dir(workspace_root, crate_name)
+        .and_then(|dir| fs::read_to_string(dir.join("parity.manifest.toml")).ok());
     let recent_commits = recent_commits_for_crate(workspace_root, crate_name, 10);
     Ok(CrateDetail {
         compliance,
@@ -1071,10 +1080,11 @@ pub fn analyse_crate(
     workspace_root: &Path,
     crate_name: &str,
 ) -> Result<CrateCompliance, ComplianceViewError> {
-    let crate_root = workspace_root.join("crates").join(crate_name);
-    if !crate_root.exists() {
-        return Err(ComplianceViewError::BadRoot(crate_root));
-    }
+    let Some(crate_root) = find_crate_dir(workspace_root, crate_name) else {
+        return Err(ComplianceViewError::BadRoot(
+            workspace_root.join("crates").join(crate_name),
+        ));
+    };
     let src_root = crate_root.join("src");
     let (loc, tests, ignored, unimpl, todos) = scan_backend(&src_root);
     let manifest_path = crate_root.join("parity.manifest.toml");
@@ -1091,21 +1101,17 @@ pub fn analyse_crate(
     let short = crate_name.strip_prefix("cave-").unwrap_or(crate_name);
     // Portal admin module name uses snake_case (kebab → underscore).
     let admin_module = short.replace('-', "_");
-    let portal_admin_present = workspace_root
-        .join("crates/cave-portal/src/admin")
-        .join(format!("{admin_module}.rs"))
-        .exists()
-        || workspace_root
-            .join("crates/cave-portal/src/admin")
-            .join(format!("{short}.rs"))
-            .exists();
-    let cavectl_path = workspace_root.join("crates/cave-cli/src/main.rs");
-    let cavectl_subcommand_present = match fs::read_to_string(&cavectl_path) {
-        Ok(c) => {
+    let portal_admin_present =
+        find_crate_dir(workspace_root, "cave-portal").is_some_and(|portal| {
+            let admin = portal.join("src/admin");
+            admin.join(format!("{admin_module}.rs")).exists()
+                || admin.join(format!("{short}.rs")).exists()
+        });
+    let cavectl_subcommand_present = find_crate_dir(workspace_root, "cave-cli")
+        .and_then(|cli| fs::read_to_string(cli.join("src/main.rs")).ok())
+        .is_some_and(|c| {
             c.contains(&format!("/api/{crate_name}/")) || c.contains(&format!("/api/{short}/"))
-        }
-        Err(_) => false,
-    };
+        });
     let obs_alerts_present = workspace_root
         .join("observability/alerts")
         .join(format!("{crate_name}.yml"))
@@ -1253,17 +1259,14 @@ pub struct LiveManifestParity {
     pub total_count: Option<u32>,
 }
 
-/// Live-read `crates/<name>/parity.manifest.toml`'s `[parity]` block.
+/// Live-read the `[parity]` block of the crate's `parity.manifest.toml`.
 /// Returns `None` when the manifest doesn't exist or doesn't carry a
 /// measured `fill_ratio`/`ratio`. The honest-axis fields default to
 /// `None` when the manifest hasn't been re-audited under the
 /// 2026-05-13 schema. Pure I/O.
 pub fn read_manifest_parity(crate_name: &str) -> Option<LiveManifestParity> {
-    let path = workspace_root()
-        .join("crates")
-        .join(crate_name)
-        .join("parity.manifest.toml");
-    let text = fs::read_to_string(&path).ok()?;
+    let crate_root = find_crate_dir(workspace_root(), crate_name)?;
+    let text = fs::read_to_string(crate_root.join("parity.manifest.toml")).ok()?;
 
     // Find the [parity] section so we don't accidentally match a key
     // in a comment elsewhere in the file.
@@ -1385,21 +1388,14 @@ pub fn build_snapshot(
     Ok(snapshot)
 }
 
-/// Discover every directory under `crates/` that has a Cargo.toml — used by
+/// The names of all crates of the workspace that have a Cargo.toml — used by
 /// the live handler so the matrix grows automatically as new crates are added.
 pub fn discover_crate_names(workspace_root: &Path) -> Vec<String> {
-    let crates_dir = workspace_root.join("crates");
-    let mut out = Vec::new();
-    if let Ok(entries) = fs::read_dir(&crates_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() && path.join("Cargo.toml").is_file() {
-                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    out.push(name.to_string());
-                }
-            }
-        }
-    }
+    let mut out: Vec<String> = crate_dirs(workspace_root)
+        .iter()
+        .filter(|dir| dir.join("Cargo.toml").is_file())
+        .filter_map(|dir| dir.file_name()?.to_str().map(str::to_string))
+        .collect();
     out.sort();
     out
 }
@@ -1778,7 +1774,7 @@ pub fn render(
 /// instead of staring at a number that lags reality by hours.
 ///
 /// "Staleness" is computed against three signals:
-///   1. parity-index.json mtime vs the newest crates/*/parity.manifest.toml
+///   1. parity-index.json mtime vs the newest parity.manifest.toml
 ///      mtime — the index is stale when a manifest is newer.
 ///   2. running-binary build time (best-effort: `cave-runtime` binary mtime)
 ///      vs the newest source file mtime — the binary is stale when the
@@ -1793,14 +1789,14 @@ pub struct StaleStateBanner {
     /// `parity-index.json` mtime (Unix seconds), or `None` when the file
     /// doesn't exist.
     pub parity_index_mtime: Option<i64>,
-    /// Newest `crates/*/parity.manifest.toml` mtime — what the index
+    /// Newest `parity.manifest.toml` mtime below `crates` — what the index
     /// SHOULD reflect, if it's in sync. `None` when no manifests found.
     pub newest_manifest_mtime: Option<i64>,
     /// `target/release/cave-runtime` or `target/debug/cave-runtime`
     /// binary mtime — when the running daemon was last built. `None`
     /// when neither exists (CI environment, for example).
     pub binary_mtime: Option<i64>,
-    /// Newest source file under `crates/*/src/**/*.rs`. If the binary
+    /// Newest `*.rs` file below `crates`. If the binary
     /// is older than this, the running daemon is on a stale build.
     pub newest_source_mtime: Option<i64>,
     /// True when `parity-index.json` is older than the newest manifest.
