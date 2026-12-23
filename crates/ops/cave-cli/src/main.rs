@@ -35,8 +35,10 @@ struct Cli {
     #[arg(long, global = true, default_value = "table", value_enum)]
     format: Format,
 
-    /// Bearer authentication token
-    #[arg(long, global = true, env = "CAVE_TOKEN")]
+    /// Bearer authentication token. Without one, a server on this computer gets
+    /// the one cave-runtime keeps in its data folder: $CAVE_DATA_DIR, or else
+    /// $HOME/.cave
+    #[arg(long, global = true, env = "CAVE_TOKEN", hide_env_values = true)]
     token: Option<String>,
 
     #[command(subcommand)]
@@ -3267,7 +3269,8 @@ async fn dispatch_connect(c: &ApiClient, cmd: ConnectCmd) -> Result<()> {
 }
 
 async fn run(cli: Cli) -> Result<()> {
-    let c = ApiClient::new(cli.server, cli.token, cli.format);
+    let c = ApiClient::new(cli.server, cli.token, cli.format)
+        .or_local_token(cave_core::data_dir::find(None));
 
     match cli.command {
         // ── Flags ─────────────────────────────────────────────────────────────

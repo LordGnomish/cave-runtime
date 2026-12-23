@@ -32,6 +32,18 @@ fn the_token_of_the_server_here_is_found() {
     }
 }
 
+/// Something else can listen on `::1` while the server has 127.0.0.1.
+#[test]
+fn localhost_is_where_the_server_listens() {
+    let home = home();
+    // Not every computer has IPv6.
+    if let Ok(other) = Asked::on("[::1]:0", OK) {
+        let url = format!("http://localhost:{}", other.address.port());
+        run(&mut cavectl(home.path(), &url), PUT);
+        assert!(other.tokens().is_empty());
+    }
+}
+
 #[test]
 fn the_folder_is_the_one_the_server_is_told() {
     let home = home();

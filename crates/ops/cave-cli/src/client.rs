@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 use anyhow::{Context, Result};
+use cave_core::data_dir;
 use clap::ValueEnum;
 use colored::Colorize;
-use reqwest::{Client, Method, StatusCode, header};
+use reqwest::{Client, Method, StatusCode, Url, header};
 use serde_json::Value;
-use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+use std::{fmt, fs, io};
 
 #[derive(ValueEnum, Clone, Debug)]
 pub enum Format {
@@ -25,24 +28,52 @@ pub fn default_server() -> String {
     format!("http://localhost:{port}")
 }
 
+/// Whether `server` has an address that only this computer has.
+///
+/// Of the names only `localhost` is one. What another name stands for is up to
+/// a name server, and can be something else the next time it is asked.
+pub fn is_this_computer(server: &str) -> bool {
+    let Ok(url) = Url::parse(server) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default();
+    // Brackets are around an IPv6 address.
+    match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        Ok(address) => address.to_canonical().is_loopback(),
+        Err(_) => host == "localhost",
+    }
+}
+
+/// What `localhost` is here, whatever a name server says: where the server
+/// listens, and not `::1` as well, where something else could. The port is the
+/// one in the URL.
+const LOCALHOST: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+
+/// Whether two URLs have the scheme, the host and the port in common.
+fn same_server(one: &str, other: &str) -> bool {
+    match (Url::parse(one), Url::parse(other)) {
+        (Ok(one), Ok(other)) => one.origin() == other.origin(),
+        _ => false,
+    }
+}
+
 /// An answer of the server that is not 2xx.
 #[derive(Debug)]
 pub struct HttpError {
     pub status: StatusCode,
     /// What the server says about it, or else the path it was asked for.
     pub message: String,
+    /// What to do about it, where that is known.
+    pub advice: Option<String>,
 }
 
 impl fmt::Display for HttpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "HTTP {}: {}", self.status, self.message)?;
-        if matches!(
-            self.status,
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-        ) {
-            write!(f, " — set CAVE_TOKEN or --token")?;
+        match &self.advice {
+            Some(advice) => write!(f, " — {advice}"),
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -79,38 +110,113 @@ fn leader_origin(raw: &str) -> Option<String> {
 
 // ── HTTP client ───────────────────────────────────────────────────────────────
 
+/// The way to a token that is always open.
+const GIVE_A_TOKEN: &str = "set CAVE_TOKEN or --token";
+
+/// The token in `file`, if there is one.
+fn token_in(file: &Path) -> io::Result<Option<String>> {
+    let text = match fs::read_to_string(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        text => text?,
+    };
+    let token = text.trim();
+    // Nothing else can stand in a header.
+    let is_one = !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic());
+    Ok(is_one.then(|| token.to_owned()))
+}
+
 pub struct ApiClient {
     client: Client,
     base_url: String,
     token: Option<String>,
+    /// What to do when the server wants a token, or another one.
+    advice: String,
     format: Format,
 }
 
 impl ApiClient {
+    /// A client for the server at `base_url`, with the token somebody gave for
+    /// it. One that is empty is none.
     pub fn new(base_url: String, token: Option<String>, format: Format) -> Self {
+        let mut client = Client::builder();
+        if is_this_computer(&base_url) {
+            // For a proxy this address is one of its own.
+            client = client.no_proxy().resolve("localhost", LOCALHOST);
+        }
         Self {
-            client: Client::new(),
+            client: client.build().expect("an HTTP client"),
             base_url,
-            token,
+            token: token.filter(|token| !token.is_empty()),
+            advice: GIVE_A_TOKEN.into(),
             format,
         }
     }
 
-    fn build(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
-        let url = format!("{}{}", self.base_url, path);
-        let req = self.client.request(method, url);
+    /// Takes the token that `cave-runtime` keeps in `data_dir` for whoever is
+    /// at the same computer, if none was given. It is only for a server on
+    /// this computer.
+    pub fn or_local_token(mut self, data_dir: Option<PathBuf>) -> Self {
+        let file = match data_dir {
+            Some(folder) if self.token.is_none() => folder.join(data_dir::LOCAL_TOKEN),
+            _ => return self,
+        };
+        const OTHER_FOLDER: &str =
+            "if cave-runtime has another data folder, name that one in CAVE_DATA_DIR, or ";
+        let name = file.display();
+        let (reason, way_out) = if !is_this_computer(&self.base_url) {
+            let reason = format!("a token in {name} is only for a server on this computer");
+            (reason, "")
+        } else {
+            match token_in(&file) {
+                Ok(Some(token)) => {
+                    self.token = Some(token);
+                    let reason = format!("the server does not take the token in {name}");
+                    (reason, OTHER_FOLDER)
+                }
+                Ok(None) => (format!("there is no token in {name}"), OTHER_FOLDER),
+                Err(e) => {
+                    let reason = format!("cannot read the token in {name} ({e})");
+                    (reason, "run cavectl as the user who runs cave-runtime, or ")
+                }
+            }
+        };
+        self.advice = format!("{reason}: {way_out}{GIVE_A_TOKEN}");
+        self
+    }
+
+    /// A request to `url`. The token is for the server that was named, and for
+    /// no other address that one sends a request on to.
+    fn request(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
+        let request = self.client.request(method, url);
         match &self.token {
-            Some(t) => req.bearer_auth(t),
-            None => req,
+            Some(token) if same_server(url, &self.base_url) => request.bearer_auth(token),
+            _ => request,
+        }
+    }
+
+    /// What to do about an answer with `status` from `url`.
+    fn advice(&self, status: StatusCode, url: &Url) -> Option<String> {
+        match status {
+            StatusCode::UNAUTHORIZED if !same_server(url.as_str(), &self.base_url) => {
+                let server = url.origin().ascii_serialization();
+                Some(format!(
+                    "the request was sent on to {server}, where no token goes: ask that one with \
+                     --server, and {GIVE_A_TOKEN}"
+                ))
+            }
+            StatusCode::UNAUTHORIZED => Some(self.advice.clone()),
+            StatusCode::FORBIDDEN => Some(GIVE_A_TOKEN.into()),
+            _ => None,
         }
     }
 
     /// The body of an answer that is 2xx. Any other is an [`HttpError`].
-    async fn accepted(resp: reqwest::Response) -> Result<String> {
+    async fn accepted(&self, resp: reqwest::Response) -> Result<String> {
         let status = resp.status();
         if status.is_success() {
             return resp.text().await.context("Failed to read response body");
         }
+        let advice = self.advice(status, resp.url());
         let path = resp.url().path().to_owned();
         // The page the server has for a path it does not know is for browsers.
         let is_page = resp
@@ -121,11 +227,16 @@ impl ApiClient {
             reason if !reason.is_empty() && !is_page => reason.to_owned(),
             _ => path,
         };
-        Err(HttpError { status, message }.into())
+        let refused = HttpError {
+            status,
+            message,
+            advice,
+        };
+        Err(refused.into())
     }
 
     async fn finish(&self, resp: reqwest::Response) -> Result<()> {
-        let body = Self::accepted(resp).await?;
+        let body = self.accepted(resp).await?;
         if body.is_empty() {
             println!("{} Done", "✓".green().bold());
             return Ok(());
@@ -139,11 +250,12 @@ impl ApiClient {
     }
 
     pub async fn get(&self, path: &str) -> Result<()> {
+        let url = format!("{}{path}", self.base_url);
         let resp = self
-            .build(Method::GET, path)
+            .request(Method::GET, &url)
             .send()
             .await
-            .with_context(|| format!("Failed to connect to {}{}", self.base_url, path))?;
+            .with_context(|| format!("Failed to connect to {url}"))?;
         self.finish(resp).await
     }
 
@@ -159,7 +271,7 @@ impl ApiClient {
         let resp = self
             .send_with_leader_redirect(Method::POST, path, Some(body), None::<Vec<u8>>)
             .await?;
-        serde_json::from_str(&Self::accepted(resp).await?).context("The answer is not JSON")
+        serde_json::from_str(&self.accepted(resp).await?).context("The answer is not JSON")
     }
 
     /// Prints an answer, or `table` where the output is a table.
@@ -193,7 +305,8 @@ impl ApiClient {
     /// (100ms / 200ms / 400ms / 800ms / …, capped at 2s) before each
     /// retry. After [`RAFT_LEADER_REDIRECT_MAX_RETRIES`] hops the
     /// last response is returned unchanged so `finish` can surface
-    /// it as a normal error.
+    /// it as a normal error. A leader at another address than the one
+    /// that was named does not get the token.
     async fn send_with_leader_redirect(
         &self,
         method: Method,
@@ -205,10 +318,7 @@ impl ApiClient {
         let mut attempt: u8 = 0;
         loop {
             let url = format!("{base}{path}");
-            let mut req = self.client.request(method.clone(), &url);
-            if let Some(t) = &self.token {
-                req = req.bearer_auth(t);
-            }
+            let mut req = self.request(method.clone(), &url);
             if let Some(b) = json_body.as_ref() {
                 req = req.json(b);
             } else if let Some(b) = raw_body.as_ref() {
