@@ -109,7 +109,8 @@ added. Introduced
 ## Live HTTPS smoke evidence
 
 `./target/debug/cave-runtime serve --port 18447`, with
-`CAVE_DEV_MODE=true CAVE_JWT_SECRET=dev-secret`.
+`CAVE_DEV_MODE=true CAVE_JWT_SECRET=dev-secret`. (To repeat it today, leave
+`CAVE_JWT_SECRET` out: a secret needs at least 32 bytes now.)
 
 | Endpoint | BEFORE | AFTER |
 |---|--:|--:|

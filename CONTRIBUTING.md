@@ -35,9 +35,10 @@ cargo check --workspace --all-targets
 cargo test  --workspace --lib
 ```
 
-A local portal can be brought up with `CAVE_JWT_SECRET=dev cargo run -p
-cave-runtime`; navigate to <http://localhost:8080>. See
-[docs/quickstart.md](docs/quickstart.md) for the 10-line recipe and
+A local portal can be brought up with `cargo run -p cave-runtime`;
+navigate to <http://localhost:8080>. See
+[docs/quickstart.md](docs/quickstart.md) for the 10-line recipe, which
+`scripts/quickstart_smoke.sh` runs with the programs you have built, and
 [docs/runbook/](docs/runbook/) for operator-grade runbooks.
 
 ## The non-negotiables (Charter v2, 8 gates)

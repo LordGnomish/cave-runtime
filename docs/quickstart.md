@@ -12,27 +12,65 @@ overview in [`ARCHITECTURE.md`](../ARCHITECTURE.md).
 git clone https://github.com/LordGnomish/cave-runtime && cd cave-runtime
 rustup default 1.85                                   # toolchain
 cargo build --workspace --release
-CAVE_JWT_SECRET=dev ./target/release/cave-runtime &   # portal on :8080
+./target/release/cave-runtime &                       # portal on :8080
+curl -s --retry 9 --retry-connrefused http://localhost:8080/healthz   # ok, once it is up
 ./target/release/cavectl --help                       # the command line
-./target/release/cavectl etcd put /hello world        # needs a token, see below
+./target/release/cavectl etcd put /hello world        # finds its token by itself
 ./target/release/cavectl etcd get /hello              # shows /hello and world
-curl -s http://localhost:8080/api/portal/parity | jq  # live parity index
-curl -s http://localhost:8080/healthz                 # liveness
+curl -s http://localhost:8080/api/portal/parity | jq  # the parity index: still empty
 kill %1
 ```
 
 That is the whole loop: clone, build, run, exercise, stop. Everything
 else on this page is detail on top of those ten lines.
+`scripts/quickstart_smoke.sh` runs the ones that start, ask and stop the
+server.
+
+**Not there yet:** `/api/portal/parity` answers with an index that has no
+module in it. The figures are in
+[`docs/parity/parity-index.json`](parity/parity-index.json), which the server
+has at `/api/parity`.
+
+### Who can reach it, and who may do what
+
+The server listens on `127.0.0.1`: only this computer reaches it. `--bind`
+or `CAVE_BIND` names another address, `0.0.0.0` for every one the computer
+has. The server does not encrypt what it sends, and some of its paths answer
+without a token. Before other computers may reach it, put something in front
+of it that does both: TLS, and a check of who asks.
+
+For the rest a request needs a token. Nobody has to invent a secret for that:
+the first start makes two files in the data folder, `$HOME/.cave` unless
+`--data-dir` or `CAVE_DATA_DIR` names another one. Only the user the server
+runs as can read them.
+
+| File | What it is | Whoever has it can |
+|------|------------|--------------------|
+| `jwt.key` | The key that signs every token. It is made once and stays. | make a token for anybody, with any role |
+| `local-admin.token` | A token for the administrator at this computer, good for an hour. The server writes the next one when half of that is over. | do everything on this server that a token allows, until it ends |
+
+`cavectl` takes a token from `--token`, or else from `CAVE_TOKEN`, or else
+from `local-admin.token`, and that one only for a server at a loopback address
+(`127.0.0.1`, `::1`, `localhost`). If the server has another data folder, name
+the same one for `cavectl` in `CAVE_DATA_DIR`. Other programs send the token
+in a header:
+
+```bash
+echo "Authorization: Bearer $(cat ~/.cave/local-admin.token)" |
+  curl -s -H @- http://localhost:8080/api/v1/namespaces
+```
+
+A token in the command line of a program, as with `--token`, can be read by
+every user of the computer while the program runs. Here it is not in one, and
+`CAVE_TOKEN` keeps it out as well.
+
+`/healthz`, `/readyz` and `/livez` answer `ok` to everybody.
 
 `cavectl` asks the server on `http://localhost:8080`; `--server` or
-`CAVE_SERVER` names another one. **As they stand, the two `etcd` lines are
-refused** with `HTTP 401 Unauthorized`: the server wants a token, which
-`cavectl` takes from `--token` or `CAVE_TOKEN`, and this page does not say
-yet how to get one for local development.
-
-When the server refuses a command, `cavectl` prints the reason on standard
-error and ends with 3 (no valid token, or not allowed), 4 (not found),
-5 (conflict), 6 (the server failed or is not there) or 1 (anything else).
+`CAVE_SERVER` names another one. When the server refuses a command, `cavectl`
+prints the reason on standard error and ends with 3 (no valid token, or not
+allowed), 4 (not found), 5 (conflict), 6 (the server failed or is not there)
+or 1 (anything else).
 
 ## 2. Prerequisites
 
@@ -40,23 +78,39 @@ error and ends with 3 (no valid token, or not allowed), 4 (not found),
 |------|-----|
 | Rust **1.85+** | Pinned in `rust-toolchain.toml`. `rustup default 1.85`. |
 | `protoc` | Code generation for a handful of crates. `brew install protobuf` / `apt install protobuf-compiler`. |
+| `curl`, `jq` | Two of the ten lines above ask the server without `cavectl`. |
 | Docker (optional) | Integration tests that spin up real upstreams. |
 | Ollama (optional) | `cave-hermes` / local-LLM workflows. |
 | Linux 7.1+ kernel (for full eBPF / io_uring path) | `cave-net` and `cave-cri` use modern syscalls; macOS dev is fine, production is Linux. |
 
 ## 3. Configuration
 
-The minimum-viable env is a single secret:
+Nothing has to be set. This is what a start looks at:
+
+| Variable | Option | Without it |
+|----------|--------|------------|
+| `CAVE_DATA_DIR` | `--data-dir` | `$HOME/.cave` |
+| `CAVE_BIND` | `--bind` | `127.0.0.1` |
+| `CAVE_JWT_SECRET` | | the key in the data folder, see section 1 |
+| `CAVE_DEV_MODE` | | off |
+| `RUST_LOG` | | `cave_runtime=info,tower_http=info` |
+
+`CAVE_JWT_SECRET` is for servers that have to accept each other's tokens, and
+for one whose data folder does not last, as in a container. It takes the
+place of `jwt.key`, and whoever knows it can make a token for anybody. It
+needs at least 32 bytes (RFC 7518, section 3.2), and with fewer the server
+does not start:
 
 ```bash
-export CAVE_JWT_SECRET=$(openssl rand -hex 32)   # required
-export CAVE_DATA_DIR=/var/lib/cave-runtime       # default: ./data
-export RUST_LOG=info,cave_runtime=debug          # log level
+export CAVE_JWT_SECRET=$(openssl rand -hex 32)
 ```
 
-A complete reference lives at
-[`docs/runbook/CONFIG.md`](runbook/CONFIG.md) (when present) and
-inline in `cave-runtime --help`. There are no required external SaaS
+`CAVE_DEV_MODE=true` is for trying out the portal. With it the sign-in page
+takes the two users that are shown on it, and `POST /api/auth/token` gives
+everyone who asks a token for any name and with any role, without a password.
+Leave it off on a server that anybody else can reach.
+
+`cave-runtime --help` lists the options. There are no required external SaaS
 dependencies — Cave Runtime is sovereign by construction.
 
 ## 4. Test cluster (single node, local dev)
@@ -64,13 +118,14 @@ dependencies — Cave Runtime is sovereign by construction.
 The simplest cluster is one binary serving every module:
 
 ```bash
-CAVE_JWT_SECRET=dev cargo run -p cave-runtime
+cargo run -p cave-runtime
 # → http://localhost:8080            portal
-# → http://localhost:8080/api/...    API surface
-# → http://localhost:8080/metrics    Prometheus metrics (cave-metrics)
+# → http://localhost:8080/api/...    API surface, with a token as in section 1
 ```
 
-Smoke-test the control plane (with a token, as in section 1):
+There is no `/metrics` for Prometheus yet.
+
+Smoke-test the control plane:
 
 ```bash
 cavectl etcd put /demo/foo bar
@@ -154,6 +209,6 @@ itself (Helm is available for workloads via `cave-registry`).
   [`docs/adr/ADR-GOLDEN-001-upstream-parity.md`](adr/ADR-GOLDEN-001-upstream-parity.md).
 - **Per-crate parity status:**
   [`docs/parity/parity-index.json`](parity/parity-index.json)
-  (or live at `/admin/parity` on a running portal).
+  (or live at `/api/parity` on a running server).
 - **Contributing:** [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 - **Security:** [`SECURITY.md`](../SECURITY.md).

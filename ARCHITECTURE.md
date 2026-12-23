@@ -65,13 +65,33 @@ cave-runtime/
 
 ## Authentication Flow
 
-All API routes pass through JWT middleware except bypass paths:
-- `GET /` — portal redirect
-- `GET /health` — health check
+The server listens on 127.0.0.1 unless `--bind` or `CAVE_BIND` names another
+address. All API routes pass through JWT middleware except the paths in
+`bypass_paths` (`crates/ops/cave-runtime/src/main.rs`), among them:
+- `GET /` — the portal
+- `GET /health`, `GET /ready` — health check with details
+- `GET /healthz`, `GET /readyz`, `GET /livez` — `ok`, for probes
 - `GET /portal/*` — static portal UI
-- `POST /api/auth/token` — dev token endpoint (CAVE_DEV_MODE only)
+- `/login`, `/api/auth/*` — signing in
 
-JWT tokens use HS256 with `CAVE_JWT_SECRET` env var. Claims include `sub`, `email`, `roles`, `exp`.
+An entry of `bypass_paths` that ends with a slash stands for everything below
+it, and any other for that one path.
+
+JWT tokens use HS256. Claims include `sub`, `email`, `roles`, `exp`. One key
+signs and checks all of them; every place in the code gets it from
+`cave_auth::signing_key::current()`. It is the value of `CAVE_JWT_SECRET` (at
+least 32 bytes, RFC 7518 section 3.2), or else the file `jwt.key` in the data
+folder, which the first start makes. The data folder is `--data-dir`,
+`$CAVE_DATA_DIR` or `$HOME/.cave`.
+
+Who gets a token:
+- The administrator at the same computer: while the server runs it keeps
+  `local-admin.token` beside the key, with the role `platform_admin`, good for
+  an hour and renewed when half of that is over. `cavectl` finds it there and
+  sends it only to a loopback address.
+- With `CAVE_DEV_MODE=true`, which is off by default, everyone:
+  `POST /api/auth/token` signs a token for any name and any role without a
+  password, and the sign-in page takes the two users that are shown on it.
 
 ## Module Pattern
 

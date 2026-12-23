@@ -144,8 +144,8 @@ matrix is published live, and the Charter v2 8-gate is enforced in CI.
 ## Getting started
 
 - 10-line recipe: `docs/quickstart.md`.
-- Run locally: `CAVE_JWT_SECRET=dev cargo run -p cave-runtime` → portal
-  at <http://localhost:8080>.
+- Run locally: `cargo run -p cave-runtime` → portal at
+  <http://localhost:8080>.
 
 ## License
 
