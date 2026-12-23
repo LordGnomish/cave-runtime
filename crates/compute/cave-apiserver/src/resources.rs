@@ -1308,7 +1308,7 @@ mod tests {
         let m = ObjectMeta::new("nginx", "default");
         assert_eq!(m.name, "nginx");
         assert_eq!(m.namespace, "default");
-        assert_eq!(m.resource_version, 1);
+        assert_eq!(m.resource_version, 0);
     }
 
     #[test]
@@ -1527,9 +1527,9 @@ mod tests_fields {
 
     // upstream: kubernetes/kubernetes pkg/apis/core/types.go::ObjectMeta
     #[test]
-    fn test_objectmeta_resource_version_starts_at_1() {
+    fn test_objectmeta_has_no_resource_version_before_it_is_stored() {
         let m = ObjectMeta::new("obj", TENANT);
-        assert_eq!(m.resource_version, 1);
+        assert_eq!(m.resource_version, 0);
     }
 
     // upstream: kubernetes/kubernetes pkg/apis/core/types.go::PodSpec

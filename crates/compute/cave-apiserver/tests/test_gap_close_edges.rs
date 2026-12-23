@@ -90,9 +90,9 @@ fn api_result_alias_pattern_matches() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn object_meta_new_starts_resource_version_at_1() {
+fn object_meta_new_has_no_resource_version() {
     let m = ObjectMeta::new("a", "default");
-    assert_eq!(m.resource_version, 1);
+    assert_eq!(m.resource_version, 0);
     assert!(m.labels.is_empty());
     assert!(m.annotations.is_empty());
     assert!(m.owner_references.is_empty());
