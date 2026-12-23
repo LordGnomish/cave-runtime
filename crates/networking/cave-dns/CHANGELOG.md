@@ -21,9 +21,9 @@ the runtime hits `v1.0`.
     thousand times, until it gave up;
   - an answer that ends without a gRPC status is an error; before, the pairs
     that had arrived were taken for the whole answer;
-  - with several endpoints of which one refuses connections, about half of the
-    synchronisations or more go through; before, nearly all failed. The client
-    still asks one endpoint only and does not turn to another when that fails;
+  - with two or three endpoints of which one refuses connections, 45 to 65 of
+    100 synchronisations go through; before, 0 to 15 did. The client still asks
+    one endpoint only and does not turn to another when that fails;
   - the log line of a failed synchronisation gives the status in words and, for
     a failed connection, the cause, and no longer the headers of the answer,
     e.g. `code: 'The caller does not have permission to execute the specified
