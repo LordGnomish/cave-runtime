@@ -53,12 +53,12 @@ impl Bridge {
         let gateways: Vec<IpAddr> = self.ranges.iter().map(Range::gateway).collect();
         let hardware = rules::hardware_address(&gateways);
 
-        let links = tools.ask_ip(&["-details", "link", "show"])?;
+        let links = tools.ask_ip(&["link", "show"])?;
         match links.iter().find(|l| text(l, "ifname") == name) {
             None => tools.ip(&format!(
                 "link add name {name} address {hardware} mtu {mtu} type bridge stp_state 0 forward_delay 0 mcast_snooping 0\n"
             ))?,
-            Some(link) => self.check_ours(link, &links)?,
+            Some(link) => self.check_ours(tools, link, &links)?,
         }
         tools.ip(&format!(
             "link set dev {name} alias {ALIAS}\nlink set dev {name} address {hardware} mtu {mtu}\n"
@@ -70,14 +70,18 @@ impl Bridge {
         self.ensure_forwarding(with_ipv6)
     }
 
-    fn check_ours(&self, link: &Value, links: &[Value]) -> Result<()> {
+    fn check_ours(&self, tools: &Tools, link: &Value, links: &[Value]) -> Result<()> {
         let foreign = |reason: &str| {
             Err(NetworkError::ForeignInterface {
                 name: self.name.clone(),
                 reason: reason.into(),
             })
         };
-        if link["linkinfo"]["info_kind"] != "bridge" {
+        // Details of this one only: about some kinds of interfaces the `ip` of
+        // some distributions writes JSON that cannot be read.
+        let details = tools.ask_ip(&["-details", "link", "show", "dev", &self.name])?;
+        let kind = details.iter().map(|l| &l["linkinfo"]["info_kind"]);
+        if !kind.into_iter().any(|k| k == "bridge") {
             return foreign("it is not a bridge");
         }
         // Without the mark it may still be ours, from a program that stopped
