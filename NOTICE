@@ -106,6 +106,7 @@ Apache-2.0:
   - kubernetes-sigs/karpenter (cave-karpenter; v1.4.0)
   - kubernetes/cloud-provider
   - kubernetes/kubernetes
+  - kubernetes-sigs/structured-merge-diff (cave-apiserver; v6.3.0)
   - kubescape/kubescape      (cave-bench; v4.0.8)
   - kubevirt/kubevirt
   - minio/minio

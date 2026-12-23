@@ -7,6 +7,34 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The server takes and returns the objects of Kubernetes 1.34, for the 26 kinds
+  it has. A manifest that works there works here, and comes back with the
+  names, the defaults and the forms Kubernetes gives it. Before, the fields had
+  names of their own (`api_version`, `resource_version`), every one was
+  required, and one the server did not know was lost.
+  - Bodies are JSON, YAML or protobuf; answers are JSON or YAML. Unknown fields
+    and fields that are there twice go by `fieldValidation`.
+  - The answers to 240 requests are compared with the ones a kube-apiserver
+    1.34 gave (`tests/kubernetes`).
+  - Lists have `limit` and `continue`, label and field selectors, and tables.
+    Watches have bookmarks, start at a version, and end with 410 when it is too
+    old. There are `/status`, `/scale`, `/binding` and `/eviction`, deletion
+    with a grace period, finalizers and propagation, `generateName`, `dryRun`,
+    discovery (also aggregated) and OpenAPI v3. Every error is a `Status`.
+  - Patches: JSON patch, merge patch, strategic merge patch, and server-side
+    apply with managed fields and conflicts.
+  - A namespace has to be there before an object is created in it. The router
+    creates `default`, `kube-system`, `kube-public` and `kube-node-lease`. What
+    is in a deleted namespace goes five seconds later, as in Kubernetes.
+  - Snapshots and logs of before are read, and are written in the new form.
+    An older program cannot read the new ones.
+  - A new object that carries a version is answered with 500, as in
+    Kubernetes, and a write that changes nothing gives no new version.
+  - In Rust, the types of `resources` are views of an object:
+    `ObjectMeta::whole` has the rest of it, so that what a controller reads,
+    changes and writes loses nothing. The store has `object`, `create_object`,
+    `change_object`, `delete_object`, `list_objects` and `changes_since` for
+    whole objects.
 - A namespaced resource can be listed for all namespaces, under the path
   without `namespaces/<name>` that Kubernetes has for it: `GET /api/v1/pods`,
   `GET /apis/apps/v1/deployments` and so on for the 20 of them. These paths

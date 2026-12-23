@@ -18,10 +18,17 @@ const LOCAL: &[&str] = &["bench", "falco", "local-llm", "parity init"];
 fn value_for(arg: &Arg) -> String {
     match arg.get_id().as_str() {
         "file" => concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").into(),
+        "filename" => concat!(env!("CARGO_MANIFEST_DIR"), "/tests/manifests/one.yaml").into(),
         "json" => "{}".into(),
         "resource" => "pods".into(),
         _ => "1".into(),
     }
+}
+
+fn takes_a_manifest(command: &Command) -> bool {
+    command
+        .get_arguments()
+        .any(|arg| arg.get_id() == "filename")
 }
 
 /// A command line for every verb below `command`, with the arguments it needs.
@@ -35,8 +42,12 @@ fn command_lines(command: &Command, path: &[String], lines: &mut Vec<Vec<String>
     }
     let mut line = path.to_vec();
     for arg in command.get_arguments() {
-        // `--content` is one of two, and the verb wants either.
-        if !arg.is_required_set() && arg.get_id() != "content" {
+        // `--content` is one of two, and the verb wants either. So is what
+        // `delete` calls the object: its name, or a file.
+        let id = arg.get_id().as_str();
+        let one_of_two =
+            id == "content" || matches!(id, "resource" | "name") && takes_a_manifest(command);
+        if !arg.is_required_set() && !one_of_two {
             continue;
         }
         if let Some(long) = arg.get_long() {
@@ -72,7 +83,7 @@ async fn every_verb_reports_an_answer_that_is_not_2xx() {
             before,
             "asks nobody: {line:?}"
         );
-        match result.map_err(|e| e.to_string()) {
+        match result.map_err(|e| format!("{e:#}")) {
             Err(e) if e.contains("500") && e.contains("the reason") => {}
             other => silent.push(format!("{}: {other:?}", line.join(" "))),
         }

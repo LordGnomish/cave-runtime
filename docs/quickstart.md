@@ -75,7 +75,10 @@ Smoke-test the control plane (with a token, as in section 1):
 ```bash
 cavectl etcd put /demo/foo bar
 cavectl etcd watch /demo/ --prefix    # registers a watch and prints its id
-cavectl apiserver get pods -A         # empty: cavectl cannot create a pod yet
+cavectl apply -f docs/examples/hello-pod.yaml
+cavectl get pods -A                   # Pending until a node takes it
+cavectl describe pod hello
+cavectl delete -f docs/examples/hello-pod.yaml
 cavectl scheduler nodes
 ```
 
