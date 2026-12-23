@@ -278,16 +278,25 @@ impl World {
             );
             return false;
         }
-        self.until("the node is ready", |s| {
+        let ready = self.until("the node is ready", |s| {
             let node = s.json("node one");
             let conditions = node["status"]["conditions"].as_array()?.clone();
             let is = |kind: &str, status: &str| {
                 let mut all = conditions.iter();
                 all.any(|c| c["type"] == kind && c["status"] == status)
             };
-            (is("Ready", "True") && is("NetworkUnavailable", "False")).then_some(())
+            let is_ready = is("Ready", "True") && is("NetworkUnavailable", "False");
+            is_ready.then(|| conditions.clone())
         });
-        true
+        // Nothing is given to a node whose disk or memory is almost used up.
+        let full = ready.iter().find(|condition| {
+            let kind = condition["type"].as_str().unwrap_or_default();
+            kind.ends_with("Pressure") && condition["status"] == "True"
+        });
+        if let Some(full) = full {
+            needs::left_out(test, &format!("this computer has {}", full["type"]));
+        }
+        full.is_none()
     }
 
     /// The names of the pods with the label `app=<app>` that are ready.
@@ -533,6 +542,30 @@ async fn what_somebody_applies_runs() {
         .unwrap();
     let four = world.until_ready_pods("web", 4);
 
+    // Another version takes the place of this one, pod by pod.
+    let version = json!([{"name": "VERSION", "value": "2"}]);
+    let patch = json!([
+        {"op": "replace", "path": "/spec/replicas", "value": 2},
+        {"op": "add", "path": "/spec/template/spec/containers/0/env", "value": version}
+    ]);
+    let patch = [
+        "patch",
+        "deployment",
+        "web",
+        "--type",
+        "json",
+        "-p",
+        &patch.to_string(),
+    ];
+    world.kubectl(&patch, "").unwrap();
+    let two = world.until("the new version alone", |s| {
+        let names = s.ready("web");
+        let all = s.json("pods -l app=web");
+        let is_new = !names.iter().any(|name| four.contains(name));
+        (names.len() == 2 && is_new && all["items"].as_array()?.len() == 2).then_some(names)
+    });
+    world.until("both have an answer of the new ones", |s| answers(s, &two));
+
     // Another server finds all of it, and starts nothing twice.
     world.stop();
     world.start();
@@ -545,8 +578,29 @@ async fn what_somebody_applies_runs() {
         names.sort();
         names
     };
-    assert_eq!(same(world.until_ready_pods("web", 4)), same(four.clone()));
-    world.until("both have an answer still", |s| answers(s, &four));
+    assert_eq!(same(world.until_ready_pods("web", 2)), same(two.clone()));
+    world.until("both have an answer still", |s| answers(s, &two));
+
+    // A policy closes the pods, and opens them for one again.
+    let policy = |from: Value| {
+        json!({
+            "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+            "metadata": {"name": "web"},
+            "spec": {"podSelector": {"matchLabels": {"app": "web"}}, "ingress": [{"from": [
+                {"podSelector": {"matchLabels": from}}
+            ]}]}
+        })
+    };
+    world.apply(&[policy(json!({"app": "by-name"}))]);
+    world.until("only one has an answer", |s| {
+        let (closed, open) = (s.last_line("by-address"), s.last_line("by-name"));
+        let is_open = two.iter().any(|name| open.ends_with(name.as_str()));
+        (closed.contains("no answer") && is_open).then_some(())
+    });
+    world
+        .kubectl(&["delete", "networkpolicy", "web"], "")
+        .unwrap();
+    world.until("both have an answer without it", |s| answers(s, &two));
 
     world
         .kubectl(&["delete", "deployment,service", "web"], "")
