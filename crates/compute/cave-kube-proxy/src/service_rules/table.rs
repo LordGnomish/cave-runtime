@@ -35,8 +35,6 @@ pub(super) struct Table {
 }
 
 impl Table {
-    /// The first one to say something keeps it: two services can ask for the
-    /// same external address.
     pub(super) fn element(&mut self, set: &str, key: String, value: Option<String>) {
         self.elements.entry((set.into(), key)).or_insert(value);
     }
@@ -74,12 +72,14 @@ impl Table {
         text
     }
 
-    /// Reads what `nft -j list table` says. The rules are not read, so every
-    /// chain counts as different from any other.
-    pub(super) fn read(json: &[u8]) -> Self {
-        let answer: Value = serde_json::from_slice(json).unwrap_or_default();
+    /// Reads what `nft -j list` says about the table and the sets in it. The
+    /// rules are not read, so every chain counts as different from any other.
+    pub(super) fn read(parts: &[Vec<u8>]) -> Self {
+        let parse = |json: &Vec<u8>| serde_json::from_slice(json).unwrap_or_default();
+        let answers: Vec<Value> = parts.iter().map(parse).collect();
+        let objects = answers.iter().filter_map(|a| a["nftables"].as_array());
         let mut table = Self::default();
-        for object in answer["nftables"].as_array().into_iter().flatten() {
+        for object in objects.flatten() {
             let name = |kind: &str| object[kind]["name"].as_str().map(String::from);
             let elements = |kind: &str| object[kind]["elem"].as_array().into_iter().flatten();
             if let Some(name) = name("chain") {
@@ -230,25 +230,51 @@ pub(super) fn remove(table: &str) -> String {
     format!("table inet {table}\ndelete table inet {table}\n")
 }
 
+/// The sets that are always there, and the types of their keys.
+fn fixed_sets() -> Vec<(String, String)> {
+    let of_family = |(family, address): (char, &str)| {
+        let itself = format!("{address} . {address} . inet_proto . inet_service");
+        [
+            (format!("cluster_ips{family}"), address.to_string()),
+            (format!("itself{family}"), itself),
+        ]
+    };
+    let families = [('4', address(true)), ('6', address(false))];
+    families.into_iter().flat_map(of_family).collect()
+}
+
+/// The maps that are always there, and the types of their keys.
+fn fixed_maps() -> Vec<(String, String)> {
+    let of_family = |(family, address): (char, &str)| {
+        let by_port = "inet_proto . inet_service";
+        let by_address = format!("{address} . {by_port}");
+        [
+            (format!("services{family}"), by_address.clone()),
+            (format!("front{family}"), by_address),
+            (format!("node_ports{family}"), by_port.to_string()),
+            (format!("front_ports{family}"), by_port.to_string()),
+        ]
+    };
+    let families = [('4', address(true)), ('6', address(false))];
+    families.into_iter().flat_map(of_family).collect()
+}
+
+/// The names of the sets and of the maps that are always there.
+pub(super) fn fixed_names() -> [Vec<String>; 2] {
+    let names = |all: Vec<(String, String)>| all.into_iter().map(|(name, _)| name).collect();
+    [names(fixed_sets()), names(fixed_maps())]
+}
+
 /// Everything that is the same for all services. What is there already stays,
 /// and the chains get their rules anew.
 fn frame(text: &mut String, config: &ServiceRulesConfig) {
     let table = &config.table;
     let _ = writeln!(text, "table inet {table} {{");
-    for (family, address) in [('4', address(true)), ('6', address(false))] {
-        let by_address = format!("{address} . inet_proto . inet_service");
-        let by_port = "inet_proto . inet_service";
-        for (kind, name, key) in [
-            ("set", "cluster_ips", address),
-            ("map", "services", &by_address),
-            ("map", "front", &by_address),
-            ("map", "node_ports", by_port),
-            ("map", "front_ports", by_port),
-            ("set", "itself", &format!("{address} . {by_address}")),
-        ] {
-            let verdict = if kind == "map" { " : verdict" } else { "" };
-            let _ = writeln!(text, "{kind} {name}{family} {{\ntype {key}{verdict}\n}}");
-        }
+    for (name, key) in fixed_sets() {
+        let _ = writeln!(text, "set {name} {{\ntype {key}\n}}");
+    }
+    for (name, key) in fixed_maps() {
+        let _ = writeln!(text, "map {name} {{\ntype {key} : verdict\n}}");
     }
     text.push_str("}\n");
     for (name, base, rules) in fixed_chains(config) {

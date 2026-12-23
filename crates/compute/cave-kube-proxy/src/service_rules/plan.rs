@@ -27,42 +27,115 @@ pub(super) struct Plan {
     /// Port and number of ready endpoints here, for each service with a
     /// health port.
     pub(super) health: BTreeMap<Key, (u16, usize)>,
+    /// What services ask for and do not get.
+    pub(super) warnings: BTreeSet<String>,
 }
 
-pub(super) fn plan(cluster: &Cluster, config: &ServiceRulesConfig) -> Plan {
+/// An endpoint of a service with session affinity is a set of its own, and
+/// the time that `nft` takes grows with the square of their number: ten
+/// thousand take some ten seconds. This is the limit for one service, and
+/// that for all.
+const MOST_SETS: usize = 500;
+const MOST_SETS_IN_ALL: usize = 4000;
+
+/// Makes the rules for all services but those in `left_out`.
+pub(super) fn plan(
+    cluster: &Cluster,
+    config: &ServiceRulesConfig,
+    left_out: &BTreeSet<Key>,
+) -> Plan {
     let mut plan = Plan::default();
-    for (key, service) in cluster.services() {
+    let mut fronts = Vec::new();
+    let mut sets = 0;
+    let services = cluster
+        .services()
+        .filter(|(key, _)| !left_out.contains(key));
+    for (key, service) in services {
         if let Some(port) = service.health_port {
             let count = cluster.ready_here(key, &config.node);
             plan.health.insert(key.clone(), (port, count));
         }
+        let first = fronts.len();
         for ipv4 in [true, false] {
             // One address of each family at most.
             let ip = service.cluster_ips.iter().find(|ip| ip.is_ipv4() == ipv4);
             let Some(&ip) = ip else { continue };
             for port in &service.ports {
                 let endpoints = cluster.endpoints(key, port, ipv4);
-                let front = Front {
+                let mut front = Front {
                     key,
                     service,
                     port,
                     ip,
                     config,
+                    usable: Usable::default(),
+                    serving: BTreeSet::new(),
+                    affinity: service.affinity,
+                    node_port: None,
+                    outside_ips: Vec::new(),
                 };
-                let usable = Usable::choose(&endpoints, &front, cluster.zone());
-                front.rules(&mut plan.table, &usable);
-                if port.protocol == Protocol::Udp {
-                    let serving = endpoints.iter().filter(|(_, e)| e.serving);
-                    let serving: BTreeSet<Place> = serving.map(|(place, _)| *place).collect();
-                    for ip in std::iter::once(ip).chain(front.outside_ips()) {
-                        let by_address = &mut plan.datagrams.by_address;
-                        by_address.insert((ip, port.number), serving.clone());
-                    }
-                    if let Some(number) = port.node_port {
-                        let by_node_port = &mut plan.datagrams.by_node_port;
-                        by_node_port.insert((ipv4, number), serving);
-                    }
-                }
+                front.usable = Usable::choose(&endpoints, &front, cluster.zone());
+                let serving = endpoints.iter().filter(|(_, e)| e.serving);
+                front.serving = serving.map(|(place, _)| *place).collect();
+                fronts.push(front);
+            }
+        }
+        if service.affinity.is_some() {
+            let needed = fronts[first..].iter().map(|f| f.usable.count());
+            let needed: usize = needed.sum();
+            if needed > MOST_SETS || sets + needed > MOST_SETS_IN_ALL {
+                plan.warnings.insert(format!(
+                    "{}/{}: too many endpoints for session affinity, going on without",
+                    key.0, key.1
+                ));
+                fronts[first..].iter_mut().for_each(|f| f.affinity = None);
+            } else {
+                sets += needed;
+            }
+        }
+    }
+    // Every ClusterIP is that of its service. What a service wants besides is
+    // looked at after that, and the first one to ask for it has it.
+    let services = cluster.services();
+    let cluster_ips: BTreeSet<&IpAddr> = services.flat_map(|(_, s)| &s.cluster_ips).collect();
+    let mut taken = BTreeSet::new();
+    let mut taken_ports = BTreeSet::new();
+    for front in &mut fronts {
+        let (protocol, number) = (front.port.protocol, front.port.number);
+        let (namespace, name) = front.key;
+        let service = front.service;
+        let ips = service.external_ips.iter().chain(&service.balancer_ips);
+        let ips: BTreeSet<&IpAddr> = ips.filter(|ip| ip.is_ipv4() == front.ipv4()).collect();
+        for ip in ips {
+            if cluster_ips.contains(ip) || !taken.insert((*ip, protocol, number)) {
+                plan.warnings.insert(format!(
+                    "{namespace}/{name}: {ip} belongs to another service, leaving it out"
+                ));
+            } else {
+                front.outside_ips.push(*ip);
+            }
+        }
+        if let Some(port) = front.port.node_port {
+            if taken_ports.insert((front.ipv4(), protocol, port)) {
+                front.node_port = Some(port);
+            } else {
+                plan.warnings.insert(format!(
+                    "{namespace}/{name}: another service has the node port {port}"
+                ));
+            }
+        }
+    }
+    for front in fronts {
+        front.rules(&mut plan.table);
+        if front.port.protocol == Protocol::Udp {
+            let number = front.port.number;
+            for ip in std::iter::once(&front.ip).chain(&front.outside_ips) {
+                let by_address = &mut plan.datagrams.by_address;
+                by_address.insert((*ip, number), front.serving.clone());
+            }
+            if let Some(number) = front.node_port {
+                let by_node_port = &mut plan.datagrams.by_node_port;
+                by_node_port.insert((front.ipv4(), number), front.serving);
             }
         }
     }
@@ -76,6 +149,14 @@ struct Front<'a> {
     port: &'a Port,
     ip: IpAddr,
     config: &'a ServiceRulesConfig,
+    usable: Usable,
+    /// The endpoints that still work, also for flows from before.
+    serving: BTreeSet<Place>,
+    /// For how many seconds a client stays with its endpoint.
+    affinity: Option<u32>,
+    /// What it has besides its ClusterIP.
+    node_port: Option<u16>,
+    outside_ips: Vec<IpAddr>,
 }
 
 /// The endpoints that get traffic (`CategorizeEndpoints` in
@@ -91,6 +172,12 @@ struct Usable {
 }
 
 impl Usable {
+    /// How many endpoints there are to choose from.
+    fn count(&self) -> usize {
+        let all: BTreeSet<&Place> = self.everywhere.iter().chain(&self.here).collect();
+        all.len()
+    }
+
     fn choose(
         endpoints: &BTreeMap<Place, &Endpoint>,
         front: &Front<'_>,
@@ -180,13 +267,6 @@ impl Front<'_> {
         }
     }
 
-    fn outside_ips(&self) -> impl Iterator<Item = IpAddr> {
-        let ips = self.service.external_ips.iter();
-        ips.chain(&self.service.balancer_ips)
-            .filter(|ip| ip.is_ipv4() == self.ipv4())
-            .copied()
-    }
-
     /// The name of a chain of this port. Names of Kubernetes have at most 63
     /// characters, those of nftables 255.
     fn chain(&self, kind: &str) -> String {
@@ -197,12 +277,12 @@ impl Front<'_> {
         format!("{kind}{family}/{namespace}/{name}/{protocol}/{number}")
     }
 
-    fn rules(&self, table: &mut Table, usable: &Usable) {
-        let service = self.service;
+    fn rules(&self, table: &mut Table) {
+        let (service, usable) = (self.service, &self.usable);
         let (_, family) = self.family();
         let protocol = self.port.protocol.name();
         let at = |ip: IpAddr| format!("{ip} . {protocol} . {}", self.port.number);
-        let is_outside = self.port.node_port.is_some() || self.outside_ips().next().is_some();
+        let is_outside = self.node_port.is_some() || !self.outside_ips.is_empty();
         let (everywhere, here) = (self.chain("all"), self.chain("here"));
         if !usable.everywhere.is_empty() && (!service.internal_local || is_outside) {
             self.spread(table, &everywhere, &usable.everywhere);
@@ -240,9 +320,9 @@ impl Front<'_> {
         let refuse = (!usable.any).then(|| "goto refuse".to_string());
         let out = self.chain("out");
         if usable.any {
-            table.chain(out.clone(), self.outside_rules(usable, &everywhere, &here));
+            table.chain(out.clone(), self.outside_rules(&everywhere, &here));
         }
-        if let Some(number) = self.port.node_port {
+        if let Some(number) = self.node_port {
             let key = format!("{protocol} . {number}");
             match &refuse {
                 None => table.element(&format!("node_ports{family}"), key, goto(&out)),
@@ -260,7 +340,7 @@ impl Front<'_> {
             rules.push("drop".into());
             table.chain(self.chain("from"), rules);
         }
-        for ip in self.outside_ips() {
+        for &ip in &self.outside_ips {
             if usable.any {
                 table.element(&format!("services{family}"), at(ip), goto(&out));
             }
@@ -281,12 +361,13 @@ impl Front<'_> {
     fn sources(&self) -> Option<Option<String>> {
         let sources = self.service.balancer_sources.as_ref()?;
         let ours = networks(sources, self.ipv4());
-        let is_balanced = |ip: &IpAddr| ip.is_ipv4() == self.ipv4();
-        let is_balanced = self.service.balancer_ips.iter().any(is_balanced);
+        let balancer_ips = &self.service.balancer_ips;
+        let is_balanced = self.outside_ips.iter().any(|ip| balancer_ips.contains(ip));
         (is_balanced && (ours.is_some() || sources.is_empty())).then_some(ours)
     }
 
-    fn outside_rules(&self, usable: &Usable, everywhere: &str, here: &str) -> Vec<String> {
+    fn outside_rules(&self, everywhere: &str, here: &str) -> Vec<String> {
+        let usable = &self.usable;
         let mark = mark(self.config.masquerade_mark);
         if !self.service.external_local {
             // The answer has to come back here, wherever the endpoint is.
@@ -318,7 +399,7 @@ impl Front<'_> {
         let (family, _) = self.family();
         let protocol = self.port.protocol.name();
         let to = format!("meta l4proto {protocol} dnat {family} to");
-        let Some(seconds) = self.service.affinity else {
+        let Some(seconds) = self.affinity else {
             let rule = match places {
                 [place] => format!("{to} {}", target(*place)),
                 _ => {

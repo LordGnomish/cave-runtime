@@ -332,7 +332,7 @@ impl Outside {
         }
         let count = match text.split('.').next() {
             Some("big") => 200,
-            Some("huge") => 3500,
+            Some("huge") => 1800,
             _ => 1,
         };
         for i in 0..count {

@@ -11,6 +11,7 @@ use super::ServiceRulesError as Error;
 use rustix::fs::{FlockOperation, MemfdFlags, flock, memfd_create};
 use std::fs::File;
 use std::io::{Seek, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
@@ -61,11 +62,7 @@ impl Nft {
             path: lock_file.into(),
             source,
         };
-        let lock = File::options()
-            .create(true)
-            .append(true)
-            .open(lock_file)
-            .map_err(trouble)?;
+        let lock = open_lock(lock_file).map_err(trouble)?;
         let start = Instant::now();
         while let Err(error) = flock(&lock, FlockOperation::NonBlockingLockExclusive) {
             if error != rustix::io::Errno::WOULDBLOCK {
@@ -83,6 +80,15 @@ impl Nft {
             lock,
             limit,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn with(program: PathBuf, lock_file: &Path) -> Self {
+        Self {
+            program,
+            lock: open_lock(lock_file).unwrap(),
+            limit: Duration::from_secs(10),
+        }
     }
 
     async fn run(&self, args: &[&str], script: &str, stdout: Stdio) -> Result<Output, Error> {
@@ -111,6 +117,12 @@ impl Nft {
         self.run(&["-f", "-"], script, lock.into()).await.map(drop)
     }
 
+    /// Whether `nft` and the kernel take a script. Nothing is changed.
+    pub(super) async fn check(&self, script: &str) -> Result<(), Error> {
+        let args = ["-c", "-f", "-"];
+        self.run(&args, script, Stdio::null()).await.map(drop)
+    }
+
     /// What these chains look like. Each is asked for on its own: nft 1.0.9
     /// does not find the others when one script names several.
     pub(super) async fn chains(&self, table: &str, chains: &[&str]) -> Result<String, Error> {
@@ -123,12 +135,36 @@ impl Nft {
         Ok(text)
     }
 
-    /// The table as JSON. Nothing when there is none.
-    pub(super) async fn table(&self, table: &str) -> Option<Vec<u8>> {
-        let args = ["-j", "list", "table", "inet", table];
-        let output = self.run(&args, "", Stdio::piped()).await.ok()?;
-        Some(output.stdout)
+    /// The table as JSON: first the names of what is in it, then the elements
+    /// of `sets` and `maps`. The clients in the other sets are not asked for;
+    /// there can be very many. Nothing when there is no table.
+    pub(super) async fn table(
+        &self,
+        table: &str,
+        sets: &[String],
+        maps: &[String],
+    ) -> Option<Vec<Vec<u8>>> {
+        let args = ["-j", "-t", "list", "table", "inet", table];
+        let names = self.run(&args, "", Stdio::piped()).await.ok()?;
+        let mut parts = vec![names.stdout];
+        let sets = sets.iter().map(|name| ("set", name));
+        for (kind, name) in sets.chain(maps.iter().map(|name| ("map", name))) {
+            let args = ["-j", "list", kind, "inet", table, name];
+            // One that somebody removed has no elements.
+            if let Ok(output) = self.run(&args, "", Stdio::piped()).await {
+                parts.push(output.stdout);
+            }
+        }
+        Some(parts)
     }
+}
+
+/// Only this user can open the file: whoever has it open can take the lock.
+fn open_lock(path: &Path) -> std::io::Result<File> {
+    let mut options = File::options();
+    let lock = options.create(true).append(true).mode(0o600).open(path)?;
+    lock.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(lock)
 }
 
 /// What `nft` said, in one line, with the start of the line it said it about.

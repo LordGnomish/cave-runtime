@@ -261,7 +261,7 @@ impl Question {
     }
 
     /// The same question for a name server outside.
-    pub(super) fn to_outside(&self, id: u16) -> Vec<u8> {
+    pub(super) fn to_outside(&self, id: u16, edns: bool) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(HEADER + self.name.len() + 4 + OPT_SIZE);
         bytes.extend_from_slice(&id.to_be_bytes());
         bytes.push(RECURSION_DESIRED);
@@ -272,7 +272,9 @@ impl Question {
         });
         bytes.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0]);
         self.write_question(&mut bytes);
-        write_opt(&mut bytes, 0, self.wants_dnssec());
+        if edns {
+            write_opt(&mut bytes, 0, self.wants_dnssec());
+        }
         bytes
     }
 
@@ -288,6 +290,22 @@ fn write_opt(bytes: &mut Vec<u8>, code_high: u8, dnssec: bool) {
     bytes.extend_from_slice(&[code_high, 0, if dnssec { 0x80 } else { 0 }, 0, 0, 0]);
     let count = u16_at(bytes, 10).unwrap_or(0) + 1;
     bytes[10..12].copy_from_slice(&count.to_be_bytes());
+}
+
+/// Whether a code can mean that the server does not know the OPT record
+/// (RFC 6891 section 7).
+fn is_about_edns(code: u8) -> bool {
+    code == ResponseCode::FormErr.low() || code == ResponseCode::NotImp.low()
+}
+
+/// Whether a message is such a code and does not repeat the question, as some
+/// servers do it.
+pub(super) fn is_short_refusal(bytes: &[u8], id: u16) -> bool {
+    bytes.len() >= HEADER
+        && u16_at(bytes, 0) == Some(id)
+        && bytes[2] & 0xf8 == RESPONSE
+        && is_about_edns(bytes[3] & 0x0f)
+        && u16_at(bytes, 4) == Some(0)
 }
 
 /// An answer from outside.
@@ -367,6 +385,10 @@ impl Answer {
             holds: holds.filter(|_| extended == 0 && matches!(code, 0 | 3)),
             bytes,
         })
+    }
+
+    pub(super) fn may_not_know_edns(&self) -> bool {
+        is_about_edns(self.code)
     }
 
     pub(super) fn is_failure(&self) -> bool {

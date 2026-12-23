@@ -24,6 +24,7 @@ pub(super) struct Places {
 pub(super) struct Place {
     places: Arc<Places>,
     client: IpAddr,
+    size: usize,
 }
 
 impl Places {
@@ -40,16 +41,21 @@ impl Places {
     }
 
     pub(super) fn take(self: &Arc<Self>, client: IpAddr) -> Option<Place> {
+        self.take_many(client, 1)
+    }
+
+    pub(super) fn take_many(self: &Arc<Self>, client: IpAddr, size: usize) -> Option<Place> {
         let mut taken = self.taken();
         let of_client = taken.by_client.get(&client).copied().unwrap_or(0);
-        if taken.all >= self.all || of_client >= self.of_a_client {
+        if taken.all + size > self.all || of_client + size > self.of_a_client {
             return None;
         }
-        taken.all += 1;
-        taken.by_client.insert(client, of_client + 1);
+        taken.all += size;
+        taken.by_client.insert(client, of_client + size);
         Some(Place {
             places: Arc::clone(self),
             client,
+            size,
         })
     }
 }
@@ -57,9 +63,9 @@ impl Places {
 impl Drop for Place {
     fn drop(&mut self) {
         let mut taken = self.places.taken();
-        taken.all -= 1;
+        taken.all -= self.size;
         if let Some(count) = taken.by_client.get_mut(&self.client) {
-            *count -= 1;
+            *count -= self.size;
             if *count == 0 {
                 taken.by_client.remove(&self.client);
             }

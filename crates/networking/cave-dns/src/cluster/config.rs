@@ -63,7 +63,8 @@ impl ClusterDnsConfig {
 
 /// What clients can hold at a time. A client is an address. All pods of a
 /// node can have the same one when their packets are masqueraded, so the
-/// numbers leave room for that.
+/// numbers leave room for that. Every connection and every question that
+/// waits is an open file of the process, and often it can have 1024.
 #[derive(Debug, Clone)]
 pub struct Limits {
     pub connections: usize,
@@ -71,6 +72,9 @@ pub struct Limits {
     /// Questions that wait for a name server outside.
     pub questions: usize,
     pub questions_of_a_client: usize,
+    /// The bytes of the answers that wait until a client takes them.
+    pub waiting_bytes: usize,
+    pub waiting_bytes_of_a_client: usize,
     /// How long a TCP connection has for the next whole question.
     pub idle: Duration,
 }
@@ -78,10 +82,12 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            connections: 1000,
-            connections_of_a_client: 200,
-            questions: 2000,
-            questions_of_a_client: 500,
+            connections: 200,
+            connections_of_a_client: 100,
+            questions: 256,
+            questions_of_a_client: 128,
+            waiting_bytes: 32 << 20,
+            waiting_bytes_of_a_client: 4 << 20,
             idle: Duration::from_secs(10),
         }
     }

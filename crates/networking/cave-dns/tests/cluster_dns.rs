@@ -790,7 +790,7 @@ async fn answers_that_wait_have_limits() {
     })
     .await;
     let huge = ask_tcp(dns.address, "huge.example.com.", A).await;
-    assert_eq!(huge.answers.len(), 3500);
+    assert_eq!(huge.answers.len(), 1800);
     // Every answer is some 56 KB, and nobody reads them.
     let bytes = question("huge.example.com.", A).to_vec().unwrap();
     let mut stream = TcpStream::connect(dns.address).await.unwrap();
@@ -811,7 +811,7 @@ async fn answers_that_wait_have_limits() {
     );
     // What it held is free again.
     let huge = ask_tcp(dns.address, "huge.example.com.", A).await;
-    assert_eq!(huge.answers.len(), 3500);
+    assert_eq!(huge.answers.len(), 1800);
 }
 
 /// A name server that does not know the OPT record is asked without it.
