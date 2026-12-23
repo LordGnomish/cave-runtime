@@ -4,23 +4,28 @@
 //!
 //! ## Several writers
 //!
-//! Every create, update and deletion gets the next number of one counter. The
-//! object that is stored, the one that is returned and the one that watchers
-//! get carry it as `metadata.resource_version`; 0 there says "no version".
+//! Every create, update, status write and deletion gets the next number of one
+//! counter. The object that is stored, the one that is returned and the one
+//! that watchers get carry it as `metadata.resource_version`; 0 there says "no
+//! version".
 //!
 //! A writer that sends the version it has read is refused with
 //! [`ApiError::Conflict`] if somebody else wrote in between: it reads the
 //! object again and tries again. A writer that sends no version writes over
 //! whatever is there.
 //!
+//! The status has writers of its own: [`ResourceStore::update_status`] changes
+//! the status and nothing else, and [`ResourceStore::update`] changes
+//! everything but the status.
+//!
 //! Watchers see the changes in the order of their versions: one lock covers
 //! the counter, the objects and the publishing of an event.
 //!
 //! These are the rules of Kubernetes. They stand in the API concepts ("Updates
 //! to existing resources", "Resource versions"), in the API conventions
-//! ("Concurrency Control and Consistency") and in kubernetes/kubernetes
-//! v1.36.0, `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/
-//! store.go::Update` and `pkg/storage/etcd3/store.go`.
+//! ("Concurrency Control and Consistency", "Spec and Status") and in
+//! kubernetes/kubernetes v1.36.0, `staging/src/k8s.io/apiserver/pkg/registry/
+//! generic/registry/store.go::Update` and `pkg/storage/etcd3/store.go`.
 
 use crate::error::{ApiError, ApiResult};
 use crate::resources::Resource;
@@ -154,8 +159,9 @@ impl ResourceStore {
             .collect()
     }
 
-    /// Replaces an object. It stays the same object: its uid and its time of
-    /// creation are the ones it has, whatever `resource` says (upstream
+    /// Writes the main resource: replaces everything but the status, which
+    /// stays as it is stored. It stays the same object, too: its uid and its
+    /// time of creation are the ones it has, whatever `resource` says (upstream
     /// `rest/update.go::BeforeUpdate`).
     ///
     /// Refused with [`ApiError::Conflict`] if `resource` names another version
@@ -165,6 +171,22 @@ impl ResourceStore {
         let stored = state.stored(&resource)?;
         let replacement = replace(stored, resource)?;
         Ok(self.commit(&mut state, WatchEventType::Modified, replacement))
+    }
+
+    /// Writes the status of an object, and nothing else of `resource`.
+    ///
+    /// Refused with [`ApiError::Conflict`] like an [`update`](Self::update), and
+    /// with [`ApiError::Invalid`] for a kind that has no status.
+    pub fn update_status(&self, resource: Resource) -> ApiResult<Resource> {
+        let mut state = self.write();
+        let stored = state.stored(&resource)?;
+        check_version(stored, &resource)?;
+        let mut reported = stored.clone();
+        if !copy_status(&resource, &mut reported) {
+            let kind = resource.kind();
+            return Err(ApiError::Invalid(format!("a {kind} has no status")));
+        }
+        Ok(self.commit(&mut state, WatchEventType::Modified, reported))
     }
 
     /// Deletes an object and returns it as it was, with the version of the
@@ -253,7 +275,29 @@ fn replace(stored: &Resource, mut sent: Resource) -> ApiResult<Resource> {
     let metadata = sent.metadata_mut();
     metadata.uid = stored.metadata().uid;
     metadata.creation_timestamp = stored.metadata().creation_timestamp;
+    copy_status(stored, &mut sent);
     Ok(sent)
+}
+
+/// Copies the status between two objects of one kind; `false` if the kind has
+/// none. `tests/store_status_every_kind.rs` fails for a kind that has a status
+/// and is not in the list.
+fn copy_status(from: &Resource, to: &mut Resource) -> bool {
+    macro_rules! copy_for {
+        ($($kind:ident)*) => {
+            match (from, to) {
+                $((Resource::$kind(from), Resource::$kind(to)) => {
+                    to.status = from.status.clone();
+                    true
+                })*
+                _ => false,
+            }
+        };
+    }
+    copy_for!(
+        Pod Deployment StatefulSet DaemonSet ReplicaSet Job CronJob Ingress
+        PersistentVolume PersistentVolumeClaim Namespace Node ResourceQuota
+    )
 }
 
 impl Default for ResourceStore {

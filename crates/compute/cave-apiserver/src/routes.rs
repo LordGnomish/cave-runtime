@@ -555,7 +555,7 @@ async fn put_pod_status(
 ) -> Result<Json<Resource>, Refusal> {
     r.metadata.namespace = ns;
     r.metadata.name = name.clone();
-    s.update(Resource::Pod(r))
+    s.update_status(Resource::Pod(r))
         .map(Json)
         .map_err(|e| refused(PODS, &name, e))
 }
@@ -880,7 +880,7 @@ async fn put_deployment_status(
 ) -> Result<Json<Resource>, Refusal> {
     r.metadata.namespace = ns;
     r.metadata.name = name.clone();
-    s.update(Resource::Deployment(r))
+    s.update_status(Resource::Deployment(r))
         .map(Json)
         .map_err(|e| refused(DEPLOYMENTS, &name, e))
 }
@@ -889,12 +889,15 @@ async fn get_deployment_scale(
     Path((ns, name)): NsNamePath,
 ) -> Result<Json<Scale>, (StatusCode, String)> {
     let resource = s.get("Deployment", &ns, &name).map_err(not_found)?;
-    let replicas = if let Resource::Deployment(ref d) = resource {
+    Ok(Json(scale_of(&resource)))
+}
+fn scale_of(resource: &Resource) -> Scale {
+    let replicas = if let Resource::Deployment(d) = resource {
         d.spec.replicas
     } else {
         0
     };
-    Ok(Json(Scale {
+    Scale {
         api_version: "autoscaling/v1".into(),
         kind: "Scale".into(),
         metadata: resource.metadata().clone(),
@@ -903,7 +906,7 @@ async fn get_deployment_scale(
             replicas,
             selector: None,
         },
-    }))
+    }
 }
 async fn put_deployment_scale(
     State(s): S,
@@ -911,12 +914,22 @@ async fn put_deployment_scale(
     Json(scale): Json<Scale>,
 ) -> Result<Json<Scale>, Refusal> {
     let refused = |e| refused(DEPLOYMENTS, &name, e);
-    let existing = s.get("Deployment", &ns, &name).map_err(refused)?;
-    if let Resource::Deployment(mut d) = existing {
-        d.spec.replicas = scale.spec.replicas;
-        s.update(Resource::Deployment(d)).map_err(refused)?;
+    let named = scale.metadata.resource_version;
+    loop {
+        let mut resource = s.get("Deployment", &ns, &name).map_err(refused)?;
+        if let Resource::Deployment(d) = &mut resource {
+            d.spec.replicas = scale.spec.replicas;
+        }
+        if named != 0 {
+            resource.metadata_mut().resource_version = named;
+        }
+        match s.update(resource) {
+            // The request names no version, so another writer in between is no
+            // reason to refuse it: it applies to what that one has left.
+            Err(crate::error::ApiError::Conflict(_)) if named == 0 => continue,
+            written => return written.map(|r| Json(scale_of(&r))).map_err(refused),
+        }
     }
-    Ok(Json(scale))
 }
 
 // ── StatefulSet ───────────────────────────────────────────────────────────────
