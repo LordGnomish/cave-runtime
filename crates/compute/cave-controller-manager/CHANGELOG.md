@@ -7,6 +7,16 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The controllers run: `run::run(client, config, stop)` holds a Lease and runs
+  the garbage collector and the controllers for ReplicaSets, Deployments, Jobs,
+  CronJobs, DaemonSets, StatefulSets, endpoint slices, namespaces, silent
+  nodes, disruption budgets and quotas against an apiserver. `run::run_as`
+  gives each controller a client of its own; `run::ROLES` are the ClusterRoles
+  that one identity for all of them needs.
+- An owner that is gone is remembered by its whole reference. After a long gap
+  a CronJob starts one Job. A pod of a StatefulSet does not start on a claim
+  that goes with its predecessor. A pod that a Job takes in is counted. Very
+  long times are valid. A controller that ends by itself ends `run`.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 
