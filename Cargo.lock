@@ -2740,6 +2740,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "cave-apiserver",
+ "cave-auth",
  "cave-bench",
  "cave-core",
  "cave-etcd",
@@ -2754,6 +2755,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "tempfile",
  "tokio",
  "uuid",
 ]
