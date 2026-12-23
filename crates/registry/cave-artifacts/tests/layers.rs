@@ -6,11 +6,12 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
 use bytes::Bytes;
-use cave_artifacts::harbor::storage::{RegistryStorage, compute_digest};
+use cave_artifacts::harbor::storage::{RegistryStorage, UploadError, compute_digest};
 use cave_artifacts::harbor::{RegistryState, router};
-use futures::stream;
+use futures::{StreamExt, stream};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -152,4 +153,22 @@ async fn a_manifest_is_short() {
     assert_eq!(registry.ask("PUT", path, long).await.0, 413);
     let good = Body::from(r#"{"schemaVersion":2}"#);
     assert_eq!(registry.ask("PUT", path, good).await.0, 201);
+}
+
+/// A request can end in the middle, and its handler with it.
+#[tokio::test]
+async fn an_upload_ends_with_a_request_that_is_given_up() {
+    let folder = tempfile::tempdir().unwrap();
+    let storage = RegistryStorage::new(folder.path().to_owned(), 100);
+    let id = storage.start_upload("repo").await.unwrap();
+    let first = stream::iter([Ok::<_, ()>(Bytes::from_static(b"first"))]);
+    let body = first.chain(stream::pending());
+    let short = Duration::from_millis(50);
+    let sent = tokio::time::timeout(short, storage.append_upload(&id, body)).await;
+    assert!(sent.is_err());
+
+    let more = stream::iter([Ok::<_, ()>(Bytes::from_static(b"second"))]);
+    let more = storage.append_upload(&id, more).await;
+    assert!(matches!(more, Err(UploadError::Unknown)));
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
 }
