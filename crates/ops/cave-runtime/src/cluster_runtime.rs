@@ -1063,10 +1063,10 @@ mod apiserver_persist {
     //!
     //! Layout under `<data_dir>/apiserver/`:
     //! * `snapshot.json` — atomic write of `ResourceStore::snapshot()`:
-    //!   `{"resource_version": …, "items": […]}`, the objects and the highest
-    //!   version that was given up to then. Refreshed every 60s. Before the
-    //!   store gave versions this was the array of the objects alone; such a
-    //!   file is still read.
+    //!   the objects, the version of the last change in them, and the highest
+    //!   version that is used up. Written at every start and every 60s. Before
+    //!   the store gave versions this was the array of the objects alone; such
+    //!   a file is still read.
     //! * `wal.log` — append-only frame of every Added/Modified/Deleted
     //!   watch event, over all runs of the process. Fsync'd per record. The
     //!   object in it carries the version of the change.
@@ -1076,8 +1076,8 @@ mod apiserver_persist {
     //! version it repeats the whole log in its order, which ends in the state
     //! of the last record of every object.
     //!
-    //! Versions go on above the highest one in the two files, with a gap: see
-    //! [`UNWRITTEN_VERSIONS`].
+    //! Versions go on above every version that was given before, whether it
+    //! reached the disk or not: see [`VERSIONS_OF_A_RUN`].
     //!
     //! Trade-off: the WAL grows unbounded between snapshots; a manual
     //! `wal.log` rotation is the operator's escape hatch if disk
@@ -1106,15 +1106,21 @@ mod apiserver_persist {
     const OP_MODIFIED: u8 = 1;
     const OP_DELETED: u8 = 2;
 
-    /// How many versions a start leaves out. The log is written behind the
-    /// store, so a version that was given right before a sudden end may be in
-    /// no file, while a client has seen it. The writer is behind by the 4096
-    /// events the watch bus holds, or by more if the disk is stuck or full;
-    /// versions are 64-bit numbers, so there is no need to count closely.
-    const UNWRITTEN_VERSIONS: u64 = 1_000_000;
+    /// How far a start goes above the highest version on the disk, and notes
+    /// that there before it gives one.
+    ///
+    /// The log is written behind the store: a version that was given right
+    /// before a sudden end may be in no file, while a client has seen it. A
+    /// run that has noted `n` gives versions above `n`; the next one starts
+    /// from `n` at least and leaves this many out, so it is above all of them,
+    /// as long as a run does not make more changes than this between two
+    /// snapshots.
+    const VERSIONS_OF_A_RUN: u64 = 1_000_000;
 
     /// Restore an apiserver store from `<data_dir>/apiserver/snapshot.json`
     /// + WAL replay. Returns a fresh empty store when nothing is on disk.
+    /// Writes a snapshot before it returns, which has the version that this
+    /// run starts from.
     pub async fn restore(data_dir: &Path) -> Result<Arc<ResourceStore>> {
         let store = Arc::new(ResourceStore::new());
         let dir = data_dir.join("apiserver");
@@ -1136,7 +1142,20 @@ mod apiserver_persist {
                         );
                         store.restore_snapshot(snapshot);
                     }
-                    Err(e) => warn!(error = %e, "apiserver snapshot parse failed — starting empty"),
+                    Err(e) => {
+                        // The next snapshot takes its name, so it goes out of the way.
+                        let kept = dir.join(format!(
+                            "snapshot.json.unreadable-{}",
+                            chrono::Utc::now().format("%Y%m%dT%H%M%S%fZ")
+                        ));
+                        let moved = tokio::fs::rename(&snap_path, &kept).await;
+                        warn!(
+                            error = %e,
+                            kept = %kept.display(),
+                            moved = moved.is_ok(),
+                            "apiserver snapshot parse failed — starting empty"
+                        );
+                    }
                 }
             }
         }
@@ -1150,7 +1169,14 @@ mod apiserver_persist {
                 info!(replayed, wal_bytes = bytes.len(), "apiserver WAL replayed");
             }
         }
-        store.skip_versions(UNWRITTEN_VERSIONS);
+        store.skip_versions(VERSIONS_OF_A_RUN);
+        if let Err(e) = persist_snapshot(data_dir, &store).await {
+            warn!(
+                error = %e,
+                "apiserver snapshot failed at the start — if none can be written until the \
+                 end, the next start gives the versions of this run again"
+            );
+        }
         Ok(store)
     }
 
@@ -1216,6 +1242,7 @@ mod apiserver_persist {
         info!(
             count = snapshot.items.len(),
             resource_version = snapshot.resource_version,
+            highest_version = snapshot.highest_version,
             bytes = bytes.len(),
             path = %snap_path.display(),
             "apiserver snapshot persisted"
@@ -1814,6 +1841,22 @@ mod tests {
         .expect("must accept");
         assert_eq!(resp.status, "accepted");
         assert_eq!(resp.node_name, "worker-1");
+    }
+
+    /// The answer does not say whether the store took the node.
+    #[tokio::test]
+    async fn bootstrap_join_registers_the_node() {
+        let state = test_listener_state("good-token-1234567890");
+        for _ in 0..2 {
+            let request = BootstrapJoinRequest {
+                token: "good-token-1234567890".into(),
+                node_name: "worker-1".into(),
+            };
+            let answer = bootstrap_join(State(state.clone()), Json(request)).await;
+            assert_eq!(answer.expect("must accept").status, "accepted");
+            assert!(state.resources.get("Node", "", "worker-1").is_ok());
+        }
+        assert_eq!(state.resources.count("Node"), 1);
     }
 
     #[tokio::test]

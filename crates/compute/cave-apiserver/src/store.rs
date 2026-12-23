@@ -51,11 +51,12 @@ const OBJECT_MODIFIED: &str =
 /// The same for a writer whose object is gone.
 const OBJECT_DELETED: &str = "the object has been deleted since the version that was sent";
 
-/// The versions the store can have given. Files from before it gave any hold
-/// what clients sent: 0, which is no version, or a number with hardly one
-/// above it. From 2^53 on a reader of JSON may not keep a number as it is (RFC
-/// 8259, section 6), and the store does not get there.
-const GIVEN: Range<u64> = 1..1 << 53;
+/// The versions that a saved object can have from the store. Files from before
+/// it gave versions hold what clients sent, and that may be 0, which is no
+/// version, or 2^64 - 1, which has none above it. The limit is where readers of
+/// JSON stop to keep every number as it is (RFC 8259, section 6); the store
+/// does not get there.
+const GIVEN_VERSIONS: Range<u64> = 1..1 << 53;
 
 /// K8s-compatible resource store with watch support.
 pub struct ResourceStore {
@@ -66,20 +67,27 @@ pub struct ResourceStore {
 /// What the lock of the store covers.
 struct State {
     resources: BTreeMap<ResourceKey, Resource>,
-    /// The highest version that was given.
-    version: u64,
-    /// The version of the snapshot the store was filled from; 0 if there was
-    /// none, or one that does not say.
+    /// The highest version that was given or left out.
+    highest_version: u64,
+    /// The version of the last change that is in `resources`. This is the same
+    /// number, except after versions were left out.
+    last_change: u64,
+    /// The last change in the snapshot the store was filled from; 0 if there
+    /// was none, or one that does not say.
     restored_to: u64,
 }
 
 /// Everything a store holds at one moment, in the form it has on the disk.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
-    /// The highest version that was given up to that moment. No object needs to
-    /// have it: the last change may have been a deletion. 0 for a snapshot in
-    /// the old form, which does not say.
+    /// The version of the last change that is in `items`. No object needs to
+    /// have it: the change may have been a deletion. 0 for a snapshot in the
+    /// old form, which does not say.
     pub resource_version: u64,
+    /// The highest version that is used up. It is above `resource_version` if
+    /// versions were left out after the last change: the changes that have
+    /// these, if there are any, are not in `items`.
+    pub highest_version: u64,
     pub items: Vec<Resource>,
 }
 
@@ -90,6 +98,7 @@ impl Snapshot {
         if json.trim_ascii_start().starts_with(b"[") {
             return Ok(Self {
                 resource_version: 0,
+                highest_version: 0,
                 items: serde_json::from_slice(json)?,
             });
         }
@@ -116,7 +125,8 @@ impl ResourceStore {
             state: RwLock::new(State {
                 resources: BTreeMap::new(),
                 // As in an empty etcd, whose first write has revision 2.
-                version: 1,
+                highest_version: 1,
+                last_change: 1,
                 restored_to: 0,
             }),
             watch_bus: EventBus::new(WATCH_BUS_CAPACITY),
@@ -142,8 +152,7 @@ impl ResourceStore {
         event_type: WatchEventType,
         mut resource: Resource,
     ) -> Resource {
-        state.version += 1;
-        resource.metadata_mut().resource_version = state.version;
+        resource.metadata_mut().resource_version = state.next_version();
         let key = key_of(&resource);
         if matches!(event_type, WatchEventType::Deleted) {
             state.resources.remove(&key);
@@ -287,7 +296,8 @@ impl ResourceStore {
     pub fn snapshot(&self) -> Snapshot {
         let state = self.read();
         Snapshot {
-            resource_version: state.version,
+            resource_version: state.last_change,
+            highest_version: state.highest_version,
             items: state.resources.values().cloned().collect(),
         }
     }
@@ -307,10 +317,9 @@ impl ResourceStore {
     /// Puts a snapshot back. Versions go on above the highest one in it.
     pub fn restore_snapshot(&self, snapshot: Snapshot) {
         let mut state = self.write();
-        if GIVEN.contains(&snapshot.resource_version) {
-            state.version = state.version.max(snapshot.resource_version);
-            state.restored_to = snapshot.resource_version;
-        }
+        state.restored_to = snapshot.resource_version;
+        state.has_change(snapshot.resource_version);
+        state.highest_version = state.highest_version.max(snapshot.highest_version);
         for resource in snapshot.items {
             state.restore(resource);
         }
@@ -325,7 +334,7 @@ impl ResourceStore {
     pub fn restore_change(&self, change: WatchEvent) -> bool {
         let mut state = self.write();
         let version = change.resource.metadata().resource_version;
-        let given = GIVEN.contains(&version);
+        let given = GIVEN_VERSIONS.contains(&version);
         if state.restored_to != 0 && !(given && version > state.restored_to) {
             return false;
         }
@@ -333,7 +342,7 @@ impl ResourceStore {
             WatchEventType::Added | WatchEventType::Modified => state.restore(change.resource),
             WatchEventType::Deleted => {
                 if given {
-                    state.version = state.version.max(version);
+                    state.has_change(version);
                 }
                 state.resources.remove(&key_of(&change.resource));
             }
@@ -348,20 +357,32 @@ impl ResourceStore {
     /// that has seen it would pass for one that knows the latest state.
     pub fn skip_versions(&self, count: u64) {
         let mut state = self.write();
-        state.version = state.version.saturating_add(count);
+        state.highest_version = state.highest_version.saturating_add(count);
     }
 }
 
 impl State {
+    /// The version of the change that the caller is about to make.
+    fn next_version(&mut self) -> u64 {
+        self.highest_version += 1;
+        self.last_change = self.highest_version;
+        self.last_change
+    }
+
+    /// Notes that the change with this version is in `resources`.
+    fn has_change(&mut self, version: u64) {
+        self.last_change = self.last_change.max(version);
+        self.highest_version = self.highest_version.max(version);
+    }
+
     /// Puts a saved object back. One without a version that the store can have
     /// given gets a new one, because every stored object has one.
     fn restore(&mut self, mut resource: Resource) {
         let version = resource.metadata().resource_version;
-        if GIVEN.contains(&version) {
-            self.version = self.version.max(version);
+        if GIVEN_VERSIONS.contains(&version) {
+            self.has_change(version);
         } else {
-            self.version += 1;
-            resource.metadata_mut().resource_version = self.version;
+            resource.metadata_mut().resource_version = self.next_version();
         }
         self.resources.insert(key_of(&resource), resource);
     }
