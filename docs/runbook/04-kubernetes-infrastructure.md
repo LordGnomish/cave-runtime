@@ -1114,7 +1114,7 @@ There is nothing to do for an update. Up to this version a restart could bring
 an older value of a key back, or a key that was deleted. The first start of the
 new version goes through the whole log once, in its order, and the last values
 are there again. The same happens if somebody has gone back to an older version
-in between.
+in between. One from before etcd had users and roles does not keep those.
 
 ### A cluster from before the ports asked for a certificate
 
