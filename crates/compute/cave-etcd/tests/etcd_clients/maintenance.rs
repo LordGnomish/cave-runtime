@@ -58,6 +58,34 @@ async fn what_was_written_again_is_not_in_the_hash() {
     }
 }
 
+/// A key that is deleted and put in one revision, which only a delete of all
+/// keys from one on allows, does not count as one that is there.
+#[tokio::test]
+async fn what_was_replaced_in_a_revision_is_in_its_hash() {
+    let server = Server::new();
+    server.put("a", "1").await;
+    server.put("b", "2").await;
+    ok(server.compact(3).await);
+    for (key, expected) in [("b", 1_824_816_574), ("a", 3_619_976_271)] {
+        let delete = pb::DeleteRangeRequest {
+            key: key.into(),
+            range_end: vec![0],
+            ..Default::default()
+        };
+        let replace = pb::TxnRequest {
+            success: vec![
+                op(Op::RequestDeleteRange(delete)),
+                op(Op::RequestPut(put(key, "3"))),
+            ],
+            ..Default::default()
+        };
+        ok(server.kv().txn(replace).await);
+        let ask = pb::HashKvRequest { revision: 0 };
+        let found = ok(server.maintenance().hash_kv(ask).await);
+        assert_eq!(found.hash, expected, "{key}");
+    }
+}
+
 #[tokio::test]
 async fn the_status_is_that_of_a_leader_of_one() {
     let server = Server::new();

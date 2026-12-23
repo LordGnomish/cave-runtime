@@ -361,6 +361,25 @@ async fn a_put_can_keep_the_value_or_the_lease() {
     assert!(server.get("a").await.is_some());
 }
 
+/// `txn.Put` and `checkPut` look at the lease first, and then at the key.
+#[tokio::test]
+async fn a_lease_that_is_missing_is_said_before_a_key() {
+    let server = Server::new();
+    let missing = pb::PutRequest {
+        ignore_value: true,
+        lease: 5,
+        ..put("nothing", "")
+    };
+    let text = "etcdserver: requested lease not found";
+    let answer = server.kv().put(missing.clone()).await;
+    refused(answer, Code::NotFound, text);
+    let within = pb::TxnRequest {
+        success: vec![op(Op::RequestPut(missing))],
+        ..Default::default()
+    };
+    refused(server.kv().txn(within).await, Code::NotFound, text);
+}
+
 #[tokio::test]
 async fn a_request_that_makes_no_sense_is_refused() {
     let server = Server::new();
