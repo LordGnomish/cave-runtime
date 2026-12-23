@@ -124,6 +124,14 @@ byteorder = "1"
 # platform caveats (Heimdal vs MIT krb5 symbol gaps on macOS).
 libgssapi = "0.7"
 
+# Functions that are slow by design: without optimization one sign-in in a test
+# takes about a second.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"

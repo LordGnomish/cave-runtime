@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! iptables proxier — KUBE-SERVICES + KUBE-NODEPORTS chain emission.
+//! KUBE-SERVICES and KUBE-NODEPORTS chains for iptables as text. Nothing
+//! loads them.
 //!
 //! Cite: `pkg/proxy/iptables/proxier.go:55` (kubeServicesChain),
 //! `:61` (kubeNodePortsChain), `:638` (syncProxyRules), `:939–:1066`

@@ -7,18 +7,16 @@ use crate::models::*;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
 };
-use serde::Deserialize;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 pub fn create_router(state: Arc<NetState>) -> Router {
     Router::new()
         .route("/api/net/health", get(health))
-        .route("/api/net/pods", get(list_pod_ips).post(allocate_pod_ip))
-        .route("/api/net/pods/{ns}/{name}", delete(release_pod_ip))
+        .route("/api/net/pods", get(list_pods))
         .route(
             "/api/net/services",
             get(list_services).post(register_service),
@@ -31,38 +29,41 @@ pub fn create_router(state: Arc<NetState>) -> Router {
         .with_state(state)
 }
 
-async fn health() -> Json<serde_json::Value> {
-    Json(
-        serde_json::json!({"module":"cave-net","status":"ok","upstream":"cilium","features":["pod-ip","clusterip","network-policy","flow-records"]}),
+/// Services, policies and flows are kept here and reach no kernel.
+async fn health(State(s): State<Arc<NetState>>) -> Json<serde_json::Value> {
+    #[cfg(target_os = "linux")]
+    let running = s.network().is_some();
+    #[cfg(not(target_os = "linux"))]
+    let running = {
+        let _ = s;
+        false
+    };
+    Json(serde_json::json!({
+        "module": "cave-net",
+        "status": "ok",
+        "upstream": "cilium",
+        "pod_network": if running { "running" } else { "not running" },
+        "in_memory_only": ["services", "network-policies", "flows"],
+    }))
+}
+
+/// The pods that are attached to the network of this node. They get their
+/// addresses from the kubelet, so there is no route that gives one out.
+async fn list_pods(State(s): State<Arc<NetState>>) -> Response {
+    #[cfg(target_os = "linux")]
+    if let Some(network) = s.network() {
+        return Json(network.list().await).into_response();
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = s;
+    refuse(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the pod network of this node is not running",
     )
 }
 
-async fn list_pod_ips(State(s): State<Arc<NetState>>) -> Json<Vec<PodNetwork>> {
-    Json(s.pods.iter().map(|r| r.value().clone()).collect())
-}
-
-#[derive(Deserialize)]
-struct AllocReq {
-    pod_name: String,
-    namespace: String,
-    node_name: String,
-    labels: HashMap<String, String>,
-}
-
-async fn allocate_pod_ip(
-    State(s): State<Arc<NetState>>,
-    Json(req): Json<AllocReq>,
-) -> (StatusCode, Json<PodNetwork>) {
-    let pn = s.allocate_pod_ip(&req.pod_name, &req.namespace, &req.node_name, req.labels);
-    (StatusCode::CREATED, Json(pn))
-}
-
-async fn release_pod_ip(
-    State(s): State<Arc<NetState>>,
-    Path((ns, name)): Path<(String, String)>,
-) -> StatusCode {
-    s.release_pod_ip(&name, &ns);
-    StatusCode::OK
+fn refuse(status: StatusCode, reason: &str) -> Response {
+    (status, Json(serde_json::json!({ "error": reason }))).into_response()
 }
 
 async fn list_services(State(s): State<Arc<NetState>>) -> Json<Vec<ServiceEntry>> {
@@ -109,25 +110,10 @@ async fn list_flows(State(s): State<Arc<NetState>>) -> Json<Vec<FlowRecord>> {
     Json(s.flows.iter().map(|r| r.value().clone()).collect())
 }
 
-#[derive(Deserialize)]
-struct CheckReq {
-    src_pod: String,
-    src_ns: String,
-    dst_pod: String,
-    dst_ns: String,
-    dst_port: u16,
-}
-
-async fn check_policy(
-    State(s): State<Arc<NetState>>,
-    Json(req): Json<CheckReq>,
-) -> Json<serde_json::Value> {
-    let verdict = s.check_policy(
-        &req.src_pod,
-        &req.src_ns,
-        &req.dst_pod,
-        &req.dst_ns,
-        req.dst_port,
-    );
-    Json(serde_json::json!({"verdict": verdict}))
+/// What the model says is not what happens to a packet, so it is no answer.
+async fn check_policy() -> Response {
+    refuse(
+        StatusCode::NOT_IMPLEMENTED,
+        "network policies are not enforced on this node: every connection is let through",
+    )
 }

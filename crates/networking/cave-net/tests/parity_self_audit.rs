@@ -231,3 +231,31 @@ fn walk(dir: &PathBuf, cb: &mut dyn FnMut(&PathBuf)) {
         }
     }
 }
+
+/// The ratios count models, and the manifest has to say so.
+#[test]
+fn no_mapped_file_is_said_to_reach_the_kernel() {
+    let m = manifest_text();
+    assert_eq!(
+        extract_after(&m, "\nmapped_reaching_kernel ").as_deref(),
+        Some("0")
+    );
+    let mapped: Vec<&str> = m
+        .split("\n[[")
+        .filter(|block| block.starts_with("mapped]]"))
+        .collect();
+    assert!(!mapped.is_empty());
+    for block in mapped {
+        assert!(!block.contains("src/pod_network"), "{block}");
+    }
+    // Those files run no program and open no socket.
+    let src: PathBuf = [env!("CARGO_MANIFEST_DIR"), "src"].iter().collect();
+    for dir in ["cilium", "ebpf_sim"] {
+        walk(&src.join(dir), &mut |p| {
+            let text = fs::read_to_string(p).unwrap_or_default();
+            for call in ["process::Command", "rustix::", "libc::", "nix::"] {
+                assert!(!text.contains(call), "{}: {call}", p.display());
+            }
+        });
+    }
+}

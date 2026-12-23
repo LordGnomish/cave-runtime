@@ -1,10 +1,16 @@
 # cave-kube-proxy
 
-kube-proxy parity (iptables + nftables) — service & endpoint event consumer
+The addresses of services on a node.
+
+`cave_kube_proxy::service_rules` watches the apiserver and keeps the rules of
+nftables for ClusterIP, node ports, external addresses and load balancers up to
+date: [docs/services-and-names.md](../../../docs/services-and-names.md). The other
+modules are a model of parts of kube-proxy in memory; nothing loads what they
+return.
 
 ## Status
 
-Tracked by `parity.manifest.toml`. Current fill ratio: **1.0000** (honest: 0.9412). Tier **B**.
+The model is tracked by `parity.manifest.toml`. Current fill ratio: **1.0000** (honest: 0.9412). Tier **B**.
 
 ## Upstream
 
