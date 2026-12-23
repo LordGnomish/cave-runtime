@@ -18,7 +18,7 @@ fn evaluate(rule: Value, image: &str) -> PolicyEvalResult {
         "kind": "ClusterPolicy",
         "metadata": {"name": "images"},
         "spec": {
-            "validationFailureAction": "Enforce",
+            "validationFailureAction": "enforce",
             "rules": [{
                 "name": "images",
                 "match": {"any": [{"resources": {"kinds": ["Pod"]}}]},
