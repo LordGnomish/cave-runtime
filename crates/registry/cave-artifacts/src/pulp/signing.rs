@@ -78,14 +78,14 @@ pub struct SigningResult {
     pub failed: Vec<String>,
 }
 
-/// Verify a GPG signature (format: base64-encoded detached signature).
+/// What can be said about a GPG signature (format: base64-encoded detached
+/// signature) without an OpenPGP library: `Invalid` if it cannot be one, and
+/// otherwise `Unknown`.
 pub fn verify_gpg_signature(
     data: &[u8],
     signature_b64: &str,
     _public_key_armored: &str,
 ) -> VerificationResult {
-    // In production this would use gpgme or sequoia-pgp.
-    // Simplified: check non-empty and valid base64 length.
     if signature_b64.is_empty() {
         return VerificationResult::Invalid {
             reason: "Empty signature".to_string(),
@@ -101,9 +101,7 @@ pub fn verify_gpg_signature(
             reason: "Empty data".to_string(),
         };
     }
-    VerificationResult::Valid {
-        key_id: "MOCK_KEY_ID".to_string(),
-    }
+    VerificationResult::Unknown
 }
 
 #[derive(Debug, Clone, PartialEq)]

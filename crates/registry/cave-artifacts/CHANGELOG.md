@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `pulp::signing::verify_gpg_signature` answers `Unknown` for a signature that
+  has the shape of one: the crate has no OpenPGP library to check it with.
 - P-256 library: `p256` 0.13.2 -> 0.14.0. What `cosign::verify` accepts and
   refuses with an `ecdsa-p256` key is unchanged; `tests/p256_pins.rs` states
   it with the key and the signatures of RFC 6979 A.2.5.
