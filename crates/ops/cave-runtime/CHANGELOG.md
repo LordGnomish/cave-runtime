@@ -7,6 +7,10 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Whoever has a token with a reserved name for the tenant hears that the name is
+  reserved, and not that the role is not enough.
+- The registry hears who writes, for its limits, and ends uploads that nobody
+  goes on with.
 - The apiserver on port 8080 and on the ports of a cluster has the objects, the
   patches and the subresources of Kubernetes 1.34, see the changelog of
   cave-apiserver. Who reads may read the schemas below `/openapi`; every write

@@ -270,6 +270,7 @@ async fn modules(
     // Assets
     let artifacts_state = cave_artifacts::ArtifactsState::in_folder(temporary_files.to_owned());
     let artifacts_state = Arc::new(artifacts_state);
+    artifacts_state.end_idle_uploads();
 
     // Governance
     let tracker_state = Arc::new(cave_tracker::TrackerState::default());
