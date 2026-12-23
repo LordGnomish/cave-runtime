@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! A store that is put back from a snapshot is as it was when that was made:
+//! the same keys with the same revisions, and the next change comes after the
+//! last one, as in etcd v3.6.10 (`server/storage/mvcc/kvstore.go`, `restore`).
+
+use cave_etcd::error::EtcdError;
+use cave_etcd::models::{DeleteRangeRequest, KeyValue, PutRequest, RangeRequest};
+use cave_etcd::snap_db::{restore_into_store, save_from_store};
+use cave_etcd::store::KvStore;
+
+fn put(store: &KvStore, key: &str, value: &str) -> u64 {
+    let request = PutRequest {
+        key: key.into(),
+        value: value.into(),
+        lease: None,
+        prev_kv: false,
+    };
+    store.put(&request).header.revision
+}
+
+fn delete(store: &KvStore, key: &str, end: Option<&str>) -> u64 {
+    let request = DeleteRangeRequest {
+        key: key.into(),
+        range_end: end.map(str::to_owned),
+        prev_kv: false,
+    };
+    store.delete_range(&request).header.revision
+}
+
+/// Every key there is, at `revision` or now.
+fn everything(store: &KvStore, revision: Option<u64>) -> Result<Vec<KeyValue>, EtcdError> {
+    let request = RangeRequest {
+        key: "\0".into(),
+        range_end: Some("\0".into()),
+        limit: None,
+        revision,
+        keys_only: false,
+        count_only: false,
+    };
+    Ok(store.range(&request)?.kvs)
+}
+
+/// What a key says about itself, the lease aside: leases are not saved.
+fn said(kvs: Vec<KeyValue>) -> Vec<(String, String, [u64; 3])> {
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    let said = kvs.into_iter().map(|kv| {
+        let numbers = [kv.create_revision, kv.mod_revision, kv.version];
+        (text(kv.key), text(kv.value), numbers)
+    });
+    said.collect()
+}
+
+fn restarted(store: &KvStore) -> KvStore {
+    let (restored, header) = restore_into_store(&save_from_store(store, 0)).unwrap();
+    assert_eq!(header.revision, store.current_revision());
+    restored
+}
+
+/// A store with changes that are not in it any more: a key that was written
+/// ten times, and some that are gone.
+fn used() -> KvStore {
+    let store = KvStore::new();
+    for n in 0..10 {
+        put(&store, "k", &n.to_string());
+    }
+    for key in ["a", "b/1", "b/2", "b/3"] {
+        put(&store, key, "x");
+    }
+    delete(&store, "b/", Some("b0"));
+    put(&store, "a", "y");
+    store
+}
+
+#[test]
+fn the_keys_have_the_revisions_they_had() {
+    let store = used();
+    let restored = restarted(&store);
+    let expected = said(everything(&store, None).unwrap());
+    assert_eq!(expected[1], ("k".into(), "9".into(), [2, 11, 10]));
+    assert_eq!(said(everything(&restored, None).unwrap()), expected);
+}
+
+#[test]
+fn the_next_change_comes_after_the_last_one() {
+    let store = used();
+    let last = store.current_revision();
+    let restored = restarted(&store);
+    assert_eq!(restored.current_revision(), last);
+    assert_eq!(put(&restored, "k", "later"), last + 1);
+    let again = restarted(&restored);
+    assert_eq!(again.current_revision(), last + 1);
+    let kvs = said(everything(&again, None).unwrap());
+    assert_eq!(kvs[1], ("k".into(), "later".into(), [2, last + 1, 11]));
+}
+
+/// What was before the snapshot is not in it. Whoever asks for it is told so,
+/// like after a compaction, and does not get another answer than before.
+#[test]
+fn what_is_older_than_the_snapshot_is_compacted() {
+    let store = used();
+    let last = store.current_revision();
+    let restored = restarted(&store);
+    let now = said(everything(&restored, Some(last)).unwrap());
+    assert_eq!(now, said(everything(&store, Some(last)).unwrap()));
+    let before = everything(&restored, Some(last - 1));
+    let compacted = |error: &EtcdError| matches!(error, EtcdError::RevisionCompacted { .. });
+    assert!(before.is_err_and(|error| compacted(&error)));
+}
+
+/// The last key there can be is `\u{10ffff}`.
+#[test]
+fn a_snapshot_has_every_key() {
+    let store = KvStore::new();
+    let keys = ["\0", "a", "\u{ffff}", "\u{1f600}", "\u{10ffff}/b"];
+    for key in keys {
+        put(&store, key, "x");
+    }
+    let restored = said(everything(&restarted(&store), None).unwrap());
+    let restored: Vec<&str> = restored.iter().map(|(key, ..)| key.as_str()).collect();
+    assert_eq!(restored, keys);
+}
