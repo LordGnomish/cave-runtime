@@ -1486,7 +1486,8 @@ mod tests {
         for (name, value) in [("", "x"), ("A=B", "x"), ("A\0", "x"), ("A", "\0")] {
             let mut command = request(&["id"]);
             command.env.insert(name.into(), value.into());
-            refused(&record, command);
+            let why = refused(&record, command);
+            assert!(why.contains("environment") && !why.contains('B'), "{why}");
         }
         for folder in ["relative", "/a\0b"] {
             let mut command = request(&["id"]);

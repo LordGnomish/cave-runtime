@@ -614,6 +614,8 @@ mod tests {
             spec.env.insert(name.into(), "x".into());
             let why = refused(spec);
             assert!(why.contains("environment"), "{name:?}: {why}");
+            // What is behind the `=` was meant to be the value.
+            assert!(!why.contains('B'), "{why}");
         }
         let mut with_nul = spec();
         with_nul.env.insert("A".into(), "x\0y".into());

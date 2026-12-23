@@ -581,6 +581,48 @@ mod tests {
         assert_eq!(base64_encode(b""), "");
     }
 
+    /// What is printed can end up in a log.
+    #[test]
+    fn what_is_printed_of_credentials_has_no_secret() {
+        let secret = || "a word for one".to_string();
+        let store = CredentialStore::new();
+        let schemes = [
+            AuthScheme::Basic {
+                username: "alice".into(),
+                password: secret(),
+            },
+            AuthScheme::Oauth2 {
+                token_url: "https://auth.example.com/token".into(),
+                service: "registry.example.com".into(),
+                scope: String::new(),
+                username: Some("alice".into()),
+                password: Some(secret()),
+            },
+            AuthScheme::Bearer { token: secret() },
+            AuthScheme::GcpGcr {
+                access_token: secret(),
+            },
+            AuthScheme::AzureAcr {
+                aad_access_token: secret(),
+                tenant: "example".into(),
+            },
+            AuthScheme::AwsEcr {
+                access_key_id: "example".into(),
+                secret_access_key: secret(),
+                region: "eu-central-1".into(),
+            },
+        ];
+        for (number, scheme) in schemes.into_iter().enumerate() {
+            let printed = format!("{scheme:?}");
+            assert!(!printed.contains(&secret()), "{printed}");
+            assert!(printed.starts_with(scheme.name()), "{printed}");
+            assert_eq!(printed.contains("alice"), number < 2, "{printed}");
+            store.set("registry.example.com", scheme);
+            assert!(!format!("{store:?}").contains(&secret()));
+        }
+        assert_eq!(format!("{:?}", AuthScheme::None), "None");
+    }
+
     // ── Serde roundtrips ──────────────────────────────────────────────────────
 
     #[test]

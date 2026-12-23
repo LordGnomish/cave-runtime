@@ -1066,6 +1066,46 @@ mod tests {
         }
     }
 
+    /// A reference is no address of a web page with a user in front of it. If
+    /// somebody writes one, it is not repeated.
+    #[test]
+    fn a_user_in_a_reference_is_not_repeated() {
+        let hex = "0123456789abcdef".repeat(4);
+        for (reference, shown) in [
+            (
+                "alice:word@registry.example.com/a",
+                "...@registry.example.com/a",
+            ),
+            (
+                "alice:word@registry.example.com:5000",
+                "...@registry.example.com:5000",
+            ),
+            (
+                "https://alice:word@registry.example.com/a",
+                "...@registry.example.com/a",
+            ),
+            (
+                &format!("alice:word@registry.example.com/a@sha256:{hex}"),
+                &format!("...@registry.example.com/a@sha256:{hex}"),
+            ),
+            (
+                "alice:wo@rd@registry.example.com/a",
+                "...@registry.example.com/a",
+            ),
+            // Nothing is hidden where nobody is named.
+            ("registry.example.com/A", "registry.example.com/A"),
+            ("a@sha256:abc", "a@sha256:abc"),
+        ] {
+            let why = ImageReference::parse_checked(reference)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                why.contains(&format!("{shown:?} is not an image reference")),
+                "{why}"
+            );
+        }
+    }
+
     // --- Enum serialization round-trips ---
 
     #[test]
