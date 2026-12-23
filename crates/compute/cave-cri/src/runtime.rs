@@ -75,12 +75,12 @@ const CREATION: Duration = Duration::from_secs(120);
 const DEATH: Duration = Duration::from_secs(60);
 /// How long the monitor of a container that has ended may take to write down
 /// everything about it before somebody who asks gets an answer without that.
-/// How long whoever waits for a container waits for its monitor to say how it
-/// ended, once it has.
-const LATE_MONITOR: Duration = Duration::from_secs(15);
 /// Processes that are left behind and could still write something are given
 /// up earlier.
 const LAST_OUTPUT: Duration = Duration::from_secs(5);
+/// How long whoever waits for a container waits for its monitor to say how it
+/// ended, once it has.
+const LATE_MONITOR: Duration = Duration::from_secs(15);
 /// How much of each output of a command is kept, the limit of the other
 /// implementations of the CRI.
 const MAX_EXEC_OUTPUT: usize = 16 * 1024 * 1024;
