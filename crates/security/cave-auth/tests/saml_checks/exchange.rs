@@ -64,15 +64,15 @@ fn exchanged(xml: &str) -> (String, String) {
 #[test]
 fn a_comment_in_the_name_does_not_end_it() {
     let assertion = Assertion {
-        subject: subject("admin.mallory", &confirmation(&data(REQUEST, ACS, 300))),
+        subject: subject("admin.smith", &confirmation(&data(REQUEST, ACS, 300))),
         ..Assertion::default()
     };
     // A comment is not part of the canonical form, so the signature stays
     // valid.
     let signed = assertion
         .signed()
-        .replace("admin.mallory", "admin<!-- -->.mallory");
-    let name = "admin.mallory".to_owned();
+        .replace("admin.smith", "admin<!-- -->.smith");
+    let name = "admin.smith".to_owned();
     let response = Response::with(signed).xml("");
     assert_eq!(exchanged(&response), (name.clone(), name));
 }
