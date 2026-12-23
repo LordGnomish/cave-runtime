@@ -39,7 +39,9 @@ use crate::image_user;
 use crate::layers::LayerStore;
 use crate::log_v2::{self, CriLogEntry, LogOptions};
 use crate::models::*;
-use crate::monitor::{self, files, read_json, write_json, ExitRecord, MonitorConfig, Started};
+use crate::monitor::{
+    self, files, read_json, write_json, ExecConfig, ExitRecord, MonitorConfig, Started,
+};
 use crate::names;
 use crate::oci_runtime::{self, OciRuntime, State};
 use crate::oci_spec::{self, OciProcess, OciSpec};
@@ -373,13 +375,7 @@ impl Engine {
                 )));
             }
             private_dir(&root.join("containers"))?;
-            let lock = File::create(root.join("containers.lock"))?;
-            let lock = Flock::lock(lock, FlockArg::LockExclusiveNonblock).map_err(|(_, e)| {
-                CriError::Unavailable(format!(
-                    "another program looks after the containers in {}: {e}",
-                    root.display()
-                ))
-            })?;
+            let lock = lock_folder(root)?;
             let state = options.run_dir.join("oci");
             private_dir(&state)?;
             Ok(Ready {
@@ -520,22 +516,12 @@ impl Engine {
     /// had the container created.
     async fn begin(&self, dir: &Path) -> CriResult<monitor::Created> {
         let messages = File::create(dir.join(files::MESSAGES))?;
-        let mut command = std::process::Command::new(&self.options.monitor);
-        std::os::unix::process::CommandExt::arg0(&mut command, "cave-runtime");
-        command
-            .arg(monitor::COMMAND)
-            .arg(dir)
-            .env_clear()
-            .current_dir("/")
-            .stdin(Stdio::null())
-            .stdout(messages.try_clone()?)
-            .stderr(messages);
-        let mut child = tokio::process::Command::from(command)
-            .spawn()
-            .map_err(|e| {
-                let program = self.options.monitor.display();
-                CriError::Runtime(format!("the monitor {program} cannot be started: {e}"))
-            })?;
+        let mut call = self.this_program(monitor::COMMAND, dir);
+        call.stdout(messages.try_clone()?).stderr(messages);
+        let mut child = call.spawn().map_err(|e| {
+            let program = self.options.monitor.display();
+            CriError::Runtime(format!("the monitor {program} cannot be started: {e}"))
+        })?;
         let begin = Instant::now();
         let result = loop {
             // In this order: it writes a file and then ends.
@@ -560,6 +546,19 @@ impl Engine {
         // Somebody has to ask how it ended.
         tokio::spawn(async move { child.wait().await });
         result
+    }
+
+    /// Start this program for one of the jobs in `monitor.rs`. It gets
+    /// nothing of the environment of this process.
+    fn this_program(&self, job: &str, folder: &Path) -> tokio::process::Command {
+        let mut call = tokio::process::Command::new(&self.options.monitor);
+        call.arg0("cave-runtime")
+            .arg(job)
+            .arg(folder)
+            .env_clear()
+            .current_dir("/")
+            .stdin(Stdio::null());
+        call
     }
 
     async fn start(&self, id: Uuid) -> CriResult<()> {
@@ -851,22 +850,43 @@ impl Engine {
         sm::check_exec(&container.status)?;
         let folder = self.dir(id).join(format!("exec-{}", Uuid::new_v4()));
         let (dir, request) = (self.dir(id), request.clone());
+        let config = ExecConfig {
+            id: id.to_string(),
+            runtime: ready.runtime.program().into(),
+            runtime_root: ready.runtime.root().into(),
+        };
         let command = Command::write(folder.clone(), move |folder| {
             let process = exec_process(&dir, &record, &request)?;
-            let process =
-                serde_json::to_vec(&process).map_err(|e| CriError::Exec(e.to_string()))?;
-            Ok(std::fs::write(folder.join("process.json"), process)?)
+            write_json(&folder.join(files::PROCESS), &process)?;
+            Ok(write_json(&folder.join(files::EXEC), &config)?)
         })
         .await?;
-        let mut call = ready.runtime.command();
-        call.arg("--log")
-            .arg(folder.join("log"))
-            .args(["--log-format", "json", "exec", "--process"])
-            .arg(folder.join("process.json"))
-            .arg("--pid-file")
-            .arg(folder.join("pid"))
-            .arg(id.to_string());
-        command.run(call).await
+        command.run(self.this_program(monitor::EXEC, &folder)).await
+    }
+}
+
+/// Lock the folder of the containers for one engine.
+///
+/// A process that an engine was just starting when it was killed has the lock
+/// as well, until it becomes another program. So this waits a little before
+/// it says that somebody else is there.
+fn lock_folder(root: &Path) -> CriResult<Flock<File>> {
+    let begin = Instant::now();
+    let mut file = File::create(root.join("containers.lock"))?;
+    loop {
+        match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+            Ok(lock) => return Ok(lock),
+            Err((same, _)) if begin.elapsed() < Duration::from_secs(2) => {
+                file = same;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err((_, e)) => {
+                return Err(CriError::Unavailable(format!(
+                    "another program looks after the containers in {}: {e}",
+                    root.display()
+                )))
+            }
+        }
     }
 }
 
@@ -1041,33 +1061,23 @@ impl Command {
         Ok(command)
     }
 
-    /// Have the OCI runtime run the command with `call`, until its end.
+    /// Run the command with `call`, a program that ends the way it does.
     async fn run(mut self, mut call: tokio::process::Command) -> CriResult<ExecResult> {
         let begin = Instant::now();
-        call.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        call.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = call
             .spawn()
-            .map_err(|e| CriError::Exec(format!("the OCI runtime cannot be started: {e}")))?;
+            .map_err(|e| CriError::Exec(format!("it cannot be started: {e}")))?;
         let stdout = Collected::from(child.stdout.take());
         let stderr = Collected::from(child.stderr.take());
         let child = self.call.insert(child);
         let status = child.wait().await?;
         self.call = None;
-        // The runtime writes the number of the process once the command has
-        // begun. Without it, the end is one of the runtime itself.
-        if !status.success() && !self.folder.join("pid").exists() {
-            let log = std::fs::read_to_string(self.folder.join("log")).unwrap_or_default();
-            let why = oci_runtime::last_error(&log);
-            return Err(CriError::Exec(
-                why.unwrap_or_else(|| format!("the OCI runtime ended with {status}")),
-            ));
+        if let Some(failed) = read_json::<monitor::Failed>(&self.folder.join(files::FAILED))? {
+            return Err(CriError::Exec(failed.message));
         }
         let exit_code = status.code().ok_or_else(|| {
-            CriError::Exec(format!(
-                "the OCI runtime ended with {status} before the command"
-            ))
+            CriError::Exec(format!("whoever waits for the command ended with {status}"))
         })?;
         let (stdout, stderr) = (stdout.end().await, stderr.end().await);
         Ok(ExecResult {
@@ -1079,18 +1089,17 @@ impl Command {
         })
     }
 
-    /// End a command nobody waits for. Its OCI runtime is its parent and
-    /// ends with it; ending only that would leave the command behind.
+    /// End a command nobody waits for, with the processes it waits for
+    /// itself. Whoever `call` is ends with it; ending only that would leave
+    /// the command behind.
     async fn end(folder: &Path, call: &mut tokio::process::Child) {
         let begin = Instant::now();
         while let Ok(None) = call.try_wait() {
-            let pid = std::fs::read_to_string(folder.join("pid")).unwrap_or_default();
-            if let Ok(pid) = pid.trim().parse::<u32>() {
-                // Its parent has not asked how it ended, so the number still
-                // belongs to it.
-                if call.id().is_some() && parent_of(pid) == call.id() {
-                    let pid = nix::unistd::Pid::from_raw(pid as i32);
-                    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL).ok();
+            let pid = std::fs::read_to_string(folder.join(files::PID)).unwrap_or_default();
+            if let (Ok(pid), Some(waits)) = (pid.trim().parse::<u32>(), call.id()) {
+                // As long as somebody waits for it the number belongs to it.
+                if descends_from(pid, waits) {
+                    kill_with_group(pid);
                 }
             }
             if begin.elapsed() > DEATH {
@@ -1124,11 +1133,29 @@ impl Drop for Command {
     }
 }
 
+/// Whether the process `pid` was started by `ancestor`, directly or through
+/// the OCI runtime.
+fn descends_from(pid: u32, ancestor: u32) -> bool {
+    let parent = parent_of(pid);
+    parent == Some(ancestor) || parent.and_then(parent_of) == Some(ancestor)
+}
+
 fn parent_of(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The name of the program is in brackets and may have anything in it.
     let (_, rest) = stat.rsplit_once(')')?;
     rest.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Kill a process, and its process group if it leads one: the OCI runtimes
+/// give every command a session of its own.
+fn kill_with_group(pid: u32) {
+    use nix::sys::signal::{kill, killpg, Signal};
+    let pid = nix::unistd::Pid::from_raw(pid as i32);
+    if nix::unistd::getpgid(Some(pid)) == Ok(pid) {
+        killpg(pid, Signal::SIGKILL).ok();
+    }
+    kill(pid, Signal::SIGKILL).ok();
 }
 
 /// What comes out of a pipe, up to a limit; the rest is read and dropped, so
@@ -1156,18 +1183,36 @@ impl Collected {
         Self { data, task }
     }
 
-    /// The text and whether something is missing. A process the command left
-    /// behind can keep the pipe open; it is not waited for.
+    /// The text and whether something is missing, once the command has ended.
+    /// What it wrote is in the pipe by then. A process it left behind can
+    /// keep that open and is not waited for: when nothing comes any more, or
+    /// it does not stop, that is the end.
     async fn end(mut self) -> (String, bool) {
-        let end = tokio::time::timeout(Duration::from_secs(2), &mut self.task).await;
-        if end.is_err() {
-            self.task.abort();
+        let mut before = self.size();
+        for _ in 0..4 {
+            let pause = Duration::from_millis(500);
+            if tokio::time::timeout(pause, &mut self.task).await.is_ok() {
+                break;
+            }
+            let now = self.size();
+            if now == before {
+                break;
+            }
+            before = now;
         }
-        let data = self
-            .data
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.task.abort();
+        let data = self.data();
         (String::from_utf8_lossy(&data.0).into_owned(), data.1)
+    }
+
+    fn data(&self) -> std::sync::MutexGuard<'_, (Vec<u8>, bool)> {
+        self.data
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn size(&self) -> usize {
+        self.data().0.len()
     }
 }
 
@@ -1371,6 +1416,22 @@ mod tests {
         assert!(monitor_lives(dir.path()));
         drop(lock);
         assert!(!monitor_lives(dir.path()));
+    }
+
+    /// Whoever was killed while it started a process gives the lock back a
+    /// moment later. Somebody who keeps it is another engine.
+    #[test]
+    fn the_lock_of_a_folder_is_waited_for_a_little() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = lock_folder(dir.path()).unwrap();
+        let freed = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        let _lock = lock_folder(dir.path()).unwrap();
+        freed.join().unwrap();
+        let why = lock_folder(dir.path()).unwrap_err();
+        assert!(matches!(why, CriError::Unavailable(_)), "{why}");
     }
 
     /// Without root or an OCI runtime nothing is made and nothing claimed.

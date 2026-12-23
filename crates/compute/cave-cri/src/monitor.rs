@@ -55,6 +55,16 @@ use std::path::{Path, PathBuf};
 /// The argument that makes a program the monitor of a container.
 pub const COMMAND: &str = "container-monitor";
 
+/// The argument that makes a program wait for one command in a container
+/// that runs already. It ends the way the command does.
+///
+/// The OCI runtime could do that itself: in the foreground it copies the
+/// output and returns the exit code. But it goes on as long as anybody
+/// holds the output open, and that can be a process the command left
+/// behind. So it only starts the command (`exec --detach`), with the output
+/// connected directly, and this process waits for the first process of it.
+pub const EXEC: &str = "container-exec";
+
 /// The names in the folder of a container.
 pub mod files {
     /// [`super::MonitorConfig`], written before the monitor starts.
@@ -73,6 +83,24 @@ pub mod files {
     pub const EXIT: &str = "exit.json";
     /// What the monitor itself has to say.
     pub const MESSAGES: &str = "monitor.log";
+
+    // In the folder of a command for a running container:
+
+    /// [`super::ExecConfig`].
+    pub const EXEC: &str = "exec.json";
+    /// The process for the OCI runtime (`process` in config.md).
+    pub const PROCESS: &str = "process.json";
+    /// The number of the first process of the command.
+    pub const PID: &str = "pid";
+}
+
+/// What is needed to run a command in a container.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecConfig {
+    /// The id of the container for the OCI runtime.
+    pub id: String,
+    pub runtime: PathBuf,
+    pub runtime_root: PathBuf,
 }
 
 /// What a monitor needs to know.
@@ -141,42 +169,45 @@ impl ExitRecord {
     }
 }
 
-/// Be the monitor of a container if that is what this program was started
-/// for (`<program> container-monitor <folder>`), and do not return then.
+/// Be the monitor of a container, or wait for a command in one, if that is
+/// what this program was started for (`<program> container-monitor <folder>`
+/// or `<program> container-exec <folder>`), and do not return then.
 ///
 /// This has to be the first thing in `main`, before anything reads the
 /// arguments. It can be called from within an async runtime.
 pub fn run_if_requested() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new(COMMAND)) {
-        return;
-    }
+    let work: fn(&Path) -> Result<i32, String> = match args.next().as_deref() {
+        Some(name) if name == COMMAND => monitor,
+        Some(name) if name == EXEC => run_command,
+        _ => return,
+    };
     let folder = args.next().map(PathBuf::from);
     let result = match (folder, args.next()) {
         // On a thread of its own, where no async runtime is entered yet.
-        (Some(folder), None) if folder.is_absolute() => {
-            std::thread::spawn(move || monitor(&folder))
-                .join()
-                .unwrap_or_else(|_| Err("the monitor has a fault".into()))
-        }
-        _ => Err(format!("usage: {COMMAND} <folder of a container>")),
+        (Some(folder), None) if folder.is_absolute() => std::thread::spawn(move || work(&folder))
+            .join()
+            .unwrap_or_else(|_| Err("this program has a fault".into())),
+        _ => Err("expected the folder of a container or a command".into()),
     };
-    std::process::exit(match result {
-        Ok(()) => 0,
-        Err(why) => {
-            eprintln!("{COMMAND}: {why}");
-            1
-        }
-    });
+    std::process::exit(result.unwrap_or_else(|why| {
+        eprintln!("cave-cri: {why}");
+        1
+    }));
 }
 
 #[cfg(not(target_os = "linux"))]
-fn monitor(_folder: &Path) -> Result<(), String> {
+fn monitor(_folder: &Path) -> Result<i32, String> {
+    Err("containers need Linux".into())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_command(_folder: &Path) -> Result<i32, String> {
     Err("containers need Linux".into())
 }
 
 #[cfg(target_os = "linux")]
-use on_linux::monitor;
+use on_linux::{monitor, run_command};
 
 /// Write `value` to `path` so that the file is there completely or not at
 /// all.
@@ -204,7 +235,7 @@ mod on_linux {
     use super::*;
     use crate::log_v2::{LogWriter, Stream};
     use nix::fcntl::{Flock, FlockArg, OFlag};
-    use rustix::process::{wait, WaitOptions};
+    use rustix::process::{wait, WaitOptions, WaitStatus};
     use std::fs::File;
     use std::io::{Read, Write};
     use std::os::fd::OwnedFd;
@@ -221,7 +252,82 @@ mod on_linux {
     const SILENCE: Duration = Duration::from_secs(2);
     const MAX_SILENCES: u32 = 30;
 
-    pub(super) fn monitor(folder: &Path) -> Result<(), String> {
+    /// Have the OCI runtime run a command, with the output of this process as
+    /// its output, and return how it ended: its exit code, or 128 and the
+    /// number of the signal.
+    pub(super) fn run_command(folder: &Path) -> Result<i32, String> {
+        let result = start_command(folder).and_then(|pid| end_of(pid, "the command"));
+        match result {
+            Ok(status) => Ok(status
+                .exit_status()
+                .unwrap_or(128 + status.terminating_signal().unwrap_or(127))),
+            Err(message) => {
+                let failed = Failed {
+                    message: message.clone(),
+                };
+                write_json(&folder.join(files::FAILED), &failed).map_err(|e| e.to_string())?;
+                Err(message)
+            }
+        }
+    }
+
+    fn start_command(folder: &Path) -> Result<u32, String> {
+        let config: ExecConfig = read_json(&folder.join(files::EXEC))
+            .map_err(|e| format!("{}: {e}", files::EXEC))?
+            .ok_or_else(|| format!("{} is missing", files::EXEC))?;
+        nix::sys::prctl::set_child_subreaper(true).map_err(|e| format!("sub-reaper: {e}"))?;
+        let mut call = crate::oci_runtime::command(&config.runtime, &config.runtime_root);
+        let pid_file = folder.join(files::PID);
+        let log = folder.join("exec.log");
+        call.arg("--log")
+            .arg(&log)
+            .args(["--log-format", "json", "exec", "--detach", "--process"])
+            .arg(folder.join(files::PROCESS))
+            .arg("--pid-file")
+            .arg(&pid_file)
+            .arg(&config.id)
+            .stdin(Stdio::null());
+        started(call, &config.runtime, &log, &pid_file)
+    }
+
+    /// Call the OCI runtime to start something, and return its first process.
+    fn started(
+        mut call: std::process::Command,
+        runtime: &Path,
+        log: &Path,
+        pid_file: &Path,
+    ) -> Result<u32, String> {
+        let runtime = runtime.display();
+        let ended = call
+            .status()
+            .map_err(|e| format!("{runtime} cannot be started: {e}"))?;
+        if !ended.success() {
+            let log = std::fs::read_to_string(log).unwrap_or_default();
+            return Err(crate::oci_runtime::last_error(&log)
+                .unwrap_or_else(|| format!("{runtime} ended with {ended}")));
+        }
+        std::fs::read_to_string(pid_file)
+            .ok()
+            .and_then(|pid| pid.trim().parse().ok())
+            .ok_or_else(|| format!("{runtime} named no process"))
+    }
+
+    /// Wait for the end of the process `pid`, a child of this one.
+    fn end_of(pid: u32, what: &str) -> Result<WaitStatus, String> {
+        loop {
+            match wait(WaitOptions::empty()) {
+                Ok(Some((child, status))) if child.as_raw_nonzero().get() == pid as i32 => {
+                    return Ok(status);
+                }
+                // Something else that lost its parent.
+                Ok(_) => {}
+                Err(rustix::io::Errno::INTR) => {}
+                Err(e) => return Err(format!("{what} cannot be waited for: {e}")),
+            }
+        }
+    }
+
+    pub(super) fn monitor(folder: &Path) -> Result<i32, String> {
         // Fails for the leader of a process group, who is not tied to a
         // terminal by its parent either.
         nix::unistd::setsid().ok();
@@ -239,7 +345,7 @@ mod on_linux {
             Ok(container)
         });
         match watched {
-            Ok(container) => container.watch(folder),
+            Ok(container) => container.watch(folder).map(|()| 0),
             Err(message) => {
                 let failed = Failed {
                     message: message.clone(),
@@ -329,13 +435,13 @@ mod on_linux {
         stdout: OwnedFd,
         stderr: OwnedFd,
     ) -> Result<u32, String> {
-        let messages = folder.join("create.log");
-        let pid_file = folder.join("pid");
+        let log = folder.join("create.log");
+        let pid_file = folder.join(files::PID);
+        let mut call = crate::oci_runtime::command(&config.runtime, &config.runtime_root);
         // The container inherits the output. Errors of the runtime are kept
         // apart from it in a file.
-        let ended = crate::oci_runtime::command(&config.runtime, &config.runtime_root)
-            .arg("--log")
-            .arg(&messages)
+        call.arg("--log")
+            .arg(&log)
             .args(["--log-format", "json", "create", "--bundle"])
             .arg(folder.join(files::BUNDLE))
             .arg("--pid-file")
@@ -343,38 +449,15 @@ mod on_linux {
             .arg(&config.id)
             .stdin(Stdio::null())
             .stdout(stdout)
-            .stderr(stderr)
-            // The value is dropped at the end of the statement, and with it
-            // this side of the pipes.
-            .status()
-            .map_err(|e| format!("{} cannot be started: {e}", config.runtime.display()))?;
-        if !ended.success() {
-            let messages = std::fs::read_to_string(&messages).unwrap_or_default();
-            return Err(crate::oci_runtime::last_error(&messages)
-                .unwrap_or_else(|| format!("{} ended with {ended}", config.runtime.display())));
-        }
-        std::fs::read_to_string(&pid_file)
-            .ok()
-            .and_then(|pid| pid.trim().parse().ok())
-            .ok_or_else(|| format!("{} named no process", config.runtime.display()))
+            .stderr(stderr);
+        // The call is dropped in there, and with it this side of the pipes.
+        started(call, &config.runtime, &log, &pid_file)
     }
 
     impl Container {
         /// Wait for the end and write it down.
         fn watch(self, folder: &Path) -> Result<(), String> {
-            let status = loop {
-                match wait(WaitOptions::empty()) {
-                    Ok(Some((pid, status)))
-                        if pid.as_raw_nonzero().get() == self.created.pid as i32 =>
-                    {
-                        break status;
-                    }
-                    // Something else that lost its parent.
-                    Ok(_) => {}
-                    Err(rustix::io::Errno::INTR) => {}
-                    Err(e) => return Err(format!("the container cannot be waited for: {e}")),
-                }
-            };
+            let status = end_of(self.created.pid, "the container")?;
             let finished_at = Utc::now();
             // The cgroup is there until the container is deleted.
             let oom_kills = self
