@@ -9,7 +9,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -380,7 +380,7 @@ impl FakeServer {
                         404,
                         "NotFound",
                         format!("namespaces \"{ns}\" not found"),
-                    ))
+                    ));
                 }
                 Some(n) if n["status"]["phase"] == "Terminating" => {
                     return Err(status(403, "Forbidden", "because it is being terminated"));
@@ -585,9 +585,15 @@ impl FakeServer {
             }
             match sub {
                 "status" => {
-                    let s = new["status"].clone();
+                    let (s, notes) = (
+                        new["status"].clone(),
+                        new["metadata"]["annotations"].clone(),
+                    );
                     new = old.clone();
                     new["status"] = s;
+                    if r.2 == "deployments" && !notes.is_null() {
+                        new["metadata"]["annotations"] = notes;
+                    }
                 }
                 "finalize" => {
                     let f = new["spec"]["finalizers"].clone();

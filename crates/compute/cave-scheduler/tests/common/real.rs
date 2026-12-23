@@ -26,13 +26,23 @@ pub fn programs() -> Result<PathBuf, String> {
     ] {
         if !dir.join(p).exists() {
             let url = format!("https://dl.k8s.io/{VERSION}/bin/linux/amd64/{p}");
-            sh(&dir, &format!("curl -sSfL -o {p}.part {url} && echo \"$(curl -sSfL {url}.sha256)  {p}.part\" | sha256sum -c --quiet && chmod +x {p}.part && mv {p}.part {p}"))?;
+            sh(
+                &dir,
+                &format!(
+                    "curl -sSfL -o {p}.part {url} && echo \"$(curl -sSfL {url}.sha256)  {p}.part\" | sha256sum -c --quiet && chmod +x {p}.part && mv {p}.part {p}"
+                ),
+            )?;
         }
     }
     if !dir.join("etcd").exists() {
         let base = format!("https://github.com/etcd-io/etcd/releases/download/{ETCD}");
         let name = format!("etcd-{ETCD}-linux-amd64");
-        sh(&dir, &format!("curl -sSfLO {base}/{name}.tar.gz && curl -sSfL {base}/SHA256SUMS | grep ' {name}.tar.gz$' | sha256sum -c --quiet && tar xzf {name}.tar.gz --strip-components=1 {name}/etcd && rm {name}.tar.gz"))?;
+        sh(
+            &dir,
+            &format!(
+                "curl -sSfLO {base}/{name}.tar.gz && curl -sSfL {base}/SHA256SUMS | grep ' {name}.tar.gz$' | sha256sum -c --quiet && tar xzf {name}.tar.gz --strip-components=1 {name}/etcd && rm {name}.tar.gz"
+            ),
+        )?;
     }
     Ok(dir)
 }
