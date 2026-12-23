@@ -45,6 +45,7 @@ fn forge_token(roles: &[&str]) -> String {
         sub: "test-user".into(),
         email: "tester@example.com".into(),
         roles: roles.iter().map(|s| s.to_string()).collect(),
+        tenant_id: None,
         exp: (chrono::Utc::now().timestamp() + 3600) as usize,
     };
     encode(
