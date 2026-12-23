@@ -684,6 +684,31 @@ mod tests {
         assert_eq!(h.container_id, "");
     }
 
+    #[test]
+    fn an_empty_cgroup_is_removed_from_every_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |path: &str| {
+            let folder = dir.path().join(path);
+            std::fs::create_dir_all(&folder).unwrap();
+            folder
+        };
+        let (memory, pids) = (make("memory/pods/a"), make("pids/pods/a"));
+        let used = make("cpu/pods/a/below");
+        let other = make("memory/pods/b");
+        remove_empty_in(dir.path(), false, "/pods/a");
+        assert!(!memory.exists() && !pids.exists() && used.exists() && other.exists());
+
+        let unified = make("pods/a");
+        remove_empty_in(dir.path(), true, "/pods/a");
+        assert!(!unified.exists());
+        // Never anything but the folder that is named.
+        for path in ["", "/", "/..", "/pods/../pods/b"] {
+            make("pods/b");
+            remove_empty_in(dir.path(), true, path);
+            assert!(dir.path().join("pods/b").exists(), "{path:?}");
+        }
+    }
+
     /// The same numbers in the files of both versions.
     #[test]
     fn usage_is_read_from_either_version() {

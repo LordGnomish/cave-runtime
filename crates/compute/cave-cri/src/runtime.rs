@@ -1418,6 +1418,45 @@ mod tests {
         assert!(!monitor_lives(dir.path()));
     }
 
+    #[test]
+    fn a_process_ends_with_all_that_it_started() {
+        // One in a session of its own, too, if there is a program for that.
+        let script = "sleep 777 & (sleep 778 & sleep 779) & \
+                      setsid sleep 780 2>/dev/null & echo; wait";
+        let mut shell = std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The shell has started them when it writes its line.
+        let mut byte = [0];
+        std::io::Read::read_exact(shell.stdout.as_mut().unwrap(), &mut byte).unwrap();
+        let begin = Instant::now();
+        while descendants(shell.id()).len() < 4 && begin.elapsed() < DEATH {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let started = descendants(shell.id());
+        assert!(
+            started.len() >= 4 && !started.contains(&shell.id()),
+            "{started:?}"
+        );
+        assert!(started.iter().all(|pid| descendants(*pid).len() <= 2));
+        assert!(descends_from(started[0], std::process::id()));
+
+        kill_with_others(shell.id());
+
+        shell.wait().unwrap();
+        // Who has ended is there until its new parent has asked for it.
+        let lives = |pid: &u32| {
+            let line = std::fs::read(format!("/proc/{pid}/cmdline"));
+            line.is_ok_and(|line| !line.is_empty())
+        };
+        while started.iter().any(lives) {
+            assert!(begin.elapsed() < DEATH, "one of {started:?} goes on");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Whoever was killed while it started a process gives the lock back a
     /// moment later. Somebody who keeps it is another engine.
     #[test]

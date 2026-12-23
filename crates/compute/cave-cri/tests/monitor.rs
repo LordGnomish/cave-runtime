@@ -458,6 +458,11 @@ fn the_end_is_written_down_on_a_full_disk() {
     assert!(filled.is_err(), "the disk is not full");
 
     assert_eq!(scene.end().exit_code, Some(9));
+    // The disk goes away before the folder it is mounted in.
+    let dir = std::mem::replace(&mut scene.dir, tempfile::tempdir().unwrap());
     drop(scene);
     drop(mounted);
+    let path = dir.path().to_path_buf();
+    drop(dir);
+    assert!(!path.exists());
 }

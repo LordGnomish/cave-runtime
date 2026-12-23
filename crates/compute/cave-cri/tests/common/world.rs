@@ -212,17 +212,18 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
-        if let Some(engine) = self.engine.take() {
-            // This is called on a thread with an async runtime of its own.
-            let removed = std::thread::spawn(move || {
-                tokio::runtime::Runtime::new()
-                    .unwrap()
-                    .block_on(Self::remove_all(&engine));
-            })
-            .join();
-            if !std::thread::panicking() {
-                removed.unwrap();
-            }
+        // Also what a test left that failed while it had no engine.
+        let engine = self.engine.take();
+        let engine = engine.unwrap_or_else(|| ContainerEngine::new(options(&self.dir)));
+        // This is called on a thread with an async runtime of its own.
+        let removed = std::thread::spawn(move || {
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(Self::remove_all(&engine));
+        })
+        .join();
+        if !std::thread::panicking() {
+            removed.unwrap();
         }
         let left = (self.mounts(), self.processes(), self.cgroups());
         for tree in cgroup_trees() {
@@ -233,8 +234,11 @@ impl Drop for World {
         }
         if !std::thread::panicking() {
             assert_eq!(left, (vec![], vec![], vec![]), "something is left");
-            let runtime = std::fs::read_dir(self.dir.join("run/oci"));
-            let known = runtime.map(|entries| entries.count()).unwrap_or(0);
+            // crun has a folder for its cache there too.
+            let known = std::fs::read_dir(self.dir.join("run/oci"));
+            let known = known.into_iter().flatten().flatten();
+            let names = known.map(|entry| entry.file_name().into_string().unwrap());
+            let known = names.filter(|name| name.parse::<Uuid>().is_ok()).count();
             assert_eq!(known, 0, "the OCI runtime still knows a container");
         }
     }

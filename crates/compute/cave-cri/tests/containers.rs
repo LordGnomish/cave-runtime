@@ -884,17 +884,21 @@ async fn a_sudden_end_leaves_whole_containers_or_none() {
         std::fs::write(dir.join("begun"), "").unwrap();
         loop {
             world.start(world.request("echo done"), &image).await;
+            std::fs::write(dir.join("made-one"), "").unwrap();
         }
     }
     let Some(mut world) = World::new(name).await else {
         return;
     };
     let begun = world.dir.join("begun");
+    let made_one = world.dir.join("made-one");
     let mut whole = 0;
     for round in 0..12 {
         world.close();
-        let starter = Starter::begin(name, &world.dir, &begun).await;
-        // Making one takes a few hundred milliseconds.
+        // Once after the first one, however slow this computer is; then at
+        // any moment. Making one takes a few hundred milliseconds.
+        let sign = if round == 0 { &made_one } else { &begun };
+        let starter = Starter::begin(name, &world.dir, sign).await;
         tokio::time::sleep(Duration::from_millis(37 * round)).await;
         drop(starter);
         std::fs::remove_file(&begun).unwrap();
