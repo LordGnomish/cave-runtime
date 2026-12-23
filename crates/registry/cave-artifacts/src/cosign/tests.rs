@@ -11,7 +11,9 @@
 
 use super::manifest::{SignatureIndex, build_payload, manifest_digest, signature_tag};
 use super::routes::{CosignState, router};
-use super::{Alg, CosignError, KeyPair, PublicKeyHandle, Signature, sign, verify};
+use super::{
+    Alg, CosignError, KeyPair, PublicKeyHandle, Signature, base64_decode, base64_std, sign, verify,
+};
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode},

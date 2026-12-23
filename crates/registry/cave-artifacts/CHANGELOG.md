@@ -7,6 +7,10 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The handle of an `ml-dsa-65` key has the two public keys: `classical_b64` and
+  `pqc_public_b64`, which takes the place of `pqc_seed_b64`. It is enough to
+  check a signature. Signatures and handles from before are not accepted any
+  more: make new keys and sign again.
 - `pulp::signing::verify_gpg_signature` answers `Unknown` for a signature that
   has the shape of one: the crate has no OpenPGP library to check it with.
 - The registry takes requests of up to 10 GiB, so that `docker push` works with

@@ -10,9 +10,8 @@
 //! - `nexus`  — universal binary repository (Sonatype Nexus 3) — initial
 //!              port: repository/component/asset/cleanup/routing + raw
 //!              format end-to-end; remaining format adapters land later
-//! - `cosign` — supply-chain signature module: ECDSA-P256 (real) +
-//!              ML-DSA-65 hybrid composite (Ed25519 real + ML-DSA fixture
-//!              today; backend swap is contained inside cave-certs)
+//! - `cosign` — supply-chain signature module: ECDSA-P256 and
+//!              the hybrid of Ed25519 and ML-DSA-65 (from cave-certs)
 //!
 //! Surfaces:
 //! - [`ArtifactsState`] — combined module state graph
