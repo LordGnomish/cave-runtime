@@ -53,8 +53,10 @@ ipnet = "2"
 # Base64 for DNS-over-HTTPS GET requests
 base64 = "0.22"
 
-# etcd backend
-etcd-client = "0.13"
+# etcd backend. 0.21 brings nothing the plugin uses, and its build needs the
+# protobuf well-known types (`libprotobuf-dev`) besides `protoc`, which the CI
+# jobs do not install.
+etcd-client = "0.20"
 
 # futures utilities (join_all for spawned listeners)
 futures = "0.3"
@@ -62,3 +64,6 @@ futures = "0.3"
 [dev-dependencies]
 proptest = "1"
 tokio    = { workspace = true }
+# The canned etcd of `tests/pin_etcd.rs` speaks gRPC, which is HTTP/2 with
+# trailers; the clients of this crate bring the same version.
+h2       = "0.4"

@@ -426,7 +426,7 @@ mod tests {
         let body = serde_json::json!({});
         c.post("/p", body).await.unwrap();
         // 1 initial + 3 retries = 4 hits.
-        let hits = mock.hits_async().await;
+        let hits = mock.calls_async().await;
         assert_eq!(hits, 4, "should attempt 1 + 3 retries on persistent 503");
     }
 
@@ -442,7 +442,7 @@ mod tests {
         let c = ApiClient::new(server.base_url(), None, Format::Json);
         c.post("/p", serde_json::json!({})).await.unwrap();
         // No retry on 500.
-        assert_eq!(mock.hits_async().await, 1);
+        assert_eq!(mock.calls_async().await, 1);
     }
 
     #[tokio::test]
@@ -457,6 +457,6 @@ mod tests {
         let c = ApiClient::new(server.base_url(), None, Format::Json);
         c.post("/p", serde_json::json!({})).await.unwrap();
         // Without a Location header there's nowhere to retry to.
-        assert_eq!(mock.hits_async().await, 1);
+        assert_eq!(mock.calls_async().await, 1);
     }
 }
