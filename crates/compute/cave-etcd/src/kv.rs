@@ -518,13 +518,8 @@ fn check_ops_of(req: &pb::TxnRequest, most: usize) -> EtcdResult<()> {
 #[derive(Default)]
 struct Changed<'a> {
     puts: BTreeSet<&'a [u8]>,
-    /// Where each span of deleted keys ends; `None`: nowhere. They neither meet
-    /// nor overlap.
-    deletes: BTreeMap<&'a [u8], Option<Cow<'a, [u8]>>>,
-}
-
-fn is_before(key: &[u8], end: &Option<Cow<[u8]>>) -> bool {
-    end.as_ref().is_none_or(|end| key < &**end)
+    /// Where each span of deleted keys ends. They neither meet nor overlap.
+    deletes: BTreeMap<&'a [u8], Cow<'a, [u8]>>,
 }
 
 impl<'a> Changed<'a> {
@@ -537,26 +532,21 @@ impl<'a> Changed<'a> {
 
     fn deletes_key(&self, key: &[u8]) -> bool {
         let span = self.deletes.range(..=key).next_back();
-        span.is_some_and(|(_, end)| is_before(key, end))
+        span.is_some_and(|(_, end)| key < &**end)
     }
 
-    fn delete(&mut self, mut start: &'a [u8], mut end: Option<Cow<'a, [u8]>>) {
+    fn delete(&mut self, mut start: &'a [u8], mut end: Cow<'a, [u8]>) {
         if let Some((before, until)) = self.deletes.range(..=start).next_back() {
-            if until.as_ref().is_none_or(|until| start <= &**until) {
+            if start <= &**until {
                 start = before;
             }
         }
         // The spans that this one meets are in it from now on.
         while let Some((next, until)) = self.deletes.range::<&[u8], _>(start..).next() {
-            if end.as_ref().is_some_and(|end| *next > &**end) {
+            if *next > &*end {
                 break;
             }
-            let goes_on = match (until, &end) {
-                (_, None) => false,
-                (None, Some(_)) => true,
-                (Some(until), Some(end)) => until > end,
-            };
-            if goes_on {
+            if *until > end {
                 end.clone_from(until);
             }
             let next = *next;
@@ -567,16 +557,16 @@ impl<'a> Changed<'a> {
 
     /// Whether a key is put here that `deletes` has. The shorter of the two
     /// says which one is walked through.
-    fn puts_one_of(&self, deletes: &BTreeMap<&[u8], Option<Cow<[u8]>>>) -> bool {
+    fn puts_one_of(&self, deletes: &BTreeMap<&[u8], Cow<[u8]>>) -> bool {
         if deletes.len() < self.puts.len() {
             return deletes.iter().any(|(start, end)| {
                 let next = self.puts.range::<&[u8], _>(*start..).next();
-                next.is_some_and(|key| is_before(key, end))
+                next.is_some_and(|key| *key < &**end)
             });
         }
         self.puts.iter().any(|key| {
             let span = deletes.range::<&[u8], _>(..=*key).next_back();
-            span.is_some_and(|(_, end)| is_before(key, end))
+            span.is_some_and(|(_, end)| *key < &**end)
         })
     }
 
@@ -602,9 +592,9 @@ fn changed_keys(ops: &[pb::RequestOp]) -> EtcdResult<Changed<'_>> {
         if let Request::RequestDeleteRange(delete) = request {
             let end = match delete.range_end.as_slice() {
                 // The next key there can be.
-                b"" => Some(Cow::Owned([&delete.key, &b"\0"[..]].concat())),
-                b"\0" => None,
-                end if end > &*delete.key => Some(Cow::Borrowed(end)),
+                b"" => Cow::Owned([&delete.key, &b"\0"[..]].concat()),
+                // `\0` is before every key here, and no span.
+                end if end > &*delete.key => Cow::Borrowed(end),
                 _ => continue,
             };
             changed.delete(&delete.key, end);
