@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::keycloak::realm::RealmStore;
 use crate::passwords::{self, PasswordError, Passwords};
@@ -35,6 +36,10 @@ pub struct KeycloakUser {
     pub attributes: HashMap<String, Vec<String>>,
     /// Unix timestamp in milliseconds.
     pub created_timestamp: i64,
+    /// A session that began before this does not count any more. Unix
+    /// timestamp in microseconds, 0 for a user who has the first password.
+    #[serde(default)]
+    pub not_before: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -100,14 +105,25 @@ impl UserStore {
         {
             return Err("password_too_long");
         }
-        let mut store = self.inner.write().await;
-        let dup = store
-            .values()
-            .any(|u| u.realm_id == realm_id && u.username == req.username);
-        if dup {
+        if self
+            .get_by_username(realm_id, &req.username)
+            .await
+            .is_some()
+        {
             return Err("username_exists");
         }
         let id = Uuid::new_v4();
+        // The password first: a request can end while it is hashed, and a
+        // record without a user is good for nothing.
+        if let Some(password) = password {
+            if let Err(error) = self.passwords.set(realm_id, id, &password).await {
+                tracing::error!(%error, "a user was not made");
+                return Err(match error {
+                    PasswordError::Busy => "busy",
+                    _ => "password_not_stored",
+                });
+            }
+        }
         let user = KeycloakUser {
             id,
             realm_id: realm_id.to_string(),
@@ -119,18 +135,34 @@ impl UserStore {
             enabled: req.enabled.unwrap_or(true),
             attributes: req.attributes.unwrap_or_default(),
             created_timestamp: chrono::Utc::now().timestamp_millis(),
+            not_before: 0,
         };
-        store.insert((realm_id.to_string(), id), user.clone());
-        drop(store);
-
-        if let Some(password) = password {
-            if let Err(error) = self.passwords.set(realm_id, id, &password).await {
-                tracing::error!(%error, "a user was not made");
-                self.delete(realm_id, id).await;
-                return Err("password_not_stored");
-            }
+        if let Err(taken) = self.put(user.clone()).await {
+            self.forget_password(realm_id, id).await;
+            return Err(taken);
         }
         Ok(user)
+    }
+
+    /// Keeps a user who has an ID already, for example one from a disk. Its
+    /// password is set apart from that.
+    pub async fn put(&self, user: KeycloakUser) -> Result<(), &'static str> {
+        let mut store = self.inner.write().await;
+        let taken = |other: &KeycloakUser| {
+            other.realm_id == user.realm_id
+                && (other.username == user.username || other.id == user.id)
+        };
+        if store.values().any(taken) {
+            return Err("username_exists");
+        }
+        store.insert((user.realm_id.clone(), user.id), user);
+        Ok(())
+    }
+
+    async fn forget_password(&self, realm_id: &str, id: Uuid) {
+        if let Err(error) = self.passwords.remove(realm_id, id).await {
+            tracing::error!(%error, "the password of a user that is gone was not removed");
+        }
     }
 
     pub async fn list(&self, realm_id: &str, search: Option<&str>) -> Vec<KeycloakUser> {
@@ -184,7 +216,8 @@ impl UserStore {
         self.passwords.is_right(realm_id, user_id, password).await
     }
 
-    /// Sets another password for a user.
+    /// Sets another password for a user. The sessions from before end with
+    /// that.
     pub async fn set_password(
         &self,
         realm_id: &str,
@@ -194,21 +227,35 @@ impl UserStore {
         if self.get(realm_id, user_id).await.is_none() {
             return Err(PasswordError::NoUser);
         }
-        self.passwords.set(realm_id, user_id, password).await
+        // A task of its own, which goes on to its end when the request does
+        // not: a new password without the end of the sessions is half of it.
+        let (this, realm_id) = (self.clone(), realm_id.to_owned());
+        let password = Zeroizing::new(password.to_owned());
+        let done = tokio::spawn(async move {
+            this.passwords.set(&realm_id, user_id, &password).await?;
+            let mut store = this.inner.write().await;
+            let user = store.get_mut(&(realm_id, user_id));
+            let user = user.ok_or(PasswordError::NoUser)?;
+            user.not_before = chrono::Utc::now().timestamp_micros();
+            Ok(())
+        });
+        done.await
+            .unwrap_or_else(|e| Err(PasswordError::Hash(e.to_string())))
     }
 
     /// The user with this name and password, if the account is enabled. For a
-    /// name that nobody has this takes as long as for a wrong password.
+    /// name that nobody has this takes as long as for a wrong password. The
+    /// error is no answer about the password.
     pub async fn sign_in(
         &self,
         realm_id: &str,
         username: &str,
         password: &str,
-    ) -> Option<KeycloakUser> {
+    ) -> Result<Option<KeycloakUser>, PasswordError> {
         let user = self.get_by_username(realm_id, username).await;
         let id = user.as_ref().map_or(Uuid::nil(), |user| user.id);
-        let right = self.verify_password(realm_id, id, password).await;
-        user.filter(|user| right && user.enabled)
+        let right = self.passwords.check(realm_id, id, password).await?;
+        Ok(user.filter(|user| right && user.enabled))
     }
 
     pub async fn update(
@@ -242,19 +289,15 @@ impl UserStore {
         Ok(user.clone())
     }
 
+    /// Deletes a user, whose password goes first: a request that ends early
+    /// leaves a user who can be deleted again.
     pub async fn delete(&self, realm_id: &str, id: Uuid) -> bool {
-        let removed = self
-            .inner
-            .write()
-            .await
-            .remove(&(realm_id.to_string(), id))
-            .is_some();
-        if removed {
-            if let Err(error) = self.passwords.remove(realm_id, id).await {
-                tracing::error!(%error, "the password of a user that is gone was not removed");
-            }
+        if self.get(realm_id, id).await.is_none() {
+            return false;
         }
-        removed
+        self.forget_password(realm_id, id).await;
+        let mut store = self.inner.write().await;
+        store.remove(&(realm_id.to_string(), id)).is_some()
     }
 }
 
@@ -290,6 +333,7 @@ pub async fn create_user(
             )
                 .into_response()
         }
+        Err("busy") => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         Err("password_too_long") => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error":"password too long"})),

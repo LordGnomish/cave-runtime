@@ -11,6 +11,12 @@ the runtime hits `v1.0`.
   patches and the subresources of Kubernetes 1.34, see the changelog of
   cave-apiserver. Who reads may read the schemas below `/openapi`; every write
   is for the administrator, as before.
+- **etcd's own clients can use port 2379 of a cluster.** The port speaks HTTP/2
+  when a client asks for it, and `etcdctl` and `kube-apiserver` find the gRPC
+  services of etcd there, with a client certificate as before. The members are
+  the nodes in `cluster.json` with their addresses. In a cluster of one node the
+  keys of a lease go when its time is over. Which commands work is in
+  `crates/compute/cave-etcd/CLIENTS.md`.
 - The layers that clients push are in a folder of the server,
   `cave-runtime-<id>`, in the folder for temporary files (`TMPDIR`), which needs
   the room for them. The server removes its folder when it ends, and a start

@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! `KV`.
+
+use super::*;
+use cave_etcd::pb::range_request::{SortOrder, SortTarget};
+use cave_etcd::pb::response_op::Response as Done;
+
+/// What Kubernetes stores is protobuf.
+#[tokio::test]
+async fn keys_and_values_are_bytes() {
+    let server = Server::new();
+    let (key, value) = (b"/k\xff\x00", b"k8s\x00\xff\xfe\x0a");
+    server.put(key, value).await;
+    server.put(b"/k\xff\x01", b"other").await;
+    server.put(b"/k\xef\xbf\xbd", b"text").await;
+    assert_eq!(server.get(key).await.as_deref(), Some(&value[..]));
+    let range = pb::RangeRequest {
+        range_end: b"/l".to_vec(),
+        ..one("/k")
+    };
+    let found = server.range(range).await;
+    let keys: Vec<_> = found.kvs.iter().map(|kv| kv.key.as_slice()).collect();
+    assert_eq!(keys, [b"/k\xef\xbf\xbd", &b"/k\xff\x00"[..], b"/k\xff\x01"]);
+}
+
+#[tokio::test]
+async fn a_range_can_be_limited_counted_and_sorted() {
+    let server = Server::new();
+    for (key, value) in [("a", "3"), ("b", "1"), ("c", "2"), ("b", "0"), ("a", "9")] {
+        server.put(key, value).await;
+    }
+    let ask = |change: fn(&mut pb::RangeRequest)| {
+        let mut req = all();
+        change(&mut req);
+        server.range(req)
+    };
+
+    let some = ask(|req| req.limit = 2).await;
+    assert_eq!(texts(&some.kvs), ["a=9", "b=0"]);
+    assert_eq!(
+        (some.more, some.count, revision(&some.header)),
+        (true, 3, 6)
+    );
+    let exactly = ask(|req| req.limit = 3).await;
+    assert_eq!((exactly.kvs.len(), exactly.more), (3, false));
+
+    let count = ask(|req| (req.count_only, req.limit) = (true, 1)).await;
+    assert_eq!((count.kvs.len(), count.more, count.count), (0, false, 3));
+    assert_eq!(
+        texts(&ask(|req| req.keys_only = true).await.kvs),
+        ["a=", "b=", "c="]
+    );
+
+    let sorted = |target: SortTarget, order: SortOrder, limit| {
+        server.range(pb::RangeRequest {
+            sort_target: target.into(),
+            sort_order: order.into(),
+            limit,
+            ..all()
+        })
+    };
+    use SortOrder::{Ascend, Descend, None as Unsaid};
+    for (target, order, expected) in [
+        (SortTarget::Key, Descend, ["c=2", "b=0", "a=9"]),
+        (SortTarget::Value, Ascend, ["b=0", "c=2", "a=9"]),
+        (SortTarget::Value, Descend, ["a=9", "c=2", "b=0"]),
+        (SortTarget::Mod, Unsaid, ["c=2", "b=0", "a=9"]),
+        (SortTarget::Create, Descend, ["c=2", "b=0", "a=9"]),
+        (SortTarget::Version, Ascend, ["c=2", "a=9", "b=0"]),
+    ] {
+        let found = sorted(target, order, 0).await;
+        assert_eq!(texts(&found.kvs), expected, "{target:?} {order:?}");
+        // The limit counts after the order.
+        let first = sorted(target, order, 1).await;
+        assert_eq!(texts(&first.kvs), expected[..1], "{target:?} {order:?}");
+        assert!(first.more);
+    }
+
+    // What the revisions leave out is still counted.
+    let found = ask(|req| (req.min_mod_revision, req.max_create_revision) = (5, 2)).await;
+    assert_eq!(
+        (texts(&found.kvs), found.count),
+        (vec!["a=9".to_string()], 3)
+    );
+    let found = ask(|req| (req.max_mod_revision, req.limit) = (5, 1)).await;
+    assert_eq!(
+        (texts(&found.kvs), found.more),
+        (vec!["b=0".to_string()], true)
+    );
+    let found = ask(|req| req.min_create_revision = 4).await;
+    assert_eq!(texts(&found.kvs), ["c=2"]);
+}
+
+/// Kubernetes reads a long list in parts, all of the revision of the first.
+#[tokio::test]
+async fn a_list_is_read_in_the_revision_it_began_in() {
+    let server = Server::new();
+    for key in ["a", "b", "c", "d"] {
+        server.put(key, "old").await;
+    }
+    let first = server.range(pb::RangeRequest { limit: 2, ..all() }).await;
+    let began = revision(&first.header);
+    server.put("c", "new").await;
+    server.put("cc", "new").await;
+    server.delete("d", "").await;
+    let rest = pb::RangeRequest {
+        key: b"b\0".to_vec(),
+        revision: began,
+        ..all()
+    };
+    let rest = server.range(rest).await;
+    assert_eq!(texts(&rest.kvs), ["c=old", "d=old"]);
+    assert_eq!((rest.count, revision(&rest.header)), (2, began + 3));
+}
+
+#[tokio::test]
+async fn a_compaction_leaves_what_there_was_in_its_revision() {
+    const COMPACTED: &str = "etcdserver: mvcc: required revision has been compacted";
+    const FUTURE: &str = "etcdserver: mvcc: required revision is a future revision";
+    let server = Server::new();
+    server.put("a", "written once").await;
+    server.put("b", "1").await;
+    server.put("b", "2").await;
+    server.put("b", "3").await;
+    ok(server.compact(4).await);
+    let at = |revision| pb::RangeRequest { revision, ..all() };
+    let found = server.range(at(4)).await;
+    assert_eq!(texts(&found.kvs), ["a=written once", "b=2"]);
+    refused(server.kv().range(at(3)).await, Code::OutOfRange, COMPACTED);
+    refused(server.kv().range(at(6)).await, Code::OutOfRange, FUTURE);
+    refused(server.compact(4).await, Code::OutOfRange, COMPACTED);
+    refused(server.compact(6).await, Code::OutOfRange, FUTURE);
+}
+
+/// What Kubernetes does to create, to update and to delete an object.
+#[tokio::test]
+async fn a_transaction_answers_with_what_each_operation_did() {
+    let server = Server::new();
+    let create = |value: &str| pb::TxnRequest {
+        compare: vec![changed_in("pod", 0)],
+        success: vec![op(Op::RequestPut(put("pod", value)))],
+        failure: vec![op(Op::RequestRange(one("pod")))],
+    };
+    let created = ok(server.kv().txn(create("1")).await);
+    assert!(created.succeeded);
+    assert_eq!(revision(&created.header), 2);
+    let done = created.responses[0].response.as_ref();
+    let Some(Done::ResponsePut(done)) = done else {
+        panic!("{done:?}");
+    };
+    assert_eq!(done.header.unwrap().revision, 2);
+
+    let again = ok(server.kv().txn(create("2")).await);
+    assert!(!again.succeeded);
+    let found = again.responses[0].response.as_ref();
+    let Some(Done::ResponseRange(found)) = found else {
+        panic!("{found:?}");
+    };
+    assert_eq!(
+        (texts(&found.kvs), found.count),
+        (vec!["pod=1".to_string()], 1)
+    );
+    assert_eq!((found.kvs[0].mod_revision, revision(&again.header)), (2, 2));
+
+    let delete = pb::DeleteRangeRequest {
+        prev_kv: true,
+        key: b"pod".to_vec(),
+        ..Default::default()
+    };
+    let delete = pb::TxnRequest {
+        compare: vec![changed_in("pod", 2)],
+        success: vec![op(Op::RequestDeleteRange(delete))],
+        failure: Vec::new(),
+    };
+    let deleted = ok(server.kv().txn(delete).await);
+    let done = deleted.responses[0].response.as_ref();
+    let Some(Done::ResponseDeleteRange(done)) = done else {
+        panic!("{done:?}");
+    };
+    assert_eq!(
+        (done.deleted, texts(&done.prev_kvs)),
+        (1, vec!["pod=1".to_string()])
+    );
+    assert_eq!(revision(&deleted.header), 3);
+}
+
+/// However much a request changes, it is one revision, and its operations see
+/// what those before them have done.
+#[tokio::test]
+async fn a_request_is_one_revision() {
+    let server = Server::new();
+    let inner = pb::TxnRequest {
+        // This is compared before anything is done.
+        compare: vec![changed_in("a", 0)],
+        success: vec![
+            op(Op::RequestPut(put("b", "2"))),
+            op(Op::RequestRange(all())),
+        ],
+        failure: Vec::new(),
+    };
+    let req = pb::TxnRequest {
+        success: vec![
+            op(Op::RequestPut(put("a", "1"))),
+            op(Op::RequestTxn(inner)),
+            op(Op::RequestPut(put("c", "3"))),
+        ],
+        ..Default::default()
+    };
+    let done = ok(server.kv().txn(req).await);
+    let within = done.responses[1].response.as_ref();
+    let Some(Done::ResponseTxn(within)) = within else {
+        panic!("{within:?}");
+    };
+    assert!(within.succeeded);
+    let seen = within.responses[1].response.as_ref();
+    let Some(Done::ResponseRange(seen)) = seen else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(texts(&seen.kvs), ["a=1", "b=2"]);
+    let found = server.range(all()).await;
+    let revisions: Vec<_> = found.kvs.iter().map(|kv| kv.mod_revision).collect();
+    assert_eq!((revisions, revision(&found.header)), (vec![2; 3], 2));
+
+    let deleted = server.delete("a", "c").await;
+    assert_eq!((deleted.deleted, revision(&deleted.header)), (2, 3));
+    // Nothing is changed, so there is no new one.
+    let deleted = server.delete("a", "c").await;
+    assert_eq!((deleted.deleted, revision(&deleted.header)), (0, 3));
+}
+
+#[tokio::test]
+async fn a_transaction_that_cannot_be_done_does_nothing() {
+    let server = Server::new();
+    let attached = pb::PutRequest {
+        lease: 77,
+        ..put("b", "1")
+    };
+    let future = pb::RangeRequest {
+        revision: 9,
+        ..one("a")
+    };
+    let kept = pb::PutRequest {
+        ignore_value: true,
+        ..put("nothing", "")
+    };
+    for (last, code, text) in [
+        (
+            Op::RequestPut(attached),
+            Code::NotFound,
+            "etcdserver: requested lease not found",
+        ),
+        (
+            Op::RequestRange(future),
+            Code::OutOfRange,
+            "etcdserver: mvcc: required revision is a future revision",
+        ),
+        (
+            Op::RequestPut(kept),
+            Code::InvalidArgument,
+            "etcdserver: key not found",
+        ),
+    ] {
+        let req = pb::TxnRequest {
+            success: vec![op(Op::RequestPut(put("a", "1"))), op(last)],
+            ..Default::default()
+        };
+        refused(server.kv().txn(req).await, code, text);
+        let found = server.range(all()).await;
+        assert_eq!((found.count, revision(&found.header)), (0, 1));
+    }
+}
+
+#[tokio::test]
+async fn a_put_can_keep_the_value_or_the_lease() {
+    let server = Server::new();
+    let grant = pb::LeaseGrantRequest { ttl: 60, id: 5 };
+    ok(server.lease().lease_grant(grant).await);
+    let first = pb::PutRequest {
+        lease: 5,
+        ..put("a", "1")
+    };
+    ok(server.kv().put(first).await);
+    let new_value = pb::PutRequest {
+        ignore_lease: true,
+        prev_kv: true,
+        ..put("a", "2")
+    };
+    let done = ok(server.kv().put(new_value).await);
+    assert_eq!(texts(done.prev_kv.as_slice()), ["a=1"]);
+    let kv = &server.range(one("a")).await.kvs[0];
+    assert_eq!(
+        (kv.lease, kv.version, kv.value.as_slice()),
+        (5, 2, &b"2"[..])
+    );
+    let no_lease = pb::PutRequest {
+        ignore_value: true,
+        ..put("a", "")
+    };
+    ok(server.kv().put(no_lease).await);
+    let kv = &server.range(one("a")).await.kvs[0];
+    assert_eq!(
+        (kv.lease, kv.version, kv.value.as_slice()),
+        (0, 3, &b"2"[..])
+    );
+    ok(server
+        .lease()
+        .lease_revoke(pb::LeaseRevokeRequest { id: 5 })
+        .await);
+    assert!(server.get("a").await.is_some());
+}
+
+#[tokio::test]
+async fn a_request_that_makes_no_sense_is_refused() {
+    let server = Server::new();
+    let invalid = |text: &str| (Code::InvalidArgument, format!("etcdserver: {text}"));
+    let bad_ranges = [
+        (one(""), "key is not provided"),
+        (
+            pb::RangeRequest {
+                sort_order: 7,
+                ..one("a")
+            },
+            "invalid sort option",
+        ),
+    ];
+    for (req, text) in bad_ranges {
+        let (code, text) = invalid(text);
+        refused(server.kv().range(req).await, code, &text);
+    }
+
+    let value = pb::PutRequest {
+        ignore_value: true,
+        ..put("a", "1")
+    };
+    let lease = pb::PutRequest {
+        ignore_lease: true,
+        lease: 1,
+        ..put("a", "1")
+    };
+    let large = put("a", vec![0; 1536 * 1024]);
+    let deletes = pb::DeleteRangeRequest {
+        key: b"a".to_vec(),
+        range_end: b"c".to_vec(),
+        ..Default::default()
+    };
+    let either = |then: &str, or: &str| pb::TxnRequest {
+        success: vec![op(Op::RequestPut(put(then, "")))],
+        failure: vec![op(Op::RequestPut(put(or, "")))],
+        ..Default::default()
+    };
+    let duplicate = "duplicate key given in txn request";
+    let cases = [
+        (vec![Op::RequestPut(put("", "1"))], "key is not provided"),
+        (vec![Op::RequestPut(value)], "value is provided"),
+        (vec![Op::RequestPut(lease)], "lease is provided"),
+        (vec![Op::RequestPut(large)], "request is too large"),
+        (
+            vec![Op::RequestPut(put("b", "")), Op::RequestPut(put("b", ""))],
+            duplicate,
+        ),
+        (
+            vec![
+                Op::RequestPut(put("b", "")),
+                Op::RequestDeleteRange(deletes.clone()),
+            ],
+            duplicate,
+        ),
+        (
+            vec![
+                Op::RequestTxn(either("b", "x")),
+                Op::RequestDeleteRange(deletes.clone()),
+            ],
+            duplicate,
+        ),
+        (
+            vec![
+                Op::RequestTxn(either("x", "b")),
+                Op::RequestPut(put("b", "")),
+            ],
+            duplicate,
+        ),
+        (
+            vec![Op::RequestRange(one("a")); 129],
+            "too many operations in txn request",
+        ),
+    ];
+    for (ops, text) in cases {
+        let (code, text) = invalid(text);
+        if let [Op::RequestPut(put)] = ops.as_slice() {
+            refused(server.kv().put(put.clone()).await, code, &text);
+        }
+        let req = pb::TxnRequest {
+            success: ops.into_iter().map(op).collect(),
+            ..Default::default()
+        };
+        refused(server.kv().txn(req).await, code, &text);
+    }
+    // Only one of the two branches is taken.
+    let req = pb::TxnRequest {
+        success: vec![op(Op::RequestTxn(either("b", "b")))],
+        ..Default::default()
+    };
+    ok(server.kv().txn(req).await);
+}

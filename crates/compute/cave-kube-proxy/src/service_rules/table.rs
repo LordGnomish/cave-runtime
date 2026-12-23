@@ -10,7 +10,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-/// How the names of the sets with clients start.
+/// How the names of the sets with clients start, and of the chain that fills
+/// each, which has the same name.
 const CLIENTS: &str = "to";
 /// The chains that are always there.
 pub(super) const FIXED_CHAINS: [&str; 8] = [
@@ -35,8 +36,6 @@ pub(super) struct Table {
 }
 
 impl Table {
-    /// The first one to say something keeps it: two services can ask for the
-    /// same external address.
     pub(super) fn element(&mut self, set: &str, key: String, value: Option<String>) {
         self.elements.entry((set.into(), key)).or_insert(value);
     }
@@ -68,43 +67,57 @@ impl Table {
     /// that arrives in that moment, because it looks into one map before the
     /// change and into the next one after it.
     pub(super) fn instead_of(&self, old: &Self, config: &ServiceRulesConfig) -> String {
+        let table = &config.table;
         let mut text = String::new();
         frame(&mut text, config);
-        text.push_str(&self.after(old, &config.table));
+        // Whether these sets are there is only known from their chains. To
+        // add one that is there changes nothing.
+        for (name, ipv4) in old.clients.iter().chain(&self.clients) {
+            add_clients(&mut text, table, name, *ipv4);
+        }
+        text.push_str(&self.after(old, table));
         text
     }
 
-    /// Reads what `nft -j list table` says. The rules are not read, so every
-    /// chain counts as different from any other.
-    pub(super) fn read(json: &[u8]) -> Self {
-        let answer: Value = serde_json::from_slice(json).unwrap_or_default();
+    /// Reads what `nft -j list` says about the chains and the sets of the
+    /// table with this name. Nothing when it has no chains. The rules are not
+    /// read, so every chain counts as different from any other.
+    pub(super) fn read(name: &str, parts: &[Vec<u8>]) -> Option<Self> {
+        let parse = |json: &Vec<u8>| serde_json::from_slice(json).unwrap_or_default();
+        let answers: Vec<Value> = parts.iter().map(parse).collect();
+        let objects = answers.iter().filter_map(|a| a["nftables"].as_array());
         let mut table = Self::default();
-        for object in answer["nftables"].as_array().into_iter().flatten() {
-            let name = |kind: &str| object[kind]["name"].as_str().map(String::from);
+        let mut is_there = false;
+        for object in objects.flatten() {
+            let named = |kind: &str| {
+                let is_ours = object[kind]["table"] == name;
+                let name = object[kind]["name"].as_str();
+                name.filter(|_| is_ours).map(String::from)
+            };
             let elements = |kind: &str| object[kind]["elem"].as_array().into_iter().flatten();
-            if let Some(name) = name("chain") {
-                if !FIXED_CHAINS.contains(&name.as_str()) {
-                    table.chains.insert(name, Vec::new());
+            if let Some(chain) = named("chain") {
+                is_there = true;
+                if let Some(rest) = chain.strip_prefix(CLIENTS) {
+                    let ipv4 = rest.starts_with('4');
+                    table.clients.insert(chain.clone(), ipv4);
                 }
-            } else if let Some(name) = name("set") {
-                if name.starts_with(CLIENTS) {
-                    let ipv4 = object["set"]["type"] == address(true);
-                    table.clients.insert(name, ipv4);
-                } else {
-                    for key in elements("set").filter_map(read_key) {
-                        table.elements.insert((name.clone(), key), None);
-                    }
+                if !FIXED_CHAINS.contains(&chain.as_str()) {
+                    table.chains.insert(chain, Vec::new());
                 }
-            } else if let Some(name) = name("map") {
+            } else if let Some(set) = named("set") {
+                for key in elements("set").filter_map(read_key) {
+                    table.elements.insert((set.clone(), key), None);
+                }
+            } else if let Some(map) = named("map") {
                 for element in elements("map") {
                     if let Some(key) = read_key(&element[0]) {
                         let verdict = read_verdict(&element[1]);
-                        table.elements.insert((name.clone(), key), verdict);
+                        table.elements.insert((map.clone(), key), verdict);
                     }
                 }
             }
         }
-        table
+        is_there.then_some(table)
     }
 
     fn names(&self) -> impl Iterator<Item = &str> {
@@ -118,10 +131,7 @@ impl Table {
         let mut text = String::new();
         for (name, ipv4) in &self.clients {
             if !old.clients.contains_key(name) {
-                let address = address(*ipv4);
-                let flags = "flags dynamic,timeout;";
-                let set = format!("add set inet {table} {name} {{ type {address}; {flags} }}");
-                let _ = writeln!(text, "{set}");
+                add_clients(&mut text, table, name, *ipv4);
             }
         }
         for name in self.names().filter(|name| !old.has_chain(name)) {
@@ -193,6 +203,12 @@ fn address(ipv4: bool) -> &'static str {
     if ipv4 { "ipv4_addr" } else { "ipv6_addr" }
 }
 
+fn add_clients(text: &mut String, table: &str, name: &str, ipv4: bool) {
+    let address = address(ipv4);
+    let kind = format!("{{ type {address}; flags dynamic,timeout; }}");
+    let _ = writeln!(text, "add set inet {table} {name} {kind}");
+}
+
 fn add_rules(text: &mut String, table: &str, chain: &str, rules: &[String]) {
     for rule in rules {
         let _ = writeln!(text, "add rule inet {table} {chain} {rule}");
@@ -230,25 +246,51 @@ pub(super) fn remove(table: &str) -> String {
     format!("table inet {table}\ndelete table inet {table}\n")
 }
 
+/// The sets that are always there, and the types of their keys.
+fn fixed_sets() -> Vec<(String, String)> {
+    let of_family = |(family, address): (char, &str)| {
+        let itself = format!("{address} . {address} . inet_proto . inet_service");
+        [
+            (format!("cluster_ips{family}"), address.to_string()),
+            (format!("itself{family}"), itself),
+        ]
+    };
+    let families = [('4', address(true)), ('6', address(false))];
+    families.into_iter().flat_map(of_family).collect()
+}
+
+/// The maps that are always there, and the types of their keys.
+fn fixed_maps() -> Vec<(String, String)> {
+    let of_family = |(family, address): (char, &str)| {
+        let by_port = "inet_proto . inet_service";
+        let by_address = format!("{address} . {by_port}");
+        [
+            (format!("services{family}"), by_address.clone()),
+            (format!("front{family}"), by_address),
+            (format!("node_ports{family}"), by_port.to_string()),
+            (format!("front_ports{family}"), by_port.to_string()),
+        ]
+    };
+    let families = [('4', address(true)), ('6', address(false))];
+    families.into_iter().flat_map(of_family).collect()
+}
+
+/// The names of the sets and of the maps that are always there.
+pub(super) fn fixed_names() -> [Vec<String>; 2] {
+    let names = |all: Vec<(String, String)>| all.into_iter().map(|(name, _)| name).collect();
+    [names(fixed_sets()), names(fixed_maps())]
+}
+
 /// Everything that is the same for all services. What is there already stays,
 /// and the chains get their rules anew.
 fn frame(text: &mut String, config: &ServiceRulesConfig) {
     let table = &config.table;
     let _ = writeln!(text, "table inet {table} {{");
-    for (family, address) in [('4', address(true)), ('6', address(false))] {
-        let by_address = format!("{address} . inet_proto . inet_service");
-        let by_port = "inet_proto . inet_service";
-        for (kind, name, key) in [
-            ("set", "cluster_ips", address),
-            ("map", "services", &by_address),
-            ("map", "front", &by_address),
-            ("map", "node_ports", by_port),
-            ("map", "front_ports", by_port),
-            ("set", "itself", &format!("{address} . {by_address}")),
-        ] {
-            let verdict = if kind == "map" { " : verdict" } else { "" };
-            let _ = writeln!(text, "{kind} {name}{family} {{\ntype {key}{verdict}\n}}");
-        }
+    for (name, key) in fixed_sets() {
+        let _ = writeln!(text, "set {name} {{\ntype {key}\n}}");
+    }
+    for (name, key) in fixed_maps() {
+        let _ = writeln!(text, "map {name} {{\ntype {key} : verdict\n}}");
     }
     text.push_str("}\n");
     for (name, base, rules) in fixed_chains(config) {
@@ -394,36 +436,51 @@ mod tests {
 
     #[test]
     fn a_table_is_read_as_it_was_loaded() {
-        let json = serde_json::json!({ "nftables": [
+        let own = "to4/shop/web/tcp/80/198.51.100.1/80";
+        let chains = serde_json::json!({ "nftables": [
             { "metainfo": { "version": "1.0.9" } },
-            { "table": { "family": "inet", "name": "t" } },
-            { "set": { "name": "to4/shop/web/tcp/80/198.51.100.1/80", "type": "ipv4_addr",
-                "elem": [{ "elem": { "val": "203.0.113.9", "timeout": 9, "expires": 8 } }] } },
-            { "set": { "name": "cluster_ips4", "type": "ipv4_addr", "elem": ["192.0.2.1"] } },
-            { "map": { "name": "services4", "map": "verdict", "elem": [
+            { "chain": { "table": "other", "name": "theirs" } },
+            { "chain": { "table": "t", "name": "check" } },
+            { "chain": { "table": "t", "name": "all4/shop/web/tcp/80" } },
+            { "chain": { "table": "t", "name": own } },
+        ] });
+        let elements = serde_json::json!({ "nftables": [
+            { "set": { "table": "t", "name": "cluster_ips4", "elem": ["192.0.2.1"] } },
+            { "map": { "table": "t", "name": "services4", "map": "verdict", "elem": [
                 [{ "concat": ["192.0.2.1", "tcp", 80] },
                  { "goto": { "target": "all4/shop/web/tcp/80" } }],
             ] } },
-            { "map": { "name": "front4", "elem": [
+            { "map": { "table": "t", "name": "front4", "elem": [
                 [{ "concat": ["192.0.2.1", "tcp", 80] }, { "accept": null }],
             ] } },
-            { "map": { "name": "front6" } },
-            { "chain": { "name": "check" } },
-            { "chain": { "name": "all4/shop/web/tcp/80" } },
-            { "rule": { "chain": "all4/shop/web/tcp/80", "expr": [] } },
+            { "map": { "table": "t", "name": "front6" } },
         ] });
-        let read = Table::read(json.to_string().as_bytes());
+        let parts = [chains, elements].map(|json| json.to_string().into_bytes());
+        let read = Table::read("t", &parts).unwrap();
         let mut loaded = table("a", "192.0.2.1");
+        loaded.chain(own.into(), vec!["b".into()]);
         loaded.element("cluster_ips4", "192.0.2.1".into(), None);
         let at = "192.0.2.1 . tcp . 80".to_string();
         loaded.element("front4", at, Some("accept".into()));
-        // Only the rules of the chain are written again.
+        // Only the rules of the chains are written again.
         assert_eq!(
             loaded.after(&read, "t"),
-            "flush chain inet t all4/shop/web/tcp/80\n\
-             add rule inet t all4/shop/web/tcp/80 a\n"
+            format!(
+                "flush chain inet t all4/shop/web/tcp/80\n\
+                 add rule inet t all4/shop/web/tcp/80 a\n\
+                 flush chain inet t {own}\n\
+                 add rule inet t {own} b\n"
+            )
         );
-        assert_eq!(Table::read(b""), Table::default());
+        // A set can be missing next to its chain, so it is made before it
+        // goes.
+        let gone = Table::default().instead_of(&read, &ServiceRulesConfig::new("n"));
+        let [add, delete] = ["add", "delete"].map(|word| {
+            gone.find(&format!("{word} set inet cave_services {own}"))
+                .unwrap()
+        });
+        assert!(add < delete);
+        assert_eq!(Table::read("none", &parts), None);
     }
 
     #[test]

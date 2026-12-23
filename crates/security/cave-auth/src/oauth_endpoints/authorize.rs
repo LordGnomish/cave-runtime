@@ -269,8 +269,10 @@ pub async fn authorize_post(
     // Authenticate user.
     let username = form.get("username").cloned().unwrap_or_default();
     let password = form.get("password").cloned().unwrap_or_default();
-    let Some(user) = state.sign_in(&realm, &username, &password).await else {
-        return (StatusCode::UNAUTHORIZED, "invalid_credentials").into_response();
+    let user = match state.sign_in(&realm, &username, &password).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return (StatusCode::UNAUTHORIZED, "invalid_credentials").into_response(),
+        Err(answer) => return answer,
     };
 
     // Mint authorization code.

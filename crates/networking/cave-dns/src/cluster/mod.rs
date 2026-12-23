@@ -13,6 +13,7 @@
 
 mod answer;
 mod config;
+mod http;
 mod names;
 mod outside;
 mod places;
@@ -31,6 +32,8 @@ pub enum ClusterDnsError {
     Zone { zone: String, reason: String },
     #[error("there is no address to listen on")]
     NoAddress,
+    #[error("a part of the server ended; see the log")]
+    Ended,
     #[error("cannot listen on {address}: {source}")]
     Listen {
         address: std::net::SocketAddr,
