@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! RBAC deeper-cut — root-user auto-creation, full permission set
-//! resolution, and prefix-vs-exact-vs-range permission semantics.
+//! resolution, and the semantics of a permission for a key, a range
+//! and a range without an end.
 //!
 //! The base store (see [`crate::store::KvStore`]) implements user/role/
 //! permission CRUD plus a `check_auth_token` that validates an inbound
@@ -30,10 +31,7 @@ use crate::models::{
 use crate::store::KvStore;
 use std::collections::BTreeMap;
 
-/// The well-known root user / role.  Etcd reserves these names; users
-/// cannot delete them while auth is enabled.
-pub const ROOT_USER: &str = "root";
-pub const ROOT_ROLE: &str = "root";
+pub use crate::auth::{ROOT_ROLE, ROOT_USER};
 
 /// Idempotently provision the root user + role with the supplied
 /// password.  Safe to call repeatedly — already-existing entries are a
@@ -57,17 +55,11 @@ pub fn auto_create_root_user_role(store: &KvStore, password: &str) -> EtcdResult
         Err(EtcdError::UserAlreadyExists(_)) => {}
         Err(e) => return Err(e),
     }
-    // Grant role → user (skip when already granted).
-    if let Err(e) = store.user_grant_role(&AuthUserGrantRoleRequest {
+    // Granting it again changes nothing.
+    store.user_grant_role(&AuthUserGrantRoleRequest {
         user: ROOT_USER.into(),
         role: ROOT_ROLE.into(),
-    }) {
-        // user_grant_role currently doesn't error on already-granted, but
-        // be defensive.
-        if !matches!(e, EtcdError::RoleNotFound(_)) {
-            // already granted or harmless duplicate — swallow.
-        }
-    }
+    })?;
     Ok(created)
 }
 
@@ -95,12 +87,11 @@ pub fn effective_permissions(store: &KvStore, username: &str) -> EtcdResult<Vec<
     Ok(by_key.into_values().collect())
 }
 
-/// True when `perm` covers `key` for `desired`.  Implements etcd's
-/// prefix / exact / range matcher used by
-/// `range_perm_cache.go#permissionsForRange`:
+/// True when `perm` covers `key` for `desired`, for a tool that shows what a
+/// permission is about.  Requests are decided by [`crate::auth::Judge`]:
 ///
 ///   * `range_end == None`         → exact match: `key == perm.key`
-///   * `range_end == Some(b"\\0")` → prefix match: `key.starts_with(perm.key)`
+///   * `range_end == Some(b"\\0")` → no end: `perm.key <= key`
 ///   * `range_end == Some(other)`  → range match: `perm.key <= key < range_end`
 pub fn permission_matches_key(perm: &Permission, key: &[u8], desired: PermType) -> bool {
     let perm_covers = perm.perm_type == desired || perm.perm_type == PermType::Readwrite;
@@ -109,7 +100,7 @@ pub fn permission_matches_key(perm: &Permission, key: &[u8], desired: PermType) 
     }
     match perm.range_end.as_deref() {
         None => key == perm.key.as_bytes(),
-        Some("\0") => key.starts_with(perm.key.as_bytes()),
+        Some("\0") => key >= perm.key.as_bytes(),
         Some(end) => key >= perm.key.as_bytes() && key < end.as_bytes(),
     }
 }
@@ -123,13 +114,7 @@ pub fn user_can_access(
     key: &[u8],
     desired: PermType,
 ) -> EtcdResult<bool> {
-    if username == ROOT_USER {
-        return Ok(true);
-    }
-    let perms = effective_permissions(store, username)?;
-    Ok(perms
-        .iter()
-        .any(|p| permission_matches_key(p, key, desired)))
+    store.user_may(username, key, desired)
 }
 
 /// Grant a permission to a role using a typed builder; the wrapper
@@ -215,7 +200,8 @@ mod tests {
 
     #[test]
     fn test_permission_matches_prefix_with_zero_byte() {
-        // cite: etcd v3.6.10 (range_end == "\0" → prefix)
+        // cite: etcd v3.6.10 range_perm_cache.go rule b3: a range_end of "\0"
+        // is no end, so the keys with the prefix are in the range.
         let tenant_id = "rb-004";
         let perm = Permission {
             perm_type: PermType::Readwrite,
@@ -307,7 +293,8 @@ mod tests {
             "data-r",
             PermType::Read,
             dt(tenant_id, "data/"),
-            Some("\0".into()),
+            // The end of the prefix; "\0" is no end (range_perm_cache.go b3).
+            Some(dt(tenant_id, "data0")),
         )
         .unwrap();
         store

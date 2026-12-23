@@ -6,12 +6,12 @@
 //! JWT-SVID (RFC SPIFFE JWT-SVID) — issue, verify, audience matching.
 
 use crate::error::{IdentityError, Result};
+use crate::keys;
 use crate::models::{Bundle, JwtSvid, JwtSvidClaims, RegistrationEntry};
 use crate::server_ca::ServerCa;
 use crate::spiffe_id::parse_spiffe_id;
 use base64::Engine;
 use chrono::{Duration, Utc};
-use sha2::{Digest, Sha256};
 
 const B64URL: base64::engine::general_purpose::GeneralPurpose =
     base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -32,8 +32,7 @@ struct JwtClaims {
     iat: i64,
 }
 
-/// Issue a JWT-SVID. The signature is `SHA-256(header.claims:key_id)`
-/// — placeholder for ES256; identical key flows through `verify`.
+/// Issue a JWT-SVID, signed with ES256 and the current JWT key of `ca`.
 pub fn issue(ca: &ServerCa, entry: &RegistrationEntry, audience: Vec<String>) -> Result<JwtSvid> {
     if audience.is_empty() {
         return Err(IdentityError::JwtInvalid("audience required".into()));
@@ -61,7 +60,10 @@ pub fn issue(ca: &ServerCa, entry: &RegistrationEntry, audience: Vec<String>) ->
     let header_b64 = B64URL.encode(serde_json::to_string(&header)?);
     let claims_b64 = B64URL.encode(serde_json::to_string(&claims)?);
     let signing_input = format!("{}.{}", header_b64, claims_b64);
-    let sig = sign(&signing_input, &key.key.private_key_der.unwrap_or_default());
+    let private_key = key.key.private_key_der.ok_or_else(|| {
+        IdentityError::SvidIssuanceFailed(format!("no private key for kid {}", key.key.key_id))
+    })?;
+    let sig = keys::sign(&private_key, signing_input.as_bytes())?;
     let token = format!("{}.{}", signing_input, B64URL.encode(&sig));
     Ok(JwtSvid {
         spiffe_id: entry.spiffe_id.clone(),
@@ -90,7 +92,8 @@ pub fn verify(token: &str, audience: &str, bundle: &Bundle) -> Result<JwtSvidCla
         .map_err(|e| IdentityError::JwtInvalid(format!("sig b64: {}", e)))?;
     let header: JwtHeader = serde_json::from_slice(&header_json)
         .map_err(|e| IdentityError::JwtInvalid(format!("header parse: {}", e)))?;
-    if header.alg != "ES256" && header.alg != "RS256" && header.alg != "EdDSA" {
+    // The authorities have P-256 keys and no others.
+    if header.alg != "ES256" {
         return Err(IdentityError::JwtInvalid(format!(
             "unsupported alg: {}",
             header.alg
@@ -119,12 +122,8 @@ pub fn verify(token: &str, audience: &str, bundle: &Bundle) -> Result<JwtSvidCla
             authority.key_id
         )));
     }
-    // Verify the signature: derive the "priv" from the published "pub" with
-    // the deterministic scheme used in `server_ca::synth_key`.
-    let recovered = recover_priv_from_pub(&authority.key_id, &authority.public_key_der);
     let signing_input = format!("{}.{}", parts[0], parts[1]);
-    let want = sign(&signing_input, &recovered);
-    if want != sig {
+    if !keys::verify(&authority.public_key_der, signing_input.as_bytes(), &sig) {
         return Err(IdentityError::SvidVerificationFailed(
             "jwt signature".into(),
         ));
@@ -149,22 +148,6 @@ pub fn unsafe_decode_sub(token: &str) -> Result<String> {
     let claims: JwtClaims = serde_json::from_slice(&claims_json)
         .map_err(|e| IdentityError::JwtInvalid(format!("claims parse: {}", e)))?;
     Ok(claims.sub)
-}
-
-fn sign(signing_input: &str, priv_key: &[u8]) -> Vec<u8> {
-    let mut h = Sha256::new();
-    h.update(signing_input.as_bytes());
-    h.update(b":");
-    h.update(priv_key);
-    h.finalize().to_vec()
-}
-
-// Mirrors the deterministic kv used in `server_ca::synth_key` — pub key is
-// `Sha256("pub:<id>:<algo>")`, priv key is `Sha256("priv:<id>:<algo>")`.
-fn recover_priv_from_pub(key_id: &str, _public_key_der: &[u8]) -> Vec<u8> {
-    let mut h = Sha256::new();
-    h.update(format!("priv:{}:ES256", key_id).as_bytes());
-    h.finalize().to_vec()
 }
 
 #[cfg(test)]

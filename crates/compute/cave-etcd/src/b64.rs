@@ -12,12 +12,14 @@ pub fn encode(data: &[u8]) -> String {
     STANDARD.encode(data)
 }
 
-/// Decode base64 string to bytes. Returns empty vec on invalid input.
+/// Decode base64 string to bytes; what is not base64 is taken as plain text.
 pub fn decode(s: &str) -> Vec<u8> {
-    STANDARD.decode(s).unwrap_or_else(|_| {
-        // Fallback: treat as plain text (for backward compat)
-        s.as_bytes().to_vec()
-    })
+    decode_strict(s).unwrap_or_else(|| s.as_bytes().to_vec())
+}
+
+/// Decode base64 string to bytes, `None` for what is not base64.
+pub fn decode_strict(s: &str) -> Option<Vec<u8>> {
+    STANDARD.decode(s).ok()
 }
 
 /// Decode base64 string, returning None for empty/missing input.

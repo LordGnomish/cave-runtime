@@ -214,11 +214,13 @@ async fn unknown_header_parameters_have_to_be_text() {
     );
 }
 
+/// RFC 7519 section 4.1.5: a token is not accepted before its `nbf`.
 #[tokio::test]
-async fn nbf_is_not_evaluated() {
-    let (status, body) = send(app(), bearer("/api/auth/me", fixtures::SESSION_NBF_FUTURE)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, stored_claims());
+async fn token_whose_nbf_is_in_the_future_is_refused() {
+    assert_eq!(
+        refusal(fixtures::SESSION_NBF_FUTURE).await,
+        "ImmatureSignature"
+    );
 }
 
 /// On a path that needs no token the handler runs in any case; it sees the

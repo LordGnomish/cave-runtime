@@ -50,3 +50,4 @@ bytes = "1"
 proptest = "1"
 tokio = { workspace = true }
 tempfile = "3"
+tower = { workspace = true }

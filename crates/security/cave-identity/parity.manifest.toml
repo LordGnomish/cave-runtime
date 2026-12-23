@@ -13,7 +13,7 @@
 #
 # Out of MVP (skipped — see [[scope_cuts]]):
 #   - gRPC SDS-v3 wire / Workload API socket  → cave-mesh (envoy side)
-#   - cryptographic signing backend (real ES256/RSA) → cave-pki / KMS
+#   - keys in a KMS, RSA and Ed25519 keys, X.509 certificates → cave-pki / KMS
 #   - sqlite/postgres persistence backend → cave-db (CavePool) delegation
 #   - spire-server / spire-agent CLIs → cave-cli (`cavectl identity ...`)
 #   - spire-controller-manager K8s operator → cave-cri / cave-k8s
@@ -91,7 +91,7 @@ note = "MemStore unifies entries + bundles + agents + federations + ban; SqliteS
 [[mapped]]
 name = "ca-hierarchy"
 upstream = "pkg/server/ca/ca.go"
-note = "ServerCa with root + rotating intermediate + JWT signing-key slots; bootstrap installs synth_key triple; current_intermediate + current_jwt_key + trust_bundle snapshot; src/server_ca.rs."
+note = "ServerCa with root + rotating intermediate + JWT signing-key slots; bootstrap makes three new P-256 key pairs, named by their RFC 7638 thumbprint; current_intermediate + current_jwt_key + trust_bundle snapshot; src/server_ca.rs."
 
 [[mapped]]
 name = "ca-rotation"
@@ -126,7 +126,7 @@ note = "JWKS-with-SPIFFE-extensions doc (spiffe_refresh_hint + spiffe_sequence +
 [[mapped]]
 name = "x509-svid-issue"
 upstream = "pkg/server/ca/ca.go::SignX509SVID + pkg/common/x509svid"
-note = "issue() signs against current intermediate with deterministic placeholder cert DER + PKCS#8 private key DER + intermediate chain; honours x509_svid_ttl_seconds; src/x509_svid.rs."
+note = "issue() signs against current intermediate with placeholder cert DER + a new P-256 private key as PKCS#8, which the placeholder does not name + intermediate chain; honours x509_svid_ttl_seconds; src/x509_svid.rs."
 
 [[mapped]]
 name = "x509-svid-verify"
@@ -141,12 +141,12 @@ note = "should_rotate (50% half-life) + rotate_if_needed dispatcher; src/x509_sv
 [[mapped]]
 name = "jwt-svid-issue"
 upstream = "pkg/server/ca/ca.go::SignJWTSVID + pkg/common/jwtsvid"
-note = "ES256 JWT with header/claims/sig segments (base64url-no-pad), jwt_svid_ttl_seconds clamp, audience-required, deterministic signature based on current_jwt_key; src/jwt_svid.rs."
+note = "ES256 JWT with header/claims/sig segments (base64url-no-pad), jwt_svid_ttl_seconds clamp, audience-required, ES256 signature by current_jwt_key; src/jwt_svid.rs."
 
 [[mapped]]
 name = "jwt-svid-verify"
 upstream = "pkg/common/jwtsvid/jwtsvid.go::ParseAndValidate"
-note = "Header parse + alg whitelist (ES256/RS256/EdDSA) + claims parse + exp check + audience match + kid lookup (bundle.jwt_authorities) + tainted-key rejection + signature recovery; src/jwt_svid.rs::verify + unsafe_decode_sub."
+note = "Header parse + alg is ES256 + claims parse + exp check + audience match + kid lookup (bundle.jwt_authorities) + tainted-key rejection + signature check with the public key of the bundle; src/jwt_svid.rs::verify + unsafe_decode_sub."
 
 [[mapped]]
 name = "workload-attestor-trait"
@@ -191,7 +191,7 @@ note = "FederationManager.create/get/delete/list + refresh via pluggable BundleF
 [[mapped]]
 name = "oidc-discovery"
 upstream = "pkg/server/endpoints/oidc/handler.go"
-note = "OidcDiscovery doc (issuer / jwks_uri / authorize / response_types_supported / subject_types_supported / id_token_signing_alg_values_supported — ES256+RS256+EdDSA); src/oidc.rs."
+note = "OidcDiscovery doc (issuer / jwks_uri / authorize / response_types_supported / subject_types_supported / id_token_signing_alg_values_supported — ES256); src/oidc.rs."
 
 [[mapped]]
 name = "oidc-jwks"
@@ -228,7 +228,7 @@ note = "NodeAttestor async trait declared + K8sPsatNodeAttestor::attest_token + 
 [[partial]]
 name = "cryptographic-backend"
 upstream = "pkg/server/ca/keymanager/disk + pkg/common/cryptoutil"
-note = "synth_key emits a deterministic SHA-256-based placeholder so the issue → verify → JWKS pipeline round-trips end-to-end. A live ES256/RSA/Ed25519 signing backend is delegated to cave-pki / cave-certs — see [[scope_cuts]] crypto-backend; src/server_ca.rs."
+note = "P-256 key pairs in memory from the random source of the operating system, signatures with ES256; src/keys.rs. RSA and Ed25519 keys, a KMS and real X.509 certificates — see [[scope_cuts]] crypto-backend."
 
 # ─── Skipped subsystems (14) ────────────────────────────────────────────────
 
@@ -366,4 +366,4 @@ rationale = "cgroup-v1 inspection is rare on modern K8s nodes; cave-cri populate
 [[scope_cuts]]
 group = "crypto-backend"
 items = ["cryptographic-backend"]
-rationale = "Live ES256/RSA/Ed25519 signing is delegated to cave-pki + cave-certs once their key-management surface exposes a SignSvid interface."
+rationale = "JWT-SVIDs are signed with ES256 here; X.509 certificates, RSA and Ed25519 are delegated to cave-pki + cave-certs once their key-management surface exposes a SignSvid interface."

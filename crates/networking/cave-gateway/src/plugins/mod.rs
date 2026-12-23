@@ -25,6 +25,7 @@ pub mod request_transformer;
 pub mod response_transformer;
 pub mod zipkin;
 
+use crate::store::SharedStore;
 use async_trait::async_trait;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -121,13 +122,57 @@ pub trait GatewayPlugin: Send + Sync {
     }
 }
 
+/// When a plugin runs: the ones with the greater number first. The numbers are
+/// those of Kong 3.9, where who the consumer is comes before what they may do.
+fn priority(name: &str) -> u32 {
+    match name {
+        "zipkin" => 100_000,
+        "bot-detection" => 2500,
+        "cors" => 2000,
+        "jwt" => 1450,
+        "oauth2" => 1400,
+        "key-auth" => 1250,
+        "basic-auth" => 1100,
+        "hmac-auth" => 1030,
+        "grpc-gateway" => 998,
+        "ip-restriction" => 990,
+        "request-size-limiting" => 951,
+        "acl" => 950,
+        "rate-limiting" => 910,
+        "request-transformer" => 801,
+        "response-transformer" => 800,
+        "proxy-cache" => 100,
+        "prometheus" => 13,
+        "http-log" => 12,
+        "file-log" => 9,
+        "request-termination" => 2,
+        _ => 0,
+    }
+}
+
+/// Puts the plugins of a request in the order they run in. Two with the same
+/// name stay as they are.
+pub fn sort_by_priority(plugins: &mut [(String, Value)]) {
+    plugins.sort_by_key(|(name, _)| std::cmp::Reverse(priority(name)));
+}
+
+/// Why `config` cannot be the settings of the plugin `name`, for the plugins
+/// that say what theirs are.
+pub fn check_config(name: &str, config: &Value) -> Result<(), String> {
+    match name {
+        "jwt" => jwt::check_config(config),
+        _ => Ok(()),
+    }
+}
+
 /// Ordered list of enabled plugins for a given request scope.
 pub struct PluginChain {
     plugins: HashMap<String, Arc<dyn GatewayPlugin>>,
 }
 
 impl PluginChain {
-    pub fn new() -> Arc<Self> {
+    /// The plugins, with the credentials and consumers of `store`.
+    pub fn new(store: SharedStore) -> Arc<Self> {
         let mut plugins: HashMap<String, Arc<dyn GatewayPlugin>> = HashMap::new();
 
         plugins.insert(
@@ -135,7 +180,7 @@ impl PluginChain {
             Arc::new(rate_limiting::RateLimitingPlugin),
         );
         plugins.insert("key-auth".to_string(), Arc::new(key_auth::KeyAuthPlugin));
-        plugins.insert("jwt".to_string(), Arc::new(jwt::JwtPlugin));
+        plugins.insert("jwt".to_string(), Arc::new(jwt::JwtPlugin::new(store)));
         plugins.insert("oauth2".to_string(), Arc::new(oauth2::OAuth2Plugin));
         plugins.insert(
             "basic-auth".to_string(),
@@ -221,7 +266,7 @@ impl PluginChain {
 impl Default for PluginChain {
     fn default() -> Self {
         // construct without wrapping in Arc for testing
-        let chain = PluginChain::new();
+        let chain = PluginChain::new(crate::store::GatewayStore::new());
         // unwrap Arc — only used in tests
         Arc::try_unwrap(chain).unwrap_or_else(|a| PluginChain {
             plugins: a.plugins.clone(),

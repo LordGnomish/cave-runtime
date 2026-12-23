@@ -155,8 +155,7 @@ impl Failures {
 }
 
 impl Kube<'_> {
-    /// The JSON of the answer. One that is not 2xx is an [`HttpError`] with the
-    /// message of the `Status` that Kubernetes sends.
+    /// The JSON of the answer. One that is not 2xx is an [`HttpError`].
     async fn send(
         &self,
         method: Method,
@@ -164,20 +163,7 @@ impl Kube<'_> {
         headers: &[(HeaderName, &str)],
         body: Option<String>,
     ) -> Result<Value> {
-        let text = match self.0.send(method, path, headers, body).await {
-            Ok(text) => text,
-            Err(error) => {
-                let mut refused = error.downcast::<HttpError>()?;
-                let status = serde_json::from_str::<Value>(&refused.message);
-                if let Some(message) = status
-                    .ok()
-                    .and_then(|it| Some(it["message"].as_str()?.to_string()))
-                {
-                    refused.message = message;
-                }
-                return Err(refused.into());
-            }
-        };
+        let text = self.0.send(method, path, headers, body).await?;
         serde_json::from_str(&text).context("The answer is not JSON")
     }
 

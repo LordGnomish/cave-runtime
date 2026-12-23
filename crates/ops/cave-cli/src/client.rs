@@ -196,6 +196,16 @@ fn without_password(server: String) -> (String, Option<Url>) {
     (bare, Some(whole))
 }
 
+/// The text of an error in JSON, as etcd's gateway and the Kubernetes API answer
+/// (`{"code": 5, "message": ".."}`), and any other answer as it is.
+fn message_in(answer: &str) -> String {
+    let json = serde_json::from_str::<Value>(answer).unwrap_or_default();
+    match json["message"].as_str() {
+        Some(message) if !message.is_empty() => message.to_owned(),
+        _ => answer.to_owned(),
+    }
+}
+
 /// `url` for a message. In one that is no address, what stands before an `@` can
 /// be a password that was not written as it has to be.
 fn shown(url: &str) -> &str {
@@ -350,7 +360,7 @@ impl ApiClient {
             .get(header::CONTENT_TYPE)
             .is_some_and(|kind| kind.as_bytes().starts_with(b"text/html"));
         let message = match resp.text().await.unwrap_or_default().trim() {
-            reason if !reason.is_empty() && !is_page => reason.to_owned(),
+            reason if !reason.is_empty() && !is_page => message_in(reason),
             _ => path,
         };
         let refused = HttpError {

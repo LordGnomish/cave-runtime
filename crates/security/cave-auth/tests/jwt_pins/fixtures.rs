@@ -199,6 +199,11 @@ fn realm_hs256(header: &str, claims: &str) -> String {
     format!("{message}.{signature}")
 }
 
+/// A token with these claims under the realm secret.
+pub fn realm_token(claims: &str) -> String {
+    realm_hs256(HS256_JSON, claims)
+}
+
 /// The same with HMAC-SHA384.
 fn realm_hs384(header: &str, claims: &str) -> String {
     let message = message(header, claims);

@@ -43,7 +43,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use cave_core::types::{CaveRole, TokenType};
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
+use jsonwebtoken::{Algorithm, Validation};
 use serde_json::json;
 use tower::{Layer, Service};
 use tracing::{debug, warn};
@@ -52,7 +52,7 @@ use uuid::Uuid;
 use crate::{
     audit::{AuditEvent, AuditLogger},
     claims::RawClaims,
-    jwks::JwksCache,
+    jwks::{JwksCache, verify_with_cache},
     signing_key::{self, SigningKey},
     tokens::{PatClaims, TokenStore},
 };
@@ -289,77 +289,53 @@ async fn process_auth(state: &AuthState, token: Option<String>) -> Result<AuthCo
 }
 
 async fn validate_jwt(state: &AuthState, token: &str) -> Result<AuthContext, Response> {
-    let jwks = state.jwks_cache.get_keys().await.map_err(|e| {
-        warn!(error = %e, "JWKS unavailable");
+    let refused = |reason: String| {
+        warn!(%reason, "Token refused");
+        state
+            .audit
+            .log(AuditEvent::auth_failure("jwt_validate", "invalid_token"));
         (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "Authentication service unavailable" })),
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Invalid or expired token" })),
         )
             .into_response()
-    })?;
-
+    };
+    // An empty value would be compared like any other one.
+    if state.audience.is_empty() || state.issuer.is_empty() {
+        return Err(refused("no issuer or no audience is configured".into()));
+    }
     let mut validation = Validation::new(Algorithm::RS256);
     validation.set_audience(&[&state.audience]);
     validation.set_issuer(&[&state.issuer]);
+    validation.set_required_spec_claims(&["exp", "aud", "iss"]);
+    validation.validate_nbf = true;
 
-    // Try all cached keys (handles in-flight key rotations)
-    let ctx = try_decode_jwt(token, &jwks.keys, &validation);
-    if let Some(ctx) = ctx {
-        debug!(cave_uid = %ctx.cave_uid, "JWT authenticated");
-        state
-            .audit
-            .log(AuditEvent::auth_success(ctx.cave_uid, "jwt_validate"));
-        return Ok(ctx);
-    }
-
-    // Force-refresh JWKS and retry once
-    if let Ok(fresh) = state.jwks_cache.refresh().await {
-        if let Some(ctx) = try_decode_jwt(token, &fresh.keys, &validation) {
-            debug!(cave_uid = %ctx.cave_uid, "JWT authenticated after JWKS refresh");
-            state
-                .audit
-                .log(AuditEvent::auth_success(ctx.cave_uid, "jwt_validate"));
-            return Ok(ctx);
-        }
-    }
-
+    let claims = verify_with_cache::<RawClaims>(token, &state.jwks_cache, &validation)
+        .await
+        .map_err(|e| {
+            warn!(error = %e, "JWKS unavailable");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "Authentication service unavailable" })),
+            )
+                .into_response()
+        })?
+        .map_err(|refusal| refused(refusal.to_string()))?
+        .claims;
+    let identity = claims.to_identity().map_err(refused)?;
+    debug!(cave_uid = %identity.cave_uid, "JWT authenticated");
     state
         .audit
-        .log(AuditEvent::auth_failure("jwt_validate", "invalid_token"));
-    Err((
-        StatusCode::UNAUTHORIZED,
-        Json(json!({ "error": "Invalid or expired token" })),
-    )
-        .into_response())
-}
-
-fn try_decode_jwt(
-    token: &str,
-    keys: &[jsonwebtoken::jwk::Jwk],
-    validation: &Validation,
-) -> Option<AuthContext> {
-    for key in keys {
-        let Ok(decoding_key) = DecodingKey::from_jwk(key) else {
-            continue;
-        };
-        let Ok(token_data) = decode::<RawClaims>(token, &decoding_key, validation) else {
-            continue;
-        };
-        let Ok(identity) = token_data.claims.to_identity() else {
-            continue;
-        };
-        let okta_claims = serde_json::to_value(&token_data.claims).unwrap_or(json!({}));
-        return Some(AuthContext {
-            cave_uid: identity.cave_uid,
-            email: identity.email,
-            roles: identity.roles,
-            permissions: identity.permissions,
-            groups: identity.groups,
-            okta_claims,
-            token_type: TokenType::Jwt,
-        });
-    }
-    None
+        .log(AuditEvent::auth_success(identity.cave_uid, "jwt_validate"));
+    Ok(AuthContext {
+        cave_uid: identity.cave_uid,
+        email: identity.email,
+        roles: identity.roles,
+        permissions: identity.permissions,
+        groups: identity.groups,
+        okta_claims: serde_json::to_value(&claims).unwrap_or(json!({})),
+        token_type: TokenType::Jwt,
+    })
 }
 
 async fn validate_pat(state: &AuthState, token: &str) -> Result<AuthContext, Response> {
