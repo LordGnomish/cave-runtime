@@ -239,6 +239,19 @@ impl Ctx {
         selector: &Selector,
         fits: impl Fn(&K) -> bool,
     ) -> Result<Vec<Arc<K>>> {
+        self.claim_and_hold(owner, store, selector, fits, None)
+            .await
+    }
+
+    /// The same; what is taken in gets the finalizer `hold` with its owner.
+    pub async fn claim_and_hold<O: Kind, K: Kind>(
+        &self,
+        owner: &O,
+        store: &Store<K>,
+        selector: &Selector,
+        fits: impl Fn(&K) -> bool,
+        hold: Option<&str>,
+    ) -> Result<Vec<Arc<K>>> {
         let me = owner.md();
         let ns = me.namespace.as_deref().unwrap_or("");
         let going = me.deletion_timestamp.is_some();
@@ -285,7 +298,10 @@ impl Ctx {
                 }
                 may_adopt = true;
             }
-            let p = json!({"metadata": {"ownerReferences": [controller_ref(owner)]}});
+            let mut p = json!({"metadata": {"ownerReferences": [controller_ref(owner)]}});
+            if let Some(f) = hold {
+                p["metadata"]["finalizers"] = json!([f]);
+            }
             match self.patch(store, &*o, p).await {
                 Ok(new) => mine.push(Arc::new(new)),
                 Err(e) if is_not_found(&e) => {}

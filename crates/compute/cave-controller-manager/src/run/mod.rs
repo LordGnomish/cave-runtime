@@ -30,6 +30,7 @@ use cave_scheduler::client::events::{EventApi, Recorder};
 use cave_scheduler::client::gate::{WriteGate, gated};
 use cave_scheduler::client::informer::{Object, Store};
 use cave_scheduler::client::leader::{LeaderConfig, LeaderElector, identity};
+use futures::FutureExt;
 use futures::future::BoxFuture;
 use k8s_openapi::api::apps::v1::{
     ControllerRevision, DaemonSet, Deployment, ReplicaSet, StatefulSet,
@@ -45,8 +46,10 @@ use k8s_openapi::api::rbac::v1::{ClusterRoleBinding, RoleRef, Subject};
 use kube::api::ListParams;
 use kube::{Api, Client};
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 pub use cave_scheduler::run::RunError;
@@ -188,6 +191,12 @@ macro_rules! stores {
             }
 
             async fn synced(&self) { $(self.$field.synced().await;)* }
+
+            fn missing(&self) -> Vec<&'static str> {
+                let mut all = Vec::new();
+                $(if !self.$field.is_synced() { all.push(stringify!($field)); })*
+                all
+            }
         }
     };
 }
@@ -297,26 +306,62 @@ pub async fn run_as(
         .collect();
 
     // Each registers what it wants to know before anything is read.
-    let work: Vec<Work> = vec![
-        gc::start(&own["generic-garbage-collector"]),
-        replicaset::start(&own["replicaset-controller"]),
-        deployment::start(&own["deployment-controller"]),
-        job::start(&own["job-controller"]),
-        job::start_ttl(&own["ttl-after-finished-controller"]),
-        endpoints::start(&own["endpointslice-controller"]),
-        namespace::start(&own["namespace-controller"]),
-        daemonset::start(&own["daemon-set-controller"]),
-        statefulset::start(&own["statefulset-controller"]),
-        cronjob::start(&own["cronjob-controller"]),
-        node_lifecycle::start(&own["node-controller"]),
-        node_lifecycle::start_eviction(&own["node-controller"]),
-        node_lifecycle::start_pod_gc(&own["pod-garbage-collector"]),
-        accounts::start(
-            &own["service-account-controller"],
-            &own["root-ca-cert-publisher"],
+    let work: Vec<(&str, Work)> = vec![
+        (
+            "garbage collector",
+            gc::start(&own["generic-garbage-collector"]),
         ),
-        disruption::start(&own["disruption-controller"]),
-        quota::start(&own["resourcequota-controller"]),
+        (
+            "ReplicaSets",
+            replicaset::start(&own["replicaset-controller"]),
+        ),
+        (
+            "Deployments",
+            deployment::start(&own["deployment-controller"]),
+        ),
+        ("Jobs", job::start(&own["job-controller"])),
+        (
+            "time to live of Jobs",
+            job::start_ttl(&own["ttl-after-finished-controller"]),
+        ),
+        (
+            "endpoint slices",
+            endpoints::start(&own["endpointslice-controller"]),
+        ),
+        ("namespaces", namespace::start(&own["namespace-controller"])),
+        (
+            "DaemonSets",
+            daemonset::start(&own["daemon-set-controller"]),
+        ),
+        (
+            "StatefulSets",
+            statefulset::start(&own["statefulset-controller"]),
+        ),
+        ("CronJobs", cronjob::start(&own["cronjob-controller"])),
+        (
+            "node life cycle",
+            node_lifecycle::start(&own["node-controller"]),
+        ),
+        (
+            "eviction",
+            node_lifecycle::start_eviction(&own["node-controller"]),
+        ),
+        (
+            "pod garbage collector",
+            node_lifecycle::start_pod_gc(&own["pod-garbage-collector"]),
+        ),
+        (
+            "accounts",
+            accounts::start(
+                &own["service-account-controller"],
+                &own["root-ca-cert-publisher"],
+            ),
+        ),
+        (
+            "disruption budgets",
+            disruption::start(&own["disruption-controller"]),
+        ),
+        ("quotas", quota::start(&own["resourcequota-controller"])),
     ];
     ctx.s.follow(&client, &end);
     let ended = async {
@@ -326,17 +371,27 @@ pub async fn run_as(
         }
     };
     tokio::pin!(ended);
-    let mut set = tokio::task::JoinSet::new();
+    let late = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            tracing::warn!(missing = ?ctx.s.missing(), "not known yet, no controller starts before");
+        }
+    };
     let ready = tokio::select! {
         _ = &mut ended => false,
         _ = ctx.s.synced() => true,
+        _ = late => false,
     };
+    let mut set = JoinSet::new();
+    let mut early = None;
     if ready {
         tracing::info!("the controllers start");
-        for w in work {
-            set.spawn(w);
-        }
-        ended.await;
+        set = start_all(work);
+        early = tokio::select! {
+            biased;
+            _ = ended => None,
+            name = first_end(&mut set) => Some(name),
+        };
     }
     let lost = !gate.may_write() && !stop.is_cancelled();
     end.cancel();
@@ -344,10 +399,32 @@ pub async fn run_as(
     if let Some(e) = elector {
         e.release(&gate).await;
     }
-    if lost {
-        Err(RunError::LeaseLost)
-    } else {
-        Ok(())
+    match early {
+        _ if lost => Err(RunError::LeaseLost),
+        // They all end together, unless something went wrong.
+        Some(name) if !stop.is_cancelled() => Err(RunError::Ended(name)),
+        _ => Ok(()),
+    }
+}
+
+fn start_all(work: Vec<(&'static str, Work)>) -> JoinSet<&'static str> {
+    let mut set = JoinSet::new();
+    for (name, w) in work {
+        set.spawn(async move {
+            if AssertUnwindSafe(w).catch_unwind().await.is_err() {
+                tracing::error!(%name, "the controller panicked");
+            }
+            name
+        });
+    }
+    set
+}
+
+/// The first controller that ends, for whatever reason.
+async fn first_end(set: &mut JoinSet<&'static str>) -> &'static str {
+    match set.join_next().await {
+        Some(Ok(name)) => name,
+        _ => "a controller",
     }
 }
 

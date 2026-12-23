@@ -657,6 +657,9 @@ fn images(pod: &PodInfo, n: &NodeInfo, world: &World, total: i64) -> i64 {
         })
         .sum();
     let (low, high) = (23 * MB, 1000 * MB * containers.len() as i64);
+    if high <= low {
+        return 0;
+    }
     MAX * (sum.clamp(low, high) - low) / (high - low)
 }
 

@@ -137,7 +137,7 @@ impl Resources {
     }
 
     pub fn of_kind(&self, api_version: &str, kind: &str) -> Option<Known> {
-        let group = api_version.split_once('/').map_or("", |(g, _)| g);
+        let group = group_of(api_version);
         let k = self.known.read().unwrap_or_else(|e| e.into_inner());
         k.iter()
             .find(|k| k.api.group == group && k.api.kind == kind)
@@ -239,6 +239,27 @@ struct Item {
     foreground: bool,
 }
 
+impl Item {
+    /// Whether the reference of an object in `ns` means this one. The uid
+    /// alone does not say so.
+    fn is(&self, r: &OwnerReference, ns: &str) -> bool {
+        self.name == r.name
+            && self.known.api.kind == r.kind
+            && self.known.api.group == group_of(&r.api_version)
+            && (!self.known.namespaced || self.ns == ns)
+    }
+
+    fn identity(&self, uid: &str) -> Identity {
+        Identity {
+            ns: self.ns.clone(),
+            group: self.known.api.group.clone(),
+            kind: self.known.api.kind.clone(),
+            name: self.name.clone(),
+            uid: uid.into(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Graph {
     items: HashMap<String, Item>,
@@ -294,14 +315,41 @@ impl Graph {
     }
 }
 
+/// All that a reference says about an owner, and the namespace it was looked
+/// for in. The same uid with another name or kind is another owner.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Identity {
+    ns: String,
+    group: String,
+    kind: String,
+    name: String,
+    uid: String,
+}
+
+impl Identity {
+    fn of(r: &OwnerReference, ns: &str) -> Self {
+        Identity {
+            ns: ns.into(),
+            group: group_of(&r.api_version).into(),
+            kind: r.kind.clone(),
+            name: r.name.clone(),
+            uid: r.uid.clone(),
+        }
+    }
+}
+
+fn group_of(api_version: &str) -> &str {
+    api_version.split_once('/').map_or("", |(g, _)| g)
+}
+
 struct Collector {
     ctx: Arc<Ctx>,
     graph: Mutex<Graph>,
     /// Uids that may have to go, and uids whose children are to be let go.
     check: Arc<WorkQueue<String>>,
     orphan: Arc<WorkQueue<String>>,
-    /// Owners the server does not have, by namespace and uid.
-    absent: Mutex<HashSet<(String, String)>>,
+    /// Owners the server does not have.
+    absent: Mutex<HashSet<Identity>>,
 }
 
 pub fn start(ctx: &Arc<Ctx>) -> Work {
@@ -365,10 +413,7 @@ impl Collector {
         let mut g = self.graph();
         if let Delta::Deleted(_) = d {
             let Some(old) = g.take(&uid) else { return };
-            self.is_absent(&old.ns, &uid);
-            if !old.known.namespaced {
-                self.is_absent("", &uid);
-            }
+            self.is_absent(old.identity(&uid));
             for child in g.children(&uid) {
                 self.check.add(child);
             }
@@ -403,7 +448,8 @@ impl Collector {
             // An owner that is not known, or is on its way out, is a reason
             // to look; so is a reference that no longer holds an owner back.
             let of = |o: &OwnerReference| g.items.get(&o.uid).map(|i| i.foreground);
-            if item.owners.iter().any(|o| of(o) != Some(false)) {
+            let fits = |o: &OwnerReference| g.items.get(&o.uid).is_some_and(|i| i.is(o, &item.ns));
+            if item.owners.iter().any(|o| of(o) != Some(false) || !fits(o)) {
                 self.check.add(uid);
             }
             for o in before
@@ -416,12 +462,12 @@ impl Collector {
         }
     }
 
-    fn is_absent(&self, ns: &str, uid: &str) {
+    fn is_absent(&self, who: Identity) {
         let mut a = self.absent.lock().unwrap_or_else(|e| e.into_inner());
         if a.len() > 50_000 {
             a.clear();
         }
-        a.insert((ns.to_string(), uid.to_string()));
+        a.insert(who);
     }
 
     async fn live(&self, i: &Item, uid: &str) -> Result<Option<Meta>> {
@@ -434,7 +480,7 @@ impl Collector {
     fn missing(&self, uid: &str) {
         let mut g = self.graph();
         if let Some(old) = g.take(uid) {
-            self.is_absent(&old.ns, uid);
+            self.is_absent(old.identity(uid));
         }
         for child in g.children(uid) {
             self.check.add(child);
@@ -467,8 +513,8 @@ impl Collector {
                     solid += 1;
                     unseen |= !self.graph().items.contains_key(&r.uid);
                 }
-                Owner::Gone => gone.push(r.uid.clone()),
-                Owner::Waits => waiting.push(r.uid.clone()),
+                Owner::Gone => gone.push(r),
+                Owner::Waits => waiting.push(r),
                 Owner::Impossible => return Ok(()),
             }
         }
@@ -476,7 +522,7 @@ impl Collector {
             if !(gone.is_empty() && waiting.is_empty()) {
                 let left: Vec<_> = refs
                     .iter()
-                    .filter(|r| !gone.contains(&r.uid) && !waiting.contains(&r.uid))
+                    .filter(|r| !gone.contains(r) && !waiting.contains(r))
                     .collect();
                 self.patch(&item, &latest, json!({"ownerReferences": left}))
                     .await?;
@@ -647,7 +693,7 @@ impl Collector {
     async fn owner(&self, item: &Item, r: &OwnerReference) -> Result<Owner> {
         for ns in [item.ns.as_str(), ""] {
             let a = self.absent.lock().unwrap_or_else(|e| e.into_inner());
-            if a.contains(&(ns.to_string(), r.uid.clone())) {
+            if a.contains(&Identity::of(r, ns)) {
                 return Ok(Owner::Gone);
             }
         }
@@ -667,7 +713,7 @@ impl Collector {
             .await?;
         Ok(match live.filter(|o| o.uid() == r.uid) {
             None => {
-                self.is_absent(ns, &r.uid);
+                self.is_absent(Identity::of(r, ns));
                 Owner::Gone
             }
             Some(o)

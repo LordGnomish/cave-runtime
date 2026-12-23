@@ -83,7 +83,24 @@ fn missed(
         recent = Some(next);
         t = next;
     }
-    (recent.or(Some(t2)), now, n > 100)
+    // Between the times can be long gaps, and now can be in one. Then the last
+    // time is looked for in steps back that double.
+    let mut back = step;
+    while recent.is_none() {
+        let from = now.as_second().saturating_sub(back);
+        if from <= t1.as_second() {
+            recent = Some(t2);
+            t = t2;
+        } else {
+            t = Timestamp::from_second(from).unwrap_or(t1);
+        }
+        while let Some(next) = s.next(t, tz).filter(|t| *t <= now) {
+            recent = Some(next);
+            t = next;
+        }
+        back = back.saturating_mul(2);
+    }
+    (recent, now, n > 100)
 }
 
 fn active(c: &mut CronJob) -> &mut Vec<ObjectReference> {

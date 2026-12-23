@@ -598,6 +598,8 @@ pub fn start_pod_gc(ctx: &Arc<Ctx>) -> Work {
 
 async fn pod_gc(ctx: &Ctx, missing: &mut HashMap<String, Instant>) -> Result {
     let pods = ctx.s.pods.list();
+    // One that cannot be ended must not hold up the others.
+    let mut first = Ok(());
     let mut ended: Vec<_> = pods
         .iter()
         .filter(|p| has_ended(p) && !is_going(p))
@@ -616,7 +618,7 @@ async fn pod_gc(ctx: &Ctx, missing: &mut HashMap<String, Instant>) -> Result {
             )
         });
         for p in &ended[..over] {
-            end(ctx, p, None).await?;
+            first = first.and(end(ctx, p, None).await);
         }
     }
     for p in pods.iter().filter(|p| is_going(p)) {
@@ -626,7 +628,7 @@ async fn pod_gc(ctx: &Ctx, missing: &mut HashMap<String, Instant>) -> Result {
             !ready && taints(&n).iter().any(|t| t.key == OUT_OF_SERVICE)
         });
         if out || node_name(p).is_empty() {
-            end(ctx, p, None).await?;
+            first = first.and(end(ctx, p, None).await);
         }
     }
     let lost: HashSet<String> = pods
@@ -637,16 +639,24 @@ async fn pod_gc(ctx: &Ctx, missing: &mut HashMap<String, Instant>) -> Result {
     missing.retain(|n, _| lost.contains(n));
     for n in lost {
         let since = *missing.entry(n.clone()).or_insert_with(Instant::now);
-        if since.elapsed() < ctx.config.lost_node_grace || nodes(ctx).get_opt(&n).await?.is_some() {
+        if since.elapsed() < ctx.config.lost_node_grace {
             continue;
+        }
+        match nodes(ctx).get_opt(&n).await {
+            Ok(None) => {}
+            Ok(Some(_)) => continue,
+            Err(e) => {
+                first = first.and(Err(e.into()));
+                continue;
+            }
         }
         let c = json!({"type": "DisruptionTarget", "status": "True", "reason": "DeletionByPodGC",
             "message": "PodGC: node no longer exists", "lastTransitionTime": now()});
         for p in pods.iter().filter(|p| node_name(p) == n) {
-            end(ctx, p, Some(c.clone())).await?;
+            first = first.and(end(ctx, p, Some(c.clone())).await);
         }
     }
-    Ok(())
+    first
 }
 
 async fn end(ctx: &Ctx, p: &Pod, why: Option<Value>) -> Result {

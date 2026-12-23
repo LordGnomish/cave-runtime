@@ -382,14 +382,8 @@ impl Volumes {
         }
     }
 
-    /// Writes the plan and waits until every claim is bound.
-    pub async fn bind(
-        &self,
-        client: &Client,
-        plan: &Plan,
-        node: &str,
-        limit: Duration,
-    ) -> Result<(), String> {
+    /// Writes the plan down.
+    pub async fn write(&self, client: &Client, plan: &Plan, node: &str) -> Result<(), String> {
         let pp = PostParams::default();
         for (claim, name) in &plan.fixed {
             let (Some(c), Some(pv)) = (self.claims.get(claim), self.volumes.get(name)) else {
@@ -432,6 +426,11 @@ impl Volumes {
                 .map_err(|e| e.to_string())?;
             self.claims.wrote(new);
         }
+        Ok(())
+    }
+
+    /// Waits until every claim of the plan is bound.
+    pub async fn wait(&self, plan: &Plan, node: &str, limit: Duration) -> Result<(), String> {
         let end = tokio::time::Instant::now() + limit;
         loop {
             let mut open = 0;

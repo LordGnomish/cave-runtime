@@ -512,7 +512,7 @@ impl Round<'_> {
                 all.insert(k, (Instant::now(), Duration::from_secs(1)));
                 None
             }
-            Some((t, d)) if t.elapsed() < *d => Some(*d - t.elapsed()),
+            Some((t, d)) if t.elapsed() < *d => Some(d.saturating_sub(t.elapsed())),
             Some((t, d)) => {
                 *t = Instant::now();
                 *d = (*d * 2).min(Duration::from_secs(900));

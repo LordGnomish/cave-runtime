@@ -4,9 +4,11 @@
 //! worked on is not given out again before its worker is done, a key can be
 //! added for later, and failures are repeated after longer and longer pauses.
 
+use futures::FutureExt;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::hash::Hash;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -15,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 const FIRST: Duration = Duration::from_millis(5);
 const LONGEST: Duration = Duration::from_secs(1000);
+const A_YEAR: Duration = Duration::from_secs(365 * 24 * 3600);
 
 struct State<K> {
     ready: VecDeque<K>,
@@ -76,14 +79,14 @@ impl<K: Clone + Eq + Hash> WorkQueue<K> {
         self.wake.notify_one();
     }
 
-    /// Adds the key after `delay`. Of two times for one key the earlier wins.
+    /// Adds the key after `delay`, at most a year. Of two times for one key the earlier wins.
     pub fn add_after(&self, key: K, delay: Duration) {
         if delay.is_zero() {
             return self.add(key);
         }
         {
             let mut s = self.lock();
-            let at = Instant::now() + delay;
+            let at = Instant::now() + delay.min(A_YEAR);
             if let Some(old) = s.later_keys.get(&key).copied() {
                 if old.0 <= at {
                     return;
@@ -213,11 +216,17 @@ where
             let (q, f) = (self.clone(), f.clone());
             set.spawn(async move {
                 while let Some(key) = q.get().await {
-                    match f(key.clone()).await {
-                        Ok(()) => q.forget(&key),
-                        Err(e) => {
+                    // One key that goes wrong must not take the worker along.
+                    let one = AssertUnwindSafe(async { f(key.clone()).await });
+                    match one.catch_unwind().await {
+                        Ok(Ok(())) => q.forget(&key),
+                        Ok(Err(e)) => {
                             let pause = q.retry(key.clone());
                             tracing::debug!(%name, ?key, ?pause, error = %e, "again later");
+                        }
+                        Err(_) => {
+                            let pause = q.retry(key.clone());
+                            tracing::error!(%name, ?key, ?pause, "the work panicked, again later");
                         }
                     }
                     q.done(&key);

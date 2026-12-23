@@ -338,7 +338,7 @@ impl Round<'_> {
     async fn keep(&self, n: i32, p: Option<&Arc<Pod>>) -> Result<bool> {
         let Some(p) = p else {
             let pod = self.pod(n);
-            self.make_claims(n).await?;
+            self.make_claims(n, None).await?;
             self.ctx.create_pod(&*self.set, &pod, FROM).await?;
             return Ok(false);
         };
@@ -349,7 +349,7 @@ impl Round<'_> {
             return Ok(false);
         }
         if phase(p) == "Pending" {
-            self.make_claims(n).await?;
+            self.make_claims(n, Some(p)).await?;
         }
         if self.ordered && !self.works(p) {
             return Ok(false);
@@ -364,7 +364,9 @@ impl Round<'_> {
         Ok(true)
     }
 
-    async fn make_claims(&self, n: i32) -> Result {
+    /// Makes the claims that are missing for a pod, which may not be there yet.
+    async fn make_claims(&self, n: i32, p: Option<&Pod>) -> Result {
+        let pod = format!("{}-{n}", self.name);
         let ns = self.set.metadata.namespace.clone();
         for t in self.spec.volume_claim_templates.iter().flatten() {
             let name = self.claim_name(t, n);
@@ -372,6 +374,15 @@ impl Round<'_> {
             if let Some(c) = store.get_in(ns.as_deref().unwrap_or(""), &name) {
                 if c.metadata.deletion_timestamp.is_some() {
                     return Err(Error::Other(format!("the claim {name} is being deleted")));
+                }
+                // It goes with a pod of this name that was here before.
+                let uid = p.map(|p| p.uid());
+                let former =
+                    |r: &OwnerReference| r.kind == "Pod" && r.name == pod && Some(&*r.uid) != uid;
+                if c.metadata.owner_references.iter().flatten().any(former) {
+                    return Err(Error::Other(format!(
+                        "the claim {name} goes with the former pod"
+                    )));
                 }
                 continue;
             }

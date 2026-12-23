@@ -206,19 +206,30 @@ fn write_indexes(set: &BTreeSet<i32>) -> String {
     parts.join(",")
 }
 
-fn read_indexes(s: Option<&String>, all: i32) -> BTreeSet<i32> {
-    let mut out = BTreeSet::new();
-    for part in s
-        .iter()
-        .flat_map(|s| s.split(','))
-        .filter(|p| !p.is_empty())
-    {
+/// The ranges in such a text, of the numbers below `all`.
+fn ranges(s: &str, all: i32) -> impl Iterator<Item = (i32, i32)> + '_ {
+    s.split(',').filter_map(move |part| {
         let (a, b) = part.split_once('-').unwrap_or((part, part));
-        if let (Ok(a), Ok(b)) = (a.parse::<i32>(), b.parse::<i32>()) {
-            out.extend(a..=b.min(all - 1));
-        }
-    }
-    out
+        let (a, b) = (a.parse().ok()?, b.parse::<i32>().ok()?.min(all - 1));
+        (a <= b).then_some((a, b))
+    })
+}
+
+fn read_indexes(s: Option<&String>, all: i32) -> BTreeSet<i32> {
+    s.iter()
+        .flat_map(|s| ranges(s, all))
+        .flat_map(|(a, b)| a..=b)
+        .collect()
+}
+
+/// How many of `done` the text names, and how many numbers it names at all.
+fn count_in(s: &str, all: i32, done: &BTreeSet<i32>) -> (usize, usize) {
+    ranges(s, all).fold((0, 0), |(have, size), (a, b)| {
+        (
+            have + done.range(a..=b).count(),
+            size + (b as i64 - a as i64 + 1) as usize,
+        )
+    })
 }
 
 fn note_number(p: &Pod, k: &str) -> Option<i32> {
@@ -422,7 +433,9 @@ async fn sync(ctx: &Ctx, k: &str, q: &WorkQueue<String>, records: &Records) -> R
         return Ok(());
     }
     let sel = selector(&job);
-    let mut pods = ctx.claim(&*job, &ctx.s.pods, &sel, |_| true).await?;
+    let mut pods = ctx
+        .claim_and_hold(&*job, &ctx.s.pods, &sel, |_| true, Some(TRACKING))
+        .await?;
     pods.sort_by_key(|p| (index_of(p), p.metadata.name.clone()));
     let active: Vec<_> = pods.iter().filter(|p| is_active(p)).cloned().collect();
     let status = job.status.clone().unwrap_or_default();
@@ -612,10 +625,8 @@ impl Round<'_> {
                     .succeeded_count
                     .is_some_and(|n| self.done.len() as i32 >= n);
             };
-            let want = read_indexes(Some(s), self.completions());
-            let have = want.intersection(&self.done).count();
-            !want.is_empty()
-                && (have == want.len() || r.succeeded_count.is_some_and(|n| have as i32 >= n))
+            let (have, want) = count_in(s, self.completions(), &self.done);
+            want > 0 && (have == want || r.succeeded_count.is_some_and(|n| have as i32 >= n))
         })
     }
 

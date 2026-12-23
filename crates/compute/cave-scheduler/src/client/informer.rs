@@ -475,11 +475,19 @@ type Watched<K> = Pin<Box<dyn Future<Output = kube::Result<Events<K>>> + Send>>;
 
 /// Where an informer reads: whole objects or only their metadata.
 pub trait Source<K: Clone>: Send + Sync + 'static {
+    /// What is read, for the log.
+    fn name(&self) -> String {
+        std::any::type_name::<K>().into()
+    }
     fn list(&self, p: ListParams) -> Listed<K>;
     fn watch(&self, p: WatchParams, from: String) -> Watched<K>;
 }
 
 impl<K: Object + DeserializeOwned> Source<K> for Api<K> {
+    fn name(&self) -> String {
+        format!("{self:?}")
+    }
+
     fn list(&self, p: ListParams) -> Listed<K> {
         let api = self.clone();
         Box::pin(async move { Api::list(&api, &p).await })
@@ -498,6 +506,10 @@ impl<K> Source<PartialObjectMeta<K>> for MetadataOf<K>
 where
     K: Clone + DeserializeOwned + Debug + Send + Sync + 'static,
 {
+    fn name(&self) -> String {
+        format!("{:?}", self.0)
+    }
+
     fn list(&self, p: ListParams) -> Listed<PartialObjectMeta<K>> {
         let api = self.0.clone();
         Box::pin(async move { api.list_metadata(&p).await })
@@ -511,6 +523,21 @@ where
 
 /// Objects of one page of a list.
 const PAGE: u32 = 500;
+/// How long a page may take.
+const LIST: Duration = Duration::from_secs(120);
+/// How long the server is asked to keep a watch open, in seconds. When it has
+/// not ended a little later, the connection leads nowhere any more.
+const WATCH: u32 = 290;
+const SILENT: Duration = Duration::from_secs(WATCH as u64 + 5);
+
+/// Without rights nothing gets better by itself, so that is a warning.
+fn tell(name: &str, what: &str, e: &kube::Error) {
+    if matches!(super::code(e), Some(401 | 403)) {
+        tracing::warn!(resource = %name, error = %e, "{what} was refused");
+    } else {
+        tracing::debug!(resource = %name, error = %e, "{what} failed");
+    }
+}
 
 impl<K: Object> Store<K> {
     /// Keeps the store true until `stop`. A watch that ends is continued where
@@ -536,7 +563,7 @@ impl<K: Object> Store<K> {
             let from = match self.read_all(&source, &params).await {
                 Ok(v) => v,
                 Err(e) => {
-                    tracing::debug!(error = %e, "list failed");
+                    tell(&source.name(), "the list", &e);
                     if super::is_not_found(&e) && !self.is_synced() {
                         // The server does not have this resource, or not yet.
                         // Nobody has to wait for it; it is asked for again.
@@ -555,7 +582,9 @@ impl<K: Object> Store<K> {
         let mut items = Vec::new();
         let mut at = String::new();
         loop {
-            let page = source.list(p.clone()).await?;
+            let page = tokio::time::timeout(LIST, source.list(p.clone()))
+                .await
+                .map_err(|e| kube::Error::Service(e.into()))??;
             items.extend(page.items);
             // All pages are one snapshot, the version of the first counts.
             if at.is_empty() {
@@ -578,14 +607,17 @@ impl<K: Object> Store<K> {
         mut at: String,
         pause: &mut Pause,
     ) {
-        let mut wp = WatchParams::default().timeout(290);
+        let mut wp = WatchParams::default().timeout(WATCH);
         wp.label_selector = params.label_selector.clone();
         wp.field_selector = params.field_selector.clone();
         loop {
-            let mut stream = match source.watch(wp.clone(), at.clone()).await {
+            let end = tokio::time::Instant::now() + SILENT;
+            let asked = tokio::time::timeout_at(end, source.watch(wp.clone(), at.clone()));
+            let asked = asked.await.map_err(|e| kube::Error::Service(e.into()));
+            let mut stream = match asked.and_then(|r| r) {
                 Ok(s) => s,
                 Err(e) => {
-                    tracing::debug!(error = %e, "watch failed");
+                    tell(&source.name(), "the watch", &e);
                     pause.wait().await;
                     if super::code(&e).is_some_and(|c| c == 410 || c == 400 || c == 504) {
                         return;
@@ -594,7 +626,15 @@ impl<K: Object> Store<K> {
                 }
             };
             let mut quiet = true;
-            while let Some(ev) = stream.next().await {
+            loop {
+                let ev = match tokio::time::timeout_at(end, stream.next()).await {
+                    Ok(Some(ev)) => ev,
+                    Ok(None) => break,
+                    Err(_) => {
+                        tracing::debug!(resource = %source.name(), "the watch is silent");
+                        break;
+                    }
+                };
                 let ev = match ev {
                     Ok(ev) => ev,
                     Err(e) => {

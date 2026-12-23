@@ -13,6 +13,9 @@ the runtime hits `v1.0`.
   preempts. `client` is the layer below it (informers, work queue, leader
   election with a gate in front of every write, events), which
   `cave-controller-manager` uses as well.
+- A pod that waits for its volumes holds up no other. A connection that goes
+  silent is given up after the time the watch was asked for. A key whose work
+  panics is tried again. What the server refuses to list is a warning.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

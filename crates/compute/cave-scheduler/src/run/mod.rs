@@ -71,6 +71,9 @@ pub enum RunError {
     /// Somebody else may hold the lease now. Nothing was written since.
     #[error("the lease was lost")]
     LeaseLost,
+    /// A part of the program ended by itself; the lease was given back.
+    #[error("{0} ended")]
+    Ended(&'static str),
 }
 
 /// Why a node, or all of them, cannot have the pod.
@@ -631,6 +634,7 @@ struct Writer {
     client: Client,
     events: Recorder,
     slots: Arc<Semaphore>,
+    gate: WriteGate,
 }
 
 impl Writer {
@@ -639,15 +643,23 @@ impl Writer {
     }
 
     async fn bind(&self, q: Queued, node: String, plan: Plan) {
-        let _slot = self.slots.acquire().await;
+        let mut _slot = self.slots.acquire().await;
         let p = q.info.clone();
         let name = p.pod.metadata.name.clone().unwrap_or_default();
+        let volumes = &self.sched.volumes;
+        let mut ready = volumes.write(&self.client, &plan, &node).await;
+        if ready.is_ok() {
+            // Others may write while this pod waits for its volumes.
+            drop(_slot);
+            let limit = self.sched.config.bind_timeout;
+            ready = tokio::select! {
+                r = volumes.wait(&plan, &node, limit) => r,
+                _ = self.gate.lost() => return,
+            };
+            _slot = self.slots.acquire().await;
+        }
         let result = async {
-            self.sched
-                .volumes
-                .bind(&self.client, &plan, &node, self.sched.config.bind_timeout)
-                .await
-                .map_err(|e| (e, None))?;
+            ready.map_err(|e| (e, None))?;
             let binding = Binding {
                 metadata: ObjectMeta {
                     name: Some(name.clone()),
@@ -959,8 +971,17 @@ pub async fn run(
     macro_rules! follow {
         ($($store:expr),* $(,)?) => {
             $($store.clone().spawn(Api::all(client.clone()), lp(), end.clone());)*
+            let late = async {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    let mut missing: Vec<&str> = Vec::new();
+                    $(if !$store.is_synced() { missing.push(stringify!($store)); })*
+                    tracing::warn!(?missing, "not known yet, nothing is decided before");
+                }
+            };
             tokio::select! {
                 _ = async { $($store.synced().await;)* } => {}
+                _ = late => {}
                 _ = end.cancelled() => {}
                 _ = gate.lost() => {}
             }
@@ -993,6 +1014,7 @@ pub async fn run(
         sched: sched.clone(),
         client,
         events,
+        gate: gate.clone(),
     });
     let tasks = TaskTracker::new();
     let work = writer.work(tasks.clone());
