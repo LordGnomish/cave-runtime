@@ -43,6 +43,9 @@ struct Contents {
     version: u32,
     entries: BTreeMap<String, Entry>,
     last: LastGiven,
+    /// Goes up with every change, from one at the start; not in the file.
+    #[serde(skip)]
+    revision: u64,
 }
 
 /// The address that was given out last, for each family.
@@ -115,6 +118,18 @@ impl Ledger {
 
     pub(crate) fn entries(&self) -> Vec<Entry> {
         self.contents().entries.values().cloned().collect()
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.contents().revision
+    }
+
+    pub(crate) fn snapshot(&self) -> (u64, Vec<Entry>) {
+        let contents = self.contents();
+        (
+            contents.revision,
+            contents.entries.values().cloned().collect(),
+        )
     }
 
     /// Gives a pod its addresses, one of each range, and takes note of its
@@ -203,6 +218,7 @@ impl Ledger {
         let mut contents = self.contents();
         let mut next = contents.clone();
         let answer = work(&mut next)?;
+        next.revision += 1;
         write(&self.path, &next).map_err(NetworkError::io(format!(
             "write the addresses to {}",
             self.path.display()
@@ -248,6 +264,7 @@ fn read(path: &Path) -> Result<Contents> {
                 version: FILE_VERSION,
                 entries: BTreeMap::new(),
                 last: LastGiven::default(),
+                revision: 1,
             })
         }
         Err(e) => return Err(bad(e.to_string())),
@@ -260,7 +277,10 @@ fn read(path: &Path) -> Result<Contents> {
             None => "it has no version".into(),
         }));
     }
-    serde_json::from_value(value).map_err(|e| bad(e.to_string()))
+    let mut contents: Contents =
+        serde_json::from_value(value).map_err(|e| bad(e.to_string()))?;
+    contents.revision = 1;
+    Ok(contents)
 }
 
 fn write(path: &Path, contents: &Contents) -> std::io::Result<()> {

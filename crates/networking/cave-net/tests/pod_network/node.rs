@@ -148,8 +148,8 @@ fn can_make_nodes() -> Result<(), String> {
                 .args(["sh", "-ec"])
                 .arg(
                     "mount -t tmpfs none /run; ip netns add x
-                     ip link add a type veth peer name b netns x
-                     ip link add c type bridge
+                     ip link add name probe0 type veth peer name probe1 netns x
+                     ip link add name probe2 type bridge
                      nft add table inet t; nft add table bridge t",
                 )
                 .output()
@@ -323,7 +323,7 @@ impl Node {
             "ip rule",
             "ip route show table all",
             "ip -6 route show table all",
-            "ip netns list",
+            "ls /run/netns",
             "bridge fdb show",
             "nft list ruleset",
         ] {
@@ -334,6 +334,22 @@ impl Node {
             text.push_str(&format!("$ {command}\n{output}\n"));
         }
         text
+    }
+}
+
+impl Node {
+    pub fn assert_as(&self, before: &str, when: &str) {
+        let now = self.snapshot();
+        let only_in = |one: &str, other: &str| -> Vec<String> {
+            let lines = one.lines().filter(|l| !other.lines().any(|o| o == *l));
+            lines.map(String::from).collect()
+        };
+        assert!(
+            now == before,
+            "{when}: new: {:#?}\ngone: {:#?}",
+            only_in(&now, before),
+            only_in(before, &now)
+        );
     }
 }
 

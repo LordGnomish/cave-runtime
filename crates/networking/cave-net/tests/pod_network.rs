@@ -53,8 +53,8 @@ fn of(family: Family, addresses: &[IpAddr]) -> IpAddr {
         .expect("an address of the family")
 }
 
-fn ids(list: &[cave_net::pod_network::Attachment]) -> Vec<String> {
-    list.iter().map(|a| a.pod.container_id.clone()).collect()
+async fn ids(net: &NodeNetwork) -> Vec<String> {
+    net.list().await.iter().map(|a| a.pod.container_id.clone()).collect()
 }
 
 async fn two_pods_reach_each_other(node: &Node, family: Family) {
@@ -283,7 +283,7 @@ async fn a_pod_keeps_its_address_over_a_restart_of_the_program(node: &Node) {
     assert_ne!(a_ips, b_ips);
     assert_eq!(net.attach(&web, &a).await.unwrap().pod_ips(), a_ips);
     net.detach("a").await.unwrap();
-    assert_eq!(ids(&net.list().await), ["b"]);
+    assert_eq!(ids(&net).await, ["b"]);
 }
 
 async fn a_pod_whose_namespace_was_made_anew_keeps_its_address(node: &Node) {
@@ -309,10 +309,10 @@ async fn after_a_crash_only_the_running_pods_are_left(node: &Node) {
     node.drop_namespace("c");
     drop(net);
     // An interface that nobody took note of.
-    run("ip", &["link", "add", "cave0p0a4d00fa", "master", "cave0", "type", "dummy"]);
+    run("ip", &["link", "add", "cave0p0a4d00fa", "master", "cave0", "type", "veth"]);
 
     let net = node.open(&["a", "never-attached"]).await;
-    assert_eq!(ids(&net.list().await), ["a"]);
+    assert_eq!(ids(&net).await, ["a"]);
     let ports = run("ip", &["-o", "link", "show", "master", "cave0"]);
     assert_eq!(ports.lines().count(), 1, "{ports}");
     assert!(!run("nft", &["list", "ruleset"]).contains("8080"));
@@ -336,7 +336,7 @@ async fn a_program_killed_at_any_moment_leaves_nothing_behind(node: &Node) {
         let ports = run("ip", &["-o", "link", "show", "master", "cave0"]);
         assert_eq!(ports, "", "round {round}");
         net.remove().await.unwrap();
-        assert_eq!(node.snapshot(), before, "round {round}");
+        node.assert_as(&before, &format!("round {round}"));
     }
 }
 
@@ -379,7 +379,7 @@ async fn nothing_is_left_behind(node: &Node) {
         node.drop_namespace(id);
     }
     net.remove().await.unwrap();
-    assert_eq!(node.snapshot(), before);
+    node.assert_as(&before, "");
     let ns = node.namespace("late");
     let error = net.attach(&pod("late"), &ns).await.unwrap_err();
     assert!(matches!(error, NetworkError::Removed), "{error}");
@@ -397,14 +397,14 @@ async fn a_failed_attach_leaves_nothing_behind(node: &Node) {
     // The network of the node itself is not one for a pod.
     let error = net.attach(&pod("a"), node.own_ns()).await.unwrap_err();
     assert!(error.to_string().contains("node itself"), "{error}");
-    assert_eq!(node.snapshot(), before);
+    node.assert_as(&before, "");
 
     let ns = node.namespace("a");
-    run("ip", &["-n", "a", "link", "add", "eth0", "type", "dummy"]);
+    run("ip", &["-n", "a", "link", "add", "eth0", "type", "veth"]);
     let before = node.snapshot();
     let error = net.attach(&pod("a"), &ns).await.unwrap_err();
     assert!(error.to_string().contains("eth0"), "{error}");
-    assert_eq!(node.snapshot(), before);
+    node.assert_as(&before, "");
     assert!(run("ip", &["-n", "a", "-o", "link"]).contains("eth0"));
     assert!(net.list().await.is_empty());
 }
@@ -442,14 +442,15 @@ async fn what_others_have_stays_as_it_is(node: &Node) {
             run("ip", &["rule"]),
         ]
     };
-    let before = (theirs(), node.snapshot());
+    let (theirs_before, before) = (theirs(), node.snapshot());
     let net = node.open(&[]).await;
     start(node, &net, &pod_with_port("a", 8080, 80, PortProtocol::Tcp)).await;
-    assert_eq!(theirs(), before.0);
+    assert_eq!(theirs(), theirs_before);
     net.detach("a").await.unwrap();
     node.drop_namespace("a");
     net.remove().await.unwrap();
-    assert_eq!((theirs(), node.snapshot()), before);
+    assert_eq!(theirs(), theirs_before);
+    node.assert_as(&before, "");
 }
 
 async fn a_firewall_that_drops_forwarded_packets_is_named(node: &Node) {
@@ -472,16 +473,16 @@ async fn a_range_that_the_node_already_uses_is_refused(node: &Node) {
         assert!(matches!(error, NetworkError::RangeOverlaps { .. }), "{range}: {error}");
         assert!(error.to_string().contains("eth0"), "{error}");
     }
-    assert_eq!(node.snapshot(), before);
+    node.assert_as(&before, "");
 }
 
 async fn a_bridge_of_somebody_else_is_not_taken(node: &Node) {
     run("ip", &["link", "add", "cave0", "type", "bridge"]);
-    run("ip", &["link", "add", "theirs", "master", "cave0", "type", "dummy"]);
+    run("ip", &["link", "add", "theirs", "master", "cave0", "type", "veth"]);
     let before = node.snapshot();
     let error = NodeNetwork::open(node::config(&node.data_dir()), &[]).await.unwrap_err();
     assert!(matches!(error, NetworkError::ForeignInterface { .. }), "{error}");
-    assert_eq!(node.snapshot(), before);
+    node.assert_as(&before, "");
 }
 
 async fn the_range_can_change_when_no_pod_is_left(node: &Node) {
@@ -560,7 +561,7 @@ async fn a_hundred_pods_come_and_go_at_the_same_time(node: &Node) {
         node.drop_namespace(name);
     }
     net.remove().await.unwrap();
-    assert_eq!(node.snapshot(), before);
+    node.assert_as(&before, "");
 }
 
 async fn a_call_that_nobody_waits_for_is_still_finished(node: &Node) {

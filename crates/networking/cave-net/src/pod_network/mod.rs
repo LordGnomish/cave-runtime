@@ -4,13 +4,21 @@
 
 #![forbid(unsafe_code)]
 
+mod bridge;
+mod config;
 mod error;
 mod ledger;
+mod netns;
+mod node;
 mod range;
+mod rules;
+mod tools;
 mod types;
 
 #[cfg(test)]
 mod ledger_tests;
 
+pub use config::NodeNetworkConfig;
 pub use error::{NetworkError, Result};
+pub use node::NodeNetwork;
 pub use types::{Attachment, AttachmentState, Pod, PortMapping, PortProtocol, Provider};
