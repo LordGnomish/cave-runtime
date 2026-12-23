@@ -551,6 +551,10 @@ pub enum JwtAlgorithm {
     RS512,
     ES256,
     ES384,
+    PS256,
+    PS384,
+    PS512,
+    EdDSA,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

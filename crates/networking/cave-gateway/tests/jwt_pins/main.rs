@@ -521,7 +521,6 @@ async fn access_phase_halts_on_a_token_that_carries_an_audience() {
 #[tokio::test]
 async fn access_phase_halts_on_a_header_it_cannot_read() {
     let halted = [
-        "",
         "not-a-token",
         fixtures::HS256_TWO_PARTS,
         fixtures::HS256_HEADER_NOT_JSON,
@@ -533,6 +532,7 @@ async fn access_phase_halts_on_a_header_it_cannot_read() {
             "halt 401 Bad token; invalid JWT"
         );
     }
+    assert_eq!(access_phase("", json!({})).await, "halt 401 no token");
 }
 
 #[tokio::test]

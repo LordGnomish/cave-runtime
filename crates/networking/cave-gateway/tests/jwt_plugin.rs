@@ -8,7 +8,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use cave_gateway::models::{AclGroup, Consumer, JwtAlgorithm, JwtCredential, Plugin};
+use cave_gateway::models::{
+    AclGroup, Consumer, JwtAlgorithm, JwtCredential, Plugin, Protocol, Route, Service,
+};
 use cave_gateway::{GatewayState, proxy_router};
 use chrono::Utc;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -49,27 +51,13 @@ impl Gateway {
         .await;
 
         let state = GatewayState::new();
-        let address =
-            listen(proxy_router(state.clone()).merge(cave_gateway::admin_router(state.clone())))
-                .await;
-        for (path, body) in [
-            (
-                "services",
-                json!({"name": "echo", "host": "127.0.0.1", "port": service.port(), "protocol": "http"}),
-            ),
-            (
-                "services/echo/routes",
-                json!({"name": "all", "paths": ["/"]}),
-            ),
-        ] {
-            let answer = reqwest::Client::new()
-                .post(format!("http://{address}/admin/v1/{path}"))
-                .json(&body)
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(answer.status(), StatusCode::CREATED, "{path}");
-        }
+        let mut echo = Service::new("127.0.0.1".into(), service.port(), Protocol::Http);
+        echo.name = Some("echo".into());
+        let mut route = Route::new(echo.id);
+        route.paths = Some(vec!["/".into()]);
+        state.store.insert_service(echo);
+        state.store.insert_route(route);
+        let address = listen(proxy_router(state.clone())).await;
         let alice = Consumer::new(Some("alice".into()), Some("4711".into()));
         state.store.insert_consumer(alice.clone());
         let gateway = Self {

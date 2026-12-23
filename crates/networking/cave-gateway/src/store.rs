@@ -208,6 +208,21 @@ impl GatewayStore {
         None
     }
 
+    /// The credential that a token with this key claim is checked with.
+    pub fn jwt_credential(&self, key: &str) -> Option<JwtCredential> {
+        let id = *self.jwt_key_idx.get(key)?.value();
+        self.jwt_creds.get(&id).map(|e| e.value().clone())
+    }
+
+    /// The names of the groups a consumer is in, for the `acl` plugin.
+    pub fn groups_of_consumer(&self, id: &Uuid) -> Vec<String> {
+        self.acl_groups
+            .iter()
+            .filter(|e| e.value().consumer_id == *id)
+            .map(|e| e.value().group.clone())
+            .collect()
+    }
+
     pub fn list_consumers(&self) -> Vec<Consumer> {
         self.consumers.iter().map(|e| e.value().clone()).collect()
     }
