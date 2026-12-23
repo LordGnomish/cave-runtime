@@ -249,6 +249,19 @@ fn what_is_no_file_is_refused() {
     assert_eq!(names(folder.path()), ["jwt.key"]);
 }
 
+/// Whatever is signed with it is worth nothing with the first one, and the
+/// other way round.
+#[test]
+fn developer_mode_has_a_key_of_its_own() {
+    let (_one, _, first) = with_key();
+    let (_two, _, second) = with_key();
+    let key = first.for_dev_mode();
+    assert_ne!(key.as_str(), first.as_str());
+    assert_eq!(key.as_str(), first.for_dev_mode().as_str());
+    assert_ne!(key.as_str(), second.for_dev_mode().as_str());
+    assert_eq!(key.as_str().len(), 64);
+}
+
 /// What holds a key can end up in a log, in full or in a panic.
 #[test]
 fn a_key_does_not_show_itself() {

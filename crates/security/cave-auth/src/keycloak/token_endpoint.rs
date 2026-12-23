@@ -611,6 +611,7 @@ mod tests {
     use tower::ServiceExt;
 
     async fn setup() -> (Router, KeycloakTokenService) {
+        signing_key::for_unit_tests();
         let realms = RealmStore::new();
         realms
             .create(RealmRequest {
@@ -1228,7 +1229,7 @@ mod tests {
     const HS256_HEADER: &str = r#"{"typ":"JWT","alg":"HS256"}"#;
 
     /// `header` and `claims` as the first two parts of a token, followed by
-    /// the HMAC-SHA256 of these two parts under `SIGNING_SECRET`.
+    /// the HMAC-SHA256 of these two parts under the key of this process.
     fn expected_token(header: &str, claims: &str) -> String {
         use base64::Engine;
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -1240,8 +1241,9 @@ mod tests {
             URL_SAFE_NO_PAD.encode(header),
             URL_SAFE_NO_PAD.encode(claims)
         );
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(SIGNING_SECRET).expect("HMAC takes a key of any length");
+        let key = signing_key::for_unit_tests();
+        let mut mac = Hmac::<Sha256>::new_from_slice(key.as_str().as_bytes())
+            .expect("HMAC takes a key of any length");
         mac.update(message.as_bytes());
         let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
         // 32 bytes of HMAC-SHA256 are 43 characters of base64url.
