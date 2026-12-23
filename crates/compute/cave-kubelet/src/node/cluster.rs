@@ -7,12 +7,11 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use k8s_openapi::api::authentication::v1::{BoundObjectReference, TokenRequest, TokenRequestSpec};
 use k8s_openapi::api::core::v1::{
-    ConfigMap, ObjectReference, Pod, Secret, Service, ServiceAccount,
+    ConfigMap, Event, ObjectReference, Pod, Secret, Service, ServiceAccount,
 };
 use k8s_openapi::NamespaceResourceScope;
 use kube::api::{Api, DeleteParams, DynamicObject, ListParams, Patch, PatchParams, PostParams};
 use kube::api::{ApiResource, Preconditions};
-use kube::runtime::events::{Event, EventType, Recorder, Reporter};
 use kube::{Client, Resource};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -114,7 +113,8 @@ struct Known {
 /// kept in memory and used when the apiserver cannot be reached.
 pub struct ApiCluster {
     client: Client,
-    recorder: Recorder,
+    node_name: String,
+    events: Mutex<HashMap<String, Told>>,
     known: Mutex<HashMap<String, Known>>,
     /// When somebody waited for an answer in vain.
     silent_since: Mutex<Option<Instant>>,
@@ -138,12 +138,9 @@ pub(super) async fn in_time<T>(
 
 impl ApiCluster {
     pub fn new(client: Client, node_name: &str) -> Arc<Self> {
-        let reporter = Reporter {
-            controller: "kubelet".into(),
-            instance: Some(node_name.into()),
-        };
         Arc::new(Self {
-            recorder: Recorder::new(client.clone(), reporter),
+            node_name: node_name.into(),
+            events: Mutex::default(),
             client,
             known: Mutex::default(),
             silent_since: Mutex::default(),
@@ -326,22 +323,103 @@ impl Cluster for ApiCluster {
     }
 
     async fn event(&self, pod: &Pod, is_warning: bool, reason: &str, message: &str) {
-        let event = Event {
-            type_: match is_warning {
-                true => EventType::Warning,
-                false => EventType::Normal,
-            },
-            reason: reason.into(),
-            // The apiserver takes 1024 characters.
-            note: Some(message.chars().take(1000).collect()),
-            action: reason.into(),
-            secondary: None,
-        };
-        let mut about: ObjectReference = pod.object_ref(&());
-        about.resource_version = None;
-        let sent = in_time(self.recorder.publish(&event, &about)).await;
-        if let Err(e) | Ok(Err(e)) = sent.map(|sent| sent.map_err(failed)) {
+        // The apiserver takes 1024 characters.
+        let message: String = message.chars().take(1000).collect();
+        if let Err(e) = self.tell(pod, is_warning, reason, message).await {
             tracing::debug!("the event {reason} is not written: {e}");
         }
+    }
+}
+
+/// The events about one pod.
+struct Told {
+    /// How many new ones there may be just now, and since when that is so.
+    left: u32,
+    since: Instant,
+    /// The name and count of those that were written, by what they say.
+    written: HashMap<String, (String, u64)>,
+}
+
+/// So many events about a pod at once, and then one more after each pause
+/// (`client-go/tools/record/events_cache.go`).
+const EVENTS: u32 = 25;
+const EVENT_PAUSE: Duration = Duration::from_secs(300);
+
+impl Told {
+    /// Take the right to write one more.
+    fn may_tell(&mut self) -> bool {
+        let new = (self.since.elapsed().as_secs() / EVENT_PAUSE.as_secs()) as u32;
+        if new > 0 {
+            self.left = self.left.saturating_add(new).min(EVENTS);
+            self.since = Instant::now();
+        }
+        let may = self.left > 0;
+        self.left = self.left.saturating_sub(1);
+        may
+    }
+}
+
+impl ApiCluster {
+    /// Write an event the way the kubelet does it, as one of the core API.
+    /// The same again only counts.
+    async fn tell(
+        &self,
+        pod: &Pod,
+        is_warning: bool,
+        reason: &str,
+        message: String,
+    ) -> Result<(), String> {
+        let about: ObjectReference = pod.object_ref(&());
+        let namespace = about.namespace.clone().unwrap_or_else(|| "default".into());
+        let uid = about.uid.clone().unwrap_or_default();
+        let kind = if is_warning { "Warning" } else { "Normal" };
+        let now = super::status::time(Utc::now());
+        let events: Api<Event> = Api::namespaced(self.client.clone(), &namespace);
+        let key = format!("{kind} {reason} {message}");
+
+        let mut all = self.events.lock().await;
+        all.retain(|_, told| told.since.elapsed() < FORGOTTEN);
+        let told = all.entry(uid.clone()).or_insert_with(|| Told {
+            left: EVENTS,
+            since: Instant::now(),
+            written: HashMap::new(),
+        });
+        if let Some((name, count)) = told.written.get_mut(&key) {
+            *count += 1;
+            let patch = serde_json::json!({"count": *count, "lastTimestamp": now});
+            let name = name.clone();
+            drop(all);
+            let (params, patch) = (PatchParams::default(), Patch::Merge(&patch));
+            let done = in_time(events.patch(&name, &params, &patch)).await?;
+            if done.as_ref().is_err_and(|e| is_code(e, 404)) {
+                // Events are deleted after a while; the next one is new.
+                if let Some(told) = self.events.lock().await.get_mut(&uid) {
+                    told.written.remove(&key);
+                }
+            }
+            return done.map(drop).map_err(failed);
+        }
+        if !told.may_tell() {
+            return Err("there are too many about this pod".into());
+        }
+        let number = uuid::Uuid::new_v4().simple().to_string();
+        let pod_name = about.name.clone().unwrap_or_default();
+        let name = format!("{pod_name}.{}", &number[..16]);
+        told.written.insert(key, (name.clone(), 1));
+        drop(all);
+        let event = serde_json::json!({
+            "metadata": {"name": name, "namespace": namespace},
+            "involvedObject": {
+                "apiVersion": "v1", "kind": "Pod",
+                "namespace": namespace, "name": pod_name, "uid": uid
+            },
+            "type": kind, "reason": reason, "message": message,
+            "source": {"component": "kubelet", "host": self.node_name},
+            "reportingComponent": "kubelet", "reportingInstance": self.node_name,
+            "firstTimestamp": now, "lastTimestamp": now, "count": 1
+        });
+        let event: Event = serde_json::from_value(event).map_err(failed)?;
+        let made = in_time(events.create(&PostParams::default(), &event)).await?;
+        made.map(drop).map_err(failed)
     }
 }

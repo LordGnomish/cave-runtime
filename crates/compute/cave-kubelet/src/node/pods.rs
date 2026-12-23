@@ -117,7 +117,8 @@ impl Shared {
         let mut admitted = lock(&self.admitted);
         if !was_here {
             let config = &self.parts.config;
-            let problem = refused_sysctl(config, pod)
+            let problem = invalid(pod)
+                .or_else(|| refused_sysctl(config, pod))
                 .or_else(|| no_room(config, &admitted, &requests))
                 .or_else(|| no_port(&admitted, &ports));
             if problem.is_some() {
@@ -127,6 +128,39 @@ impl Shared {
         admitted.insert(uid.into(), (requests, ports));
         None
     }
+}
+
+/// `[a-z0-9]([-a-z0-9]*[a-z0-9])?`, and with `dots` several of them.
+fn is_name(name: &str, dots: bool) -> bool {
+    let is_word = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let is_label = |label: &str| {
+        let bytes = label.as_bytes();
+        let ends = bytes.first().zip(bytes.last());
+        ends.is_some_and(|(first, last)| is_word(*first) && is_word(*last))
+            && bytes.iter().all(|b| is_word(*b) || *b == b'-')
+    };
+    match dots {
+        true => name.len() <= 253 && name.split('.').all(is_label),
+        false => name.len() <= 63 && is_label(name),
+    }
+}
+
+/// Names of containers and volumes become those of folders. The apiserver
+/// has looked at them, and it is looked at here again.
+fn invalid(pod: &Pod) -> Option<PodEnd> {
+    let spec = pod.spec.as_ref()?;
+    let init = spec.init_containers.iter().flatten();
+    let containers = init.chain(&spec.containers).map(|c| &c.name);
+    let mut seen = BTreeSet::new();
+    let bad = { containers }.find(|name| !is_name(name, false) || !seen.insert(*name));
+    let volumes = spec.volumes.iter().flatten().map(|volume| &volume.name);
+    let bad = bad.or_else(|| { volumes }.find(|name| !is_name(name, false)));
+    let why = match (bad, spec.containers.is_empty()) {
+        (Some(name), _) => format!("{name:?} is no name for a container or volume, or used twice"),
+        (None, true) => "the pod has no containers".into(),
+        (None, false) => return None,
+    };
+    Some(PodEnd::new("InvalidPod", &why))
 }
 
 fn refused_sysctl(config: &NodeConfig, pod: &Pod) -> Option<PodEnd> {
@@ -312,7 +346,15 @@ impl Pods {
     pub async fn update(&self, pod: Pod) {
         let uid = uid(&pod);
         let node = pod.spec.as_ref().and_then(|spec| spec.node_name.as_ref());
-        if node != Some(&self.shared.parts.config.node_name) || !is_uid(&uid) {
+        if node != Some(&self.shared.parts.config.node_name) {
+            return;
+        }
+        let meta = &pod.metadata;
+        let names = [&meta.namespace, &meta.name];
+        let is_named =
+            |name: &Option<String>| name.as_ref().is_some_and(|name| is_name(name, true));
+        if !is_uid(&uid) || !names.into_iter().all(is_named) {
+            tracing::error!("a pod is left out: {names:?} and {uid:?} are not all names");
             return;
         }
         if let Some(handle) = lock(&self.workers).get(&uid) {
