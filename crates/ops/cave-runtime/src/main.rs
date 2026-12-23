@@ -539,7 +539,10 @@ async fn main() -> anyhow::Result<()> {
     let port = cli.port.unwrap_or_else(|| ServerConfig::default().port);
     let listener = tokio::net::TcpListener::bind((cli.bind, port))
         .await
-        .with_context(|| format!("cannot listen on {} port {port}", cli.bind))?;
+        .with_context(|| {
+            let address = cli.bind;
+            format!("cannot listen on {address} port {port} (--bind and --port name others)")
+        })?;
     let address = listener.local_addr()?;
     // Before there is anything that the server has to take along when it ends.
     let mut requests = stop::Requests::listen()?;
