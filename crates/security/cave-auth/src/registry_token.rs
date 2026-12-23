@@ -15,6 +15,7 @@
 use crate::access::Access;
 use crate::jwt_middleware::JwtClaims;
 use crate::signing_key::{SigningKey, SigningKeyError};
+use crate::somebody::{Holder, Somebody};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -114,6 +115,8 @@ struct RegistryClaims {
     iat: i64,
     exp: i64,
     access: Vec<Scope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holder: Option<Holder>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -123,6 +126,8 @@ struct RefreshClaims {
     iat: i64,
     exp: i64,
     roles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holder: Option<Holder>,
 }
 
 /// When something ends that is good for `lifetime` from `now` on: not after
@@ -137,14 +142,15 @@ pub fn lifetime(claims: &JwtClaims, now: i64) -> i64 {
     end(claims, LIFETIME, now) - now
 }
 
-/// A token for what somebody with `claims` may do of `scopes`, good from
+/// A token for what `who` may do of `scopes`, good from
 /// `now` on.
 pub fn issue(
     key: &SigningKey,
-    claims: &JwtClaims,
+    who: &Somebody,
     scopes: Vec<Scope>,
     now: i64,
 ) -> Result<String, SigningKeyError> {
+    let claims = &who.claims;
     let scopes = scopes.into_iter().map(|scope| scope.for_somebody(claims));
     key.sign(&RegistryClaims {
         sub: claims.sub.clone(),
@@ -152,6 +158,7 @@ pub fn issue(
         iat: now,
         exp: end(claims, LIFETIME, now),
         access: scopes.filter(|scope| !scope.actions.is_empty()).collect(),
+        holder: who.holder.clone(),
     })
 }
 
@@ -159,34 +166,49 @@ pub fn issue(
 /// another one ends with that one.
 pub fn issue_refresh(
     key: &SigningKey,
-    claims: &JwtClaims,
+    who: &Somebody,
     now: i64,
 ) -> Result<String, SigningKeyError> {
+    let claims = &who.claims;
     key.sign(&RefreshClaims {
         sub: claims.sub.clone(),
         aud: REFRESH.into(),
         iat: now,
         exp: end(claims, REFRESH_LIFETIME, now),
         roles: claims.roles.clone(),
+        holder: who.holder.clone(),
     })
 }
 
-/// Who a refresh token is for.
-pub fn read_refresh(key: &SigningKey, token: &str) -> Option<JwtClaims> {
+/// Who a refresh token is for, as it was when it was made: whether that is so
+/// still, [`crate::people::Gate::refresh`] knows.
+pub fn read_refresh(key: &SigningKey, token: &str) -> Option<Somebody> {
     let refresh: RefreshClaims = read(key, token, REFRESH)?;
-    Some(JwtClaims {
+    let claims = JwtClaims {
         sub: refresh.sub,
         email: String::new(),
         roles: refresh.roles,
         tenant_id: None,
         exp: refresh.exp as usize,
+    };
+    Some(Somebody {
+        claims,
+        holder: refresh.holder,
     })
 }
 
 /// Whether `token` is one of the registry, and if so, whether it is for all of
-/// `wanted`.
-pub fn allows(key: &SigningKey, token: &str, wanted: &[Scope]) -> Option<bool> {
+/// `wanted`. One of a person counts if `is_good` says so of the holder.
+pub fn allows(
+    key: &SigningKey,
+    token: &str,
+    wanted: &[Scope],
+    is_good: impl Fn(&Holder) -> bool,
+) -> Option<bool> {
     let claims: RegistryClaims = read(key, token, SERVICE)?;
+    if !claims.holder.as_ref().is_none_or(is_good) {
+        return None;
+    }
     let is_in = |wanted| claims.access.iter().any(|scope| scope.has(wanted));
     Some(wanted.iter().all(is_in))
 }
@@ -211,14 +233,21 @@ mod tests {
         in_folder(folder.path()).unwrap().0
     }
 
-    fn somebody(role: &str) -> JwtClaims {
-        JwtClaims {
+    fn allows(key: &SigningKey, token: &str, wanted: &[Scope]) -> Option<bool> {
+        super::allows(key, token, wanted, |_| {
+            panic!("no token here is of a person")
+        })
+    }
+
+    fn somebody(role: &str) -> Somebody {
+        let claims = JwtClaims {
             sub: "somebody".into(),
             email: "somebody@example.com".into(),
             roles: vec![role.into()],
             tenant_id: None,
             exp: Utc::now().timestamp() as usize + 60,
-        }
+        };
+        claims.into()
     }
 
     #[test]
@@ -262,7 +291,7 @@ mod tests {
         let key = key();
         let admin = somebody("platform_admin");
         let now = Utc::now().timestamp();
-        let session = key.sign(&admin).unwrap();
+        let session = key.sign(&admin.claims).unwrap();
         let refresh = issue_refresh(&key, &admin, now).unwrap();
         let token = issue(&key, &admin, vec![Scope::catalog()], now).unwrap();
         for other in [&session, &refresh] {
@@ -275,7 +304,10 @@ mod tests {
             assert!(read_token(key.as_str(), other).is_err());
         }
         assert!(read_token(key.as_str(), &session).is_ok());
-        assert_eq!(read_refresh(&key, &refresh).unwrap().roles, admin.roles);
+        assert_eq!(
+            read_refresh(&key, &refresh).unwrap().claims.roles,
+            admin.claims.roles
+        );
         assert_eq!(allows(&key, &token, &[Scope::catalog()]), Some(true));
     }
 
@@ -290,7 +322,7 @@ mod tests {
             (LIFETIME + 1, LIFETIME, LIFETIME + 1),
             (2 * REFRESH_LIFETIME, LIFETIME, REFRESH_LIFETIME),
         ] {
-            admin.exp = (now + left) as usize;
+            admin.claims.exp = (now + left) as usize;
             let ends = |token: &str, audience| -> i64 {
                 let claims: serde_json::Value = read(&key, token, audience).unwrap();
                 claims["exp"].as_i64().unwrap() - now

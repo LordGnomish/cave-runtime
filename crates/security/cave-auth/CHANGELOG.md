@@ -7,6 +7,14 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `people` keeps the people who use the server in the data folder: name, address
+  for mail, roles, tenant, the record of the password, disabled or not. The
+  first start makes an administrator. `people::Gate` reads tokens and knows
+  which sessions go on; the end of a session holds after a restart. `nix`,
+  which was in the lock file, is a dependency of this crate now, for the lock
+  on that file.
+- `registry_token::issue` and `issue_refresh` take a `Somebody`, who is a person
+  with a session or a program, and `allows` asks whether that goes on.
 - `registry_token`: a token and a refresh token end with what somebody has
   signed in with, also when they are renewed.
 - `webhook_signature::can_be_good` says by the headers alone that a request is
