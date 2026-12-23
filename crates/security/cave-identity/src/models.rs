@@ -7,6 +7,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// SPIFFE ID — fully-qualified `spiffe://<trust-domain>/<path>`.
 ///
@@ -146,7 +147,7 @@ pub struct JwtAuthority {
 }
 
 /// X.509-SVID — Cert + chain + key.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub struct X509Svid {
     pub spiffe_id: SpiffeId,
     /// Leaf cert DER.
@@ -157,6 +158,17 @@ pub struct X509Svid {
     pub private_key_der: Vec<u8>,
     pub hint: Option<String>,
     pub expires_at: DateTime<Utc>,
+}
+
+/// Without the private key.
+impl fmt::Debug for X509Svid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("X509Svid")
+            .field("spiffe_id", &self.spiffe_id)
+            .field("hint", &self.hint)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// JWT-SVID — token + claims.

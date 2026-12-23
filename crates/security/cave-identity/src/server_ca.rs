@@ -15,16 +15,18 @@
 //!    without removal so downstream relays can rotate gracefully.
 
 use crate::error::{IdentityError, Result};
+use crate::keys;
 use crate::models::{Bundle, JwtAuthority, TrustDomain, X509Authority};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::sync::{Arc, RwLock};
 
 /// Logical authority key handle — opaque DER bytes for cert + private key.
 ///
-/// Placeholder cryptographic material; real backend would delegate to
-/// [`cave_pki`] or a KMS.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// The keys are P-256 key pairs; the certificates are placeholders
+/// (`synth_cert_der`).
+#[derive(Clone)]
 pub struct CaKey {
     pub key_id: String,
     pub algorithm: SignatureAlgorithm,
@@ -34,6 +36,18 @@ pub struct CaKey {
     pub private_key_der: Option<Vec<u8>>,
     pub not_before: DateTime<Utc>,
     pub not_after: DateTime<Utc>,
+}
+
+/// Without the private key.
+impl fmt::Debug for CaKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CaKey")
+            .field("key_id", &self.key_id)
+            .field("algorithm", &self.algorithm)
+            .field("not_before", &self.not_before)
+            .field("not_after", &self.not_after)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +75,7 @@ impl SignatureAlgorithm {
 }
 
 /// X.509 authority slot — root or intermediate.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct X509Authority2 {
     pub key: CaKey,
     /// DER-encoded X.509 cert.
@@ -70,7 +84,7 @@ pub struct X509Authority2 {
 }
 
 /// JWT signing authority slot.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct JwtAuthority2 {
     pub key: CaKey,
     pub tainted: bool,
@@ -141,24 +155,9 @@ impl ServerCa {
     pub fn bootstrap(&self, now: DateTime<Utc>) -> Result<()> {
         let mut g = self.inner.write().expect("poisoned");
         let params = g.params.clone();
-        let root_key = synth_key(
-            "root-0",
-            SignatureAlgorithm::EcdsaP256Sha256,
-            now,
-            params.root_ttl,
-        );
-        let int_key = synth_key(
-            "int-0",
-            SignatureAlgorithm::EcdsaP256Sha256,
-            now,
-            params.intermediate_ttl,
-        );
-        let jwt_key = synth_key(
-            "jwt-0",
-            SignatureAlgorithm::EcdsaP256Sha256,
-            now,
-            params.jwt_key_ttl,
-        );
+        let root_key = new_key(now, params.root_ttl)?;
+        let int_key = new_key(now, params.intermediate_ttl)?;
+        let jwt_key = new_key(now, params.jwt_key_ttl)?;
         g.roots.insert(
             0,
             X509Authority2 {
@@ -197,13 +196,7 @@ impl ServerCa {
             .ok_or(IdentityError::CaNotInitialised)?
             .key
             .clone();
-        let new_id = format!("int-{}", g.sequence_number);
-        let int_key = synth_key(
-            &new_id,
-            SignatureAlgorithm::EcdsaP256Sha256,
-            now,
-            params.intermediate_ttl,
-        );
+        let int_key = new_key(now, params.intermediate_ttl)?;
         g.intermediates.insert(
             0,
             X509Authority2 {
@@ -223,13 +216,7 @@ impl ServerCa {
     pub fn rotate_jwt_key(&self, now: DateTime<Utc>) -> Result<()> {
         let mut g = self.inner.write().expect("poisoned");
         let params = g.params.clone();
-        let new_id = format!("jwt-{}", g.sequence_number);
-        let jwt_key = synth_key(
-            &new_id,
-            SignatureAlgorithm::EcdsaP256Sha256,
-            now,
-            params.jwt_key_ttl,
-        );
+        let jwt_key = new_key(now, params.jwt_key_ttl)?;
         g.jwt_keys.insert(
             0,
             JwtAuthority2 {
@@ -307,25 +294,20 @@ impl ServerCa {
     }
 }
 
-/// Deterministic key synthesizer for the in-memory backend.
-///
-/// `public_key_der` is `SHA-256("pub:<id>:<algo>")` — sufficient for the JWKS
-/// `kid` mapping and bundle hashing without producing a real cryptographic
-/// key. Live deployments swap this for [`cave_pki`] or a KMS.
-fn synth_key(id: &str, algorithm: SignatureAlgorithm, now: DateTime<Utc>, ttl: Duration) -> CaKey {
-    use sha2::{Digest, Sha256};
-    let mut pub_h = Sha256::new();
-    pub_h.update(format!("pub:{}:{}", id, algorithm.as_str()).as_bytes());
-    let mut priv_h = Sha256::new();
-    priv_h.update(format!("priv:{}:{}", id, algorithm.as_str()).as_bytes());
-    CaKey {
-        key_id: id.to_string(),
-        algorithm,
-        public_key_der: pub_h.finalize().to_vec(),
-        private_key_der: Some(priv_h.finalize().to_vec()),
+/// A new P-256 key, named by its thumbprint. It is kept in memory: after a restart
+/// the server has other keys, and relying parties get them with the bundle.
+fn new_key(now: DateTime<Utc>, ttl: Duration) -> Result<CaKey> {
+    let private_key = keys::generate()?;
+    let public_key = keys::public_key(&private_key)?;
+    let name = keys::thumbprint(&public_key);
+    Ok(CaKey {
+        key_id: name.ok_or_else(|| IdentityError::Internal("not a P-256 key".into()))?,
+        algorithm: SignatureAlgorithm::EcdsaP256Sha256,
+        public_key_der: public_key,
+        private_key_der: Some(private_key),
         not_before: now,
         not_after: now + ttl,
-    }
+    })
 }
 
 /// Synthesises a placeholder X.509 cert DER as `SHA-256(subject||issuer)`.
@@ -359,19 +341,21 @@ mod tests {
         let ca = ServerCa::new(TrustDomain::new("example.org"), RotationParams::default());
         ca.bootstrap(Utc::now()).unwrap();
         let before = ca.trust_bundle().sequence_number;
+        let first = ca.current_intermediate().unwrap();
         ca.rotate_intermediate(Utc::now()).unwrap();
         assert!(ca.trust_bundle().sequence_number > before);
         let int = ca.current_intermediate().unwrap();
-        assert_eq!(int.key.key_id, "int-1");
+        assert_ne!(int.key.key_id, first.key.key_id);
     }
 
     #[test]
     fn rotate_jwt_key_replaces_current() {
         let ca = ServerCa::new(TrustDomain::new("example.org"), RotationParams::default());
         ca.bootstrap(Utc::now()).unwrap();
+        let first = ca.current_jwt_key().unwrap();
         ca.rotate_jwt_key(Utc::now()).unwrap();
         let cur = ca.current_jwt_key().unwrap();
-        assert_eq!(cur.key.key_id, "jwt-1");
+        assert_ne!(cur.key.key_id, first.key.key_id);
         let b = ca.trust_bundle();
         // Within overlap, both keys remain.
         assert!(b.jwt_authorities.len() >= 1);
