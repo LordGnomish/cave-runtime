@@ -119,8 +119,19 @@ async fn the_keys_of_a_lease_go_when_its_time_is_over() {
     assert_eq!(etcd.get("kept", None).await.unwrap().count(), 1);
 }
 
-/// How many streams a port allows on one connection of HTTP/2.
-async fn streams_of(cluster: &Running, address: std::net::SocketAddr) -> u32 {
+type Stream = tokio_rustls::client::TlsStream<TcpStream>;
+
+/// The kind of the next frame of HTTP/2, and what is in it.
+async fn frame(stream: &mut Stream) -> std::io::Result<(u8, Vec<u8>)> {
+    let mut head = [0; 9];
+    stream.read_exact(&mut head).await?;
+    let mut content = vec![0; usize::from(head[1]) << 8 | usize::from(head[2])];
+    stream.read_exact(&mut content).await?;
+    Ok((head[3], content))
+}
+
+/// A connection of HTTP/2 on which nothing is asked for.
+async fn connection(cluster: &Running, address: std::net::SocketAddr) -> Stream {
     let ca = std::fs::read(cluster.folder.path().join("pki/ca.crt")).unwrap();
     let config = tls(&ca, Some(&cluster.certificate_of("admin")));
     let stream = TcpStream::connect(address).await.unwrap();
@@ -132,12 +143,15 @@ async fn streams_of(cluster: &Running, address: std::net::SocketAddr) -> u32 {
         &empty_settings,
     ];
     stream.write_all(&start.concat()).await.unwrap();
+    stream
+}
+
+/// How many streams a port allows on one connection of HTTP/2.
+async fn streams_of(cluster: &Running, address: std::net::SocketAddr) -> u32 {
+    let mut stream = connection(cluster, address).await;
     // The first frame of a server is its settings, of six bytes each.
-    let mut head = [0; 9];
-    stream.read_exact(&mut head).await.unwrap();
-    assert_eq!(head[3], 4, "{head:?}");
-    let mut settings = vec![0; usize::from(head[1]) << 8 | usize::from(head[2])];
-    stream.read_exact(&mut settings).await.unwrap();
+    let (kind, settings) = frame(&mut stream).await.unwrap();
+    assert_eq!(kind, 4, "{settings:?}");
     let streams = settings.chunks(6).find(|setting| setting[..2] == [0, 3]);
     let streams = streams.expect("the number of streams");
     u32::from_be_bytes(streams[2..].try_into().unwrap())
@@ -149,4 +163,31 @@ async fn the_number_of_streams_is_that_of_etcd_at_its_port_alone() {
     let cluster = Running::new().await;
     assert_eq!(streams_of(&cluster, cluster.ports.etcd).await, u32::MAX);
     assert_eq!(streams_of(&cluster, cluster.ports.apiserver).await, 200);
+}
+
+/// A computer that has lost its power does not say goodbye.
+#[tokio::test]
+async fn a_client_that_does_not_answer_any_more_is_let_go() {
+    const PING: u8 = 6;
+    let cluster = Running::new().await;
+    let mut silent = connection(&cluster, cluster.ports.etcd).await;
+    let mut answers = connection(&cluster, cluster.ports.etcd).await;
+    let end_of_the_silent = async { while frame(&mut silent).await.is_ok() {} };
+    let pings = async {
+        let mut pings = 0;
+        loop {
+            let (kind, content) = frame(&mut answers).await.unwrap();
+            if kind == PING {
+                // The same with the flag that says that it is the answer.
+                let answer = [&[0, 0, 8, PING, 1, 0, 0, 0, 0][..], &content].concat();
+                answers.write_all(&answer).await.unwrap();
+                pings += 1;
+            }
+            if pings == 10 {
+                return;
+            }
+        }
+    };
+    let both = async { tokio::join!(end_of_the_silent, pings) };
+    timeout(Duration::from_secs(40), both).await.unwrap();
 }
