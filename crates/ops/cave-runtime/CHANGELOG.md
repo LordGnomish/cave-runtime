@@ -21,6 +21,7 @@ the runtime hits `v1.0`.
   `cave-runtime-<id>`, in the folder for temporary files (`TMPDIR`), which needs
   the room for them. The server removes its folder when it ends, and a start
   removes those of servers that were killed.
+  The files of the S3 store are there as well.
 - `/api/erp/recruitment`, `/api/gateway/logs` and one robot account of a project
   are for the administrator of the platform.
 - A request to `/s3` can be signed for the store instead of having a token: with

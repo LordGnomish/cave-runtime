@@ -145,7 +145,7 @@ async fn main() -> anyhow::Result<()> {
     // Before the modules, because they need room there too.
     let files = temporary_files(&std::env::temp_dir())?;
     let data_folder = cli.data_dir.as_deref();
-    let app = modules(&signing_key, data_folder, files.path(), settings).await;
+    let app = modules(&signing_key, data_folder, files.path(), settings).await?;
     serve(cli, app, signing_key, data_dir, dev_mode, files).await
 }
 
@@ -167,7 +167,7 @@ async fn modules(
     data_dir: Option<&std::path::Path>,
     temporary_files: &std::path::Path,
     front_door: front_door::Settings,
-) -> Router {
+) -> anyhow::Result<Router> {
     // Phase 1 states
     let net_state = cave_net::new_state();
     let kubelet_state = cave_kubelet::new_state();
@@ -244,7 +244,8 @@ async fn modules(
 
     // Data & Storage
     let pg_state = Arc::new(cave_rdbms_operator::PgState::default());
-    let store_state = cave_store::StoreState::in_memory();
+    let store_state = cave_store::StoreState::in_memory_with_files_in(temporary_files)
+        .context("the store does not start")?;
     let streams_state = Arc::new(cave_streams::StreamsState::default());
 
     // Observability
@@ -475,11 +476,12 @@ async fn modules(
         // error page is never cached either.
         .fallback(not_found);
     // Who may use what is in `front_door/table.rs`.
-    front_door::before(app, front_door)
+    let app = front_door::before(app, front_door)
         // Middleware
         .layer(axum::middleware::from_fn(api_no_cache_layer))
         .layer(TraceLayer::new_for_http())
-        .layer(CompressionLayer::new())
+        .layer(CompressionLayer::new());
+    Ok(app)
 }
 
 /// Listens, answers, and ends when somebody says so.
