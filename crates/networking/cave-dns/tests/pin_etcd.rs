@@ -86,6 +86,8 @@ fn frame(message: &[u8]) -> Vec<u8> {
 enum Answer {
     /// This message, then `grpc-status: 0`.
     Message(Vec<u8>),
+    /// This message, then the end of the stream without a status.
+    Unfinished(Vec<u8>),
     /// No message: this status, with its text.
     Status(&'static str, &'static str),
 }
@@ -211,6 +213,9 @@ async fn serve(
             trailers.insert("grpc-status", HeaderValue::from_static("0"));
             body.send_trailers(trailers)
         }
+        Answer::Unfinished(message) => respond
+            .send_response(response.body(()).unwrap(), false)?
+            .send_data(frame(message).into(), true),
         Answer::Status(code, text) => {
             let response = response
                 .header("grpc-status", *code)
@@ -318,11 +323,17 @@ impl Dns {
     }
 
     /// Runs `ready`, which must return `Ok(())`: the log lines of the crate
-    /// meanwhile.
+    /// meanwhile. The plugin sets no time limit of its own, so there is one
+    /// here: a case that waits for ever is to fail, not to hang.
     fn sync(&self) -> Vec<String> {
         let lines = Arc::new(Mutex::new(Vec::new()));
         let _log = tracing::subscriber::set_default(Capture(Arc::clone(&lines)));
-        self.runtime.block_on(self.chain.ready_all()).unwrap();
+        self.runtime
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(20), self.chain.ready_all()).await
+            })
+            .expect("ready returns")
+            .unwrap();
         lines.lock().unwrap().clone()
     }
 
@@ -653,6 +664,22 @@ fn an_answer_that_is_an_error_is_logged_and_leaves_nothing_to_answer() {
 }
 
 #[test]
+fn an_answer_that_ends_without_a_status_is_refused() {
+    // As when something between the two ends cuts the answer off. Changed with
+    // etcd-client 0.20 (before, the pairs that had arrived were taken for the
+    // whole answer).
+    let message = range_response(&[("/skydns/org/example/www", r#"{"ip":"192.0.2.10"}"#)]);
+    let etcd = FakeEtcd::start(vec![Answer::Unfinished(message)]);
+    let dns = Dns::new(endpoints(&[etcd.url()]));
+
+    let log = dns.sync();
+    let reason = failure(&log);
+    assert!(reason.starts_with("get: grpc request error: "), "{reason}");
+    assert!(reason.contains("missing grpc-status"), "{reason}");
+    assert_eq!(dns.ask("www.example.org.", RecordType::A), [PASSED_ON]);
+}
+
+#[test]
 fn a_failed_synchronisation_keeps_the_records_of_the_one_before() {
     let www = "/skydns/org/example/www";
     let etcd = FakeEtcd::start(vec![
@@ -698,6 +725,29 @@ fn an_endpoint_that_nobody_listens_on_is_logged_at_once() {
     assert!(reason.contains("Connection refused"), "{reason}");
     assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
     assert_eq!(dns.ask("www.example.org.", RecordType::A), [PASSED_ON]);
+}
+
+#[test]
+fn an_endpoint_that_closes_the_connection_is_logged_after_one_attempt() {
+    // As a TCP proxy does that has no server to pass the connection on to.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&accepted);
+    std::thread::spawn(move || {
+        for connection in listener.incoming() {
+            count.fetch_add(1, Ordering::SeqCst);
+            drop(connection);
+        }
+    });
+    let dns = Dns::new(endpoints(&[format!("http://{address}")]));
+
+    // Changed with etcd-client 0.20 (before, the client connected again and
+    // again, up to some thousand times in a measurement, until it gave up).
+    let log = dns.sync();
+    let reason = failure(&log);
+    assert!(reason.starts_with("get: grpc request error: "), "{reason}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
 }
 
 #[test]
