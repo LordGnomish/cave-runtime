@@ -211,11 +211,13 @@ fn a_folder_of_another_user_gets_none() {
 fn a_server_with_a_cluster_ends_in_order_too() {
     let home = TempDir::new().unwrap();
     let folder = home.path().join(".cave");
-    // The port of its etcd is 4064 below that of its apiserver.
-    let port = (0..50)
-        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap().local_addr())
-        .map(|address| address.unwrap().port())
-        .find(|port| *port > 10_000)
+    // The port of its etcd is 4064 below that of its apiserver. Both are
+    // below those the system gives to whoever asks for any port (from 32768),
+    // as the other tests do at the same time.
+    let is_free = |port| TcpListener::bind(("127.0.0.1", port)).is_ok();
+    let first = 20_000 + (std::process::id() % 10_000) as u16;
+    let port = (first..32_000)
+        .find(|port| is_free(*port) && is_free(port - 4064))
         .unwrap();
     let made = std::process::Command::new(env!("CARGO_BIN_EXE_cave-runtime"))
         .args(["cluster", "init", "--cluster-name", "for-a-test"])
