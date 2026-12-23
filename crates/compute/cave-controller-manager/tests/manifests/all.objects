@@ -1,5 +1,7 @@
 # What the comparison with Kubernetes applies. One object of every kind the
 # controllers care for, with the fields that change what they do.
+# Nobody runs these: they are the words of a test, and not a configuration with
+# the ending of one.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: web, namespace: shop, labels: {app: web}, annotations: {example.com/team: front}}
