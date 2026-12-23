@@ -100,23 +100,27 @@ pub async fn replace(file: &Path, make: impl FnOnce() -> Result<Vec<u8>>) -> Res
 /// operator can do. `log` has every change since the cluster was made.
 pub fn unreadable(snapshot: &Path, log: &Path) -> String {
     format!(
-        "cannot read the snapshot {}. Put this file from a backup in its place, or move it away: \
+        "cannot read the snapshot {}. Put the one from a backup in its place, or move it away: \
          the next start then takes every change from the log, {}",
         snapshot.display(),
         log.display()
     )
 }
 
-/// How many bytes of a log are whole records, each of them behind its length in
-/// four bytes. A write that was cut off leaves a part of one at the end.
-pub fn whole_records(log: &[u8]) -> usize {
-    let mut rest = log;
-    while let Some((length, behind)) = rest.split_first_chunk::<4>() {
-        let length = u32::from_le_bytes(*length) as usize;
-        if length == 0 || length > behind.len() {
+/// The records in a log, each of them behind its length in four bytes, and where
+/// the last one ends. A write that was cut off leaves a part of one at the end,
+/// or zeros.
+pub fn records(log: &[u8]) -> (Vec<&[u8]>, usize) {
+    let (mut records, mut read, mut whole) = (Vec::new(), 0, 0);
+    while let Some((length, behind)) = log[read..].split_first_chunk() {
+        let Some(record) = behind.get(..u32::from_le_bytes(*length) as usize) else {
             break;
+        };
+        read += 4 + record.len();
+        if !record.is_empty() {
+            records.push(record);
+            whole = read;
         }
-        rest = &behind[length..];
     }
-    log.len() - rest.len()
+    (records, whole)
 }

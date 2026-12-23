@@ -960,7 +960,7 @@ mod apiserver_persist {
             .with_context(|| format!("open apiserver WAL {}", wal_path.display()))?;
         // What comes behind a part of a record could not be read.
         let log = tokio::fs::read(&wal_path).await?;
-        let whole = cluster_files::whole_records(&log);
+        let (_, whole) = cluster_files::records(&log);
         if whole < log.len() {
             let behind = log.len() - whole;
             warn!(log = %wal_path.display(), whole, behind, "the log ends with a part of a record");

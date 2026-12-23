@@ -48,11 +48,6 @@ impl KvStore {
         self.continue_after(revision);
     }
 
-    /// The revision of the last put of a key that is there.
-    pub fn revision_of(&self, key: &[u8]) -> Option<u64> {
-        self.current.get(key).map(|kv| kv.mod_revision)
-    }
-
     /// The next change comes after `revision`, if it does not already.
     pub fn continue_after(&self, revision: u64) {
         self.revision.fetch_max(revision, Ordering::SeqCst);

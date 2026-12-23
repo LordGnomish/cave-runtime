@@ -274,8 +274,10 @@ pub fn parse_snap(buf: &[u8]) -> EtcdResult<ParsedSnap> {
 }
 
 /// Drive a snapshot save out of a [`KvStore`].  Reads the current state +
-/// raft term/index/revision and produces a snap.db buffer.
+/// raft term/index/revision and produces a snap.db buffer.  Nobody writes
+/// meanwhile, so it has what there is at its revision and nothing else.
 pub fn save_from_store(store: &KvStore, cluster_id: u64) -> Vec<u8> {
+    let _nobody_else = store.writer();
     let member_id = store.local_member_id();
     let term = store.current_term();
     let index = store.current_revision();

@@ -3,25 +3,23 @@
 //! The etcd of a cluster on the disk. After a restart it has the last value of
 //! every key, also if the process was killed.
 //!
-//! * `etcd/snapshot.bin` has every key with its revisions
-//!   ([`cave_etcd::snap_db`]). It is written at every start, every minute and at
-//!   the end.
+//! * `etcd/snapshot.bin` has what there is at one moment: every key with its
+//!   revisions, and the users and roles ([`cave_etcd::snap_db`]). It is written
+//!   at every start, every minute and at the end.
 //! * `etcd/wal.log` is the log. It has a record of every change of a key, over
 //!   all runs of the program, and is only ever written at its end. Whoever asks
 //!   for a change has the answer when the record is on the disk ([`keeping`]).
 //!
-//! In front of every snapshot the log gets a mark with the revision of that
-//! moment. What stands before the mark is in the snapshot; what stands behind
-//! it can be, if it happened while the snapshot was made. So a start puts the
-//! snapshot back and repeats what stands behind the last mark that is not newer
-//! than the snapshot, unless the key has a later change already.
+//! A start puts the snapshot back and repeats what the log has after it, which
+//! is what has a higher revision. A program from before there were marks began to
+//! count anew at every start, so what such a one has written can only be taken in
+//! its order. That is why there are marks: from one on, all revisions are higher
+//! than those in front of it. There is one in front of every snapshot.
 //!
-//! Without such a mark the log is repeated from its beginning. Its order says
-//! what the last change of a key was, and the revisions in it say nothing: a
-//! program from before there were marks began to count anew at every start. That
-//! is what is done once with the files of such a program. The log it has left is
-//! kept as `wal.log.before-<time>`, and is read again only if there is no
-//! snapshot.
+//! If the snapshot is older than every mark, or such a program has written behind
+//! its mark, the log is repeated from its beginning, with new revisions that are
+//! higher than all in it. That happens once with the files of such a program, and
+//! again if somebody has gone back to one. It is the same without a snapshot.
 //!
 //! Record framing (little-endian):
 //! ```text
@@ -32,11 +30,13 @@
 //! u32 value_len
 //! key bytes (len = key_len)
 //! value bytes (len = value_len)
+//! u8  1             (not in what a program from before there were marks has
+//!                    written; it does not mind it when it reads the log)
 //! ```
 
 use crate::cluster_files;
 use crate::cluster_runtime::persist_etcd_snapshot;
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -81,43 +81,7 @@ impl Files {
     fn log(&self) -> PathBuf {
         self.folder.join("wal.log")
     }
-
-    /// The logs of programs from before there were marks, the oldest first.
-    async fn logs_from_before(&self) -> Result<Vec<PathBuf>> {
-        let mut found = Vec::new();
-        let mut entries = match tokio::fs::read_dir(&self.folder).await {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(found),
-            entries => entries.with_context(|| format!("read {}", self.folder.display()))?,
-        };
-        while let Some(entry) = entries.next_entry().await? {
-            if entry.file_name().to_string_lossy().starts_with(BEFORE) {
-                found.push(entry.path());
-            }
-        }
-        found.sort();
-        Ok(found)
-    }
-
-    /// Puts a log with a mark alone in the place of the one that is there, which
-    /// is kept.
-    async fn begin_log(&self, revision: u64) -> Result<()> {
-        let log = self.log();
-        if tokio::fs::metadata(&log).await.is_ok_and(|m| m.len() > 0) {
-            let time = chrono::Utc::now().format("%Y%m%dT%H%M%S%.6fZ");
-            let kept = self.folder.join(format!("{BEFORE}{time}"));
-            tokio::fs::rename(&log, &kept)
-                .await
-                .with_context(|| format!("move {} to {}", log.display(), kept.display()))?;
-            info!(kept = %kept.display(), "the log of etcd begins anew; the one until now is kept");
-        }
-        cluster_files::replace(&log, || Ok(mark(revision))).await?;
-        Ok(())
-    }
 }
-
-/// How the log of a program from before there were marks is called when its
-/// changes are in a snapshot; the time comes behind it.
-const BEFORE: &str = "wal.log.before-";
 
 async fn if_there(file: &Path) -> Result<Option<Vec<u8>>> {
     match tokio::fs::read(file).await {
@@ -135,11 +99,13 @@ struct Record<'a> {
     revision: u64,
     key: &'a [u8],
     value: &'a [u8],
+    /// A program from before there were marks has written it.
+    older: bool,
 }
 
 impl Record<'_> {
     fn encode(&self) -> Vec<u8> {
-        let length = 1 + 8 + 4 + 4 + self.key.len() + self.value.len();
+        let length = 1 + 8 + 4 + 4 + self.key.len() + self.value.len() + 1;
         let mut out = Vec::with_capacity(4 + length);
         out.extend_from_slice(&(length as u32).to_le_bytes());
         out.push(self.op);
@@ -148,6 +114,7 @@ impl Record<'_> {
         out.extend_from_slice(&(self.value.len() as u32).to_le_bytes());
         out.extend_from_slice(self.key);
         out.extend_from_slice(self.value);
+        out.push(1);
         out
     }
 }
@@ -157,57 +124,60 @@ fn record_of(event: &WatchEvent) -> Vec<u8> {
         EventType::Put => PUT,
         EventType::Delete => DELETE,
     };
-    let revision = event.kv.mod_revision;
-    let (key, value) = (event.kv.key.as_slice(), event.kv.value.as_slice());
     Record {
         op,
-        revision,
-        key,
-        value,
+        revision: event.kv.mod_revision,
+        key: &event.kv.key,
+        value: &event.kv.value,
+        older: false,
     }
     .encode()
 }
 
 fn mark(revision: u64) -> Vec<u8> {
-    let (op, key, value) = (MARK, b"".as_slice(), b"".as_slice());
     Record {
-        op,
+        op: MARK,
         revision,
-        key,
-        value,
+        key: b"",
+        value: b"",
+        older: false,
     }
     .encode()
 }
 
-/// The record at the beginning of `bytes`, and what stands behind it. `None` if
-/// there is no whole one.
-fn first_record(bytes: &[u8]) -> Option<(Record<'_>, &[u8])> {
+/// The record in `body`, which is what stands behind its length. `None` if the
+/// lengths in it do not fit.
+fn record_in(body: &[u8]) -> Option<Record<'_>> {
     let number = |bytes: &[u8; 4]| u32::from_le_bytes(*bytes) as usize;
-    let (length, rest) = bytes.split_first_chunk()?;
-    let (body, rest) = rest.split_at_checked(number(length))?;
     let (op, body) = body.split_first()?;
     let (revision, body) = body.split_first_chunk()?;
     let (key_len, body) = body.split_first_chunk()?;
     let (value_len, body) = body.split_first_chunk()?;
-    let (key, value) = body.split_at_checked(number(key_len))?;
-    let record = Record {
+    let (key, body) = body.split_at_checked(number(key_len))?;
+    let (value, end) = body.split_at_checked(number(value_len))?;
+    Some(Record {
         op: *op,
         revision: u64::from_le_bytes(*revision),
         key,
         value,
-    };
-    (value.len() == number(value_len)).then_some((record, rest))
+        older: end.is_empty(),
+    })
 }
 
 /// The records in a log, and where the last whole one ends.
 fn records_in(log: &[u8]) -> (Vec<Record<'_>>, usize) {
-    let mut records = Vec::new();
-    let mut rest = log;
-    while let Some((record, behind)) = first_record(rest) {
-        records.push(record);
-        rest = behind;
+    let (bodies, whole) = cluster_files::records(log);
+    let mut records = Vec::with_capacity(bodies.len());
+    for body in bodies {
+        match record_in(body) {
+            Some(record) => records.push(record),
+            None => warn!(
+                bytes = body.len(),
+                "the log of etcd has a record that cannot be read"
+            ),
+        }
     }
-    (records, log.len() - rest.len())
+    (records, whole)
 }
 
 // ── A start ──────────────────────────────────────────────────────────────────
@@ -215,8 +185,8 @@ fn records_in(log: &[u8]) -> (Vec<Record<'_>>, usize) {
 /// What a start has found out about the log.
 #[derive(Debug, Clone, Copy)]
 pub struct Found {
-    /// There is a mark in it: its revisions go on from one run to the next.
-    marked: bool,
+    /// How long it is.
+    length: u64,
     /// Where its last whole record ends.
     whole: u64,
 }
@@ -230,8 +200,11 @@ pub async fn restore(data_dir: &Path) -> Result<(Arc<KvStore>, Found)> {
         None => (KvStore::new(), None),
         Some(bytes) => {
             let restored = restore_into_store(&bytes).map_err(|e| anyhow!("{e}"));
-            let restored = restored.with_context(|| cluster_files::unreadable(&snapshot, &log));
-            let (store, header) = restored?;
+            let unreadable = || {
+                let what_to_do = cluster_files::unreadable(&snapshot, &log);
+                format!("{what_to_do}. Users and roles are in the snapshot alone")
+            };
+            let (store, header) = restored.with_context(unreadable)?;
             info!(
                 revision = header.revision,
                 bytes = bytes.len(),
@@ -242,24 +215,37 @@ pub async fn restore(data_dir: &Path) -> Result<(Arc<KvStore>, Found)> {
     };
     let bytes = if_there(&log).await?.unwrap_or_default();
     let (records, whole) = records_in(&bytes);
-    let is_mark = |record: &Record| record.op == MARK;
-    let not_newer = |saved| move |r: &Record| is_mark(r) && r.revision <= saved;
-    let repeated = match saved.and_then(|saved| records.iter().rposition(not_newer(saved))) {
-        Some(mark) => repeat(&store, &records[mark..]),
-        None => {
-            let mut logs = Vec::new();
-            if saved.is_none() {
-                for file in files.logs_from_before().await? {
-                    logs.push(if_there(&file).await?.unwrap_or_default());
-                }
-            }
-            let before = logs.iter().flat_map(|log| records_in(log).0);
-            repeat_in_order(
-                &store,
-                &before.chain(records.iter().copied()).collect::<Vec<_>>(),
-            )
-        }
+    // The next change comes after everything that somebody can have seen.
+    let highest = records.iter().map(|record| record.revision).max();
+    store.continue_after(highest.unwrap_or(0));
+
+    let is_its_mark = |saved| move |r: &Record| r.op == MARK && r.revision <= saved;
+    let its_mark = saved.and_then(|saved| records.iter().rposition(is_its_mark(saved)));
+    let behind = its_mark.map(|mark| &records[mark..]);
+    let (records, saved) = match behind {
+        // The revisions say what the snapshot does not have.
+        Some(behind) if !behind.iter().any(|record| record.older) => (behind, saved),
+        // Only the order says what came last.
+        _ => (records.as_slice(), None),
     };
+    let mut repeated = 0;
+    for record in records {
+        let revision = match saved {
+            Some(saved) if record.revision <= saved => continue,
+            Some(_) => record.revision,
+            None => store.current_revision() + 1,
+        };
+        match record.op {
+            PUT => store.restore_put(record.key, record.value, revision),
+            DELETE => store.restore_deletion(record.key, revision),
+            MARK => continue,
+            op => {
+                warn!(op, "the log of etcd has a record of an unknown kind");
+                continue;
+            }
+        }
+        repeated += 1;
+    }
     if repeated > 0 {
         info!(repeated, bytes = bytes.len(), "cave-etcd log repeated");
     }
@@ -267,60 +253,8 @@ pub async fn restore(data_dir: &Path) -> Result<(Arc<KvStore>, Found)> {
         let behind = bytes.len() - whole;
         warn!(log = %log.display(), whole, behind, "the log of etcd ends with a part of a record");
     }
-    let found = Found {
-        marked: records.iter().any(is_mark),
-        whole: whole as u64,
-    };
-    Ok((Arc::new(store), found))
-}
-
-/// Repeats what stands behind a mark. The snapshot can have some of it already.
-fn repeat(store: &KvStore, records: &[Record]) -> usize {
-    let mut repeated = 0;
-    for record in records {
-        let Record {
-            op,
-            revision,
-            key,
-            value,
-        } = *record;
-        let is_new = store.revision_of(key).is_none_or(|there| there < revision);
-        match op {
-            PUT if is_new => store.restore_put(key, value, revision),
-            DELETE if is_new => store.restore_deletion(key, revision),
-            PUT | DELETE | MARK => {
-                store.continue_after(revision);
-                continue;
-            }
-            _ => {
-                warn!(
-                    op,
-                    "the log of etcd has a record of a kind that is not known here"
-                );
-                continue;
-            }
-        }
-        repeated += 1;
-    }
-    repeated
-}
-
-/// Repeats logs from their beginning, in their order. Their revisions only say
-/// what the new ones have to be above.
-fn repeat_in_order(store: &KvStore, records: &[Record]) -> usize {
-    let highest = records.iter().map(|record| record.revision).max();
-    store.continue_after(highest.unwrap_or(0));
-    let mut repeated = 0;
-    for record in records {
-        let revision = store.current_revision() + 1;
-        match record.op {
-            PUT => store.restore_put(record.key, record.value, revision),
-            DELETE => store.restore_deletion(record.key, revision),
-            _ => continue,
-        }
-        repeated += 1;
-    }
-    repeated
+    let (length, whole) = (bytes.len() as u64, whole as u64);
+    Ok((Arc::new(store), Found { length, whole }))
 }
 
 // ── While it runs ────────────────────────────────────────────────────────────
@@ -342,21 +276,21 @@ impl EtcdLog {
     /// ports of the cluster, so no other program writes these files.
     pub async fn open(data_dir: &Path, store: Arc<KvStore>, found: Found) -> Result<Self> {
         let files = Files::of(data_dir);
-        let events = store.subscribe();
-        if !found.marked {
-            // What the log has is in a snapshot before it goes out of the way.
-            persist_etcd_snapshot(data_dir, &store).await?;
-            files.begin_log(store.current_revision()).await?;
-        }
         let log = files.log();
         let failed = || format!("open {}", log.display());
-        let file = OpenOptions::new().append(true).open(&log).await;
+        let made = tokio::fs::create_dir_all(&files.folder).await;
+        made.with_context(failed)?;
+        let mut options = OpenOptions::new();
+        let file = options.create(true).append(true).open(&log).await;
         let file = file.with_context(failed)?;
-        let length = file.metadata().await.with_context(failed)?.len();
-        let whole = match found.marked {
-            true => found.whole.min(length),
-            false => length,
-        };
+        let Found { length, whole } = found;
+        if file.metadata().await.with_context(failed)?.len() != length {
+            bail!(
+                "{} has changed while this program started: another one was still running on this \
+                 folder. Nothing is lost; start this one again",
+                log.display()
+            );
+        }
         if whole < length {
             // Whatever comes behind a part of a record could not be read.
             file.set_len(whole).await.with_context(failed)?;
@@ -364,16 +298,15 @@ impl EtcdLog {
         let (asks, asked) = mpsc::unbounded_channel();
         let mut writer = Writer {
             data_dir: data_dir.to_owned(),
+            events: store.subscribe(),
             store,
-            events,
             asked,
             file,
             length: whole,
+            revision: 0,
             gap: false,
         };
-        if found.marked {
-            writer.snapshot().await?;
-        }
+        writer.snapshot().await?;
         tokio::spawn(writer.run());
         Ok(Self { asks })
     }
@@ -406,6 +339,8 @@ struct Writer {
     file: File,
     /// Where the last whole record in the file ends.
     length: u64,
+    /// The highest revision that is in the log.
+    revision: u64,
     /// There are changes that the log does not have. The next snapshot has them.
     gap: bool,
 }
@@ -420,7 +355,7 @@ impl Writer {
             let mut snapshot = false;
             tokio::select! {
                 event = self.events.recv() => match event {
-                    Ok(event) => records = record_of(&event),
+                    Ok(event) => self.add(&event, &mut records),
                     Err(_) => self.gap = true,
                 },
                 Some(ask) = self.asked.recv() => asks.push(ask),
@@ -449,15 +384,27 @@ impl Writer {
         }
     }
 
+    fn add(&mut self, event: &WatchEvent, records: &mut Vec<u8>) {
+        records.extend(record_of(event));
+        self.revision = event.kv.mod_revision;
+    }
+
     /// Adds a record of everything that has changed so far.
     fn gather(&mut self, records: &mut Vec<u8>) {
         loop {
             match self.events.try_recv() {
-                Ok(event) => records.extend(record_of(&event)),
+                Ok(event) => self.add(&event, records),
                 // More has changed at once than the channel holds.
                 Err(TryRecvError::Lagged(_)) => self.gap = true,
-                Err(TryRecvError::Empty | TryRecvError::Closed) => return,
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
+        }
+        // A request that finds nothing to change takes a revision, too, and
+        // nobody else gets that one after a restart.
+        let now = self.store.current_revision();
+        if self.revision < now {
+            records.extend(mark(now));
+            self.revision = now;
         }
     }
 
@@ -489,7 +436,8 @@ impl Writer {
 
     /// Writes a mark and then the snapshot it is about.
     async fn snapshot(&mut self) -> Result<()> {
-        self.append(&mark(self.store.current_revision())).await?;
+        self.revision = self.store.current_revision();
+        self.append(&mark(self.revision)).await?;
         persist_etcd_snapshot(&self.data_dir, &self.store).await?;
         self.gap = false;
         Ok(())
@@ -527,12 +475,12 @@ mod tests {
     use super::*;
 
     fn record<'a>(op: u8, revision: u64, key: &'a str, value: &'a str) -> Record<'a> {
-        let (key, value) = (key.as_bytes(), value.as_bytes());
         Record {
             op,
             revision,
-            key,
-            value,
+            key: key.as_bytes(),
+            value: value.as_bytes(),
+            older: false,
         }
     }
 
@@ -550,10 +498,12 @@ mod tests {
 
     #[test]
     fn record_roundtrips_through_decode() {
-        let bytes = put(42, "hello", "world").encode();
-        let (read, rest) = first_record(&bytes).unwrap();
-        assert_eq!(read, put(42, "hello", "world"));
-        assert!(rest.is_empty());
+        let new = put(42, "hello", "world");
+        let bytes = new.encode();
+        assert_eq!(records_in(&bytes), (vec![new], bytes.len()));
+        let bytes = older(&[new]);
+        let old = Record { older: true, ..new };
+        assert_eq!(records_in(&bytes), (vec![old], bytes.len()));
     }
 
     #[test]
@@ -564,7 +514,6 @@ mod tests {
         let (records, whole) = records_in(&bytes);
         assert_eq!(records, [put(1, "a", "v1")]);
         assert_eq!(whole, put(1, "a", "v1").encode().len());
-        assert_eq!(whole, cluster_files::whole_records(&bytes));
     }
 
     /// The lengths in a record have to fit each other.
@@ -760,7 +709,7 @@ mod tests {
         assert!(error.contains("start this one again"), "{error}");
         assert_eq!(std::fs::read(&log).unwrap(), written);
         let (third, found) = restore(folder.path()).await.unwrap();
-        assert_eq!(third.revision_of(b"k"), Some(store.current_revision()));
+        assert_eq!(third.current_revision(), store.current_revision());
         EtcdLog::open(folder.path(), third, found).await.unwrap();
     }
 }
