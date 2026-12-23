@@ -12,6 +12,7 @@
 use crate::kv;
 use crate::pb::authpb;
 use crate::store::KvStore;
+use crate::version;
 use prost::Message;
 use std::collections::BTreeMap;
 
@@ -217,8 +218,8 @@ pub(crate) fn buckets(store: &KvStore) -> BTreeMap<&'static str, Bucket> {
     let header = store.header();
     put("meta", b"consistent_index", revision.to_be_bytes().into());
     put("meta", b"term", header.raft_term.to_be_bytes().into());
-    put("meta", b"storageVersion", b"3.6.0".into());
-    put("cluster", b"clusterVersion", b"3.6.0".into());
+    put("meta", b"storageVersion", version::storage().into());
+    put("cluster", b"clusterVersion", version::storage().into());
     if compacted > 0 {
         let compacted = kv::revision_key((compacted, 0), false);
         put("meta", b"scheduledCompactRev", compacted.clone());

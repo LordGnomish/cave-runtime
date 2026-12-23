@@ -769,7 +769,7 @@ impl KvStore {
     pub fn status(&self) -> serde_json::Value {
         serde_json::json!({
             "header": self.header(),
-            "version": "3.6.0-cave",
+            "version": crate::version::server(),
             "dbSize": self.keys().all_live().count(),
             "leader": 1,
             "raftIndex": self.current_revision(),
@@ -779,8 +779,8 @@ impl KvStore {
 
     pub fn version(&self) -> VersionResponse {
         VersionResponse {
-            etcdserver: "3.6.0-cave".to_string(),
-            etcdcluster: "3.6.0".to_string(),
+            etcdserver: crate::version::server(),
+            etcdcluster: crate::version::storage(),
         }
     }
 

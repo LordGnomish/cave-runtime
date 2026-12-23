@@ -8,16 +8,13 @@ use crate::error::EtcdError;
 use crate::models::{self, AlarmAction, AlarmType};
 use crate::pb::{self, cluster_server::Cluster, maintenance_server::Maintenance};
 use crate::store::KvStore;
-use crate::{bolt, kv};
+use crate::{bolt, kv, version};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
 /// `snapshotSendBufferSize`.
 const PART_OF_A_SNAPSHOT: usize = 32 * 1024;
-
-/// The version of the format of a snapshot, `storageVersion` in `meta`.
-const STORAGE_VERSION: &str = "3.6.0";
 
 impl Server {
     fn members(&self) -> Vec<models::Member> {
@@ -118,7 +115,8 @@ impl Maintenance for Server {
     }
 
     async fn status(&self, req: Request<pb::StatusRequest>) -> Answer<pb::StatusResponse> {
-        self.only_root(&req)?;
+        let caller = caller(req.metadata());
+        self.store.read_as(&caller, |j| j.signed_in(), |_| Ok(()))?;
         let (header, size) = (self.header(None), self.store.estimated_db_bytes() as i64);
         let index = self.store.current_revision();
         let leader = self.leader();
@@ -139,7 +137,7 @@ impl Maintenance for Server {
             raft_applied_index: index,
             raft_term: header.as_ref().map_or(0, |header| header.raft_term),
             errors,
-            storage_version: STORAGE_VERSION.into(),
+            storage_version: version::storage(),
             downgrade_info: Some(pb::DowngradeInfo::default()),
             header,
             ..Default::default()
@@ -193,7 +191,7 @@ impl Maintenance for Server {
                     header,
                     remaining_bytes: remaining as u64,
                     blob: part.to_vec(),
-                    version: STORAGE_VERSION.into(),
+                    version: version::storage(),
                 };
                 if parts.send(Ok(part)).await.is_err() {
                     return;

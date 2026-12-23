@@ -2,11 +2,12 @@
 // Copyright 2026 Cave Runtime contributors
 //! `KV`: `server/etcdserver/api/v3rpc/key.go`.
 
-use super::{caller, fits, Answer, Server};
+use super::{caller, fits, Answer, Server, LARGEST_REQUEST};
 use crate::auth::Caller;
 use crate::error::EtcdError;
 use crate::kv;
 use crate::pb::{self, kv_server::Kv};
+use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
@@ -24,8 +25,34 @@ impl Kv for Server {
 
     type RangeStreamStream = ReceiverStream<Result<pb::RangeStreamResponse, Status>>;
 
-    async fn range_stream(&self, _: Request<pb::RangeRequest>) -> Answer<Self::RangeStreamStream> {
-        Err(Status::unimplemented(""))
+    async fn range_stream(
+        &self,
+        req: Request<pb::RangeRequest>,
+    ) -> Answer<Self::RangeStreamStream> {
+        let caller = caller(req.metadata());
+        let req = req.into_inner();
+        check_range_stream(&req)?;
+        // The parts are read one after the other, and nobody waits meanwhile.
+        // Each is for those who may read the whole at that time.
+        let (server, mut parts) = (self.clone(), kv::Parts::new(req.clone()));
+        let mut next = move || {
+            let read = |store: &crate::store::KvStore| parts.next(&store.keys(), LARGEST_REQUEST);
+            let (mut part, is_last) = server.store.read_as(&caller, |j| j.kv_range(&req), read)?;
+            part.header = part.header.and_then(|header| server.header(Some(header)));
+            let range_response = Some(part);
+            Ok::<_, Status>((pb::RangeStreamResponse { range_response }, is_last))
+        };
+        let (mut part, mut is_last) = next()?;
+        let (sender, stream) = mpsc::channel(1);
+        tokio::spawn(async move {
+            while sender.send(Ok(part)).await.is_ok() && !is_last {
+                (part, is_last) = match next() {
+                    Ok(next) => next,
+                    Err(error) => return drop(sender.send(Err(error)).await),
+                };
+            }
+        });
+        Ok(Response::new(ReceiverStream::new(stream)))
     }
 
     async fn put(&self, req: Request<pb::PutRequest>) -> Answer<pb::PutResponse> {
@@ -94,6 +121,20 @@ impl Kv for Server {
         let header = self.header(None);
         Ok(Response::new(pb::CompactionResponse { header }))
     }
+}
+
+/// `checkRangeStreamRequest`.
+fn check_range_stream(req: &pb::RangeRequest) -> Result<(), Status> {
+    kv::check_range(req)?;
+    if !kv::is_default_ordering(req) {
+        let text = "RangeStream does not support custom sort orders";
+        return Err(Status::unimplemented(text));
+    }
+    if kv::has_revision_filters(req) {
+        let text = "RangeStream does not support revision filters";
+        return Err(Status::unimplemented(text));
+    }
+    Ok(())
 }
 
 /// The bridge takes text.

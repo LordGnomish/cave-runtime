@@ -66,7 +66,7 @@ fn routes() -> Vec<Route> {
     vec![
         // server
         ("/api/etcd/health", GET, Open, get(health)),
-        ("/api/etcd/status", GET, Root, get(status)),
+        ("/api/etcd/status", GET, SignedIn, get(status)),
         // kv
         ("/api/etcd/v3/kv/range", POST, ByRequest, post(kv_range)),
         ("/api/etcd/v3/kv/put", POST, ByRequest, post(kv_put)),
@@ -100,7 +100,7 @@ fn routes() -> Vec<Route> {
         ("/api/etcd/v3/auth/role/grant", POST, Root, post(auth_role_grant_permission)),
         ("/api/etcd/v3/auth/role/revoke", POST, Root, post(auth_role_revoke_permission)),
         // maintenance
-        ("/api/etcd/v3/maintenance/status", POST, Root, post(maintenance_status)),
+        ("/api/etcd/v3/maintenance/status", POST, SignedIn, post(maintenance_status)),
         ("/api/etcd/v3/maintenance/alarm", POST, ByRequest, post(maintenance_alarm)),
         ("/api/etcd/v3/maintenance/defragment", POST, Root, post(maintenance_defragment)),
         ("/api/etcd/v3/maintenance/hash", POST, Root, post(maintenance_hash)),
@@ -399,7 +399,7 @@ async fn health() -> Json<serde_json::Value> {
 
 async fn status(State(store): State<Arc<KvStore>>, caller: Caller) -> Answer<serde_json::Value> {
     let look = |store: &KvStore| Ok(store.status());
-    answer(store.read_as(&caller, |judge| judge.root(), look))
+    answer(store.read_as(&caller, |judge| judge.signed_in(), look))
 }
 
 // ── KV ─────────────────────────────────────────────────────────────────────
@@ -979,7 +979,7 @@ async fn maintenance_status(
     caller: Caller,
 ) -> Answer<serde_json::Value> {
     let look = |store: &KvStore| Ok(store.status());
-    answer(store.read_as(&caller, |judge| judge.root(), look))
+    answer(store.read_as(&caller, |judge| judge.signed_in(), look))
 }
 
 async fn maintenance_alarm(
