@@ -15,6 +15,8 @@
 mod cni;
 #[path = "pod_network/node.rs"]
 mod node;
+#[path = "pod_network/trouble.rs"]
+mod trouble;
 
 use cave_net::pod_network::{
     AttachmentState, NetworkError, NodeNetwork, NodeNetworkConfig, Pod, PortMapping, PortProtocol,
