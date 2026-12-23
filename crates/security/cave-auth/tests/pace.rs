@@ -137,11 +137,10 @@ async fn the_right_password_gets_in_beside_many_wrong_ones() {
             let pace = pace.clone();
             others.spawn(async move {
                 loop {
-                    if let Ok(one) = pace.begin(address(&from)).await {
-                        // Someone looks at the password.
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                        drop(one);
-                    }
+                    // Someone looks at the password.
+                    let one = pace.begin(address(&from)).await;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    drop(one);
                 }
             });
         }

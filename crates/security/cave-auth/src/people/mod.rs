@@ -134,9 +134,10 @@ impl People {
     pub async fn open(folder: &Path) -> Result<(Self, Option<PathBuf>), PeopleError> {
         let folder = folder.to_owned();
         let keeper = Arc::new(apart(move || Keeper::in_folder(&folder)).await?);
+        let passwords = Passwords::new(keeper.clone(), Cost::default());
         let people = Self {
-            passwords: Passwords::new(keeper.clone(), Cost::default()),
-            maker: Maker::default(),
+            maker: Maker::beside(&passwords),
+            passwords,
             keeper,
         };
         let made = match people.keeper.is_there()? {
@@ -495,17 +496,16 @@ struct Maker {
     made: Arc<Made>,
 }
 
-impl Default for Maker {
-    fn default() -> Self {
+impl Maker {
+    /// One that shares the places of `passwords`.
+    fn beside(passwords: &Passwords) -> Self {
         let made = Arc::new(Made::default());
         Self {
-            passwords: Passwords::new(made.clone(), Cost::default()),
+            passwords: passwords.with_records(made.clone()),
             made,
         }
     }
-}
 
-impl Maker {
     async fn record(&self, password: &str) -> Result<String, PeopleError> {
         let id = Uuid::new_v4();
         let made = self.passwords.set(REALM, id, password).await;

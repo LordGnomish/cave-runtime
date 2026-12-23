@@ -7,11 +7,10 @@
 //! wait a little. Nobody is ever locked out, and no name is counted: whoever
 //! knows the name of somebody could keep them out with it.
 //!
-//! So that waiting costs the server nothing, only so many can wait at once.
-//! Whoever comes then hears it at once ([`TooMany`]) and tries again.
-//!
-//! The address is the one the connection is from. Behind a proxy that is the
-//! proxy for everybody.
+//! Whoever waits takes no place from anybody at another address: what counts
+//! for all together is only how many passwords are looked at. So the right one
+//! gets in after the wait, also while many others try. Where there are too many
+//! all the same, the next one hears it ([`TooMany`]) and tries again.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
@@ -32,8 +31,9 @@ const FORGET: Duration = Duration::from_secs(60);
 const OF_ALL: [(u32, Duration); 2] = [(200, Duration::from_secs(2)), (100, Duration::from_secs(1))];
 const FORGET_OF_ALL: Duration = Duration::from_secs(1);
 
-/// How many tries of one address, and of all, can be here at once.
-const AT_ONCE: usize = 32;
+/// How many tries of one address can be here at once, with those that wait.
+const AT_ONCE: usize = 256;
+/// How many passwords of all together are looked at, or are next.
 const ALL_AT_ONCE: usize = 512;
 /// How many addresses are kept.
 const ADDRESSES: usize = 10_000;
@@ -99,7 +99,8 @@ struct Address {
 struct State {
     addresses: HashMap<Option<IpAddr>, Address>,
     wrong: Wrong,
-    here: usize,
+    /// How many have waited, and their password is looked at.
+    looked_at: usize,
 }
 
 /// Counts the tries. A copy counts together with the one it is of.
@@ -111,7 +112,7 @@ impl Default for Pace {
         Self(Arc::new(Mutex::new(State {
             addresses: HashMap::new(),
             wrong: Wrong::none(),
-            here: 0,
+            looked_at: 0,
         })))
     }
 }
@@ -120,11 +121,12 @@ impl Pace {
     /// Comes back when somebody at the address `from` may try. The tries of
     /// those whose address nobody knows count together.
     pub async fn begin(&self, from: Option<IpAddr>) -> Result<Try, TooMany> {
-        let (place, wait) = self.come(from.map(network))?;
+        let (mut place, wait) = self.come(from.map(network))?;
         // Whoever goes away here gives the place back, and has tried nothing.
         if !wait.is_zero() {
             tokio::time::sleep(wait).await;
         }
+        place.next()?;
         Ok(Try {
             place,
             right: false,
@@ -139,7 +141,7 @@ impl Pace {
     fn come(&self, from: Option<IpAddr>) -> Result<(Place, Duration), TooMany> {
         let mut state = self.state();
         let here = state.addresses.get(&from).map_or(0, |a| a.here);
-        if here >= AT_ONCE || state.here >= ALL_AT_ONCE {
+        if here >= AT_ONCE {
             return Err(TooMany);
         }
         if !state.addresses.contains_key(&from) {
@@ -151,13 +153,13 @@ impl Pace {
         });
         address.here += 1;
         let of_address = wait_after(address.wrong.now(FORGET));
-        state.here += 1;
         let wrong = state.wrong.now(FORGET_OF_ALL);
         let of_all = OF_ALL.iter().find(|(from, _)| wrong >= *from);
         let of_all = of_all.map_or(Duration::ZERO, |(_, wait)| *wait);
         let place = Place {
             pace: self.clone(),
             from,
+            is_looked_at: false,
         };
         Ok((place, of_address.max(of_all)))
     }
@@ -194,12 +196,26 @@ impl State {
 struct Place {
     pace: Pace,
     from: Option<IpAddr>,
+    is_looked_at: bool,
+}
+
+impl Place {
+    /// After the wait.
+    fn next(&mut self) -> Result<(), TooMany> {
+        let mut state = self.pace.state();
+        if state.looked_at >= ALL_AT_ONCE {
+            return Err(TooMany);
+        }
+        state.looked_at += 1;
+        self.is_looked_at = true;
+        Ok(())
+    }
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
         let mut state = self.pace.state();
-        state.here -= 1;
+        state.looked_at -= usize::from(self.is_looked_at);
         if let Some(address) = state.addresses.get_mut(&self.from) {
             address.here -= 1;
         }

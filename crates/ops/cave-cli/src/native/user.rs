@@ -97,7 +97,7 @@ pub async fn dispatch(client: &ApiClient, cmd: UserCmd) -> Result<()> {
                 "tenant": tenant,
                 "password": password,
             });
-            client.post(USERS, person).await
+            client.post_secret(USERS, person).await
         }
         UserCmd::Passwd {
             name,
@@ -106,7 +106,7 @@ pub async fn dispatch(client: &ApiClient, cmd: UserCmd) -> Result<()> {
         } => {
             let [present, new] = passwords(client, from, ["Present password", "New password"])?;
             let change = json!({ "name": name, "present": present, "new": new });
-            client.post("/api/auth/password", change).await
+            client.post_secret("/api/auth/password", change).await
         }
         UserCmd::Passwd {
             name,
@@ -115,7 +115,9 @@ pub async fn dispatch(client: &ApiClient, cmd: UserCmd) -> Result<()> {
         } => {
             let path = path(&name, "/password")?;
             let [password] = passwords(client, from, ["New password"])?;
-            client.post(&path, json!({ "password": password })).await
+            client
+                .post_secret(&path, json!({ "password": password }))
+                .await
         }
         UserCmd::Roles {
             name,

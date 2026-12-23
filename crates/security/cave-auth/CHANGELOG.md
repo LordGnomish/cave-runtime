@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `passwords` uses half of the processors at most, and
+  `Passwords::with_records` shares them with other records.
 - `pace` makes later tries of a password wait longer, by the address and for
   everybody together, up to some seconds, and locks nobody out.
 - `people` keeps the people who use the server in the data folder: name, address

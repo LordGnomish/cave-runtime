@@ -93,8 +93,7 @@ pub enum PasswordError {
 pub struct Passwords {
     records: Arc<dyn PasswordRecords>,
     cost: Cost,
-    /// One place for each processor. More at once would take memory and be no
-    /// faster.
+    /// One place for every second processor: the server has other work, too.
     places: Arc<Semaphore>,
 }
 
@@ -107,10 +106,19 @@ impl Default for Passwords {
 impl Passwords {
     pub fn new(records: Arc<dyn PasswordRecords>, cost: Cost) -> Self {
         let places = std::thread::available_parallelism().map_or(1, usize::from);
+        let places = (places / 2).max(1);
         Self {
             records,
             cost,
             places: Arc::new(Semaphore::new(places)),
+        }
+    }
+
+    /// The same for other records. Both together have the places of one.
+    pub fn with_records(&self, records: Arc<dyn PasswordRecords>) -> Self {
+        Self {
+            records,
+            ..self.clone()
         }
     }
 

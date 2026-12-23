@@ -423,6 +423,15 @@ impl ApiClient {
         serde_json::from_str(&self.accepted(resp).await?).context("The answer is not JSON")
     }
 
+    /// Posts `body`, which has a password in it, to the server that was named
+    /// and to no other one, also if that says that another one leads.
+    pub async fn post_secret(&self, path: &str, body: Value) -> Result<()> {
+        let url = format!("{}{path}", self.base_url);
+        let sent = self.request(Method::POST, &url).json(&body).send().await;
+        let resp = sent.with_context(|| format!("Failed to connect to {}", shown(&url)))?;
+        self.finish(resp).await
+    }
+
     /// Prints an answer, or `table` where the output is a table.
     pub fn show(&self, answer: &Value, table: &Value) {
         match self.format {

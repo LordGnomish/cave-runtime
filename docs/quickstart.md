@@ -169,6 +169,7 @@ Nothing has to be set. This is what a start looks at:
 | `CAVE_DEV_MODE` | | off |
 | `CAVE_ALLOWED_ORIGINS` | | only the pages of the server itself, by IP address or `localhost` |
 | `CAVE_WEBHOOK_SECRET` | | a webhook needs a token |
+| `CAVE_TRUSTED_PROXIES` | | the address of a request is the one its connection is from |
 | `RUST_LOG` | | `cave_runtime=info,tower_http=info` |
 
 The data folder belongs to the user the server runs as, or to root, and is on
@@ -213,6 +214,10 @@ every path.
 
 Whoever opens the portal by a name, `https://portal.example.com` for example,
 names that in `CAVE_ALLOWED_ORIGINS`; without it the browser cannot sign in.
+With a proxy in front of the server, `CAVE_TRUSTED_PROXIES` has its address,
+`192.0.2.1` or `192.0.2.0/24`. Then the server reads from `X-Forwarded-For` who
+asks. Without that everybody is at the address of the proxy, and waits when one
+of them has typed wrong passwords.
 
 The server is a registry for images too. Sign in with the name and the password
 of a person: with the role `developer` to push, with `viewer` to pull. It lasts

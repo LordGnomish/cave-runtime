@@ -14,7 +14,6 @@ mod api;
 mod pages;
 
 use crate::front_door::Allowed;
-use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, StatusCode, Uri, header, request::Parts};
 use axum::response::{IntoResponse, Json, Response};
 use axum::{Extension, Router, extract::FromRequestParts};
@@ -23,7 +22,7 @@ use cave_auth::people::{Gate, Kind, People, PeopleError, SignedIn};
 use cave_auth::signing_key::SigningKey;
 use serde_json::json;
 use std::convert::Infallible;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,7 +45,8 @@ pub enum Refused {
     Failed,
 }
 
-/// The address of whoever asks, if it is known.
+/// The address of whoever asks, if it is known. The front door puts it into the
+/// request.
 #[derive(Clone, Copy)]
 pub struct Address(pub Option<IpAddr>);
 
@@ -54,10 +54,8 @@ impl<S: Send + Sync> FromRequestParts<S> for Address {
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
-        let info = parts.extensions.get::<ConnectInfo<SocketAddr>>();
-        Ok(Self(
-            info.map(|ConnectInfo(address)| address.ip().to_canonical()),
-        ))
+        let address = parts.extensions.get::<Self>();
+        Ok(address.copied().unwrap_or(Self(None)))
     }
 }
 

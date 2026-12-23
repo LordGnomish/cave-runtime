@@ -26,7 +26,9 @@ the runtime hits `v1.0`.
     session as well, for twelve hours, and ends with the others.
   - After three wrong tries the next ones from the same address wait, up to
     eight seconds, and after a hundred from everywhere all of them, up to two.
-    The address of somebody behind a proxy is not read yet.
+    `CAVE_TRUSTED_PROXIES` names the proxies in front of the server,
+    addresses or networks with commas between them: for a request from one of
+    them the address is the one it has added to `X-Forwarded-For`.
   - Every server has people and sessions of its own, also in a cluster: whoever
     signs in at one is not signed in at the others. Servers that share a data
     folder share them.

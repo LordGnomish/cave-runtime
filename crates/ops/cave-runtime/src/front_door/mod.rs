@@ -6,6 +6,7 @@
 //! - [`table`] says who may use which route, and this asks it.
 //! - [`origin`] looks at which page a request is from, and says to the browser
 //!   what a page of the server may do.
+//! - [`proxies`] says from which address a request is.
 //! - [`registry`] is the way in for `docker` and the like.
 //!
 //! A request to the store (`/s3`) can be signed for the store instead of having
@@ -16,6 +17,7 @@
 //! session.
 
 mod origin;
+mod proxies;
 mod registry;
 mod table;
 
@@ -26,10 +28,10 @@ mod tests;
 
 pub use origin::{Allowed, host};
 
-use crate::sign_in::SignIn;
+use crate::sign_in::{Address, SignIn};
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{MatchedPath, Request, State};
+use axum::extract::{ConnectInfo, MatchedPath, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Redirect, Response};
@@ -40,11 +42,14 @@ use cave_auth::signing_key::SigningKey;
 use cave_auth::webhook_signature;
 use cave_store::s3::Admitted;
 use cave_store::s3::access::is_signed;
+use proxies::Proxies;
 use serde_json::json;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 /// Where the settings are from.
 const ALLOWED_ORIGINS: &str = "CAVE_ALLOWED_ORIGINS";
+const TRUSTED_PROXIES: &str = "CAVE_TRUSTED_PROXIES";
 const WEBHOOK_SECRET: &str = "CAVE_WEBHOOK_SECRET";
 
 /// The webhooks a program elsewhere sends, which signs them if it can.
@@ -58,6 +63,7 @@ const TENANT: &str = "x-scope-orgid";
 /// What the front door has to know.
 pub struct Settings {
     sign_in: Arc<SignIn>,
+    proxies: Proxies,
     webhook_secret: String,
 }
 
@@ -65,7 +71,11 @@ impl Settings {
     /// The settings in the environment of the program.
     pub fn from_environment(key: SigningKey, people: Option<People>) -> anyhow::Result<Self> {
         let of = |name| std::env::var(name).unwrap_or_default();
-        Self::new(key, people, &of(ALLOWED_ORIGINS), of(WEBHOOK_SECRET))
+        let settings = Self::new(key, people, &of(ALLOWED_ORIGINS), of(WEBHOOK_SECRET))?;
+        Ok(Self {
+            proxies: Proxies::read(&of(TRUSTED_PROXIES))?,
+            ..settings
+        })
     }
 
     fn new(
@@ -77,6 +87,7 @@ impl Settings {
         let origins = Allowed::read(origins)?;
         Ok(Self {
             sign_in: Arc::new(SignIn::new(key, people, origins)),
+            proxies: Proxies::default(),
             webhook_secret,
         })
     }
@@ -108,7 +119,11 @@ pub fn before(modules: Router, settings: Settings) -> Router {
 }
 
 /// Lets a request through if whoever sends it may use the route.
-async fn who(State(settings): State<Arc<Settings>>, request: Request, next: Next) -> Response {
+async fn who(State(settings): State<Arc<Settings>>, mut request: Request, next: Next) -> Response {
+    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
+    let peer = peer.map(|ConnectInfo(address)| address.ip());
+    let address = peer.map(|peer| settings.proxies.who_asks(peer, request.headers()));
+    request.extensions_mut().insert(Address(address));
     let route = request.extensions().get::<MatchedPath>().cloned();
     let mut response = let_in(&settings, route.as_ref(), request, next).await;
     // Where there is no route, the answer is the page that says so.
