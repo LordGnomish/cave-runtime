@@ -474,6 +474,8 @@ async fn everything_can_go_through_the_tunnel(node: &Node, family: Family) {
 
 async fn a_lot_of_data_fits_through_the_tunnel(node: &Node, family: Family) {
     let site = Site::new(node, "when needed");
+    // The way is measured, not how long it takes to find it.
+    site.all_reach_each_other(family);
     // What does not fit is told to the pod; it is not cut to pieces outside.
     let device = site.nodes[0].ip("-o link show dev cave0x");
     assert!(device.contains("mtu 1450"), "{device}");
