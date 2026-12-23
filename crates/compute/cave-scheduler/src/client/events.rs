@@ -55,7 +55,7 @@ pub fn reference<K>(o: &K) -> ObjectReference
 where
     K: Object + k8s_openapi::Resource,
 {
-    let m = o.meta();
+    let m = o.md();
     ObjectReference {
         api_version: Some(K::API_VERSION.into()),
         kind: Some(K::KIND.into()),

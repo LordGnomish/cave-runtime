@@ -28,6 +28,9 @@ pub mod types;
 /// loop with bounded queue, configurable backoff, and cancellation support.
 pub mod runtime;
 
+/// The controllers as they run against an apiserver.
+pub mod run;
+
 pub mod cronjob;
 pub mod daemonset;
 pub mod deployment;

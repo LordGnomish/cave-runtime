@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! The controllers as they run: each watches the objects it is responsible
+//! for and writes what is missing.
+//!
+//! All of them share one local copy of every resource ([`Ctx`]). The answers
+//! to their own writes go into that copy at once, so a controller never acts
+//! on a state from before its last write; that does the job of the
+//! expectations of upstream. The types are those of `k8s-openapi`, the rules
+//! those of kube-controller-manager 1.36.
+
+//~mod accounts;
+mod common;
+//~mod cronjob;
+//~mod daemonset;
+mod deployment;
+//~mod disruption;
+//~mod endpoints;
+mod gc;
+//~mod history;
+//~mod job;
+//~mod namespace;
+//~mod node_lifecycle;
+//~mod quota;
+mod replicaset;
+//~pub mod schedule;
+//~mod statefulset;
+
+use cave_scheduler::client::events::{EventApi, Recorder};
+use cave_scheduler::client::gate::{WriteGate, gated};
+use cave_scheduler::client::informer::{Object, Store};
+use cave_scheduler::client::leader::{LeaderConfig, LeaderElector, identity};
+use futures::future::BoxFuture;
+use k8s_openapi::api::apps::v1::{
+    ControllerRevision, DaemonSet, Deployment, ReplicaSet, StatefulSet,
+};
+use k8s_openapi::api::batch::v1::{CronJob, Job};
+use k8s_openapi::api::coordination::v1::Lease;
+use k8s_openapi::api::core::v1::{
+    ConfigMap, Namespace, Node, PersistentVolumeClaim, Pod, ResourceQuota, Service, ServiceAccount,
+};
+use k8s_openapi::api::discovery::v1::EndpointSlice;
+use k8s_openapi::api::policy::v1::PodDisruptionBudget;
+use kube::api::ListParams;
+use kube::{Api, Client};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+pub use cave_scheduler::run::RunError;
+
+/// How the controllers run.
+#[derive(Clone, Debug)]
+pub struct ControllerManagerConfig {
+    /// The lease it holds while it works. `None`: it is the only one.
+    pub leader: Option<LeaderConfig>,
+    /// The certificate of the apiserver for pods, in PEM. It is put into the
+    /// ConfigMap `kube-root-ca.crt` of every namespace.
+    pub root_ca: Option<String>,
+    /// How often the nodes are looked at, how long one may be silent, and how
+    /// long a new one may take until it says something.
+    pub node_period: Duration,
+    pub node_grace: Duration,
+    pub node_startup_grace: Duration,
+    /// Nodes per second from which the pods are sent away, and the same for a
+    /// zone in which most nodes are silent.
+    pub eviction_rate: f64,
+    pub slow_eviction_rate: f64,
+    /// The first pause of a Job after a pod failed, and the longest.
+    pub job_backoff: Duration,
+    pub job_backoff_limit: Duration,
+    /// Pods that have ended and that nobody controls: from this number on the
+    /// oldest are deleted.
+    pub ended_pods: usize,
+    /// How long a pod on a node that does not exist stays.
+    pub lost_node_grace: Duration,
+    /// How often the resources of the server are looked up, and how often the
+    /// quotas are counted anew.
+    pub discovery_period: Duration,
+    pub quota_period: Duration,
+}
+
+impl Default for ControllerManagerConfig {
+    fn default() -> Self {
+        let s = Duration::from_secs;
+        ControllerManagerConfig {
+            leader: Some(LeaderConfig::named("kube-controller-manager")),
+            root_ca: None,
+            node_period: s(5),
+            node_grace: s(50),
+            node_startup_grace: s(60),
+            eviction_rate: 0.1,
+            slow_eviction_rate: 0.01,
+            job_backoff: s(10),
+            job_backoff_limit: s(600),
+            ended_pods: 12_500,
+            lost_node_grace: s(40),
+            discovery_period: s(30),
+            quota_period: s(300),
+        }
+    }
+}
+
+macro_rules! stores {
+    ($($field:ident: $kind:ty),* $(,)?) => {
+        /// The local copies, one for each resource.
+        #[derive(Default)]
+        struct Stores { $($field: Arc<Store<$kind>>),* }
+
+        impl Stores {
+            fn follow(&self, client: &Client, stop: &CancellationToken) {
+                $(
+                    let mut lp = ListParams::default();
+                    if stringify!($field) == "root_cas" {
+                        lp = lp.fields(&format!("metadata.name={}", /*~*/"kube-root-ca.crt"));
+                    }
+                    self.$field.clone().spawn(Api::<$kind>::all(client.clone()), lp, stop.clone());
+                )*
+            }
+
+            async fn synced(&self) { $(self.$field.synced().await;)* }
+        }
+    };
+}
+
+stores! {
+    pods: Pod,
+    nodes: Node,
+    namespaces: Namespace,
+    services: Service,
+    service_accounts: ServiceAccount,
+    root_cas: ConfigMap,
+    claims: PersistentVolumeClaim,
+    quotas: ResourceQuota,
+    replica_sets: ReplicaSet,
+    deployments: Deployment,
+    stateful_sets: StatefulSet,
+    daemon_sets: DaemonSet,
+    revisions: ControllerRevision,
+    jobs: Job,
+    cron_jobs: CronJob,
+    slices: EndpointSlice,
+    budgets: PodDisruptionBudget,
+    leases: Lease,
+}
+
+/// What every controller has.
+struct Ctx {
+    client: Client,
+    config: ControllerManagerConfig,
+    events: Recorder,
+    s: Stores,
+    /// Every resource that can be deleted, only with the metadata.
+    all: gc::Resources,
+    stop: CancellationToken,
+}
+
+type Work = BoxFuture<'static, ()>;
+
+/// Runs the controllers until `stop`, or until the lease is lost. Then nothing
+/// is written any more, and the caller may call it again.
+pub async fn run(
+    client: Client,
+    config: ControllerManagerConfig,
+    stop: CancellationToken,
+) -> Result<(), RunError> {
+    let elector = config
+        .leader
+        .clone()
+        .map(|l| LeaderElector::new(client.clone(), l));
+    let gate = match &elector {
+        Some(e) => match e.acquire(&stop).await {
+            Some(g) => g,
+            None => return Ok(()),
+        },
+        None => WriteGate::open(),
+    };
+    let end = stop.child_token();
+    // A caller that drops this future ends everything that belongs to it.
+    let _guard = end.clone().drop_guard();
+    let _closed = CloseOnDrop(gate.clone());
+    let client = gated(client, gate.clone());
+    let ctx = Arc::new(Ctx {
+        events: Recorder::start(
+            client.clone(),
+            EventApi::Core,
+            "kube-controller-manager",
+            identity(),
+            end.clone(),
+        ),
+        client: client.clone(),
+        config,
+        s: Stores::default(),
+        all: gc::Resources::default(),
+        stop: end.clone(),
+    });
+
+    // Each registers what it wants to know before anything is read.
+    let work: Vec<Work> = vec![
+        gc::start(&ctx),
+        replicaset::start(&ctx),
+        deployment::start(&ctx),
+        //~job::start(&ctx),
+        //~job::start_ttl(&ctx),
+        //~endpoints::start(&ctx),
+        //~namespace::start(&ctx),
+        //~daemonset::start(&ctx),
+        //~statefulset::start(&ctx),
+        //~cronjob::start(&ctx),
+        //~node_lifecycle::start(&ctx),
+        //~node_lifecycle::start_eviction(&ctx),
+        //~node_lifecycle::start_pod_gc(&ctx),
+        //~accounts::start(&ctx),
+        //~disruption::start(&ctx),
+        //~quota::start(&ctx),
+    ];
+    ctx.s.follow(&client, &end);
+    let ended = async {
+        tokio::select! {
+            _ = end.cancelled() => {}
+            _ = gate.lost() => {}
+        }
+    };
+    tokio::pin!(ended);
+    let mut set = tokio::task::JoinSet::new();
+    let ready = tokio::select! {
+        _ = &mut ended => false,
+        _ = ctx.s.synced() => true,
+    };
+    if ready {
+        tracing::info!("the controllers start");
+        for w in work {
+            set.spawn(w);
+        }
+        ended.await;
+    }
+    let lost = !gate.may_write() && !stop.is_cancelled();
+    end.cancel();
+    set.shutdown().await;
+    if let Some(e) = elector {
+        e.release(&gate).await;
+    }
+    if lost {
+        Err(RunError::LeaseLost)
+    } else {
+        Ok(())
+    }
+}
+
+struct CloseOnDrop(WriteGate);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// The key of an object, as the queues hold it.
+fn key<K: Object>(o: &K) -> String {
+    o.key()
+}

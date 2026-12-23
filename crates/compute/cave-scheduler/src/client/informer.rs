@@ -26,15 +26,15 @@ use tokio_util::sync::CancellationToken;
 
 /// An object with metadata.
 pub trait Object: Clone + Debug + Send + Sync + 'static {
-    fn meta(&self) -> &ObjectMeta;
+    fn md(&self) -> &ObjectMeta;
 
     /// `namespace/name`, or the name alone.
     fn key(&self) -> String {
-        key_of(self.meta())
+        key_of(self.md())
     }
 
     fn uid(&self) -> &str {
-        self.meta().uid.as_deref().unwrap_or("")
+        self.md().uid.as_deref().unwrap_or("")
     }
 
     /// More keys under which [`Store::by`] finds the object.
@@ -59,7 +59,7 @@ pub fn split_key(key: &str) -> (&str, &str) {
 macro_rules! objects {
     ($($t:ty),* $(,)?) => {$(
         impl Object for $t {
-            fn meta(&self) -> &ObjectMeta { &self.metadata }
+            fn md(&self) -> &ObjectMeta { &self.metadata }
         }
     )*};
 }
@@ -96,7 +96,7 @@ objects!(
 );
 
 impl Object for core::Pod {
-    fn meta(&self) -> &ObjectMeta {
+    fn md(&self) -> &ObjectMeta {
         &self.metadata
     }
 
@@ -109,7 +109,7 @@ impl Object for core::Pod {
 }
 
 impl<K: Clone + Debug + Send + Sync + 'static> Object for PartialObjectMeta<K> {
-    fn meta(&self) -> &ObjectMeta {
+    fn md(&self) -> &ObjectMeta {
         &self.metadata
     }
 }
@@ -294,7 +294,7 @@ impl<K: Object> Store<K> {
         let _order = self.order.lock().unwrap_or_else(|e| e.into_inner());
         let deltas = {
             let mut g = self.write();
-            g.seen = g.seen.max(version(obj.meta()));
+            g.seen = g.seen.max(version(obj.md()));
             g.put(obj)
         };
         self.tell(deltas);
@@ -310,7 +310,7 @@ impl<K: Object> Store<K> {
     /// The answer to a deletion by this program: an object that still waits
     /// for its finalizers or its grace period stays, any other is gone.
     pub fn removed(&self, obj: K) {
-        let m = obj.meta();
+        let m = obj.md();
         let waits = m.finalizers.as_ref().is_some_and(|f| !f.is_empty())
             || m.deletion_grace_period_seconds.unwrap_or(0) > 0;
         if waits {
@@ -340,7 +340,7 @@ impl<K: Object> Store<K> {
     pub fn delete(&self, obj: K) {
         {
             let mut g = self.write();
-            g.seen = g.seen.max(version(obj.meta()));
+            g.seen = g.seen.max(version(obj.md()));
         }
         self.drop_uid(&obj.key(), obj.uid());
     }
@@ -358,7 +358,7 @@ impl<K: Object> Store<K> {
             let old: Vec<String> = g
                 .objects
                 .iter()
-                .filter(|(k, o)| !keep.contains(*k) && (back || version(o.meta()) <= at || at == 0))
+                .filter(|(k, o)| !keep.contains(*k) && (back || version(o.md()) <= at || at == 0))
                 .map(|(k, _)| k.clone())
                 .collect();
             let mut deltas = Vec::new();
@@ -391,7 +391,7 @@ impl<K: Object> Store<K> {
 
 impl<K: Object> Inner<K> {
     fn keys_of(o: &K) -> Vec<String> {
-        let m = o.meta();
+        let m = o.md();
         let mut keys = o.index();
         if let Some(uid) = &m.uid {
             keys.push(uid_index(uid));
@@ -452,7 +452,7 @@ impl<K: Object> Inner<K> {
                 vec![Delta::Added(new)]
             }
             Some(old) => {
-                let (a, b) = (version(old.meta()), version(new.meta()));
+                let (a, b) = (version(old.md()), version(new.md()));
                 if b != 0 && b <= a {
                     return vec![];
                 }
@@ -601,7 +601,7 @@ impl<K: Object> Store<K> {
                 pause.reset();
                 let version = match &ev {
                     WatchEvent::Added(o) | WatchEvent::Modified(o) | WatchEvent::Deleted(o) => {
-                        o.meta().resource_version.clone()
+                        o.md().resource_version.clone()
                     }
                     WatchEvent::Bookmark(b) => Some(b.metadata.resource_version.clone()),
                     WatchEvent::Error(e) => {
