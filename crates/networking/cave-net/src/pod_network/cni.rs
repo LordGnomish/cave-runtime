@@ -400,3 +400,80 @@ pub(crate) fn addresses(result: &Value, interface: &str) -> (Vec<IpNet>, Vec<IpA
             .collect(),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(result: Value) -> (Vec<String>, Vec<String>) {
+        let (addresses, gateways) = addresses(&result, "eth0");
+        (
+            addresses.iter().map(|a| a.to_string()).collect(),
+            gateways.iter().map(|g| g.to_string()).collect(),
+        )
+    }
+
+    #[test]
+    fn addresses_are_read_from_answers_of_every_version() {
+        let (addresses, gateways) = found(json!({
+            "cniVersion": "0.2.0",
+            "ip4": {"ip": "10.1.0.5/16", "gateway": "10.1.0.1"},
+            "ip6": {"ip": "2001:db8::5/64"},
+        }));
+        assert_eq!(addresses, ["10.1.0.5/16", "2001:db8::5/64"]);
+        assert_eq!(gateways, ["10.1.0.1"]);
+
+        // Without a number the address is that of the pod.
+        let (addresses, _) = found(json!({"ips": [{"address": "10.1.0.5/16"}]}));
+        assert_eq!(addresses, ["10.1.0.5/16"]);
+
+        let (addresses, _) = found(json!({
+            "interfaces": [{"name": "eth0"}, {"name": "eth0", "sandbox": "/run/netns/a"}],
+            "ips": [
+                {"interface": 0, "address": "10.1.0.1/16"},
+                {"interface": 1, "address": "10.1.0.5/16"},
+                {"interface": 7, "address": "10.1.0.9/16"},
+            ],
+        }));
+        assert_eq!(addresses, ["10.1.0.5/16"]);
+        assert!(found(json!({})).0.is_empty());
+    }
+
+    #[test]
+    fn the_latest_version_both_sides_know_is_used() {
+        let choose = |config: Value| choose_version(config.as_object().unwrap());
+        assert_eq!(choose(json!({})).unwrap(), "0.1.0");
+        assert_eq!(choose(json!({"cniVersion": "0.3.1"})).unwrap(), "0.3.1");
+        let several = json!({"cniVersion": "0.4.0", "cniVersions": ["1.0.0", "7.0.0", "0.4.0"]});
+        assert_eq!(choose(several).unwrap(), "1.0.0");
+        assert!(choose(json!({"cniVersion": "7.0.0"})).is_err());
+    }
+
+    #[test]
+    fn plugins_in_the_folder_of_the_network_come_after_those_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let more = dir.path().join("net");
+        std::fs::create_dir(&more).unwrap();
+        std::fs::write(more.join("10-b.conf"), r#"{"type":"b"}"#).unwrap();
+        for (only_inlined, expected) in [(false, vec!["a", "b"]), (true, vec!["a"])] {
+            let list = json!({
+                "cniVersion": "1.1.0", "name": "net",
+                "loadOnlyInlinedPlugins": only_inlined, "plugins": [{"type": "a"}],
+            });
+            std::fs::write(dir.path().join("1.conflist"), list.to_string()).unwrap();
+            let network = find_network(dir.path()).unwrap().network.unwrap();
+            let kinds: Vec<&str> = network.plugins.iter().map(kind).collect();
+            assert_eq!(kinds, expected);
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_plugin_are_passed_on() {
+        assert_eq!(
+            reason(r#"{"code":7,"msg":"no"}"#, "x").unwrap(),
+            "no, code 7"
+        );
+        assert_eq!(reason("", "one\ntwo\n").unwrap(), "one; two");
+        assert_eq!(reason("", ""), None);
+    }
+}

@@ -8,8 +8,9 @@
 //! - Network policy enforcement (default-deny, allow rules)
 //! - Flow recording (Hubble-style observability)
 //!
-//! On Linux kernel 7.0+: uses eBPF programs for kernel-level enforcement.
-//! On other platforms: userspace simulation for development.
+//! These parts are models in memory: they reach no kernel, and the addresses
+//! they give out are on no interface. What does reach the kernel is
+//! [`pod_network`]: it gives the pods of a node real interfaces.
 
 pub mod dataplane;
 pub mod models;

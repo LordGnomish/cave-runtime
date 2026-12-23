@@ -331,3 +331,24 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn only_plain_names_and_usable_ports_are_taken() {
+    assert!(pod("a").check().is_ok());
+    for id in ["", "-a", "a b", "a\nlink del eth0", "a/b", "ä"] {
+        assert!(pod(id).check().is_err(), "{id:?}");
+    }
+    let with = |ports: Vec<PortMapping>| {
+        let mut pod = pod("a");
+        pod.ports = ports;
+        pod.check()
+    };
+    let tcp = port(80, PortProtocol::Tcp);
+    assert!(with(vec![tcp.clone(), port(80, PortProtocol::Udp)]).is_ok());
+    assert!(with(vec![tcp.clone(), tcp.clone()]).is_err());
+    assert!(with(vec![port(0, PortProtocol::Tcp)]).is_err());
+    let mut loopback = tcp;
+    loopback.host_ip = Some(ip("127.0.0.1"));
+    let error = with(vec![loopback]).unwrap_err();
+    assert!(error.to_string().contains("loopback"), "{error}");
+}

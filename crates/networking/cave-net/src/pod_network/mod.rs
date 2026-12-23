@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! The network of the pods of one node.
+//!
+//! [`NodeNetwork::attach`] gives a network namespace, which the container
+//! runtime has made, an address of the pod range of the node, a wire to the
+//! bridge `cave0`, a default route and its ports of the node.
+//! [`NodeNetwork::detach`] takes all of it away again. Where an operator has
+//! configured CNI plugins, these do the work in place of the bridge.
+//!
+//! No unsafe code and no C library: `ip`, `bridge` and `nft` are run as
+//! programs of their own. `docs/pod-network.md` has the whole picture.
 
 #![forbid(unsafe_code)]
 

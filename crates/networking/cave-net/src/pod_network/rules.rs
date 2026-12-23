@@ -248,3 +248,97 @@ fn family(ipv4: bool) -> &'static str {
         "ip6"
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::types::{Pod, PortMapping, PortProtocol, Provider};
+    use super::*;
+
+    fn attachment(addresses: &[&str], ports: Vec<PortMapping>) -> Attachment {
+        let mut pod = Pod::new("a", "default", "a", "uid");
+        pod.ports = ports;
+        Attachment {
+            pod,
+            netns: "/run/netns/a".into(),
+            interface: "eth0".into(),
+            addresses: addresses.iter().map(|a| a.parse().unwrap()).collect(),
+            gateways: Vec::new(),
+            provider: Provider::Bridge,
+            state: AttachmentState::Attached,
+        }
+    }
+
+    fn load_with(no_masquerade_to: &[IpNet], attachments: &[Attachment]) -> String {
+        let ranges = ["10.77.0.0/24", "fd77::/64"].map(|r| Range::new(r.parse().unwrap()).unwrap());
+        let settings = RuleSettings {
+            bridge: "cave0",
+            ranges: &ranges,
+            masquerade: true,
+            no_masquerade_to,
+        };
+        load(&settings, attachments)
+    }
+
+    #[test]
+    fn names_and_hardware_addresses_come_from_the_address() {
+        let both = attachment(&["10.77.0.2/24", "fd77::3/64"], Vec::new());
+        assert_eq!(port_name("cave0", &both), "cave0p0a4d0002");
+        assert_eq!(hardware_address(&both.pod_ips()), "0a:58:0a:4d:00:02");
+        assert_eq!(
+            link_local(&both.pod_ips()).to_string(),
+            "fe80::858:aff:fe4d:2"
+        );
+        let ipv6 = attachment(&["fd77::1:3/64"], Vec::new());
+        assert_eq!(port_name("cave0", &ipv6), "cave0p00010003");
+        assert_eq!(hardware_address(&ipv6.pod_ips()), "0a:58:00:01:00:03");
+        assert!(is_port_name("cave0", "cave0p0a4d0002"));
+        for other in ["cave0", "cave0p", "cave0p0a4d000", "cave0p0a4d000g", "eth0"] {
+            assert!(!is_port_name("cave0", other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_port_leads_to_the_address_of_its_family() {
+        let port = |host_ip: Option<&str>| PortMapping {
+            host_ip: host_ip.map(|ip| ip.parse().unwrap()),
+            host_port: 8080,
+            container_port: 80,
+            protocol: PortProtocol::Tcp,
+        };
+        let ipv4 = "meta nfproto ipv4 tcp dport 8080 dnat ip to 10.77.0.2:80\n";
+        let ipv6 = "meta nfproto ipv6 tcp dport 8080 dnat ip6 to [fd77::2]:80\n";
+        for (host_ip, has_ipv4, has_ipv6) in [
+            (None, true, true),
+            (Some("0.0.0.0"), true, false),
+            (Some("::"), false, true),
+        ] {
+            let pod = attachment(&["10.77.0.2/24", "fd77::2/64"], vec![port(host_ip)]);
+            let text = load_with(&[], &[pod]);
+            assert_eq!(text.contains(ipv4), has_ipv4, "{host_ip:?}: {text}");
+            assert_eq!(text.contains(ipv6), has_ipv6, "{host_ip:?}: {text}");
+        }
+        let pod = attachment(&["10.77.0.2/24"], vec![port(Some("192.0.2.1"))]);
+        let text = load_with(&[], &[pod]);
+        assert!(
+            text.contains("ip daddr 192.0.2.1 tcp dport 8080 dnat ip to 10.77.0.2:80\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_pod_that_is_going_has_no_rules() {
+        let mut pod = attachment(&["10.77.0.2/24"], Vec::new());
+        assert!(load_with(&[], &[pod.clone()]).contains("10.77.0.2"));
+        pod.state = AttachmentState::Detaching;
+        assert!(!load_with(&[], &[pod]).contains("10.77.0.2"));
+    }
+
+    #[test]
+    fn networks_without_masquerade_come_before_the_rule_for_the_rest() {
+        let text = load_with(&["10.0.0.0/8".parse().unwrap()], &[]);
+        let exception = text.find("ip saddr 10.77.0.0/24 ip daddr 10.0.0.0/8 return");
+        let rest = text.find("ip saddr 10.77.0.0/24 ip daddr != 10.77.0.0/24");
+        assert!(exception.unwrap() < rest.unwrap(), "{text}");
+        assert!(!text.contains("ip6 daddr 10.0.0.0/8"));
+    }
+}

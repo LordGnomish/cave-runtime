@@ -190,6 +190,12 @@ async fn a_pod_does_not_see_the_traffic_of_others(node: &Node, family: Family) {
     ask(&a, b_ip, 80).unwrap();
     assert!(at_b.frames_with_port(80) > 0, "the listener works");
     assert_eq!(at_c.frames_with_port(80), 0);
+    // Nor what a still sends to b when b is gone.
+    let at_a = Sniffer::new(&a);
+    net.detach("b").await.unwrap();
+    assert!(ask(&a, b_ip, 80).is_err());
+    assert!(at_a.frames_with_port(80) > 0, "a did send");
+    assert_eq!(at_c.frames_with_port(80), 0);
 }
 
 async fn a_pod_sends_only_from_its_own_addresses(node: &Node, family: Family) {
@@ -211,7 +217,9 @@ async fn a_pod_sends_only_from_its_own_addresses(node: &Node, family: Family) {
         add.push("nodad");
     }
     run("ip", &add);
+    let at_b = Sniffer::new(&b);
     assert!(node::ask_from(&a, Some(extra.parse().unwrap()), b_ip, 80).is_err());
+    assert_eq!(at_b.frames_with_port(80), 0, "nothing of it arrives");
     let own = Some(of(family, &a_ips));
     node::ask_from(&a, own, b_ip, 80).unwrap();
 
@@ -510,6 +518,35 @@ async fn a_firewall_that_drops_forwarded_packets_is_named(node: &Node) {
     let warnings = net.warnings().await;
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("ip filter FORWARD"), "{warnings:?}");
+
+    // Without a rule it does what it says; with those of docs/pod-network.md
+    // everything works, also when bridged frames have to pass it.
+    let filtered = Path::new("/proc/sys/net/bridge/bridge-nf-call-iptables");
+    if filtered.exists() {
+        std::fs::write(filtered, "1").unwrap();
+    }
+    let (web, web_ips) = start(
+        node,
+        &net,
+        &pod_with_port("web", 8080, 80, PortProtocol::Tcp),
+    )
+    .await;
+    let (other, _) = start(node, &net, &pod("other")).await;
+    let _web = node::serve(&web, Family::V4, 80);
+    let _outside = node::serve(node.outside(), Family::V4, 80);
+    let from_outside = || ask(node.outside(), node.address(Family::V4), 8080);
+    let to_outside = || ask(&other, node.outside_address(Family::V4), 80);
+    assert!(from_outside().is_err());
+    assert!(to_outside().is_err());
+    assert_eq!(ask(&other, web_ips[0], 80).is_err(), filtered.exists());
+    node::nft(
+        "insert rule ip filter FORWARD iifname cave0 accept\n\
+         insert rule ip filter FORWARD oifname cave0 ct state established,related accept\n\
+         insert rule ip filter FORWARD oifname cave0 ct status dnat accept\n",
+    );
+    from_outside().unwrap();
+    to_outside().unwrap();
+    ask(&other, web_ips[0], 80).unwrap();
 }
 
 async fn a_range_that_the_node_already_uses_is_refused(node: &Node) {
@@ -626,7 +663,7 @@ async fn a_hundred_pods_come_and_go_at_the_same_time(node: &Node) {
     }
 
     let mut tasks = tokio::task::JoinSet::new();
-    for name in names.iter().cloned() {
+    for name in names.clone() {
         let net = net.clone();
         tasks.spawn(async move { net.detach(&name).await.unwrap() });
     }
