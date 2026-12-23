@@ -151,8 +151,7 @@ fn several_keys_in_one_request() {
     });
 }
 
-/// It takes a revision all the same, and the answer says so. The next change
-/// does not get this one again.
+/// It changes nothing and takes no revision, before and after a restart.
 #[test]
 fn a_request_that_finds_no_key() {
     after_a_restart_it_is_as_before(async |etcd, _| etcd.delete("nobody", "").await);

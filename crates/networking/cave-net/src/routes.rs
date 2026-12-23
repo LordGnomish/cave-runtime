@@ -29,7 +29,7 @@ pub fn create_router(state: Arc<NetState>) -> Router {
         .with_state(state)
 }
 
-/// Services, policies and flows are kept here and reach no kernel.
+/// The services, policies and flows that these routes store reach no kernel.
 async fn health(State(s): State<Arc<NetState>>) -> Json<serde_json::Value> {
     #[cfg(target_os = "linux")]
     let running = s.network().is_some();
@@ -56,10 +56,7 @@ async fn list_pods(State(s): State<Arc<NetState>>) -> Response {
     }
     #[cfg(not(target_os = "linux"))]
     let _ = s;
-    refuse(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "the pod network of this node is not running",
-    )
+    no_pod_network()
 }
 
 fn refuse(status: StatusCode, reason: &str) -> Response {
@@ -110,10 +107,74 @@ async fn list_flows(State(s): State<Arc<NetState>>) -> Json<Vec<FlowRecord>> {
     Json(s.flows.iter().map(|r| r.value().clone()).collect())
 }
 
-/// What the model says is not what happens to a packet, so it is no answer.
-async fn check_policy() -> Response {
+#[derive(serde::Deserialize)]
+struct CheckReq {
+    src_pod: String,
+    src_ns: String,
+    dst_pod: String,
+    dst_ns: String,
+    dst_port: u16,
+    /// `tcp`, `udp` or `sctp`; TCP when it is not given.
+    #[serde(default)]
+    protocol: Option<String>,
+}
+
+/// The answer comes from the rules that are loaded on this node, not from the
+/// policies that were stored with the route for them.
+#[cfg(target_os = "linux")]
+async fn check_policy(State(s): State<Arc<NetState>>, Json(req): Json<CheckReq>) -> Response {
+    use crate::pod_network::{Connection, NetworkError, PodRef, PortProtocol};
+    let Some(network) = s.network() else {
+        return no_pod_network();
+    };
+    let protocol = match req.protocol.map(|p| p.to_ascii_lowercase()).as_deref() {
+        None | Some("tcp") => PortProtocol::Tcp,
+        Some("udp") => PortProtocol::Udp,
+        Some("sctp") => PortProtocol::Sctp,
+        Some(_) => return refuse(StatusCode::BAD_REQUEST, "the protocol is tcp, udp or sctp"),
+    };
+    let connection = Connection {
+        from: PodRef {
+            namespace: req.src_ns,
+            name: req.src_pod,
+        },
+        to: PodRef {
+            namespace: req.dst_ns,
+            name: req.dst_pod,
+        },
+        protocol,
+        port: req.dst_port,
+    };
+    let name = |allowed: bool| {
+        if allowed {
+            FlowVerdict::Allowed
+        } else {
+            FlowVerdict::Denied
+        }
+    };
+    match network.check(connection).await {
+        Ok(verdict) => Json(serde_json::json!({
+            "verdict": name(verdict.allowed),
+            "ipv4": verdict.ipv4.map(name),
+            "ipv6": verdict.ipv6.map(name),
+            "egress_checked": verdict.egress_checked,
+            "ingress_checked": verdict.ingress_checked,
+        }))
+        .into_response(),
+        Err(e @ NetworkError::UnknownPod(_)) => refuse(StatusCode::NOT_FOUND, &e.to_string()),
+        Err(e @ NetworkError::NotAnswered(_)) => refuse(StatusCode::CONFLICT, &e.to_string()),
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn check_policy(Json(_): Json<CheckReq>) -> Response {
+    no_pod_network()
+}
+
+fn no_pod_network() -> Response {
     refuse(
-        StatusCode::NOT_IMPLEMENTED,
-        "network policies are not enforced on this node: every connection is let through",
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the pod network of this node is not running",
     )
 }

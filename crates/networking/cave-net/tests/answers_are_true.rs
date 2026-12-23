@@ -55,12 +55,11 @@ async fn without_a_pod_network_the_list_of_pods_is_not_simply_empty() {
 }
 
 #[tokio::test]
-async fn no_verdict_is_given_on_policies_that_nothing_enforces() {
+async fn without_a_pod_network_there_is_no_verdict() {
     let state = Arc::new(NetState::new());
     let body = r#"{"src_pod":"a","src_ns":"b","dst_pod":"c","dst_ns":"d","dst_port":80}"#;
     let (status, text) = ask(&state, Method::POST, "/api/net/check", body).await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-    assert!(text.contains("not enforced"), "{text}");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(!text.contains("verdict"), "{text}");
 }
 

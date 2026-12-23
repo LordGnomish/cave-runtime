@@ -1,47 +1,48 @@
 # cave-scheduler
 
-Pod scheduler — assigns pods to nodes based on resources, affinity, and constraints
+Gives every pod a node, as kube-scheduler 1.36 does with its default profile.
 
-## Status
+## The scheduler that runs
 
-This crate is currently in the pre-open-source-launch phase. Feature parity with the target Cloud OS specifications is actively tracked via internal issue trackers. The scheduler logic is stable but subject to breaking changes as the underlying node abstraction evolves.
+`cave_scheduler::run::run(client, config, stop)` watches pods and nodes of an
+apiserver and writes a binding for each pod that has no node.
 
-## Upstream
+- Order: priority, then age. A pod that does not fit is put aside with the
+  counted reasons in its condition `PodScheduled` and in an event, and is
+  tried again when something changes that can help it.
+- Filters: resources, node name, node selector and affinity, taints, cordoned
+  nodes, host ports, pod affinity, topology spread, volumes, scheduling gates.
+- Scores: the plugins and weights of the default profile.
+- Preemption, with disruption budgets and nominated nodes.
+- One at a time: a Lease, and a gate in front of every write that closes when
+  the lease cannot be renewed.
 
-- (internal — no external upstream)
+It needs the rights of the ClusterRoles `system:kube-scheduler` and
+`system:volume-scheduler`, which the bootstrap policy of Kubernetes binds to
+the user `system:kube-scheduler`.
 
-## Surface ported
+Not there: resource claims (DRA), extenders, more than one profile, groups of
+pods, and the capacity that a storage driver reports for a node. A pod with
+resource claims stays without a node and says why.
 
-- Core scheduling algorithm implementation for pod-to-node assignment
-- Resource capacity tracking for CPU, memory, and ephemeral storage
-- Node affinity and anti-affinity rule evaluation engine
-- Taint and toleration processing for node selection filtering
-- Priority queue management for scheduling pod queues
-- Preemption logic for handling resource contention scenarios
-- Node health status integration for unschedulable node exclusion
-- Resource request validation against node allocatable limits
-- Topology spread constraint evaluation for distribution
-- Scheduling cycle orchestration and event handling
+## The client layer
 
-## Public API
+`cave_scheduler::client` is what a control loop needs between itself and the
+apiserver: informers, a work queue, leader election, events, quantities and
+selectors. `cave-controller-manager` uses it too.
 
-- `Scheduler::new` initializes the scheduler with node provider and configuration
-- `Scheduler::schedule` attempts to assign a pending pod to a suitable node
-- `Scheduler::unschedule` removes a pod from its assigned node and updates resources
-- `Scheduler::get_node_status` retrieves current health and capacity of a node
-- `Scheduler::update_node_resources` applies resource changes from node updates
-- `Scheduler::list_pending_pods` returns the current queue of unscheduled pods
+## The older modules
+
+The modules beside `run` and `client` decide on types of their own and have no
+connection to an apiserver. Nothing in `run` uses them.
 
 ## Tests
 
-Unit tests cover the core scheduling logic, including affinity rules and resource calculations. Integration tests verify the interaction with the node provider and the correctness of the scheduling cycle. Coverage is maintained for edge cases such as resource exhaustion and node taints.
+`cargo test -p cave-scheduler` needs nothing but the workspace. With
+`CAVE_K8S_BIN=<directory>` the tests in `compare_with_kubernetes` also give the
+same nodes and pods to kube-scheduler 1.36 and compare the answers; programs
+that are missing in the directory are fetched and checked.
 
 ## License
 
-Apache-2.0
-
-## See also
-
-- [../cave-node](../cave-node)
-- [../cave-pod](../cave-pod)
-- [../cave-resource](../cave-resource)
+AGPL-3.0-or-later
