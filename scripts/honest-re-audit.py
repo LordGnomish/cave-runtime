@@ -35,8 +35,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from crate_dirs import crate_dirs, find_crate_dir
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CRATES_DIR = REPO_ROOT / "crates"
 
 # Crates to audit — top 14 manifest-sourced ratios > 0.6 (per
 # `docs/parity/parity-index.json` as of 2026-05-13).
@@ -337,16 +338,17 @@ def main(argv: list[str]) -> int:
     crates = TOP_TIER_CRATES
     if "--all" in argv:
         crates = sorted(
-            p.name for p in CRATES_DIR.iterdir()
+            p.name for p in crate_dirs(REPO_ROOT)
             if (p / "parity.manifest.toml").is_file()
         )
 
     reports: list[CrateReport] = []
     for crate in crates:
-        manifest = CRATES_DIR / crate / "parity.manifest.toml"
-        if not manifest.is_file():
+        crate_dir = find_crate_dir(REPO_ROOT, crate)
+        if crate_dir is None or not (crate_dir / "parity.manifest.toml").is_file():
             print(f"  skip {crate}: no manifest", file=sys.stderr)
             continue
+        manifest = crate_dir / "parity.manifest.toml"
         text = manifest.read_text(encoding="utf-8")
         new_text, report = transform_manifest(text)
         if report is None:

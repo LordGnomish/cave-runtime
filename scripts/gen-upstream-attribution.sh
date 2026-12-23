@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate docs/upstream-attribution.md from all crates/*/parity.manifest.toml files.
+# Generate docs/upstream-attribution.md from all crates/*/*/parity.manifest.toml files.
 set -euo pipefail
 out="docs/upstream-attribution.md"
 {
@@ -10,7 +10,7 @@ out="docs/upstream-attribution.md"
   echo "vendor or redistribute their source code. Each upstream is licensed under its"
   echo "own terms in its own repository."
   echo
-  echo "This file is generated from \`crates/*/parity.manifest.toml\`. Re-run"
+  echo "This file is generated from \`crates/*/*/parity.manifest.toml\`. Re-run"
   echo "\`scripts/gen-upstream-attribution.sh\` to refresh."
   echo
   echo "| Cave crate | Upstream | Version | Upstream repo |"

@@ -32,7 +32,7 @@ Per cave-net's pattern (134-entry gold-standard with `fill_ratio = 1.0`), each e
 1. Initial measured-audit landing: `1.0` (wave3 self-report) → `0.86` (26 mapped / 17 skipped / 7 unmapped).
 2. CEL evaluator MVP landed same day: `0.86` → `0.88` (27 / 17 / 6).
 
-The `staging/src/k8s.io/apiserver/pkg/cel/` package moved from `[[unmapped]]` to `[[mapped]]` — see [`crates/cave-apiserver/src/cel_eval.rs`](../../crates/cave-apiserver/src/cel_eval.rs). Implementation is `CelInterpreterEvaluator` backed by the `cel-interpreter` crate (pure-Rust CEL spec subset). The evaluator wires into the existing `vap_advanced::Dispatcher` via the `CelEvaluator` trait; the `PanicEvaluator` stub remains for test gating but is no longer the default.
+The `staging/src/k8s.io/apiserver/pkg/cel/` package moved from `[[unmapped]]` to `[[mapped]]` — see [`crates/compute/cave-apiserver/src/cel_eval.rs`](../../crates/compute/cave-apiserver/src/cel_eval.rs). Implementation is `CelInterpreterEvaluator` backed by the `cel-interpreter` crate (pure-Rust CEL spec subset). The evaluator wires into the existing `vap_advanced::Dispatcher` via the `CelEvaluator` trait; the `PanicEvaluator` stub remains for test gating but is no longer the default.
 
 ## What this audit does NOT do (still)
 

@@ -132,15 +132,10 @@ fn assertion_4_parity_ratio_source_is_manifest() {
 fn assertion_5_cave_crm_is_workspace_member() {
     let root = workspace_root();
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read root Cargo.toml");
-    // Post theme-reorg the workspace uses a glob (`crates/*/*`) rather than
-    // an explicit per-crate path. Accept either the glob or the legacy
-    // explicit path (`crates/cave-crm` or `crates/<theme>/cave-crm`).
-    let listed = cargo.contains("\"crates/*/*\"")
-        || cargo.contains("\"crates/*\"")
-        || cargo.contains("cave-crm\"");
+    // One entry per area; the root Cargo.toml says why.
     assert!(
-        listed,
-        "root Cargo.toml [workspace.members] must include cave-crm (glob or explicit path)"
+        cargo.contains("\"crates/ops/*\"") || cargo.contains("\"crates/ops/cave-crm\""),
+        "root Cargo.toml [workspace.members] must list \"crates/ops/*\" or \"crates/ops/cave-crm\""
     );
 }
 
