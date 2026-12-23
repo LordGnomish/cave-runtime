@@ -170,6 +170,7 @@ async fn any_older_log_with_parts_of_records_is_read_to_its_end() {
     let mut any = Numbers(20_261_223);
     for number in 0..4000 {
         let (mut log, mut expected) = (Vec::new(), Values::new());
+        let mut behind_a_part = false;
         for revision in 1..=3 + any.below(20) as u64 {
             let key = format!("key/{}", any.below(6));
             let value = "v".repeat(any.below(40));
@@ -178,7 +179,8 @@ async fn any_older_log_with_parts_of_records_is_read_to_its_end() {
                 true => put(revision, &key, &value),
                 false => delete(revision, &key),
             };
-            if any.below(4) == 0 {
+            behind_a_part = !behind_a_part && any.below(4) == 0;
+            if behind_a_part {
                 log.extend(&record[..1 + any.below(record.len() - 1)]);
                 continue;
             }

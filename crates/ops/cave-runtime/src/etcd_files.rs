@@ -21,6 +21,12 @@
 //! higher than all in it. That happens once with the files of such a program, and
 //! again if somebody has gone back to one. It is the same without a snapshot.
 //!
+//! The log of such a program can lack changes that its snapshot has. They come
+//! from the snapshot ([`gaps`]) and are written into the log. The snapshot stays
+//! as `etcd/snapshot.bin.kept-1` if anything in it is different afterwards. It
+//! can also have a part of a record in its middle, which is left out. What a
+//! start cuts off the end of a log is in `etcd/wal.log.cut-1`.
+//!
 //! Record framing (little-endian):
 //! ```text
 //! u32 record_len    (covers everything after this field)
@@ -34,7 +40,7 @@
 //!                    written; it does not mind it when it reads the log)
 //! ```
 
-use crate::cluster_files;
+use crate::cluster_files::{self, Records};
 use crate::cluster_runtime::persist_etcd_snapshot;
 use anyhow::{Context, Result, anyhow, bail};
 use axum::Router;
@@ -42,9 +48,10 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use cave_etcd::models::{EventType, WatchEvent};
+use cave_etcd::models::{EventType, KeyValue, RangeRequest, WatchConfig, WatchEvent};
 use cave_etcd::snap_db::restore_into_store;
 use cave_etcd::store::KvStore;
+use std::collections::BTreeSet;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -54,6 +61,8 @@ use tokio::sync::broadcast::{self, error::TryRecvError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Duration, Instant, MissedTickBehavior, interval_at};
 use tracing::{info, warn};
+
+mod gaps;
 
 /// The time between two snapshots.
 const BETWEEN_SNAPSHOTS: Duration = Duration::from_secs(60);
@@ -145,8 +154,45 @@ fn mark(revision: u64) -> Vec<u8> {
     .encode()
 }
 
-/// The record in `body`, which is what stands behind its length. `None` if the
-/// lengths in it do not fit.
+/// The record that begins with these bytes and its length, the four bytes of that
+/// included, if what it says about its lengths fits together. It can be longer
+/// than what there is.
+fn header(bytes: &[u8]) -> Option<(usize, bool)> {
+    let number = |bytes: &[u8; 4]| u32::from_le_bytes(*bytes) as usize;
+    let (length, bytes) = bytes.split_first_chunk()?;
+    let (op, bytes) = bytes.split_first()?;
+    let (_revision, bytes) = bytes.split_first_chunk::<8>()?;
+    let (key_len, bytes) = bytes.split_first_chunk()?;
+    let (value_len, _) = bytes.split_first_chunk()?;
+    let (length, parts) = (number(length), 17 + number(key_len) + number(value_len));
+    let older = length == parts;
+    let fits = match *op {
+        PUT | DELETE => older || length == parts + 1,
+        MARK => length == 18 && parts == 17,
+        _ => false,
+    };
+    fits.then_some((4 + length, older))
+}
+
+/// How long the whole record is that begins with these bytes, if one does.
+fn whole_at(bytes: &[u8]) -> Option<usize> {
+    let whole = |bytes: &[u8]| {
+        let (length, older) = header(bytes)?;
+        let record = bytes.get(..length)?;
+        (older || record.ends_with(&[1])).then_some((length, older))
+    };
+    let (length, older) = whole(bytes)?;
+    // One that was cut off takes what it lacks from the next one, which begins
+    // inside it then.
+    let goes_on = || length == bytes.len() || whole(&bytes[length..]).is_some();
+    if !older && goes_on() {
+        return Some(length);
+    }
+    let another_inside = (1..length).any(|at| header(&bytes[at..]).is_some());
+    (!another_inside).then_some(length)
+}
+
+/// The record in `body`, which is what stands behind its length.
 fn record_in(body: &[u8]) -> Option<Record<'_>> {
     let number = |bytes: &[u8; 4]| u32::from_le_bytes(*bytes) as usize;
     let (op, body) = body.split_first()?;
@@ -164,31 +210,67 @@ fn record_in(body: &[u8]) -> Option<Record<'_>> {
     })
 }
 
-/// The records in a log, and where the last whole one ends.
-fn records_in(log: &[u8]) -> (Vec<Record<'_>>, usize) {
-    let (bodies, whole) = cluster_files::records(log);
-    let mut records = Vec::with_capacity(bodies.len());
-    for body in bodies {
-        match record_in(body) {
-            Some(record) => records.push(record),
-            None => warn!(
-                bytes = body.len(),
-                "the log of etcd has a record that cannot be read"
-            ),
-        }
-    }
-    (records, whole)
+/// The records in a log with the place where each begins, and what else there is.
+fn read(log: &[u8]) -> (Vec<Record<'_>>, Records<'_>) {
+    let found = cluster_files::records(log, whole_at);
+    let bodies = found.bodies.iter();
+    let records = bodies.filter_map(|(_, body)| record_in(body)).collect();
+    (records, found)
 }
 
 // ── A start ──────────────────────────────────────────────────────────────────
 
 /// What a start has found out about the log.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Found {
     /// How long it is.
     length: u64,
     /// Where its last whole record ends.
     whole: u64,
+    /// The snapshot that the whole log was repeated over, if there was one.
+    before: Option<Before>,
+}
+
+#[derive(Debug, Clone)]
+struct Before {
+    snapshot: Vec<u8>,
+    /// How many keys are different in it from what they are now.
+    different: usize,
+    /// Records of what only the snapshot had.
+    lacking: Vec<u8>,
+    /// How many these are.
+    lacks: usize,
+}
+
+/// Every key there is, as it is now.
+fn everything(store: &KvStore) -> Vec<KeyValue> {
+    let all = RangeRequest {
+        key: "\0".into(),
+        range_end: Some("\0".into()),
+        limit: None,
+        revision: None,
+        keys_only: false,
+        count_only: false,
+    };
+    store.range(&all).map(|all| all.kvs).unwrap_or_default()
+}
+
+/// Every key there is, by its name.
+fn by_key(store: &KvStore) -> gaps::Saved {
+    let keys = everything(store).into_iter();
+    keys.map(|kv| (kv.key.clone(), kv)).collect()
+}
+
+/// A record that puts a key where it is.
+fn record_of_key(kv: &KeyValue) -> Vec<u8> {
+    Record {
+        op: PUT,
+        revision: kv.mod_revision,
+        key: &kv.key,
+        value: &kv.value,
+        older: false,
+    }
+    .encode()
 }
 
 /// Reads the store of a cluster. Changes nothing on the disk, so it does no harm
@@ -196,10 +278,11 @@ pub struct Found {
 pub async fn restore(data_dir: &Path) -> Result<(Arc<KvStore>, Found)> {
     let files = Files::of(data_dir);
     let (snapshot, log) = (files.snapshot(), files.log());
-    let (store, saved) = match if_there(&snapshot).await? {
+    let saved_bytes = if_there(&snapshot).await?;
+    let (store, saved) = match &saved_bytes {
         None => (KvStore::new(), None),
         Some(bytes) => {
-            let restored = restore_into_store(&bytes).map_err(|e| anyhow!("{e}"));
+            let restored = restore_into_store(bytes).map_err(|e| anyhow!("{e}"));
             let unreadable = || {
                 let what_to_do = cluster_files::unreadable(&snapshot, &log);
                 format!("{what_to_do}. Users and roles are in the snapshot alone")
@@ -214,47 +297,118 @@ pub async fn restore(data_dir: &Path) -> Result<(Arc<KvStore>, Found)> {
         }
     };
     let bytes = if_there(&log).await?.unwrap_or_default();
-    let (records, whole) = records_in(&bytes);
+    let (all, read) = read(&bytes);
     // The next change comes after everything that somebody can have seen.
-    let highest = records.iter().map(|record| record.revision).max();
+    let highest = all.iter().map(|record| record.revision).max();
     store.continue_after(highest.unwrap_or(0));
 
     let is_its_mark = |saved| move |r: &Record| r.op == MARK && r.revision <= saved;
-    let its_mark = saved.and_then(|saved| records.iter().rposition(is_its_mark(saved)));
-    let behind = its_mark.map(|mark| &records[mark..]);
-    let (records, saved) = match behind {
-        // The revisions say what the snapshot does not have.
-        Some(behind) if !behind.iter().any(|record| record.older) => (behind, saved),
-        // Only the order says what came last.
-        _ => (records.as_slice(), None),
-    };
-    let mut repeated = 0;
-    for record in records {
-        let revision = match saved {
-            Some(saved) if record.revision <= saved => continue,
-            Some(_) => record.revision,
-            None => store.current_revision() + 1,
-        };
-        match record.op {
-            PUT => store.restore_put(record.key, record.value, revision),
-            DELETE => store.restore_deletion(record.key, revision),
-            MARK => continue,
-            op => {
-                warn!(op, "the log of etcd has a record of an unknown kind");
-                continue;
-            }
-        }
-        repeated += 1;
+    let its_mark = saved.and_then(|saved| all.iter().rposition(is_its_mark(saved)));
+    // Behind it the revisions say what the snapshot does not have.
+    let its_mark = its_mark.filter(|mark| !all[*mark..].iter().any(|record| record.older));
+    let repeated_from = its_mark.map_or(0, |mark| read.bodies[mark].0);
+    if read.unread > repeated_from {
+        warn!(
+            log = %log.display(),
+            before = read.unread,
+            "the log of etcd has something in it that is no whole record: a change may be missing"
+        );
     }
+    let mut before = None;
+    let repeated = match (its_mark, saved) {
+        (Some(mark), Some(saved)) => {
+            let behind = all[mark..].iter();
+            repeat(&store, behind.filter(|r| r.revision > saved), |r| {
+                r.revision
+            })
+        }
+        // Only the order says what came last.
+        _ => {
+            let kvs = by_key(&store);
+            let next = |_: &Record| store.current_revision() + 1;
+            let repeated = repeat(&store, all.iter(), next);
+            if let (Some(saved), Some(snapshot)) = (saved, saved_bytes) {
+                before = Some(add_what_it_lacks(&store, snapshot, &kvs, saved, &all));
+            }
+            repeated
+        }
+    };
     if repeated > 0 {
         info!(repeated, bytes = bytes.len(), "cave-etcd log repeated");
     }
-    if whole < bytes.len() {
-        let behind = bytes.len() - whole;
-        warn!(log = %log.display(), whole, behind, "the log of etcd ends with a part of a record");
+    let found = Found {
+        length: bytes.len() as u64,
+        whole: read.whole as u64,
+        before,
+    };
+    Ok((Arc::new(store), found))
+}
+
+/// Repeats changes, with the revisions that `revision` gives them. Returns how
+/// many there are.
+fn repeat<'a>(
+    store: &KvStore,
+    records: impl Iterator<Item = &'a Record<'a>>,
+    revision: impl Fn(&Record) -> u64,
+) -> usize {
+    let mut repeated = 0;
+    for record in records {
+        match record.op {
+            PUT => store.restore_put(record.key, record.value, revision(record)),
+            DELETE => store.restore_deletion(record.key, revision(record)),
+            _ => continue,
+        }
+        repeated += 1;
     }
-    let (length, whole) = (bytes.len() as u64, whole as u64);
-    Ok((Arc::new(store), Found { length, whole }))
+    repeated
+}
+
+/// Puts back what the snapshot `kvs` knows better than the log that was repeated
+/// over it.
+fn add_what_it_lacks(
+    store: &KvStore,
+    snapshot: Vec<u8>,
+    kvs: &gaps::Saved,
+    revision: u64,
+    log: &[Record],
+) -> Before {
+    let known = gaps::known_to_the_snapshot(kvs, revision, log);
+    let repeated = by_key(store);
+    let mut lacking = Vec::new();
+    for (key, value) in &known {
+        let is = repeated.get(*key).map(|kv| &kv.value[..]);
+        let revision = store.current_revision() + 1;
+        let record = match value {
+            // It is there, because the log has nothing about it.
+            Some(value) if is == Some(value) => record_of_key(&repeated[*key]),
+            value => {
+                let (op, value) = match value {
+                    Some(value) => (PUT, *value),
+                    None => (DELETE, &b""[..]),
+                };
+                let change = Record {
+                    op,
+                    revision,
+                    key,
+                    value,
+                    older: false,
+                };
+                repeat(store, [change].iter(), |change| change.revision);
+                change.encode()
+            }
+        };
+        lacking.extend(record);
+    }
+    let now = by_key(store);
+    let names: BTreeSet<&Vec<u8>> = kvs.keys().chain(now.keys()).collect();
+    let value = |kv: Option<&KeyValue>| kv.map(|kv| kv.value.clone());
+    let is_different = |name: &&&Vec<u8>| value(kvs.get(**name)) != value(now.get(**name));
+    Before {
+        snapshot,
+        different: names.iter().filter(is_different).count(),
+        lacking,
+        lacks: known.len(),
+    }
 }
 
 // ── While it runs ────────────────────────────────────────────────────────────
@@ -283,7 +437,11 @@ impl EtcdLog {
         let mut options = OpenOptions::new();
         let file = options.create(true).append(true).open(&log).await;
         let file = file.with_context(failed)?;
-        let Found { length, whole } = found;
+        let Found {
+            length,
+            whole,
+            before,
+        } = found;
         if file.metadata().await.with_context(failed)?.len() != length {
             bail!(
                 "{} has changed while this program started: another one was still running on this \
@@ -292,20 +450,24 @@ impl EtcdLog {
             );
         }
         if whole < length {
-            // Whatever comes behind a part of a record could not be read.
-            file.set_len(whole).await.with_context(failed)?;
+            cluster_files::cut(&log, &file, whole).await?;
         }
         let (asks, asked) = mpsc::unbounded_channel();
         let mut writer = Writer {
             data_dir: data_dir.to_owned(),
             events: store.subscribe(),
-            store,
             asked,
             file,
             length: whole,
-            revision: 0,
+            revision: store.current_revision(),
             gap: false,
+            lacks_keys: false,
+            store,
         };
+        if let Some(before) = before {
+            before.keep(&files.snapshot()).await?;
+            writer.append(&before.lacking).await.with_context(failed)?;
+        }
         writer.snapshot().await?;
         tokio::spawn(writer.run());
         Ok(Self { asks })
@@ -331,6 +493,27 @@ impl EtcdLog {
     }
 }
 
+impl Before {
+    /// Nothing takes the place of the snapshot before there is a copy of it, if
+    /// anything in it is different now.
+    async fn keep(&self, snapshot: &Path) -> Result<()> {
+        if self.lacks > 0 {
+            let keys = self.lacks;
+            info!(keys, "the log of etcd gets what only the snapshot had");
+        }
+        if self.different > 0 {
+            let kept = cluster_files::keep(snapshot, "kept", &self.snapshot).await?;
+            warn!(
+                keys = self.different,
+                kept = %kept.display(),
+                "the whole log of etcd was repeated over a snapshot, and some keys are different \
+                 from what they were in it; it is kept"
+            );
+        }
+        Ok(())
+    }
+}
+
 struct Writer {
     data_dir: PathBuf,
     store: Arc<KvStore>,
@@ -339,10 +522,13 @@ struct Writer {
     file: File,
     /// Where the last whole record in the file ends.
     length: u64,
-    /// The highest revision that is in the log.
+    /// The log has every change up to this revision.
     revision: u64,
-    /// There are changes that the log does not have. The next snapshot has them.
+    /// There are changes behind that which did not come here or could not be
+    /// written. The store still knows them.
     gap: bool,
+    /// The log lacks keys that have not changed since. It gets all there are.
+    lacks_keys: bool,
 }
 
 impl Writer {
@@ -350,12 +536,12 @@ impl Writer {
         let mut due = interval_at(Instant::now() + BETWEEN_SNAPSHOTS, BETWEEN_SNAPSHOTS);
         due.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
-            let mut records = Vec::new();
+            let mut first = None;
             let mut asks = Vec::new();
             let mut snapshot = false;
             tokio::select! {
                 event = self.events.recv() => match event {
-                    Ok(event) => self.add(&event, &mut records),
+                    Ok(event) => first = Some(event),
                     Err(_) => self.gap = true,
                 },
                 Some(ask) = self.asked.recv() => asks.push(ask),
@@ -366,8 +552,19 @@ impl Writer {
             while let Ok(ask) = self.asked.try_recv() {
                 asks.push(ask);
             }
-            self.gather(&mut records);
-            let written = self.append(&records).await;
+            let (records, revision) = self.gather(first);
+            let mut written = self.append(&records).await;
+            if written.is_ok() {
+                (self.revision, self.gap) = (revision, false);
+            }
+            if self.lacks_keys {
+                snapshot = true;
+                let keys = everything(&self.store);
+                let keys: Vec<u8> = keys.iter().flat_map(record_of_key).collect();
+                let all = self.append(&keys).await;
+                self.lacks_keys = all.is_err();
+                written = written.and(all);
+            }
             // A snapshot has what the log could not take.
             snapshot |= self.gap || asks.iter().any(|ask| ask.snapshot);
             let done = match snapshot {
@@ -384,39 +581,74 @@ impl Writer {
         }
     }
 
-    fn add(&mut self, event: &WatchEvent, records: &mut Vec<u8>) {
-        records.extend(record_of(event));
-        self.revision = event.kv.mod_revision;
-    }
-
-    /// Adds a record of everything that has changed so far.
-    fn gather(&mut self, records: &mut Vec<u8>) {
+    /// Records of everything that has changed so far, `first` before the others,
+    /// and the revision they go up to.
+    fn gather(&mut self, first: Option<WatchEvent>) -> (Vec<u8>, u64) {
+        let mut events: Vec<WatchEvent> = first.into_iter().collect();
+        let nobody_else = self.store.writer();
         loop {
             match self.events.try_recv() {
-                Ok(event) => self.add(&event, records),
+                Ok(event) => events.push(event),
                 // More has changed at once than the channel holds.
                 Err(TryRecvError::Lagged(_)) => self.gap = true,
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
         }
+        if self.gap {
+            let missed = self.changes_from(self.revision + 1);
+            events = missed.unwrap_or_else(|| {
+                warn!(
+                    "the log of etcd lacks changes that were compacted before it had them; it \
+                     gets every key there is, and the snapshot has everything"
+                );
+                self.lacks_keys = true;
+                Vec::new()
+            });
+        }
         // A request that finds nothing to change takes a revision, too, and
         // nobody else gets that one after a restart.
         let now = self.store.current_revision();
-        if self.revision < now {
+        drop(nobody_else);
+        let last = events.last().map_or(self.revision, |e| e.kv.mod_revision);
+        let mut records: Vec<u8> = events.iter().flat_map(record_of).collect();
+        if last < now {
             records.extend(mark(now));
-            self.revision = now;
         }
+        (records, now)
+    }
+
+    /// What has changed from a revision on; `None` if some of it is compacted.
+    fn changes_from(&self, revision: u64) -> Option<Vec<WatchEvent>> {
+        let every_key = WatchConfig {
+            watch_id: 0,
+            key: Vec::new(),
+            range_end: Some(b"\0".to_vec()),
+            start_revision: None,
+            prev_kv: false,
+        };
+        let changes = self.store.events_since(&every_key, revision).ok()?;
+        // Nobody has compacted them meanwhile.
+        (self.store.compaction_revision() <= revision).then_some(changes)
     }
 
     /// Writes `records` at the end of the log and waits until they are on the
-    /// disk. If that fails, the log is as it was, and there is a gap.
+    /// disk. If that fails, the log is as it was, and there is a gap. A log that
+    /// somebody has made shorter goes on at its end.
     async fn append(&mut self, records: &[u8]) -> io::Result<()> {
         if records.is_empty() {
             return Ok(());
         }
         let written = async {
             // Behind the last whole record, whatever happened the last time.
-            if self.file.metadata().await?.len() != self.length {
+            let length = self.file.metadata().await?.len();
+            if length < self.length {
+                warn!(
+                    length,
+                    was = self.length,
+                    "somebody has made the log of etcd shorter"
+                );
+                (self.length, self.lacks_keys) = (length, true);
+            } else if length > self.length {
                 self.file.set_len(self.length).await?;
             }
             self.file.write_all(records).await?;
@@ -436,11 +668,8 @@ impl Writer {
 
     /// Writes a mark and then the snapshot it is about.
     async fn snapshot(&mut self) -> Result<()> {
-        self.revision = self.store.current_revision();
-        self.append(&mark(self.revision)).await?;
-        persist_etcd_snapshot(&self.data_dir, &self.store).await?;
-        self.gap = false;
-        Ok(())
+        self.append(&mark(self.store.current_revision())).await?;
+        persist_etcd_snapshot(&self.data_dir, &self.store).await
     }
 }
 
@@ -498,6 +727,12 @@ mod tests {
 
     fn log(records: &[Record]) -> Vec<u8> {
         records.iter().flat_map(Record::encode).collect()
+    }
+
+    /// The records in a log, and where the last whole one ends.
+    fn records_in(log: &[u8]) -> (Vec<Record<'_>>, usize) {
+        let (records, found) = read(log);
+        (records, found.whole)
     }
 
     #[test]
