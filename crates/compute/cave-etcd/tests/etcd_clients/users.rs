@@ -121,21 +121,26 @@ async fn users_and_roles_are_there_as_they_were_made() {
         ["foo"]
     );
 
-    // A permission is kept as text, and is for exactly what was asked for.
+    // A permission is for exactly the bytes that were asked for.
+    let perm = Permission {
+        key: b"/k\xfe".to_vec(),
+        range_end: b"/k\xff".to_vec(),
+        ..Default::default()
+    };
     let grant = pb::AuthRoleGrantPermissionRequest {
         name: "foo".into(),
-        perm: Some(Permission {
-            key: b"/k".to_vec(),
-            range_end: b"/k\xff".to_vec(),
-            ..Default::default()
-        }),
+        perm: Some(perm.clone()),
     };
-    let text = "the key and the range_end of a permission are text in UTF-8";
-    let answer = server
+    ok(server
         .auth()
         .role_grant_permission(with(&root, grant))
-        .await;
-    refused(answer, Code::InvalidArgument, text);
+        .await);
+    let found = ok(server.auth().role_get(with(&ann, role("foo"))).await);
+    assert_eq!(found.perm[1], perm);
+    for (key, may) in [(b"/k\xfd", false), (b"/k\xfe", true), (b"/k\xff", false)] {
+        let answer = server.kv().range(with(&ann, one(key))).await;
+        assert_eq!(answer.is_ok(), may, "{key:?}");
+    }
 
     let revoke = pb::AuthRoleRevokePermissionRequest {
         role: "foo".into(),
@@ -222,4 +227,40 @@ async fn the_server_is_administered_by_root() {
             role_revoke_permission AuthRoleRevokePermissionRequest;
     }
     assert_eq!(asked, 23);
+}
+
+/// The keys of a lease are for those who may read them, also if one is attached
+/// while the server looks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lease_names_no_key_that_somebody_may_not_read() {
+    let (server, root, ann) = with_users().await;
+    let lease = pb::LeaseGrantRequest { ttl: 600, id: 7 };
+    ok(server.lease().lease_grant(with(&root, lease)).await);
+    let attached = |key: &str| pb::PutRequest {
+        lease: 7,
+        ..put(key, "1")
+    };
+    ok(server.kv().put(with(&root, attached("/foo/a"))).await);
+    let store = server.store.clone();
+    let is_over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let other = std::thread::spawn({
+        let (is_over, attach) = (is_over.clone(), attached("/bar"));
+        move || {
+            while !is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                store.writer().kv_put(&attach).unwrap();
+                store.writer().kv_put(&put("/bar", "2")).unwrap();
+            }
+        }
+    });
+    let mut answers = 0;
+    for _ in 0..4_000 {
+        let ask = pb::LeaseTimeToLiveRequest { id: 7, keys: true };
+        if let Ok(lease) = server.lease().lease_time_to_live(with(&ann, ask)).await {
+            assert_eq!(lease.into_inner().keys, [b"/foo/a"]);
+            answers += 1;
+        }
+    }
+    is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+    other.join().unwrap();
+    assert!(answers > 0);
 }

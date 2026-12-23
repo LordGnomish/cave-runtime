@@ -103,3 +103,14 @@ async fn the_numbers_of_leases_do_not_begin_anew() {
     let (before, after) = (Server::new(), Server::new());
     assert_ne!(grant(&before, 60).await, grant(&after, 60).await);
 }
+
+/// JSON has it as a number, which many programs keep as a floating-point one.
+#[tokio::test]
+async fn the_number_of_a_lease_is_the_same_in_every_program() {
+    let server = Server::new();
+    for _ in 0..50 {
+        let id = grant(&server, 60).await;
+        assert_eq!(id as f64 as i64, id);
+        assert!(id < 1 << 53);
+    }
+}

@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
 use cave_auth::auth_middleware::{AuthCtx, AuthLayer, AuthLayerConfig};
-use cave_auth::tokens::{PATScope, TokenStore};
+use cave_auth::tokens::{LONGEST_DAYS, PATScope, TokenStore, TokensError};
 use cave_core::types::CaveRole;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -190,7 +190,7 @@ async fn an_entry_says_nothing_about_its_token() {
         .create_pat(ALICE, "t", roles, PATScope::Full, 1)
         .await
         .expect("a token");
-    let [entry] = &store.list_pats(ALICE).await[..] else {
+    let [entry] = &store.list_pats(ALICE).await.expect("entries")[..] else {
         panic!("one entry");
     };
     let entry = serde_json::to_string(entry).expect("JSON").replace('-', "");
@@ -221,7 +221,7 @@ async fn a_token_that_is_over_is_not_renewed() {
                 .create_pat(ALICE, "t", roles, PATScope::Full, days)
                 .await
                 .expect("a token");
-            let ids = store.list_pats(ALICE).await;
+            let ids = store.list_pats(ALICE).await.expect("entries");
             ids.iter().map(|entry| entry.token_id).next().expect("one")
         }
     };
@@ -245,7 +245,7 @@ async fn a_token_that_is_over_is_not_renewed() {
     assert!(store.validate_pat(&renewed).await.is_some());
     // It was revoked by that.
     assert_eq!(store.rotate_pat(good, ALICE).await.expect("kept"), None);
-    let [entry] = &store.list_pats(ALICE).await[..] else {
+    let [entry] = &store.list_pats(ALICE).await.expect("entries")[..] else {
         panic!("one entry");
     };
     store.revoke_all_for_user(ALICE).await.expect("kept");
@@ -258,7 +258,7 @@ async fn a_token_that_is_over_is_not_renewed() {
 #[tokio::test]
 async fn what_is_on_a_token_is_the_limit_for_bindings_too() {
     use cave_auth::auth_middleware::AuthContext;
-    use cave_auth::rbac::{BindingScope, RbacEngine, RoleBinding};
+    use cave_auth::rbac::{BindingScope, RbacEngine, ResourceBinding, ResourcePolicy, RoleBinding};
     use cave_core::types::TokenType;
 
     let engine = RbacEngine::new();
@@ -297,5 +297,57 @@ async fn what_is_on_a_token_is_the_limit_for_bindings_too() {
             );
         }
         assert_eq!(may, expected, "{limits:?}");
+    }
+
+    // The same for the list of one resource.
+    engine
+        .add_resource_policy(ResourcePolicy {
+            resource_type: "project".into(),
+            resource_id: "p".into(),
+            bindings: vec![ResourceBinding {
+                cave_uid: ALICE,
+                permissions: vec!["*".into()],
+            }],
+        })
+        .await;
+    for (limits, expected) in [
+        (None, true),
+        (Some(&["cave-flags:write"][..]), true),
+        (Some(&["cave-flags:read"]), false),
+    ] {
+        let context = context(limits);
+        let may = engine
+            .is_allowed_on_resource_for(&context, "project", "p", "cave-flags:write")
+            .await;
+        assert_eq!(may, expected, "{limits:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_token_has_a_longest_time() {
+    let store = TokenStore::new(b"");
+    let days = |days| {
+        let store = &store;
+        async move {
+            let roles = vec![CaveRole::Developer];
+            store
+                .create_pat(ALICE, "t", roles, PATScope::Full, days)
+                .await
+        }
+    };
+    let hours = |hours| {
+        let store = &store;
+        async move { store.create_service_token("s", vec![], hours).await }
+    };
+    for good in [0, 1, LONGEST_DAYS] {
+        assert!(
+            days(good).await.is_ok() && hours(good * 24).await.is_ok(),
+            "{good}"
+        );
+    }
+    for bad in [-1, LONGEST_DAYS + 1, 100_000_000, i64::MAX, i64::MIN] {
+        assert!(matches!(days(bad).await, Err(TokensError::Time)), "{bad}");
+        let bad = bad.saturating_mul(24);
+        assert!(matches!(hours(bad).await, Err(TokensError::Time)), "{bad}");
     }
 }

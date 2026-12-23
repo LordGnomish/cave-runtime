@@ -84,7 +84,7 @@ fn ends_within(end: &Option<Vec<u8>>, other: &Option<Vec<u8>>) -> bool {
 /// `isValidPermissionRange`: a key, and an end behind it or none.
 fn is_valid_permission(perm: &Permission) -> bool {
     let end = perm.range_end.as_deref().unwrap_or_default();
-    !perm.key.is_empty() && (end.is_empty() || end == "\0" || perm.key.as_str() < end)
+    !perm.key.is_empty() && (end.is_empty() || end == b"\0" || &*perm.key < end)
 }
 
 /// Permitted keys as spans that neither meet nor overlap, in order.
@@ -179,8 +179,7 @@ impl State {
                 .filter_map(|role| self.roles.get(role))
                 .flat_map(|role| &role.key_permission)
             {
-                let end = perm.range_end.as_deref().map(str::as_bytes);
-                let span = span(perm.key.as_bytes(), end);
+                let span = span(&perm.key, perm.range_end.as_deref());
                 if perm.perm_type != PermType::Write {
                     read.push(span.clone());
                 }
@@ -1024,8 +1023,8 @@ impl KvStore {
         let perm = if role.name == ROOT_ROLE {
             vec![Permission {
                 perm_type: PermType::Readwrite,
-                key: String::new(),
-                range_end: Some("\0".to_string()),
+                key: Bytes::default(),
+                range_end: Some("\0".into()),
             }]
         } else {
             role.key_permission
@@ -1177,9 +1176,9 @@ impl KvStore {
 
 /// Whether the permission is the one for this key or range. No end and an
 /// empty one are the same.
-fn is_for(perm: &Permission, key: &str, end: &Option<String>) -> bool {
+fn is_for(perm: &Permission, key: &Bytes, end: &Option<Bytes>) -> bool {
     let end = end.as_deref().unwrap_or_default();
-    perm.key == key && perm.range_end.as_deref().unwrap_or_default() == end
+    perm.key == *key && perm.range_end.as_deref().unwrap_or_default() == end
 }
 
 /// What a change of users and roles has done.
