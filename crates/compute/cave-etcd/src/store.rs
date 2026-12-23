@@ -15,6 +15,7 @@ use chrono::Utc;
 use dashmap::DashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
+use std::time::Instant;
 use tokio::sync::{broadcast, mpsc, watch};
 
 mod restore;
@@ -72,16 +73,24 @@ impl Writer<'_> {
 
     pub fn put(&self, req: &PutRequest) -> PutResponse {
         let put = self.change(|change| Ok(change.put(&req.into())));
-        PutResponse {
-            header: self.store.header(),
-            prev_kv: put.ok().and_then(|put| put.prev_kv).map(KeyValue::from),
-        }
+        self.put_answer(put.unwrap_or_default())
     }
 
     /// `txn.Put`: a put to a lease needs the lease.
     pub fn put_checked(&self, req: &PutRequest) -> EtcdResult<PutResponse> {
-        self.store.lease_is_there(req.lease.unwrap_or(0))?;
-        Ok(self.put(req))
+        self.put_of(&req.into())
+    }
+
+    /// etcd's own message, answered as the HTTP routes do.
+    pub(crate) fn put_of(&self, req: &pb::PutRequest) -> EtcdResult<PutResponse> {
+        self.kv_put(req).map(|put| self.put_answer(put))
+    }
+
+    fn put_answer(&self, put: pb::PutResponse) -> PutResponse {
+        PutResponse {
+            header: self.store.header(),
+            prev_kv: put.prev_kv.map(KeyValue::from),
+        }
     }
 
     /// The same, for a client that sends etcd's own message.
@@ -93,7 +102,19 @@ impl Writer<'_> {
     }
 
     pub fn delete_range(&self, req: &DeleteRangeRequest) -> DeleteRangeResponse {
-        let deleted = self.kv_delete_range(&req.into()).unwrap_or_default();
+        let deleted = self.change(|change| Ok(change.delete_range(&req.into())));
+        self.delete_answer(deleted.unwrap_or_default())
+    }
+
+    pub(crate) fn delete_of(
+        &self,
+        req: &pb::DeleteRangeRequest,
+    ) -> EtcdResult<DeleteRangeResponse> {
+        let deleted = self.kv_delete_range(req)?;
+        Ok(self.delete_answer(deleted))
+    }
+
+    fn delete_answer(&self, deleted: pb::DeleteRangeResponse) -> DeleteRangeResponse {
         DeleteRangeResponse {
             header: self.store.header(),
             deleted: deleted.deleted.unsigned_abs(),
@@ -115,7 +136,11 @@ impl Writer<'_> {
 
     /// `checkTxn` in txn.go: the leases are looked for before anything is done.
     pub fn txn_checked(&self, req: &TxnRequest) -> EtcdResult<TxnResponse> {
-        self.kv_txn(&req.into()).map(|done| self.answer(done))
+        self.txn_of(&req.into())
+    }
+
+    pub(crate) fn txn_of(&self, req: &pb::TxnRequest) -> EtcdResult<TxnResponse> {
+        self.kv_txn(req).map(|done| self.answer(done))
     }
 
     pub fn kv_txn(&self, req: &pb::TxnRequest) -> EtcdResult<pb::TxnResponse> {
@@ -143,13 +168,15 @@ impl Writer<'_> {
             }
             Some(_) => {}
             // By chance, so that a client that comes back after a restart does
-            // not take the lease of another one for its own.
+            // not take the lease of another one for its own. A number in JSON
+            // has 53 bits wherever it is a floating-point number (RFC 8259,
+            // section 6), and a client has to name the same one.
             None => {
                 let mut id = 0;
                 while id == 0 || self.store.leases.contains_key(&id) {
                     let mut bytes = [0; 8];
                     getrandom::fill(&mut bytes).map_err(|e| EtcdError::Internal(e.to_string()))?;
-                    id = i64::from_le_bytes(bytes) & i64::MAX;
+                    id = i64::from_le_bytes(bytes) & ((1 << 53) - 1);
                 }
                 req.id = Some(id);
             }
@@ -182,6 +209,8 @@ pub struct KvStore {
     watch_inboxes: DashMap<i64, mpsc::UnboundedSender<WatchEvent>>,
     /// Active leases.
     leases: DashMap<i64, Lease>,
+    /// When each of them was granted or renewed, by a clock that nobody sets.
+    lease_clock: DashMap<i64, Instant>,
     /// Lease ID counter.
     lease_counter: AtomicU64,
     /// Users, roles and tokens.
@@ -259,6 +288,7 @@ impl KvStore {
             watch_configs: DashMap::new(),
             watch_inboxes: DashMap::new(),
             leases: DashMap::new(),
+            lease_clock: DashMap::new(),
             lease_counter: AtomicU64::new(1),
             auth: AuthStore::new(),
             alarms: RwLock::new(Vec::new()),
@@ -411,7 +441,12 @@ impl KvStore {
 
     /// GET a key or range of keys, optionally at a specific revision.
     pub fn range(&self, req: &RangeRequest) -> EtcdResult<RangeResponse> {
-        let resp = self.kv_range(&req.into())?;
+        self.range_of(&req.into())
+    }
+
+    /// etcd's own message, answered as the HTTP routes do.
+    pub(crate) fn range_of(&self, req: &pb::RangeRequest) -> EtcdResult<RangeResponse> {
+        let resp = self.kv_range(req)?;
         Ok(RangeResponse {
             header: self.header(),
             kvs: resp.kvs.into_iter().map(KeyValue::from).collect(),
@@ -462,12 +497,23 @@ impl KvStore {
 
     /// Create a watch — stores the config, returns watch_id + any historical events.
     pub fn watch_create(&self, req: &WatchCreateRequest) -> WatchResponse {
+        let end = req.range_end.as_deref().map(str::as_bytes);
+        self.watch_of(req.key.as_bytes(), end, req)
+    }
+
+    /// The same for a key and an end that can be any bytes; the rest is in `req`.
+    pub(crate) fn watch_of(
+        &self,
+        key: &[u8],
+        end: Option<&[u8]>,
+        req: &WatchCreateRequest,
+    ) -> WatchResponse {
         let watch_id = self.watch_counter.fetch_add(1, Ordering::SeqCst) as i64 + 1;
 
         let config = WatchConfig {
             watch_id,
-            key: req.key.as_bytes().to_vec(),
-            range_end: req.range_end.as_ref().map(|s| s.as_bytes().to_vec()),
+            key: key.to_vec(),
+            range_end: end.map(<[u8]>::to_vec),
             // "No start_revision is now" (rpc.proto): the stream that is opened
             // later has what happens until then.
             start_revision: req.start_revision.or(Some(self.current_revision() + 1)),
@@ -507,12 +553,27 @@ impl KvStore {
             granted_at: Utc::now(),
             keys: vec![],
         };
-        self.leases.insert(id, lease);
+        self.add_lease(lease);
         LeaseGrantResponse {
             header: self.header(),
             id,
             ttl: req.ttl,
         }
+    }
+
+    /// Its time begins now, also if it was granted before a restart (`Promote`
+    /// in lessor.go).
+    fn add_lease(&self, lease: Lease) {
+        self.lease_clock.insert(lease.id, Instant::now());
+        self.leases.insert(lease.id, lease);
+    }
+
+    /// The seconds until the end of a lease.
+    fn time_left(&self, lease: &Lease) -> i64 {
+        let since = self.lease_clock.get(&lease.id);
+        let elapsed = since.map_or(0, |since| since.elapsed().as_secs());
+        let elapsed = i64::try_from(elapsed).unwrap_or(i64::MAX);
+        lease.ttl.saturating_sub(elapsed).max(0)
     }
 
     /// `checkPut` in etcd's txn.go: a put to a lease needs the lease.
@@ -542,6 +603,7 @@ impl KvStore {
     fn write_lease_revoke(&self, lease_id: i64) -> EtcdResult<()> {
         let lease = self.leases.remove(&lease_id);
         lease.ok_or(EtcdError::LeaseNotFound(lease_id))?;
+        self.lease_clock.remove(&lease_id);
         let mut change = Change::begin(self);
         change.delete_keys_of_lease(lease_id);
         change.end();
@@ -558,6 +620,7 @@ impl KvStore {
             .get_mut(&req.id)
             .ok_or(EtcdError::LeaseNotFound(req.id))?;
         lease.granted_at = Utc::now();
+        self.lease_clock.insert(req.id, Instant::now());
         let ttl = lease.ttl;
         Ok(LeaseKeepAliveResponse {
             header: self.header(),
@@ -572,10 +635,7 @@ impl KvStore {
             .leases
             .get(&req.id)
             .ok_or(EtcdError::LeaseNotFound(req.id))?;
-        let elapsed = Utc::now()
-            .signed_duration_since(lease.granted_at)
-            .num_seconds();
-        let remaining = lease.ttl.saturating_sub(elapsed).max(0);
+        let remaining = self.time_left(&lease);
         let keys = if req.keys {
             self.lease_keys(req.id)
         } else {
@@ -606,10 +666,7 @@ impl KvStore {
     /// Expire leases whose TTL has elapsed; delete their keys and fire watch events.
     /// Called periodically by the background task.
     pub fn expire_leases(&self) {
-        let is_over = |lease: &Lease| {
-            let elapsed = Utc::now().signed_duration_since(lease.granted_at);
-            elapsed.num_seconds() >= lease.ttl
-        };
+        let is_over = |lease: &Lease| self.time_left(lease) == 0;
         let over = self.leases.iter().filter(|lease| is_over(lease));
         let over: Vec<i64> = over.map(|lease| *lease.key()).collect();
         for id in over {
@@ -1008,7 +1065,7 @@ impl KvStore {
             granted_at: Utc::now(),
             keys: vec![],
         };
-        self.leases.insert(id, lease);
+        self.add_lease(lease);
         Ok(LeaseGrantResponse {
             header: self.header(),
             id,
@@ -1198,6 +1255,7 @@ impl KvStore {
         // Reset state.  Being the writer keeps the others out for the swap.
         let _writer = self.writer();
         self.leases.clear();
+        self.lease_clock.clear();
         let mut keys = Mvcc::starting_at(revision);
         for kv in kvs {
             keys.restore(kv);
@@ -1211,7 +1269,7 @@ impl KvStore {
         };
         *self.keys.write().unwrap_or_else(PoisonError::into_inner) = keys;
         for l in leases {
-            self.leases.insert(l.id, l);
+            self.add_lease(l);
         }
         *self.members.write().unwrap() = members;
         self.last_revision.send_replace(revision);
