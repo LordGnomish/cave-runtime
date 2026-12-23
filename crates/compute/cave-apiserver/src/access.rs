@@ -26,18 +26,18 @@
 //! Authorization" and "Authenticating" in its documentation, and
 //! kubernetes/kubernetes v1.36.0 (Apache-2.0), where the comments name a file.
 
+use crate::api::kinds;
 use crate::rbac::{
     not_covered, stored_binding, stored_role, NonResourceAttributes, PolicyRule, RbacAuthorizer,
     ResourceAttributes, SubjectAccessReview, SubjectAccessReviewSpec, API_GROUP as RBAC,
 };
-use crate::resources::{ClusterRole, ClusterRoleBinding, Node, Resource, Role, RoleBinding};
+use crate::resources::Resource;
 use crate::store::ResourceStore;
 use axum::extract::Query;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use percent_encoding::percent_decode_str;
-use serde::de::DeserializeOwned;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -121,7 +121,23 @@ const PATHS: &[&str] = &[
     "/api",
     "/api/v1",
     "/apis",
+    "/apis/apps",
     "/apis/apps/v1",
+    "/apis/batch",
+    "/apis/batch/v1",
+    "/apis/networking.k8s.io",
+    "/apis/networking.k8s.io/v1",
+    "/apis/rbac.authorization.k8s.io",
+    "/apis/rbac.authorization.k8s.io/v1",
+    "/apis/storage.k8s.io",
+    "/apis/storage.k8s.io/v1",
+    "/openapi/v3",
+    "/openapi/v3/api/v1",
+    "/openapi/v3/apis/apps/v1",
+    "/openapi/v3/apis/batch/v1",
+    "/openapi/v3/apis/networking.k8s.io/v1",
+    "/openapi/v3/apis/rbac.authorization.k8s.io/v1",
+    "/openapi/v3/apis/storage.k8s.io/v1",
     "/api/apiserver/health",
     "/api/apiserver/parity",
     // Of the ports of a cluster, in cave-runtime.
@@ -157,45 +173,52 @@ const fn in_namespaces(
     }
 }
 
-const fn of_the_cluster(group: &'static str, plural: &'static str) -> ResourcePath {
+const fn of_the_cluster(
+    group: &'static str,
+    plural: &'static str,
+    subresources: &'static [&'static str],
+) -> ResourcePath {
     ResourcePath {
         group,
         version: "v1",
         plural,
         namespaced: false,
-        subresources: &[],
+        subresources,
     }
 }
 
+const STATUS: &[&str] = &["status"];
+const AND_SCALE: &[&str] = &["status", "scale"];
+
 const RESOURCES: &[ResourcePath] = &[
-    of_the_cluster("", "namespaces"),
-    of_the_cluster("", "nodes"),
-    of_the_cluster("", "persistentvolumes"),
+    of_the_cluster("", "namespaces", STATUS),
+    of_the_cluster("", "nodes", STATUS),
+    of_the_cluster("", "persistentvolumes", STATUS),
     // This one is in cave-runtime, for the port of a cluster.
-    of_the_cluster("", "certificatesigningrequests"),
-    in_namespaces("", "pods", &["status"]),
-    in_namespaces("", "services", &[]),
+    of_the_cluster("", "certificatesigningrequests", &[]),
+    in_namespaces("", "pods", &["status", "binding", "eviction"]),
+    in_namespaces("", "services", STATUS),
     in_namespaces("", "configmaps", &[]),
     in_namespaces("", "secrets", &[]),
     in_namespaces("", "serviceaccounts", &[]),
     in_namespaces("", "events", &[]),
     in_namespaces("", "endpoints", &[]),
-    in_namespaces("", "persistentvolumeclaims", &[]),
-    in_namespaces("", "resourcequotas", &[]),
+    in_namespaces("", "persistentvolumeclaims", STATUS),
+    in_namespaces("", "resourcequotas", STATUS),
     in_namespaces("", "limitranges", &[]),
-    in_namespaces("apps", "deployments", &["status", "scale"]),
-    in_namespaces("apps", "statefulsets", &[]),
-    in_namespaces("apps", "daemonsets", &[]),
-    in_namespaces("apps", "replicasets", &[]),
-    in_namespaces("batch", "jobs", &[]),
-    in_namespaces("batch", "cronjobs", &[]),
-    in_namespaces("networking.k8s.io", "ingresses", &[]),
+    in_namespaces("apps", "deployments", AND_SCALE),
+    in_namespaces("apps", "statefulsets", AND_SCALE),
+    in_namespaces("apps", "daemonsets", STATUS),
+    in_namespaces("apps", "replicasets", AND_SCALE),
+    in_namespaces("batch", "jobs", STATUS),
+    in_namespaces("batch", "cronjobs", STATUS),
+    in_namespaces("networking.k8s.io", "ingresses", STATUS),
     in_namespaces("networking.k8s.io", "networkpolicies", &[]),
-    of_the_cluster("storage.k8s.io", "storageclasses"),
+    of_the_cluster("storage.k8s.io", "storageclasses", &[]),
     in_namespaces(RBAC, "roles", &[]),
     in_namespaces(RBAC, "rolebindings", &[]),
-    of_the_cluster(RBAC, "clusterroles"),
-    of_the_cluster(RBAC, "clusterrolebindings"),
+    of_the_cluster(RBAC, "clusterroles", &[]),
+    of_the_cluster(RBAC, "clusterrolebindings", &[]),
 ];
 
 /// What a request asks for.
@@ -232,7 +255,10 @@ pub fn asked(method: &Method, uri: &Uri) -> Option<Asked> {
     };
     let (namespace, plural, parts) = match parts {
         // A namespace is in itself: what is bound in it can be about it.
-        ["namespaces", name] => (Some(*name), "namespaces", &parts[1..]),
+        // `status` below it is its own, and no resource in it.
+        ["namespaces", name] | ["namespaces", name, "status"] => {
+            (Some(*name), "namespaces", &parts[1..])
+        }
         ["namespaces", namespace, plural, parts @ ..] => (Some(*namespace), *plural, parts),
         [plural, parts @ ..] => (None, *plural, parts),
         [] => return None,
@@ -501,7 +527,8 @@ impl ObjectCheck {
     pub fn examine(&self, body: &[u8]) -> Result<(), Refusal> {
         match (&self.check, self.what.resource.as_str()) {
             (Check::OwnNode(node), _) => {
-                let sent = read::<Node>(body)?.metadata;
+                let sent = read(body, "Node")?;
+                let sent = sent.metadata();
                 match sent.name == *node && sent.namespace.is_empty() {
                     true => Ok(()),
                     false => Err(self.refused_for(&sent.name, "")),
@@ -513,27 +540,28 @@ impl ObjectCheck {
                 true => Ok(()),
                 false => Err(self.refused_for(&self.what.name, "")),
             },
-            (Check::Rights, "roles") => {
-                let role = read::<Role>(body)?;
-                self.role(role.metadata.name, role.rules, false)
+            (Check::Rights, resource) => {
+                let Some(kind) = kinds::by_plural(RBAC, resource) else {
+                    return Err(self.refused_for(&self.what.name, ""));
+                };
+                let mut object = read(body, kind.kind)?;
+                if !kind.namespaced {
+                    in_no_namespace(object.namespace(), kind.kind)?;
+                }
+                match object {
+                    Resource::Role(role) => self.role(role.metadata.name, role.rules, false),
+                    Resource::ClusterRole(role) => {
+                        let gathers = role.aggregation_rule.is_some();
+                        self.role(role.metadata.name, role.rules, gathers)
+                    }
+                    _ => {
+                        if kind.namespaced {
+                            object.metadata_mut().namespace = self.what.namespace.clone();
+                        }
+                        self.binding(object)
+                    }
+                }
             }
-            (Check::Rights, "clusterroles") => {
-                let role = read::<ClusterRole>(body)?;
-                in_no_namespace(&role.metadata.namespace, "ClusterRole")?;
-                let gathers = role.aggregation_rule.is_some();
-                self.role(role.metadata.name, role.rules, gathers)
-            }
-            (Check::Rights, "rolebindings") => {
-                let mut binding = read::<RoleBinding>(body)?;
-                binding.metadata.namespace = self.what.namespace.clone();
-                self.binding(Resource::RoleBinding(binding))
-            }
-            (Check::Rights, "clusterrolebindings") => {
-                let binding = read::<ClusterRoleBinding>(body)?;
-                in_no_namespace(&binding.metadata.namespace, "ClusterRoleBinding")?;
-                self.binding(Resource::ClusterRoleBinding(binding))
-            }
-            (Check::Rights, _) => Err(self.refused_for(&self.what.name, "")),
         }
     }
 
@@ -627,9 +655,12 @@ impl ObjectCheck {
     }
 }
 
-/// Reads an object like `axum::Json` does it in the routes.
-fn read<T: DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
-    serde_json::from_slice(body).map_err(|e| Refusal::invalid(format!("the body: {e}")))
+/// Reads an object of the kind `kind` like the routes do it.
+fn read(body: &[u8], kind: &str) -> Result<Resource, Refusal> {
+    kinds::by_kind(kind)
+        .ok_or_else(|| format!("there is no kind {kind:?}"))
+        .and_then(|kind| Resource::from_body(body, kind))
+        .map_err(|e| Refusal::invalid(format!("the body: {e}")))
 }
 
 /// The routes store it as it comes, and find it in no namespace only.

@@ -85,8 +85,8 @@ impl Range {
         u32::try_from(place).ok()
     }
 
-    /// The next free address after `last_given`, going round at the end, so
-    /// that an address that was just freed is the last one to be used again.
+    /// The next free address after `last_given`, going round at the end. So an
+    /// address that was just freed is mostly not the next one to be used again.
     pub(crate) fn next_free(
         &self,
         last_given: Option<IpAddr>,

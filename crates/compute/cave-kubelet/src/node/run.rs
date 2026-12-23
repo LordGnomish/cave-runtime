@@ -36,9 +36,6 @@ pub async fn run(
     mut config: NodeConfig,
     stop: CancellationToken,
 ) -> Result<(), String> {
-    if config.host_ips.is_empty() {
-        config.host_ips = measure::addresses();
-    }
     let measured = measure::capacity(&config.root, config.max_pods);
     for (name, amount) in measured {
         config.capacity.entry(name).or_insert(amount);
@@ -65,6 +62,7 @@ pub async fn run_with(client: Client, parts: Parts, stop: CancellationToken) -> 
     if config.node_name.is_empty() {
         return Err("the node has no name".into());
     }
+    let files = measure::open_files();
     let pods = Arc::new(Pods::new(parts));
     let open = match &config.server {
         Some(server) => Some(server::open(server, &pods).await?),
@@ -78,7 +76,10 @@ pub async fn run_with(client: Client, parts: Parts, stop: CancellationToken) -> 
 
     let port = async {
         match open {
-            Some(open) => server::serve(open, client.clone(), pods.clone(), stop.clone()).await,
+            Some(open) => {
+                let pods = pods.clone();
+                server::serve(open, client.clone(), pods, files, stop.clone()).await
+            }
             None => std::future::pending().await,
         }
     };

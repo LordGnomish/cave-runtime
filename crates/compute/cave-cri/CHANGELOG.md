@@ -22,6 +22,7 @@ the runtime hits `v1.0`.
     `monitor::run_if_requested()` first of all in its `main`.
   - Containers are found again after a restart, with their true state. An end
     that nobody saw is unknown and has no exit code.
+  - `wait` hears of an end also while the monitor of the container stands still.
   - `stop` uses the stop signal of the image and returns when the container has
     ended. `POST …/stop` and `…/kill` read `timeout` and `signal` from the
     request; before, they were always 10 and 15.

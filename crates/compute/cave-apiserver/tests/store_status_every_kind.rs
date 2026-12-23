@@ -2,9 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! `update` and `update_status` on every kind the store knows.
 //!
-//! Only pods and deployments have a status route today. The store follows the
-//! rule for every kind all the same, so that a kind does not lose its status
-//! until somebody adds the route: see `store_status_writes.rs`.
+//! `store_status_writes.rs` does the same through the status route.
 
 use cave_apiserver::error::ApiError;
 use cave_apiserver::resources::*;
@@ -20,22 +18,30 @@ fn changed_statuses() -> HashMap<&'static str, (&'static str, Value)> {
         ("PersistentVolumeClaim", ("phase", json!("Bound"))),
         ("PersistentVolume", ("phase", json!("Bound"))),
         ("Namespace", ("phase", json!("Terminating"))),
-        ("Node", ("capacity", json!({ "cpu": "4" }))),
+        ("Node", ("allocatable", json!({ "cpu": "4" }))),
         ("ResourceQuota", ("used", json!({ "pods": "2" }))),
-        ("Deployment", ("ready_replicas", json!(3))),
-        ("StatefulSet", ("ready_replicas", json!(3))),
-        ("DaemonSet", ("number_ready", json!(3))),
-        ("ReplicaSet", ("ready_replicas", json!(3))),
+        ("Deployment", ("readyReplicas", json!(3))),
+        ("StatefulSet", ("readyReplicas", json!(3))),
+        ("DaemonSet", ("numberReady", json!(3))),
+        ("ReplicaSet", ("readyReplicas", json!(3))),
         ("Job", ("succeeded", json!(1))),
         (
             "CronJob",
-            ("last_schedule_time", json!("2026-01-01T00:00:00Z")),
+            ("lastScheduleTime", json!("2026-01-01T00:00:00Z")),
         ),
         (
             "Ingress",
             (
-                "load_balancer",
-                json!({ "ingress": [{ "ip": "192.0.2.1", "hostname": null }] }),
+                "loadBalancer",
+                json!({ "ingress": [{ "ip": "192.0.2.1" }] }),
+            ),
+        ),
+        // `ServiceStatus` in upstream `pkg/apis/core/types.go`.
+        (
+            "Service",
+            (
+                "loadBalancer",
+                json!({ "ingress": [{ "ip": "192.0.2.1" }] }),
             ),
         ),
     ])
@@ -239,7 +245,7 @@ fn an_update_keeps_the_status_and_a_status_write_changes_nothing_else() {
 
         // The same object with another label and, where there is one, another status.
         let mut sent = created.clone();
-        sent["metadata"]["resource_version"] = json!(0);
+        sent["metadata"]["resourceVersion"] = json!("0");
         sent["metadata"]["labels"] = json!({ "changed": "yes" });
         if let Some((field, value)) = statuses.get(kind.as_str()) {
             assert_ne!(&sent["status"][field], value, "{kind}");
@@ -257,8 +263,8 @@ fn an_update_keeps_the_status_and_a_status_write_changes_nothing_else() {
             assert_eq!(reported["status"], sent["status"], "{kind}");
             let mut expected = updated.clone();
             expected["status"] = reported["status"].clone();
-            expected["metadata"]["resource_version"] =
-                reported["metadata"]["resource_version"].clone();
+            expected["metadata"]["resourceVersion"] =
+                reported["metadata"]["resourceVersion"].clone();
             assert_eq!(reported, expected, "{kind}");
             let stored = store.get(&kind, "default", "one").unwrap();
             assert_eq!(as_json(&stored), reported, "{kind}");
