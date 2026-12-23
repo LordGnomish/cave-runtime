@@ -1168,6 +1168,14 @@ mod tests {
         assert_eq!(text, "0,2,3,5-7,9");
         assert_eq!(read_indexes(Some(&text), 100), set);
         assert_eq!(read_indexes(Some(&"1-5".to_string()), 3), [1, 2].into());
+
+        // Ranges are not written out.
+        let all = 2_000_000_000;
+        assert_eq!(
+            count_in("0-1999999999", all, &set),
+            (set.len(), 2_000_000_000)
+        );
+        assert_eq!(count_in("0,2-4,9", 4, &[0, 1, 3, 4].into()), (2, 3));
         assert_eq!(write_indexes(&BTreeSet::new()), "");
     }
 }

@@ -8,7 +8,7 @@ mod common;
 
 use cave_scheduler::client::{
     gate::{gated, WriteGate},
-    informer::{Delta, Store},
+    informer::{Delta, Source, Store},
     leader::{LeaderConfig, LeaderElector},
     quantity::Quantity,
     queue::WorkQueue,
@@ -18,7 +18,7 @@ use common::fake::FakeServer;
 use k8s_openapi::api::coordination::v1::Lease;
 use k8s_openapi::api::core::v1::{ConfigMap, Node, NodeSelectorTerm, Taint, Toleration};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
-use kube::api::{ListParams, PostParams};
+use kube::api::{ListParams, PostParams, WatchEvent, WatchParams};
 use kube::Api;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -383,4 +383,103 @@ async fn a_resource_the_server_does_not_have_is_empty_for_now() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(store.len(), 1);
     stop.cancel();
+}
+
+/// A server that goes silent: the first list and the first watch never
+/// answer, those after them do.
+struct Silent {
+    lists: Mutex<u32>,
+    watches: Mutex<u32>,
+}
+
+impl Source<ConfigMap> for Silent {
+    fn list(
+        &self,
+        _: ListParams,
+    ) -> futures::future::BoxFuture<'static, kube::Result<kube::core::ObjectList<ConfigMap>>> {
+        let mut n = self.lists.lock().unwrap();
+        *n += 1;
+        if *n == 1 {
+            return Box::pin(std::future::pending());
+        }
+        let list = json!({"apiVersion": "v1", "kind": "ConfigMapList",
+            "metadata": {"resourceVersion": "5"}, "items": [cm("a", "1", 5)]});
+        Box::pin(async move { Ok(from(list)) })
+    }
+
+    fn watch(
+        &self,
+        _: WatchParams,
+        _: String,
+    ) -> futures::future::BoxFuture<
+        'static,
+        kube::Result<futures::stream::BoxStream<'static, kube::Result<WatchEvent<ConfigMap>>>>,
+    > {
+        use futures::StreamExt;
+        let mut n = self.watches.lock().unwrap();
+        *n += 1;
+        let news = vec![Ok(WatchEvent::Added(cm("b", "2", 6)))];
+        let first = *n == 1;
+        Box::pin(async move {
+            Ok(if first {
+                futures::stream::pending().boxed()
+            } else {
+                futures::stream::iter(news)
+                    .chain(futures::stream::pending())
+                    .boxed()
+            })
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_goes_silent_is_given_up() {
+    let source = Silent {
+        lists: Mutex::new(0),
+        watches: Mutex::new(0),
+    };
+    let store: Arc<Store<ConfigMap>> = Arc::default();
+    let stop = CancellationToken::new();
+    store
+        .clone()
+        .spawn(source, ListParams::default(), stop.clone());
+    tokio::time::timeout(Duration::from_secs(130), store.synced())
+        .await
+        .expect("a second list");
+    let start = tokio::time::Instant::now();
+    while store.get("default/b").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(310), "a second watch");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn very_long_times_and_work_that_panics_end_no_worker() {
+    let q: Arc<WorkQueue<&'static str>> = Arc::default();
+    q.add_after("in ages", Duration::from_secs(i64::MAX as u64));
+    q.add_after("in ages", Duration::MAX);
+    q.add("bad");
+    let done: Arc<Mutex<Vec<&str>>> = Arc::default();
+    let (d, stop) = (done.clone(), CancellationToken::new());
+    let work = tokio::spawn(q.clone().work("test", 1, stop.clone(), move |k| {
+        let d = d.clone();
+        async move {
+            let first = {
+                let mut d = d.lock().unwrap();
+                d.push(k);
+                d.iter().filter(|x| **x == k).count() == 1
+            };
+            assert!(k != "bad" || !first, "the first time it goes wrong");
+            Ok::<_, String>(())
+        }
+    }));
+    q.add("good");
+    common::eventually("the other key, and the same one again", || async {
+        let d = done.lock().unwrap();
+        d.contains(&"good") && d.iter().filter(|k| **k == "bad").count() == 2
+    })
+    .await;
+    stop.cancel();
+    work.await.unwrap();
 }

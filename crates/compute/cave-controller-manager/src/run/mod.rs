@@ -363,3 +363,24 @@ impl Drop for CloseOnDrop {
 fn key<K: Object>(o: &K) -> String {
     o.key()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_controller_that_ends_is_noticed() {
+        let waits = || -> Work { Box::pin(std::future::pending()) };
+        let mut set = start_all(vec![
+            ("a", waits()),
+            ("b", Box::pin(async {})),
+            ("c", waits()),
+        ]);
+        assert_eq!(first_end(&mut set).await, "b");
+        let mut set = start_all(vec![
+            ("a", Box::pin(async { panic!("no") })),
+            ("b", waits()),
+        ]);
+        assert_eq!(first_end(&mut set).await, "a");
+    }
+}

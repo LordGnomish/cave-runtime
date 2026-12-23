@@ -522,6 +522,67 @@ async fn two_at_once_and_the_leader_goes() {
     two.await.unwrap().unwrap();
 }
 
+#[tokio::test]
+async fn a_pod_that_waits_for_its_volumes_holds_up_no_other() {
+    let server = FakeServer::start().await;
+    let stop = CancellationToken::new();
+    let config = SchedulerConfig {
+        leader: None,
+        writes: 1,
+        ..Default::default()
+    };
+    let running = tokio::spawn(run(server.client(), config, stop.clone()));
+    let r = Running { server, stop };
+    r.server.create("nodes", node("n1", "8", json!({})));
+    r.server.create(
+        "storageclasses",
+        json!({"metadata": {"name": "late"}, "provisioner": "example.com/disk",
+        "volumeBindingMode": "WaitForFirstConsumer"}),
+    );
+    r.server.create("persistentvolumeclaims", json!({"metadata": {"name": "data"},
+        "spec": {"accessModes": ["ReadWriteOnce"], "storageClassName": "late", "resources": {"requests": {"storage": "1Gi"}}}}));
+    r.server.create(
+        "pods",
+        pod(
+            "waits",
+            "1",
+            json!({"spec": {"volumes": [
+        {"name": "v", "persistentVolumeClaim": {"claimName": "data"}}]}}),
+        ),
+    );
+    let claim = || {
+        r.server
+            .get("persistentvolumeclaims", "default", "data")
+            .unwrap()
+    };
+    eventually("the node is written on the claim", || async {
+        claim()["metadata"]["annotations"]["volume.kubernetes.io/selected-node"] == "n1"
+    })
+    .await;
+    r.server.create("pods", pod("other", "1", json!({})));
+    r.server.create("pods", pod("large", "100", json!({})));
+    within(Duration::from_secs(5), "the others", || async {
+        r.node_of("other").is_some() && r.condition("large").0 == "False"
+    })
+    .await;
+    assert_eq!(r.node_of("waits"), None);
+
+    // Nothing waits on after the end.
+    r.stop.cancel();
+    running.await.unwrap().unwrap();
+    let left = || {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    };
+    let before = left();
+    within(Duration::from_secs(5), "the wait ends", || async {
+        println!("{} of {before}", left());
+        left() <= 2
+    })
+    .await;
+}
+
 /// What the scheduler thinks of a node, without a server.
 #[test]
 fn scores_as_upstream_counts_them() {
@@ -539,4 +600,14 @@ fn scores_as_upstream_counts_them() {
     assert_eq!(scores["n1"]["NodeResourcesBalancedAllocation"], 69);
     assert_eq!(scores["n2"]["NodeResourcesFit"], 87);
     assert_eq!(scores["n2"]["TaintToleration"], 300);
+}
+
+#[test]
+fn a_pod_without_containers_has_scores_too() {
+    let s = Scheduler::offline();
+    let image = json!({"status": {"images": [{"names": ["example.com/c:1"], "sizeBytes": 900_000_000u64}]}});
+    s.see_node(common::from(node("n1", "4", image)));
+    let mut p = pod("a", "1", json!({}));
+    p["spec"]["containers"] = json!([]);
+    assert_eq!(s.scores(&common::from(p))["n1"]["ImageLocality"], 0);
 }

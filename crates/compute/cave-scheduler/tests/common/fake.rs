@@ -166,6 +166,14 @@ fn merge(target: &mut Value, patch: &Value, strategic: bool) {
             }
         } else if v.is_null() {
             t.remove(k);
+        } else if let (true, "finalizers", Some(new)) = (strategic, k.as_str(), v.as_array()) {
+            let list = t.entry(k.clone()).or_insert_with(|| json!([]));
+            let list = list.as_array_mut().unwrap();
+            for f in new {
+                if !list.contains(f) {
+                    list.push(f.clone());
+                }
+            }
         } else if let (true, Some(by), Some(items)) = (strategic, by, v.as_array()) {
             let list = t.entry(k.clone()).or_insert_with(|| json!([]));
             let list = list.as_array_mut().unwrap();

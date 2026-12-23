@@ -7,8 +7,8 @@
 mod common;
 
 use cave_controller_manager::run::{ControllerManagerConfig, run};
-use common::eventually;
 use common::fake::FakeServer;
+use common::{eventually, within};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -497,6 +497,48 @@ async fn what_belongs_to_a_deleted_object_goes_too() {
 }
 
 #[tokio::test]
+async fn an_owner_that_is_gone_is_remembered_by_its_whole_reference() {
+    let r = start().await;
+    r.server
+        .create("namespaces", json!({"metadata": {"name": "other"}}));
+    r.server.create("deployments", deployment("web", 2, "a:1"));
+    r.until("it runs", || r.rolled_out("web")).await;
+    let set = r.server.list("replicasets")[0]["metadata"].clone();
+    let pod = r.pods("web")[0]["metadata"]["name"].clone();
+    let owned = |ns: &str, name: &str, version: &str, kind: &str| {
+        r.server.create("configmaps", json!({"metadata": {"name": name, "namespace": ns,
+            "ownerReferences": [{"apiVersion": version, "kind": kind, "name": "nobody", "uid": set["uid"]}]}}));
+    };
+    owned("other", "a", "v1", "Node");
+    owned("default", "b", "apps/v1", "ReplicaSet");
+    owned("default", "c", "v1", "Secret");
+    eventually("they go, their owners are not there", || async {
+        r.server.get("configmaps", "other", "a").is_none()
+            && ["b", "c"].iter().all(|n| r.get("configmaps", n).is_null())
+    })
+    .await;
+    // A second owner that is not there is a reason to look at the pod.
+    let name = pod.as_str().unwrap();
+    r.server.edit("pods", "default", name, |p| {
+        p["metadata"]["ownerReferences"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"apiVersion": "v1", "kind": "ConfigMap", "name": "nobody", "uid": "none"}))
+    });
+    eventually("the second owner is let go", || async {
+        let p = r.get("pods", name);
+        !p["metadata"]["deletionTimestamp"].is_null()
+            || p["metadata"]["ownerReferences"]
+                .as_array()
+                .is_some_and(|o| o.len() == 1)
+    })
+    .await;
+    let p = r.get("pods", name);
+    assert!(p["metadata"]["deletionTimestamp"].is_null(), "it stays");
+    assert_eq!(p["metadata"]["ownerReferences"][0]["uid"], set["uid"]);
+}
+
+#[tokio::test]
 async fn an_apiserver_with_moods() {
     let r = start().await;
     let n = std::sync::atomic::AtomicUsize::new(0);
@@ -761,6 +803,77 @@ async fn a_job_can_be_held_run_out_of_time_and_be_cleaned_up() {
     .await;
 }
 
+#[tokio::test]
+async fn a_pod_that_a_job_takes_in_is_counted() {
+    let r = start().await;
+    let labels = json!({"app": "own"});
+    r.server.create(
+        "pods",
+        json!({"metadata": {"name": "mine", "labels": labels},
+            "spec": {"containers": [{"name": "c", "image": "a"}]}}),
+    );
+    let mut j = job("own", json!({"manualSelector": true}));
+    j["spec"]["selector"] = json!({"matchLabels": labels});
+    r.server.create("jobs", j);
+    eventually("it is taken in", || async {
+        r.get("pods", "mine")["metadata"]["ownerReferences"][0]["name"] == "own"
+    })
+    .await;
+    assert_eq!(
+        r.get("pods", "mine")["metadata"]["finalizers"],
+        json!(["batch.kubernetes.io/job-tracking"])
+    );
+    r.end(&r.get("pods", "mine"), 0);
+    eventually("complete", || async {
+        condition(&r.get("jobs", "own"), "Complete").0 == "True"
+    })
+    .await;
+    assert_eq!(r.server.count("POST", "pods"), 0, "the work is done once");
+}
+
+#[tokio::test]
+async fn very_long_times() {
+    let mut c = quick();
+    c.node_grace = Duration::from_secs(600);
+    let r = start_with(c).await;
+    for i in 0..5 {
+        r.server.create(
+            "jobs",
+            job(
+                &format!("long-{i}"),
+                json!({"activeDeadlineSeconds": i64::MAX}),
+            ),
+        );
+    }
+    eventually("they have pods", || async {
+        (0..5).all(|i| r.open(&format!("long-{i}")).len() == 1)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    r.server.create("jobs", job("next", json!({})));
+    eventually("so has the next one", || async {
+        r.open("next").len() == 1
+    })
+    .await;
+
+    let mut n = node("n1", json!({}));
+    n["spec"]["taints"] = json!([{"key": "k", "effect": "NoExecute"}]);
+    r.server.create("nodes", n);
+    let on = |name: &str, tolerations: Value| {
+        json!({"metadata": {"name": name, "labels": {"app": name}}, "spec": {"nodeName": "n1",
+            "tolerations": tolerations, "containers": [{"name": "c"}]}, "status": {"phase": "Running"}})
+    };
+    for i in 0..8 {
+        let long = json!([{"key": "k", "operator": "Exists", "effect": "NoExecute",
+            "tolerationSeconds": i64::MAX}]);
+        r.server.create("pods", on(&format!("stays-{i}"), long));
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    r.server.create("pods", on("goes", json!([])));
+    eventually("it has to go", || async { r.pods("goes").is_empty() }).await;
+    assert!((0..8).all(|i| r.pods(&format!("stays-{i}")).len() == 1));
+}
+
 // ── Identities ──
 
 #[tokio::test]
@@ -952,6 +1065,30 @@ async fn a_cron_job_starts_jobs_and_keeps_to_its_policy() {
     .await;
 }
 
+#[tokio::test]
+async fn after_a_long_gap_a_cron_job_starts_once() {
+    let r = start().await;
+    let now = chrono::Utc::now();
+    let hour = (now - chrono::Duration::hours(3)).format("%-H").to_string();
+    let old = (now - chrono::Duration::days(5))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    r.server.create(
+        "cronjobs",
+        json!({"metadata": {"name": "gap", "creationTimestamp": old}, "spec": {
+        "schedule": format!("*/5 {hour} * * *"), "concurrencyPolicy": "Allow",
+        "successfulJobsHistoryLimit": 1, "failedJobsHistoryLimit": 1,
+        "jobTemplate": {"spec": job("gap", json!({}))["spec"]}}}),
+    );
+    let last = || r.get("cronjobs", "gap")["status"]["lastScheduleTime"].clone();
+    eventually("it starts", || async { last().is_string() }).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(r.server.count("POST", "jobs"), 1);
+    let last: chrono::DateTime<chrono::Utc> = last().as_str().unwrap().parse().unwrap();
+    assert_eq!(last.format("%-H:%M").to_string(), format!("{hour}:55"));
+    assert!(now - last < chrono::Duration::hours(4));
+}
+
 // ── DaemonSets and StatefulSets ──
 
 fn node(name: &str, labels: Value) -> Value {
@@ -1107,6 +1244,47 @@ async fn a_stateful_set_goes_in_order() {
         3,
         "the data stays"
     );
+}
+
+#[tokio::test]
+async fn a_pod_that_comes_back_does_not_start_on_a_claim_that_goes() {
+    let r = start().await;
+    r.server.create("statefulsets", json!({"metadata": {"name": "db"}, "spec": {
+        "serviceName": "db", "replicas": 2, "selector": {"matchLabels": {"app": "db"}},
+        "template": template("db", "a:1"), "podManagementPolicy": "OrderedReady", "revisionHistoryLimit": 10,
+        "persistentVolumeClaimRetentionPolicy": {"whenScaled": "Delete", "whenDeleted": "Retain"},
+        "updateStrategy": {"type": "RollingUpdate", "rollingUpdate": {"partition": 0}},
+        "volumeClaimTemplates": [{"metadata": {"name": "data"}, "spec": {"accessModes": ["ReadWriteOnce"]}}]}}));
+    r.until("both", || {
+        r.get("statefulsets", "db")["status"]["readyReplicas"] == 2
+    })
+    .await;
+    let claim = || r.get("persistentvolumeclaims", "data-db-1");
+    let (old, pod) = (
+        claim()["metadata"]["uid"].clone(),
+        r.get("pods", "db-1")["metadata"]["uid"].clone(),
+    );
+    let replicas = |n: i32| {
+        r.server.edit("statefulsets", "default", "db", |s| {
+            s["spec"]["replicas"] = json!(n)
+        })
+    };
+    replicas(1);
+    eventually("it goes, and its claim with it", || async {
+        !r.get("pods", "db-1")["metadata"]["deletionTimestamp"].is_null()
+            && claim()["metadata"]["ownerReferences"][0]["uid"] == pod
+    })
+    .await;
+    replicas(2);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    r.kubelet();
+    eventually("a new one", || async {
+        let p = r.get("pods", "db-1");
+        !p.is_null() && p["metadata"]["uid"] != pod
+    })
+    .await;
+    let now = claim()["metadata"]["uid"].clone();
+    assert!(now.is_string() && now != old, "with a claim of its own");
 }
 
 // ── Services, nodes, namespaces and the rest ──
@@ -1396,6 +1574,28 @@ async fn budgets_and_quotas_are_counted() {
 }
 
 #[tokio::test]
+async fn one_pod_that_cannot_be_ended_holds_up_no_other() {
+    let mut c = quick();
+    c.lost_node_grace = Duration::from_millis(200);
+    let r = start_with(c).await;
+    r.server
+        .fail_when(|s| (s.method != "GET" && s.path.contains("/pods/p-0")).then_some(403));
+    for i in 0..20 {
+        r.server.create(
+            "pods",
+            json!({"metadata": {"name": format!("p-{i}"), "labels": {"app": "lost"}},
+                "spec": {"nodeName": "nowhere", "containers": [{"name": "c"}]},
+                "status": {"phase": "Running"}}),
+        );
+    }
+    within(Duration::from_secs(5), "all others go", || async {
+        r.pods("lost").len() == 1
+    })
+    .await;
+    assert_eq!(r.pods("lost")[0]["metadata"]["name"], "p-0");
+}
+
+#[tokio::test]
 async fn an_apiserver_that_is_away_for_a_while() {
     let r = start().await;
     r.server.create("deployments", deployment("web", 4, "a:1"));
@@ -1425,4 +1625,55 @@ async fn an_apiserver_that_is_away_for_a_while() {
     })
     .await;
     assert_eq!(r.pods("web").len(), 4);
+}
+
+/// Keeps the warnings of the program.
+#[derive(Clone, Default)]
+struct Warnings(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for Warnings {
+    fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
+        *m.level() <= tracing::Level::WARN
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, e: &tracing::Event<'_>) {
+        struct Text(String);
+        impl tracing::field::Visit for Text {
+            fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                self.0 += &format!("{f}={v:?} ");
+            }
+        }
+        let mut t = Text(String::new());
+        e.record(&mut t);
+        self.0.lock().unwrap().push(t.0);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[tokio::test]
+async fn a_list_that_is_refused_is_told() {
+    let told = Warnings::default();
+    let _on = tracing::subscriber::set_default(told.clone());
+    let server = FakeServer::start().await;
+    server.fail_when(|s| (s.resource == "poddisruptionbudgets").then_some(403));
+    let stop = CancellationToken::new();
+    tokio::spawn(run(server.client(), quick(), stop.clone()));
+    let _r = Running { server, stop };
+    let has = |parts: &[&str]| {
+        let all = told.0.lock().unwrap();
+        all.iter().any(|t| parts.iter().all(|p| t.contains(p)))
+    };
+    eventually("the refusal", || async {
+        has(&["poddisruptionbudgets", "refused"])
+    })
+    .await;
+    within(Duration::from_secs(40), "what is missing", || async {
+        has(&["budgets", "not known yet"])
+    })
+    .await;
 }
