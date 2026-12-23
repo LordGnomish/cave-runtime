@@ -103,13 +103,13 @@ fn handle_with(vector: &Vector, classical: &[u8]) -> PublicKeyHandle {
     match key_pair(vector).public_handle().expect("a handle") {
         PublicKeyHandle::MlDsa65 {
             id,
-            pqc_seed_b64,
+            pqc_public_b64,
             expected_pqc_len,
             ..
         } => PublicKeyHandle::MlDsa65 {
             id,
             classical_b64: STANDARD.encode(classical),
-            pqc_seed_b64,
+            pqc_public_b64,
             expected_pqc_len,
         },
         other => panic!("not an ml-dsa-65 handle: {other:?}"),

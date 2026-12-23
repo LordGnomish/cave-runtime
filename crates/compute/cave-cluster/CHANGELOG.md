@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The kubeconfig of a cluster has no token: this server has no key that the
+  cluster knows. Users add their own credential. `generate_token` is gone, and
+  `CredentialType::None` is new.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

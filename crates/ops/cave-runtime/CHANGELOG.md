@@ -7,7 +7,14 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
-- The address of the project leads to its repository, `LordGnomish/cave-runtime`.
+- The layers that clients push are in a folder of the server,
+  `cave-runtime-<id>`, in the folder for temporary files (`TMPDIR`), which needs
+  the room for them. The server removes its folder when it ends, and a start
+  removes those of servers that were killed.
+- `/api/erp/recruitment`, `/api/gateway/logs` and one robot account of a project
+  are for the administrator of the platform.
+- A request to `/s3` can be signed for the store instead of having a token: with
+  AWS signature version 4, or as a URL from `/s3/presign`. The store checks it.
 - A cluster has the last value of every key of its etcd after a restart, after a
   `kill -9` as well. Before, a restart could bring an older value of a key back,
   or a key that was deleted. The first start goes through the whole log once, and
@@ -129,6 +136,7 @@ the runtime hits `v1.0`.
   away, writes the snapshots of a cluster and ends by that signal. Before,
   Ctrl-C did not end a server with a cluster folder, and SIGTERM ended it
   without the snapshots.
+- The address of the project leads to its repository, `LordGnomish/cave-runtime`.
 - `/healthz`, `/readyz` and `/livez` answer `ok` without a token. The first two
   needed one, and the third was only on the port of a cluster.
 - The line `CAVE Runtime listening` in the log has an `address`, with the port

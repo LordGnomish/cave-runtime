@@ -9,8 +9,8 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use ring::rand::SystemRandom;
 use ring::signature::{
-    ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair,
-    UnparsedPublicKey,
+    ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair,
+    KeyPair, UnparsedPublicKey, VerificationAlgorithm,
 };
 use sha2::{Digest, Sha256};
 
@@ -52,11 +52,25 @@ pub(crate) fn sign(private_key: &[u8], text: &[u8]) -> Result<Vec<u8>> {
 
 /// Whether `signature` is one of `text` by the owner of `public_key`.
 pub(crate) fn verify(public_key: &[u8], text: &[u8], signature: &[u8]) -> bool {
+    is_signature(&ECDSA_P256_SHA256_FIXED, public_key, text, signature)
+}
+
+/// The same with a signature as certificates have it, in DER.
+pub(crate) fn verify_der(public_key: &[u8], text: &[u8], signature: &[u8]) -> bool {
+    is_signature(&ECDSA_P256_SHA256_ASN1, public_key, text, signature)
+}
+
+fn is_signature(
+    form: &'static dyn VerificationAlgorithm,
+    public_key: &[u8],
+    text: &[u8],
+    signature: &[u8],
+) -> bool {
     // The point begins with the last byte of the frame.
     let point = public_key.get(PKIX_START.len() - 1..);
     public_key.starts_with(&PKIX_START)
         && point.is_some_and(|point| {
-            UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point)
+            UnparsedPublicKey::new(form, point)
                 .verify(text, signature)
                 .is_ok()
         })

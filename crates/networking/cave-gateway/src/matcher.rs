@@ -275,10 +275,15 @@ pub fn upstream_path(
         request_path
     };
 
-    let base = if base.is_empty() { "/" } else { base };
+    // What follows the host starts with a slash, whatever was taken away.
+    let base = if base.starts_with('/') {
+        base.to_string()
+    } else {
+        format!("/{base}")
+    };
 
     match service_path {
-        None | Some("/") | Some("") => base.to_string(),
+        None | Some("/") | Some("") => base,
         Some(sp) => {
             if sp.ends_with('/') && base.starts_with('/') {
                 format!("{}{}", &sp[..sp.len() - 1], base)

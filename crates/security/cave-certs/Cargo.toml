@@ -14,6 +14,8 @@ uuid = { workspace = true }
 chrono = { workspace = true }
 sha2 = { workspace = true }
 ed25519-dalek = { workspace = true }
+# ML-DSA-65 (FIPS 204), the other half of the hybrid signature.
+ml-dsa = "0.1.3"
 thiserror = { workspace = true }
 rand = { workspace = true }
 rcgen = { version = "0.13", features = ["pem", "x509-parser"] }
