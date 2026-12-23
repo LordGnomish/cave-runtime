@@ -27,6 +27,10 @@ pub enum LabelOperator {
     NotIn(Vec<String>),
     Exists,
     DoesNotExist,
+    /// The label is a whole number above this one.
+    GreaterThan(i64),
+    /// The label is a whole number below this one.
+    LessThan(i64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,9 +52,9 @@ impl LabelSelector {
     }
 
     /// Parse a label selector in the upstream syntax. Subset implemented:
-    ///   `key=value`, `key!=value`,
+    ///   `key=value`, `key==value`, `key!=value`,
     ///   `key in (a, b, c)`, `key notin (a, b, c)`,
-    ///   `key`, `!key`,
+    ///   `key`, `!key`, `key>1`, `key<1`,
     /// joined by `,`. Whitespace around tokens is tolerated.
     pub fn parse(input: &str) -> Result<Self, String> {
         let trimmed = input.trim();
@@ -60,46 +64,8 @@ impl LabelSelector {
         let mut reqs = vec![];
         for raw in split_top_level_commas(trimmed) {
             let part = raw.trim();
-            // `notin` and `in` are recognised before plain key paths.
-            if let Some(idx) = part.find(" notin ") {
-                let key = part[..idx].trim();
-                let values = parse_value_set(part[idx + 7..].trim())?;
-                reqs.push(LabelRequirement {
-                    key: key.into(),
-                    op: LabelOperator::NotIn(values),
-                });
-            } else if let Some(idx) = part.find(" in ") {
-                let key = part[..idx].trim();
-                let values = parse_value_set(part[idx + 4..].trim())?;
-                reqs.push(LabelRequirement {
-                    key: key.into(),
-                    op: LabelOperator::In(values),
-                });
-            } else if let Some(idx) = part.find("!=") {
-                let key = part[..idx].trim();
-                let value = part[idx + 2..].trim();
-                reqs.push(LabelRequirement {
-                    key: key.into(),
-                    op: LabelOperator::NotEquals(value.into()),
-                });
-            } else if let Some(idx) = part.find('=') {
-                let key = part[..idx].trim();
-                let value = part[idx + 1..].trim();
-                reqs.push(LabelRequirement {
-                    key: key.into(),
-                    op: LabelOperator::Equals(value.into()),
-                });
-            } else if let Some(stripped) = part.strip_prefix('!') {
-                let key = stripped.trim();
-                reqs.push(LabelRequirement {
-                    key: key.into(),
-                    op: LabelOperator::DoesNotExist,
-                });
-            } else if !part.is_empty() {
-                reqs.push(LabelRequirement {
-                    key: part.into(),
-                    op: LabelOperator::Exists,
-                });
+            if !part.is_empty() {
+                reqs.push(parse_label_requirement(part)?);
             }
         }
         Ok(Self { requirements: reqs })
@@ -122,6 +88,13 @@ impl LabelSelector {
                 (LabelOperator::Exists, None) => false,
                 (LabelOperator::DoesNotExist, None) => true,
                 (LabelOperator::DoesNotExist, Some(_)) => false,
+                (LabelOperator::GreaterThan(than), Some(v)) => {
+                    v.parse::<i64>().is_ok_and(|v| v > *than)
+                }
+                (LabelOperator::LessThan(than), Some(v)) => {
+                    v.parse::<i64>().is_ok_and(|v| v < *than)
+                }
+                (LabelOperator::GreaterThan(_) | LabelOperator::LessThan(_), None) => false,
             };
             if !ok {
                 return false;
@@ -129,6 +102,76 @@ impl LabelSelector {
         }
         true
     }
+}
+
+/// One requirement of a label selector. The messages are those of upstream
+/// `apimachinery/pkg/labels/selector.go`.
+fn parse_label_requirement(part: &str) -> Result<LabelRequirement, String> {
+    const OPERATORS: &str = "in, notin, =, ==, !=, gt, lt";
+    let wrong = |found: &str| {
+        Err(format!(
+            "unable to parse requirement: found '{found}', expected: {OPERATORS}"
+        ))
+    };
+    if let Some(key) = part.strip_prefix('!').filter(|key| !key.starts_with('=')) {
+        let key = key.trim();
+        if key.is_empty() || key.contains(|c: char| c.is_whitespace() || "=!<>()".contains(c)) {
+            return Err(format!(
+                "unable to parse requirement: found '{key}', expected: identifier"
+            ));
+        }
+        return Ok(LabelRequirement {
+            key: key.into(),
+            op: LabelOperator::DoesNotExist,
+        });
+    }
+    let end = part
+        .find(|c: char| c.is_whitespace() || "=!<>(".contains(c))
+        .unwrap_or(part.len());
+    let (key, rest) = part.split_at(end);
+    let rest = rest.trim();
+    if key.is_empty() {
+        return Err(format!(
+            "unable to parse requirement: found '{rest}', expected: !, identifier"
+        ));
+    }
+    let number = |value: &str| {
+        value.trim().parse().map_err(|_| {
+            format!("for 'Gt', 'Lt' operators, the value must be an integer, not {value:?}")
+        })
+    };
+    let op = if rest.is_empty() {
+        LabelOperator::Exists
+    } else if let Some(value) = rest.strip_prefix("!=") {
+        LabelOperator::NotEquals(value.trim().into())
+    } else if let Some(value) = rest.strip_prefix("==").or_else(|| rest.strip_prefix('=')) {
+        LabelOperator::Equals(value.trim().into())
+    } else if let Some(value) = rest.strip_prefix('>') {
+        LabelOperator::GreaterThan(number(value)?)
+    } else if let Some(value) = rest.strip_prefix('<') {
+        LabelOperator::LessThan(number(value)?)
+    } else {
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == '(')
+            .unwrap_or(rest.len());
+        let (word, values) = rest.split_at(end);
+        match word {
+            "in" => LabelOperator::In(parse_value_set(values)?),
+            "notin" => LabelOperator::NotIn(parse_value_set(values)?),
+            other => return wrong(other),
+        }
+    };
+    if let LabelOperator::Equals(value) | LabelOperator::NotEquals(value) = &op {
+        if let Some(found) = value.split_whitespace().nth(1) {
+            return Err(format!(
+                "unable to parse requirement: found '{found}', expected: ',' or 'end of string'"
+            ));
+        }
+    }
+    Ok(LabelRequirement {
+        key: key.into(),
+        op,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,7 +217,7 @@ impl FieldSelector {
                 });
             } else if let Some(idx) = part.find('=') {
                 let field = part[..idx].trim();
-                let value = part[idx + 1..].trim();
+                let value = part[idx + 1..].trim_start_matches('=').trim();
                 reqs.push(FieldRequirement {
                     field: field.into(),
                     op: FieldOp::Equals(value.into()),

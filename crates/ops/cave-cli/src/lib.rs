@@ -44,6 +44,10 @@ pub mod compat;
 /// implementations for managing environment records and states.
 pub mod env;
 
+/// `cavectl apply`, `get`, `describe` and `delete` for the objects of
+/// Kubernetes that the server has.
+pub mod kube;
+
 /// The native command surface module, providing modern command implementations
 /// for the cave runtime CLI.
 pub mod native;

@@ -49,6 +49,9 @@ pub enum NetworkError {
     #[error("{command} did not end within {seconds} seconds and was stopped")]
     ProgramTimeout { command: String, seconds: u64 },
 
+    #[error("a program of an earlier run still runs and cannot be ended; it reads {0}")]
+    ProgramStillRuns(PathBuf),
+
     #[error("the network namespace {path} is not usable: {reason}")]
     Namespace { path: PathBuf, reason: String },
 
@@ -66,6 +69,12 @@ pub enum NetworkError {
 
     #[error("{pods} pods are still attached")]
     StillInUse { pods: usize },
+
+    #[error("nothing is known of pod {0} here")]
+    UnknownPod(String),
+
+    #[error("this node cannot answer for these pods: {0}")]
+    NotAnswered(String),
 
     #[error("the pod network was removed from this node; open it again")]
     Removed,

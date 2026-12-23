@@ -7,6 +7,10 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The apiserver on port 8080 and on the ports of a cluster has the objects, the
+  patches and the subresources of Kubernetes 1.34, see the changelog of
+  cave-apiserver. Who reads may read the schemas below `/openapi`; every write
+  is for the administrator, as before.
 - **etcd's own clients can use port 2379 of a cluster.** The port speaks HTTP/2
   when a client asks for it, and `etcdctl` and `kube-apiserver` find the gRPC
   services of etcd there, with a client certificate as before. The members are
