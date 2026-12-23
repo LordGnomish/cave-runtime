@@ -423,9 +423,8 @@ pub fn validate(object: &Value, kind: &Kind) -> Errors {
     errors
 }
 
-/// Checks the change from `old` to `new`, both whole objects.
-pub fn validate_update(old: &Value, new: &Value, kind: &Kind) -> Errors {
-    let mut errors = Errors::default();
+/// An object that is to go waits for what it has, and for nothing more.
+fn no_new_finalizers(errors: &mut Errors, old: &Value, new: &Value) {
     if at(old, &["metadata", "deletionTimestamp"]).is_some() {
         let before = items(old, &["metadata", "finalizers"]);
         let added: Vec<String> = items(new, &["metadata", "finalizers"])
@@ -444,6 +443,12 @@ pub fn validate_update(old: &Value, new: &Value, kind: &Kind) -> Errors {
             );
         }
     }
+}
+
+/// Checks the change from `old` to `new`, both whole objects.
+pub fn validate_update(old: &Value, new: &Value, kind: &Kind) -> Errors {
+    let mut errors = Errors::default();
+    no_new_finalizers(&mut errors, old, new);
     let mut now = validate(new, kind);
     if kind.kind == "EndpointSlice" && old.get("endpoints") == new.get("endpoints") {
         // They were good enough once.
@@ -597,8 +602,10 @@ pub fn validate_update(old: &Value, new: &Value, kind: &Kind) -> Errors {
 }
 
 /// Checks a status that somebody writes; most of them can say what they want.
-pub fn validate_status(object: &Value, kind: &Kind) -> Errors {
+pub fn validate_status(old: &Value, object: &Value, kind: &Kind) -> Errors {
     let mut errors = Errors::default();
+    no_new_finalizers(&mut errors, old, object);
+    metadata(&mut errors, object, kind);
     let status = object.get("status").unwrap_or(&Value::Null);
     match kind.kind {
         "PodDisruptionBudget" => errors.not_negative(

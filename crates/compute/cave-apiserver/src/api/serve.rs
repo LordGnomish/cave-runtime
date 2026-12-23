@@ -17,6 +17,7 @@ use super::validate::{selects, validate_new, validate_status, validate_update, E
 use super::{
     base64, decode, defaults, discovery, events, json, network, patch, prepare, protobuf, strategic,
 };
+use crate::access::NodeWriter;
 use crate::error::ApiError;
 use crate::selectors::{FieldOp, FieldSelector, LabelSelector};
 use crate::store::{Change, Deletion, Forgotten, Propagation, ResourceStore, WatchEventType};
@@ -303,6 +304,8 @@ struct Call {
     parameters: Parameters,
     headers: HeaderMap,
     answer: Answer,
+    /// The node that sends it, if what it may write has limits.
+    node: Option<NodeWriter>,
 }
 
 type Handler = std::pin::Pin<Box<dyn std::future::Future<Output = Response> + Send>>;
@@ -342,6 +345,7 @@ async fn handle(
         subresource,
         parameters,
         answer: Answer::wanted(&parts.headers)?,
+        node: parts.extensions.get().cloned(),
         headers: parts.headers,
     };
     let body = to_bytes(body, LARGEST_BODY)
@@ -834,6 +838,7 @@ impl Call {
             let name = text(&object, &["metadata", "name"]).to_string();
             prepare::for_create(&mut object, kind, &self.namespace, Utc::now());
             with_defaults(&mut object, kind);
+            self.a_node_may(None, &object)?;
             let errors = validate_new(&object, kind);
             if !errors.0.is_empty() {
                 return Err(Refusal::invalid(kind, &name, errors));
@@ -936,6 +941,15 @@ impl Call {
         Ok(with_warnings(self.one(StatusCode::OK, &written), &warnings))
     }
 
+    /// If a node writes it: whether it may make `new` of `old`.
+    fn a_node_may(&self, old: Option<&Value>, new: &Value) -> Result<()> {
+        let Some(node) = &self.node else {
+            return Ok(());
+        };
+        node.may_write(self.kind, old, new)
+            .map_err(|why| Refusal::forbidden(self.kind, text(new, &["metadata", "name"]), &why))
+    }
+
     /// Writes the object, or its status, that `change` makes of the stored
     /// one. `change` also says whether the managers of the fields still have to
     /// be noted.
@@ -965,9 +979,10 @@ impl Call {
                 track(live, &mut new, kind, writer);
             }
             if self.subresource == "status" {
-                new = prepare::for_status(live, &new, writer.at);
+                new = prepare::for_status(live, &new, kind, writer.at);
                 with_defaults(&mut new, kind);
-                let errors = validate_status(&new, kind);
+                self.a_node_may(Some(live), &new)?;
+                let errors = validate_status(live, &new, kind);
                 return if errors.0.is_empty() {
                     Ok(new)
                 } else {
@@ -983,6 +998,7 @@ impl Call {
                 network::keep(live, &mut new);
             }
             with_defaults(&mut new, kind);
+            self.a_node_may(Some(live), &new)?;
             let mut errors = validate_update(live, &new, kind);
             if kind.kind == "Service" && errors.0.is_empty() {
                 errors = network::allocate(&mut new, services, stored_uid).err().unwrap_or_default();

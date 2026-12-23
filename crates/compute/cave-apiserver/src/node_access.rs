@@ -8,14 +8,15 @@
 //! admission.go` (Apache-2.0). It is narrower in one thing: a node cannot
 //! create pods, so what it runs on its own account has no mirror here.
 
-use crate::api::json::{at, items, text};
-use crate::api::kinds::by_kind;
+use crate::api::json::{at, entries, items, text};
+use crate::api::kinds::{by_kind, Kind};
 use crate::rbac::ResourceAttributes;
 use crate::selectors::{FieldOp, FieldSelector};
 use crate::store::ResourceStore;
 use axum::extract::Query;
 use axum::http::Uri;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// The namespace of the leases of nodes.
@@ -28,6 +29,162 @@ pub enum May {
     /// If the new object in the body, of this kind, has the name of the node.
     Named(&'static str),
     No,
+}
+
+/// A node that writes its own object or the status of its pods. What it may
+/// change is compared with the object that is stored, so the route does it: this
+/// goes with the request, among its extensions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeWriter(String);
+
+impl NodeWriter {
+    /// The node, if this is a write that has such limits.
+    pub(crate) fn of(node: &str, what: &ResourceAttributes) -> Option<Self> {
+        let limited = matches!(
+            (&*what.group, &*what.resource, &*what.subresource),
+            ("", "nodes", "" | "status") | ("", "pods", "status")
+        );
+        let writes = matches!(&*what.verb, "create" | "update" | "patch");
+        (limited && writes).then(|| Self(node.into()))
+    }
+
+    /// Why it may not make `new` of `old`, or create `new`. Otherwise it could
+    /// choose what is run on it, and which services lead to its pods.
+    pub(crate) fn may_write(
+        &self,
+        kind: &Kind,
+        old: Option<&Value>,
+        new: &Value,
+    ) -> Result<(), String> {
+        let node = &self.0;
+        let nothing = Value::Null;
+        let before = old.unwrap_or(&nothing);
+        let differs = |path: &[&str]| {
+            let [before, now] = [before, new].map(|object| at(object, path).filter(|v| says(v)));
+            before != now
+        };
+        match kind.kind {
+            "Node" => {
+                let name = text(new, &["metadata", "name"]);
+                if name != node {
+                    return Err(format!(
+                        "node {node:?} is not allowed to modify node {name:?}"
+                    ));
+                }
+                let labels = not_its_own_labels(before, new).join(", ");
+                let source = ["spec", "configSource"];
+                let new_source = at(new, &source).is_some_and(says) && differs(&source);
+                if old.is_none() {
+                    if new_source {
+                        return Err(format!(
+                            "node {node:?} is not allowed to create pods with a non-nil configSource"
+                        ));
+                    }
+                    if !labels.is_empty() {
+                        return Err(format!(
+                            "node {node:?} is not allowed to set the following labels: {labels}"
+                        ));
+                    }
+                    return Ok(());
+                }
+                if new_source {
+                    return Err(format!(
+                        "node {node:?} is not allowed to update configSource to a new non-nil configSource"
+                    ));
+                }
+                for (path, field) in [
+                    (["spec", "taints"], "taints"),
+                    (["metadata", "ownerReferences"], "ownerReferences"),
+                ] {
+                    if differs(&path) {
+                        return Err(format!("node {node:?} is not allowed to modify {field}"));
+                    }
+                }
+                if !labels.is_empty() {
+                    return Err(format!("is not allowed to modify labels: {labels}"));
+                }
+            }
+            "Pod" => {
+                if text(before, &["spec", "nodeName"]) != node {
+                    return Err(format!(
+                        "node {node:?} can only update pod status for pods with spec.nodeName set to itself"
+                    ));
+                }
+                for (path, what) in [
+                    (["metadata", "labels"], "labels through pod status"),
+                    (
+                        ["status", "resourceClaimStatuses"],
+                        "resource claim statues",
+                    ),
+                    (
+                        ["status", "extendedResourceClaimStatus"],
+                        "extended resource claim status",
+                    ),
+                ] {
+                    if differs(&path) {
+                        return Err(format!("node {node:?} cannot update {what}"));
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// Whether there is something in it: Go makes no difference between a list or a
+/// map that is empty and one that is not there.
+fn says(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Array(list) => !list.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        _ => true,
+    }
+}
+
+/// The labels that differ and that a node does not choose itself
+/// (`getForbiddenLabels`, and `IsKubeletLabel` in
+/// staging/src/k8s.io/kubelet/pkg/apis/well_known_labels.go).
+pub(crate) fn not_its_own_labels(old: &Value, new: &Value) -> Vec<String> {
+    const ITS_OWN: [&str; 11] = [
+        "kubernetes.io/hostname",
+        "topology.kubernetes.io/zone",
+        "topology.kubernetes.io/region",
+        "failure-domain.beta.kubernetes.io/zone",
+        "failure-domain.beta.kubernetes.io/region",
+        "beta.kubernetes.io/instance-type",
+        "node.kubernetes.io/instance-type",
+        "kubernetes.io/os",
+        "kubernetes.io/arch",
+        "beta.kubernetes.io/os",
+        "beta.kubernetes.io/arch",
+    ];
+    let label = |object: &Value, key: &str| {
+        let labels = at(object, &["metadata", "labels"]);
+        labels.and_then(|labels| labels.get(key)).cloned()
+    };
+    let refused = |key: &str| {
+        let group = key.split_once('/').map_or("", |(group, _)| group);
+        let is_in = |parent: &str| {
+            let rest = group.strip_suffix(parent);
+            rest.is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+        };
+        is_in("node-restriction.kubernetes.io")
+            || (is_in("kubernetes.io") || is_in("k8s.io"))
+                && !ITS_OWN.contains(&key)
+                && !is_in("kubelet.kubernetes.io")
+                && !is_in("node.kubernetes.io")
+    };
+    let keys: BTreeSet<&String> = [old, new]
+        .into_iter()
+        .flat_map(|object| entries(object, &["metadata", "labels"]))
+        .map(|(key, _)| key)
+        .collect();
+    keys.into_iter()
+        .filter(|key| refused(key) && label(old, key) != label(new, key))
+        .cloned()
+        .collect()
 }
 
 fn yes_if(good: bool) -> May {

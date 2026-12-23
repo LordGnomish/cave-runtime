@@ -299,6 +299,7 @@ get("no event is left", V)
 
 NOTED = {"labels": {"l": "1"}, "annotations": {"n": "1"}, "finalizers": ["example.com/a"], "ownerReferences": [
     {"apiVersion": "v1", "kind": "Pod", "name": "none", "uid": "00000000-0000-0000-0000-000000000001"}]}
+TWICE = "the metadata is looked at twice, and a cause is there for each time"
 W = ns("more", APPS)
 post("a deployment to note something on", f"{W}/deployments", obj("apps/v1", "Deployment", "noted", spec={
     "replicas": 0, "selector": {"matchLabels": {"a": "b"}},
@@ -317,13 +318,13 @@ for what, path in [("deployment", f"{W}/deployments/noted"), ("pod", f"{M}/pods/
            {"apiVersion": "v1", "kind": what.title()}),
         "metadata": {"labels": {"by": "one"}, "annotations": {"by": "one"}}})
     patch(f"a wrong label with the status of a {what}", f"{path}/status", MERGE, {
-        "metadata": {"labels": {"not a name": "1"}}})
+        "metadata": {"labels": {"not a name": "1"}}}, differs=TWICE)
     patch(f"a wrong finalizer with the status of a {what}", f"{path}/status", MERGE, {
-        "metadata": {"finalizers": ["Not A Name"]}})
+        "metadata": {"finalizers": ["Not A Name"]}}, differs=TWICE)
     patch(f"a finalizer for the {what}", f"{path}/status", MERGE, {"metadata": {"finalizers": ["example.com/a"]}})
     delete(f"the {what} waits", f"{path}?gracePeriodSeconds=0")
     patch(f"another finalizer for the {what} that waits", f"{path}/status", MERGE, {
-        "metadata": {"finalizers": ["example.com/a", "example.com/b"]}})
+        "metadata": {"finalizers": ["example.com/a", "example.com/b"]}}, differs=TWICE)
     patch(f"the last finalizer of the {what} goes", f"{path}/status", MERGE, {"metadata": {"finalizers": []}})
     get(f"and the {what} with it", path)
 

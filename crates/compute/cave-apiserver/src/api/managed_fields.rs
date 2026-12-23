@@ -178,8 +178,11 @@ fn never_managed() -> Set {
 /// The part of `fields` that a write through this route can change.
 fn of_route(fields: Set, kind: &Kind, subresource: &str) -> Set {
     match subresource {
-        "status" => fields.only("status"),
-        _ if kind.status => fields.without("status"),
+        "status" => super::prepare::not_with_status(kind).iter().fold(
+            fields.only("status").union(&fields.only("metadata")),
+            |fields, field| fields.without(&["metadata", field]),
+        ),
+        _ if kind.status => fields.without(&["status"]),
         _ => fields,
     }
 }
@@ -379,7 +382,6 @@ fn apply_once(
     if entries.is_empty() {
         let before = Writer {
             manager: "before-first-apply",
-            subresource: "",
             ..writer
         };
         entries = updated(&Value::Null, &live, kind, before, entries);

@@ -374,7 +374,7 @@ async fn the_writers_of_the_spec_and_of_the_status_do_not_undo_each_other() {
             unreachable!()
         };
         unscheduled.spec.node_name = None;
-        let created = store.create(Resource::Pod(unscheduled)).unwrap();
+        store.create(Resource::Pod(unscheduled)).unwrap();
         let path = "/api/v1/namespaces/default/pods/web/status";
         let url = serve(&store, path).await;
 
@@ -390,13 +390,14 @@ async fn the_writers_of_the_spec_and_of_the_status_do_not_undo_each_other() {
         let scheduler = tokio::task::spawn_blocking(move || {
             change_pod(&scheduler, |pod| pod.spec.node_name = Some("node-a".into()));
         });
-        // The kubelet sends the pod as it knew it at the start, every time.
-        let mut report = as_json(&created);
-        report["metadata"]["resourceVersion"] = json!("0");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        // The kubelet sends what it knows about the pod, as a patch: a whole
+        // pod would bring its metadata of that time along.
         for step in 0..10 {
-            report["status"]["phase"] = json!(format!("Running/{step}"));
-            let (code, answer) = put(&url, &report).await;
-            assert_eq!(code, 200, "round {round}: {answer}");
+            let report = json!({ "status": { "phase": format!("Running/{step}") } });
+            let sent = client.patch(&url).body(report.to_string());
+            let sent = sent.header("content-type", "application/merge-patch+json");
+            assert_eq!(sent.send().await.unwrap().status(), 200, "round {round}");
         }
         person.await.unwrap();
         scheduler.await.unwrap();

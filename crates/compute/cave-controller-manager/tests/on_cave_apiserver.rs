@@ -55,7 +55,7 @@ fn identity(request: &Request) -> Option<Identity> {
 }
 
 /// Lets through what the roles in the store allow, as a cluster does it.
-async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) -> Response {
+async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Next) -> Response {
     let who = identity(&request);
     let line = format!(
         "{} {} {}",
@@ -72,6 +72,10 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
         .decide(who.as_ref(), request.method(), request.uri())
     {
         Decision::Allowed => next.run(request).await,
+        Decision::AllowedTo(node) => {
+            request.extensions_mut().insert(node);
+            next.run(request).await
+        }
         Decision::Refused(refusal) => refuse(refusal.into_response()),
         Decision::AllowedFor(check) => {
             let (head, body) = request.into_parts();

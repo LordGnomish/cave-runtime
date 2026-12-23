@@ -27,7 +27,8 @@
 //! kubernetes/kubernetes v1.36.0 (Apache-2.0), where the comments name a file.
 
 use crate::api::kinds;
-use crate::node_access::{self, May};
+pub use crate::node_access::NodeWriter;
+use crate::node_access::{self, not_its_own_labels, May};
 use crate::rbac::{
     not_covered, stored_binding, stored_role, NonResourceAttributes, PolicyRule, RbacAuthorizer,
     ResourceAttributes, SubjectAccessReview, SubjectAccessReviewSpec, API_GROUP as RBAC,
@@ -39,7 +40,7 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use percent_encoding::percent_decode_str;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// The group that may do everything, whatever the roles say.
@@ -375,6 +376,9 @@ pub enum Decision {
     /// It goes on if [`ObjectCheck::examine`] has nothing against the object in
     /// its body.
     AllowedFor(ObjectCheck),
+    /// It goes on with this among its extensions: the route looks at what the
+    /// node changes.
+    AllowedTo(NodeWriter),
     /// It ends here, with this answer.
     Refused(Refusal),
 }
@@ -415,12 +419,22 @@ impl Access {
             return Decision::Allowed;
         }
         let by_a_rule = self.rules_give(who, &what);
+        // A node keeps its limits, whatever a rule gives it.
+        let writer = match (&what, who.node_name()) {
+            (Asked::Resource(object), Some(node)) => NodeWriter::of(node, object),
+            _ => None,
+        };
+        let allowed = || {
+            writer
+                .clone()
+                .map_or(Decision::Allowed, Decision::AllowedTo)
+        };
         let check = match (&what, who.node_name()) {
             (Asked::Resource(object), _) if by_a_rule && gives_rights(object) => Check::Rights,
-            _ if by_a_rule => return Decision::Allowed,
+            _ if by_a_rule => return allowed(),
             (Asked::Resource(object), Some(node)) => {
                 match node_access::decide(&self.store, node, object, uri) {
-                    May::Yes => return Decision::Allowed,
+                    May::Yes => return allowed(),
                     May::Named(kind) => Check::Named(kind, node.into()),
                     May::No => return refused(&what),
                 }
@@ -534,13 +548,21 @@ impl ObjectCheck {
     pub fn examine(&self, body: &[u8]) -> Result<(), Refusal> {
         match (&self.check, self.what.resource.as_str()) {
             (Check::Named(kind, node), _) => {
-                let sent = read(body, kind)?;
-                let sent = sent.metadata();
+                let object = read(body, kind)?;
+                let sent = object.metadata();
                 let here = [&self.what.namespace, ""].contains(&&*sent.namespace);
-                match sent.name == *node && here {
-                    true => Ok(()),
-                    false => Err(self.refused_for(&sent.name, "")),
+                if sent.name != *node || !here {
+                    return Err(self.refused_for(&sent.name, ""));
                 }
+                let labels = match *kind {
+                    "Node" => not_its_own_labels(&Value::Null, &object.to_object()),
+                    _ => Vec::new(),
+                };
+                if labels.is_empty() {
+                    return Ok(());
+                }
+                let why = format!(": not with the labels {}", labels.join(", "));
+                Err(self.refused_for(&sent.name, &why))
             }
             // It is a change to an object, not an object, so what it gives is
             // open. Who may give everything may send it.
