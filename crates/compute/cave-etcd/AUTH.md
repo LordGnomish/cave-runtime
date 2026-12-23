@@ -75,6 +75,16 @@ as in etcd. A user with the root role may do everything. The rule is
   user changes, when the user is deleted, when authentication is disabled and
   when the server stops. A change of roles does not end it, as in etcd: the next
   request with it is decided by the new roles.
+- A user added with `"options": {"no_password": true}` has no password, and one
+  that is given later does not count: nobody signs in as that user. The answer
+  is that of a wrong password. A `hashedPassword` is refused with 400.
+- Users, roles and whether authentication is enabled are kept by the node that
+  was asked. They do not go through Raft yet, so with a Raft bridge
+  `auth/enable` is refused with 400.
+- The common name of a client certificate is not taken as the user, as etcd does
+  with `--client-cert-auth`: a request needs a token.
+- At most 128 requests with a password wait at a time, and at most 10 of them for
+  one name. The next one is answered with 429 at once and may be sent again.
 - Passwords are kept as bcrypt hashes and may have 72 bytes. A wrong name gets
   the answer of a wrong password after the same work.
 
@@ -83,9 +93,15 @@ as in etcd. A user with the root role may do everything. The rule is
 - A permission is for a key, for the keys from `key` to `range_end`, or with a
   `range_end` of `\0` for those from `key` on. The permissions of all roles of a
   user are merged; a range is permitted if they cover it without a gap.
-- Keys and ends are base-64 text, as in the other requests.
-- A request is decided and carried out in one step: what is answered after a
-  change of users or roles is decided by the new ones. With a Raft bridge the
+- Keys and ends are base-64 text with the standard alphabet and its padding; what
+  is not is refused with 400. The other requests may have plain text instead,
+  but not both in one request, which is 400 as well.
+- Keys are text in UTF-8 here. A range that starts or ends at other bytes starts
+  or ends at the first text behind them; a permission for one key that is no
+  text is refused with 400.
+- A comparison in a transaction asks for the permission to read all of its range.
+- A request is decided and carried out in one step, once its body is there: what
+  is answered after a change of users or roles is decided by the new ones. With a Raft bridge the
   decision is made before the write is proposed.
 - A watch is asked for its range when it is made, when its stream is opened and
   whenever users or roles change. One that may not go on ends with an event
@@ -115,6 +131,9 @@ The body is that of etcd's gateway, `{"code": 7, "message": "etcdserver: …"}`.
 | requested lease not found | 5 | 404 |
 | lease already exists | 9 | 400 |
 | too large lease TTL | 11 | 400 |
+| required revision has been compacted, or is a future revision | 11 | 400 |
+| bytes that are not base-64, or only some of them | 3 | 400 |
+| too many requests | 8 | 429 |
 
 ## A data folder
 

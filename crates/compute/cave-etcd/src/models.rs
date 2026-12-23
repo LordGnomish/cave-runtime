@@ -28,6 +28,10 @@ where
     Ok(Option::deserialize(field)?.filter(|value| *value != T::default()))
 }
 
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// A versioned key-value pair.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KeyValue {
@@ -138,6 +142,14 @@ pub struct TxnRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Compare {
     pub key: String,
+    /// The end of a range, for a comparison that has to be so for every key in it.
+    #[serde(
+        default,
+        deserialize_with = "unless_default",
+        skip_serializing_if = "Option::is_none",
+        alias = "rangeEnd"
+    )]
+    pub range_end: Option<String>,
     #[serde(default)]
     pub target: CompareTarget,
     #[serde(default)]
@@ -269,6 +281,12 @@ pub struct WatchResponse {
     pub header: ResponseHeader,
     pub watch_id: i64,
     pub created: bool,
+    /// The watch starts before what there still is, and has no events.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub canceled: bool,
+    /// The first revision there still is, if the watch starts before it.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub compact_revision: u64,
     pub events: Vec<WatchEvent>,
 }
 
@@ -357,6 +375,9 @@ pub struct Permission {
 pub struct AuthUser {
     pub name: String,
     pub password: String,
+    /// Nobody signs in with a password as this user.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub no_password: bool,
     pub roles: Vec<String>,
 }
 
@@ -1075,6 +1096,7 @@ mod tests {
         let req = TxnRequest {
             compare: vec![Compare {
                 key: "k".into(),
+                range_end: None,
                 target: CompareTarget::Version,
                 result: CompareResult::Equal,
                 value: None,

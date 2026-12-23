@@ -142,7 +142,8 @@ pub fn create_router(state: Arc<KvStore>) -> Router {
     router.with_state(state)
 }
 
-/// Asks what can be asked before the request is read.
+/// Asks what can be asked before the request is read. The handler asks again
+/// when it does what is asked for, because its body may come much later.
 async fn ask(
     State((store, rule)): State<(Arc<KvStore>, Rule)>,
     caller: Caller,
@@ -247,56 +248,113 @@ async fn parity() -> Json<serde_json::Value> {
 
 // ── Bytes as base-64 text ──────────────────────────────────────────────────
 
-fn decode_text(text: &str) -> String {
-    String::from_utf8_lossy(&b64::decode(text)).into_owned()
+/// How the bytes of one request are written. etcd's JSON has base-64 text; plain
+/// text is taken too where a request has nothing but that.
+#[derive(Default)]
+struct Reading {
+    base64: bool,
+    plain: bool,
 }
 
-fn decode_end(end: &Option<String>) -> Option<String> {
-    let end = end.as_ref().filter(|end| !end.is_empty());
-    end.map(|end| range_end_as_text(b64::decode(end)))
+const NOT_BASE64: &str = "the key and the range_end of a permission are base-64 text";
+const NOT_TEXT: &str = "the key of a permission for one key is text in UTF-8";
+const HALF_BASE64: &str =
+    "some bytes of the request are base-64 text and some are not: write all of them in base-64";
+
+impl Reading {
+    fn bytes(&mut self, text: &str) -> Vec<u8> {
+        // Nothing is the same in both.
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let bytes = b64::decode_strict(text);
+        self.base64 |= bytes.is_some();
+        self.plain |= bytes.is_none();
+        bytes.unwrap_or_else(|| text.as_bytes().to_vec())
+    }
+
+    fn text(&mut self, text: &str) -> String {
+        String::from_utf8_lossy(&self.bytes(text)).into_owned()
+    }
+
+    /// The key and the end of a range. Without an end it is one key.
+    fn range(&mut self, key: &str, end: &Option<String>) -> (String, Option<String>) {
+        let Some(end) = end.as_ref().filter(|end| !end.is_empty()) else {
+            return (self.text(key), None);
+        };
+        let (key, end) = (self.bytes(key), self.bytes(end));
+        let (start, end) = (first_text_from(key), first_text_from(end));
+        match start {
+            Some(start) => (start, Some(end.unwrap_or_else(|| "\0".to_string()))),
+            // No text is behind that: a range that ends where it starts.
+            None => (char::MAX.to_string(), Some(char::MAX.to_string())),
+        }
+    }
+}
+
+/// Decodes a request, which has to be written in one way.
+fn read<T>(req: T, decode: impl FnOnce(&mut Reading, T) -> T) -> EtcdResult<T> {
+    let mut reading = Reading::default();
+    let req = decode(&mut reading, req);
+    if reading.base64 && reading.plain {
+        return Err(EtcdError::InvalidBytes(HALF_BASE64));
+    }
+    Ok(req)
+}
+
+/// The key and the end of a permission, in base-64 only: read in another way it
+/// would be for other keys than it says.
+fn read_permission(key: &str, end: &Option<String>) -> EtcdResult<(String, Option<String>)> {
+    let mut reading = Reading::default();
+    let (text, end) = reading.range(key, end);
+    if reading.plain {
+        return Err(EtcdError::InvalidBytes(NOT_BASE64));
+    }
+    // There can be no such key here, and the text in its place is another one.
+    if end.is_none() && b64::decode(key) != text.as_bytes() {
+        return Err(EtcdError::InvalidBytes(NOT_TEXT));
+    }
+    Ok((text, end))
 }
 
 /// Decode base64 keys/values in PutRequest (etcd v3 API compat).
-fn decode_put_request(mut req: PutRequest) -> PutRequest {
-    req.key = decode_text(&req.key);
-    req.value = decode_text(&req.value);
+fn decode_put_request(reading: &mut Reading, mut req: PutRequest) -> PutRequest {
+    req.key = reading.text(&req.key);
+    req.value = reading.text(&req.value);
     req
 }
 
 /// Decode base64 key in RangeRequest.
-fn decode_range_request(mut req: RangeRequest) -> RangeRequest {
-    req.key = decode_text(&req.key);
-    req.range_end = decode_end(&req.range_end);
+fn decode_range_request(reading: &mut Reading, mut req: RangeRequest) -> RangeRequest {
+    (req.key, req.range_end) = reading.range(&req.key, &req.range_end);
     req
 }
 
 /// Decode base64 key in DeleteRangeRequest.
-fn decode_delete_request(mut req: DeleteRangeRequest) -> DeleteRangeRequest {
-    req.key = decode_text(&req.key);
-    req.range_end = decode_end(&req.range_end);
+fn decode_delete_request(reading: &mut Reading, mut req: DeleteRangeRequest) -> DeleteRangeRequest {
+    (req.key, req.range_end) = reading.range(&req.key, &req.range_end);
     req
 }
 
 /// Decode base64 key in WatchCreateRequest.
-fn decode_watch_request(mut req: WatchCreateRequest) -> WatchCreateRequest {
-    req.key = decode_text(&req.key);
+fn decode_watch_request(reading: &mut Reading, mut req: WatchCreateRequest) -> WatchCreateRequest {
+    (req.key, req.range_end) = reading.range(&req.key, &req.range_end);
     if req.key.is_empty() {
         // "\x00 is the smallest key" (watch.go).
         req.key.push('\0');
     }
-    req.range_end = decode_end(&req.range_end);
     req
 }
 
-/// The end of a range, as text.
+/// Where a range starts or ends, as text.
 ///
-/// Keys are text in this store, and the end of a range need not be: the end of
-/// the prefix `п` (`d0 bf`) is `d0 c0`. The first text that sorts after those
-/// bytes ends the same range, because UTF-8 sorts the way its characters do.
-/// Where no text does, the range has no end, which is written `\0`.
-fn range_end_as_text(end: Vec<u8>) -> String {
-    let error = match String::from_utf8(end) {
-        Ok(text) => return text,
+/// Keys are text in this store, and the limits of a range need not be: the end
+/// of the prefix `п` (`d0 bf`) is `d0 c0`. The first text that does not sort
+/// before those bytes limits the same range, because UTF-8 sorts the way its
+/// characters do. `None` where every text sorts before them.
+fn first_text_from(limit: Vec<u8>) -> Option<String> {
+    let error = match String::from_utf8(limit) {
+        Ok(text) => return Some(text),
         Err(error) => error,
     };
     let (text, rest) = error.as_bytes().split_at(error.utf8_error().valid_up_to());
@@ -305,13 +363,10 @@ fn range_end_as_text(end: Vec<u8>) -> String {
     loop {
         if let Some(next) = next {
             text.push(next);
-            return text;
+            return Some(text);
         }
-        // Nothing with this beginning sorts after `end`; a later beginning does.
-        match text.pop() {
-            Some(last) => next = (last..=char::MAX).nth(1),
-            None => return "\0".to_string(),
-        }
+        // Nothing with this beginning sorts after it; a later beginning does.
+        next = (text.pop()?..=char::MAX).nth(1);
     }
 }
 
@@ -338,23 +393,26 @@ fn encode_kv(kv: &mut KeyValue) {
 }
 
 /// Decode base64 in a transaction, and in those within.
-fn decode_txn_request(mut req: TxnRequest) -> TxnRequest {
+fn decode_txn_request(reading: &mut Reading, mut req: TxnRequest) -> TxnRequest {
     for compare in &mut req.compare {
-        compare.key = decode_text(&compare.key);
-        compare.value = compare.value.as_deref().map(decode_text);
+        (compare.key, compare.range_end) = reading.range(&compare.key, &compare.range_end);
+        compare.value = compare.value.as_deref().map(|value| reading.text(value));
     }
-    let decode = |ops: Vec<RequestOp>| ops.into_iter().map(decode_request_op).collect();
+    let mut decode = |ops: Vec<RequestOp>| {
+        let ops = ops.into_iter();
+        ops.map(|op| decode_request_op(reading, op)).collect()
+    };
     req.success = decode(req.success);
     req.failure = decode(req.failure);
     req
 }
 
-fn decode_request_op(op: RequestOp) -> RequestOp {
+fn decode_request_op(reading: &mut Reading, op: RequestOp) -> RequestOp {
     match op {
-        RequestOp::Put(req) => RequestOp::Put(decode_put_request(req)),
-        RequestOp::Range(req) => RequestOp::Range(decode_range_request(req)),
-        RequestOp::DeleteRange(req) => RequestOp::DeleteRange(decode_delete_request(req)),
-        RequestOp::Txn(req) => RequestOp::Txn(decode_txn_request(req)),
+        RequestOp::Put(req) => RequestOp::Put(decode_put_request(reading, req)),
+        RequestOp::Range(req) => RequestOp::Range(decode_range_request(reading, req)),
+        RequestOp::DeleteRange(req) => RequestOp::DeleteRange(decode_delete_request(reading, req)),
+        RequestOp::Txn(req) => RequestOp::Txn(decode_txn_request(reading, req)),
     }
 }
 
@@ -376,8 +434,9 @@ async fn health() -> Json<serde_json::Value> {
     }))
 }
 
-async fn status(State(store): State<Arc<KvStore>>) -> Json<serde_json::Value> {
-    Json(store.status())
+async fn status(State(store): State<Arc<KvStore>>, caller: Caller) -> Answer<serde_json::Value> {
+    let look = |store: &KvStore| Ok(store.status());
+    answer(store.read_as(&caller, |judge| judge.root(), look))
 }
 
 // ── KV ─────────────────────────────────────────────────────────────────────
@@ -387,7 +446,7 @@ async fn kv_range(
     caller: Caller,
     Json(req): Json<RangeRequest>,
 ) -> Result<Response, ApiError> {
-    let req = decode_range_request(req);
+    let req = read(req, decode_range_request)?;
     let range = |store: &KvStore| store.range(&req);
     match store.read_as(&caller, |judge| judge.range(&req), range) {
         Ok(mut resp) => {
@@ -446,12 +505,16 @@ async fn kv_put(
         let message = "ignore_value and ignore_lease are not supported";
         return (StatusCode::BAD_REQUEST, message).into_response();
     }
-    let req = decode_put_request(body.request);
+    let req = match read(body.request, decode_put_request) {
+        Ok(req) => req,
+        Err(e) => return ApiError::from(e).into_response(),
+    };
     // Multi-node Raft mode: propose-and-wait through the bridge.
     // The apply daemon writes the key into the local KvStore on commit;
     // by the time the bridge returns Ok, this node has the entry.
     if let Some(Extension(b)) = bridge {
-        if let Err(e) = store.read_as(&caller, |judge| judge.put(&req), |_| Ok(())) {
+        let lease = |store: &KvStore| store.lease_is_there(&req);
+        if let Err(e) = store.read_as(&caller, |judge| judge.put(&req), lease) {
             return ApiError::from(e).into_response();
         }
         match b
@@ -502,7 +565,10 @@ async fn kv_delete_range(
     caller: Caller,
     Json(req): Json<DeleteRangeRequest>,
 ) -> Response {
-    let req = decode_delete_request(req);
+    let req = match read(req, decode_delete_request) {
+        Ok(req) => req,
+        Err(e) => return ApiError::from(e).into_response(),
+    };
     let decide = |judge: &Judge| judge.delete_range(&req);
     // Multi-node Raft mode: propose-and-wait through the bridge.
     if let Some(Extension(b)) = bridge {
@@ -545,7 +611,7 @@ async fn kv_txn(
     caller: Caller,
     Json(req): Json<TxnRequest>,
 ) -> Answer<TxnResponse> {
-    let req = decode_txn_request(req);
+    let req = read(req, decode_txn_request)?;
     let txn = |writer: &Writer| writer.txn_checked(&req);
     answer(store.write_as(&caller, |judge| judge.txn(&req), txn))
 }
@@ -555,7 +621,7 @@ async fn kv_compaction(
     caller: Caller,
     Json(req): Json<CompactionRequest>,
 ) -> Answer<CompactionResponse> {
-    let compact = |writer: &Writer| Ok(writer.store().compaction(&req));
+    let compact = |writer: &Writer| writer.store().compaction_checked(&req);
     answer(store.write_as(&caller, |judge| judge.root(), compact))
 }
 
@@ -566,7 +632,7 @@ async fn watch_create(
     caller: Caller,
     Json(req): Json<WatchCreateRequest>,
 ) -> Answer<WatchResponse> {
-    let req = decode_watch_request(req);
+    let req = read(req, decode_watch_request)?;
     let end = req.range_end.as_deref().map(str::as_bytes);
     let create = |writer: &Writer| Ok(writer.store().watch_create(&req));
     let decide = |judge: &Judge| judge.read(req.key.as_bytes(), end);
@@ -605,8 +671,9 @@ async fn watch_stream(
     // Nothing is written meanwhile: no event is in both, and none is missed.
     let ((history, mut live), mut reader) = store.watch_as(&caller, key, end, |writer| {
         let start = config.as_ref().and_then(|c| Some((c, c.start_revision?)));
-        let history = start.map(|(c, start)| writer.store().get_historical_events(c, start));
-        (history.unwrap_or_default(), writer.store().subscribe())
+        let history = start.map(|(c, start)| writer.store().events_since(c, start));
+        let history = history.unwrap_or(Ok(Vec::new()));
+        (history, writer.store().subscribe())
     })?;
 
     let (tx, events) = mpsc::unbounded_channel();
@@ -615,8 +682,16 @@ async fn watch_stream(
             Ok(event) => tx.send(Ok(event)).is_ok(),
             Err(_) => true,
         };
-        for event in history {
-            if !send(event) {
+        match history {
+            Ok(history) => {
+                for event in history {
+                    if !send(event) {
+                        return;
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(Ok(canceled(params.watch_id, &e)));
                 return;
             }
         }
@@ -658,17 +733,20 @@ async fn watch_stream(
     Ok(Sse::new(UnboundedReceiverStream::new(events)))
 }
 
-/// The last event of a watch that may not go on.
+/// The last event of a watch that may not go on, or starts too early.
 fn canceled(watch_id: Option<i64>, error: &EtcdError) -> Event {
     let reason = match error.grpc() {
         Some((code, text)) => format!("rpc error: code = {} desc = {text}", code.name()),
         None => error.to_string(),
     };
-    let data = serde_json::json!({
+    let mut data = serde_json::json!({
         "watch_id": watch_id,
         "canceled": true,
         "cancel_reason": reason,
     });
+    if let EtcdError::RevisionCompacted { compacted, .. } = error {
+        data["compact_revision"] = (*compacted).into();
+    }
     Event::default().event("canceled").data(data.to_string())
 }
 
@@ -730,8 +808,14 @@ async fn lease_leases(
 
 async fn auth_enable(
     State(store): State<Arc<KvStore>>,
+    bridge: Option<Extension<SharedRaftBridge>>,
     caller: Caller,
 ) -> Answer<AuthEnableResponse> {
+    if bridge.is_some() {
+        store.read_as(&caller, |judge| judge.root(), |_| Ok(()))?;
+        // The others would not know the users and answer everybody.
+        return Err(EtcdError::AuthOfOneNode.into());
+    }
     answer(store.auth_enable_as(&caller))
 }
 
@@ -746,17 +830,65 @@ async fn auth_authenticate(
     State(store): State<Arc<KvStore>>,
     Json(req): Json<AuthenticateRequest>,
 ) -> Answer<AuthenticateResponse> {
+    let name = req.name.clone();
     let sign_in = move |store: &KvStore| store.authenticate(&req);
-    answer(store.with_password(sign_in).await)
+    answer(store.with_password(&name, sign_in).await)
+}
+
+/// A password as a client gives it: `password`, which is required, or for a new
+/// user the option that there is none.
+#[derive(serde::Deserialize)]
+struct PasswordBody {
+    name: String,
+    password: Option<String>,
+    #[serde(default, alias = "hashedPassword")]
+    hashed_password: String,
+    #[serde(default)]
+    options: Option<UserAddOptions>,
+}
+
+#[derive(serde::Deserialize)]
+struct UserAddOptions {
+    #[serde(default, alias = "noPassword")]
+    no_password: bool,
+}
+
+impl PasswordBody {
+    fn password(self) -> Result<(String, String), Response> {
+        // Left out it would be the empty password.
+        if !self.hashed_password.is_empty() {
+            let message = "hashed_password is not supported";
+            return Err((StatusCode::BAD_REQUEST, message).into_response());
+        }
+        let missing = || (StatusCode::UNPROCESSABLE_ENTITY, "missing field `password`");
+        let password = self.password.ok_or_else(|| missing().into_response())?;
+        Ok((self.name, password))
+    }
 }
 
 async fn auth_user_add(
     State(store): State<Arc<KvStore>>,
     caller: Caller,
-    Json(req): Json<AuthUserAddRequest>,
-) -> Answer<AuthUserAddResponse> {
+    Json(body): Json<PasswordBody>,
+) -> Response {
+    if body
+        .options
+        .as_ref()
+        .is_some_and(|options| options.no_password)
+    {
+        let added = store.user_add_without_password_as(&caller, &body.name);
+        return answer(added).into_response();
+    }
+    let (name, password) = match body.password() {
+        Ok(given) => given,
+        Err(refusal) => return refusal,
+    };
+    let req = AuthUserAddRequest {
+        name: name.clone(),
+        password,
+    };
     let add = move |store: &KvStore| store.user_add_as(&caller, &req);
-    answer(store.with_password(add).await)
+    answer(store.with_password(&name, add).await).into_response()
 }
 
 async fn auth_user_delete(
@@ -785,10 +917,18 @@ async fn auth_user_list(
 async fn auth_user_changepw(
     State(store): State<Arc<KvStore>>,
     caller: Caller,
-    Json(req): Json<AuthUserChangePasswordRequest>,
-) -> Answer<AuthUserChangePasswordResponse> {
+    Json(body): Json<PasswordBody>,
+) -> Response {
+    let (name, password) = match body.password() {
+        Ok(given) => given,
+        Err(refusal) => return refusal,
+    };
+    let req = AuthUserChangePasswordRequest {
+        name: name.clone(),
+        password,
+    };
     let change = move |store: &KvStore| store.user_change_password_as(&caller, &req);
-    answer(store.with_password(change).await)
+    answer(store.with_password(&name, change).await).into_response()
 }
 
 async fn auth_user_grant_role(
@@ -847,8 +987,8 @@ async fn auth_role_grant_permission(
     caller: Caller,
     Json(mut req): Json<AuthRoleGrantPermissionRequest>,
 ) -> Answer<AuthRoleGrantPermissionResponse> {
-    req.perm.key = decode_text(&req.perm.key);
-    req.perm.range_end = decode_end(&req.perm.range_end);
+    let perm = &mut req.perm;
+    (perm.key, perm.range_end) = read_permission(&perm.key, &perm.range_end)?;
     answer(store.role_grant_permission_as(&caller, &req))
 }
 
@@ -857,15 +997,18 @@ async fn auth_role_revoke_permission(
     caller: Caller,
     Json(mut req): Json<AuthRoleRevokePermissionRequest>,
 ) -> Answer<AuthRoleRevokePermissionResponse> {
-    req.key = decode_text(&req.key);
-    req.range_end = decode_end(&req.range_end);
+    (req.key, req.range_end) = read_permission(&req.key, &req.range_end)?;
     answer(store.role_revoke_permission_as(&caller, &req))
 }
 
 // ── Maintenance ────────────────────────────────────────────────────────────
 
-async fn maintenance_status(State(store): State<Arc<KvStore>>) -> Json<serde_json::Value> {
-    Json(store.status())
+async fn maintenance_status(
+    State(store): State<Arc<KvStore>>,
+    caller: Caller,
+) -> Answer<serde_json::Value> {
+    let look = |store: &KvStore| Ok(store.status());
+    answer(store.read_as(&caller, |judge| judge.root(), look))
 }
 
 async fn maintenance_alarm(
@@ -877,71 +1020,103 @@ async fn maintenance_alarm(
     answer(store.read_as(&caller, |judge| judge.alarm(&req), alarm))
 }
 
-async fn maintenance_defragment(State(store): State<Arc<KvStore>>) -> Json<DefragmentResponse> {
-    Json(store.defragment())
+async fn maintenance_defragment(
+    State(store): State<Arc<KvStore>>,
+    caller: Caller,
+) -> Answer<DefragmentResponse> {
+    let look = |store: &KvStore| Ok(store.defragment());
+    answer(store.read_as(&caller, |judge| judge.root(), look))
 }
 
-async fn maintenance_hash(State(store): State<Arc<KvStore>>) -> Json<HashResponse> {
-    Json(store.hash())
+async fn maintenance_hash(
+    State(store): State<Arc<KvStore>>,
+    caller: Caller,
+) -> Answer<HashResponse> {
+    let look = |store: &KvStore| Ok(store.hash());
+    answer(store.read_as(&caller, |judge| judge.root(), look))
 }
 
-async fn maintenance_snapshot(State(store): State<Arc<KvStore>>) -> Json<SnapshotResponse> {
-    Json(store.snapshot())
+async fn maintenance_snapshot(
+    State(store): State<Arc<KvStore>>,
+    caller: Caller,
+) -> Answer<SnapshotResponse> {
+    let look = |store: &KvStore| Ok(store.snapshot());
+    answer(store.read_as(&caller, |judge| judge.root(), look))
 }
 
 // ── Cluster ────────────────────────────────────────────────────────────────
 
 async fn cluster_member_add(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<MemberAddRequest>,
-) -> Json<MemberAddResponse> {
-    Json(store.member_add(&req))
+) -> Answer<MemberAddResponse> {
+    let change = |writer: &Writer| Ok(writer.store().member_add(&req));
+    answer(store.write_as(&caller, |judge| judge.root(), change))
 }
 
 async fn cluster_member_remove(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<MemberRemoveRequest>,
 ) -> Answer<MemberRemoveResponse> {
-    answer(store.member_remove(&req))
+    let change = |writer: &Writer| writer.store().member_remove(&req);
+    answer(store.write_as(&caller, |judge| judge.root(), change))
 }
 
 async fn cluster_member_update(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<MemberUpdateRequest>,
 ) -> Answer<MemberUpdateResponse> {
-    answer(store.member_update(&req))
+    let change = |writer: &Writer| writer.store().member_update(&req);
+    answer(store.write_as(&caller, |judge| judge.root(), change))
 }
 
-async fn cluster_member_list(State(store): State<Arc<KvStore>>) -> Json<MemberListResponse> {
-    Json(store.member_list())
+async fn cluster_member_list(
+    State(store): State<Arc<KvStore>>,
+    caller: Caller,
+) -> Answer<MemberListResponse> {
+    let look = |store: &KvStore| Ok(store.member_list());
+    answer(store.read_as(&caller, |judge| judge.signed_in(), look))
 }
 
 // ── Cluster v3.6: promotion + joint consensus ─────────────────────────────
 
 async fn cluster_member_promote(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<MemberPromoteRequest>,
 ) -> Answer<MemberPromoteResponse> {
-    answer(store.member_promote(&req))
+    let change = |writer: &Writer| writer.store().member_promote(&req);
+    answer(store.write_as(&caller, |judge| judge.root(), change))
 }
 
 async fn cluster_joint_enter(
     State(store): State<Arc<KvStore>>,
+    caller: Caller,
     Json(req): Json<EnterJointRequest>,
 ) -> Answer<EnterJointResponse> {
-    answer(store.enter_joint(&req))
+    let change = |writer: &Writer| writer.store().enter_joint(&req);
+    answer(store.write_as(&caller, |judge| judge.root(), change))
 }
 
-async fn cluster_joint_leave(State(store): State<Arc<KvStore>>) -> Answer<LeaveJointResponse> {
-    answer(store.leave_joint())
+async fn cluster_joint_leave(
+    State(store): State<Arc<KvStore>>,
+    caller: Caller,
+) -> Answer<LeaveJointResponse> {
+    let change = |writer: &Writer| writer.store().leave_joint();
+    answer(store.write_as(&caller, |judge| judge.root(), change))
 }
 
 // ── Maintenance v3.6: streamed snapshot ───────────────────────────────────
 
 async fn maintenance_snapshot_stream(
     State(store): State<Arc<KvStore>>,
-) -> Json<Vec<SnapshotChunk>> {
-    Json(store.snapshot_stream())
+    caller: Caller,
+) -> Answer<Vec<SnapshotChunk>> {
+    let look = |store: &KvStore| Ok(store.snapshot_stream());
+    answer(store.read_as(&caller, |judge| judge.root(), look))
 }
 
 // ── Version ────────────────────────────────────────────────────────────────
@@ -1282,7 +1457,7 @@ mod tests {
             "/api/etcd/v3/auth/role/grant",
             serde_json::json!({
                 "name": "myrole",
-                "perm": {"perm_type": "Write", "key": "/data/", "range_end": "/data0"}
+                "perm": {"perm_type": "Write", "key": "L2RhdGEv", "range_end": "L2RhdGEw"}
             }),
         )
         .await;

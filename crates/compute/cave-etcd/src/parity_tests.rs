@@ -166,6 +166,7 @@ fn test_txn_atomicity() {
     let resp = store.txn(&TxnRequest {
         compare: vec![Compare {
             key: "x".into(),
+            range_end: None,
             target: CompareTarget::Value,
             result: CompareResult::Equal,
             value: Some("WRONG".into()),

@@ -49,8 +49,30 @@ fn in_range(key: &[u8], start: &[u8], end: &[u8]) -> bool {
     key >= start && (end == b"\0" || key < end)
 }
 
+/// The version or the revision a comparison names, 0 if it names none.
+fn compared_number(compare: &Compare) -> u64 {
+    let number = match compare.target {
+        CompareTarget::Version => compare.version,
+        _ => compare.mod_revision,
+    };
+    number.unwrap_or(0)
+}
+
+fn is_so(result: &CompareResult, order: std::cmp::Ordering) -> bool {
+    match result {
+        CompareResult::Equal => order.is_eq(),
+        CompareResult::NotEqual => order.is_ne(),
+        CompareResult::Greater => order.is_gt(),
+        CompareResult::Less => order.is_lt(),
+    }
+}
+
 /// The longest TTL etcd grants a lease (`MaxLeaseTTL` in `lessor.go`).
 const MAX_LEASE_TTL: i64 = 9_000_000_000;
+
+/// The shortest one, in seconds: a lease that asks for less gets this. It is
+/// what etcd has with its default election timeout (`minLeaseTTL`).
+const MIN_LEASE_TTL: i64 = 2;
 
 /// The one who changes the store. There is one at a time, as etcd applies one
 /// request after another: what a writer has looked at stays so until it is
@@ -67,7 +89,7 @@ impl Writer<'_> {
 
     /// `txn.Put`: a put to a lease needs the lease.
     pub fn put_checked(&self, req: &PutRequest) -> EtcdResult<PutResponse> {
-        self.lease_is_there(req)?;
+        self.store.lease_is_there(req)?;
         Ok(self.put(req))
     }
 
@@ -87,17 +109,10 @@ impl Writer<'_> {
         let succeeded = self.store.taken(req, &mut ops);
         for op in &ops {
             if let RequestOp::Put(put) = op {
-                self.lease_is_there(put)?;
+                self.store.lease_is_there(put)?;
             }
         }
         Ok(self.store.write_ops(&ops, succeeded))
-    }
-
-    fn lease_is_there(&self, req: &PutRequest) -> EtcdResult<()> {
-        match req.lease {
-            Some(id) if !self.store.leases.contains_key(&id) => Err(EtcdError::LeaseNotFound(id)),
-            _ => Ok(()),
-        }
     }
 
     /// `lessor.Grant`: an ID that is taken is refused, and the server does not
@@ -107,6 +122,7 @@ impl Writer<'_> {
             return Err(EtcdError::LeaseTtlTooLarge(req.ttl));
         }
         let mut req = req.clone();
+        req.ttl = req.ttl.max(MIN_LEASE_TTL);
         match req.id.filter(|id| *id != 0) {
             Some(id) if self.store.leases.contains_key(&id) => {
                 return Err(EtcdError::LeaseAlreadyExists(id));
@@ -138,8 +154,8 @@ impl Writer<'_> {
 pub struct KvStore {
     /// Current live key-value pairs.
     current: DashMap<Vec<u8>, KeyValue>,
-    /// Revision history: revision -> (key, event_type, kv).
-    history: RwLock<BTreeMap<u64, (Vec<u8>, EventType, KeyValue)>>,
+    /// What each revision has changed. A delete changes several keys at once.
+    history: RwLock<BTreeMap<u64, Vec<(EventType, KeyValue)>>>,
     /// Per-key revision index: key -> sorted list of revisions (puts and deletes).
     key_index: DashMap<Vec<u8>, Vec<u64>>,
     /// Monotonically increasing revision counter.
@@ -293,6 +309,14 @@ impl KvStore {
         self.key_index.entry(key.to_vec()).or_default().push(rev);
     }
 
+    /// Keep what a revision has done to a key.
+    fn remember(&self, rev: u64, event_type: EventType, kv: &KeyValue) {
+        if let Ok(mut history) = self.history.write() {
+            let changes = history.entry(rev).or_default();
+            changes.push((event_type, kv.clone()));
+        }
+    }
+
     /// Reconstruct the state of a single key at the given revision.
     /// Returns None if the key did not exist at that revision.
     fn get_at_revision(&self, key: &[u8], target_rev: u64) -> Option<KeyValue> {
@@ -300,7 +324,8 @@ impl KvStore {
         // find largest revision <= target_rev
         let &rev = revs.iter().rev().find(|&&r| r <= target_rev)?;
         let history = self.history.read().unwrap();
-        let (_, event_type, kv) = history.get(&rev)?;
+        let changes = history.get(&rev)?.iter();
+        let (event_type, kv) = changes.rev().find(|(_, kv)| kv.key == key)?;
         if matches!(event_type, EventType::Delete) {
             None
         } else {
@@ -317,25 +342,33 @@ impl KvStore {
         }
     }
 
-    /// Collect historical watch events since `from_rev` matching config.
+    /// The events for a watch from `from_rev` on, of those there still are: see
+    /// [`KvStore::events_since`].
     pub fn get_historical_events(&self, config: &WatchConfig, from_rev: u64) -> Vec<WatchEvent> {
-        let compacted = self.compacted_revision.load(Ordering::SeqCst);
-        let start = from_rev.max(compacted + 1);
         let history = self.history.read().unwrap();
         history
-            .range(start..)
-            .filter_map(|(_, (key, event_type, kv))| {
-                if Self::key_matches_watch(key, config) {
-                    Some(WatchEvent {
-                        event_type: event_type.clone(),
-                        kv: kv.clone(),
-                        prev_kv: None,
-                    })
-                } else {
-                    None
-                }
+            .range(from_rev..)
+            .flat_map(|(_, changes)| changes)
+            .filter(|(_, kv)| Self::key_matches_watch(&kv.key, config))
+            .map(|(event_type, kv)| WatchEvent {
+                event_type: event_type.clone(),
+                kv: kv.clone(),
+                prev_kv: None,
             })
             .collect()
+    }
+
+    /// The same, and an error if some of them are not there any more
+    /// (`syncWatchers` in etcd's `watchable_store.go`).
+    pub fn events_since(&self, config: &WatchConfig, from_rev: u64) -> EtcdResult<Vec<WatchEvent>> {
+        let compacted = self.compaction_revision();
+        if from_rev < compacted {
+            return Err(EtcdError::RevisionCompacted {
+                requested: from_rev,
+                compacted,
+            });
+        }
+        Ok(self.get_historical_events(config, from_rev))
     }
 
     /// Retrieve a watch config by ID.
@@ -413,9 +446,7 @@ impl KvStore {
         self.current.insert(key.clone(), kv.clone());
         self.index_push(&key, rev);
 
-        if let Ok(mut history) = self.history.write() {
-            history.insert(rev, (key.clone(), EventType::Put, kv.clone()));
-        }
+        self.remember(rev, EventType::Put, &kv);
 
         // Associate key with lease.
         if let Some(lease_id) = req.lease {
@@ -578,22 +609,21 @@ impl KvStore {
 
         if let Some(ref range_end) = req.range_end {
             let end_bytes = range_end.as_bytes().to_vec();
-            let keys_to_delete: Vec<Vec<u8>> = self
+            let mut keys_to_delete: Vec<Vec<u8>> = self
                 .current
                 .iter()
                 .filter(|e| in_range(e.key(), &key_bytes, &end_bytes))
                 .map(|e| e.key().clone())
                 .collect();
 
+            keys_to_delete.sort();
             for key in keys_to_delete {
                 if let Some((_, kv)) = self.current.remove(&key) {
                     deleted += 1;
                     self.remove_key_from_lease(&key, kv.lease);
                     let delete_kv = make_delete_kv(&kv, rev);
                     self.index_push(&key, rev);
-                    if let Ok(mut history) = self.history.write() {
-                        history.insert(rev, (key.clone(), EventType::Delete, delete_kv.clone()));
-                    }
+                    self.remember(rev, EventType::Delete, &delete_kv);
                     self.dispatch_event(WatchEvent {
                         event_type: EventType::Delete,
                         kv: delete_kv,
@@ -609,9 +639,7 @@ impl KvStore {
             self.remove_key_from_lease(&key_bytes, kv.lease);
             let delete_kv = make_delete_kv(&kv, rev);
             self.index_push(&key_bytes, rev);
-            if let Ok(mut history) = self.history.write() {
-                history.insert(rev, (key_bytes, EventType::Delete, delete_kv.clone()));
-            }
+            self.remember(rev, EventType::Delete, &delete_kv);
             self.dispatch_event(WatchEvent {
                 event_type: EventType::Delete,
                 kv: delete_kv,
@@ -647,57 +675,42 @@ impl KvStore {
 
     /// Whether what a transaction compares is so.
     fn compares(&self, req: &TxnRequest) -> bool {
-        let mut succeeded = true;
-        for cmp in &req.compare {
-            let kv = self
-                .range(&RangeRequest {
-                    key: cmp.key.clone(),
-                    range_end: None,
-                    limit: None,
-                    revision: None,
-                    keys_only: false,
-                    count_only: false,
-                })
-                .ok()
-                .and_then(|r| r.kvs.into_iter().next());
+        req.compare.iter().all(|compare| self.compare(compare))
+    }
 
-            // Upstream etcd: a nonexistent key is treated as version=create_rev=mod_rev=0
-            // (see etcd/server/etcdserver/txn/util.go applyCompare). This makes the
-            // "create-if-not-exists" CAS pattern work via Compare(Create, Equal, 0).
-            let kv_version = kv.as_ref().map(|k| k.version).unwrap_or(0);
-            let kv_create = kv.as_ref().map(|k| k.create_revision).unwrap_or(0);
-            let kv_mod = kv.as_ref().map(|k| k.mod_revision).unwrap_or(0);
-            let cmp_version = cmp.version.unwrap_or(0);
-            let cmp_mod_or_create = cmp.mod_revision.unwrap_or(0);
-
-            let pass = match (&cmp.target, &cmp.result) {
-                (CompareTarget::Version, CompareResult::Equal) => kv_version == cmp_version,
-                (CompareTarget::Version, CompareResult::Greater) => kv_version > cmp_version,
-                (CompareTarget::Version, CompareResult::Less) => kv_version < cmp_version,
-                (CompareTarget::Version, CompareResult::NotEqual) => kv_version != cmp_version,
-                (CompareTarget::Create, CompareResult::Equal) => kv_create == cmp_mod_or_create,
-                (CompareTarget::Create, CompareResult::Greater) => kv_create > cmp_mod_or_create,
-                (CompareTarget::Create, CompareResult::Less) => kv_create < cmp_mod_or_create,
-                (CompareTarget::Create, CompareResult::NotEqual) => kv_create != cmp_mod_or_create,
-                (CompareTarget::Mod, CompareResult::Equal) => kv_mod == cmp_mod_or_create,
-                (CompareTarget::Mod, CompareResult::Greater) => kv_mod > cmp_mod_or_create,
-                (CompareTarget::Mod, CompareResult::Less) => kv_mod < cmp_mod_or_create,
-                (CompareTarget::Mod, CompareResult::NotEqual) => kv_mod != cmp_mod_or_create,
-                (CompareTarget::Value, CompareResult::Equal) => {
-                    kv.as_ref().map(|k| k.value_str()) == cmp.value.clone()
-                }
-                (CompareTarget::Value, CompareResult::NotEqual) => {
-                    kv.as_ref().map(|k| k.value_str()) != cmp.value.clone()
-                }
-                _ => true,
+    /// `applyCompare` in etcd's `server/etcdserver/txn/txn.go`: it has to be so
+    /// for every key there is in the range.
+    fn compare(&self, compare: &Compare) -> bool {
+        let range = self.range(&RangeRequest {
+            key: compare.key.clone(),
+            range_end: compare.range_end.clone(),
+            limit: None,
+            revision: None,
+            keys_only: false,
+            count_only: false,
+        });
+        let kvs = range.map(|range| range.kvs).unwrap_or_default();
+        if kvs.is_empty() {
+            // A key that is not there has version and revisions 0, which makes
+            // "create it if it does not exist" possible, and no value at all.
+            return match compare.target {
+                CompareTarget::Value => false,
+                _ => is_so(&compare.result, 0.cmp(&compared_number(compare))),
             };
-            if !pass {
-                succeeded = false;
-                break;
-            }
         }
-
-        succeeded
+        kvs.iter().all(|kv| {
+            let number = compared_number(compare);
+            let order = match compare.target {
+                CompareTarget::Version => kv.version.cmp(&number),
+                CompareTarget::Create => kv.create_revision.cmp(&number),
+                CompareTarget::Mod => kv.mod_revision.cmp(&number),
+                CompareTarget::Value => {
+                    let value = compare.value.as_deref().unwrap_or_default();
+                    kv.value.as_slice().cmp(value.as_bytes())
+                }
+            };
+            is_so(&compare.result, order)
+        })
     }
 
     /// Adds the operations of the branches that are taken, those of the
@@ -774,18 +787,22 @@ impl KvStore {
         };
 
         // Replay historical events when start_revision is given.
-        let events = req
-            .start_revision
-            .map(|start_rev| self.get_historical_events(&config, start_rev))
-            .unwrap_or_default();
+        let start = req.start_revision;
+        let replayed = start.map_or(Ok(Vec::new()), |start| self.events_since(&config, start));
 
+        // Also one that has ended already: its stream says why.
         self.watch_configs.insert(watch_id, config);
 
         WatchResponse {
             header: self.header(),
             watch_id,
             created: true,
-            events,
+            canceled: replayed.is_err(),
+            compact_revision: match replayed {
+                Err(_) => self.compaction_revision(),
+                Ok(_) => 0,
+            },
+            events: replayed.unwrap_or_default(),
         }
     }
 
@@ -807,6 +824,14 @@ impl KvStore {
             header: self.header(),
             id,
             ttl: req.ttl,
+        }
+    }
+
+    /// `checkPut` in etcd's txn.go: a put to a lease needs the lease.
+    pub(crate) fn lease_is_there(&self, req: &PutRequest) -> EtcdResult<()> {
+        match req.lease {
+            Some(id) if !self.leases.contains_key(&id) => Err(EtcdError::LeaseNotFound(id)),
+            _ => Ok(()),
         }
     }
 
@@ -834,9 +859,7 @@ impl KvStore {
                 let rev = self.next_revision();
                 let delete_kv = make_delete_kv(&kv, rev);
                 self.index_push(&key, rev);
-                if let Ok(mut history) = self.history.write() {
-                    history.insert(rev, (key.clone(), EventType::Delete, delete_kv.clone()));
-                }
+                self.remember(rev, EventType::Delete, &delete_kv);
                 self.dispatch_event(WatchEvent {
                     event_type: EventType::Delete,
                     kv: delete_kv,
@@ -874,7 +897,7 @@ impl KvStore {
         let elapsed = Utc::now()
             .signed_duration_since(lease.granted_at)
             .num_seconds();
-        let remaining = (lease.ttl - elapsed).max(0);
+        let remaining = lease.ttl.saturating_sub(elapsed).max(0);
         let keys = if req.keys {
             lease.keys.iter().map(|k| k.as_bytes().to_vec()).collect()
         } else {
@@ -943,6 +966,14 @@ impl KvStore {
         CompactionResponse {
             header: self.header(),
         }
+    }
+
+    /// The same for a client, which may not name a revision that is still to come.
+    pub fn compaction_checked(&self, req: &CompactionRequest) -> EtcdResult<CompactionResponse> {
+        self.compact_v2(req.revision)?;
+        Ok(CompactionResponse {
+            header: self.header(),
+        })
     }
 
     // ── Maintenance ───────────────────────────────────────────────────────
@@ -3135,6 +3166,7 @@ mod tests {
         let result = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "txn_key".into(),
+                range_end: None,
                 target: CompareTarget::Value,
                 result: CompareResult::Equal,
                 value: Some("initial".into()),
@@ -3167,6 +3199,7 @@ mod tests {
         let result = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "txn_key2".into(),
+                range_end: None,
                 target: CompareTarget::Value,
                 result: CompareResult::Equal,
                 value: Some("wrong".into()),
@@ -3200,6 +3233,7 @@ mod tests {
         let result = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "v_key".into(),
+                range_end: None,
                 target: CompareTarget::Version,
                 result: CompareResult::Equal,
                 value: None,
@@ -3227,6 +3261,7 @@ mod tests {
         let result = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "c_key".into(),
+                range_end: None,
                 target: CompareTarget::Create,
                 result: CompareResult::Equal,
                 value: None,
@@ -3253,6 +3288,7 @@ mod tests {
         let result = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "m_key".into(),
+                range_end: None,
                 target: CompareTarget::Mod,
                 result: CompareResult::Equal,
                 value: None,
@@ -3748,6 +3784,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "counter".into(),
+                range_end: None,
                 target: CompareTarget::Version,
                 result: CompareResult::Equal,
                 value: None,
@@ -3792,6 +3829,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "x".into(),
+                range_end: None,
                 target: CompareTarget::Version,
                 result: CompareResult::Equal,
                 value: None,
@@ -3973,6 +4011,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "k".into(),
+                range_end: None,
                 target: CompareTarget::Mod,
                 result: CompareResult::Equal,
                 value: None,
@@ -4000,6 +4039,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "k".into(),
+                range_end: None,
                 target: CompareTarget::Mod,
                 result: CompareResult::Greater,
                 value: None,
@@ -4024,6 +4064,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "k".into(),
+                range_end: None,
                 target: CompareTarget::Value,
                 result: CompareResult::Equal,
                 value: Some("hello".into()),
@@ -4049,6 +4090,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "k".into(),
+                range_end: None,
                 target: CompareTarget::Value,
                 result: CompareResult::Equal,
                 value: Some("goodbye".into()),
@@ -4082,6 +4124,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "new".into(),
+                range_end: None,
                 target: CompareTarget::Create,
                 result: CompareResult::Equal,
                 value: None,
@@ -4128,6 +4171,7 @@ mod tests {
             compare: vec![
                 Compare {
                     key: "a".into(),
+                    range_end: None,
                     target: CompareTarget::Value,
                     result: CompareResult::Equal,
                     value: Some("1".into()),
@@ -4136,6 +4180,7 @@ mod tests {
                 },
                 Compare {
                     key: "b".into(),
+                    range_end: None,
                     target: CompareTarget::Value,
                     result: CompareResult::Equal,
                     value: Some("99".into()),
@@ -6486,6 +6531,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "k".into(),
+                range_end: None,
                 target: CompareTarget::Value,
                 result: CompareResult::Equal,
                 value: Some("expected".into()),
@@ -6517,6 +6563,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "k".into(),
+                range_end: None,
                 target: CompareTarget::Value,
                 result: CompareResult::Equal,
                 value: Some("v".into()),
@@ -6547,6 +6594,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "k".into(),
+                range_end: None,
                 target: CompareTarget::Value,
                 result: CompareResult::NotEqual,
                 value: Some("xyz".into()),
@@ -6570,6 +6618,7 @@ mod tests {
         let resp = store.txn(&TxnRequest {
             compare: vec![Compare {
                 key: "missing".into(),
+                range_end: None,
                 target: CompareTarget::Version,
                 result: CompareResult::Equal,
                 value: None,
@@ -6607,6 +6656,7 @@ mod tests {
                 let resp = s.txn(&TxnRequest {
                     compare: vec![Compare {
                         key: "ctr".into(),
+                        range_end: None,
                         target: CompareTarget::Value,
                         result: CompareResult::Equal,
                         value: Some("0".into()),

@@ -21,8 +21,8 @@ use crate::error::{EtcdError, EtcdResult};
 use crate::models::*;
 use crate::store::{KvStore, Writer};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Duration;
 use tokio::sync::{watch, Semaphore};
 
@@ -35,6 +35,12 @@ const TOKEN_TTL: Duration = Duration::from_secs(300);
 
 /// bcrypt reads no more than this; Go's refuses to hash a longer password.
 const MAX_PASSWORD_BYTES: usize = 72;
+
+/// How many requests with a password may be there at a time, the ones that are
+/// being hashed included, and how many of them for one name. The next one is
+/// refused: it would wait longer than anybody asks for a token.
+const PASSWORDS_WAITING: usize = 128;
+const PASSWORDS_OF_ONE_NAME: usize = 10;
 
 /// How often a sign-in starts again when users or roles change under it.
 const SIGN_IN_TRIES: usize = 10;
@@ -216,6 +222,42 @@ pub(crate) struct AuthStore {
     nobody: OnceLock<String>,
     /// As many passwords are hashed at a time as there are processors.
     pub(crate) hashing: Arc<Semaphore>,
+    /// How many are waiting for that, and hashing, by name.
+    waiting: Mutex<HashMap<String, usize>>,
+}
+
+/// A place among those whose password is looked at.
+struct Place {
+    store: Arc<KvStore>,
+    name: String,
+}
+
+impl Place {
+    fn take(store: Arc<KvStore>, name: &str) -> EtcdResult<Self> {
+        let mut waiting = store.auth.waiting();
+        let of_this_name = waiting.get(name).copied().unwrap_or(0);
+        if of_this_name >= PASSWORDS_OF_ONE_NAME
+            || waiting.values().sum::<usize>() >= PASSWORDS_WAITING
+        {
+            return Err(EtcdError::TooManyRequests);
+        }
+        let name = name.to_string();
+        waiting.insert(name.clone(), of_this_name + 1);
+        drop(waiting);
+        Ok(Self { store, name })
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut waiting = self.store.auth.waiting();
+        if let Some(n) = waiting.get_mut(&self.name) {
+            *n -= 1;
+            if *n == 0 {
+                waiting.remove(&self.name);
+            }
+        }
+    }
 }
 
 impl AuthStore {
@@ -232,7 +274,12 @@ impl AuthStore {
             changes: watch::Sender::new(0),
             nobody: OnceLock::new(),
             hashing: Arc::new(Semaphore::new(processors)),
+            waiting: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn waiting(&self) -> MutexGuard<'_, HashMap<String, usize>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn read(&self) -> RwLockReadGuard<'_, State> {
@@ -380,7 +427,7 @@ impl Judge<'_> {
     pub fn txn(&self, req: &TxnRequest) -> EtcdResult<()> {
         self.signed_in()?;
         for compare in &req.compare {
-            self.read(compare.key.as_bytes(), None)?;
+            self.read(compare.key.as_bytes(), text_bytes(&compare.range_end))?;
         }
         for op in req.success.iter().chain(&req.failure) {
             match op {
@@ -634,10 +681,10 @@ impl KvStore {
                 if !state.enabled {
                     return Err(EtcdError::AuthNotEnabled);
                 }
-                let user = state.users.get(&req.name);
-                let stored = user.map(|user| user.account.password.clone());
                 // A user without a password cannot sign in with one.
-                (stored.filter(|hash| !hash.is_empty()), state.revision)
+                let user = state.users.get(&req.name).map(|user| &user.account);
+                let user = user.filter(|user| !user.no_password && !user.password.is_empty());
+                (user.map(|user| user.password.clone()), state.revision)
             };
             let nobody = self.auth.nobody()?;
             let hash = stored.as_deref().unwrap_or(nobody);
@@ -658,17 +705,20 @@ impl KvStore {
         Err(EtcdError::AuthOldRevision)
     }
 
-    /// Runs something that hashes a password where it holds up no other
-    /// request, and not more of it at a time than there are processors.
+    /// Runs something that hashes a password of the user `name` where it holds
+    /// up no other request, and not more of it at a time than there are
+    /// processors. With too many before it, it is `ErrTooManyRequests`.
     pub async fn with_password<T: Send + 'static>(
         self: Arc<Self>,
+        name: &str,
         op: impl FnOnce(&Self) -> EtcdResult<T> + Send + 'static,
     ) -> EtcdResult<T> {
         let internal = |e: &dyn std::fmt::Display| EtcdError::Internal(e.to_string());
+        let place = Place::take(self.clone(), name)?;
         let turn = self.auth.hashing.clone().acquire_owned().await;
         let turn = turn.map_err(|e| internal(&e))?;
         tokio::task::spawn_blocking(move || {
-            let _turn = turn;
+            let _held = (turn, place);
             op(&self)
         })
         .await
@@ -698,20 +748,42 @@ impl KvStore {
     ) -> EtcdResult<AuthUserAddResponse> {
         // Hashing is for those who may add a user.
         self.read_as(caller, |judge| judge.root(), |_| Ok(()))?;
-        if req.name.is_empty() {
+        self.add_user(caller, &req.name, Some(&req.password))
+    }
+
+    /// `UserAdd` with the option `no_password`: nobody signs in with a password
+    /// as this user, whatever password is given later.
+    pub fn user_add_without_password_as(
+        &self,
+        caller: &Caller,
+        name: &str,
+    ) -> EtcdResult<AuthUserAddResponse> {
+        self.add_user(caller, name, None)
+    }
+
+    fn add_user(
+        &self,
+        caller: &Caller,
+        name: &str,
+        password: Option<&str>,
+    ) -> EtcdResult<AuthUserAddResponse> {
+        if name.is_empty() {
+            // Who may not add a user is told that first.
+            self.read_as(caller, |judge| judge.root(), |_| Ok(()))?;
             return Err(EtcdError::UserEmpty);
         }
-        let password = hash_password(&req.password)?;
+        let account = AuthUser {
+            name: name.to_string(),
+            password: password.map(hash_password).transpose()?.unwrap_or_default(),
+            no_password: password.is_none(),
+            roles: Vec::new(),
+        };
         self.change_auth(caller, |state| {
-            if state.users.contains_key(&req.name) {
-                return Err(EtcdError::UserAlreadyExists(req.name.clone()));
+            if state.users.contains_key(name) {
+                return Err(EtcdError::UserAlreadyExists(name.to_string()));
             }
             state.revision += 1;
-            state.put_user(AuthUser {
-                name: req.name.clone(),
-                password,
-                roles: Vec::new(),
-            });
+            state.put_user(account);
             Ok(Changed::Roles)
         })?;
         let header = self.header();
@@ -746,7 +818,8 @@ impl KvStore {
     }
 
     /// Ends the tokens the user has. An empty password is none, as it is for
-    /// etcd: nobody signs in with it.
+    /// etcd: nobody signs in with it. A user that was added without a password
+    /// stays so.
     pub fn user_change_password_as(
         &self,
         caller: &Caller,
@@ -761,7 +834,9 @@ impl KvStore {
         self.change_auth(caller, |state| {
             let since = state.revision + 1;
             let user = state.user(&req.name)?;
-            user.account.password = password;
+            if !user.account.no_password {
+                user.account.password = password;
+            }
             user.since = since;
             state.revision = since;
             Ok(Changed::TokensOf(req.name.clone()))

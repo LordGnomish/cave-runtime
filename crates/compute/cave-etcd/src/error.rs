@@ -55,6 +55,17 @@ pub enum EtcdError {
     #[error("root user does not have root role")]
     RootRoleNotExist,
 
+    /// Users and roles do not go through Raft yet.
+    #[error("users and roles are kept by one node: authentication cannot be enabled in a cluster")]
+    AuthOfOneNode,
+
+    #[error("too many requests")]
+    TooManyRequests,
+
+    /// Bytes in a request that cannot be read; the text says which.
+    #[error("{0}")]
+    InvalidBytes(&'static str),
+
     #[error("user name is empty")]
     UserEmpty,
 
@@ -151,6 +162,7 @@ pub enum GrpcCode {
     InvalidArgument = 3,
     NotFound = 5,
     PermissionDenied = 7,
+    ResourceExhausted = 8,
     FailedPrecondition = 9,
     OutOfRange = 11,
     Unauthenticated = 16,
@@ -163,6 +175,7 @@ impl GrpcCode {
             Self::InvalidArgument => "InvalidArgument",
             Self::NotFound => "NotFound",
             Self::PermissionDenied => "PermissionDenied",
+            Self::ResourceExhausted => "ResourceExhausted",
             Self::FailedPrecondition => "FailedPrecondition",
             Self::OutOfRange => "OutOfRange",
             Self::Unauthenticated => "Unauthenticated",
@@ -177,14 +190,15 @@ impl GrpcCode {
             Self::Unauthenticated => 401,
             Self::PermissionDenied => 403,
             Self::NotFound => 404,
+            Self::ResourceExhausted => 429,
         }
     }
 }
 
 impl EtcdError {
-    /// Code and text of an error of users, permissions and leases, from
-    /// `api/v3rpc/rpctypes/error.go` of etcd v3.6.10. The other errors have
-    /// none of etcd's yet.
+    /// Code and text of an error of users, permissions, leases and compacted
+    /// revisions, from `api/v3rpc/rpctypes/error.go` of etcd v3.6.10. The other
+    /// errors have none of etcd's yet.
     pub fn grpc(&self) -> Option<(GrpcCode, &'static str)> {
         use GrpcCode::*;
         Some(match self {
@@ -226,6 +240,17 @@ impl EtcdError {
             Self::LeaseNotFound(_) => (NotFound, "etcdserver: requested lease not found"),
             Self::LeaseAlreadyExists(_) => (FailedPrecondition, "etcdserver: lease already exists"),
             Self::LeaseTtlTooLarge(_) => (OutOfRange, "etcdserver: too large lease TTL"),
+            Self::TooManyRequests => (ResourceExhausted, "etcdserver: too many requests"),
+            Self::RevisionCompacted { .. } => (
+                OutOfRange,
+                "etcdserver: mvcc: required revision has been compacted",
+            ),
+            Self::CompactionFutureRevision { .. } => (
+                OutOfRange,
+                "etcdserver: mvcc: required revision is a future revision",
+            ),
+            // What etcd's gateway says there is about Go's decoder.
+            Self::InvalidBytes(text) => (InvalidArgument, text),
             _ => return None,
         })
     }

@@ -2059,6 +2059,6 @@ async fn a_lease_has_a_shortest_time() {
         assert_eq!(lease["TTL"], granted, "{ttl}");
         let id = lease["ID"].as_i64().unwrap();
         let left = ok(server.on_lease(NOBODY, "timetolive", id).await);
-        assert_eq!(left["granted_ttl"].as_i64(), Some(granted));
+        assert_eq!(left["grantedTTL"].as_i64(), Some(granted));
     }
 }

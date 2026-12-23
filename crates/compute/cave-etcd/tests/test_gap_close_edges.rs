@@ -345,6 +345,7 @@ fn store_txn_compare_value_equal_takes_success_branch() {
     let resp = s.txn(&TxnRequest {
         compare: vec![Compare {
             key: "k".into(),
+            range_end: None,
             target: CompareTarget::Value,
             result: CompareResult::Equal,
             value: Some("v".into()),
@@ -370,6 +371,7 @@ fn store_txn_compare_value_not_equal_takes_failure_branch() {
     let resp = s.txn(&TxnRequest {
         compare: vec![Compare {
             key: "k".into(),
+            range_end: None,
             target: CompareTarget::Value,
             result: CompareResult::Equal,
             value: Some("expected".into()),
@@ -401,6 +403,7 @@ fn store_txn_version_zero_means_key_does_not_exist() {
     let resp = s.txn(&TxnRequest {
         compare: vec![Compare {
             key: "fresh".into(),
+            range_end: None,
             target: CompareTarget::Version,
             result: CompareResult::Equal,
             value: None,
