@@ -5,6 +5,7 @@
 
 use crate::server::{NEEDS_A_TOKEN, Server, permissive, program};
 use cave_auth::jwt_middleware::JwtClaims;
+use cave_auth::signing_key::in_folder;
 use jsonwebtoken::{EncodingKey, Header, encode};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -160,15 +161,9 @@ fn without_a_folder_there_is_no_key() {
     }
 }
 
-/// The two places that sign a token, `/api/auth/token` and the sign-in page,
-/// and the check in front of every path.
-#[test]
-fn there_is_one_key_for_every_place() {
-    let home = TempDir::new().unwrap();
-    let mut command = program(home.path());
-    command.env("CAVE_DEV_MODE", "true");
-    let server = Server::start(command);
-
+/// What everybody who asks a server in developer mode gets from it: a token
+/// from `/api/auth/token`, and a session from the sign-in page.
+fn given_out(server: &Server) -> [String; 2] {
     let (status, answer) = server.ask(
         "POST",
         "/api/auth/token",
@@ -178,7 +173,6 @@ fn there_is_one_key_for_every_place() {
     assert_eq!(status, 201, "{answer}");
     let (_, rest) = answer.split_once(r#""token":""#).unwrap();
     let (issued, _) = rest.split_once('"').unwrap();
-    assert_eq!(server.get(NEEDS_A_TOKEN, Some(issued)).0, 200);
 
     let (status, answer) = server.ask(
         "POST",
@@ -189,7 +183,49 @@ fn there_is_one_key_for_every_place() {
     assert_eq!(status, 303, "{answer}");
     let (_, rest) = answer.split_once("cave_session=").unwrap();
     let (session, _) = rest.split_once(';').unwrap();
-    assert_eq!(server.get(NEEDS_A_TOKEN, Some(session)).0, 200);
+    [issued.to_owned(), session.to_owned()]
+}
 
-    assert!(checks_with(&server, &key(&home.path().join(".cave"))));
+/// The two places that sign a token and the check in front of every path have
+/// one key. In developer mode it is made from the one in the file.
+#[test]
+fn there_is_one_key_for_every_place() {
+    let home = TempDir::new().unwrap();
+    let mut command = program(home.path());
+    command.env("CAVE_DEV_MODE", "true");
+    let server = Server::start(command);
+    for token in given_out(&server) {
+        assert_eq!(server.get(NEEDS_A_TOKEN, Some(&token)).0, 200);
+    }
+    let (in_file, _) = in_folder(&home.path().join(".cave")).unwrap();
+    assert!(checks_with(&server, in_file.for_dev_mode().as_str()));
+    assert!(!checks_with(&server, in_file.as_str()));
+}
+
+/// Somebody has tried it out and starts the server again without it. The key
+/// is the same, from the file or from outside.
+#[test]
+fn what_developer_mode_gives_out_ends_with_it() {
+    for secret in [None, Some("x".repeat(32))] {
+        let home = TempDir::new().unwrap();
+        let start = |dev_mode| {
+            let mut command = program(home.path());
+            command.env("CAVE_DEV_MODE", dev_mode);
+            if let Some(secret) = &secret {
+                command.env("CAVE_JWT_SECRET", secret);
+            }
+            Server::start(command)
+        };
+        let given = given_out(&start("true"));
+        // In that mode it counts, also after another start.
+        for (dev_mode, status) in [("false", 401), ("true", 200)] {
+            let server = start(dev_mode);
+            for token in &given {
+                let cookie = format!("Cookie: cave_session={token}\r\n");
+                let by_cookie = server.ask("GET", NEEDS_A_TOKEN, &cookie, "").0;
+                assert_eq!(by_cookie, status, "{dev_mode}");
+                assert_eq!(server.get(NEEDS_A_TOKEN, Some(token)).0, status);
+            }
+        }
+    }
 }

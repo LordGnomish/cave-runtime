@@ -93,3 +93,32 @@ fn an_address_for_others_is_pointed_out_in_the_log() {
         assert_eq!(warnings[0].contains("CAVE_DEV_MODE"), dev_mode, "{output}");
     }
 }
+
+/// The image gives the program its settings in the `Dockerfile`: other
+/// arguments after its name take the place of the ones there, and a variable
+/// that is set for a container counts.
+#[test]
+fn the_image_listens_for_others_unless_it_is_told_otherwise() {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../Dockerfile");
+    let text = std::fs::read_to_string(file).unwrap();
+    let setting = |name| text.lines().find_map(|line| line.strip_prefix(name));
+    let arguments: Vec<String> = serde_json::from_str(setting("CMD ").unwrap()).unwrap();
+    let bind = setting("ENV CAVE_BIND=").unwrap();
+    let everywhere = IpAddr::from(Ipv4Addr::UNSPECIFIED);
+    let here = IpAddr::from(Ipv4Addr::LOCALHOST);
+    let own = ["serve", "--data-dir"].map(str::to_owned).to_vec();
+    for (arguments, bind, expected) in [
+        (&arguments, bind, everywhere),
+        (&own, bind, everywhere),
+        (&arguments, "127.0.0.1", here),
+    ] {
+        let home = TempDir::new().unwrap();
+        let mut command = program(home.path());
+        command.args(arguments).env("CAVE_BIND", bind);
+        if arguments.last().is_some_and(|last| last == "--data-dir") {
+            command.arg(home.path().join("data"));
+        }
+        let server = Server::start(command);
+        assert_eq!(server.address.ip(), expected, "{arguments:?} {bind}");
+    }
+}
