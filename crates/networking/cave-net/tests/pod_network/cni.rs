@@ -6,7 +6,7 @@
 
 use crate::node::{self, ask, node_tests, run, Family, Node};
 use crate::{ids, pod, pod_with_port, start};
-use cave_net::pod_network::{NodeNetwork, PortProtocol, Provider};
+use cave_net::pod_network::{NodeNetwork, NodeNetworkConfig, PortProtocol, Provider};
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -304,6 +304,111 @@ async fn files_that_cannot_be_used_do_not_lead_to_the_bridge(node: &Node) {
     assert!(!run("ip", &["-o", "link"]).contains("cave0"));
 }
 
+/// A plugin that is one line of shell, for each command.
+fn small_plugin(node: &Node, add: &str, del: &str, more: Value) -> NodeNetworkConfig {
+    let plugins = Plugins::install(node, &["small"]);
+    let script = format!(
+        "#!/bin/sh\nid=$CNI_CONTAINERID\ncat > /dev/null\ncase $CNI_COMMAND in\nADD) {add} ;;\nDEL) {del} ;;\nesac\n"
+    );
+    std::fs::write(plugins.bin.join("small"), script).unwrap();
+    let mut plugin = json!({"type": "small"});
+    plugin
+        .as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    let list = json!({"cniVersion": "1.0.0", "name": "small", "plugins": [plugin]});
+    plugins.configure("10-small.conflist", &list);
+    node::config(&node.data_dir())
+}
+
+const ADD: &str = "ip link add name v$id type veth peer name eth0 netns $CNI_NETNS && echo '{\"cniVersion\":\"1.0.0\",\"ips\":[{\"address\":\"198.51.100.7/24\"}]}'";
+const DEL: &str = "ip link del v$id 2>/dev/null; true";
+
+/// The usual order: a node starts, and the plugins are installed on it later.
+async fn the_bridge_goes_when_plugins_take_over(node: &Node) {
+    let before = node.snapshot();
+    let net = node.open(&[]).await;
+    start(
+        node,
+        &net,
+        &pod_with_port("old", 8080, 80, PortProtocol::Tcp),
+    )
+    .await;
+    drop(net);
+    node.drop_namespace("old");
+    let config = small_plugin(node, ADD, DEL, json!({}));
+    let net = NodeNetwork::open(config, &[]).await.unwrap();
+    node.assert_as(&before, "after the start with plugins");
+    start(node, &net, &pod("new")).await;
+}
+
+/// While pods are on the bridge, the range is in use, so plugins that would
+/// give out addresses of the same range have to wait for the last one.
+async fn one_range_is_not_given_out_by_two(node: &Node) {
+    let before = node.snapshot();
+    let net = node.open(&[]).await;
+    start(node, &net, &pod("old")).await;
+    drop(net);
+    let config = small_plugin(node, ADD, DEL, json!({"capabilities": {"ipRanges": true}}));
+    let net = NodeNetwork::open(config, &["old".into()]).await.unwrap();
+    let warnings = net.warnings().await;
+    assert!(
+        warnings.iter().any(|w| w.contains("default/old")),
+        "{warnings:?}"
+    );
+    let ns = node.namespace("new");
+    let error = net.attach(&pod("new"), &ns).await.unwrap_err();
+    assert!(error.to_string().contains("default/old"), "{error}");
+    assert_eq!(ids(&net).await, ["old"]);
+    net.detach("old").await.unwrap();
+    net.attach(&pod("new"), &ns).await.unwrap();
+    net.detach("new").await.unwrap();
+    node.drop_namespace("old");
+    node.drop_namespace("new");
+    node.assert_as(&before, "the bridge went with its last pod");
+}
+
+/// What a plugin has started ends with it.
+async fn a_plugin_that_takes_too_long_is_ended_with_all_it_started(node: &Node) {
+    let add = format!("(sleep 2; {ADD})");
+    let mut config = small_plugin(node, &add, DEL, json!({}));
+    config.program_timeout = std::time::Duration::from_secs(1);
+    let net = NodeNetwork::open(config, &[]).await.unwrap();
+    let ns = node.namespace("a");
+    let error = net.attach(&pod("a"), &ns).await.unwrap_err();
+    assert!(error.to_string().contains("within 1 seconds"), "{error}");
+    std::thread::sleep(std::time::Duration::from_millis(1800));
+    assert!(!run("ip", &["-n", "a", "-o", "link"]).contains("eth0"));
+}
+
+async fn a_namespace_that_has_a_network_is_left_alone(node: &Node) {
+    let config = small_plugin(node, ADD, "ip -n $id link del eth0", json!({}));
+    let net = NodeNetwork::open(config, &[]).await.unwrap();
+    let ns = node.namespace("a");
+    run(
+        "ip",
+        &[
+            "link", "add", "name", "theirs", "type", "veth", "peer", "name", "eth0", "netns", "a",
+        ],
+    );
+    let error = net.attach(&pod("a"), &ns).await.unwrap_err();
+    assert!(error.to_string().contains("eth0"), "{error}");
+    assert!(run("ip", &["-n", "a", "-o", "link"]).contains("eth0"));
+    assert!(net.list().await.is_empty());
+}
+
+async fn one_pod_that_cannot_go_does_not_keep_the_others(node: &Node) {
+    let del = "[ $id != a ] || { echo no >&2; exit 1; }; ip link del v$id 2>/dev/null; true";
+    let config = small_plugin(node, ADD, del, json!({}));
+    let net = NodeNetwork::open(config, &[]).await.unwrap();
+    for id in ["a", "b", "c"] {
+        start(node, &net, &pod(id)).await;
+    }
+    let error = net.retain(&[]).await.unwrap_err();
+    assert!(error.to_string().contains("small failed on DEL"), "{error}");
+    assert_eq!(ids(&net).await, ["a"]);
+}
+
 /// The plugins of the project itself, as an operator would set them up.
 async fn the_real_plugins(node: &Node) {
     let dirs = ["/opt/cni/bin", "/usr/lib/cni"];
@@ -313,7 +418,7 @@ async fn the_real_plugins(node: &Node) {
         .map(PathBuf::from)
         .find(|dir| needed.iter().all(|name| dir.join(name).is_file()));
     let Some(bin) = bin.filter(|_| node::installed("iptables")) else {
-        node::say("cni::the_real_plugins: left out: bridge, host-local, portmap or iptables is not installed");
+        node::leave_out("cni::the_real_plugins: left out: bridge, host-local, portmap or iptables is not installed");
         return;
     };
     let plugins = Plugins::install(node, &[]);
@@ -362,5 +467,10 @@ node_tests! { once:
     pods_from_before_the_plugins_keep_the_bridge,
     the_first_good_file_counts,
     files_that_cannot_be_used_do_not_lead_to_the_bridge,
+    the_bridge_goes_when_plugins_take_over,
+    one_range_is_not_given_out_by_two,
+    a_plugin_that_takes_too_long_is_ended_with_all_it_started,
+    a_namespace_that_has_a_network_is_left_alone,
+    one_pod_that_cannot_go_does_not_keep_the_others,
     the_real_plugins,
 }

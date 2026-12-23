@@ -86,6 +86,16 @@ pub fn say(line: &str) {
     let _ = writeln!(io::stderr(), "pod_network: {line}");
 }
 
+/// Says that a part was left out because the machine does not allow it. Where
+/// everything has to run, `CAVE_NET_TEST_ALL=1` makes a failure of it.
+pub fn leave_out(line: &str) {
+    say(line);
+    assert!(
+        std::env::var_os("CAVE_NET_TEST_ALL").is_none(),
+        "CAVE_NET_TEST_ALL is set, and this was left out: {line}"
+    );
+}
+
 pub fn has_ipv6() -> bool {
     Path::new("/proc/sys/net/ipv6").exists()
 }
@@ -101,10 +111,10 @@ pub fn on_a_node(test: &str, family: Family, body: impl FnOnce(&Node, &tokio::ru
         return;
     }
     if let Err(reason) = can_make_nodes() {
-        return say(&format!("{test}: left out: {reason}"));
+        return leave_out(&format!("{test}: left out: {reason}"));
     }
     if family == Family::V6 && !has_ipv6() {
-        return say(&format!("{test}: left out: this kernel has no IPv6"));
+        return leave_out(&format!("{test}: left out: this kernel has no IPv6"));
     }
     let output = in_new_namespaces()
         .arg(std::env::current_exe().unwrap())
@@ -634,4 +644,47 @@ impl Sniffer {
         }
         count
     }
+}
+
+/// Counts at the node, behind the filter of the bridge, what comes from pods.
+pub struct Counter(&'static str);
+
+impl Counter {
+    /// `what` is a match of nftables, `tcp dport 80`.
+    pub fn new(name: &'static str, what: &str) -> Self {
+        nft(&format!(
+            "table inet {name} {{\n chain c {{\n type filter hook prerouting priority -400;\n iifname \"cave0\" {what} counter\n }}\n}}\n"
+        ));
+        Self(name)
+    }
+
+    pub fn count(&self) -> u64 {
+        let rules = run("nft", &["list", "table", "inet", self.0]);
+        let mut words = rules.split_whitespace().skip_while(|w| *w != "packets");
+        words.nth(1).unwrap().parse().unwrap()
+    }
+}
+
+impl Drop for Counter {
+    fn drop(&mut self) {
+        let _ = try_run("nft", &["delete", "table", "inet", self.0]);
+    }
+}
+
+/// Sends one ICMPv6 message by hand, as only a neighbour can (hop limit 255).
+pub fn send_icmpv6(ns: &Path, to: Ipv6Addr, message: &[u8]) {
+    use rustix::net::{ipproto, sockopt};
+    in_ns(ns, || {
+        let socket =
+            rustix::net::socket(AddressFamily::INET6, SocketType::RAW, Some(ipproto::ICMPV6))
+                .unwrap();
+        sockopt::set_ipv6_unicast_hops(&socket, Some(255)).unwrap();
+        sockopt::set_ipv6_multicast_hops(&socket, 255).unwrap();
+        let index = std::fs::read_to_string("/proc/thread-self/net/if_inet6").unwrap();
+        let index = index.lines().find(|l| l.ends_with(" eth0")).unwrap();
+        let scope = u32::from_str_radix(index.split_whitespace().nth(1).unwrap(), 16).unwrap();
+        let to = std::net::SocketAddrV6::new(to, 0, 0, scope);
+        let flags = rustix::net::SendFlags::empty();
+        rustix::net::sendto(&socket, message, flags, &to).unwrap();
+    });
 }
