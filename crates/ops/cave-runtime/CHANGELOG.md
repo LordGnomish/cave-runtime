@@ -13,9 +13,11 @@ the runtime hits `v1.0`.
   is for the administrator, as before.
 - A cluster has the last value of every key of its etcd after a restart, after a
   `kill -9` as well. Before, a restart could bring an older value of a key back,
-  or a key that was deleted. There is nothing to do for an update: the first
-  start goes through the whole log once, and the last values are there again.
-  More is in `docs/runbook/04-kubernetes-infrastructure.md`, section 4.13.
+  or a key that was deleted. The first start goes through the whole log once, and
+  the last values are there again. **Make a copy of the data folder before that
+  start:** where the log of the older version is not whole, older values can come
+  back. When that is so is in `docs/runbook/04-kubernetes-infrastructure.md`,
+  section 4.13.
   - The revisions and versions of the keys go on where they were. They began
     anew at every start, and they decided what was repeated from the log.
   - 2379 answers a change when it is on the disk, and with a 500 that says so if
