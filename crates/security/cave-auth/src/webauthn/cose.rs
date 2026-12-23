@@ -307,9 +307,8 @@ mod tests {
         use rsa::sha2::Sha256;
         use rsa::signature::SignatureEncoding as _;
         use rsa::signature::Signer as _;
-        // 2048 RSA keygen is slow — use 1024 only for tests: the shortest
-        // modulus the verify path takes.
-        let sk_inner = PrivateKey::new(&mut getrandom::SysRng, 1024).expect("rsa keygen");
+        // The shortest modulus the verify path takes.
+        let sk_inner = PrivateKey::new(&mut getrandom::SysRng, 2048).expect("rsa keygen");
         let pk = sk_inner.to_public_key();
         let sk: SigningKey<Sha256> = SigningKey::new(sk_inner);
         let msg = b"hello rs256 webauthn";

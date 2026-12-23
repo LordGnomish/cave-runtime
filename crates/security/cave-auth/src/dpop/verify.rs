@@ -140,22 +140,30 @@ mod tests {
     use super::super::proof::b64url_encode;
     use super::*;
 
+    /// A proof with these claims, signed with a new key.
     fn build_proof(htm: &str, htu: &str, iat: i64, jti: &str, ath: Option<&str>) -> DpopProof {
-        let h = r#"{"alg":"ES256","typ":"dpop+jwt","jwk":{"kty":"EC","crv":"P-256","x":"AAAA","y":"BBBB"}}"#;
-        let p = match ath {
-            None => format!(r#"{{"jti":"{jti}","htm":"{htm}","htu":"{htu}","iat":{iat}}}"#),
-            Some(a) => {
-                format!(r#"{{"jti":"{jti}","htm":"{htm}","htu":"{htu}","iat":{iat},"ath":"{a}"}}"#)
-            }
-        };
-        let sig = b64url_encode(&[0u8; 64]);
-        let raw = format!(
-            "{}.{}.{}",
-            b64url_encode(h.as_bytes()),
-            b64url_encode(p.as_bytes()),
-            sig
+        use p256::ecdsa::signature::Signer as _;
+        use p256::elliptic_curve::Generate as _;
+        let key = p256::ecdsa::SigningKey::generate();
+        let point = key.verifying_key().to_sec1_point(false);
+        let h = serde_json::json!({
+            "alg": "ES256", "typ": "dpop+jwt",
+            "jwk": {
+                "kty": "EC", "crv": "P-256",
+                "x": b64url_encode(point.x().unwrap()), "y": b64url_encode(point.y().unwrap()),
+            },
+        });
+        let mut p = serde_json::json!({"jti": jti, "htm": htm, "htu": htu, "iat": iat});
+        if let Some(ath) = ath {
+            p["ath"] = ath.into();
+        }
+        let input = format!(
+            "{}.{}",
+            b64url_encode(h.to_string().as_bytes()),
+            b64url_encode(p.to_string().as_bytes())
         );
-        DpopProof::parse(&raw).unwrap()
+        let signature: p256::ecdsa::Signature = key.sign(input.as_bytes());
+        DpopProof::parse(&format!("{input}.{}", b64url_encode(&signature.to_bytes()))).unwrap()
     }
 
     fn cfg<'a>(
@@ -244,12 +252,10 @@ mod tests {
         let ath = expected_ath(token);
         let proof = build_proof("POST", "https://r/x", 1000, "j", Some(&ath));
         let guard = ReplayGuard::with_default_window();
-        verify_proof(
-            &proof,
-            &cfg("POST", "https://r/x", 1000, Some(token)),
-            &guard,
-        )
-        .unwrap();
+        let jkt = jkt_thumbprint(&proof.header.jwk);
+        let mut c = cfg("POST", "https://r/x", 1000, Some(token));
+        c.expected_jkt = Some(&jkt);
+        verify_proof(&proof, &c, &guard).unwrap();
     }
 
     #[test]

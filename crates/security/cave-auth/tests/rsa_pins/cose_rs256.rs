@@ -23,7 +23,7 @@ use crate::{ACCEPTED, Case, assert_cases, bytes, verdict};
 const NOT_VALID: &str = r#"Signature("RS256 verify: signature error: verification error")"#;
 /// The signature has more than 1024 octets.
 const TOO_LONG_TO_READ: &str = r#"Signature("RS256 sig: signature error")"#;
-/// The modulus has fewer than 1024 bits.
+/// The modulus has fewer than 2048 bits (RFC 8812 section 2).
 const MODULUS_TOO_SMALL: &str = r#"Signature("RS256 pk: modulus too small")"#;
 /// The modulus is even, or not above the public exponent.
 const INVALID_MODULUS: &str = r#"Signature("RS256 pk: invalid modulus")"#;
@@ -368,7 +368,7 @@ fn a_short_modulus() {
                 &message,
                 &bytes(SHORT_1024_SIGNATURE),
             ),
-            expected: ACCEPTED,
+            expected: MODULUS_TOO_SMALL,
         },
         Case {
             tried: "512 bits, with the signature of the RFC",

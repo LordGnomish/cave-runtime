@@ -98,3 +98,6 @@ urlencoding = "2"
 # Operating system RNG of the `rand_core` 0.10 generation: RSA key generation
 # in tests (`rsa` 0.10). Already in the lock file through `rsa`.
 getrandom = { version = "0.4", features = ["sys_rng"] }
+# Scalars for an Ed25519 signature that no signer makes. Already in the lock
+# file through `ed25519-dalek`.
+curve25519-dalek = "5"

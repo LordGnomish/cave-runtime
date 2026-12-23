@@ -808,6 +808,7 @@ dependencies = [
  "chrono",
  "ciborium",
  "cipher 0.4.4",
+ "curve25519-dalek",
  "dashmap",
  "ed25519-dalek",
  "flate2",
