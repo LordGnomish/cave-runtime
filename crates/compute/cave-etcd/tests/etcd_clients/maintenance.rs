@@ -32,6 +32,32 @@ async fn the_hash_of_the_keys_is_the_one_of_etcd() {
     refused(hash(7).await, Code::OutOfRange, future);
 }
 
+/// What a compaction has left of a key counts until the key is written again
+/// (`kvindex.Keep`). These numbers are those of etcd too.
+#[tokio::test]
+async fn what_was_written_again_is_not_in_the_hash() {
+    let server = Server::new();
+    server.put("a", "1").await;
+    server.put("b", "2").await;
+    server.put("a", "3").await;
+    ok(server.compact(4).await);
+    server.put("a", "4").await;
+    server.delete("b", "").await;
+    server.delete("a", "").await;
+    server.put("c", "5").await;
+    for (revision, expected) in [
+        (5, 4_172_218_597),
+        (6, 3_629_374_025),
+        // There is no key at all, and then everything counts.
+        (7, 3_034_030_581),
+        (8, 3_661_133_194),
+    ] {
+        let ask = pb::HashKvRequest { revision };
+        let found = ok(server.maintenance().hash_kv(ask).await);
+        assert_eq!(found.hash, expected, "{revision}");
+    }
+}
+
 #[tokio::test]
 async fn the_status_is_that_of_a_leader_of_one() {
     let server = Server::new();
