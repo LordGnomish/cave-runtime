@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Whether a webhook is from somebody who has the secret.
 //!
-//! GitHub, Gitea and Forgejo sign the body: `X-Hub-Signature-256` is `sha256=`
+//! GitHub and Gitea sign the body: `X-Hub-Signature-256` is `sha256=`
 //! and the HMAC-SHA256 of the body in hexadecimal digits. GitLab sends the
 //! secret itself in `X-Gitlab-Token`.
 

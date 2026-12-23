@@ -28,6 +28,7 @@ use cave_auth::registry_token::{self, LIFETIME, SERVICE, Scope};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Where Harbor has it.
@@ -44,11 +45,11 @@ pub async fn enter(settings: &Settings, request: Request, next: Next) -> Respons
     // The name as the handler gets it, with nothing left to decode.
     let path = Path::<String>::from_request_parts(&mut parts, &()).await;
     let path = path.map(|Path(path)| path).unwrap_or_default();
-    let query = Query::<Mount>::try_from_uri(&parts.uri);
-    let mount = query.map(|Query(mount)| mount).unwrap_or_default();
+    let query = Query::<Asked>::try_from_uri(&parts.uri);
+    let query = query.map(|Query(query)| query).unwrap_or_default();
     let mut request = Request::from_parts(parts, body);
 
-    let wanted = wanted(request.method(), request.uri().path(), &path, mount);
+    let wanted = wanted(request.method(), request.uri().path(), &path, &query);
     let token = token_of(&request);
     let wrong = match &token {
         None => "",
@@ -68,15 +69,12 @@ pub async fn enter(settings: &Settings, request: Request, next: Next) -> Respons
     challenge(settings, &host, &wanted, wrong)
 }
 
-/// What a request to mount a blob of another repository says in its query.
-#[derive(Default, Deserialize)]
-struct Mount {
-    mount: Option<String>,
-    from: Option<String>,
-}
+/// What the query says, read as the handler reads it. It asks to mount a blob
+/// (`mount`) of another repository (`from`).
+type Asked = HashMap<String, String>;
 
 /// What a request does in the registry.
-fn wanted(method: &Method, whole: &str, path: &str, mount: Mount) -> Vec<Scope> {
+fn wanted(method: &Method, whole: &str, path: &str, query: &Asked) -> Vec<Scope> {
     if path.is_empty() {
         return match whole {
             "/v2/_catalog" => vec![Scope::catalog()],
@@ -93,8 +91,8 @@ fn wanted(method: &Method, whole: &str, path: &str, mount: Mount) -> Vec<Scope> 
         // To give up what one has begun to send is no deletion.
         V2Op::BlobUploadInitiate(name) | V2Op::BlobUploadSession(name, _) => {
             let mut wanted = vec![Scope::repository(&name, "push")];
-            if let (Some(_), Some(from)) = (mount.mount, mount.from) {
-                wanted.push(Scope::repository(&from, "pull"));
+            if let (Some(_), Some(from)) = (query.get("mount"), query.get("from")) {
+                wanted.push(Scope::repository(from, "pull"));
             }
             wanted
         }

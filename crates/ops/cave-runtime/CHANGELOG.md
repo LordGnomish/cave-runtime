@@ -11,8 +11,8 @@ the runtime hits `v1.0`.
   for whom: everybody, whoever is signed in, whoever reads or writes, the
   administrator of a tenant, or the administrator of the platform, who is also
   the one for a route that is not in the table. `tests/fixtures/routes.txt` has
-  all of them. Before, a list of open paths decided, and a token with any role
-  was enough for the rest. What a person has to change:
+  all of them. Before, this was up to a list in `main.rs` and to each module.
+  What a person has to change:
   - A token needs a role: `viewer` or `platform_viewer` reads, `developer` or
     `module_admin` reads and writes in the modules, `platform_admin` does
     everything, `auditor` reads logs, findings and incidents. The names may

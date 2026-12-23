@@ -49,10 +49,10 @@ has. The server does not encrypt what it sends. Before other computers may
 reach it, put something in front of it that does: a proxy with TLS.
 
 The first page of the portal, the sign-in, the health and the parity figures
-are for everybody. For the rest a request needs a token. Nobody has to invent a secret for that:
-the server keeps two files in the data folder, `$HOME/.cave` unless
-`--data-dir` or `CAVE_DATA_DIR` names another one. Only the user the server
-runs as can read them.
+are for everybody. For the rest a request needs a token. Nobody has to invent
+a secret for that: the server keeps two files in the data folder, `$HOME/.cave`
+unless `--data-dir` or `CAVE_DATA_DIR` names another one. Only the user the
+server runs as can read them.
 
 | File | What it is | Whoever has it can |
 |------|------------|--------------------|
