@@ -161,3 +161,40 @@ async fn the_log_says_why_a_request_was_refused() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("secret/a") && !lines[0].contains(unknown));
 }
+
+/// Some settings have two names. A rule about one is about the other as well.
+#[tokio::test]
+async fn a_rule_about_a_setting_is_about_all_its_names() {
+    let vault = Vault::open().await;
+    for path in ["auth/userpass/users/a", "auth/approle/role/a"] {
+        for (rule, expected) in [
+            (r#"denied_parameters = { "NAME" = [] }"#, 403),
+            (
+                r#"allowed_parameters = { "NAME" = [], "password" = [] }"#,
+                200,
+            ),
+            (r#"required_parameters = ["NAME"]"#, 200),
+        ] {
+            for (ruled, sent) in [
+                ("policies", "token_policies"),
+                ("token_policies", "policies"),
+            ] {
+                let rule = rule.replace("NAME", ruled);
+                let hcl = format!(r#"path "auth/*" {{ capabilities = ["update"] {rule} }}"#);
+                let token = vault.with_policy("rule", &hcl).await;
+                let mut body = json!({sent: ["rule"]});
+                if path.contains("userpass") {
+                    body["password"] = json!("one");
+                }
+                let (status, answer) = vault.ask("POST", path, &token, body).await;
+                assert_eq!(status, expected, "{path} {rule} {sent}: {answer}");
+            }
+        }
+    }
+    let hcl = r#"path "auth/*" { capabilities = ["update"]
+                                 denied_parameters = { "token_period" = [] } }"#;
+    let token = vault.with_policy("rule", hcl).await;
+    let body = json!({"period": "1h"});
+    let status = vault.status("POST", "auth/approle/role/a", &token, body);
+    assert_eq!(status.await, 403);
+}

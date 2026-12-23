@@ -396,3 +396,66 @@ async fn a_secret_id_that_has_ended_is_not_there() {
     let found = vault.status("POST", &lookup, &vault.root, secret_id);
     assert_eq!(found.await, 404);
 }
+
+/// A renewal asks what a login would ask now.
+#[tokio::test]
+async fn a_token_is_renewed_as_long_as_its_user_or_role_is_there() {
+    let vault = Vault::open().await;
+    let user = "auth/userpass/users/a";
+    let role = "auth/approle/role/a";
+    let of_role = json!({"bind_secret_id": false, "token_policies": ["web"]});
+    let id = json!({"role_id": "chosen"});
+    let renew = "auth/token/renew-self";
+    for (path, changed) in [
+        (user, None),
+        (
+            user,
+            Some(json!({"password": "one", "policies": ["other"]})),
+        ),
+        (role, None),
+    ] {
+        let of_user = json!({"password": "one", "policies": ["web"]});
+        assert_eq!(vault.status("POST", user, &vault.root, of_user).await, 200);
+        let made = vault.status("POST", role, &vault.root, of_role.clone());
+        assert_eq!(made.await, 200);
+        let chosen = format!("{role}/role-id");
+        let chosen = vault.status("POST", &chosen, &vault.root, id.clone());
+        assert_eq!(chosen.await, 200);
+        let (_, made) = match path == user {
+            true => vault.sign_in("a", "one").await,
+            false => {
+                vault
+                    .ask("POST", "auth/approle/login", "", id.clone())
+                    .await
+            }
+        };
+        let token = made["auth"]["client_token"].as_str().unwrap();
+        assert_eq!(vault.status("POST", renew, token, json!({})).await, 200);
+        // The times are those of now.
+        let mut shorter = match path == user {
+            true => json!({"password": "one", "policies": ["web"]}),
+            false => of_role.clone(),
+        };
+        shorter["token_max_ttl"] = json!("5m");
+        assert_eq!(vault.status("POST", path, &vault.root, shorter).await, 200);
+        let (_, renewed) = vault.ask("POST", renew, token, json!({})).await;
+        let left = renewed["auth"]["lease_duration"].as_i64().unwrap();
+        assert!((1..=300).contains(&left), "{left}");
+
+        let (method, body) = match changed {
+            Some(body) => ("POST", body),
+            None => ("DELETE", json!({})),
+        };
+        assert_eq!(vault.status(method, path, &vault.root, body).await, 200);
+        let other = json!({"token": token});
+        for (path, by, body) in [
+            (renew, token, json!({})),
+            ("auth/token/renew", &vault.root, other),
+        ] {
+            assert_eq!(vault.status("POST", path, by, body).await, 400, "{path}");
+        }
+        // What it has left it keeps.
+        let path = "auth/token/lookup-self";
+        assert_eq!(vault.status("GET", path, token, json!({})).await, 200);
+    }
+}
