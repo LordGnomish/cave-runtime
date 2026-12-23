@@ -73,7 +73,6 @@ UPSTREAM_META: dict[str, dict] = {
     "kubevirt/kubevirt":                {"license": "Apache-2.0", "language": "Go",       "name": "KubeVirt"},
     "kedacore/keda":                    {"license": "Apache-2.0", "language": "Go",       "name": "KEDA"},
     "clastix/kamaji":                   {"license": "Apache-2.0", "language": "Go",       "name": "Kamaji"},
-    "clastix/kamaji":              {"license": "Apache-2.0", "language": "Go",       "name": "Kamaji"},
     "knative/serving":                  {"license": "Apache-2.0", "language": "Go",       "name": "Knative Serving"},
     "loft-sh/vcluster":                 {"license": "Apache-2.0", "language": "Go",       "name": "vcluster"},
 

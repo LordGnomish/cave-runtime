@@ -7,8 +7,8 @@ name: Tests
 #   workspace   all tests and the examples of the documentation, as the user of
 #               the machine.
 #   containers  the tests of cave-cri, which has real containers, as root and as
-#               that user: each has to run in one of the two. And those of
-#               cave-net and cave-kube-proxy with real networks, as root.
+#               that user: each has to run in one of the two. And as root those
+#               of other crates that need it: networks, pods, files of others.
 #
 # scripts/test_report.py says in the summary of the run what passed, failed, was
 # left out and was ignored, and why.
@@ -71,7 +71,7 @@ jobs:
   containers:
     name: Real containers and networks
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       TESTS: --locked --no-fail-fast -p cave-cri --tests
     steps:
@@ -81,8 +81,13 @@ jobs:
         with:
           shared-key: tests
           save-if: false
-      - name: runc
-        run: runc --version || (sudo apt-get update && sudo apt-get install -y --no-install-recommends runc)
+      - name: What the tests need
+        # The machine has a runc of its own, which the package would replace.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            protobuf-compiler conntrack containernetworking-plugins iptables nftables
+          runc --version || sudo apt-get install -y --no-install-recommends runc
       - name: As the user of the machine
         run: |
           set -o pipefail
@@ -94,20 +99,24 @@ jobs:
         run: |
           set -o pipefail
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo" cargo test $TESTS 2>&1 | tee root.log
-      - name: Networks, as root
+      - name: As root, the tests of other crates
         if: ${{ !cancelled() }}
         # CAVE_NET_TEST_ALL: what cave-net leaves out for want of something is a
-        # failure.
+        # failure. The report names what is left out in the others: some compare
+        # with a kube-apiserver, which they do not fetch in CI.
         run: |
           set -o pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends conntrack containernetworking-plugins iptables nftables
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env CAVE_NET_TEST_ALL=1" \
-            cargo test --locked --no-fail-fast -p cave-net -p cave-kube-proxy \
-            --test pod_network --test service_rules -- --show-output 2>&1 | tee network.log
+            cargo test --locked --no-fail-fast \
+            -p cave-net --test pod_network -p cave-kube-proxy --test service_rules \
+            -p cave-kubelet --test node_real --test node_ports \
+            -p cave-core --test secret_key -p cave-auth --test signing_key \
+            -p cave-runtime --test first_start -- --show-output 2>&1 | tee others.log
       - name: Report
         if: ${{ !cancelled() }}
         run: |
           set -o pipefail
-          scripts/test_report.py --none-left-out user.log root.log | tee -a "$GITHUB_STEP_SUMMARY"
-          scripts/test_report.py network.log | tee -a "$GITHUB_STEP_SUMMARY"
+          code=0
+          scripts/test_report.py --none-left-out user.log root.log | tee -a "$GITHUB_STEP_SUMMARY" || code=1
+          scripts/test_report.py others.log | tee -a "$GITHUB_STEP_SUMMARY" || code=1
+          exit "$code"
