@@ -263,7 +263,8 @@ impl EcdsaVerifyingKey {
 /// The curve is inferred from `key`; the hash is selected by `hash`.
 /// XMLDSig allows any hash-curve combination but the natural pairing
 /// (P-256 ↔ SHA-256, etc.) is what virtually every IdP uses in
-/// practice. Cross-pairings still produce valid signatures.
+/// practice. Cross-pairings still produce valid signatures, except for
+/// P-521 with SHA-256: that pair is refused here and when verifying.
 pub fn sign_xml_canonical(
     c14n_bytes: &[u8],
     key: &EcdsaSigningKey,
@@ -604,11 +605,9 @@ mod tests {
     fn cross_case(curve: EcdsaCurve, signed: HashAlg, verify: HashAlg) {
         let kp = generate_keypair(curve);
         let body = b"<saml:Assertion>cross-algo</saml:Assertion>";
-        // Some (curve, hash) pairs are rejected at sign time — notably
-        // P-521 + SHA-256/SHA-384, because RustCrypto's `PrehashSigner`
-        // requires the prehash length be ≥ the curve field size (66
-        // bytes for P-521). XMLDSig spec allows oversize-pad-to-field
-        // but the library is conservative. When sign fails on a
+        // One (curve, hash) pair is rejected at sign time: P-521 +
+        // SHA-256, whose digest has fewer bytes than half a scalar (see
+        // `sign_xml_canonical`). When sign fails on a
         // mismatch case that's still a valid negative result — the
         // overall contract is "matched ↔ accepts; mismatched ↔ rejects".
         let sign_result = sign_xml_canonical(body, &kp.signing, signed);

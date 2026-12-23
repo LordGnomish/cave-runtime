@@ -28,10 +28,10 @@ the runtime hits `v1.0`.
     curve, which is so for one digest in 2^32: the nonce is drawn from the
     digest modulo the order, as RFC 6979 has it.
   - `EcdsaSigningKey::from_pkcs8_pem` refuses a private key whose inner
-    structure (`ECPrivateKey`) names another curve than the outer one or
-    names the curve twice, and one whose attributes are not a constructed
-    field or are followed by a second such field that does not hold exactly
-    one element. Before, these fields were not looked at.
+    structure (`ECPrivateKey`) names another curve than the outer one or has
+    a second field for the curve, and one whose attributes are not a
+    constructed field or are followed by a second such field that does not
+    hold exactly one element. Before, these fields were not looked at.
   - Some messages of the two PEM readers. For a key of another curve or
     another algorithm they give the object identifier that stands in the
     key, before the expected one; for another label they say `expecting
