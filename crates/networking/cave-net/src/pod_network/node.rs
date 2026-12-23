@@ -11,10 +11,10 @@ use super::netns::NetNs;
 use super::rules;
 use super::tools::Tools;
 use super::types::{check_id, Attachment, AttachmentState, Pod, PortProtocol};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 
 /// The name of the interface in every pod.
 const INTERFACE: &str = "eth0";
@@ -39,7 +39,7 @@ struct Inner {
     network: Option<Network>,
     /// What was found at the start that an operator should know.
     notes: Vec<String>,
-    busy: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    busy: Mutex<HashMap<String, Arc<Turns>>>,
     /// The revision of the ledger that the loaded rules were made from.
     rules: Mutex<u64>,
     /// Calls hold it for reading; `remove` waits for them and sets it.
@@ -69,7 +69,9 @@ impl NodeNetwork {
     /// left of a pod that was not attached before.
     pub async fn attach(&self, pod: &Pod, netns: &Path) -> Result<Attachment> {
         let (pod, netns) = (pod.clone(), netns.to_path_buf());
-        self.call(move |inner| inner.attach(&pod, &netns)).await
+        let turn = self.inner.take_turn(&pod.container_id);
+        self.call_in_turn(Some(turn), move |inner| inner.attach(&pod, &netns))
+            .await
     }
 
     /// Takes the network of a pod away and frees its addresses. It is no error
@@ -77,7 +79,8 @@ impl NodeNetwork {
     /// addresses stay taken and it can be called again.
     pub async fn detach(&self, container_id: &str) -> Result<()> {
         let id = container_id.to_string();
-        self.call(move |inner| {
+        let turn = self.inner.take_turn(&id);
+        self.call_in_turn(Some(turn), move |inner| {
             check_id(&id)?;
             inner.detach(&id)
         })
@@ -122,8 +125,19 @@ impl NodeNetwork {
         &self,
         work: impl FnOnce(&Inner) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        self.call_in_turn(None, work).await
+    }
+
+    async fn call_in_turn<T: Send + 'static>(
+        &self,
+        turn: Option<Turn>,
+        work: impl FnOnce(&Inner) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let inner = self.inner.clone();
         blocking(move || {
+            // Before the lock below, which the call whose turn it is needs.
+            let turn = turn.inspect(Turn::wait);
+            let _turn = turn;
             let removed = inner.removed.read().unwrap_or_else(PoisonError::into_inner);
             if *removed {
                 return Err(NetworkError::Removed);
@@ -144,6 +158,49 @@ async fn blocking<T: Send + 'static>(
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The calls for one id, one after the other.
+#[derive(Debug, Default)]
+struct Turns {
+    line: Mutex<Line>,
+    changed: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Line {
+    now: u64,
+    next: u64,
+    /// Numbers of calls that went away before it was their turn.
+    gone: BTreeSet<u64>,
+}
+
+#[derive(Debug)]
+struct Turn {
+    turns: Arc<Turns>,
+    number: u64,
+}
+
+impl Turn {
+    fn wait(&self) {
+        let mut line = lock(&self.turns.line);
+        while line.now != self.number {
+            let changed = self.turns.changed.wait(line);
+            line = changed.unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut line = lock(&self.turns.line);
+        line.gone.insert(self.number);
+        while line.gone.first() == Some(&line.now) {
+            line.gone.pop_first();
+            line.now += 1;
+        }
+        self.turns.changed.notify_all();
+    }
 }
 
 impl Inner {
@@ -192,46 +249,44 @@ impl Inner {
         entries.into_iter().map(|e| e.attachment).collect()
     }
 
-    /// One call at a time for each id.
-    fn with_id<T>(&self, id: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
-        let turn = lock(&self.busy).entry(id.into()).or_default().clone();
-        let result = {
-            let _turn = lock(&turn);
-            work()
-        };
+    /// A place in the line of calls for one id. It is taken when the call is
+    /// made, not when its thread runs, so the calls are done in their order.
+    fn take_turn(&self, id: &str) -> Turn {
         let mut busy = lock(&self.busy);
-        drop(turn);
-        if busy.get(id).is_some_and(|t| Arc::strong_count(t) == 1) {
-            busy.remove(id);
-        }
-        result
+        // Lines that nobody stands in any more.
+        busy.retain(|_, turns| Arc::strong_count(turns) > 1);
+        let turns = busy.entry(id.into()).or_default().clone();
+        let number = {
+            let mut line = lock(&turns.line);
+            line.next += 1;
+            line.next - 1
+        };
+        Turn { turns, number }
     }
 
     fn attach(&self, pod: &Pod, netns: &Path) -> Result<Attachment> {
         pod.check()?;
-        self.with_id(&pod.container_id, || {
-            let ns = NetNs::open(netns)?;
-            let had = self.ledger.get(&pod.container_id);
-            if let Some(had) = &had {
-                had.check_owner(pod)?;
+        let ns = NetNs::open(netns)?;
+        let had = self.ledger.get(&pod.container_id);
+        if let Some(had) = &had {
+            had.check_owner(pod)?;
+        }
+        // A pod stays with what it was attached by.
+        let on_bridge = had.as_ref().is_some_and(Entry::is_on_bridge);
+        match &self.network {
+            Some(network) if !on_bridge => self.attach_by_plugins(pod, &ns, had, network),
+            _ => {
+                // A pod of plugins that the operator has taken away.
+                let had = match had {
+                    Some(had) if !on_bridge => {
+                        self.detach_now(&had)?;
+                        None
+                    }
+                    had => had,
+                };
+                self.attach_to_bridge(pod, &ns, had)
             }
-            // A pod stays with what it was attached by.
-            let on_bridge = had.as_ref().is_some_and(Entry::is_on_bridge);
-            match &self.network {
-                Some(network) if !on_bridge => self.attach_by_plugins(pod, &ns, had, network),
-                _ => {
-                    // A pod of plugins that the operator has taken away.
-                    let had = match had {
-                        Some(had) if !on_bridge => {
-                            self.detach_now(&had)?;
-                            None
-                        }
-                        had => had,
-                    };
-                    self.attach_to_bridge(pod, &ns, had)
-                }
-            }
-        })
+        }
     }
 
     fn attach_by_plugins(
@@ -252,6 +307,17 @@ impl Inner {
             }
             // The plugins take an ADD only once, so it starts from nothing.
             self.detach_now(&had)?;
+        }
+        let on_bridge = self.pods_that_hold_the_range(network);
+        if !on_bridge.is_empty() {
+            return Err(NetworkError::RangeOnBridge(on_bridge));
+        }
+        // To undo a failed ADD means DEL, which would take an interface away
+        // that is not from this call.
+        if self.has_interface(ns)? {
+            return Err(NetworkError::BadPod(format!(
+                "its network namespace already has an interface {INTERFACE}"
+            )));
         }
         ns.inside(|| self.tools.ip("link set dev lo up\n"))?;
         let record = Record {
@@ -342,10 +408,10 @@ impl Inner {
     }
 
     fn detach(&self, id: &str) -> Result<()> {
-        self.with_id(id, || match self.ledger.get(id) {
+        match self.ledger.get(id) {
             Some(entry) => self.detach_now(&entry),
             None => Ok(()),
-        })
+        }
     }
 
     /// The addresses are freed last, when nothing leads to them any more.
@@ -358,6 +424,11 @@ impl Inner {
         }
         self.take_down(entry)?;
         self.ledger.free(id)?;
+        if entry.is_on_bridge() && !self.needs_bridge() {
+            // The last pod from before the plugins.
+            let _nobody_loads_rules = lock(&self.rules);
+            self.bridge.remove(&self.tools)?;
+        }
         tracing::info!(pod = %entry.attachment.pod.full_name(), id = %id, "pod detached");
         Ok(())
     }
@@ -371,13 +442,18 @@ impl Inner {
             .forget_flows_to_pod(&self.tools, &entry.attachment)
     }
 
+    /// A pod that cannot go does not keep the others; the first error is the
+    /// answer.
     fn retain(&self, running: &[String]) -> Result<()> {
+        let mut result = Ok(());
         for entry in self.ledger.entries() {
             if !running.iter().any(|id| id == entry.id()) {
-                self.detach(entry.id())?;
+                let turn = self.take_turn(entry.id());
+                turn.wait();
+                result = result.and(self.detach(entry.id()));
             }
         }
-        self.remove_unknown_ports()
+        result.and(self.remove_unknown_ports())
     }
 
     /// Like `retain`, at the start, when the bridge and the rules are not
@@ -428,11 +504,21 @@ impl Inner {
     }
 
     fn check_ranges_of_entries(&self) -> Result<()> {
-        let outside = |ip: &IpAddr| !self.bridge.ranges.iter().any(|r| r.net().contains(ip));
+        let ranges = &self.bridge.ranges;
+        // The gateway as well: it is the way out of a pod that runs, and with
+        // another one the address could be that of a pod.
+        let fits = |a: &Attachment| {
+            a.pod_ips()
+                .iter()
+                .all(|ip| ranges.iter().any(|r| r.net().contains(ip)))
+                && a.gateways
+                    .iter()
+                    .all(|g| ranges.iter().any(|r| r.gateway() == *g))
+        };
         let pods: Vec<String> = self
             .on_bridge()
             .iter()
-            .filter(|a| a.pod_ips().iter().any(outside))
+            .filter(|a| !fits(a))
             .map(|a| a.pod.full_name())
             .collect();
         if pods.is_empty() {
@@ -449,13 +535,25 @@ impl Inner {
             .collect()
     }
 
+    /// The pods on the bridge, when the plugins would give out addresses of
+    /// the same range.
+    fn pods_that_hold_the_range(&self, network: &Network) -> String {
+        if !network.uses_pod_range() {
+            return String::new();
+        }
+        let pods = self.on_bridge();
+        let pods: Vec<String> = pods.iter().map(|a| a.pod.full_name()).collect();
+        pods.join(", ")
+    }
+
     fn needs_bridge(&self) -> bool {
         self.network.is_none() || !self.on_bridge().is_empty()
     }
 
     fn ensure_node(&self) -> Result<()> {
         if !self.needs_bridge() {
-            return Ok(());
+            // It may be there from a time before the plugins.
+            return self.bridge.remove(&self.tools);
         }
         self.bridge.ensure(&self.tools)?;
         *lock(&self.rules) = 0;
@@ -483,6 +581,12 @@ impl Inner {
 
     fn warnings(&self) -> Vec<String> {
         let mut warnings = self.notes.clone();
+        if let Some(network) = &self.network {
+            let pods = self.pods_that_hold_the_range(network);
+            if !pods.is_empty() {
+                warnings.push(NetworkError::RangeOnBridge(pods).to_string());
+            }
+        }
         if !self.needs_bridge() {
             return warnings;
         }
@@ -504,7 +608,17 @@ impl Inner {
     }
 
     fn remove(&self) -> Result<()> {
-        let mut removed = self.removed.write().unwrap_or_else(PoisonError::into_inner);
+        // Not by waiting in the lock: that would hold up calls that others,
+        // which have the lock already, are waiting for.
+        let mut removed = loop {
+            match self.removed.try_write() {
+                Ok(removed) => break removed,
+                Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            }
+        };
         let pods = self.ledger.entries().len();
         if pods > 0 {
             return Err(NetworkError::StillInUse { pods });

@@ -8,6 +8,7 @@ use rustix::fs::{flock, FlockOperation};
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, Write};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -61,6 +62,11 @@ impl Tools {
             Some(path) => Ok(path),
             None => Err(missing("nft", "nftables")),
         }
+    }
+
+    /// Whether rules can be loaded at all.
+    pub(crate) fn has_nft(&self) -> bool {
+        self.nft.is_some()
     }
 
     /// Asks `ip` something; the answer is JSON.
@@ -227,11 +233,13 @@ impl RunError {
     }
 }
 
-/// Runs a program to its end, or stops it when that takes too long.
+/// Runs a program to its end, or stops it, and all it has started, when that
+/// takes too long.
 fn output_within(mut command: Command, timeout: Duration) -> std::result::Result<Output, RunError> {
     let child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .spawn()
         .map_err(RunError::Start)?;
     let pid = rustix::process::Pid::from_child(&child);
@@ -240,7 +248,7 @@ fn output_within(mut command: Command, timeout: Duration) -> std::result::Result
     match receive.recv_timeout(timeout) {
         Ok(output) => output.map_err(RunError::Start),
         Err(_) => {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
             Err(RunError::Timeout(timeout))
         }
     }

@@ -268,10 +268,10 @@ impl Contents {
 /// Tries for a moment: a process that was just killed may have been starting a
 /// program, which holds a copy of the lock until it runs.
 fn lock_soon(file: &File) -> rustix::io::Result<()> {
-    for _ in 0..50 {
+    for _ in 0..200 {
         match flock(file, FlockOperation::NonBlockingLockExclusive) {
             Err(rustix::io::Errno::WOULDBLOCK) => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
             other => return other,
         }

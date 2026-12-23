@@ -188,6 +188,17 @@ pub(crate) struct Runner {
     pub(crate) pod_cidrs: Vec<IpNet>,
 }
 
+impl Network {
+    /// Whether a plugin gets the pod range of the node to give out.
+    pub(crate) fn uses_pod_range(&self) -> bool {
+        let mut plugins = self.plugins.iter();
+        plugins.any(|p| {
+            let capabilities = p.get("capabilities");
+            capabilities.is_some_and(|c| c["ipRanges"] == true)
+        })
+    }
+}
+
 impl Runner {
     /// Whether every plugin of a network is installed.
     pub(crate) fn check(&self, network: &Network) -> Result<()> {

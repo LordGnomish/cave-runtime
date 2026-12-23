@@ -194,10 +194,27 @@ fn bridged(text: &mut String, bridge: &str, attachments: &[&Attachment]) {
     let mut hardware = Vec::new();
     let mut ipv4 = Vec::new();
     let mut ipv6 = Vec::new();
+    let mut advertised = String::new();
     for attachment in attachments {
         let port = port_name(bridge, attachment);
         let ips = attachment.pod_ips();
         hardware.push(format!("\"{port}\" . {}", hardware_address(&ips)));
+        // The address a neighbour advertisement is about, which need not be
+        // the one it is sent from. By its place in the message, as older
+        // versions of nft have no name for it.
+        let own = ips.iter().filter_map(|ip| match ip {
+            IpAddr::V4(_) => None,
+            IpAddr::V6(ip) => Some(*ip),
+        });
+        let own: Vec<String> = own
+            .chain([link_local(&ips)])
+            .map(|ip| format!("{:#x}", u128::from(ip)))
+            .collect();
+        let _ = writeln!(
+            advertised,
+            "		icmpv6 type nd-neighbor-advert iifname \"{port}\" @th,64,128 != {{ {} }} drop",
+            own.join(", ")
+        );
         for ip in &ips {
             match ip {
                 IpAddr::V4(ip) => ipv4.push(format!("\"{port}\" . {ip}")),
@@ -218,7 +235,7 @@ fn bridged(text: &mut String, bridge: &str, attachments: &[&Attachment]) {
 		ether type arp iifname . arp saddr ip @ipv4 iifname . arp saddr ether @hardware accept
 		ether type ip iifname . ip saddr @ipv4 accept
 		icmpv6 type nd-router-advert drop
-		ether type ip6 ip6 saddr :: icmpv6 type {{ nd-neighbor-solicit, mld2-listener-report }} accept
+{advertised}		ether type ip6 ip6 saddr :: icmpv6 type {{ nd-neighbor-solicit, mld2-listener-report }} accept
 		ether type ip6 iifname . ip6 saddr @ipv6 accept
 		drop
 	}}

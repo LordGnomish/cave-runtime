@@ -58,8 +58,11 @@ pub enum NetworkError {
     #[error("an interface called {name} exists and is not ours: {reason}")]
     ForeignInterface { name: String, reason: String },
 
-    #[error("pods still hold addresses outside the pod ranges: {0}; remove them before the range is changed")]
+    #[error("pods still run with other pod ranges than these: {0}; remove them before the range is changed")]
     AddressesOutsideRange(String),
+
+    #[error("the pod range is still in use on the bridge, by {0}, and the CNI plugins would give out the same addresses; attach the pod again when they are gone")]
+    RangeOnBridge(String),
 
     #[error("{pods} pods are still attached")]
     StillInUse { pods: usize },

@@ -398,11 +398,14 @@ impl Bridge {
         Ok(())
     }
 
+    /// Takes away the bridge and the rules, whichever of them is there.
     pub(crate) fn remove(&self, tools: &Tools) -> Result<()> {
+        if tools.has_nft() {
+            tools.nft(&rules::unload(&self.name))?;
+        }
         let links = tools.ask_ip(&["link", "show"])?;
         let ours = |l: &Value| text(l, "ifname") == self.name && text(l, "ifalias") == ALIAS;
         if links.iter().any(ours) {
-            tools.nft(&rules::unload(&self.name))?;
             tools.ip(&format!("link del dev {}\n", self.name))?;
         }
         Ok(())
