@@ -9,7 +9,6 @@ use crate::source::{Located, Token};
 /// `token_type`, is about a secret and is none.
 const SECRETS: &[&str] = &[
     "secret",
-    "secrets",
     "password",
     "passwd",
     "passphrase",
@@ -19,6 +18,7 @@ const SECRETS: &[&str] = &[
     "hmac",
     "dek",
     "kek",
+    "token",
 ];
 
 /// The word before a last `key` that makes it a secret one. `key` alone is
@@ -112,30 +112,38 @@ fn is_provisional(text: &str) -> bool {
 }
 
 /// A text that can be the value of a secret. An empty one is the absence of
-/// it, one with a place for something else is made of other values, the
-/// registered names of protocols are public, and the name of a file says where
-/// the value is.
+/// it, `${..}` and `{{..}}` stand for something else, and the registered names
+/// of protocols are public.
 fn is_value(text: &str) -> bool {
     let is_registered = text.starts_with("urn:") || text.starts_with("type.googleapis.com/");
-    let is_file = [".key", ".pem", ".crt", ".token"]
-        .iter()
-        .any(|kind| text.ends_with(kind));
-    !text.is_empty() && !text.contains('{') && !is_registered && !is_file
+    let is_place = text.starts_with("${") || text.starts_with("{{");
+    !text.is_empty() && !is_registered && !is_place
 }
 
-/// `[7; 32]`, `[7u8; 32]`: as many bytes as a key has, all the same.
-fn is_key_of_one_byte(tokens: &[Located]) -> bool {
+/// Bytes that are written here: `[7; 32]`, `[7u8; KEY_LEN]`, or a list of as
+/// many as a key has.
+fn bytes(tokens: &[Located]) -> Option<String> {
     let token = |i: usize| tokens.get(i).map(|t| &t.token);
-    let number = |i: usize| {
-        token(i)
-            .and_then(Token::word)
-            .filter(|word| word.starts_with(|c: char| c.is_ascii_digit()))
-    };
-    token(0).is_some_and(|t| t.is('['))
-        && number(1).is_some()
-        && token(2).is_some_and(|t| t.is(';'))
-        && matches!(number(3), Some("16" | "24" | "32" | "48" | "64"))
-        && token(4).is_some_and(|t| t.is(']'))
+    let is = |i: usize, sign| token(i).is_some_and(|t| t.is(sign));
+    let word = |i: usize| token(i).and_then(Token::word);
+    let number = |i| word(i).filter(|word| word.starts_with(|c: char| c.is_ascii_digit()));
+    if !is(0, '[') {
+        return None;
+    }
+    let first = number(1)?;
+    if is(2, ';') && is(4, ']') {
+        let count = word(3)?;
+        let is_name = number(3).is_none();
+        let is_key = is_name || matches!(count, "16" | "24" | "32" | "48" | "64");
+        return is_key.then(|| format!("[{first}; {count}]"));
+    }
+    let count = (1..)
+        .step_by(2)
+        .take_while(|i| number(*i).is_some())
+        .take_while(|i| is(*i + 1, ',') || is(*i + 1, ']'))
+        .count();
+    let ends = is(2 * count, ']') || is(2 * count + 1, ']');
+    (count >= 16 && ends).then(|| format!("a list of {count} bytes"))
 }
 
 /// Something in the source that has to come from outside: the line, and what
@@ -155,9 +163,17 @@ pub fn findings(tokens: &[Located]) -> Vec<Finding> {
             Token::Text(text) if is_provisional(text) => {
                 add(located.line, format!("the text \"{text}\""));
             }
+            // An entry of `json!({"password": ".."})`.
+            Token::Text(name)
+                if holds_a_secret(name) && rest.first().is_some_and(|t| t.token.is(':')) =>
+            {
+                if let Some(value) = literal(&rest[1..]) {
+                    add(located.line, format!("\"{name}\" is {value}"));
+                }
+            }
             Token::Word(name) if name == "var" || name == "var_os" => {
                 if let Some((variable, value)) = fallback(rest) {
-                    let what = format!("without the variable {variable} the value is \"{value}\"");
+                    let what = format!("without the variable {variable} the value is {value}");
                     add(located.line, what);
                 }
             }
@@ -176,13 +192,24 @@ pub fn findings(tokens: &[Located]) -> Vec<Finding> {
 }
 
 /// What the name at `i` is set to, if that is written here: `let x = "..";`,
-/// `const X: &[u8] = b"..";`, `x: "..".to_string(),`, `x: Some("..".into())`.
+/// `const X: &[u8] = b"..";`, `x: "..".to_string(),`, `fn x() -> String { ".." }`,
+/// and the attribute of a field, `#[arg(default_value = "..")] x: String`.
 fn assigned(tokens: &[Located], i: usize) -> Option<String> {
     let is = |i: usize, sign| tokens.get(i).is_some_and(|t| t.token.is(sign));
     let before = i.checked_sub(1).and_then(|i| tokens[i].token.word());
     let mut at = i + 1;
+    if before == Some("fn") {
+        while at < tokens.len() && !is(at, '{') && !is(at, ';') {
+            at += 1;
+        }
+        // Only what is the whole of the function.
+        return is(at, '{').then(|| literal(&tokens[at + 1..])).flatten();
+    }
     // `a::b` and `a == b` set nothing.
     if is(at, ':') && !is(at + 1, ':') {
+        if let Some(value) = default_of_field(&tokens[..i]) {
+            return Some(value);
+        }
         at += 1;
         if matches!(before, Some("let" | "mut" | "const" | "static")) {
             while at < tokens.len() && !is(at, '=') && !(is(at, ';') && !in_brackets(tokens, i, at))
@@ -196,9 +223,93 @@ fn assigned(tokens: &[Located], i: usize) -> Option<String> {
     } else {
         return None;
     }
+    let value = expression(&tokens[at.min(tokens.len())..]);
     // A buffer that something is written into starts with zeros.
     let is_buffer = before == Some("mut");
-    literal(&tokens[at.min(tokens.len())..]).filter(|value| !(is_buffer && value.starts_with('[')))
+    literal(value)
+        .filter(|value| !(is_buffer && value.starts_with('[')))
+        .or_else(|| alternative(value))
+}
+
+/// The default in the attributes that end `tokens`, if a field follows them.
+fn default_of_field(tokens: &[Located]) -> Option<String> {
+    let is_pub = tokens.last().is_some_and(|t| t.token.word() == Some("pub"));
+    let tokens = &tokens[..tokens.len() - usize::from(is_pub)];
+    if !tokens.last()?.token.is(']') {
+        return None;
+    }
+    let start = tokens.iter().rposition(|t| t.token.is('#'))?;
+    let mut words = tokens[start..].iter().enumerate();
+    let (at, _) =
+        words.find(|(_, t)| matches!(t.token.word(), Some("default_value" | "default_value_t")))?;
+    let value = tokens[start..].get(at + 2..)?;
+    literal(value)
+}
+
+/// `tokens` up to the end of the expression they begin with.
+fn expression(tokens: &[Located]) -> &[Located] {
+    let mut depth = 0;
+    let end = tokens.iter().position(|t| {
+        depth += i32::from(t.token.is('{') || t.token.is('(') || t.token.is('['));
+        depth -= i32::from(t.token.is('}') || t.token.is(')') || t.token.is(']'));
+        depth < 0 || depth == 0 && (t.token.is(';') || t.token.is(','))
+    });
+    &tokens[..end.unwrap_or(tokens.len())]
+}
+
+/// A value that an expression may have besides others: what `unwrap_or` and its
+/// like have, a branch of `if`, an arm of `match`.
+fn alternative(tokens: &[Located]) -> Option<String> {
+    let is = |i: usize, sign| tokens.get(i).is_some_and(|t| t.token.is(sign));
+    let word = |i: usize| tokens.get(i).and_then(|t| t.token.word());
+    let is_fallback = |i: usize| {
+        let others = [
+            "unwrap_or",
+            "unwrap_or_else",
+            "map_or",
+            "map_or_else",
+            "or",
+            "or_else",
+        ];
+        word(i).is_some_and(|word| others.contains(&word))
+    };
+    // What is in the arguments of another call or in the fields of a struct is
+    // a part of the value and not the value.
+    let mut closed_at = 0;
+    (1..tokens.len()).find_map(|i| {
+        if i < closed_at {
+            return None;
+        }
+        let is_call = is(i, '(') && !is_fallback(i - 1);
+        let is_struct = is(i, '{')
+            && word(i - 1).is_some_and(|word| word.starts_with(|c: char| c.is_uppercase()));
+        if is_call || is_struct {
+            closed_at = i + 1 + end_of_brackets(&tokens[i + 1..]);
+            return None;
+        }
+        let argument = is(i, '(');
+        // `unwrap_or_else(|_| "..")`, and not the `|` before the name.
+        let closure = is(i, '|')
+            && (i.saturating_sub(3)..i).any(|open| is(open, '(') && is_fallback(open.max(1) - 1));
+        let arm = is(i, '>') && is(i - 1, '=');
+        let opens_match = (0..i).any(|at| word(at) == Some("match"));
+        let branch =
+            is(i, '{') && !opens_match && (word(0) == Some("if") || word(i - 1) == Some("else"));
+        (argument || closure || arm || branch)
+            .then(|| literal(&tokens[i + 1..]))
+            .flatten()
+    })
+}
+
+/// Where the bracket ends that `tokens` are the inside of.
+fn end_of_brackets(tokens: &[Located]) -> usize {
+    let mut depth = 0;
+    let end = tokens.iter().position(|t| {
+        depth += i32::from(t.token.is('{') || t.token.is('(') || t.token.is('['));
+        depth -= i32::from(t.token.is('}') || t.token.is(')') || t.token.is(']'));
+        depth < 0
+    });
+    end.unwrap_or(tokens.len())
 }
 
 fn in_brackets(tokens: &[Located], from: usize, to: usize) -> bool {
@@ -211,9 +322,8 @@ fn literal(tokens: &[Located]) -> Option<String> {
     let mut at = 0;
     loop {
         let rest = &tokens[at.min(tokens.len())..];
-        if is_key_of_one_byte(rest) {
-            let byte = rest[1].token.word().unwrap();
-            return Some(format!("[{byte}; {}]", rest[3].token.word().unwrap()));
+        if let Some(bytes) = bytes(rest) {
+            return Some(bytes);
         }
         match &rest.first()?.token {
             Token::Text(text) => {
@@ -222,9 +332,27 @@ fn literal(tokens: &[Located]) -> Option<String> {
                 return (is_value(text) && !is_name).then(|| format!("\"{text}\""));
             }
             Token::Sign('&' | '(' | '*' | '!' | ':') => at += 1,
+            // What these have is a value in the source as well.
+            Token::Word(word)
+                if ["hex", "include_str", "include_bytes"].contains(&word.as_str()) =>
+            {
+                let is_macro = rest.get(1).is_some_and(|t| t.token.is('!'));
+                return is_macro.then(|| format!("{word}!(..)"));
+            }
             Token::Word(word)
                 if [
-                    "Some", "String", "Vec", "vec", "from", "new", "Ok", "Arc", "into",
+                    "Some",
+                    "String",
+                    "Vec",
+                    "vec",
+                    "from",
+                    "new",
+                    "Ok",
+                    "Arc",
+                    "into",
+                    "Zeroizing",
+                    "SecretString",
+                    "SecretBox",
                 ]
                 .contains(&word.as_str()) =>
             {
@@ -236,51 +364,29 @@ fn literal(tokens: &[Located]) -> Option<String> {
 }
 
 /// For the tokens after `var`: `("X").unwrap_or_else(|_| "..".to_string())`,
-/// if `X` holds a secret.
-fn fallback(rest: &[Located]) -> Option<(&str, &str)> {
-    let [
-        open,
-        Located {
-            token: Token::Text(variable),
-            ..
-        },
-        close,
-        ..,
-    ] = rest
-    else {
+/// if `X`, a text or the name of a constant, is about a secret. What `expect`
+/// and `ok_or` have is a message.
+fn fallback(rest: &[Located]) -> Option<(&str, String)> {
+    let [open, variable, close, statement @ ..] = rest else {
         return None;
     };
-    if !(open.token.is('(') && close.token.is(')') && is_secret_variable(variable)) {
+    let variable = match &variable.token {
+        Token::Text(name) if is_secret_variable(name) => name,
+        Token::Word(name) if words(name).iter().any(|word| is_secret_variable(word)) => name,
+        _ => return None,
+    };
+    if !(open.token.is('(') && close.token.is(')')) {
         return None;
     }
-    // Up to the end of the expression, or of the block that it is the value of.
+    // Of `match var(..) { .. }` the arms belong to it as well.
     let mut depth = 0;
-    let end = rest[3..].iter().position(|t| {
+    let end = statement.iter().position(|t| {
         depth += i32::from(t.token.is('{') || t.token.is('(') || t.token.is('['));
         depth -= i32::from(t.token.is('}') || t.token.is(')') || t.token.is(']'));
-        depth < 0 || depth == 0 && t.token.is(';')
+        depth < 0 || depth == 0 && (t.token.is(';') || t.token.is(','))
     });
-    let statement = &rest[3..end.map_or(rest.len(), |end| end + 3)];
-    let or = statement.iter().position(|t| {
-        matches!(
-            t.token.word(),
-            Some(
-                "unwrap_or"
-                    | "unwrap_or_else"
-                    | "map_or"
-                    | "map_or_else"
-                    | "Err"
-                    | "or"
-                    | "or_else"
-            )
-        )
-    })?;
-    // `ok_or` and `expect` are other words: what they have is a message.
-    let value = statement[or..].iter().find_map(|t| match &t.token {
-        Token::Text(text) if is_value(text) && !text.contains(' ') => Some(text),
-        _ => None,
-    })?;
-    Some((variable, value))
+    let statement = &statement[..end.unwrap_or(statement.len())];
+    Some((variable, alternative(statement)?))
 }
 
 fn is_secret_variable(name: &str) -> bool {

@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! No key, password, salt or seed is written in a product source. A value in
-//! the source is the same for everybody and known to everybody, so what is
-//! signed or locked with it is signed and locked by nobody. A secret comes from
+//! Looks for keys, passwords, tokens, salts and seeds that are written in a
+//! product source, in the shapes that `rules.rs` knows. A value in the source is
+//! the same for everybody and known to everybody. A secret comes from
 //! `cave_core::secret_key`, from the configuration, or from a random source.
+//!
+//! What it does not see: a value under a name that says nothing about it, one
+//! that is put together from parts or computed from something public, one in a
+//! file that is no Rust source, and a check that is missing.
 //!
 //! `source.rs` reads the sources of all crates without comments and tests, and
 //! `rules.rs` says what a fixed secret looks like there.
@@ -18,17 +22,36 @@ use std::path::Path;
 
 /// Crates that other branches are changing at the moment. The list goes when
 /// those are merged.
-const CHANGED_ELSEWHERE: &[&str] = &[
-    "cave-apiserver",
-    "cave-auth",
-    "cave-cli",
-    "cave-cri",
-    "cave-etcd",
-];
+const CHANGED_ELSEWHERE: &[&str] = &["cave-auth", "cave-cri", "cave-etcd"];
 
 /// What has the shape of a fixed secret and is none: the end of the file, the
 /// finding, and why.
 const ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "cave-core/src/data_dir.rs",
+        r#"`SIGNING_KEY` is "jwt.key""#,
+        "the name of the file that the key is in",
+    ),
+    (
+        "cave-cli/src/client.rs",
+        r#"`GIVE_A_TOKEN` is "set CAVE_TOKEN or --token""#,
+        "advice for the user",
+    ),
+    (
+        "cave-cli/src/compat/vault.rs",
+        r#"`token` is "self""#,
+        "stands for the token that the command is called with",
+    ),
+    (
+        "cave-runbook/src/executor.rs",
+        r#"`secret` is "all""#,
+        "the name of a secret in a runbook, and `all` is every one",
+    ),
+    (
+        "cave-upstream/src/bin/cave-upstream-watchd.rs",
+        r#"`github_token` is "<redacted>""#,
+        "what is printed instead of the token",
+    ),
     (
         "cave-runtime/src/portal/auth.rs",
         r#"`password` is "admin""#,
@@ -47,7 +70,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
 ];
 
 #[test]
-fn no_product_source_has_a_fixed_secret() {
+fn no_known_shape_of_a_fixed_secret_is_in_a_product_source() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut seen = 0;
     let mut open = Vec::new();
@@ -112,6 +135,29 @@ fn a_fixed_secret_is_found_in_every_shape() {
         r#"env::var("CAVE_X_SECRET").unwrap_or_else(|_| "text".to_string())"#,
         r#"std::env::var("CAVE_X_KEY").unwrap_or("text".into())"#,
         r#"match var("CAVE_X_TOKEN") { Ok(v) => v, Err(_) => "text".into() }"#,
+        r#"let token = "some text";"#,
+        r#"const ACCESS_TOKEN: &str = "some text";"#,
+        r#"Client { api_token: "some text".into() }"#,
+        "const SECRET: [u8; 16] = [0x01, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0xff];",
+        "let secret = [7; KEY_LEN];",
+        r#"let secret = hex!("00ff");"#,
+        r#"const PASSWORD: &str = include_str!("password.txt");"#,
+        r#"let seed = *include_bytes!("seed.bin");"#,
+        r#"let secret = config.secret.unwrap_or("some text".into());"#,
+        r#"let secret = config.secret.clone().unwrap_or_else(|| "some text".to_string());"#,
+        r#"State { password: config.password.unwrap_or("some text".into()), other }"#,
+        r#"let secret = if dev { "some text" } else { read()? };"#,
+        r#"let secret = if set { read()? } else { "some text".into() };"#,
+        r#"let secret = match read() { Some(s) => s, None => "some text".into() };"#,
+        r#"fn jwt_secret() -> String { "some text".to_string() }"#,
+        r#"let s = match env::var("X_SECRET").ok() { Some(v) => v, None => "text".into() };"#,
+        r#"let s = env::var(SECRET_VARIABLE).unwrap_or("text".into());"#,
+        r#"let s = env::var("X_SECRET").unwrap_or("some text".into());"#,
+        r#"struct A { #[arg(long, default_value = "some text")] pub password: String }"#,
+        r#"json!({"password": "some text"})"#,
+        "let secret = Zeroizing::new(vec![1u8; 32]);",
+        r#"let secret = "some {text";"#,
+        r#"let secret = "some-text.key";"#,
         r#"f("cave-dev-secret")"#,
         r#"f("change-me")"#,
         r#"f("a-secret-to-change-in-production")"#,
@@ -127,7 +173,18 @@ fn what_is_about_a_secret_is_none() {
         r#"let secret = env::var("CAVE_X_SECRET").expect("CAVE_X_SECRET is not set");"#,
         r#"let home = env::var("HOME").unwrap_or_else(|_| "/root".into());"#,
         r#"fn a() -> T { env::var("X_SECRET").expect("no") } fn b() { c.unwrap_or("text") }"#,
-        r#"const SIGNING_KEY: &str = "some.key";"#,
+        r#"let secret = read().ok_or("no secret")?;"#,
+        r#"let secret = read().unwrap_or_else(|| panic!("no secret"));"#,
+        r#"let secret = match read() { Some(s) => s, None => return Err("no secret".into()) };"#,
+        r#"fn password(&self) -> &str { &self.password }"#,
+        r#"fn check(password: &str) -> bool { password.len() > 7 }"#,
+        r#"struct A { #[arg(long, default_value = "x")] name: String, password: String }"#,
+        r#"json!({"token": token, "password": null})"#,
+        r#"let secret = f(a.unwrap_or("some text"));"#,
+        r#"let token = Token { kind: if a { "x" } else { "some text" } };"#,
+        r#"let token = tokens.next(); let name = "some text";"#,
+        "let secret = [a, b];",
+        r#"env::var("X_SECRET").unwrap_or_else(|e| panic!("no secret: {e}"))"#,
         r#"const TOKEN_TYPE: &str = "Bearer";"#,
         r#"Reference { secret_name: "kafka-credentials".into() }"#,
         r#"Config { password: String::new(), secret: "".into() }"#,

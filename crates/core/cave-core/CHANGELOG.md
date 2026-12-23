@@ -14,9 +14,9 @@ the runtime hits `v1.0`.
   owner only. A file that others can read, that belongs to another user or
   that is damaged is refused, and never written to.
 - `tests/no_fixed_keys` goes through the product sources of the workspace and
-  fails when a key, password, salt or seed is written there. What it looks for
-  is in `rules.rs`; a value that only looks like one goes on the list in
-  `main.rs`, with the reason.
+  fails when it finds a key, password, token, salt or seed there in one of the
+  shapes that `rules.rs` knows. `main.rs` says what it does not see, and has the
+  list of values that only look like one, each with the reason.
 - `config::ServerConfig::default()` has the host `127.0.0.1`; it was `0.0.0.0`.
 - `data_dir::find` names the data folder of a server, for `cave-runtime` and
   `cavectl`: the one that is given, `$CAVE_DATA_DIR` or `$HOME/.cave`.
