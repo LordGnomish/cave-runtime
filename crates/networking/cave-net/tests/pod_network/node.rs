@@ -612,6 +612,24 @@ impl Sniffer {
         }))
     }
 
+    /// How many messages about a better way have come so far.
+    pub fn redirects(&self) -> usize {
+        std::thread::sleep(Duration::from_millis(100));
+        let mut count = 0;
+        let mut frame = [0u8; 2048];
+        while let Ok((_, length)) = rustix::net::recv(&self.0, &mut frame, RecvFlags::empty()) {
+            let frame = &frame[..length.min(2048)];
+            let ipv4 = frame.get(12..14) == Some(&[0x08, 0x00])
+                && frame.get(23) == Some(&1)
+                && frame.get(34) == Some(&5);
+            let ipv6 = frame.get(12..14) == Some(&[0x86, 0xdd])
+                && frame.get(20) == Some(&58)
+                && frame.get(54) == Some(&137);
+            count += usize::from(ipv4 || ipv6);
+        }
+        count
+    }
+
     /// How many TCP frames from or to this port have come so far.
     pub fn frames_with_port(&self, port: u16) -> usize {
         std::thread::sleep(Duration::from_millis(100));

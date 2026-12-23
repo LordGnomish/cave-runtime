@@ -116,7 +116,7 @@ async fn a_mapped_port_leads_to_the_pod(node: &Node, family: Family) {
             &pod_with_port("web", 8080, 80, PortProtocol::Tcp),
         )
         .await;
-        let (other, _) = start(node, &net, &pod("other")).await;
+        let (other, other_ips) = start(node, &net, &pod("other")).await;
         let _server = node::serve(&web, family, 80);
         let address = node.address(family);
 
@@ -125,7 +125,9 @@ async fn a_mapped_port_leads_to_the_pod(node: &Node, family: Family) {
         assert_eq!(seen, node.outside_address(family).to_string());
         // From the node, from another pod and from the pod itself.
         ask(node.own_ns(), address, 8080).unwrap();
-        ask(&other, address, 8080).unwrap();
+        // The pod sees which pod it is, not the node.
+        let seen = ask(&other, address, 8080).unwrap();
+        assert_eq!(seen, of(family, &other_ips).to_string());
         ask(&web, address, 8080).unwrap();
         ask(&other, of(family, &web_ips), 80).unwrap();
         // The port of the pod is not a port of the node.
@@ -198,6 +200,40 @@ async fn a_pod_does_not_see_the_traffic_of_others(node: &Node, family: Family) {
     assert_eq!(at_c.frames_with_port(80), 0);
 }
 
+async fn what_a_pod_sends_goes_through_the_node(node: &Node, family: Family) {
+    let net = node.open(&[]).await;
+    let (a, _) = start(node, &net, &pod("a")).await;
+    let (b, b_ips) = start(node, &net, &pod("b")).await;
+    let b_ip = of(family, &b_ips);
+    let _server = node::serve(&b, family, 80);
+    ask(&a, b_ip, 80).unwrap();
+    // Rules for routed packets see it, whatever is set for bridged frames.
+    for file in ["bridge-nf-call-iptables", "bridge-nf-call-ip6tables"] {
+        let path = Path::new("/proc/sys/net/bridge").join(file);
+        if path.exists() {
+            std::fs::write(path, "0").unwrap();
+        }
+    }
+    node::nft("table inet probe {\n chain c {\n type filter hook forward priority 0;\n tcp dport 80 drop\n }\n}\n");
+    assert!(ask(&a, b_ip, 80).is_err());
+    // Also when a pod with the right to do so looks for a way around it.
+    let range = match family {
+        Family::V4 => "10.77.0.0/24",
+        Family::V6 => "fd77::/64",
+    };
+    run("ip", &["-n", "a", "route", "replace", range, "dev", "eth0"]);
+    let around = ask(&a, b_ip, 80);
+    run("nft", &["delete", "table", "inet", "probe"]);
+    assert!(around.is_err());
+    // The kernel would tell the pod of a shorter way that there is not.
+    run("ip", &["-n", "a", "route", "del", range, "dev", "eth0"]);
+    let at_a = Sniffer::new(&a);
+    for _ in 0..3 {
+        ask(&a, b_ip, 80).unwrap();
+    }
+    assert_eq!(at_a.redirects(), 0);
+}
+
 async fn a_pod_sends_only_from_its_own_addresses(node: &Node, family: Family) {
     let net = node.open(&[]).await;
     let (a, a_ips) = start(node, &net, &pod("a")).await;
@@ -247,6 +283,7 @@ node_tests! { both families:
     a_mapped_udp_port_follows_the_pod,
     a_port_on_one_address_is_on_no_other,
     a_pod_does_not_see_the_traffic_of_others,
+    what_a_pod_sends_goes_through_the_node,
     a_pod_sends_only_from_its_own_addresses,
 }
 
@@ -538,7 +575,7 @@ async fn a_firewall_that_drops_forwarded_packets_is_named(node: &Node) {
     let to_outside = || ask(&other, node.outside_address(Family::V4), 80);
     assert!(from_outside().is_err());
     assert!(to_outside().is_err());
-    assert_eq!(ask(&other, web_ips[0], 80).is_err(), filtered.exists());
+    assert!(ask(&other, web_ips[0], 80).is_err());
     node::nft(
         "insert rule ip filter FORWARD iifname cave0 accept\n\
          insert rule ip filter FORWARD oifname cave0 ct state established,related accept\n\
