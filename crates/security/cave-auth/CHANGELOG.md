@@ -7,6 +7,17 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- SQLite library: `rusqlite` 0.32.1 -> 0.44.0, which bundles SQLite 3.55.0
+  instead of 3.46.0; RUSTSEC-2026-0459 does not apply to it. What
+  `persistence::RdbmsBackend` stores, returns and refuses is unchanged, and
+  so are the four migrations and the database files: a file of the earlier
+  build opens as it is, and no migration runs again.
+  `tests/rdbms_backend_pins.rs` states the behaviour. One message reads
+  differently: stored text that is not UTF-8, which `RdbmsBackend` itself
+  never writes, is refused with "rusqlite: invalid utf-8 sequence of ... at
+  index 1"; before it was "rusqlite: Conversion error from type Text at
+  index: 1, invalid utf-8 sequence of ...".
+
 - Ed25519 library: `ed25519-dalek` 2.2.0 -> 3.0.0. What
   `webauthn::cose::verify` (EdDSA keys) and `oid4vc::vc::proof` accept and
   refuse is unchanged, and so is the wording of their errors;
