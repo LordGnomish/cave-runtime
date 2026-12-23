@@ -398,7 +398,8 @@ async fn the_same_event_again_is_counted_and_not_written_again() {
             .event(&of, true, "Failed", &format!("the try {n}"))
             .await;
     }
-    assert_eq!(events().len(), 25);
+    // Those that only counted are among the 25.
+    assert_eq!(events().len(), 23);
 }
 
 #[tokio::test]

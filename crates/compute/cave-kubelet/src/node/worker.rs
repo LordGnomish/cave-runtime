@@ -9,10 +9,10 @@
 //! nothing is started twice.
 
 use super::logs::{self, Wanted};
-use super::pods::Shared;
+use super::pods::{self, Shared};
 use super::probing::Target;
 use super::record::Record;
-use super::runtime::{labels, Sandbox, Seen, SeenPhase};
+use super::runtime::{labels, LookError, Sandbox, Seen, SeenPhase};
 use super::state::{
     crash_loop, deadline, decide, init_containers, is_sidecar, runs_again, End, Instance,
     InstanceState, Pause, PodEnd, PodState, Waiting,
@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -50,6 +50,8 @@ pub enum Message {
     SetUp(Result<(Sandbox, Vec<IpAddr>), ()>),
     Step(String, Step),
     Ended(Seen),
+    /// The container is not there any more, and nobody saw its end.
+    Vanished(Uuid),
     Probed {
         name: String,
         id: Uuid,
@@ -61,6 +63,9 @@ pub enum Message {
     GivenBack,
     /// Nothing can be started in this sandbox any more.
     SandboxLost(Option<Uuid>),
+    /// One that is not used could not be given back.
+    SandboxStays(Uuid),
+    SandboxReleased(Uuid),
     /// The pod has to go, and why.
     Evict(String),
 }
@@ -119,6 +124,21 @@ struct Watched {
     task: JoinHandle<()>,
 }
 
+/// Work of which there is one at a time at most.
+#[derive(Default)]
+struct OneAtATime(Option<AbortHandle>);
+
+impl OneAtATime {
+    /// Begin it if the last one is done. Returns whether that is so.
+    fn begin(&mut self, begin: impl FnOnce() -> AbortHandle) -> bool {
+        let is_free = self.0.as_ref().is_none_or(AbortHandle::is_finished);
+        if is_free {
+            self.0 = Some(begin());
+        }
+        is_free
+    }
+}
+
 pub struct Worker {
     site: Site,
     inbox: mpsc::UnboundedReceiver<Message>,
@@ -144,12 +164,16 @@ pub struct Worker {
     /// Containers that were to be removed. Whether they are is made sure of
     /// at the end.
     old: Vec<Uuid>,
+    /// Sandboxes that are being given back while the pod goes on.
+    leftover: Vec<Uuid>,
     /// Everything else that was started for the pod.
     helpers: tokio::task::JoinSet<()>,
     /// What was written down last.
     written: Vec<u8>,
     refresh_at: DateTime<Utc>,
+    refreshing: OneAtATime,
     look_at: DateTime<Utc>,
+    looking: OneAtATime,
     /// The pod was over before this kubelet knew it, so there is nothing to
     /// say about it.
     silent: bool,
@@ -206,10 +230,13 @@ impl Worker {
             probes: BTreeMap::new(),
             stopping: BTreeMap::new(),
             old: Vec::new(),
+            leftover: Vec::new(),
             helpers: Default::default(),
             written: Vec::new(),
             refresh_at: now + sync,
+            refreshing: OneAtATime::default(),
             look_at: now + HOUSEKEEPING,
+            looking: OneAtATime::default(),
             silent: false,
         }
     }
@@ -288,7 +315,8 @@ impl Worker {
         }
         let status = self.site.pod.status.as_ref();
         let phase = status.and_then(|status| status.phase.as_deref());
-        if was_done || matches!(phase, Some("Failed" | "Succeeded")) {
+        self.state.over = was_done || matches!(phase, Some("Failed" | "Succeeded"));
+        if self.state.over {
             self.silent = self
                 .state
                 .containers
@@ -309,6 +337,8 @@ impl Worker {
                 self.sandbox = Some(one);
             } else if self.ending.is_none() {
                 self.release(one.id).await;
+            } else {
+                self.state.sandbox.get_or_insert(one.id);
             }
         }
         if self.sandbox.is_none() && self.ending.is_none() {
@@ -335,6 +365,10 @@ impl Worker {
                 }
             }
         }
+        if self.state.any_running() {
+            // Whatever was said about the pod, it has to end first.
+            self.ending = None;
+        }
         self.trust_the_last_status();
         let running: Vec<(String, Uuid, DateTime<Utc>)> = self.running();
         for (name, id, since) in running {
@@ -343,14 +377,21 @@ impl Worker {
         }
     }
 
-    async fn release(&self, sandbox: Uuid) {
-        if let Err(why) = steps::release_sandbox(&self.site, sandbox).await {
-            tracing::warn!(pod = %self.site.uid, "an old sandbox stays: {why}");
+    async fn release(&mut self, sandbox: Uuid) {
+        if steps::release_sandbox(&self.site, sandbox).await.is_err() {
+            self.release_in_the_end(sandbox);
         }
     }
 
+    /// Give a sandbox back that is not used any more, however long it takes.
+    fn release_in_the_end(&mut self, sandbox: Uuid) {
+        self.leftover.push(sandbox);
+        self.helpers
+            .spawn(steps::release_in_the_end(self.site.clone(), sandbox));
+    }
+
     async fn take_container(&mut self, seen: Seen) {
-        let runtime = &self.site.shared.parts.runtime;
+        let site = self.site.clone();
         let name = seen
             .labels
             .get(labels::CONTAINER)
@@ -362,7 +403,8 @@ impl Worker {
             // It was not started yet, or nobody wrote it down. Another one
             // with the same number takes its place.
             container.instances.retain(|i| i.id != seen.id);
-            if let Err(why) = runtime.remove(seen.id).await {
+            let done = steps::remove_container(&site, &name, attempt_of(&seen), seen.id).await;
+            if let Err(why) = done {
                 tracing::warn!(container = %name, "one that never ran stays: {why}");
             }
             return;
@@ -389,7 +431,11 @@ impl Worker {
                 .is_some_and(|c| c.attempt >= instance.attempt) =>
             {
                 // Older than what is known: it was to be removed.
-                runtime.remove(seen.id).await.ok();
+                let attempt = instance.attempt;
+                let done = steps::remove_container(&site, &name, attempt, seen.id).await;
+                if let Err(why) = done {
+                    tracing::warn!(container = %name, "an old one stays: {why}");
+                }
                 return;
             }
             None => {
@@ -436,7 +482,16 @@ impl Worker {
     fn hear(&mut self, message: Message) {
         match message {
             Message::Pod(pod) => {
-                self.site.pod = Arc::new(*pod);
+                let mut pod = *pod;
+                if let Some(problem) = pods::invalid(&pod) {
+                    // Whether it is to go and what others say still counts.
+                    let why = &problem.message;
+                    tracing::error!(pod = %self.site.uid, "a change is left out: {why}");
+                    pod.spec = self.site.pod.spec.clone();
+                }
+                let phase = pod.status.as_ref().and_then(|s| s.phase.as_deref());
+                self.state.over |= matches!(phase, Some("Failed" | "Succeeded"));
+                self.site.pod = Arc::new(pod);
                 self.note_deletion();
                 self.writer.look_again();
                 // Labels can be mounted.
@@ -477,6 +532,7 @@ impl Worker {
                     self.note_end(&name, &seen);
                 }
             }
+            Message::Vanished(id) => self.note_loss(id),
             Message::Probed {
                 name,
                 id,
@@ -494,16 +550,13 @@ impl Worker {
                     return;
                 }
                 if let Some(sandbox) = self.sandbox.take() {
-                    let site = self.site.clone();
-                    self.helpers.spawn(async move {
-                        if let Err(why) = steps::release_sandbox(&site, sandbox.id).await {
-                            tracing::warn!("an old sandbox stays: {why}");
-                        }
-                    });
+                    self.release_in_the_end(sandbox.id);
                 }
                 self.state.sandbox = None;
                 self.state.ips.clear();
             }
+            Message::SandboxStays(id) => self.release_in_the_end(id),
+            Message::SandboxReleased(id) => self.leftover.retain(|one| *one != id),
             Message::GivenBack => {
                 // Its containers have to go too if it was deleted meanwhile.
                 self.ending = Some(match self.delete && !self.gives_all {
@@ -538,19 +591,19 @@ impl Worker {
             let next = Pause::next(*pause, now);
             *pause = Some(next);
             container.waiting = Some(Waiting::new(reason, &why));
-            container.retry_at = Some(now + Duration::seconds(next.seconds));
+            container.retry_after(next.seconds, now);
         };
         match step {
             Step::NoImage(reason, why) => try_later(reason, why, true),
             Step::NotCreated(why) => try_later("CreateContainerError", why, false),
             Step::BadConfig(why) => {
                 container.waiting = Some(Waiting::new("CreateContainerConfigError", &why));
-                container.retry_at = Some(now + Duration::seconds(10));
+                container.retry_after(10, now);
             }
             Step::NoProgram(why) => {
                 let spec = find(&pod, name);
                 let image = spec.and_then(|c| c.image.clone()).unwrap_or_default();
-                container.push(Instance {
+                let old = container.push(Instance {
                     id: Uuid::new_v4(),
                     attempt: container.next_attempt(),
                     sandbox,
@@ -565,12 +618,13 @@ impl Worker {
                         finished_at: now,
                     }),
                 });
+                self.remove(name, old);
                 self.after_end(name);
             }
             Step::Created(instance) => {
                 container.pull = None;
                 let old = container.push(instance);
-                self.remove(old);
+                self.remove(name, old);
             }
             Step::NotStarted(id, why) => {
                 let end = End {
@@ -681,6 +735,20 @@ impl Worker {
         }
     }
 
+    /// A container that ran is not there any more. How it ended nobody knows.
+    fn note_loss(&mut self, id: Uuid) {
+        let now = self.now();
+        let lost = self.running().into_iter().find(|(_, one, _)| *one == id);
+        let Some((name, _, since)) = lost else {
+            return;
+        };
+        let end = unknown_end(Some(since), now, None);
+        self.set_state(&name, id, InstanceState::Ended(end));
+        self.end_probes(id);
+        self.stopping.remove(&id);
+        self.after_end(&name);
+    }
+
     fn after_end(&mut self, name: &str) {
         let now = self.now();
         let container = self.state.container(name);
@@ -761,12 +829,9 @@ impl Worker {
             loop {
                 match runtime.wait(id).await {
                     Ok(seen) => return site.say(Message::Ended(seen)),
-                    Err(why) => {
+                    Err(LookError::NotFound(_)) => return site.say(Message::Vanished(id)),
+                    Err(LookError::Other(why)) => {
                         tracing::warn!(container = %id, "cannot be waited for: {why}");
-                        if runtime.state(id).await.is_err() {
-                            // Somebody removed it.
-                            return;
-                        }
                         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                     }
                 }
@@ -774,12 +839,14 @@ impl Worker {
         });
     }
 
-    fn remove(&mut self, old: Vec<Instance>) {
+    /// Containers nobody needs any more go, and what they wrote.
+    fn remove(&mut self, name: &str, old: Vec<Instance>) {
         for instance in old {
             self.old.push(instance.id);
-            let site = self.site.clone();
+            let (site, name) = (self.site.clone(), name.to_string());
             self.helpers.spawn(async move {
-                if let Err(why) = site.shared.parts.runtime.remove(instance.id).await {
+                let Instance { id, attempt, .. } = instance;
+                if let Err(why) = steps::remove_container(&site, &name, attempt, id).await {
                     tracing::warn!(container = %instance.id, "stays: {why}");
                 }
             });
@@ -863,6 +930,11 @@ impl Worker {
         let Some(watched) = self.probes.get_mut(&(id, kind)) else {
             return;
         };
+        if result == ProbeResult::Unknown {
+            // Nobody was asked, so nothing is known about the container
+            // (`pkg/kubelet/prober/worker.go`).
+            return self.warn("Unhealthy", format!("{kind:?} probe errored: {text}"));
+        }
         watched.state.record(&watched.spec, result, now);
         let outcome = watched.state.last_outcome;
         let grace = watched.spec.termination_grace_period_seconds;
@@ -983,8 +1055,9 @@ impl Worker {
     /// Do what is to be done now, as far as nothing else goes on.
     fn act(&mut self) {
         let now = self.now();
+        self.put_right(now);
         let is_late = deadline(&self.site.pod, &self.state).is_some_and(|at| at <= now);
-        if is_late && self.ending.is_none() && self.state.end.is_none() {
+        if is_late && self.ending.is_none() && !self.state.is_ending() {
             let why = "Pod was active on the node longer than the specified deadline";
             self.state.end = Some(PodEnd::new("DeadlineExceeded", why));
             self.warn("DeadlineExceeded", why.into());
@@ -995,6 +1068,20 @@ impl Worker {
         if let Some(ending) = self.ending {
             self.go_to_the_end(ending);
         }
+    }
+
+    /// The clock may have been set back. Nothing waits longer for that.
+    fn put_right(&mut self, now: DateTime<Utc>) {
+        self.state.put_right(now);
+        let pause = Duration::seconds(self.set_up_pause);
+        self.set_up_after = self.set_up_after.map(|at| at.min(now + pause));
+        self.refresh_at = self.refresh_at.min(now + self.sync_period());
+        self.look_at = self.look_at.min(now + HOUSEKEEPING);
+    }
+
+    fn sync_period(&self) -> Duration {
+        let period = self.site.shared.parts.config.sync_period;
+        Duration::from_std(period).unwrap_or_default()
     }
 
     fn go_on(&mut self, now: DateTime<Utc>) {
@@ -1086,8 +1173,9 @@ impl Worker {
         // A pod can live for years, and long ago is long done.
         containers.extend(self.old.iter().rev().take(20));
         self.gives_all = self.delete;
-        let sandbox = self.state.sandbox;
-        let work = steps::give_back(self.site.clone(), sandbox, containers, self.delete);
+        let mut sandboxes = self.leftover.clone();
+        sandboxes.extend(self.state.sandbox);
+        let work = steps::give_back(self.site.clone(), sandboxes, containers, self.delete);
         self.helpers.spawn(work);
     }
 
@@ -1098,28 +1186,35 @@ impl Worker {
         }
         let now = self.now();
         if self.sandbox.is_some() && self.refresh_at <= now {
-            let period = self.site.shared.parts.config.sync_period;
-            self.refresh_at = now + Duration::from_std(period).unwrap_or_default();
             let (site, around) = (self.site.clone(), self.site.surroundings(&self.state.ips));
-            self.helpers.spawn(async move {
+            let refresh = async move {
                 let volumes = &site.shared.volumes;
                 if let Err(why) = volumes.refresh(&site.pod, &around).await {
                     site.warning("FailedMount", &why);
                 }
-            });
+            };
+            let begun = self.refreshing.begin(|| self.helpers.spawn(refresh));
+            self.refresh_at = now
+                + match begun {
+                    true => self.sync_period(),
+                    false => Duration::seconds(1),
+                };
         }
         if self.look_at <= now {
             self.look_at = now + HOUSEKEEPING;
             let site = self.site.clone();
-            self.helpers.spawn_blocking(move || {
+            let look = move || {
                 if let Some(why) = site.shared.volumes.over_limit(&site.pod) {
                     site.say(Message::Evict(why));
                 }
-            });
+            };
+            self.looking.begin(|| self.helpers.spawn_blocking(look));
         }
+        // It has done its work once the pod is ending.
+        let deadline = deadline(&self.site.pod, &self.state);
         let times = [
             decide(&self.site.pod, &self.state, now).wake,
-            deadline(&self.site.pod, &self.state),
+            deadline.filter(|_| !self.state.is_ending()),
             self.set_up_after,
             self.sandbox.as_ref().map(|_| self.refresh_at),
             self.pull_failed_at().map(|at| at + Duration::seconds(1)),
@@ -1164,7 +1259,7 @@ impl Worker {
             }
         }
         let about = About {
-            host_ips: self.site.shared.parts.config.host_ips.clone(),
+            host_ips: self.site.shared.addresses.get(),
             now,
         };
         let status = status::of_pod(&self.site.pod, &self.state, &about);

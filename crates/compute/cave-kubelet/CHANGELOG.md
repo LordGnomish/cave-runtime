@@ -15,6 +15,20 @@ the runtime hits `v1.0`.
   yet.
 - `/api/kubelet` has no made-up pods any more. The calls that made, started,
   stopped and removed them answer 501, and the status is measured.
+- What takes long or does not answer holds up neither a pod nor its end: a step
+  during which `activeDeadlineSeconds` passes, a `preStop` hook before a new
+  start, an engine that is silent for a while, a network that does not take an
+  address back, a clock that is set back.
+- A pod whose object says `Failed` or `Succeeded` is stopped if it still runs.
+- A probe that could not be made says nothing about the container.
+- The log and the last words of a container go together with it. The last
+  container and the one before it are kept.
+- An update is looked at like a new pod, and the port leaves room for the pods.
+- A node without an address looks for one until it has it, and one whose
+  apiserver has no leases asks for them less often. Events that repeat count
+  among those that can be written about a pod.
+- `Runtime::state` and `Runtime::wait` have an error of their own, which says
+  whether there is no such container or nobody knows just now.
 
 ## [0.1.0] — 2026-05-22
 

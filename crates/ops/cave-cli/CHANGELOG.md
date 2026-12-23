@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `cavectl kubelet` has no `assign`, `start`, `stop` and `remove` any more. A
+  kubelet takes its pods from the apiserver, and the server answers these calls
+  with 501.
 - An error that the server answers in JSON with a `message`, as the etcd API
   does, is shown as that message.
 - Without `--token` or `CAVE_TOKEN` a server on the same computer gets the token
