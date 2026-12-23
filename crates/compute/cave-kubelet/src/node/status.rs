@@ -81,14 +81,15 @@ fn phase(pod: &Pod, state: &PodState, now: DateTime<Utc>) -> &'static str {
     let Some(spec) = pod.spec.as_ref() else {
         return "Pending";
     };
-    if !state.any_running() {
+    // One that is being made may run in a moment.
+    if !state.any_running() && !state.any_starting() {
         if state.end.is_some() {
             return "Failed";
         }
         if let Some(phase) = decide(pod, state, now).finished {
             return phase;
         }
-        if state.deleted {
+        if state.deleted || state.over {
             let mut codes = spec.containers.iter().map(|container| {
                 let known = state.get(&container.name);
                 known.and_then(ContainerState::end).map(|end| end.exit_code)

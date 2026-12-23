@@ -93,8 +93,9 @@ pub struct ContainerState {
     /// Somebody is starting it: pulling, making, waiting for its hook.
     pub starting: bool,
     pub waiting: Option<Waiting>,
-    /// Not before this time.
+    /// Not before this time, which was so many seconds away.
     pub retry_at: Option<DateTime<Utc>>,
+    pub retry_pause: i64,
     pub crash: Option<Pause>,
     pub pull: Option<Pause>,
     /// Its startup probe has succeeded, or it has none.
@@ -130,6 +131,26 @@ impl ContainerState {
         self.instances.push(instance);
         let old = self.instances.len().saturating_sub(2);
         self.instances.drain(..old).collect()
+    }
+
+    /// Try again after `seconds`.
+    pub fn retry_after(&mut self, seconds: i64, now: DateTime<Utc>) {
+        self.retry_at = Some(now + Duration::seconds(seconds));
+        self.retry_pause = seconds;
+    }
+
+    /// See [`PodState::put_right`].
+    fn put_right(&mut self, now: DateTime<Utc>) {
+        for instance in &mut self.instances {
+            if let InstanceState::Ended(end) = &mut instance.state {
+                end.finished_at = end.finished_at.min(now);
+            }
+        }
+        for pause in [&mut self.crash, &mut self.pull].into_iter().flatten() {
+            pause.used_at = pause.used_at.min(now);
+        }
+        let latest = now + Duration::seconds(self.retry_pause);
+        self.retry_at = self.retry_at.map(|at| at.min(latest));
     }
 
     /// It is about to be started: the next pause is longer.
@@ -180,6 +201,8 @@ pub struct PodState {
     pub end: Option<PodEnd>,
     /// Somebody deleted the pod.
     pub deleted: bool,
+    /// Its object says that it has failed or succeeded.
+    pub over: bool,
     /// All containers are done, and the sandbox was given back.
     pub released: bool,
 }
@@ -195,7 +218,22 @@ impl PodState {
 
     /// Nothing is started any more.
     pub fn is_ending(&self) -> bool {
-        self.end.is_some() || self.deleted
+        self.end.is_some() || self.deleted || self.over
+    }
+
+    /// The clock was set back if something that has happened is still to
+    /// come. It happened just now then, so that no pause is longer than it
+    /// was to be.
+    pub fn put_right(&mut self, now: DateTime<Utc>) {
+        self.started_at = self.started_at.map(|at| at.min(now));
+        for container in self.containers.values_mut() {
+            container.put_right(now);
+        }
+    }
+
+    /// Somebody is making a container of it.
+    pub fn any_starting(&self) -> bool {
+        self.containers.values().any(|c| c.starting)
     }
 
     pub fn any_running(&self) -> bool {
@@ -357,7 +395,7 @@ pub fn decide(pod: &Pod, state: &PodState, now: DateTime<Utc>) -> Decision {
     if next.finished.is_some() || state.sandbox.is_none() || state.released {
         return next;
     }
-    let busy = state.containers.values().any(|c| c.starting);
+    let busy = state.any_starting();
     for container in candidates {
         let known = state.get(&container.name);
         let times = known.map(|known| [known.pause().map(|(until, _)| until), known.retry_at]);
