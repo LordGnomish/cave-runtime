@@ -40,7 +40,8 @@ use crate::layers::LayerStore;
 use crate::log_v2::{self, CriLogEntry, LogOptions};
 use crate::models::*;
 use crate::monitor::{
-    self, files, read_json, write_json, ExecConfig, ExitRecord, MonitorConfig, Started,
+    self, files, read_json, write_json, write_json_synced, ExecConfig, ExitRecord, MonitorConfig,
+    Started,
 };
 use crate::names;
 use crate::oci_runtime::{self, OciRuntime, State};
@@ -507,8 +508,8 @@ impl Engine {
         };
         blocking(move || prepared.write()).await?;
         let created = self.begin(&dir).await?;
-        // From here on it is a container.
-        write_json(&dir.join(RECORD), &record)?;
+        // From here on it is a container, even if the computer ends now.
+        write_json_synced(&dir.join(RECORD), &record)?;
         let mut container = record.container(&dir);
         container.pid = Some(created.pid);
         Ok(container)
@@ -603,6 +604,12 @@ impl Engine {
             Some(state) => Some(state),
             None => ready.runtime.state(&record.id.to_string()).await?,
         };
+        if let (None, Some(pid)) = (&state, first_process(&dir)) {
+            let why = "the OCI runtime does not know it any more, and it still runs";
+            container.status = ContainerStatus::Failed(why.into());
+            container.pid = Some(pid);
+            return Ok(container);
+        }
         container.status = match state.as_ref().map_or("stopped", |s| s.status.as_str()) {
             "creating" | "created" => ContainerStatus::Created,
             "running" => ContainerStatus::Running,
@@ -704,11 +711,17 @@ impl Engine {
             looks.push(tokio::spawn(async move {
                 let ready = engine.ready().await?;
                 let container = engine.look(ready, &record, state).await;
-                // It may have been removed in the meantime.
-                match container {
-                    Err(_) if !engine.dir(record.id).join(RECORD).exists() => Ok(None),
-                    result => result.map(Some),
-                }
+                let dir = engine.dir(record.id);
+                Ok(match container {
+                    Ok(container) => Some(container),
+                    // It may have been removed in the meantime.
+                    Err(_) if !dir.join(RECORD).exists() => None,
+                    // The others are shown all the same.
+                    Err(e) => Some(Container {
+                        status: ContainerStatus::Failed(e.to_string()),
+                        ..record.container(&dir)
+                    }),
+                })
             }));
         }
         let mut containers = Vec::new();
@@ -804,6 +817,11 @@ impl Engine {
                 match Flock::lock(lock, FlockArg::LockExclusiveNonblock) {
                     Ok(lock) => break lock,
                     Err(_) if begin.elapsed() < DEATH => {
+                        // It has been ended by now, unless the OCI runtime
+                        // did not know it any more.
+                        if let Some(pid) = first_process(&dir) {
+                            kill_with_others(pid);
+                        }
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                     Err(_) => {
@@ -857,7 +875,7 @@ impl Engine {
         if let Some(labels) = update.labels {
             record.request.spec.labels = labels;
         }
-        write_json(&self.dir(id).join(RECORD), &record)?;
+        write_json_synced(&self.dir(id).join(RECORD), &record)?;
         tracing::info!(container_id = %id, "container updated");
         Ok(Container {
             spec: record.request.spec,
@@ -1164,11 +1182,28 @@ fn descends_from(pid: u32, ancestor: u32) -> bool {
     parent == Some(ancestor) || parent.and_then(parent_of) == Some(ancestor)
 }
 
+/// The parent of a process that has not ended.
 fn parent_of(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The name of the program is in brackets and may have anything in it.
     let (_, rest) = stat.rsplit_once(')')?;
-    rest.split_whitespace().nth(1)?.parse().ok()
+    let mut fields = rest.split_whitespace();
+    match fields.next()? {
+        "Z" | "X" => None,
+        _ => fields.next()?.parse().ok(),
+    }
+}
+
+/// The first process of the container in `dir` as long as it runs. The number
+/// alone could belong to somebody else by now; this one has the monitor of
+/// the container as its parent.
+fn first_process(dir: &Path) -> Option<u32> {
+    let created = read_json::<monitor::Created>(&dir.join(files::CREATED));
+    let pid = created.ok().flatten()?.pid;
+    let parent = std::fs::read(format!("/proc/{}/cmdline", parent_of(pid)?)).ok()?;
+    let mut line = parent.split(|byte| *byte == 0);
+    let folder = std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str());
+    line.any(|part| part == folder).then_some(pid)
 }
 
 /// Kill a process with all that belongs to it: its process group if it leads

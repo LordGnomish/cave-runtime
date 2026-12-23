@@ -217,6 +217,15 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Resul
     std::fs::rename(&new, path)
 }
 
+/// [`write_json`] for something that has to be there after the computer ended
+/// suddenly: without this the file could have its name and no content.
+pub(crate) fn write_json_synced<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    let new = path.with_extension("new");
+    std::fs::write(&new, serde_json::to_vec(value)?)?;
+    std::fs::File::open(&new)?.sync_all()?;
+    std::fs::rename(&new, path)
+}
+
 /// Read what [`write_json`] wrote; `None` if there is no such file.
 pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<Option<T>> {
     let content = match std::fs::read(path) {
