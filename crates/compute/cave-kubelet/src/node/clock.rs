@@ -8,7 +8,10 @@ use tokio::time::Instant;
 
 /// The time for everything that is decided here.
 #[derive(Debug, Clone, Default)]
-pub struct Clock(Option<Arc<Mutex<(DateTime<Utc>, Instant)>>>);
+pub struct Clock(Option<Arc<Mutex<Begin>>>);
+
+/// The time it was, and when that was.
+type Begin = (DateTime<Utc>, Instant);
 
 impl Clock {
     /// The clock of the computer.
