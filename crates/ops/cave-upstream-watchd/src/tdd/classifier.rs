@@ -69,18 +69,22 @@ pub fn classify_file<P: AsRef<Path>>(path: P) -> FileKind {
 }
 
 /// Derive a coarse "module" identifier from a file path. Used to group
-/// commits — a test-only commit touching `crates/cave-foo/tests/bar.rs` is
-/// considered to cover module `crates/cave-foo`. The grouping is
+/// commits — a test-only commit touching `crates/ops/cave-foo/tests/bar.rs`
+/// is considered to cover module `crates/ops/cave-foo`. The grouping is
 /// crate-level on purpose; a finer one (file-name stem) would too often
-/// flag legitimate splits where a test for `foo` lives in `bar_test.rs`.
+/// flag legitimate splits where a test for `foo` lives in `bar_test.rs`,
+/// and a coarser one (the area) would let a test in one crate stand for the
+/// code of another.
 pub fn module_of<P: AsRef<Path>>(path: P) -> String {
     let raw = path.as_ref().to_string_lossy().replace('\\', "/");
-    // crates/<name>/...
+    // crates/<area>/<crate>/..., and crates/<crate>/... on branches from
+    // before the workspace was grouped: there a folder of cargo's own follows.
     if let Some(rest) = raw.strip_prefix("crates/") {
-        if let Some(idx) = rest.find('/') {
-            return format!("crates/{}", &rest[..idx]);
-        }
-        return format!("crates/{}", rest);
+        let parts: Vec<&str> = rest.split('/').collect();
+        let grouped =
+            parts.len() > 2 && !matches!(parts[1], "src" | "tests" | "benches" | "examples");
+        let crate_path = if grouped { &parts[..2] } else { &parts[..1] };
+        return format!("crates/{}", crate_path.join("/"));
     }
     // scripts/, docs/, etc — bucket by top-level dir.
     if let Some(idx) = raw.find('/') {

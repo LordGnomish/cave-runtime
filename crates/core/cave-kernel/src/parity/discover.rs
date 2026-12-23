@@ -2,15 +2,24 @@
 // Copyright 2026 Cave Runtime contributors
 //! Workspace-wide parity manifest discovery.
 //!
-//! Walks `{workspace_root}/crates/*/parity.manifest.toml`, parses each manifest,
-//! and runs the calculator against that crate's source tree. Used by the portal
-//! to populate the parity cache with every module that ships a manifest — no
+//! Finds the crates of a workspace, parses the `parity.manifest.toml` of each and
+//! runs the calculator against that crate's source tree. Used by the portal to
+//! populate the parity cache with every module that ships a manifest — no
 //! hard-coded whitelist.
+//!
+//! A crate is looked for in an area folder (`crates/<area>/<crate>`) and directly
+//! below `crates` (`crates/<crate>`, the layout before the workspace was grouped),
+//! and nowhere else: not inside a crate, not in `target` or a hidden folder, and
+//! not behind a symbolic link.
 
 use super::calculator::{FsResolver, ParityCalculator};
 use super::manifest::ParityManifest;
 use super::types::ParityReport;
+use std::fmt;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+
+const MANIFEST: &str = "parity.manifest.toml";
 
 /// One discovery result. `manifest_path` is the absolute path to the manifest
 /// that produced this report, useful for logging / cache invalidation.
@@ -20,43 +29,190 @@ pub struct DiscoveredReport {
     pub report: ParityReport,
 }
 
-/// Walk `{workspace_root}/crates/*/parity.manifest.toml` and run the calculator
-/// against each crate. Returns one `DiscoveredReport` per successfully-parsed
-/// manifest. Crates with no manifest are silently skipped; crates with a
-/// malformed manifest are skipped (the parse error is dropped — callers that
-/// want to surface parse failures should iterate manifests directly).
-pub fn discover_workspace(workspace_root: impl AsRef<Path>) -> Vec<DiscoveredReport> {
-    let crates_dir = workspace_root.as_ref().join("crates");
-    let Ok(entries) = std::fs::read_dir(&crates_dir) else {
-        return Vec::new();
-    };
+/// Something that is there and gives no report: a manifest that cannot be read
+/// or parsed, or a folder that cannot be listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestProblem {
+    pub path: PathBuf,
+    /// Why, in one line.
+    pub reason: String,
+}
 
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let crate_root = entry.path();
-        if !crate_root.is_dir() {
-            continue;
-        }
-        let manifest_path = crate_root.join("parity.manifest.toml");
-        if !manifest_path.exists() {
-            continue;
-        }
-        let Ok(toml_str) = std::fs::read_to_string(&manifest_path) else {
-            continue;
-        };
-        let Ok(manifest) = toml::from_str::<ParityManifest>(&toml_str) else {
-            continue;
-        };
-        let resolver = FsResolver::new(&crate_root);
-        let report = ParityCalculator::new(resolver).calculate(&manifest);
-        out.push(DiscoveredReport {
-            manifest_path,
-            report,
-        });
+impl fmt::Display for ManifestProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.reason)
     }
+}
 
-    out.sort_by(|a, b| a.report.module.cmp(&b.report.module));
-    out
+/// What a walk over the workspace found.
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceParity {
+    /// Sorted by the name of the module.
+    pub reports: Vec<DiscoveredReport>,
+    /// Sorted by path.
+    pub problems: Vec<ManifestProblem>,
+}
+
+/// Read every parity manifest of the workspace and run the calculator against
+/// each crate. A crate without a manifest is left out; a manifest that gives no
+/// report is returned in `problems`.
+pub fn scan_workspace(workspace_root: impl AsRef<Path>) -> WorkspaceParity {
+    let mut found = WorkspaceParity::default();
+    for crate_root in list_crates(workspace_root.as_ref(), &mut found.problems) {
+        let manifest_path = crate_root.join(MANIFEST);
+        match read_manifest(&manifest_path) {
+            Ok(None) => {}
+            Ok(Some(manifest)) => {
+                let resolver = FsResolver::new(&crate_root);
+                let report = ParityCalculator::new(resolver).calculate(&manifest);
+                found.reports.push(DiscoveredReport {
+                    manifest_path,
+                    report,
+                });
+            }
+            Err(reason) => found.problems.push(ManifestProblem {
+                path: manifest_path,
+                reason,
+            }),
+        }
+    }
+    found
+        .reports
+        .sort_by(|a, b| a.report.module.cmp(&b.report.module));
+    found.problems.sort_by(|a, b| a.path.cmp(&b.path));
+    found
+}
+
+/// The reports of [`scan_workspace`] alone. For a caller that has no place to
+/// show the problems; they are written to the log.
+pub fn discover_workspace(workspace_root: impl AsRef<Path>) -> Vec<DiscoveredReport> {
+    let found = scan_workspace(workspace_root);
+    log(&found.problems);
+    found.reports
+}
+
+/// The folders of all crates of the workspace, sorted. A folder that cannot be
+/// listed is written to the log.
+pub fn crate_dirs(workspace_root: impl AsRef<Path>) -> Vec<PathBuf> {
+    let mut problems = Vec::new();
+    let crates = list_crates(workspace_root.as_ref(), &mut problems);
+    log(&problems);
+    crates
+}
+
+fn log(problems: &[ManifestProblem]) {
+    for problem in problems {
+        tracing::warn!(
+            path = %problem.path.display(),
+            reason = %problem.reason,
+            "left out of the parity manifests"
+        );
+    }
+}
+
+/// The folder of the crate with this name. `crate_name` is compared with the
+/// names of the folders and never used as a path, so it can come from outside.
+pub fn find_crate_dir(workspace_root: impl AsRef<Path>, crate_name: &str) -> Option<PathBuf> {
+    let unused = &mut Vec::new();
+    let top = subfolders(&workspace_root.as_ref().join("crates"), unused);
+    let wanted = |dir: &PathBuf| dir.file_name().is_some_and(|n| n == crate_name) && is_crate(dir);
+    if let Some(flat) = top.iter().find(|dir| wanted(dir)) {
+        return Some(flat.clone());
+    }
+    top.iter()
+        .filter(|dir| may_hold_crates(dir))
+        .flat_map(|area| subfolders(area, unused))
+        .find(wanted)
+}
+
+/// The crates directly below `crates` and those one folder deeper.
+fn list_crates(workspace_root: &Path, problems: &mut Vec<ManifestProblem>) -> Vec<PathBuf> {
+    let mut crates = Vec::new();
+    for dir in subfolders(&workspace_root.join("crates"), problems) {
+        if may_hold_crates(&dir) {
+            crates.extend(
+                subfolders(&dir, problems)
+                    .into_iter()
+                    .filter(|d| is_crate(d)),
+            );
+        }
+        if is_crate(&dir) {
+            crates.push(dir);
+        }
+    }
+    crates.sort();
+    crates
+}
+
+/// A crate has sources of its own, so what lies in it (tests, fixtures, a
+/// `target`) is not looked at. A manifest alone does not say that: one that has
+/// strayed into an area folder must not hide the crates of the area.
+fn may_hold_crates(dir: &Path) -> bool {
+    !has_sources(dir)
+}
+
+fn is_crate(dir: &Path) -> bool {
+    has_sources(dir) || dir.join(MANIFEST).symlink_metadata().is_ok()
+}
+
+fn has_sources(dir: &Path) -> bool {
+    dir.join("Cargo.toml").is_file() || dir.join("src").is_dir()
+}
+
+/// The folders in `dir`, sorted, without `target`, hidden folders and links. A
+/// link would lead out of the workspace or to a crate that is counted already.
+fn subfolders(dir: &Path, problems: &mut Vec<ManifestProblem>) -> Vec<PathBuf> {
+    let mut problem = |e: std::io::Error| {
+        problems.push(ManifestProblem {
+            path: dir.to_path_buf(),
+            reason: e.to_string(),
+        });
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            // Without a folder there is no crate that could be left out.
+            if e.kind() != ErrorKind::NotFound {
+                problem(e);
+            }
+            return Vec::new();
+        }
+    };
+    let mut folders = Vec::new();
+    for entry in entries {
+        // The type of the entry itself; `Path::is_dir` would follow a link.
+        match entry.and_then(|e| Ok((e.file_type()?, e))) {
+            Ok((kind, entry)) => {
+                let name = entry.file_name();
+                let skipped = name == "target" || name.as_encoded_bytes().starts_with(b".");
+                if kind.is_dir() && !skipped {
+                    folders.push(entry.path());
+                }
+            }
+            Err(e) => problem(e),
+        }
+    }
+    folders.sort();
+    folders
+}
+
+/// `Ok(None)` when there is no manifest, the reason when it cannot be used.
+fn read_manifest(path: &Path) -> Result<Option<ParityManifest>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        // A link that leads nowhere is there, and cannot be read.
+        Err(e) if e.kind() == ErrorKind::NotFound && path.symlink_metadata().is_err() => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    toml::from_str(&text).map(Some).map_err(|e| {
+        let message = e.message().replace('\n', ", ");
+        match e.span().and_then(|span| text.get(..span.start)) {
+            Some(before) => format!("line {}: {message}", before.matches('\n').count() + 1),
+            None => message,
+        }
+    })
 }
 
 #[cfg(test)]

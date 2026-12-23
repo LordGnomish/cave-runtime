@@ -8,10 +8,9 @@
 //! tokens were produced once, with `jsonwebtoken` 9.3.1, and are never
 //! regenerated.
 //!
-//! The realm tokens under the signing secret that `keycloak::token_endpoint`
-//! has in its source are not stored. The functions of the realm section put
-//! them together when a test asks for them, always to the same text, which
-//! is the text `jsonwebtoken` 9.3.1 produced for these claims.
+//! The realm tokens under the key of this process are not stored. The
+//! functions of the realm section put them together when a test asks for them,
+//! always to the same text.
 //!
 //! Times are fixed: `exp` 4102444800 is 2100-01-01T00:00:00Z, `iat`
 //! 1767225600 is 2026-01-01T00:00:00Z and 1000000000 is
@@ -26,7 +25,7 @@ use sha2::{Sha256, Sha384};
 
 // ── Session tokens: HS256, read by `jwt_middleware` ──────────────────────────
 
-// Shared secret of the middleware under test.
+// Shared secret of the middleware under test, and the key of this process.
 pub const SESSION_SECRET: &str = "cave-auth-fixture-hs256-secret-test-only";
 
 // header: {"typ":"JWT","alg":"HS256"}
@@ -100,14 +99,13 @@ pub const SESSION_HEADER_EXTRA_TEXT: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiI
 
 // ── Realm tokens: HS256, issued and read by `keycloak::token_endpoint` ────────
 //
-// The module signs with a secret that it has in its source. No token under
-// that secret is stored here: the ones the tests need are put together
-// when a test asks for them, from the header and the claims as literal
-// JSON text (exactly as `jsonwebtoken` 9.3.1 wrote them when these tokens
-// were first produced, member order included) and an HMAC that the `hmac`
-// crate computes. Each text is the same, character for character, as the
-// stored token it replaces. The three realm tokens that are still stored
-// carry no signature under that secret.
+// The module signs with the key of the process, as everything here does that
+// signs with HS256: `SESSION_SECRET`. No realm token under it is stored: the
+// ones the tests need are put together when a test asks for them, from the
+// header and the claims as literal JSON text (exactly as `jsonwebtoken` 9.3.1
+// wrote them when these tokens were first produced, member order included) and
+// an HMAC that the `hmac` crate computes. The three realm tokens that are
+// stored carry no signature under that key.
 
 const HS256_JSON: &str = r#"{"typ":"JWT","alg":"HS256"}"#;
 const HS384_JSON: &str = r#"{"typ":"JWT","alg":"HS384"}"#;
@@ -174,24 +172,10 @@ const REALM_REFRESH_EXPIRED_CLAIMS: &str = concat!(
     r#""sub":"0b0e7a5c-4c1d-4a7e-9d43-5f6f3a0f2b11","typ":"Refresh"}"#,
 );
 
-/// The signing secret of `keycloak::token_endpoint`. The constant is
-/// private to that module and is not written out a second time here: it is
-/// taken from the module's source text, which `include_str!` makes part of
-/// this test binary.
+/// The key of this process, which `keycloak::token_endpoint` signs with.
 fn realm_secret() -> &'static [u8] {
-    const SOURCE: &str = include_str!("../../src/keycloak/token_endpoint.rs");
-    let literal = SOURCE
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("const SIGNING_SECRET: &[u8] = b\"")?
-                .strip_suffix("\";")
-        })
-        .expect("the module declares its signing secret on one line");
-    assert!(
-        !literal.contains('\\'),
-        "the secret is written without escapes"
-    );
-    literal.as_bytes()
+    crate::environment();
+    SESSION_SECRET.as_bytes()
 }
 
 /// `header` and `claims` in base64url, joined by a dot: the part of a token

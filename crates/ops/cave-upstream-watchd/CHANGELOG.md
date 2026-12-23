@@ -7,8 +7,24 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **Crates in area folders are seen.** `load_from_workspace` finds the
+  manifests in `crates/<area>/<crate>` and in `crates/<crate>`. For this
+  repository that is 113 entries with 82 different upstreams, where it was none:
+  `poll` asks GitHub about them again, and `dispatch` gets gaps to work on.
+  `CharterV2Gate::read_fill_ratio` finds the crate in both layouts, and the
+  prompt names the folder that exists.
+- A manifest that cannot be read is named in the log.
+- The TDD analyzer takes the crate for the module again, not its area: a test in
+  one crate no longer counts for the code of another crate of the area.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
+- `cave-tdd-check --tests-pass` takes `true` or `false` (`--tests-pass=false`);
+  alone it means `true`, as before. `--soft` is known and changes nothing. The CI
+  job "TDD-strict gate" uses both, and ended with a usage error.
+- The TDD analyzer counts a merge commit for what it changes itself (`git show
+  --remerge-diff`, git 2.35 or newer). It took all that the merge brings for one
+  commit with tests and code together, and the job is given such a commit for
+  every pull request.
 
 ## [0.1.0] — 2026-05-22
 

@@ -129,7 +129,11 @@ fn builtin_rules_all_have_keyword_prefilters_except_private_key_block() {
 
 #[test]
 fn builtin_jwt_rule_matches_three_part_token() {
-    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    let jwt = concat!(
+        "eyJhbGciOiJIUzI1NiJ9",
+        ".eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+        ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+    );
     let any = builtin_rules()
         .into_iter()
         .find(|r| r.id == "jwt")

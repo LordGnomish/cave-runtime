@@ -10,6 +10,7 @@
 //! - **Configuration**: YAML-based runtime config with profile-aware defaults
 
 pub mod config;
+pub mod data_dir;
 pub mod error;
 pub mod labels;
 pub mod profile;

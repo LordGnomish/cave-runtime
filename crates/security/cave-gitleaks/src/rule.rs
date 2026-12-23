@@ -237,7 +237,7 @@ mod tests {
             .find(|r| r.id == "github-pat")
             .unwrap();
         // Upstream regex requires 36 alphanumerics after `ghp_`.
-        let real = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        let real = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
         assert_eq!(real.len(), 4 + 36);
         assert!(r.regex.is_match(real));
         assert!(!r.regex.is_match("ghs_abcdefghijklmnopqrstuvwxyz0123"));

@@ -3,7 +3,7 @@
 # whenever a commit touched a parity manifest, then stage + amend so
 # the regen lands in the same commit.
 #
-# Why: build-parity-index.py reads every crates/*/parity.manifest.toml
+# Why: build-parity-index.py reads every crates/*/*/parity.manifest.toml
 # and emits the live snapshot. When a manifest changes but the index
 # doesn't get re-emitted, the compliance dashboard renders stale data
 # until someone notices. This hook closes the gap.

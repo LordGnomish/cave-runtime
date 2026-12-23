@@ -7,6 +7,28 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `private_file` is public, for other crates that write files with a secret, and
+  has `close`, which takes a file or a folder away from everybody but its owner.
+- `signing_key` is where the key of the HS256 tokens comes from, those of
+  `auth_routes`, of `keycloak::token_endpoint` and of the portal of
+  cave-runtime: `current()` has the key that the program chose with `load` and
+  `install`, or else the value of `CAVE_JWT_SECRET`, as before. `load` makes a
+  key of 32 random bytes in the data folder if there is none, and takes no
+  secret below 32 bytes, no file that is damaged, open to other users or
+  another user's, and no folder of another user. `for_dev_mode()` makes the key
+  for developer mode from a key. `POST /api/auth/token` without any key is
+  answered with 500; before, the request ended in a panic.
+  `AuthLayer::dev_bypass` has no built-in key any more; nothing used it.
+- `keycloak::token_endpoint` signs and checks the tokens of the realms with
+  that key. Before, it had one in its source, so tokens from before are not
+  taken any more. No program of this repository serves these routes yet.
+- `local_token` keeps a token for the administrator at the same computer in the
+  data folder, in a file for one address and one port, renews it, and takes the
+  file away.
+- `private_file` makes files with a secret for their owner only, and folders
+  for them. It looks at the owner and the permissions of a new file before the
+  secret is in it, because some file systems do not keep them.
+
 - Elliptic curve libraries: `p256` 0.13.2 -> 0.14.0, `p384` 0.13.1 -> 0.14.0
   and `p521` 0.13.3 -> 0.14.1; the `crypto-bigint` they build on now is not
   one that RUSTSEC-2026-0387 applies to. What `webauthn::cose::verify`
