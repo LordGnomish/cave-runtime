@@ -141,6 +141,7 @@ async fn a_mapped_udp_port_follows_the_pod(node: &Node, family: Family) {
         if id == "second" && !node::installed("conntrack") {
             node::say("a_mapped_udp_port_follows_the_pod: the second pod was left out: the program conntrack is not installed");
         } else {
+            // Within a second: the pod is ready when `attach` returns.
             assert_eq!(ask_udp(&client, address, 5353).unwrap(), id);
         }
         net.detach(id).await.unwrap();
@@ -180,7 +181,7 @@ async fn a_pod_does_not_see_the_traffic_of_others(node: &Node, family: Family) {
 
 async fn a_pod_sends_only_from_its_own_addresses(node: &Node, family: Family) {
     let net = node.open(&[]).await;
-    let (a, _) = start(node, &net, &pod("a")).await;
+    let (a, a_ips) = start(node, &net, &pod("a")).await;
     let (b, b_ips) = start(node, &net, &pod("b")).await;
     let b_ip = of(family, &b_ips);
     let _server = node::serve(&b, family, 80);
@@ -198,11 +199,12 @@ async fn a_pod_sends_only_from_its_own_addresses(node: &Node, family: Family) {
     }
     run("ip", &add);
     assert!(node::ask_from(&a, Some(extra.parse().unwrap()), b_ip, 80).is_err());
-    ask(&a, b_ip, 80).unwrap();
+    let own = Some(of(family, &a_ips));
+    node::ask_from(&a, own, b_ip, 80).unwrap();
 
     // The hardware address of another pod.
     run("ip", &["-n", "a", "link", "set", "eth0", "address", "0a:58:0a:4d:00:c8"]);
-    assert!(ask(&a, b_ip, 80).is_err());
+    assert!(node::ask_from(&a, own, b_ip, 80).is_err());
 }
 
 node_tests! { both families:
@@ -249,7 +251,8 @@ async fn attach_repairs_what_was_broken(node: &Node) {
     run("ip", &["-n", "a", "addr", "flush", "dev", "eth0"]);
     assert!(ask(&b, a_ips[0], 80).is_err());
     assert_eq!(net.attach(&pod("a"), &a).await.unwrap().pod_ips(), a_ips);
-    ask(&b, a_ips[0], 80).unwrap();
+    // The other pod may still remember that nobody answered.
+    node::wait_until("the pod is reached", || ask(&b, a_ips[0], 80).is_ok());
 }
 
 async fn repair_brings_back_rules_and_bridge_settings(node: &Node) {
@@ -427,6 +430,7 @@ async fn what_others_have_stays_as_it_is(node: &Node) {
     run("ip", &["link", "add", "docker0", "type", "bridge"]);
     run("ip", &["addr", "add", "172.17.0.1/16", "dev", "docker0"]);
     run("ip", &["link", "set", "docker0", "up"]);
+    node::wait_for_addresses();
     node::nft(
         "table ip nat {\n chain POSTROUTING {\n type nat hook postrouting priority 100; policy accept;\n ip saddr 172.17.0.0/16 oifname != \"docker0\" masquerade\n }\n}\n\
          table inet firewall {\n chain input {\n type filter hook input priority 0; policy accept;\n tcp dport 23 drop\n }\n}\n",
@@ -573,6 +577,25 @@ async fn a_call_that_nobody_waits_for_is_still_finished(node: &Node) {
     assert_eq!(net.list().await, [attached]);
 }
 
+async fn the_node_goes_on_listening_to_its_ipv6_router(node: &Node) {
+    if !node.has_ipv6() {
+        node::say("the_node_goes_on_listening_to_its_ipv6_router: left out: this kernel has no IPv6");
+        return;
+    }
+    let setting = |name: &str| {
+        let path = format!("/proc/sys/net/ipv6/conf/{name}");
+        std::fs::read_to_string(path).unwrap().trim().to_string()
+    };
+    std::fs::write("/proc/sys/net/ipv6/conf/eth0/accept_ra", "1").unwrap();
+    assert_eq!(setting("all/forwarding"), "0");
+    let net = node.open(&[]).await;
+    assert_eq!(setting("all/forwarding"), "1");
+    // With 1 a node that forwards would lose the route the router gave it.
+    assert_eq!(setting("eth0/accept_ra"), "2");
+    assert_eq!(setting("cave0/accept_ra"), "0");
+    drop(net);
+}
+
 async fn a_kernel_without_ipv6_is_named(node: &Node) {
     if node.has_ipv6() {
         node::say("a_kernel_without_ipv6_is_named: left out: this kernel has IPv6");
@@ -603,6 +626,7 @@ node_tests! { once:
     the_mtu_is_that_of_the_way_out,
     a_hundred_pods_come_and_go_at_the_same_time,
     a_call_that_nobody_waits_for_is_still_finished,
+    the_node_goes_on_listening_to_its_ipv6_router,
     a_kernel_without_ipv6_is_named,
 }
 

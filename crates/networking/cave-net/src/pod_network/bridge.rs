@@ -58,8 +58,7 @@ impl Bridge {
             "link set dev {name} alias {ALIAS}\nlink set dev {name} address {hardware} mtu {mtu}\n"
         ))?;
         if with_ipv6 {
-            set_sysctl(&format!("ipv6/conf/{name}/disable_ipv6"), "0")?;
-            set_sysctl(&format!("ipv6/conf/{name}/accept_ra"), "0")?;
+            prepare_for_ipv6(name)?;
         }
         self.ensure_addresses(tools)?;
         self.ensure_forwarding(with_ipv6)
@@ -278,8 +277,7 @@ impl Bridge {
 
         ns.inside(|| {
             if attachment.addresses.iter().any(|a| a.addr().is_ipv6()) {
-                set_sysctl(&format!("ipv6/conf/{interface}/disable_ipv6"), "0")?;
-                set_sysctl(&format!("ipv6/conf/{interface}/accept_ra"), "0")?;
+                prepare_for_ipv6(interface)?;
             }
             let mut script = String::from("link set dev lo up\n");
             for address in &attachment.addresses {
@@ -435,6 +433,15 @@ pub(crate) fn addresses(links: &[Value]) -> Vec<IpNet> {
             IpNet::new(address, prefix).ok()
         })
         .collect()
+}
+
+/// Before an interface is up: its addresses come from us and from no router.
+/// Nobody else on the bridge can have them, so they need no second of asking
+/// around, in which the kernel could not look for a neighbour.
+fn prepare_for_ipv6(interface: &str) -> Result<()> {
+    set_sysctl(&format!("ipv6/conf/{interface}/disable_ipv6"), "0")?;
+    set_sysctl(&format!("ipv6/conf/{interface}/accept_ra"), "0")?;
+    set_sysctl(&format!("ipv6/conf/{interface}/accept_dad"), "0")
 }
 
 /// Settings of the kernel for the network namespace of the calling thread.

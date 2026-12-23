@@ -248,8 +248,8 @@ impl Node {
         };
         wait_until("the uplink is up", || {
             run("ip", &["-o", "link", "show", "dev", "eth0"]).contains("state UP")
-                && !run("ip", &["addr"]).contains("tentative")
         });
+        wait_for_addresses();
         node
     }
 
@@ -331,7 +331,18 @@ impl Node {
             let program = words.next().unwrap();
             let args: Vec<&str> = words.collect();
             let output = try_run(program, &args).unwrap_or_default();
-            text.push_str(&format!("$ {command}\n{output}\n"));
+            text.push_str(&format!("$ {command}\n"));
+            // Forwarding stays switched on, and a node that forwards IPv6 also
+            // listens to the addresses for routers.
+            let for_routers = |line: &str| {
+                line.starts_with("anycast ")
+                    || line.starts_with("33:33:00:00:00:02 ")
+                    || line.starts_with("33:33:ff:00:00:00 ")
+            };
+            for line in output.lines().filter(|l| !for_routers(l)) {
+                text.push_str(line);
+                text.push('\n');
+            }
         }
         text
     }
@@ -351,6 +362,12 @@ impl Node {
             only_in(before, &now)
         );
     }
+}
+
+pub fn wait_for_addresses() {
+    wait_until("the kernel has checked its addresses", || {
+        !run("ip", &["addr"]).contains("tentative")
+    });
 }
 
 pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
