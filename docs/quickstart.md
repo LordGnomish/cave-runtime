@@ -95,6 +95,32 @@ prints the reason on standard error and ends with 3 (no valid token, or not
 allowed), 4 (not found), 5 (conflict), 6 (the server failed or is not there)
 or 1 (anything else).
 
+### Without building it
+
+A release has an archive with `cave-runtime` and `cavectl` for each of Linux
+on amd64 and arm64 (glibc 2.35 and OpenSSL 3, or later) and macOS on arm64.
+**Not there yet:** v0.1.0 and v0.1.1 have no programs; the next one will.
+
+```bash
+name=cave-runtime-v0.2.0-x86_64-unknown-linux-gnu   # or aarch64-unknown-linux-gnu, aarch64-apple-darwin
+curl -fLO https://github.com/LordGnomish/cave-runtime/releases/download/v0.2.0/$name.tar.gz
+curl -fLO https://github.com/LordGnomish/cave-runtime/releases/download/v0.2.0/$name.tar.gz.sha256
+sha256sum -c $name.tar.gz.sha256   # macOS: shasum -a 256 -c
+gh attestation verify $name.tar.gz --repo LordGnomish/cave-runtime   # where it was built
+tar -xzf $name.tar.gz && ./$name/cave-runtime
+```
+
+The image is in no registry; Docker builds it, in about 20 minutes:
+
+```bash
+docker build -t cave-runtime https://github.com/LordGnomish/cave-runtime.git
+docker run -d --name cave -p 127.0.0.1:8080:8080 -v cave:/var/lib/cave cave-runtime
+export CAVE_TOKEN=$(docker exec cave cat local-admin-127.0.0.1-8080.token)   # good for two minutes
+```
+
+The volume keeps `jwt.key`. `scripts/image_smoke.sh cave-runtime` tries an
+image.
+
 ## 2. Prerequisites
 
 | Need | Why |
@@ -239,15 +265,15 @@ A production deployment typically uses:
    primitives + portal).
 2. **N data-plane nodes** running `cave-runtime` with `--profile=worker`
    (kubelet + cri + net + mesh dataplane).
-3. **systemd** unit on Linux (see [`deploy/systemd/`](../deploy/) for
-   templates) or **launchd** on macOS dev (see [`scripts/`](../scripts/)).
+3. **systemd** unit on Linux (there is no template for it yet) or **launchd**
+   on macOS dev (see [`scripts/`](../scripts/)).
 4. **Storage:** local NVMe per node — Raft handles replication via
    `cave-kernel`. No shared storage required for the control plane.
 5. **Network:** plain TCP/IP between nodes; mesh dataplane is `cave-mesh`
    Ambient (no sidecar). Identity is SPIFFE via `cave-auth`.
 6. **TLS:** managed by `cave-certs` (ACME) and `cave-vault` (issuing CA).
    PQC-hybrid handshake by default per
-   [ADR-GOLDEN-003](adr/ADR-GOLDEN-003-no-backcompat-pqc.md).
+   ADR-GOLDEN-003.
 7. **Backup:** `cave-backup` runs scheduled snapshots; `cavectl` has no
    working command to restore one yet.
 8. **Observability:** built-in `cave-metrics` (Prometheus parity),
@@ -265,9 +291,8 @@ itself (Helm is available for workloads via `cave-registry`).
 
 - **Architecture deep-dive:** [`ARCHITECTURE.md`](../ARCHITECTURE.md),
   [`ARCHITECTURE-ELASTIC-SCALE.md`](../ARCHITECTURE-ELASTIC-SCALE.md).
-- **Charter & golden rules:**
-  [`docs/adr/ADR-CHARTER-001.md`](adr/ADR-CHARTER-001.md),
-  [`docs/adr/ADR-GOLDEN-001-upstream-parity.md`](adr/ADR-GOLDEN-001-upstream-parity.md).
+- **Charter:** [its eight gates](../README.md#charter-v2-8-gates-per-crate).
+- **Decisions:** [`docs/adr/`](adr/).
 - **Per-crate parity status:**
   [`docs/parity/parity-index.json`](parity/parity-index.json)
   (or live at `/api/parity` on a running server).

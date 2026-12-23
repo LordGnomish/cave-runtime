@@ -16,11 +16,15 @@
 //! | [`rbac`] | Role-Based Access Control: `Role`, `RoleBinding`, `ResourcePolicy`, `RbacEngine` |
 //! | [`abac`] | Attribute-Based Access Control: policy engine, OPA-compatible policy format |
 //! | [`tokens`] | PAT + service-to-service token management |
+//! | [`passwords`] | Stored passwords: Argon2id, brought up to date at a sign-in |
 //! | [`signing_key`] | The key of the HS256 tokens the server signs and checks itself |
 //! | [`local_token`] | The token the server keeps for the administrator at the same computer |
 //! | [`private_file`] | Files that only their owner reads, from the moment they exist |
 //! | [`audit`] | Structured audit logging of every auth decision |
 //! | [`okta`] | Okta Authorization Server client, group sync, SCIM 2.0 handlers |
+
+#[cfg(unix)]
+pub use cave_core::private_file;
 
 pub mod abac;
 pub mod access;
@@ -29,6 +33,7 @@ pub mod admin_idp;
 pub mod audit;
 pub mod auth_middleware;
 pub mod auth_routes;
+pub(crate) mod checks;
 pub mod claims;
 pub mod dpop;
 pub mod email_listener;
@@ -44,9 +49,8 @@ pub mod middleware;
 pub mod oauth_endpoints;
 pub mod oid4vc;
 pub mod okta;
+pub mod passwords;
 pub mod persistence;
-#[cfg(unix)]
-pub mod private_file;
 pub mod rbac;
 pub mod registry_token;
 pub mod saml;
@@ -75,6 +79,7 @@ pub mod session;
 pub mod tenant;
 pub mod token;
 pub mod webauthn;
+pub(crate) mod x509;
 
 /// RBAC engine + models.
 pub use rbac::{BindingScope, RbacEngine, ResourcePolicy, Role, RoleBinding};

@@ -9,6 +9,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use jsonwebtoken::errors::{Error, ErrorKind};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -76,16 +77,37 @@ fn extract_session_cookie(req: &Request) -> Option<String> {
     None
 }
 
-/// What `token` says, if the server has signed it and it has not ended.
+/// The claims of a session token: HS256 with `secret`, not expired, not
+/// before its `nbf` (RFC 7519 section 4.1.5), and addressed to no audience,
+/// as this middleware has no name of its own to compare one with (section
+/// 4.1.3). Critical header parameters are refused, since none is understood
+/// (RFC 7515 section 4.1.11), and so is every token while the secret is
+/// empty.
 pub fn read_token(secret: &str, token: &str) -> Result<JwtClaims, String> {
+    read(secret, token).map_err(|e| e.to_string())
+}
+
+fn read(secret: &str, token: &str) -> Result<JwtClaims, Error> {
+    if secret.is_empty() {
+        return Err(ErrorKind::InvalidKeyFormat.into());
+    }
     let key = DecodingKey::from_secret(secret.as_bytes());
     let mut validation = Validation::new(Algorithm::HS256);
     validation.validate_exp = true;
-    // Don't require specific claims beyond what we decode
+    validation.validate_nbf = true;
+    // `exp` is a field of the claims, so it is required by its type.
     validation.required_spec_claims.clear();
-    decode::<JwtClaims>(token, &key, &validation)
-        .map(|token| token.claims)
-        .map_err(|e| e.to_string())
+
+    let session = decode::<JwtClaims>(token, &key, &validation)?;
+    if session.header.crit.is_some() {
+        return Err(ErrorKind::InvalidToken.into());
+    }
+    // `Validation` passes over an audience it cannot read.
+    let all = decode::<serde_json::Value>(token, &key, &validation)?;
+    if all.claims.get("aud").is_some_and(|aud| !aud.is_null()) {
+        return Err(ErrorKind::InvalidAudience.into());
+    }
+    Ok(session.claims)
 }
 
 /// The token of a request: `Authorization: Bearer`, the password of

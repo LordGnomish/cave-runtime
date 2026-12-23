@@ -176,13 +176,12 @@ fn privileged_grants_all_caps_and_disables_confinement() {
         .capabilities
         .bounding
         .contains(&"CAP_SYS_ADMIN".to_string()));
-    assert!(
-        spec.process
-            .capabilities
-            .ambient
-            .contains(&"CAP_SYS_ADMIN".to_string()),
-        "ambient set granted in privileged mode"
-    );
+    let capabilities = &spec.process.capabilities;
+    assert_eq!(capabilities.effective, capabilities.bounding);
+    assert_eq!(capabilities.permitted, capabilities.bounding);
+    // containerd clears these for every container (`WithoutAmbientCaps`):
+    // with them a user that is not root would keep the capabilities.
+    assert!(capabilities.ambient.is_empty() && capabilities.inheritable.is_empty());
     assert!(
         spec.linux.masked_paths.is_empty(),
         "privileged ⇒ no masked paths"

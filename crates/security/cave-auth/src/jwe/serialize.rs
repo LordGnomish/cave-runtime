@@ -62,14 +62,20 @@ pub fn compact_decode(s: &str) -> Result<JweCompact, JweError> {
 }
 
 /// The protected header in base64url form — this is the AAD per RFC 7516 §5.1
-/// step 14.
+/// step 14, for a token this crate writes. For one that is received it is the
+/// first part of the token as it was sent, see
+/// [`decrypt_compact`](super::decrypt_compact).
 pub fn aad_for(header: &JweHeader) -> Vec<u8> {
     b64u(header.to_json().as_bytes()).into_bytes()
 }
 
 // ── JSON Serialization ──────────────────────────────────────────────────────
 
+/// The flattened form (RFC 7516 section 7.2.2) with a protected header only.
+/// A member of another name is an error: `aad`, `header`, `unprotected` and
+/// `recipients` take part in the decryption and are not supported.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct JweJson {
     pub protected: String,
     pub encrypted_key: String,

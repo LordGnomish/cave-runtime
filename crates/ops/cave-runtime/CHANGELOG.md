@@ -7,6 +7,29 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A cluster has the last value of every key of its etcd after a restart, after a
+  `kill -9` as well. Before, a restart could bring an older value of a key back,
+  or a key that was deleted. There is nothing to do for an update: the first
+  start goes through the whole log once, and the last values are there again.
+  More is in `docs/runbook/04-kubernetes-infrastructure.md`, section 4.13.
+  - The revisions and versions of the keys go on where they were. They began
+    anew at every start, and they decided what was repeated from the log.
+  - 2379 answers a change when it is on the disk, and with a 500 that says so if
+    it cannot be written there. Before, the answer came first, so the last
+    changes before a `kill -9` could be missing, and most of a few thousand at
+    once.
+  - `etcd/wal.log` has a mark in front of every snapshot. It says from where on
+    the revisions of the log can be compared. What an older version has written
+    behind it is repeated in its order. An older version can read the log.
+  - A snapshot that cannot be read ends the start, that of etcd and that of the
+    apiserver. The message names the file and what to do. Before, the cluster
+    went on without what was in it.
+  - The snapshot of every minute and the one at the end are written one after
+    the other. They had the same draft, and one could take away what the other
+    one had begun.
+- A release has the server and `cavectl` for Linux on amd64 and arm64 and for
+  macOS on arm64, with SHA-256 sums, a list of parts and an attestation. The
+  image is built with a current Rust, for amd64 and arm64.
 - **Every route on port 8080 is for somebody.** `src/front_door/table.rs` says
   for whom: everybody, whoever is signed in, whoever reads or writes, the
   administrator of a tenant, or the administrator of the platform, who is also
@@ -110,6 +133,10 @@ the runtime hits `v1.0`.
   the one the system has picked.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
+- `cave-runtime` starts itself as `cave-runtime container-monitor <folder>` for
+  every container. That process stays as long as the container and outlives a
+  restart. With systemd the unit needs `KillMode=process`; see
+  `docs/containers.md`.
 - The versions of the objects of the apiserver go on after a restart, above
   every version that was given before, also after a sudden end. For that:
   - `<data_dir>/apiserver/snapshot.json` has the form `{"resource_version": …,
@@ -122,8 +149,6 @@ the runtime hits `v1.0`.
     snapshot. Before, it repeated all of them, which could bring back an older
     state of an object whose later records were missing.
   - Versions jump by a million at every start.
-  - A snapshot that cannot be read is moved to
-    `snapshot.json.unreadable-<time>`; before, the next one replaced it.
   - An `ApiserverUpsert` that Raft applies gets a version, is told to the
     watchers and is in the log; before, it was gone after a restart.
 

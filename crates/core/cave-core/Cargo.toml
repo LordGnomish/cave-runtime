@@ -19,7 +19,7 @@ hex = { workspace = true }
 rand = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-# Whose files are ours (src/secret_key.rs). In the workspace through cave-cri.
+# Whose files are ours (src/private_file.rs). In the workspace through cave-cri.
 nix = { version = "0.29", features = ["user"] }
 
 [dev-dependencies]

@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! How passwords are stored: Argon2id, each with a salt of its own, and again
+//! with the parameters of today when somebody signs in.
+
+use std::collections::HashMap;
+use std::io;
+use std::sync::{Arc, Mutex};
+
+use cave_auth::keycloak::user::{CreateUserRequest, UserStore};
+use cave_auth::passwords::{Cost, PasswordError, PasswordRecords, Passwords};
+use serde_json::json;
+use uuid::Uuid;
+
+/// The least that Argon2 takes, for tests that are not about the cost.
+const CHEAP: Cost = Cost {
+    memory_kib: 8,
+    iterations: 1,
+    lanes: 1,
+};
+const ID: Uuid = Uuid::from_u128(7);
+
+/// Records that a test can look at and change.
+#[derive(Clone, Default)]
+struct Shown {
+    records: Arc<Mutex<HashMap<(String, Uuid), String>>>,
+    /// Put in the place of a record when it is read, as if somebody had set
+    /// another password at that moment.
+    meanwhile: Arc<Mutex<Option<String>>>,
+    broken: bool,
+}
+
+impl Shown {
+    fn record(&self) -> String {
+        let records = self.records.lock().expect("records");
+        records[&("r".to_owned(), ID)].clone()
+    }
+
+    fn set(&self, record: &str) {
+        let mut records = self.records.lock().expect("records");
+        records.insert(("r".into(), ID), record.into());
+    }
+}
+
+impl PasswordRecords for Shown {
+    fn get(&self, realm: &str, user: Uuid) -> io::Result<Option<String>> {
+        if self.broken {
+            return Err(io::Error::other("no disk"));
+        }
+        let mut records = self.records.lock().expect("records");
+        let found = records.get(&(realm.to_owned(), user)).cloned();
+        if let Some(new) = self.meanwhile.lock().expect("records").take() {
+            records.insert((realm.into(), user), new);
+        }
+        Ok(found)
+    }
+
+    fn put(&self, realm: &str, user: Uuid, record: &str) -> io::Result<()> {
+        if self.broken {
+            return Err(io::Error::other("no disk"));
+        }
+        let mut records = self.records.lock().expect("records");
+        records.insert((realm.into(), user), record.into());
+        Ok(())
+    }
+
+    fn replace(&self, realm: &str, user: Uuid, old: &str, new: &str) -> io::Result<bool> {
+        let mut records = self.records.lock().expect("records");
+        match records.get_mut(&(realm.to_owned(), user)) {
+            Some(record) if record == old => {
+                *record = new.into();
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn remove(&self, realm: &str, user: Uuid) -> io::Result<()> {
+        let mut records = self.records.lock().expect("records");
+        records.remove(&(realm.to_owned(), user));
+        Ok(())
+    }
+}
+
+fn passwords(cost: Cost) -> (Passwords, Shown) {
+    let shown = Shown::default();
+    (Passwords::new(Arc::new(shown.clone()), cost), shown)
+}
+
+#[tokio::test]
+async fn a_password_is_kept_as_argon2id_with_the_parameters_of_owasp() {
+    let (passwords, shown) = passwords(Cost::default());
+    passwords.set("r", ID, "correct horse").await.expect("set");
+    let record = shown.record();
+    assert!(
+        record.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"),
+        "{record}"
+    );
+    assert!(!record.contains("horse"));
+    assert!(passwords.is_right("r", ID, "correct horse").await);
+    for wrong in ["", "correct", "Correct horse", "correct horse "] {
+        assert!(!passwords.is_right("r", ID, wrong).await, "{wrong}");
+    }
+}
+
+#[tokio::test]
+async fn two_users_with_one_password_have_two_records() {
+    let (passwords, shown) = passwords(CHEAP);
+    passwords.set("r", ID, "same").await.expect("set");
+    let first = shown.record();
+    passwords.set("r", ID, "same").await.expect("set");
+    assert_ne!(shown.record(), first);
+}
+
+#[tokio::test]
+async fn a_password_belongs_to_one_user_of_one_realm() {
+    let (passwords, _) = passwords(CHEAP);
+    passwords.set("r", ID, "pw").await.expect("set");
+    assert!(!passwords.is_right("other", ID, "pw").await);
+    assert!(!passwords.is_right("r", Uuid::from_u128(8), "pw").await);
+    passwords.remove("r", ID).await.expect("removed");
+    assert!(!passwords.is_right("r", ID, "pw").await);
+}
+
+#[tokio::test]
+async fn a_sign_in_brings_a_record_up_to_date() {
+    let (old, shown) = passwords(CHEAP);
+    old.set("r", ID, "pw").await.expect("set");
+    let before = shown.record();
+    let today = Cost {
+        iterations: 2,
+        ..CHEAP
+    };
+    let new = Passwords::new(Arc::new(shown.clone()), today);
+    // Not for a password that is wrong.
+    assert!(!new.is_right("r", ID, "no").await);
+    assert_eq!(shown.record(), before);
+    assert!(new.is_right("r", ID, "pw").await);
+    let after = shown.record();
+    assert!(after.starts_with("$argon2id$v=19$m=8,t=2,p=1$"), "{after}");
+    assert!(new.is_right("r", ID, "pw").await);
+    assert_eq!(shown.record(), after);
+}
+
+#[tokio::test]
+async fn a_password_that_was_set_meanwhile_stays() {
+    let (old, shown) = passwords(CHEAP);
+    old.set("r", ID, "new").await.expect("set");
+    let newest = shown.record();
+    old.set("r", ID, "pw").await.expect("set");
+    let today = Cost {
+        iterations: 2,
+        ..CHEAP
+    };
+    let new = Passwords::new(Arc::new(shown.clone()), today);
+    *shown.meanwhile.lock().expect("records") = Some(newest.clone());
+    assert!(new.is_right("r", ID, "pw").await);
+    assert_eq!(shown.record(), newest);
+}
+
+#[tokio::test]
+async fn a_record_that_is_something_else_is_never_right() {
+    let (passwords, shown) = passwords(CHEAP);
+    passwords.set("r", ID, "pw").await.expect("set");
+    let good = shown.record();
+    for bad in [
+        // The password itself, as older builds kept it in memory.
+        "pw".to_owned(),
+        String::new(),
+        good.replace("argon2id", "argon2i"),
+        good.replace("m=8", "m=9"),
+        good.replace("v=19", "v=16"),
+        good[..good.len() - 4].to_owned(),
+        // More than anybody has asked for here: refused before it is tried.
+        good.replace("m=8", "m=4194304"),
+        good.replace("t=1", "t=4000000"),
+    ] {
+        shown.set(&bad);
+        let asked = std::time::Instant::now();
+        assert!(!passwords.is_right("r", ID, "pw").await, "{bad}");
+        assert!(asked.elapsed().as_secs() < 5, "{bad}");
+        assert_eq!(shown.record(), bad);
+    }
+}
+
+#[tokio::test]
+async fn a_password_has_a_length() {
+    let (passwords, _) = passwords(CHEAP);
+    let set = |password: String| {
+        let passwords = &passwords;
+        async move { passwords.set("r", ID, &password).await }
+    };
+    assert!(matches!(set("".into()).await, Err(PasswordError::Empty)));
+    assert!(set("x".repeat(1024)).await.is_ok());
+    let long = "x".repeat(1025);
+    assert!(!passwords.is_right("r", ID, &long).await);
+    assert!(matches!(set(long).await, Err(PasswordError::TooLong)));
+}
+
+#[tokio::test]
+async fn records_that_cannot_be_read_let_nobody_in() {
+    let broken = Shown {
+        broken: true,
+        ..Shown::default()
+    };
+    let passwords = Passwords::new(Arc::new(broken), CHEAP);
+    assert!(matches!(
+        passwords.set("r", ID, "pw").await,
+        Err(PasswordError::Records(_))
+    ));
+    assert!(!passwords.is_right("r", ID, "pw").await);
+}
+
+/// The answer for a name that nobody has takes the time of a wrong password.
+#[tokio::test]
+async fn a_name_that_nobody_has_costs_the_same() {
+    let cost = Cost {
+        memory_kib: 4096,
+        iterations: 8,
+        lanes: 1,
+    };
+    let (passwords, _) = passwords(cost);
+    passwords.set("r", ID, "pw").await.expect("set");
+    let mut best = [std::time::Duration::MAX; 2];
+    for _ in 0..5 {
+        for (user, best) in [ID, Uuid::from_u128(8)].into_iter().zip(&mut best) {
+            let asked = std::time::Instant::now();
+            assert!(!passwords.is_right("r", user, "no").await);
+            *best = (*best).min(asked.elapsed());
+        }
+    }
+    let [wrong, nobody] = best;
+    assert!(nobody * 2 > wrong, "{nobody:?} {wrong:?}");
+}
+
+#[tokio::test]
+async fn the_users_of_a_realm_have_such_records() {
+    let (passwords, shown) = passwords(CHEAP);
+    let users = UserStore::with_passwords(passwords);
+    let user: CreateUserRequest =
+        serde_json::from_value(json!({"username": "alice", "password": "pw"})).expect("a user");
+    let alice = users.create("r", user).await.expect("a user").id;
+    let record = shown.records.lock().expect("records")[&("r".to_owned(), alice)].clone();
+    assert!(record.starts_with("$argon2id$"), "{record}");
+    assert!(users.verify_password("r", alice, "pw").await);
+    users.set_password("r", alice, "new").await.expect("set");
+    assert!(!users.verify_password("r", alice, "pw").await);
+    assert!(users.verify_password("r", alice, "new").await);
+    let nobody = users.set_password("r", ID, "new").await;
+    assert!(matches!(nobody, Err(PasswordError::NoUser)));
+    assert!(users.delete("r", alice).await);
+    assert!(shown.records.lock().expect("records").is_empty());
+
+    // A user whose password cannot be kept is not made.
+    let broken = Shown {
+        broken: true,
+        ..Shown::default()
+    };
+    let users = UserStore::with_passwords(Passwords::new(Arc::new(broken), CHEAP));
+    let user = serde_json::from_value(json!({"username": "bob", "password": "pw"}));
+    assert!(users.create("r", user.expect("a user")).await.is_err());
+    assert!(users.get_by_username("r", "bob").await.is_none());
+}

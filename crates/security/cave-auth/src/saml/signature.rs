@@ -16,18 +16,10 @@
 //!
 //! ## What this does NOT implement
 //!
-//! Full XML canonicalization (`exc-c14n` rfc3741). Real SAML
-//! signatures protect a `<ds:SignedInfo>` block that references
-//! a *canonicalized* form of the signed element. Computing that
-//! canonical form requires whitespace normalization, attribute
-//! ordering, namespace inheritance, and a few other rules a
-//! couple thousand lines of code long. cave-auth's broker layer
-//! either:
-//!   (a) treats the original wire bytes as authoritative
-//!       (sufficient when the IdP and SP both emit byte-stable
-//!        output), or
-//!   (b) plugs in an external c14n implementation (`xmlsec1`)
-//!       via the `canonicalize_fn` field on [`SignedDocument`].
+//! XML signatures. The bytes are the ones the caller supplies: which
+//! element they are, and what is read afterwards, is not part of this
+//! module. [`super::xml_signature`] verifies a `<ds:Signature>` in a
+//! document, with the canonical form of the element it is in.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -177,8 +169,7 @@ pub enum VerifyingMaterial<'a> {
 /// Top-level XMLDSig sign. Selects the underlying routine by `alg`
 /// and (for ECDSA) the curve carried on `key`.
 ///
-/// The RED placeholder rejects every ECDSA variant; GREEN dispatches
-/// to [`signing_ecdsa::sign_xml_canonical`].
+/// ECDSA goes to [`signing_ecdsa::sign_xml_canonical`].
 pub fn sign(
     doc: &SignedDocument<'_>,
     alg: Algorithm,

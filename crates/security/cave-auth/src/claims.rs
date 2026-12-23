@@ -4,7 +4,7 @@
 
 use cave_core::types::{CaveIdentity, CaveRole, TokenType};
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 /// Raw JWT claims from the OIDC provider.
@@ -29,10 +29,44 @@ pub struct RawClaims {
     pub scp: Option<String>,
     /// Token expiry (Unix timestamp)
     pub exp: i64,
-    /// Audience
+    /// Not valid before (Unix timestamp)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nbf: Option<i64>,
+    /// Audience: a text, or a list of texts (RFC 7519 section 4.1.3)
+    #[serde(deserialize_with = "audience")]
     pub aud: serde_json::Value,
     /// Issuer
     pub iss: String,
+    /// The kind of token in Keycloak: `Bearer`, `ID`, `Refresh`, …
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typ: Option<String>,
+    /// The key the token is bound to (RFC 7800)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cnf: Option<serde_json::Value>,
+}
+
+/// How far the clock of the issuer may be ahead, in seconds.
+const NBF_LEEWAY: i64 = 60;
+
+/// Reads `aud`. A value of any other form is an error, as nothing can be
+/// compared with it.
+pub(crate) fn audience<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<serde_json::Value, D::Error> {
+    use serde_json::Value;
+    let aud = Value::deserialize(deserializer)?;
+    let well_formed = match &aud {
+        Value::String(_) => true,
+        Value::Array(list) => !list.is_empty() && list.iter().all(Value::is_string),
+        _ => false,
+    };
+    if well_formed {
+        Ok(aud)
+    } else {
+        Err(serde::de::Error::custom(
+            "aud is neither a text nor a list of texts",
+        ))
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -43,7 +77,26 @@ pub struct RealmAccess {
 impl RawClaims {
     /// Convert raw claims to canonical CaveIdentity.
     /// Handles both Okta (groups) and Keycloak (realm_access.roles) formats.
+    ///
+    /// The claims have to be the ones of an access token that is valid now
+    /// and is used as a bearer token. A token with `cnf` is bound to a key
+    /// (RFC 8705, RFC 9449); the layers of this crate do not ask for a
+    /// proof of that key, so it is refused.
     pub fn to_identity(&self) -> Result<CaveIdentity, String> {
+        if let Some(typ) = &self.typ {
+            if !typ.eq_ignore_ascii_case("Bearer") {
+                return Err("typ is not the one of an access token".to_string());
+            }
+        }
+        if self.cnf.is_some() {
+            return Err("the token is bound to a key, which is not supported".to_string());
+        }
+        if let Some(nbf) = self.nbf {
+            if nbf > Utc::now().timestamp().saturating_add(NBF_LEEWAY) {
+                return Err("the token is not valid yet".to_string());
+            }
+        }
+
         let cave_uid = self
             .cave_uid
             .as_ref()
@@ -109,7 +162,7 @@ fn map_group_to_role(name: &str) -> Option<CaveRole> {
 
 /// Resolve fine-grained permissions from roles + optional OAuth scopes.
 /// This is the default resolver; the RBAC engine can add per-resource bindings on top.
-fn resolve_permissions(roles: &[CaveRole], scp: Option<&str>) -> Vec<String> {
+pub(crate) fn resolve_permissions(roles: &[CaveRole], scp: Option<&str>) -> Vec<String> {
     let mut perms: Vec<String> = Vec::new();
 
     // Coarse permissions derived from role hierarchy
@@ -212,6 +265,9 @@ mod tests {
             groups: None,
             realm_access: None,
             exp: 9999999999,
+            nbf: None,
+            typ: None,
+            cnf: None,
             aud: serde_json::Value::String("cave-runtime".to_string()),
             iss: "https://auth.example.com".to_string(),
             email: None,

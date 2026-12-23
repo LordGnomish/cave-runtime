@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! Who gets a token of `keycloak::token_endpoint`: RFC 6749 sections 2.3,
+//! 4.3, 4.4 and 6.
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use cave_auth::keycloak::client::ClientStore;
+use cave_auth::keycloak::realm::RealmStore;
+use cave_auth::keycloak::token_endpoint::{self, KeycloakTokenService};
+use cave_auth::keycloak::user::UserStore;
+use serde_json::{Value, json};
+
+struct Realm {
+    service: KeycloakTokenService,
+    clients: ClientStore,
+    users: UserStore,
+}
+
+fn from<T: serde::de::DeserializeOwned>(value: Value) -> T {
+    serde_json::from_value(value).expect("a request")
+}
+
+const PASSWORD: &str = "grant_type=password&username=alice&password=pw";
+const CREDENTIALS: &str = "grant_type=client_credentials";
+const APP: &str = "&client_id=app&client_secret=app-pw";
+const OTHER: &str = "&client_id=other&client_secret=other-pw";
+
+impl Realm {
+    async fn new() -> Self {
+        crate::environment();
+        let (realms, users, clients) = (RealmStore::new(), UserStore::new(), ClientStore::new());
+        realms
+            .create(from(json!({"id": "r"})))
+            .await
+            .expect("a realm");
+        let alice = json!({"username": "alice", "password": "pw"});
+        users.create("r", from(alice)).await.expect("a user");
+        for client in [
+            json!({"client_id": "app", "secret": "app-pw"}),
+            json!({"client_id": "other", "secret": "other-pw"}),
+            json!({"client_id": "no-secret"}),
+            json!({"client_id": "empty-secret", "secret": ""}),
+            json!({"client_id": "public", "public_client": true}),
+        ] {
+            clients.create("r", from(client)).await.expect("a client");
+        }
+        Self {
+            service: KeycloakTokenService::new(realms, users.clone(), clients.clone()),
+            clients,
+            users,
+        }
+    }
+
+    async fn post(&self, path: &str, form: &str, basic: Option<&str>) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(format!("/realms/r/protocol/openid-connect/{path}"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(basic) = basic {
+            let value = format!("Basic {}", STANDARD.encode(basic));
+            request = request.header(header::AUTHORIZATION, value);
+        }
+        let request = request
+            .body(Body::from(form.to_owned()))
+            .expect("a request");
+        crate::send(token_endpoint::router(self.service.clone()), request).await
+    }
+
+    async fn token(&self, form: &str) -> (StatusCode, Value) {
+        self.post("token", form, None).await
+    }
+
+    async fn sign_in(&self) -> Value {
+        let (status, body) = self.token(&format!("{PASSWORD}{APP}")).await;
+        assert_eq!(status, StatusCode::OK);
+        body
+    }
+
+    async fn refresh(&self, token: &Value, client: &str) -> StatusCode {
+        let token = token.as_str().expect("a token");
+        let form = format!("grant_type=refresh_token&refresh_token={token}{client}");
+        self.token(&form).await.0
+    }
+
+    /// Whether `token` is active, asked by the client `app`, and what the
+    /// endpoint for its user answers.
+    async fn is_active(&self, token: &Value) -> bool {
+        let token = token.as_str().expect("a token");
+        let form = format!("token={token}{APP}");
+        let (status, body) = self.post("token/introspect", &form, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let active = body["active"].as_bool().expect("a yes or no");
+        let userinfo = "/realms/r/protocol/openid-connect/userinfo";
+        let app = token_endpoint::router(self.service.clone());
+        let (status, _) = crate::send(app, crate::bearer(userinfo, token)).await;
+        assert_eq!(status == StatusCode::OK, active);
+        active
+    }
+
+    async fn disable_client(&self, id: &str) {
+        let client = self.clients.get_by_client_id("r", id).await;
+        let id = client.expect("a client").id;
+        let update = from(json!({"enabled": false}));
+        self.clients.update("r", id, update).await.expect("updated");
+    }
+
+    async fn disable_alice(&self) {
+        let alice = self.users.get_by_username("r", "alice").await;
+        let id = alice.expect("a user").id;
+        let update = from(json!({"enabled": false}));
+        self.users.update("r", id, update).await.expect("updated");
+    }
+}
+
+#[tokio::test]
+async fn a_client_authenticates_for_a_token() {
+    let realm = Realm::new().await;
+    for grant in [PASSWORD, CREDENTIALS] {
+        let send = |client: &'static str| {
+            let realm = &realm;
+            async move { realm.token(&format!("{grant}{client}")).await.0 }
+        };
+        assert_eq!(send(APP).await, StatusCode::OK);
+        for client in [
+            "",
+            "&client_id=nobody&client_secret=app-pw",
+            "&client_id=app",
+            "&client_id=app&client_secret=",
+            "&client_id=app&client_secret=other-pw",
+            "&client_id=no-secret",
+            "&client_id=no-secret&client_secret=",
+            "&client_id=empty-secret&client_secret=",
+        ] {
+            assert_eq!(
+                send(client).await,
+                StatusCode::UNAUTHORIZED,
+                "{grant}{client}"
+            );
+        }
+        let basic = realm.post("token", grant, Some("app:app-pw")).await;
+        assert_eq!(basic.0, StatusCode::OK);
+        let basic = realm.post("token", grant, Some("app:wrong")).await;
+        assert_eq!(basic.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(basic.1["error"], "invalid_client");
+    }
+    // A public client has nothing to authenticate with. It may ask for a
+    // token of a user, not for one of its own (section 4.4).
+    let public = "&client_id=public";
+    let (status, _) = realm.token(&format!("{PASSWORD}{public}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = realm.token(&format!("{CREDENTIALS}{public}")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn what_is_disabled_gets_no_token() {
+    let realm = Realm::new().await;
+    let tokens = realm.sign_in().await;
+    realm.disable_alice().await;
+    let (status, _) = realm.token(&format!("{PASSWORD}{APP}")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let status = realm.refresh(&tokens["refresh_token"], APP).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let realm = Realm::new().await;
+    let tokens = realm.sign_in().await;
+    realm.disable_client("app").await;
+    for grant in [PASSWORD, CREDENTIALS] {
+        let (status, _) = realm.token(&format!("{grant}{APP}")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{grant}");
+    }
+    let status = realm.refresh(&tokens["refresh_token"], APP).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_refresh_token_is_for_its_client() {
+    // Section 6.
+    let realm = Realm::new().await;
+    let refresh = &realm.sign_in().await["refresh_token"];
+    let without = realm.refresh(refresh, "").await;
+    assert_eq!(without, StatusCode::UNAUTHORIZED);
+    let other = realm.refresh(refresh, OTHER).await;
+    assert_eq!(other, StatusCode::BAD_REQUEST);
+    // The right client still has it, once.
+    assert_eq!(realm.refresh(refresh, APP).await, StatusCode::OK);
+    assert_eq!(realm.refresh(refresh, APP).await, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refresh_token_is_used_once() {
+    let realm = std::sync::Arc::new(Realm::new().await);
+    for _ in 0..100 {
+        let refresh = realm.sign_in().await["refresh_token"].clone();
+        let start = std::sync::Arc::new(tokio::sync::Barrier::new(4));
+        let running: Vec<_> = (0..4)
+            .map(|_| {
+                let (realm, refresh, start) = (realm.clone(), refresh.clone(), start.clone());
+                tokio::spawn(async move {
+                    start.wait().await;
+                    realm.refresh(&refresh, APP).await
+                })
+            })
+            .collect();
+        let mut good = 0;
+        for request in running {
+            good += usize::from(request.await.expect("an answer") == StatusCode::OK);
+        }
+        assert_eq!(good, 1);
+    }
+}
+
+#[tokio::test]
+async fn a_token_of_another_kind_is_no_refresh_token() {
+    let realm = Realm::new().await;
+    let tokens = realm.sign_in().await;
+    let session = &tokens["session_state"];
+    let claims = |typ: &str| {
+        json!({
+            "sub": "s", "iss": "http://localhost:8080/realms/r", "exp": crate::FAR_FUTURE,
+            "iat": 0, "typ": typ, "session_state": session, "scope": "openid",
+        })
+    };
+    for typ in ["ID", "Bearer", "Offline", ""] {
+        let token = json!(crate::fixtures::realm_token(&claims(typ).to_string()));
+        assert_eq!(
+            realm.refresh(&token, APP).await,
+            StatusCode::BAD_REQUEST,
+            "{typ}"
+        );
+    }
+    // The session of the token goes on.
+    let status = realm.refresh(&tokens["refresh_token"], APP).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_client_ends_its_own_sessions() {
+    let realm = Realm::new().await;
+    let tokens = realm.sign_in().await;
+    let refresh = &tokens["refresh_token"];
+    let by_session = format!(
+        "session_state={}",
+        tokens["session_state"].as_str().expect("text")
+    );
+    let by_token = format!("refresh_token={}", refresh.as_str().expect("text"));
+    for form in [&by_session, &by_token] {
+        let logout = |client: &'static str| {
+            let (realm, form) = (&realm, format!("{form}{client}"));
+            async move { realm.post("logout", &form, None).await.0 }
+        };
+        assert_eq!(logout("").await, StatusCode::UNAUTHORIZED);
+        let wrong = "&client_id=app&client_secret=wrong";
+        assert_eq!(logout(wrong).await, StatusCode::UNAUTHORIZED);
+        // Another client learns nothing and ends nothing.
+        assert_eq!(logout(OTHER).await, StatusCode::NO_CONTENT);
+    }
+    let renewed = format!(
+        "grant_type=refresh_token&refresh_token={}{APP}",
+        refresh.as_str().expect("text")
+    );
+    let (status, tokens) = realm.token(&renewed).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Either of the two names the session.
+    let refresh = &tokens["refresh_token"];
+    let form = format!("refresh_token={}{APP}", refresh.as_str().expect("text"));
+    assert_eq!(
+        realm.post("logout", &form, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(realm.refresh(refresh, APP).await, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_client_authenticates_to_ask_about_a_token() {
+    // RFC 7662 section 2.1.
+    let realm = Realm::new().await;
+    let token = realm.sign_in().await["access_token"].clone();
+    let token = token.as_str().expect("a token");
+    let ask = |client: &'static str| {
+        let (realm, form) = (&realm, format!("token={token}{client}"));
+        async move { realm.post("token/introspect", &form, None).await }
+    };
+    assert_eq!(ask(APP).await.1["active"], true);
+    assert_eq!(ask(OTHER).await.1["active"], true);
+    for client in [
+        "",
+        "&client_id=app",
+        "&client_id=app&client_secret=wrong",
+        // It has nothing to authenticate with.
+        "&client_id=public",
+    ] {
+        let (status, body) = ask(client).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{client}");
+        assert_eq!(body.get("active"), None, "{client}");
+    }
+}
+
+#[tokio::test]
+async fn a_token_ends_with_its_session() {
+    let realm = Realm::new().await;
+    let first = realm.sign_in().await;
+    let another = realm.sign_in().await;
+    let refresh = first["refresh_token"].as_str().expect("a token");
+    let form = format!("grant_type=refresh_token&refresh_token={refresh}{APP}");
+    let (_, second) = realm.token(&form).await;
+    // A new token does not end the one before.
+    for tokens in [&first, &second, &another] {
+        assert!(realm.is_active(&tokens["access_token"]).await);
+    }
+    let refresh = second["refresh_token"].as_str().expect("a token");
+    let form = format!("refresh_token={refresh}{APP}");
+    realm.post("logout", &form, None).await;
+    // All tokens of the session end, and no other ones.
+    assert!(!realm.is_active(&first["access_token"]).await);
+    assert!(!realm.is_active(&second["access_token"]).await);
+    assert!(realm.is_active(&another["access_token"]).await);
+}
+
+#[tokio::test]
+async fn a_token_ends_with_its_user_and_its_client() {
+    let realm = Realm::new().await;
+    let token = realm.sign_in().await["access_token"].clone();
+    realm.disable_alice().await;
+    assert!(!realm.is_active(&token).await);
+
+    let realm = Realm::new().await;
+    let form = format!("{PASSWORD}{OTHER}");
+    let of_user = realm.token(&form).await.1["access_token"].clone();
+    let form = format!("{CREDENTIALS}{OTHER}");
+    let of_client = realm.token(&form).await.1["access_token"].clone();
+    assert!(realm.is_active(&of_user).await);
+    assert!(realm.is_active(&of_client).await);
+    realm.disable_client("other").await;
+    assert!(!realm.is_active(&of_user).await);
+    assert!(!realm.is_active(&of_client).await);
+}

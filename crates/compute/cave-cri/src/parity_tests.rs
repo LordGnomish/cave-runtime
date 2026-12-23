@@ -48,6 +48,10 @@ fn make_container(name: &str, image: &str, status: ContainerStatus) -> Container
         started_at: None,
         finished_at: None,
         exit_code: None,
+        signal: None,
+        oom_killed: false,
+        message: None,
+        sandbox_id: None,
         rootfs_path: PathBuf::from("/tmp/parity-test"),
         log_path: PathBuf::from("/tmp/parity-test.log"),
         health: None,
@@ -58,6 +62,7 @@ fn make_image(reference: &str) -> OciImage {
     OciImage {
         reference: reference.into(),
         digest: "sha256:0123456789abcdef".into(),
+        manifest_digest: None,
         layers: vec![],
         config: ImageConfig::default(),
         size_bytes: 0,
@@ -342,15 +347,14 @@ fn test_container_stats() {
         container_id: id,
         timestamp: Utc::now(),
         cgroup: CgroupStats::default(),
-        cpu_percent: 0.0,
-        memory_percent: 0.0,
+        cpu_percent: None,
+        memory_percent: None,
     };
 
     assert_eq!(stats.container_id, id);
     assert_eq!(stats.cgroup.cpu_usage_usec, 0);
     assert_eq!(stats.cgroup.memory_current, 0);
-    assert!(stats.cpu_percent.abs() < f64::EPSILON);
-    assert!(stats.memory_percent.abs() < f64::EPSILON);
+    assert_eq!((stats.cpu_percent, stats.memory_percent), (None, None));
 }
 
 // ── Network ─────────────────────────────────────────────────────────────────

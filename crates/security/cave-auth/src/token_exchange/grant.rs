@@ -3,15 +3,17 @@
 //
 //! `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` request/response.
 
+use std::sync::Arc;
+
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::actor_token::{ActorClaim, ActorTokenError, parse_actor};
+use super::actor_token::{ActorClaim, ActorTokenError};
 use super::audience_switch::{AudienceError, AudienceRequest};
 use super::policy::{ExchangePolicy, PolicyDecision};
-use super::subject_token::{SubjectToken, SubjectTokenError, SubjectTokenType};
+use super::subject_token::{SubjectTokenError, SubjectTokenType};
 
 pub const GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 
@@ -81,14 +83,42 @@ pub enum ExchangeError {
     Audience(#[from] AudienceError),
     #[error("exchange policy denied client {0:?} -> audience {1:?}")]
     PolicyDenied(String, String),
+    /// The reason is for the log.
+    #[error("subject or actor token is not verified: {0}")]
+    NotVerified(String),
     #[error("requested_token_type is not supported: {0:?}")]
     UnsupportedRequestedType(String),
+}
+
+/// Verifies the tokens of a request: signature, issuer, time, revocation
+/// (RFC 8693 section 2.1: the server performs "the appropriate validation
+/// procedures" for the type of token). The error is the reason for the log.
+///
+/// What this returns is all the exchange knows of a token: nothing reads the
+/// text of it a second time. For a SAML response that is what
+/// [`crate::saml::web_sso::verify_response`] returns.
+pub trait SubjectTokenVerifier: Send + Sync {
+    fn verify(
+        &self,
+        token: &str,
+        token_type: SubjectTokenType,
+        now: DateTime<Utc>,
+    ) -> Result<VerifiedToken, String>;
+}
+
+/// What a [`SubjectTokenVerifier`] has verified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedToken {
+    /// Whom the token is about: `sub`, or the `NameID` of an assertion.
+    pub subject: String,
+    pub issuer: Option<String>,
 }
 
 /// The exchanger — wires the parsers + policy + audience into the issuance path.
 pub struct TokenExchanger {
     pub issuer: String,
     pub default_lifespan_seconds: i64,
+    verifier: Option<Arc<dyn SubjectTokenVerifier>>,
 }
 
 impl TokenExchanger {
@@ -96,9 +126,41 @@ impl TokenExchanger {
         Self {
             issuer: issuer.into(),
             default_lifespan_seconds: lifespan_seconds,
+            verifier: None,
         }
     }
 
+    /// Sets what verifies subject and actor tokens. Without this no token is
+    /// exchanged.
+    pub fn with_verifier(mut self, verifier: Arc<dyn SubjectTokenVerifier>) -> Self {
+        self.verifier = Some(verifier);
+        self
+    }
+
+    fn verify(
+        &self,
+        token: &str,
+        token_type: SubjectTokenType,
+        now: DateTime<Utc>,
+    ) -> Result<VerifiedToken, ExchangeError> {
+        match &self.verifier {
+            Some(verifier) => verifier.verify(token, token_type, now),
+            None => Err("no verifier is configured".to_string()),
+        }
+        .and_then(|token| {
+            if token.subject.is_empty() {
+                return Err("the token names no subject".to_string());
+            }
+            Ok(token)
+        })
+        .map_err(ExchangeError::NotVerified)
+    }
+
+    /// Exchanges the subject token of `req`, for the client that has
+    /// authenticated as `req.client_id`.
+    ///
+    /// Not checked: whether the requested scopes are among the ones of the
+    /// subject token, and its `may_act` claim (section 4.4).
     pub fn exchange(
         &self,
         req: ExchangeRequest,
@@ -115,8 +177,6 @@ impl TokenExchanger {
         let subject_type: SubjectTokenType = req
             .subject_token_type
             .parse()
-            .map_err(ExchangeError::Subject)?;
-        let subject = SubjectToken::parse(&req.subject_token, subject_type)
             .map_err(ExchangeError::Subject)?;
 
         // RFC 8693 §2.1 — default requested type is access_token.
@@ -144,8 +204,9 @@ impl TokenExchanger {
         )
         .map_err(ExchangeError::Audience)?;
 
-        // Policy: every audience must be allowed for this client.
-        for aud in &aud_req.audiences {
+        // Policy: every audience and every resource must be allowed for this
+        // client.
+        for aud in aud_req.audiences.iter().chain(&aud_req.resources) {
             if policy.decide(&req.client_id, aud) == PolicyDecision::Deny {
                 return Err(ExchangeError::PolicyDenied(req.client_id, aud.clone()));
             }
@@ -153,10 +214,20 @@ impl TokenExchanger {
 
         // Actor token (optional)
         let act = match (req.actor_token.as_deref(), req.actor_token_type.as_deref()) {
-            (Some(token), Some(t)) => Some(parse_actor(token, t).map_err(ExchangeError::Actor)?),
-            (Some(_), None) => return Err(ExchangeError::Actor(ActorTokenError::TypeRequired)),
+            (Some(token), Some(t)) if !t.is_empty() => {
+                let token_type = t.parse().map_err(ActorTokenError::Parse)?;
+                let actor = self.verify(token, token_type, now)?;
+                Some(ActorClaim {
+                    sub: actor.subject,
+                    iss: actor.issuer,
+                    act: None,
+                })
+            }
+            (Some(_), _) => return Err(ExchangeError::Actor(ActorTokenError::TypeRequired)),
             _ => None,
         };
+
+        let subject = self.verify(&req.subject_token, subject_type, now)?;
 
         let lifespan = self.default_lifespan_seconds;
         let claims = ExchangedClaims {
@@ -203,6 +274,7 @@ fn serialise_for_response(claims: &ExchangedClaims) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::token_exchange::subject_token::SubjectToken;
     use base64::Engine;
 
     fn b64u(s: &str) -> String {
@@ -217,6 +289,29 @@ mod tests {
             b64u(&body),
             b64u("sig")
         )
+    }
+
+    /// Takes every token: what these tests are about comes before or after
+    /// the verification.
+    struct Every;
+
+    impl SubjectTokenVerifier for Every {
+        fn verify(
+            &self,
+            token: &str,
+            token_type: SubjectTokenType,
+            _: DateTime<Utc>,
+        ) -> Result<VerifiedToken, String> {
+            let token = SubjectToken::parse(token, token_type).map_err(|e| e.to_string())?;
+            Ok(VerifiedToken {
+                subject: token.subject,
+                issuer: token.issuer,
+            })
+        }
+    }
+
+    fn exchanger(lifespan: i64) -> TokenExchanger {
+        TokenExchanger::new("iss", lifespan).with_verifier(std::sync::Arc::new(Every))
     }
 
     fn req() -> ExchangeRequest {
@@ -242,7 +337,7 @@ mod tests {
 
     #[test]
     fn happy_exchange() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let resp = ex
             .exchange(req(), &allow_billing_for_client_x(), Utc::now())
             .unwrap();
@@ -256,7 +351,7 @@ mod tests {
 
     #[test]
     fn wrong_grant_type_rejected() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let mut r = req();
         r.grant_type = "client_credentials".into();
         let err = ex
@@ -267,7 +362,7 @@ mod tests {
 
     #[test]
     fn missing_subject_token_rejected() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let mut r = req();
         r.subject_token = String::new();
         let err = ex
@@ -278,7 +373,7 @@ mod tests {
 
     #[test]
     fn missing_audience_and_resource_rejected() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let mut r = req();
         r.audience.clear();
         r.resource.clear();
@@ -290,7 +385,7 @@ mod tests {
 
     #[test]
     fn policy_denial_blocks() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let policy = ExchangePolicy::new(); // no grants
         let err = ex.exchange(req(), &policy, Utc::now()).unwrap_err();
         assert!(matches!(err, ExchangeError::PolicyDenied(_, _)));
@@ -298,7 +393,7 @@ mod tests {
 
     #[test]
     fn requested_id_token_supported() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let mut r = req();
         r.requested_token_type = Some(SubjectTokenType::IdToken.as_uri().into());
         let resp = ex
@@ -309,7 +404,7 @@ mod tests {
 
     #[test]
     fn unsupported_requested_type_refused() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let mut r = req();
         r.requested_token_type = Some(SubjectTokenType::Saml2.as_uri().into());
         let err = ex
@@ -320,7 +415,7 @@ mod tests {
 
     #[test]
     fn actor_token_added_to_claims() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let mut r = req();
         r.actor_token = Some(jwt("service-acct"));
         r.actor_token_type = Some(SubjectTokenType::AccessToken.as_uri().into());
@@ -333,7 +428,7 @@ mod tests {
 
     #[test]
     fn actor_token_without_type_rejected() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let mut r = req();
         r.actor_token = Some(jwt("svc"));
         let err = ex
@@ -344,7 +439,7 @@ mod tests {
 
     #[test]
     fn multi_audience_each_must_be_allowed() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let p = ExchangePolicy::new();
         p.allow("client-x", "a");
         // not allowing "b" → should fail
@@ -356,7 +451,7 @@ mod tests {
 
     #[test]
     fn resource_only_uses_resource_as_aud() {
-        let ex = TokenExchanger::new("iss", 300);
+        let ex = exchanger(300);
         let p = ExchangePolicy::new();
         p.allow_any_audience("client-x");
         let mut r = req();
@@ -368,7 +463,7 @@ mod tests {
 
     #[test]
     fn exp_is_iat_plus_lifespan() {
-        let ex = TokenExchanger::new("iss", 600);
+        let ex = exchanger(600);
         let resp = ex
             .exchange(req(), &allow_billing_for_client_x(), Utc::now())
             .unwrap();

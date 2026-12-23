@@ -2,37 +2,45 @@
 // Copyright 2026 Cave Runtime contributors
 //! PQC-hybrid ML-DSA-65 + Ed25519 JWT signing (ADR-PORTAL-AUTH-001).
 //!
-//! Implementation uses Ed25519 via `ring` for the real digital signature,
-//! and a deterministic ML-DSA-65 stub (fixed-size raw bytes) for the PQC layer.
-//! The interface matches the target production API; full ML-DSA can be plugged in
-//! by replacing the stub with an ml-dsa crate call.
+//! A hybrid signature is an Ed25519 signature (RFC 8032) and an ML-DSA-65
+//! signature (FIPS 204, with an empty context) of the same message, and is
+//! valid if both are. The two seeds of a key pair are independent random
+//! numbers.
+//!
+//! Not supported: the composite signatures of the IETF drafts, which bind
+//! the two halves to each other with a prefix of the message.
 //!
 //! upstream: https://github.com/keycloak/keycloak/blob/v22.0.0/crypto/default/src/main/java/org/keycloak/crypto/def/DefaultCryptoProvider.java
 
-use ring::rand::SystemRandom;
-use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use ed25519_dalek::{Signature as EdSignature, SigningKey as EdSigningKey, VerifyingKey};
+use ml_dsa::signature::{Signer as _, Verifier as _};
+use ml_dsa::{EncodedSignature, EncodedVerifyingKey, ExpandedSigningKey, MlDsa65, Signature};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-// ML-DSA-65 sizes (NIST FIPS 204)
-const MLDSA_PRIVATE_LEN: usize = 4032;
-const MLDSA_PUBLIC_LEN: usize = 1952;
-const MLDSA_SIG_LEN: usize = 3309;
+use zeroize::{Zeroize, Zeroizing};
 
 // ─── Key types ────────────────────────────────────────────────────────────────
 
-/// Hybrid keypair: real Ed25519 + stub ML-DSA-65 key material.
+/// A key pair for Ed25519 and one for ML-DSA-65. The private keys are
+/// cleared when it is dropped.
 pub struct HybridKeypair {
     /// Ed25519 private key material (seed[0..32] + public[32..64]).
     pub ed25519_private: Vec<u8>,
     pub ed25519_public: [u8; 32],
-    /// Stub: deterministic 4032-byte ML-DSA-65 private key.
+    /// ML-DSA-65 private key, 4032 octets (FIPS 204 algorithm 24).
     pub mldsa_private: Vec<u8>,
-    /// Stub: deterministic 1952-byte ML-DSA-65 public key.
+    /// ML-DSA-65 public key, 1952 octets (FIPS 204 algorithm 22).
     pub mldsa_public: Vec<u8>,
     pub key_id: String,
-    // Stored for signing
-    keypair_bytes: Vec<u8>,
+    ed25519_key: EdSigningKey,
+    mldsa_key: ExpandedSigningKey<MlDsa65>,
+}
+
+impl Drop for HybridKeypair {
+    fn drop(&mut self) {
+        self.ed25519_private.zeroize();
+        self.mldsa_private.zeroize();
+    }
 }
 
 impl std::fmt::Debug for HybridKeypair {
@@ -43,13 +51,13 @@ impl std::fmt::Debug for HybridKeypair {
     }
 }
 
-/// Hybrid signature: real Ed25519 + stub ML-DSA-65 signature.
+/// Hybrid signature: Ed25519 and ML-DSA-65.
 ///
 /// ed25519_sig is stored as Vec<u8> (len=64) for serde compatibility.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HybridSignature {
     pub ed25519_sig: Vec<u8>,
-    /// Stub: 3309-byte ML-DSA-65 signature.
+    /// 3309-byte ML-DSA-65 signature.
     pub mldsa_sig: Vec<u8>,
 }
 
@@ -70,83 +78,83 @@ pub struct PqcJwk {
 
 // ─── Key generation ───────────────────────────────────────────────────────────
 
-fn derive_mldsa_key(seed: &[u8], len: usize) -> Vec<u8> {
-    // Deterministic stub: XOR-expand the seed to the required length
-    let mut out = vec![0u8; len];
-    for (i, byte) in out.iter_mut().enumerate() {
-        *byte = seed[i % seed.len()] ^ ((i & 0xff) as u8);
-    }
-    out
+/// 32 random octets from the operating system.
+fn random_seed() -> Result<Zeroizing<[u8; 32]>, &'static str> {
+    use rand::RngCore as _;
+    let mut seed = Zeroizing::new([0u8; 32]);
+    rand::rngs::OsRng
+        .try_fill_bytes(seed.as_mut())
+        .map_err(|_| "keygen_error")?;
+    Ok(seed)
 }
 
 impl HybridKeypair {
     /// Generate a fresh hybrid keypair.
     pub fn generate() -> Result<Self, &'static str> {
-        let rng = SystemRandom::new();
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).map_err(|_| "keygen_error")?;
-        let keypair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|_| "keygen_error")?;
+        let ed25519_seed = random_seed()?;
+        let ed25519_key = EdSigningKey::from_bytes(&ed25519_seed);
+        let ed25519_public = ed25519_key.verifying_key().to_bytes();
+        let mut ed25519_private = Vec::with_capacity(64);
+        ed25519_private.extend_from_slice(ed25519_seed.as_ref());
+        ed25519_private.extend_from_slice(&ed25519_public);
 
-        let pub_bytes: Vec<u8> = keypair.public_key().as_ref().to_vec();
-        let mut ed25519_public = [0u8; 32];
-        ed25519_public.copy_from_slice(&pub_bytes[..32]);
-
-        // Ed25519 key in PKCS8 format: seed bytes are at [16..48]
-        let pkcs8_ref = pkcs8.as_ref();
-        let seed = if pkcs8_ref.len() >= 48 {
-            &pkcs8_ref[16..48]
-        } else {
-            pkcs8_ref
-        };
-
-        let mut ed25519_private = vec![0u8; 64];
-        // Store seed in first 32 bytes, public in last 32
-        ed25519_private[..seed.len().min(32)].copy_from_slice(&seed[..seed.len().min(32)]);
-        ed25519_private[32..].copy_from_slice(&ed25519_public);
-
-        let mldsa_private = derive_mldsa_key(seed, MLDSA_PRIVATE_LEN);
-        let mldsa_public = derive_mldsa_key(&ed25519_public, MLDSA_PUBLIC_LEN);
+        let mldsa_seed = Zeroizing::new(ml_dsa::Seed::from(*random_seed()?));
+        let mldsa_key = ExpandedSigningKey::<MlDsa65>::from_seed(&mldsa_seed);
+        // The form with 4032 octets is the one FIPS 204 defines and this
+        // structure has; `ml-dsa` recommends to store the seed.
+        #[allow(deprecated)]
+        let mldsa_private = Zeroizing::new(mldsa_key.to_expanded());
 
         Ok(Self {
             ed25519_private,
             ed25519_public,
-            mldsa_private,
-            mldsa_public,
+            mldsa_private: mldsa_private.to_vec(),
+            mldsa_public: mldsa_key.verifying_key().encode().to_vec(),
             key_id: Uuid::new_v4().to_string(),
-            keypair_bytes: pkcs8.as_ref().to_vec(),
+            ed25519_key,
+            mldsa_key,
         })
     }
 
     /// Sign a message with the hybrid scheme.
     pub fn sign(&self, message: &[u8]) -> Result<HybridSignature, &'static str> {
-        let keypair = Ed25519KeyPair::from_pkcs8(&self.keypair_bytes).map_err(|_| "sign_error")?;
-        let ed_sig = keypair.sign(message);
-        let ed25519_sig = ed_sig.as_ref().to_vec();
-
-        // Stub ML-DSA-65 signature: HMAC-like XOR of message + private key material
-        let mldsa_sig = derive_mldsa_key(
-            &[message, &self.mldsa_private[..32]].concat(),
-            MLDSA_SIG_LEN,
-        );
-
+        use ed25519_dalek::Signer as _;
+        let mldsa_sig = self.mldsa_key.try_sign(message).map_err(|_| "sign_error")?;
         Ok(HybridSignature {
-            ed25519_sig,
-            mldsa_sig,
+            ed25519_sig: self.ed25519_key.sign(message).to_bytes().to_vec(),
+            mldsa_sig: mldsa_sig.encode().to_vec(),
         })
     }
 
-    /// Verify a hybrid signature against this keypair's public keys.
+    /// Verify a hybrid signature against this keypair's public keys. Both
+    /// halves have to be valid.
     pub fn verify(&self, message: &[u8], sig: &HybridSignature) -> bool {
-        // Ed25519 real verify
-        let pub_key = UnparsedPublicKey::new(&ED25519, &self.ed25519_public);
-        if pub_key.verify(message, sig.ed25519_sig.as_slice()).is_err() {
+        self.verify_ed25519(message, &sig.ed25519_sig) && self.verify_mldsa(message, &sig.mldsa_sig)
+    }
+
+    fn verify_ed25519(&self, message: &[u8], signature: &[u8]) -> bool {
+        let (Ok(key), Ok(signature)) = (
+            VerifyingKey::from_bytes(&self.ed25519_public),
+            EdSignature::from_slice(signature),
+        ) else {
             return false;
-        }
-        // Stub ML-DSA: recompute expected signature and compare
-        let expected_mldsa = derive_mldsa_key(
-            &[message, &self.mldsa_private[..32]].concat(),
-            MLDSA_SIG_LEN,
-        );
-        sig.mldsa_sig == expected_mldsa
+        };
+        key.verify_strict(message, &signature).is_ok()
+    }
+
+    fn verify_mldsa(&self, message: &[u8], signature: &[u8]) -> bool {
+        let (Ok(key), Ok(signature)) = (
+            EncodedVerifyingKey::<MlDsa65>::try_from(self.mldsa_public.as_slice()),
+            EncodedSignature::<MlDsa65>::try_from(signature),
+        ) else {
+            return false;
+        };
+        let Some(signature) = Signature::<MlDsa65>::decode(&signature) else {
+            return false;
+        };
+        ml_dsa::VerifyingKey::<MlDsa65>::decode(&key)
+            .verify(message, &signature)
+            .is_ok()
     }
 
     /// Export as a JWK for JWKS endpoint.
@@ -169,6 +177,11 @@ impl HybridKeypair {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ML-DSA-65 sizes (NIST FIPS 204)
+    const MLDSA_PRIVATE_LEN: usize = 4032;
+    const MLDSA_PUBLIC_LEN: usize = 1952;
+    const MLDSA_SIG_LEN: usize = 3309;
 
     // upstream: keycloak/keycloak DefaultCryptoProvider.java:testPqcKeypairGeneration
     #[test]
