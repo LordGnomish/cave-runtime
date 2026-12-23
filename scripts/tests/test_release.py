@@ -362,6 +362,20 @@ class Workflows(unittest.TestCase):
                     with self.subTest(page=path.name, link=link):
                         self.assertTrue((path.parent / link.split("#")[0]).exists())
 
+    def test_every_program_with_tests_for_root_runs_as_root(self):
+        """cave-cri is run whole; the others are a list in tests.yml."""
+        listed = set(re.findall(r"--test (\w+)", (WORKFLOWS / "tests.yml").read_text()))
+        found = set()
+        for path in REPO.glob("crates/*/*/tests/**/*.rs"):
+            crate, program = path.relative_to(REPO).parts[2], path.relative_to(REPO).parts[4]
+            text = path.read_text()
+            if crate == "cave-cri" or "fn root(" in text:
+                continue  # or the helper that the programs ask
+            if re.search(r"needs::root\(|it needs root|\"netns\"|in_new_namespaces\(", text):
+                found.add(program.removesuffix(".rs"))
+        self.assertGreaterEqual(found, {"node_real", "pod_network", "service_rules", "secret_key", "first_start"})
+        self.assertEqual(found - listed, set())
+
     def test_the_toolchain_can_build_the_lock_file(self):
         needed = rust_that_the_page_asks_for()
         image = re.search(r"^FROM (?:--platform=\S+ )?rust:([\d.]+)", (REPO / "Dockerfile").read_text(), re.M)

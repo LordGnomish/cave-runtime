@@ -95,10 +95,11 @@ jobs:
       - name: As root
         if: ${{ !cancelled() }}
         # cargo stays with the user, and starts each program of the tests with
-        # sudo. That passes no variable on that is not named after it.
+        # sudo. That passes no variable on that is not named after it; with CI a
+        # test knows that it may not fetch anything.
         run: |
           set -o pipefail
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo" cargo test $TESTS 2>&1 | tee root.log
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env CI=true" cargo test $TESTS 2>&1 | tee root.log
       - name: As root, the tests of other crates
         if: ${{ !cancelled() }}
         # CAVE_NET_TEST_ALL: what cave-net leaves out for want of something is a
@@ -106,7 +107,7 @@ jobs:
         # with a kube-apiserver, which they do not fetch in CI.
         run: |
           set -o pipefail
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env CAVE_NET_TEST_ALL=1" \
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env CI=true CAVE_NET_TEST_ALL=1" \
             cargo test --locked --no-fail-fast \
             -p cave-net --test pod_network -p cave-kube-proxy --test service_rules \
             -p cave-kubelet --test node_real --test node_ports --test node_files \
