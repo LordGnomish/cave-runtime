@@ -797,8 +797,8 @@ mod tests {
             let resource = serde_json::to_value(pod).unwrap();
             let entry = mk_entry(index, 1, &RaftCommand::ApiserverUpsert { resource });
             apply_one(&entry, &t, &m).unwrap();
-            let Resource::Pod(pod) = t.resources.get("Pod", "default", "web").unwrap() else {
-                unreachable!()
+            let Ok(Resource::Pod(pod)) = t.resources.get("Pod", "default", "web") else {
+                panic!("the pod is there")
             };
             assert_eq!(pod.spec.node_name.as_deref(), Some(node));
             assert_eq!(pod.status.phase, phase);
