@@ -7,7 +7,7 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
-- **People sign in with a name and a password.** The first start makes the
+- **People sign in with a name and a password.** The first start with this makes the
   administrator `admin` and writes the password into `first-admin.password` in
   the data folder, a file that only the user reads whom the server runs as. It
   goes away when the administrator has another password. In developer mode
