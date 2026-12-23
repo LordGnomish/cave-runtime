@@ -136,6 +136,7 @@ impl PodSandbox {
 
     /// Whether its files stand for namespaces. They are mounted, and mounts can
     /// go while the computer runs.
+    #[cfg(target_os = "linux")]
     fn is_mounted(&self) -> bool {
         use nix::sys::statfs::{statfs, NSFS_MAGIC};
         let PodNamespaces {
@@ -149,6 +150,12 @@ impl PodSandbox {
             Namespace::At(file) => statfs(file).is_ok_and(|fs| fs.filesystem_type() == NSFS_MAGIC),
             Namespace::Own | Namespace::Host => true,
         })
+    }
+
+    /// There are no namespaces on other systems.
+    #[cfg(not(target_os = "linux"))]
+    fn is_mounted(&self) -> bool {
+        false
     }
 
     /// What a container of this pod has to be created with.

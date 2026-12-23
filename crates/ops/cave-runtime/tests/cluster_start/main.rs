@@ -162,7 +162,7 @@ fn what_is_written_on_port_8080_is_written_to_the_cluster() {
     let bearer = format!("Authorization: Bearer {}\r\n", token.trim());
     let (status, answer) = server.ask("DELETE", path, &bearer, "");
     assert_eq!(status, 200, "{answer}");
-    server.stop();
+    server.end_by("TERM", 15);
     // The next server knows it from the files of the cluster.
     let server = Server::start(on(home.path(), &folder));
     let token = fs::read_to_string(server.token_file(&folder)).unwrap();
