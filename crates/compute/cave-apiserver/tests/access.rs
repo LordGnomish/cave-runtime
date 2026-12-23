@@ -974,6 +974,21 @@ fn the_number_of_a_node_is_written_in_one_way() {
     assert_eq!(without_the_group.peer_number(), None);
 }
 
+#[test]
+fn to_have_everything_takes_every_resource_and_every_path() {
+    let may = |rules, namespace| {
+        let cluster = Cluster::where_alice_has(rules, namespace);
+        cluster.access.may_do_everything(&alice())
+    };
+    assert!(may(everything(), ""));
+    assert!(!may(everything(), "demo"));
+    assert!(!may(vec![rule("*", &["*"], &["*"])], ""));
+    assert!(!may(vec![paths(&["*"], &["*"])], ""));
+    let access = Cluster::new().access;
+    assert!(access.may_do_everything(&someone("anybody", &["system:masters"])));
+    assert!(!access.may_do_everything(&alice()));
+}
+
 // ── Nobody gives away more than they have ────────────────────────────────────
 
 fn clusterroles() -> String {
