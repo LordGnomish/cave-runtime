@@ -1546,6 +1546,7 @@ dependencies = [
  "dashmap",
  "etcd-client",
  "futures",
+ "h2 0.4.20",
  "hickory-proto",
  "ipnet",
  "k8s-openapi",

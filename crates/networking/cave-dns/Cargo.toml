@@ -62,3 +62,6 @@ futures = "0.3"
 [dev-dependencies]
 proptest = "1"
 tokio    = { workspace = true }
+# The canned etcd of `tests/pin_etcd.rs` speaks gRPC, which is HTTP/2 with
+# trailers; the clients of this crate bring the same version.
+h2       = "0.4"
