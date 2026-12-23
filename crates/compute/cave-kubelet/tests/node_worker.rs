@@ -969,6 +969,29 @@ async fn the_files_of_a_container_go_with_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_files_of_one_that_never_ran_can_be_those_of_another() {
+    use cave_kubelet::node::runtime::Runtime;
+    let mut scene = Scene::new();
+    let pod = scene.give(one()).await;
+    scene.until_running().await;
+    // One with the same number that could not be removed before.
+    let request = scene.engine.requests().pop().unwrap();
+    let image = fake::image("example.org/app:v1");
+    scene.engine.create(request, &image).await.unwrap();
+    assert_eq!(scene.engine.attempts("a"), [0, 0]);
+    let log = scene.dir.path().join("logs/shop_web_u-1/a/0.log");
+    std::fs::write(&log, "what it said").unwrap();
+    scene.restart().await;
+    scene.pods.update(pod.clone()).await;
+    let one = |s: &Scene| s.engine.attempts("a") == [0];
+    scene.until("the other is gone", one).await;
+    assert_eq!(scene.engine.running(), ["a"]);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "what it said");
+    scene.delete(&pod, 1).await;
+    scene.until_gone().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_end_is_heard_though_the_engine_was_silent() {
     let scene = Scene::new();
     let pod = scene.give(one()).await;

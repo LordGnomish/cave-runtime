@@ -404,7 +404,7 @@ pub struct FakeImages {
     pub cleaned: Mutex<u32>,
 }
 
-fn image(name: &str) -> OciImage {
+pub fn image(name: &str) -> OciImage {
     OciImage {
         reference: name.into(),
         digest: format!("sha256:{}", "1".repeat(64)),
