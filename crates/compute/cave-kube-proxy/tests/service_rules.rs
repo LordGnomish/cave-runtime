@@ -749,8 +749,18 @@ fn rules_that_somebody_removed_come_back() {
             put_service(&client, "shop", "web", spec).await;
             endpoints(&client, "web", json!([pod(0)])).await;
             let mut config = config(&net);
-            config.check_every = Duration::from_millis(300);
+            config.check_every = Duration::from_millis(100);
+            // So many that a list of them takes several lines.
+            for i in 0..40 {
+                let range = format!("10.99.{}.0/24", 2 * i);
+                config.pod_ranges.push(range.parse().unwrap());
+            }
             let _rules = Rules::start(client.clone(), config).await;
+            // As long as nobody touches the table it is the same one.
+            let handle = || net.exec("node", &["nft", "-a", "list", "tables"], "");
+            let before = handle();
+            tokio::time::sleep(patience()).await;
+            assert_eq!(handle(), before);
             for damage in ["flush ruleset", "flush chain inet cave_services nat_output"] {
                 net.nft(damage).unwrap();
                 soon(named(&["pod0"]), || net.who("node", "192.0.2.10:80", 1));

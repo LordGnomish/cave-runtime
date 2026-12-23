@@ -9,7 +9,7 @@ use super::flows::Flows;
 use super::health::HealthPorts;
 use super::nft::Nft;
 use super::plan::{Plan, plan};
-use super::table::{FIXED_CHAINS, Table, remove};
+use super::table::{FIXED_CHAINS, Table, has_fixed_rules, remove};
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
@@ -130,11 +130,15 @@ pub async fn run(
         health: HealthPorts::default(),
     };
     let mut again = Instant::now() + config.check_every;
+    let mut rest = Instant::now();
     loop {
         // Only here it stops, so a change of the rules is never half done.
         let is_news = tokio::select! {
             () = &mut stop => break,
-            () = shared.news.notified() => true,
+            () = async {
+                tokio::time::sleep_until(rest).await;
+                shared.news.notified().await;
+            } => true,
             () = tokio::time::sleep_until(again) => false,
         };
         let known = shared.cluster().knows_everything();
@@ -154,7 +158,7 @@ pub async fn run(
         }
         // A big cluster that changes all the time does not take all the time
         // of the node.
-        tokio::time::sleep(start.elapsed()).await;
+        rest = Instant::now() + start.elapsed();
         let pause = match keeper.left_over.is_empty() {
             true => config.check_every,
             false => config.check_every.min(TRY_AGAIN),
@@ -248,7 +252,11 @@ impl Keeper<'_> {
         let clients = self.nft.clients(&self.config.table).await;
         self.nft.load(&new.whole(self.config, &clients)).await?;
         info!(took = ?start.elapsed(), "loaded the rules for services");
-        self.fixed_chains().await
+        let fixed = self.fixed_chains().await?;
+        // Somebody can change them before they are listed. What is remembered
+        // then is not like anything, and the next look loads them again.
+        let is_ours = has_fixed_rules(&fixed, self.config);
+        Ok(if is_ours { fixed } else { String::new() })
     }
 
     async fn fixed_chains(&self) -> Result<String, Error> {

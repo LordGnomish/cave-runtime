@@ -90,7 +90,11 @@ impl Table {
             let _ = writeln!(text, "chain {name} {{\n}}");
         }
         text.push_str("}\n");
-        fixed_chains(&mut text, config);
+        let _ = writeln!(text, "table inet {table} {{");
+        for (name, base, rules) in fixed_chains(config) {
+            let _ = writeln!(text, "chain {name} {{\n{base}\n{}\n}}", rules.join("\n"));
+        }
+        text.push_str("}\n");
         for (name, rules) in &self.chains {
             add_rules(&mut text, table, name, rules);
         }
@@ -209,13 +213,27 @@ pub(super) fn remove(table: &str) -> String {
     format!("table inet {table}\ndelete table inet {table}\n")
 }
 
-/// The part that is the same for all services.
+/// Whether a listing of the chains that are always there has all their rules.
+/// `nft` writes rules in its own words, so only their number is compared.
+pub(super) fn has_fixed_rules(listing: &str, config: &ServiceRulesConfig) -> bool {
+    let is_rule = |line: &&str| {
+        let rule = line.strip_prefix("\t\t");
+        rule.is_some_and(|rule| {
+            !rule.starts_with(char::is_whitespace) && !rule.starts_with("type ")
+        })
+    };
+    let expected = fixed_chains(config).into_iter().map(|c| c.2.len());
+    listing.lines().filter(is_rule).count() == expected.sum::<usize>()
+}
+
+/// Name, definition and rules of the chains that are the same for all
+/// services.
 ///
 /// The checks come before the addresses are changed, and those before what
 /// others do at the priorities `dstnat` (-100) and `srcnat` (100): the port
 /// mappings and the masquerading of the pod network among them. The first
 /// change of an address counts, so a service goes before a mapped port.
-fn fixed_chains(text: &mut String, config: &ServiceRulesConfig) {
+fn fixed_chains(config: &ServiceRulesConfig) -> [(&'static str, String, Vec<String>); 8] {
     let mark_bit = config.masquerade_mark;
     let rest = !mark_bit;
     let mut check = Vec::new();
@@ -266,7 +284,7 @@ fn fixed_chains(text: &mut String, config: &ServiceRulesConfig) {
         "reject".into(),
     ];
     // A chain comes after those it leads to.
-    let chains = [
+    [
         ("refuse", String::new(), refuse),
         ("check", String::new(), check),
         ("services", String::new(), services),
@@ -291,10 +309,80 @@ fn fixed_chains(text: &mut String, config: &ServiceRulesConfig) {
             line("jump services"),
         ),
         ("nat_postrouting", base("nat", "postrouting", 95), leaving),
-    ];
-    let _ = writeln!(text, "table inet {} {{", config.table);
-    for (name, base, rules) in chains {
-        let _ = writeln!(text, "chain {name} {{\n{base}\n{}\n}}", rules.join("\n"));
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(rule: &str, ip: &str) -> Table {
+        let mut table = Table::default();
+        table.chain("all4/shop/web/tcp/80".into(), vec![rule.into()]);
+        let verdict = Some("goto all4/shop/web/tcp/80".to_string());
+        table.element("services4", format!("{ip} . tcp . 80"), verdict);
+        table.clients("to4/shop/web/tcp/80/198.51.100.1/80".into(), true);
+        table
     }
-    text.push_str("}\n");
+
+    #[test]
+    fn a_step_names_only_what_is_different() {
+        let old = table("a", "192.0.2.1");
+        assert_eq!(old.after(&old, "t"), "");
+        assert_eq!(
+            table("b", "192.0.2.2").after(&old, "t"),
+            "delete element inet t services4 { 192.0.2.1 . tcp . 80 }\n\
+             flush chain inet t all4/shop/web/tcp/80\n\
+             add rule inet t all4/shop/web/tcp/80 b\n\
+             add element inet t services4 { 192.0.2.2 . tcp . 80 : goto all4/shop/web/tcp/80 }\n"
+        );
+        let none = Table::default();
+        assert_eq!(
+            none.after(&old, "t"),
+            "delete element inet t services4 { 192.0.2.1 . tcp . 80 }\n\
+             flush chain inet t all4/shop/web/tcp/80\n\
+             delete set inet t to4/shop/web/tcp/80/198.51.100.1/80\n"
+        );
+        assert_eq!(none.left_over(&old).len(), 1);
+        assert!(old.left_over(&none).is_empty());
+    }
+
+    #[test]
+    fn clients_come_back_where_their_endpoint_still_is() {
+        let client = |set: &str, expires| Client {
+            set: set.into(),
+            ip: "203.0.113.9".parse().unwrap(),
+            timeout: 100,
+            expires,
+        };
+        let own = "to4/shop/web/tcp/80/198.51.100.1/80";
+        let clients = [client(own, 40), client("to4/gone", 40), client(own, 0)];
+        let text = table("a", "192.0.2.1").whole(&ServiceRulesConfig::new("n"), &clients);
+        let lines: Vec<&str> = text.lines().filter(|l| l.contains("203.0.113.9")).collect();
+        let time = "203.0.113.9 timeout 100s expires 40s";
+        assert_eq!(
+            lines,
+            [format!("add element inet cave_services {own} {{ {time} }}")]
+        );
+    }
+
+    #[test]
+    fn a_listing_without_a_rule_is_noticed() {
+        let config = ServiceRulesConfig::new("n");
+        let mut listing = String::new();
+        for (name, base, rules) in fixed_chains(&config) {
+            let _ = writeln!(listing, "table inet t {{\n\tchain {name} {{\n\t\t{base}");
+            for rule in rules {
+                let _ = writeln!(listing, "\t\t{rule}");
+            }
+            listing.push_str("\t}\n}\n");
+        }
+        let listing = listing.replace("\n\t\t\n", "\n");
+        assert!(has_fixed_rules(&listing, &config));
+        assert!(!has_fixed_rules(
+            &listing.replacen("\t\tjump services\n", "", 1),
+            &config
+        ));
+        assert!(!has_fixed_rules("", &config));
+    }
 }
