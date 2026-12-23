@@ -16,6 +16,8 @@ the node.
   6.18.
 - The programs `ip` and `bridge` (package `iproute2`) and `nft` (package
   `nftables`). With CNI plugins only `ip` is needed, and what the plugins need.
+- Tested with `nft` 1.0.9. An earlier form of the rules was loaded with 0.9.8,
+  1.0.2, 1.0.6, 1.1.3 and 1.1.7 as well.
 - `conntrack` (package `conntrack`) is optional. Without it, a client that goes
   on sending datagrams to a mapped UDP port is not led to a pod that takes the
   place of another; `warnings` says so.
@@ -60,8 +62,9 @@ network.detach(&container_id).await?;
   `retain` does the same later on. When one pod cannot be removed, it goes on
   with the others and answers with the first error.
 - `repair` brings back the bridge, the settings of the kernel and the rules,
-  for example after `nft flush ruleset`. If somebody deleted the bridge itself,
-  call `attach` again for each pod afterwards.
+  for example after `nft flush ruleset`, and connects the pods again when
+  somebody has deleted the bridge. A pod that has lost its own interface is
+  named by `warnings`; `attach` gives it a new one.
 - `warnings` says in plain sentences what an operator should know.
 - `NetState::connect(network)` of `cave-net` makes `GET /api/net/pods` list the
   pods; until then it answers 503.
@@ -91,12 +94,14 @@ come to need them:
 
 The file is written before a pod hears of its address, so a restart gives
 nobody's address away. An address is free only when `detach` is finished, and
-an address that was just freed is not the next one to be used again. When the
-range is used up, `attach` says so. The range can be changed when no pod is
-left that has an address of the old one. While pods run, a new range is taken
-only when it has all their addresses and the same first one, which is their
-gateway. If the file is damaged, `open` refuses to go on and leaves it as it
-is. One process at a time can have the folder.
+an address that was just freed is mostly not the next one to be used again.
+When the range is used up, `attach` says so. The range can be changed when no
+pod is left that has an address of the old one. While pods run, a new range is
+taken only when it has all their addresses and the same first one, which is
+their gateway. If the file is damaged, `open` refuses to go on and leaves it as
+it is. One process at a time can have the folder, and the bridge belongs to one
+folder: a second program with another folder is refused. When a folder is gone
+for good, the error says how to take its bridge away.
 
 ### Between pods
 
@@ -115,6 +120,9 @@ A mapped port works from outside, from the node, from other pods and from the
 pod itself. From outside, the pod sees the true address of the client; a pod of
 the same node appears as the gateway. A mapped port goes before a program on the
 node that listens on the same port.
+
+A port that is not mapped is not closed to the outside: a machine that has a
+route to the pod range by way of this node reaches every port of a pod.
 
 ### Next to a firewall
 
@@ -146,15 +154,21 @@ the [CNI](https://github.com/containernetworking/cni) plugins it names, in
   and none is usable, `open` fails; it does not fall back to the bridge.
 - The folder is read once, in `open`. After a change, restart the program. When
   plugins have come since the last start, the bridge and its rules go.
-- Pods that run on the bridge then stay there until they are detached. If the
-  plugins would give out the pod range of the node, no new pod is attached until
-  the last of those is gone: `attach` says which they are.
+- Pods that run on the bridge then stay there until they are detached. While
+  there are some, `attach` refuses a pod to which the plugins give an address of
+  the pod range of the node, and says which pods hold it.
 - A plugin that takes longer than `program_timeout` is ended with everything it
   has started.
 - A pod stays with what it was attached by. The plugins get the configuration
   of the time of `attach` when the pod goes, also when the file has changed.
 - Versions 0.1.0 to 1.1.0 of the protocol. Plugins that ask for them get
   `portMappings` and `ipRanges` (the pod range of the node).
+- When the ports of a pod change, the plugins attach it anew, and it may get
+  another address. `warnings` names pods that ask for ports of the node when no
+  plugin takes `portMappings`.
+- Plugins that do not answer hold up `open` for one `program_timeout`, not for
+  one for each pod. The pods they did not take down stay in the list as
+  detaching; `retain` and `detach` try them again.
 - `CHECK`, `STATUS` and `GC` are not called, and there is one network for each
   pod.
 
@@ -178,6 +192,8 @@ before it cleans up.
 
 ## What does not work yet
 
+- **More than 1023 pods.** A bridge of Linux has no more ports; `attach` then
+  fails with what `ip` says (`Exchange full`).
 - **Several nodes.** A pod reaches pods of its own node only. The way to the
   ranges of other nodes (routes or a tunnel) is missing.
 - **Network policies.** Nothing is filtered between pods.

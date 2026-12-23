@@ -146,6 +146,8 @@ async fn a_program_of_an_earlier_run_is_ended(node: &Node) {
     let mut hanging = Command::new("sleep")
         .arg("300")
         .stdin(Stdio::from(script))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
     let mut config = node::config(&node.data_dir());
