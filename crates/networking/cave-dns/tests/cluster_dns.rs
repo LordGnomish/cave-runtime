@@ -250,7 +250,8 @@ async fn check_changes(client: &kube::Client, dns: &Dns) {
     delete::<Service>(client, "shop", "new").await;
     dns.answers_within(SECOND, name, A, &["NXDomain"]).await;
     let gone = dns.answers("77.2.0.192.in-addr.arpa.", PTR).await;
-    assert_eq!(gone, ["NXDomain"]);
+    // Now it could be an address outside, and nobody is there to ask.
+    assert_eq!(gone, ["ServFail"]);
 
     let spec = json!({ "clusterIP": "None", "ports": [{ "name": "x", "port": 1 }] });
     put_service(client, "shop", "moving", spec).await;
@@ -445,13 +446,13 @@ async fn a_cut_answer_is_asked_for_again_over_tcp() {
     let (dns, outside, _api) = with_outside(|_| {}).await;
     // The client can take only a part and hears so.
     let answer = dns.ask("big.example.com.", A).await;
-    assert!(answer.truncated);
+    assert!(answer.truncation);
     assert_eq!(
         outside.seen(),
         ["udp big.example.com.", "tcp big.example.com."]
     );
     let answer = ask_tcp(dns.address, "big.example.com.", A).await;
-    assert!(!answer.truncated);
+    assert!(!answer.truncation);
     assert_eq!(answer.answers.len(), 200);
     assert_eq!(outside.seen().len(), 2, "the whole answer is known");
 }
@@ -577,7 +578,7 @@ async fn an_answer_has_the_size_the_client_can_take() {
         let bytes = bytes.unwrap();
         assert!(bytes.len() <= limit, "{} of {limit}", bytes.len());
         let answer = Message::from_vec(&bytes).unwrap();
-        assert!(answer.truncated);
+        assert!(answer.truncation);
         // As many as fit, for clients that do not ask again.
         assert!(
             answer.answers.len() * 16 > limit - 100,
@@ -587,7 +588,7 @@ async fn an_answer_has_the_size_the_client_can_take() {
         assert_eq!(answer.edns.is_some(), question.edns.is_some());
     }
     let answer = ask_tcp(dns.address, name, A).await;
-    assert!(!answer.truncated);
+    assert!(!answer.truncation);
     assert_eq!(answer.answers.len(), 200);
     // Not always the same address first.
     let mut first = std::collections::HashSet::new();
@@ -685,7 +686,11 @@ async fn broken_messages() {
     future.edns.as_mut().unwrap().set_version(1);
     let answer = send(dns.address, &future.to_vec().unwrap(), SECOND).await;
     let answer = Message::from_vec(&answer.unwrap()).unwrap();
-    assert_eq!(answer.response_code, ResponseCode::BADVERS);
+    // 16; the library calls it by its other name.
+    assert_eq!(
+        u16::from(answer.response_code),
+        u16::from(ResponseCode::BADVERS)
+    );
     assert_eq!(answer.op_code, OpCode::Query);
     assert_eq!(answer.edns.unwrap().version(), 0);
 

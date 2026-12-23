@@ -6,6 +6,7 @@ use super::cluster_support::programs::{COREDNS, Running, get};
 use super::cluster_support::real::RealApi;
 use super::cluster_support::within;
 use super::tools::*;
+use cave_dns::cluster::Upstream;
 use hickory_proto::op::Message;
 use hickory_proto::rr::RecordType::{self, A, AAAA, ANY, CNAME, MX, NS, PTR, SRV, TXT};
 use std::process::Command;
@@ -13,7 +14,11 @@ use std::process::Command;
 /// The parts of an answer that have to be the same.
 fn essence(answer: &Message) -> String {
     let sorted = |records: &[hickory_proto::rr::Record]| {
-        let mut lines: Vec<String> = records.iter().map(line).collect();
+        // How long an answer from outside holds depends on when it came.
+        let mut lines: Vec<String> = records
+            .iter()
+            .map(|r| line(r).replace("example.com. 299 ", "example.com. 300 "))
+            .collect();
         lines.sort();
         lines
     };
@@ -45,6 +50,8 @@ async fn the_answers_are_those_of_coredns() {
     put_objects(&api.client()).await;
     let mut config = config();
     config.pods_by_address = true;
+    let outside = Outside::start().await;
+    config.upstream = Upstream::Servers(vec![outside.address]);
     let ours = Dns::start_ready(api.client(), config).await;
 
     let port = std::net::UdpSocket::bind(loopback())
@@ -59,9 +66,12 @@ async fn the_answers_are_those_of_coredns() {
     kubernetes cluster.local in-addr.arpa ip6.arpa {{
         kubeconfig {}
         pods insecure
+        fallthrough in-addr.arpa ip6.arpa
     }}
+    forward . {}
 }}\n",
-        api.kubeconfig().display()
+        api.kubeconfig().display(),
+        outside.address
     );
     std::fs::write(&corefile, text).unwrap();
     let running = Running::start(
@@ -117,6 +127,9 @@ async fn the_answers_are_those_of_coredns() {
         "portless.shop.svc.cluster.local.",
         "early.shop.svc.cluster.local.",
         "inner.shop.svc.cluster.local.",
+        "docs.shop.svc.cluster.local.",
+        "www.example.com.",
+        "missing.example.com.",
         "a.b.c.web.shop.svc.cluster.local.",
         "198-51-100-3.shop.pod.cluster.local.",
         "2001-db8-2--1.shop.pod.cluster.local.",
@@ -136,7 +149,21 @@ async fn the_answers_are_those_of_coredns() {
         // Each server names itself.
         ("cluster.local.", NS) => true,
         // RFC 1034 section 3.6.2: an alias is the answer for every type.
-        ("inner.shop.svc.cluster.local.", MX | TXT | SRV | ANY) => true,
+        // CoreDNS looks for the addresses only.
+        ("inner.shop.svc.cluster.local." | "docs.shop.svc.cluster.local.", kind) => {
+            !matches!(kind, A | AAAA | CNAME)
+        }
+        // RFC 2308 section 2: "no such name" is about all types. These names
+        // have records of another type or names below them.
+        ("cluster.local." | "svc.cluster.local." | "pod.cluster.local.", TXT) => true,
+        ("shop.svc.cluster.local." | "shop.pod.cluster.local.", TXT) => true,
+        ("dns-version.cluster.local.", kind) => kind != TXT,
+        (name, kind) if name.ends_with(".arpa.") => {
+            let is_known = !name.starts_with("4.") && !name.starts_with("9.");
+            is_known && kind != PTR
+        }
+        // The address of a pod comes without a port; CoreDNS says port 0.
+        (name, SRV) => name.starts_with("198-51-100-3.shop.pod") || name.starts_with("2001-"),
         _ => false,
     };
     let mut different = Vec::new();

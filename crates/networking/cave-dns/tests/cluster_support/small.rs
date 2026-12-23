@@ -259,19 +259,20 @@ fn changes(shared: &Shared, scope: &Scope, from: u64) -> (String, u64) {
 
 fn watch_from(shared: Arc<Shared>, scope: Scope, from: u64) -> Response {
     let start = (shared.version.subscribe(), shared, scope, from);
-    let stream = futures::stream::unfold(start, |(mut version, shared, scope, mut from)| async {
-        loop {
-            // A change is in the list before its number is told, so none is
-            // missed between the look into the list and the wait.
-            version.mark_unchanged();
-            let (text, last) = changes(&shared, &scope, from);
-            from = last;
-            if !text.is_empty() {
-                let next = (version, shared, scope, from);
-                return Some((Ok::<_, std::io::Error>(text), next));
+    let stream =
+        futures::stream::unfold(start, |(mut version, shared, scope, mut from)| async move {
+            loop {
+                // A change is in the list before its number is told, so none is
+                // missed between the look into the list and the wait.
+                version.mark_unchanged();
+                let (text, last) = changes(&shared, &scope, from);
+                from = last;
+                if !text.is_empty() {
+                    let next = (version, shared, scope, from);
+                    return Some((Ok::<_, std::io::Error>(text), next));
+                }
+                version.changed().await.ok()?;
             }
-            version.changed().await.ok()?;
-        }
-    });
+        });
     Response::new(Body::from_stream(stream))
 }

@@ -9,7 +9,7 @@ use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode}
 use hickory_proto::rr::rdata::{A, SOA};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use serde_json::json;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -147,16 +147,15 @@ pub async fn ask(server: SocketAddr, name: &str, kind: RecordType) -> Message {
     answer
 }
 
-/// Sends a datagram; the answer is empty when none comes.
+/// Sends a datagram; nothing when no answer comes.
 pub async fn send(server: SocketAddr, bytes: &[u8], wait: Duration) -> Option<Vec<u8>> {
     let socket = UdpSocket::bind(loopback()).await.unwrap();
     socket.connect(server).await.unwrap();
     socket.send(bytes).await.unwrap();
     let mut buffer = vec![0; 65535];
-    let size = tokio::time::timeout(wait, socket.recv(&mut buffer))
-        .await
-        .ok()?
-        .unwrap();
+    // An error says that nobody listens there.
+    let received = tokio::time::timeout(wait, socket.recv(&mut buffer)).await;
+    let size = received.ok()?.ok()?;
     buffer.truncate(size);
     Some(buffer)
 }
@@ -223,9 +222,14 @@ pub struct Outside {
 
 impl Outside {
     pub async fn start() -> Self {
-        let udp = UdpSocket::bind(loopback()).await.unwrap();
+        let (udp, tcp) = loop {
+            let udp = UdpSocket::bind(loopback()).await.unwrap();
+            // The port can be taken for TCP.
+            if let Ok(tcp) = TcpListener::bind(udp.local_addr().unwrap()).await {
+                break (udp, tcp);
+            }
+        };
         let address = udp.local_addr().unwrap();
-        let tcp = TcpListener::bind(address).await.unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let tasks = vec![
             tokio::spawn(Self::udp(udp, Arc::clone(&seen))),
@@ -403,8 +407,4 @@ pub async fn put_objects(client: &kube::Client) {
         let spec = json!({ "type": "ExternalName", "externalName": target });
         put_service(client, "shop", name, spec).await;
     }
-}
-
-pub fn address(text: &str) -> IpAddr {
-    text.parse().unwrap()
 }
