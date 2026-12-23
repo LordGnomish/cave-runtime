@@ -276,6 +276,34 @@ async fn who_cannot_renew_stops_writing_before_the_lease_is_free() {
 }
 
 #[tokio::test]
+async fn a_renewal_that_met_a_conflict_gives_no_more_time() {
+    let server = FakeServer::start().await;
+    let a = leader(server.client(), "a");
+    let stop = CancellationToken::new();
+    let gate = a.acquire(&stop).await.expect("a leads");
+
+    // Once is no loss: the next renewal finds the newest version.
+    let left = std::sync::atomic::AtomicU32::new(1);
+    server.fail_when(move |r| {
+        use std::sync::atomic::Ordering::SeqCst;
+        let one = r.method == "PUT"
+            && r.path.contains("/leases")
+            && left
+                .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+        one.then_some(409)
+    });
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(gate.may_write());
+
+    // Always: the lease still names this program, but it runs out.
+    server.fail_when(|r| (r.method == "PUT" && r.path.contains("/leases")).then_some(409));
+    tokio::time::timeout(Duration::from_secs(3), gate.lost())
+        .await
+        .expect("it stops before others may take the lease");
+}
+
+#[tokio::test]
 async fn a_server_that_asks_to_wait_is_asked_again() {
     let server = FakeServer::start().await;
     let left = Arc::new(Mutex::new(2));
