@@ -97,6 +97,10 @@ pub trait Cluster: Send + Sync {
 const FRESH: Duration = Duration::from_secs(5);
 /// Objects nobody asked for in this time are forgotten.
 const FORGOTTEN: Duration = Duration::from_secs(3600);
+/// How long a pod waits for an object that may be known already, and how
+/// long nobody asks again after nobody answered.
+const SHORT_PATIENCE: Duration = Duration::from_secs(5);
+const SILENCE: Duration = Duration::from_secs(10);
 /// How long the kubelet waits for one answer.
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -112,6 +116,8 @@ pub struct ApiCluster {
     client: Client,
     recorder: Recorder,
     known: Mutex<HashMap<String, Known>>,
+    /// When somebody waited for an answer in vain.
+    silent_since: Mutex<Option<Instant>>,
 }
 
 fn failed(e: impl std::fmt::Display) -> String {
@@ -140,6 +146,7 @@ impl ApiCluster {
             recorder: Recorder::new(client.clone(), reporter),
             client,
             known: Mutex::default(),
+            silent_since: Mutex::default(),
         })
     }
 
@@ -160,7 +167,24 @@ impl ApiCluster {
                 }
             }
         }
-        match in_time(ask).await {
+        let is_silent = {
+            let since = *self.silent_since.lock().await;
+            since.is_some_and(|since| since.elapsed() < SILENCE)
+        };
+        let answer = match is_silent {
+            true => Err("the apiserver does not answer".to_string()),
+            false => match tokio::time::timeout(SHORT_PATIENCE, ask).await {
+                Ok(answer) => {
+                    *self.silent_since.lock().await = None;
+                    Ok(answer)
+                }
+                Err(_) => {
+                    *self.silent_since.lock().await = Some(Instant::now());
+                    Err("the apiserver does not answer".to_string())
+                }
+            },
+        };
+        match answer {
             Ok(Ok(object)) => {
                 let now = Instant::now();
                 let known = Known {

@@ -299,11 +299,17 @@ impl NodeObject {
                 .as_ref()
                 .is_none_or(|(last, at)| untimed(last) != untimed(&status) || now - *at >= REPORT);
             let mut done = Ok(());
-            if !is_registered {
+            // Somebody may have deleted it since.
+            if is_registered && !is_due {
+                let there = in_time(self.nodes().get_metadata_opt(self.name())).await;
+                is_registered = !matches!(there, Ok(Ok(None)));
+            }
+            let was_gone = !is_registered;
+            if was_gone {
                 done = self.register().await;
                 is_registered = done.is_ok();
             }
-            if is_registered && is_due {
+            if is_registered && (is_due || was_gone) {
                 done = self.report(&status).await;
                 match &done {
                     Ok(()) => last = Some((status, now)),

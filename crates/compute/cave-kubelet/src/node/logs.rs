@@ -60,6 +60,8 @@ struct Text<'a> {
     /// Lines that are left out before the tail begins.
     skip: u64,
     left: Option<u64>,
+    /// The limit is reached.
+    is_full: bool,
     /// Whether the next entry of an output begins a line.
     begins: [bool; 2],
     skipping: [bool; 2],
@@ -68,6 +70,9 @@ struct Text<'a> {
 impl Text<'_> {
     /// The text of one entry. `None` when nothing more is wanted.
     fn of(&mut self, line: &[u8]) -> Option<Vec<u8>> {
+        if self.is_full {
+            return None;
+        }
         // One that cannot be read is left out.
         let Ok(entry) = parse_line(&String::from_utf8_lossy(line)) else {
             return Some(vec![]);
@@ -97,11 +102,7 @@ impl Text<'_> {
         if let Some(left) = &mut self.left {
             text.truncate(usize::try_from(*left).unwrap_or(usize::MAX));
             *left -= text.len() as u64;
-            if *left == 0 {
-                self.left = None;
-                self.skip = u64::MAX;
-                return Some(text).filter(|text| !text.is_empty());
-            }
+            self.is_full = *left == 0;
         }
         Some(text)
     }
@@ -172,13 +173,13 @@ pub fn read(
         wanted,
         skip,
         left: wanted.limit_bytes,
+        is_full: false,
         begins: [true, true],
         skipping: [false, false],
     };
     if wanted.limit_bytes == Some(0) {
         return Ok(());
     }
-    let has_limit = wanted.limit_bytes.is_some();
     let Some(last) = files.pop() else {
         return Ok(());
     };
@@ -186,7 +187,7 @@ pub fn read(
     for mut file in files {
         file.seek(SeekFrom::Start(0))?;
         let mut reader = Lines::new(file);
-        if !reader.drain(&mut text, sink)? || (has_limit && text.left.is_none()) {
+        if !reader.drain(&mut text, sink)? || text.is_full {
             return Ok(());
         }
     }
@@ -196,7 +197,7 @@ pub fn read(
     loop {
         // In this order: nothing is written after the end.
         let over = !wanted.follow || is_over();
-        if !reader.drain(&mut text, sink)? || (has_limit && text.left.is_none()) {
+        if !reader.drain(&mut text, sink)? || text.is_full {
             return Ok(());
         }
         let meta = reader.0.get_ref().metadata()?;
