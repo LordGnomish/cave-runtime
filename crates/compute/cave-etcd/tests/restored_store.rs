@@ -120,3 +120,22 @@ fn a_snapshot_has_every_key() {
     let restored: Vec<&str> = restored.iter().map(|(key, ..)| key.as_str()).collect();
     assert_eq!(restored, keys);
 }
+
+/// Somebody writes while the snapshot is made. It has what there was at its
+/// revision and nothing else: here every revision after the first one is a key.
+#[test]
+fn a_snapshot_is_of_one_moment() {
+    let store = KvStore::new();
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            for n in 0..20_000 {
+                put(&store, &format!("{n:05}"), "x");
+            }
+        });
+        while !writer.is_finished() {
+            let (restored, header) = restore_into_store(&save_from_store(&store, 0)).unwrap();
+            let keys = everything(&restored, None).unwrap().len() as u64;
+            assert_eq!(keys + 1, header.revision);
+        }
+    });
+}

@@ -540,6 +540,10 @@ mod tests {
         record(PUT, revision, key, value)
     }
 
+    fn mark_at(revision: u64) -> Record<'static> {
+        record(MARK, revision, "", "")
+    }
+
     fn log(records: &[Record]) -> Vec<u8> {
         records.iter().flat_map(Record::encode).collect()
     }
@@ -565,29 +569,49 @@ mod tests {
 
     /// The lengths in a record have to fit each other.
     #[test]
-    fn what_is_no_record_ends_the_log() {
-        let good = put(1, "a", "v1").encode();
-        for length in [0, 1, 16, 18, 21, 22, u32::MAX] {
+    fn what_is_no_record_is_left_out() {
+        let good = put(1, "a", "v1");
+        for length in [0, 1, 16, 18, 19, u32::MAX] {
             let mut bad = put(2, "b", "v2").encode();
             bad[..4].copy_from_slice(&length.to_le_bytes());
             bad.extend([0; 40]);
-            let bytes = [good.clone(), bad].concat();
-            assert_eq!(records_in(&bytes).1, good.len(), "{length}");
+            let bytes = [good.encode(), bad].concat();
+            assert_eq!(records_in(&bytes).0, [good], "{length}");
         }
+    }
+
+    /// The records of a program from before there were marks, as it writes them.
+    fn older(records: &[Record]) -> Vec<u8> {
+        let mut log = Vec::new();
+        for record in records {
+            let (key, value) = (record.key, record.value);
+            let length = |bytes: &[u8]| (bytes.len() as u32).to_le_bytes();
+            log.extend((17 + (key.len() + value.len()) as u32).to_le_bytes());
+            log.push(record.op);
+            log.extend(record.revision.to_le_bytes());
+            log.extend([length(key), length(value)].concat());
+            log.extend([key, value].concat());
+        }
+        log
     }
 
     /// The store that a start finds, with a snapshot that `saved` was in and a
     /// log.
-    async fn found(saved: Option<&[Record<'_>]>, records: &[Record<'_>]) -> Vec<String> {
+    async fn found(saved: Option<&[Record<'_>]>, log: Vec<u8>) -> Vec<String> {
         let folder = tempfile::TempDir::new().unwrap();
         let files = Files::of(folder.path());
         std::fs::create_dir(&files.folder).unwrap();
         if let Some(saved) = saved {
             let store = KvStore::new();
-            repeat(&store, saved);
+            for record in saved {
+                match record.op {
+                    PUT => store.restore_put(record.key, record.value, record.revision),
+                    _ => store.continue_after(record.revision),
+                }
+            }
             std::fs::write(files.snapshot(), save_from_store(&store, 0)).unwrap();
         }
-        std::fs::write(files.log(), log(records)).unwrap();
+        std::fs::write(files.log(), log).unwrap();
         let (store, _) = restore(folder.path()).await.unwrap();
         let all = cave_etcd::models::RangeRequest {
             key: "\0".into(),
@@ -611,61 +635,132 @@ mod tests {
     /// says about it: `b` is gone.
     #[tokio::test]
     async fn what_stands_before_the_mark_is_not_repeated() {
-        let saved = [put(2, "a", "v2"), record(MARK, 4, "", "")];
-        let records = [
+        let saved = [put(2, "a", "v2"), mark_at(4)];
+        let log = log(&[
             put(2, "a", "v2"),
             put(3, "b", "v3"),
-            record(MARK, 4, "", ""),
+            mark_at(4),
             put(5, "c", "v5"),
-        ];
+        ]);
         let expected = ["a=v2 at 2", "c=v5 at 5", "then 6"];
-        assert_eq!(found(Some(&saved), &records).await, expected);
+        assert_eq!(found(Some(&saved), log).await, expected);
     }
 
-    /// A snapshot takes a while, and the store changes meanwhile. It can have
-    /// what stands behind its mark, or not, whatever revision it says it has.
+    /// Between the mark and the snapshot more can happen. The snapshot has it,
+    /// and says so with its revision.
     #[tokio::test]
-    async fn what_stands_behind_the_mark_is_repeated_where_it_is_missing() {
-        let saved = [put(5, "a", "v5"), put(2, "b", "v2"), put(9, "z", "v9")];
-        let records = [
-            record(MARK, 4, "", ""),
-            put(5, "a", "v5"),
+    async fn what_the_snapshot_does_not_have_is_repeated() {
+        let saved = [put(2, "a", "v2"), put(3, "b", "v3"), mark_at(5)];
+        let log = log(&[
+            mark_at(3),
+            put(4, "gone", "v4"),
+            record(DELETE, 5, "gone", ""),
             put(6, "a", "v6"),
             record(DELETE, 7, "b", ""),
             put(8, "c", "v8"),
-            put(9, "z", "v9"),
-        ];
-        let expected = ["a=v6 at 6", "c=v8 at 8", "z=v9 at 9", "then 10"];
-        assert_eq!(found(Some(&saved), &records).await, expected);
+        ]);
+        let expected = ["a=v6 at 6", "c=v8 at 8", "then 9"];
+        assert_eq!(found(Some(&saved), log).await, expected);
     }
 
     /// The mark stands there before its snapshot is written, and that can fail.
     #[tokio::test]
     async fn a_mark_without_its_snapshot_does_not_count() {
         let saved = [put(2, "a", "v2")];
-        let records = [
-            record(MARK, 2, "", ""),
-            put(3, "a", "v3"),
-            record(MARK, 3, "", ""),
-            put(4, "b", "v4"),
-        ];
+        let log = log(&[mark_at(2), put(3, "a", "v3"), mark_at(3), put(4, "b", "v4")]);
         let expected = ["a=v3 at 3", "b=v4 at 4", "then 5"];
-        assert_eq!(found(Some(&saved), &records).await, expected);
+        assert_eq!(found(Some(&saved), log).await, expected);
+    }
+
+    /// In a copy that was made while the cluster ran the snapshot can be newer
+    /// than all of the log: `b` was deleted in between.
+    #[tokio::test]
+    async fn a_log_that_ends_before_the_snapshot_adds_nothing() {
+        let saved = [put(2, "a", "v2"), mark_at(9)];
+        let log = log(&[mark_at(1), put(2, "a", "v2"), put(3, "b", "v3")]);
+        let expected = ["a=v2 at 2", "then 10"];
+        assert_eq!(found(Some(&saved), log).await, expected);
     }
 
     /// A program from before there were marks began to count anew at every
     /// start: 3 comes after 11.
     #[tokio::test]
     async fn without_a_mark_the_order_of_the_log_counts() {
-        let records = [
+        let log = older(&[
             put(10, "a", "first"),
             put(11, "b", "first"),
             put(3, "a", "last"),
             record(DELETE, 4, "b", ""),
-        ];
+        ]);
         let expected = ["a=last at 14", "then 16"];
-        assert_eq!(found(None, &records).await, expected);
+        assert_eq!(found(None, log.clone()).await, expected);
         let saved = [put(2, "a", "first"), put(3, "b", "first")];
-        assert_eq!(found(Some(&saved), &records).await, expected);
+        assert_eq!(found(Some(&saved), log).await, expected);
+    }
+
+    /// Somebody goes back to such a program, and forward again. What that one
+    /// has written came last, whatever its numbers say.
+    #[tokio::test]
+    async fn what_an_older_program_has_written_in_between_counts() {
+        let [a, b, c] = [(2, "a"), (3, "b"), (4, "c")].map(|(n, key)| put(n, key, "first"));
+        let first = log(&[mark_at(1), a, b, c, mark_at(4)]);
+        let then = older(&[put(4, "a", "last"), record(DELETE, 5, "b", "")]);
+        let log = [first, then].concat();
+        let expected = ["a=last at 9", "c=first at 8", "then 11"];
+        // It ended before its first snapshot.
+        assert_eq!(found(Some(&[a, b, c]), log.clone()).await, expected);
+        // Its snapshot has numbers of its own.
+        let last = [put(1, "c", "first"), put(4, "a", "last")];
+        assert_eq!(found(Some(&last), log.clone()).await, expected);
+        assert_eq!(found(None, log).await, expected);
+    }
+
+    /// The snapshot is one from a backup, older than every mark.
+    #[tokio::test]
+    async fn an_older_snapshot_gets_everything_from_the_log() {
+        let saved = [put(2, "a", "first"), put(3, "b", "first")];
+        let before = older(&[put(2, "a", "second"), put(3, "c", "second")]);
+        let log = [before, log(&[mark_at(7), put(8, "c", "last")])].concat();
+        let expected = ["a=second at 9", "b=first at 3", "c=last at 11", "then 12"];
+        assert_eq!(found(Some(&saved), log).await, expected);
+    }
+
+    /// A record that cannot be read is no reason to give up those behind it.
+    #[tokio::test]
+    async fn what_stands_behind_a_damaged_record_is_repeated() {
+        let mut damaged = put(3, "b", "v3").encode();
+        damaged[4 + 9] = 200;
+        let zeros = vec![0; 8];
+        let (first, last) = (put(2, "a", "v2"), put(4, "c", "v4"));
+        let log = [first.encode(), damaged, zeros, last.encode()].concat();
+        let expected = ["a=v2 at 5", "c=v4 at 6", "then 7"];
+        assert_eq!(found(None, log).await, expected);
+    }
+
+    /// One program ends while the next one starts. What the first one has
+    /// written meanwhile is not in the store of the second one.
+    #[tokio::test]
+    async fn a_log_that_somebody_else_writes_is_left_alone() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let log = Files::of(folder.path()).log();
+        let (store, found) = restore(folder.path()).await.unwrap();
+        let first = EtcdLog::open(folder.path(), store.clone(), found).await;
+        let first = first.unwrap();
+        let (second, found) = restore(folder.path()).await.unwrap();
+        store.put(&cave_etcd::models::PutRequest {
+            key: "k".into(),
+            value: "x".into(),
+            lease: None,
+            prev_kv: false,
+        });
+        first.is_kept().await.unwrap();
+        let written = std::fs::read(&log).unwrap();
+        let error = EtcdLog::open(folder.path(), second, found).await;
+        let error = format!("{:#}", error.unwrap_err());
+        assert!(error.contains("start this one again"), "{error}");
+        assert_eq!(std::fs::read(&log).unwrap(), written);
+        let (third, found) = restore(folder.path()).await.unwrap();
+        assert_eq!(third.revision_of(b"k"), Some(store.current_revision()));
+        EtcdLog::open(folder.path(), third, found).await.unwrap();
     }
 }

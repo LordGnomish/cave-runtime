@@ -145,11 +145,17 @@ fn several_keys_in_one_request() {
             etcd.put(key, &run.to_string()).await;
         }
         etcd.delete("many/", "many0").await;
-        // A key that is no base-64 is the same text for every version of the API.
-        let put = |key: &str| json!({"Put": {"key": key, "value": b64("x"), "prev_kv": false}});
-        let both = json!({"compare": [], "success": [put("one!"), put("two!")], "failure": []});
+        let put = |key| json!({"Put": {"key": b64(key), "value": b64("x"), "prev_kv": false}});
+        let both = json!({"compare": [], "success": [put("one"), put("two")], "failure": []});
         etcd.ask("kv/txn", both).await;
     });
+}
+
+/// It takes a revision all the same, and the answer says so. The next change
+/// does not get this one again.
+#[test]
+fn a_request_that_finds_no_key() {
+    after_a_restart_it_is_as_before(async |etcd, _| etcd.delete("nobody", "").await);
 }
 
 #[test]
@@ -297,6 +303,19 @@ fn a_cluster_from_before_has_the_last_value_of_every_key() {
             }
         });
     }
+}
+
+/// It is one log, over all programs that have written to it. One from before
+/// that cannot read the snapshot has every change in it, too.
+#[test]
+fn the_log_of_a_cluster_from_before_goes_on() {
+    let folder = a_cluster_from_before();
+    let log = folder.path().join("etcd/wal.log");
+    let before = fs::read(&log).unwrap();
+    let (folder, ()) = run(folder, async |etcd| etcd.put("k", "newer").await);
+    assert!(fs::read(&log).unwrap().starts_with(&before));
+    let files = fs::read_dir(folder.path().join("etcd")).unwrap();
+    assert_eq!(files.count(), 2);
 }
 
 /// Without the snapshot, whatever happened to it, every change comes from the
