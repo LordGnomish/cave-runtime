@@ -14,15 +14,18 @@
 //!
 //! Honest deferrals:
 //!   - No JWE-JSON-Serialization (RFC 7516 §7.2) — compact only.
-//!   - No `zip` (deflate) compression — wire plaintext as-is.
+//!   - No `zip` (deflate) compression, no `apu` and `apv`, no critical
+//!     header parameters: a header with one of them is refused.
 //!   - No multi-recipient — single `recipient` per token.
 
 pub mod content_encryption;
+pub mod decrypt;
 pub mod header;
 pub mod key_agreement;
 pub mod serialize;
 
 pub use content_encryption::{ContentEncAlg, ContentEncError};
+pub use decrypt::{DecryptError, DecryptionKey, decrypt_compact};
 pub use header::{JweHeader, KeyAgreementAlg};
 pub use key_agreement::{KeyAgreementError, WrappedKey};
 pub use serialize::{JweCompact, JweError, compact_decode, compact_encode};

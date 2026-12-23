@@ -490,7 +490,7 @@ local_files  = [
   "src/saml/canonicalization.rs",
   "src/saml/broker.rs",
 ]
-note         = "SAML 2.0 broker — AuthnRequest+Response parsers, EntityDescriptor metadata (SP+IdP), HTTP-Redirect/POST bindings, RSA-SHA256 sign+verify, SP-init + IdP-init flow state machines. Built-in exc-c14n canonicalization (rfc3741 subset) — caller-pluggable hook remains for strict-mode IdPs. (2026-05-13 c14n landed.)"
+note         = "SAML 2.0 broker — AuthnRequest+Response parsers, EntityDescriptor metadata (SP+IdP), HTTP-Redirect/POST bindings, RSA-SHA256 sign+verify, SP-init + IdP-init flow state machines. Signed responses are verified by `saml::web_sso` over the signed element with exclusive C14N 1.0; encrypted assertions, inclusive C14N and transforms other than enveloped-signature and exclusive C14N are refused."
 
 # ─── Skipped (16) — Java-stack analogs + Quarkus runtime + UI ──────────────
 
@@ -624,12 +624,12 @@ note         = "UMA 2.0 (User-Managed Access): resource_set CRUD, permission_tic
 [[mapped]]
 upstream_pkg = "RFC 8693 (OAuth Token Exchange) + keycloak:services/.../protocol/oidc/grants/TokenExchangeGrantType.java"
 local_files  = ["src/token_exchange/"]
-note         = "Token Exchange grant_type=urn:ietf:params:oauth:grant-type:token-exchange: subject_token + subject_token_type validation (JWT/SAML2/access_token/refresh_token), actor_token (delegation), audience switch via requested_token_type + audience, exchange policy gate (A4)."
+note         = "Token Exchange grant_type=urn:ietf:params:oauth:grant-type:token-exchange: subject and actor tokens go through the `SubjectTokenVerifier` that the caller names, and none is accepted without one, actor_token (delegation), audience switch via requested_token_type + audience, exchange policy gate (A4)."
 
 [[mapped]]
 upstream_pkg = "RFC 9449 (DPoP) + RFC 7638 (JWK Thumbprint)"
 local_files  = ["src/dpop/"]
-note         = "DPoP: proof JWT parse (typ=dpop+jwt, jwk in header, htm/htu/iat/jti claims), proof verify against access_token cnf jkt thumbprint, public-key thumbprint binding, jti replay guard with in-memory window (A4)."
+note         = "DPoP: proof JWT parse (typ=dpop+jwt, jwk in header, htm/htu/iat/jti claims), proof signature verified with the key in its header, and compared with the cnf jkt thumbprint of the access token, public-key thumbprint binding, jti replay guard with in-memory window (A4)."
 
 [[mapped]]
 upstream_pkg = "RFC 7516 (JWE) + RFC 7518 (JWA)"
@@ -660,7 +660,7 @@ note         = "Authentication flows admin REST: /admin/realms/{realm}/authentic
 [[mapped]]
 upstream_pkg = "keycloak:services/.../webauthn/ + webauthn4j@v0.24.0"
 local        = "src/webauthn/"
-note         = "Full WebAuthn L2 ceremony engine: cbor + cose + clientDataJSON + authenticatorData + attestation(none/packed/tpm/android-key) + registration + authentication + credential_store + resident_key (passkey)."
+note         = "Full WebAuthn L2 ceremony engine: cbor + cose + clientDataJSON + authenticatorData + attestation(none, packed with self attestation or with x5c under given trust anchors; the statements of tpm and android-key are parsed and refused) + registration + authentication + credential_store + resident_key (passkey)."
 
 [[files]]
 upstream = "webauthn4j:webauthn4j-core/src/main/java/com/webauthn4j/data/attestation/AttestationObjectConverter.java"

@@ -13,12 +13,10 @@
 //     pubArea:    bytes          // TPMT_PUBLIC structure
 //   }
 //
-// Full signing-cert chain validation against the TPM-vendor root list is a
-// real gap — webauthn4j keeps a hard-coded `TrustAnchorRepository`. cave-auth
-// exposes the parsed statement so an RP can plug its own anchor set; we
-// implement the *structural* checks (header magic, type, alg-match, attested
-// name hash equals pubArea hash) here. See parity manifest for the
-// remaining vendor-trust gap.
+// Not supported: the verification of this statement. The parts are parsed
+// and the header of certInfo can be checked, but the signature over certInfo,
+// the name of pubArea, extraData and the AIK certificate are not. The
+// registration ceremony refuses the format.
 
 use ciborium::value::Value;
 

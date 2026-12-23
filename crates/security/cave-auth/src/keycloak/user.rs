@@ -161,13 +161,18 @@ impl UserStore {
             .cloned()
     }
 
+    /// Whether `password` is the one of the user. The time this takes does
+    /// not depend on the passwords. An empty password is never right.
     pub async fn verify_password(&self, realm_id: &str, user_id: Uuid, password: &str) -> bool {
         self.passwords
             .read()
             .await
             .get(&(realm_id.to_string(), user_id))
-            .map(|p| p == password)
-            .unwrap_or(false)
+            .is_some_and(|stored| {
+                use sha2::{Digest, Sha256};
+                let digest = |text: &str| Sha256::digest(text.as_bytes());
+                !password.is_empty() && crate::checks::ct_eq(&digest(stored), &digest(password))
+            })
     }
 
     pub async fn update(

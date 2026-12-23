@@ -13,12 +13,11 @@
 //! module-name pattern upstream uses, plus a deflated-Signature
 //! helper for the signed-Redirect profile.
 
-use std::io::{Read, Write};
+use std::io::Write;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use flate2::Compression;
-use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 
 use crate::saml::SamlError;
@@ -46,11 +45,7 @@ pub fn decode(encoded: &str) -> Result<Vec<u8>, SamlError> {
     let deflated = B64
         .decode(encoded)
         .map_err(|err| SamlError::Binding(format!("base64: {err}")))?;
-    let mut d = DeflateDecoder::new(deflated.as_slice());
-    let mut out = Vec::new();
-    d.read_to_end(&mut out)
-        .map_err(|err| SamlError::Binding(format!("inflate: {err}")))?;
-    Ok(out)
+    crate::saml::binding::inflate(&deflated)
 }
 
 /// Construct the signed-Redirect signing payload per SAML 2.0
