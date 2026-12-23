@@ -62,7 +62,10 @@ const OTHER: &str = "cave-logs:read";
 
 async fn personal(role: CaveRole, scope: PATScope) -> Vec<bool> {
     let store = TokenStore::new(b"");
-    let token = store.create_pat(ALICE, "t", vec![role], scope, 1).await;
+    let token = store
+        .create_pat(ALICE, "t", vec![role], scope, 1)
+        .await
+        .expect("a token");
     may(&store, &token, &[READ, WRITE, MANAGE, OTHER]).await
 }
 
@@ -124,11 +127,20 @@ async fn a_limited_token_has_what_is_on_it_and_no_more_than_its_owner() {
 async fn a_token_follows_the_roles_of_its_owner() {
     let store = TokenStore::new(b"");
     let roles = vec![CaveRole::Developer];
-    let token = store.create_pat(ALICE, "t", roles, PATScope::Full, 1).await;
+    let token = store
+        .create_pat(ALICE, "t", roles, PATScope::Full, 1)
+        .await
+        .expect("a token");
     let other = Uuid::from_u128(2);
-    store.set_roles(other, vec![CaveRole::PlatformAdmin]).await;
+    store
+        .set_roles(other, vec![CaveRole::PlatformAdmin])
+        .await
+        .expect("kept");
     assert_eq!(may(&store, &token, &[READ, WRITE]).await, [true, true]);
-    store.set_roles(ALICE, vec![CaveRole::TenantViewer]).await;
+    store
+        .set_roles(ALICE, vec![CaveRole::TenantViewer])
+        .await
+        .expect("kept");
     assert_eq!(may(&store, &token, &[READ, WRITE]).await, [true, false]);
 }
 
@@ -138,9 +150,13 @@ async fn a_token_ends_with_its_time() {
     let roles = || vec![CaveRole::Developer];
     let ended = store
         .create_pat(ALICE, "t", roles(), PATScope::Full, 0)
-        .await;
+        .await
+        .expect("a token");
     assert!(store.validate_pat(&ended).await.is_none());
-    let ended = store.create_service_token("s", vec![], 0).await;
+    let ended = store
+        .create_service_token("s", vec![], 0)
+        .await
+        .expect("a token");
     assert!(store.validate_service_token(&ended).await.is_none());
 }
 
@@ -149,14 +165,18 @@ async fn a_service_token_has_the_role_it_is_made_with() {
     let store = TokenStore::new(b"");
     let all = [READ, WRITE, MANAGE, OTHER];
     // Without a role it has its scopes alone.
-    let token = store.create_service_token("s", vec![WRITE.into()], 1).await;
+    let token = store
+        .create_service_token("s", vec![WRITE.into()], 1)
+        .await
+        .expect("a token");
     let claims = store.validate_service_token(&token).await.expect("claims");
     assert_eq!(claims.role, None);
     assert_eq!(may(&store, &token, &all).await, [false, true, false, false]);
 
     let token = store
         .create_service_token_with_role("s", CaveRole::PlatformViewer, vec![], 1)
-        .await;
+        .await
+        .expect("a token");
     let claims = store.validate_service_token(&token).await.expect("claims");
     assert_eq!(claims.role, Some(CaveRole::PlatformViewer));
     assert_eq!(may(&store, &token, &all).await, [true, false, false, true]);
@@ -166,7 +186,10 @@ async fn a_service_token_has_the_role_it_is_made_with() {
 async fn an_entry_says_nothing_about_its_token() {
     let store = TokenStore::new(b"");
     let roles = vec![CaveRole::Developer];
-    let token = store.create_pat(ALICE, "t", roles, PATScope::Full, 1).await;
+    let token = store
+        .create_pat(ALICE, "t", roles, PATScope::Full, 1)
+        .await
+        .expect("a token");
     let [entry] = &store.list_pats(ALICE).await[..] else {
         panic!("one entry");
     };
@@ -177,7 +200,10 @@ async fn an_entry_says_nothing_about_its_token() {
     for start in 0..=secret.len() - 8 {
         assert!(!entry.contains(&secret[start..start + 8]), "{start}");
     }
-    let service = store.create_service_token("s", vec![], 1).await;
+    let service = store
+        .create_service_token("s", vec![], 1)
+        .await
+        .expect("a token");
     let secret = service.strip_prefix("cave_svc_").expect("the prefix");
     assert_eq!(secret.len(), 43);
     let claims = store.validate_service_token(&service).await.expect("good");
@@ -193,26 +219,40 @@ async fn a_token_that_is_over_is_not_renewed() {
             let roles = vec![CaveRole::Developer];
             store
                 .create_pat(ALICE, "t", roles, PATScope::Full, days)
-                .await;
+                .await
+                .expect("a token");
             let ids = store.list_pats(ALICE).await;
             ids.iter().map(|entry| entry.token_id).next().expect("one")
         }
     };
     let ended = create(0).await;
-    assert_eq!(store.rotate_pat(ended, ALICE).await, None);
-    store.revoke_all_for_user(ALICE).await;
+    assert_eq!(store.rotate_pat(ended, ALICE).await.expect("kept"), None);
+    store.revoke_all_for_user(ALICE).await.expect("kept");
 
     let good = create(1).await;
-    assert_eq!(store.rotate_pat(good, Uuid::from_u128(2)).await, None);
-    let renewed = store.rotate_pat(good, ALICE).await.expect("renewed");
+    assert_eq!(
+        store
+            .rotate_pat(good, Uuid::from_u128(2))
+            .await
+            .expect("kept"),
+        None
+    );
+    let renewed = store
+        .rotate_pat(good, ALICE)
+        .await
+        .expect("kept")
+        .expect("renewed");
     assert!(store.validate_pat(&renewed).await.is_some());
     // It was revoked by that.
-    assert_eq!(store.rotate_pat(good, ALICE).await, None);
+    assert_eq!(store.rotate_pat(good, ALICE).await.expect("kept"), None);
     let [entry] = &store.list_pats(ALICE).await[..] else {
         panic!("one entry");
     };
-    store.revoke_all_for_user(ALICE).await;
-    assert_eq!(store.rotate_pat(entry.token_id, ALICE).await, None);
+    store.revoke_all_for_user(ALICE).await.expect("kept");
+    assert_eq!(
+        store.rotate_pat(entry.token_id, ALICE).await.expect("kept"),
+        None
+    );
 }
 
 #[tokio::test]

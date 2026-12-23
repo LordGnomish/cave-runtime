@@ -438,3 +438,50 @@ async fn another_password_ends_the_sessions_of_before() {
     assert!(realm.is_active(&after["access_token"]).await);
     assert!(realm.is_active(&of_client).await);
 }
+
+#[tokio::test]
+async fn a_token_that_its_client_gives_back_is_over() {
+    // RFC 7009 sections 2 and 2.1.
+    use cave_auth::oauth_endpoints::{OAuthEndpointsState, oauth_endpoints_router};
+    let mut realm = Realm::new().await;
+    let state = OAuthEndpointsState::new(
+        realm.realms.clone(),
+        realm.clients.clone(),
+        realm.users.clone(),
+    );
+    realm.service = realm.service.with_revocations(state.revocations.clone());
+    let give_back = |token: &Value, client: &str| {
+        let token = token.as_str().expect("a token");
+        let request = Request::builder()
+            .method("POST")
+            .uri("/realms/r/protocol/openid-connect/revoke")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("token={token}{client}")))
+            .expect("a request");
+        let app = oauth_endpoints_router(state.clone());
+        async move {
+            let (status, _) = crate::send(app, request).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+    };
+    let first = realm.sign_in().await;
+    let second = realm.renewed(&first).await;
+    let another = realm.sign_in().await;
+
+    // It is not for another client to end it.
+    give_back(&second["access_token"], OTHER).await;
+    give_back(&second["refresh_token"], OTHER).await;
+    assert!(realm.is_active(&second["access_token"]).await);
+
+    // An access token ends alone, a refresh token with all there are.
+    give_back(&second["access_token"], APP).await;
+    assert!(!realm.is_active(&second["access_token"]).await);
+    assert!(realm.is_active(&first["access_token"]).await);
+    let third = realm.renewed(&second).await;
+    give_back(&third["refresh_token"], APP).await;
+    assert!(!realm.is_active(&first["access_token"]).await);
+    assert!(!realm.is_active(&third["access_token"]).await);
+    let status = realm.refresh(&third["refresh_token"], APP).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(realm.is_active(&another["access_token"]).await);
+}

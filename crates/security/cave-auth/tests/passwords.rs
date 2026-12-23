@@ -374,3 +374,66 @@ async fn a_user_from_somewhere_else_keeps_its_id() {
     let bob = users.get_by_username("r", "bob").await.expect("bob");
     assert_eq!(bob.id, ID);
 }
+
+/// Whoever comes when many wait already is told so right away.
+#[tokio::test]
+async fn not_everybody_can_wait() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use cave_auth::keycloak::{client::ClientStore, realm::RealmStore};
+    use cave_auth::oauth_endpoints::{OAuthEndpointsState, oauth_endpoints_router};
+    use tower::ServiceExt;
+
+    let places = std::thread::available_parallelism().map_or(1, usize::from);
+    let most = places * (1 + cave_auth::passwords::WAITING);
+    let (passwords, shown) = passwords(CHEAP);
+    let users = UserStore::with_passwords(passwords.clone());
+    let alice = serde_json::from_value(json!({"username": "alice", "password": "pw"}));
+    let alice = users.create("r", alice.expect("a user")).await;
+    alice.expect("a user");
+
+    let held = shown.held.lock().expect("a test that goes on");
+    let running: Vec<_> = (0..most)
+        .map(|n| {
+            let passwords = passwords.clone();
+            let user = Uuid::from_u128(100 + n as u128);
+            tokio::spawn(async move { passwords.set("r", user, "pw").await.is_ok() })
+        })
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let busy = passwords.check("r", ID, "pw").await;
+    assert!(matches!(busy, Err(PasswordError::Busy)));
+    assert!(!passwords.is_right("r", ID, "pw").await);
+    let busy = users.sign_in("r", "alice", "pw").await;
+    assert!(matches!(busy, Err(PasswordError::Busy)));
+
+    // The answer is not the one for a wrong password.
+    let (realms, clients) = (RealmStore::new(), ClientStore::new());
+    let realm = serde_json::from_value(json!({"id": "r"})).expect("a realm");
+    realms.create(realm).await.expect("a realm");
+    let client =
+        json!({"client_id": "app", "secret": "s", "redirect_uris": ["https://app.example.com/"]});
+    let client = serde_json::from_value(client).expect("a client");
+    clients.create("r", client).await.expect("a client");
+    let app = oauth_endpoints_router(OAuthEndpointsState::new(realms, clients, users.clone()));
+    let form = "client_id=app&redirect_uri=https%3A%2F%2Fapp.example.com%2F&response_type=code\
+                &username=alice&password=pw";
+    let request = Request::builder()
+        .method("POST")
+        .uri("/realms/r/protocol/openid-connect/auth")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form));
+    let answer = app
+        .oneshot(request.expect("a request"))
+        .await
+        .expect("an answer");
+    assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(answer.headers().contains_key(header::RETRY_AFTER));
+
+    drop(held);
+    for one in running {
+        assert!(one.await.expect("an answer"));
+    }
+    let alice = users.sign_in("r", "alice", "pw").await.expect("an answer");
+    assert!(alice.is_some());
+}
