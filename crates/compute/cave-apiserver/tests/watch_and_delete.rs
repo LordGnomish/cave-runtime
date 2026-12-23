@@ -514,3 +514,68 @@ async fn a_controller_loses_no_field_that_it_does_not_know() {
     }
     assert_eq!(stored, expected);
 }
+
+/// The JSON of a field managers' entry, `levels` deep.
+fn deep(levels: usize) -> Value {
+    let mut fields = json!({});
+    for _ in 1..levels {
+        fields = json!({ "f:a": fields });
+    }
+    let mut map = map("deep", Value::Null);
+    map["metadata"]["managedFields"] = json!([{
+        "manager": "a", "operation": "Update", "apiVersion": "v1",
+        "time": "2026-01-01T00:00:00Z", "fieldsType": "FieldsV1", "fieldsV1": fields,
+    }]);
+    map
+}
+
+/// Times have a year of four digits, as in Go, and values without a type have
+/// at most 64 levels. So what is stored can be written to a file and read.
+#[tokio::test]
+async fn everything_that_is_stored_can_be_read_again() {
+    let server = Server::start().await;
+    let event = |time: &str| {
+        json!({
+            "metadata": { "name": "e" }, "involvedObject": { "namespace": "default" },
+            "lastTimestamp": time,
+        })
+    };
+    let events = "/api/v1/namespaces/default/events";
+    for time in ["9999-12-31T23:59:59-01:00", "0000-01-01T00:00:00+01:00"] {
+        let (code, answer) = server.send("POST", events, event(time)).await;
+        assert_eq!(code, 400, "{time}: {answer}");
+    }
+    let last = "9999-12-31T23:59:59Z";
+    let created = server.create(events, event(last)).await;
+    assert_eq!(created["lastTimestamp"], last);
+
+    for levels in [65, 120] {
+        let (code, answer) = server.send("POST", MAPS, deep(levels)).await;
+        assert_eq!(code, 400, "{levels}: {answer}");
+    }
+    server.create(MAPS, deep(64)).await;
+
+    // However long a pod may take to end, there is a time for it.
+    let pods = "/api/v1/namespaces/default/pods";
+    for (name, seconds) in [
+        ("a", 999_999_999_999_i64),
+        ("b", 9_000_000_000_000),
+        ("c", i64::MAX),
+    ] {
+        let pod = json!({ "metadata": { "name": name }, "spec": {
+            "nodeName": "node-a", "containers": [{ "name": "a", "image": "a" }] } });
+        server.create(pods, pod).await;
+        let one = format!("{pods}/{name}?gracePeriodSeconds={seconds}");
+        let (code, answer) = server.send("DELETE", &one, Value::Null).await;
+        assert_eq!(code, 200, "{answer}");
+        let metadata = &answer["metadata"];
+        assert_eq!(metadata["deletionTimestamp"], last, "{seconds}");
+        assert_eq!(metadata["deletionGracePeriodSeconds"], seconds);
+    }
+
+    let written = serde_json::to_vec(&server.store.snapshot()).unwrap();
+    let again = ResourceStore::new();
+    again.restore_snapshot(cave_apiserver::store::Snapshot::from_json(&written).unwrap());
+    let all = |store: &ResourceStore| serde_json::to_value(store.list_all()).unwrap();
+    assert_eq!(all(&again), all(&server.store));
+}

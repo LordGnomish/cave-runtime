@@ -1236,3 +1236,41 @@ async fn a_role_for_the_cluster_is_in_no_namespace() {
     let answer = router.oneshot(request.unwrap()).await.unwrap();
     assert_eq!(answer.status(), 422);
 }
+
+/// The names of the fields are those of the API. What the route does not know
+/// it drops, and here it counts for nothing either.
+#[tokio::test]
+async fn a_body_has_the_same_meaning_here_and_in_the_route() {
+    let mine = |name_field: &str| {
+        let mut rule = json!({ "apiGroups": [""], "resources": ["secrets"], "verbs": ["get"] });
+        rule[name_field] = json!(["mine"]);
+        rule
+    };
+    let own: PolicyRule = serde_json::from_value(mine("resourceNames")).unwrap();
+    let mut rules = keeper_of_roles();
+    rules.push(own);
+    let cluster = Cluster::where_alice_has(rules, "demo");
+    let one = format!("{}/r", roles("demo"));
+    let role = |rule: Value| json!({ "metadata": { "name": "r" }, "rules": [rule] });
+    let alice = alice();
+    let sends = |body: &Value| cluster.sends(Some(&alice), "PUT", &one, body).0;
+    assert_eq!(sends(&role(mine("resourceNames"))), 200);
+    assert_eq!(sends(&role(mine("resource_names"))), 403);
+    assert_eq!(sends(&role(mine("ResourceNames"))), 403);
+
+    // The same for the role a binding names: without a name there is none.
+    let to = |field: &str| {
+        let mut binding = json!({ "metadata": { "name": "b" } });
+        binding[field] = json!({
+            "apiGroup": RBAC, "kind": "ClusterRole", "name": "of-alice",
+        });
+        binding
+    };
+    let binds = |body: &Value| {
+        cluster
+            .sends(Some(&alice), "POST", &rolebindings("demo"), body)
+            .0
+    };
+    assert_eq!(binds(&to("roleRef")), 200);
+    assert_ne!(binds(&to("role_ref")), 200);
+}

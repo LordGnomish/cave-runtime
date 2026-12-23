@@ -157,3 +157,36 @@ fn the_log_goes_on_after_the_snapshot_and_new_files_can_be_read() {
     let all = |store: &ResourceStore| serde_json::to_value(store.list_all()).unwrap();
     assert_eq!(all(&again), all(&store));
 }
+
+/// The store as it is after it was written and read again, `times` times.
+fn written_and_read(store: &ResourceStore, times: usize) -> ResourceStore {
+    let mut last = ResourceStore::new();
+    let mut written = serde_json::to_vec(&store.snapshot()).unwrap();
+    for _ in 0..times {
+        last = ResourceStore::new();
+        last.restore_snapshot(Snapshot::from_json(&written).unwrap());
+        written = serde_json::to_vec(&last.snapshot()).unwrap();
+    }
+    last
+}
+
+/// The program before took values that Kubernetes does not. They stay as they
+/// are, however often the file is written and read.
+#[test]
+fn what_an_old_program_took_can_be_read_at_every_start() {
+    let mut old: Value = serde_json::from_str(SNAPSHOT).unwrap();
+    let items = old["items"].as_array_mut().unwrap();
+    let pod = items.iter_mut().find(|item| item["kind"] == "Pod").unwrap();
+    pod["spec"]["containers"][0]["resources"] =
+        json!({ "limits": { "memory": "512MB" }, "requests": { "cpu": "a lot" } });
+    pod["metadata"]["deletion_timestamp"] = "+12026-01-01T00:00:00Z".into();
+    let store = ResourceStore::new();
+    store.restore_snapshot(Snapshot::from_json(old.to_string().as_bytes()).unwrap());
+
+    let first = get(&store, "Pod", "demo", "web");
+    let resources = &first["spec"]["containers"][0]["resources"];
+    assert_eq!(resources["limits"]["memory"], "512MB");
+    assert_eq!(resources["requests"]["cpu"], "a lot");
+    let last = written_and_read(&store, 3);
+    assert_eq!(get(&last, "Pod", "demo", "web"), first);
+}
