@@ -142,7 +142,7 @@ git clone https://github.com/LordGnomish/cave-runtime && cd cave-runtime
 cargo build --workspace --release
 cargo test  --workspace
 CAVE_JWT_SECRET=dev ./target/release/cave-runtime    # portal at http://localhost:8080
-./target/release/cave --help                          # cavectl
+./target/release/cavectl --help                       # the command line
 ```
 
 Prerequisites: Rust 1.85+, protoc, Docker (for integration tests),
