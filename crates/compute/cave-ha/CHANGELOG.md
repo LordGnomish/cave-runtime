@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A leader answers a follower only when there is something new for it; an idle
+  cluster sends heartbeats and nothing else. After a pre-vote without a
+  majority a node waits a newly chosen time before it asks again.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 
