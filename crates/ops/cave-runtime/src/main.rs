@@ -120,8 +120,13 @@ async fn main() -> anyhow::Result<()> {
     info!(version = env!("CARGO_PKG_VERSION"), config = %cli.config, "Starting CAVE Unified Runtime");
 
     let data_dir = cave_core::data_dir::find(cli.data_dir.as_deref());
-    let (signing_key, origin) = signing_key::load(data_dir.as_deref())?;
-    info!(from = %origin, "signing key");
+    let (mut signing_key, origin) = signing_key::load(data_dir.as_deref())?;
+    let dev_mode = portal::auth::dev_mode_enabled();
+    if dev_mode {
+        // Everybody who asks gets a token then. It ends with this mode.
+        signing_key = signing_key.for_dev_mode();
+    }
+    info!(from = %origin, dev_mode, "signing key");
     signing_key::install(signing_key.clone());
 
     // Phase 1 states
@@ -553,7 +558,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("no token for the administrator at this computer: {why}");
     }
     if !address.ip().to_canonical().is_loopback() {
-        tracing::warn!("{}", for_others(portal::auth::dev_mode_enabled()));
+        tracing::warn!("{}", for_others(dev_mode));
     }
     info!(%address, "CAVE Runtime listening");
     // `into_make_service_with_connect_info::<SocketAddr>()` is required by

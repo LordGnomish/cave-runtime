@@ -8,10 +8,13 @@
 //!
 //! The program chooses it when it starts ([`load`], [`install`]): the value of
 //! `CAVE_JWT_SECRET`, or else the key in its data folder, which the first
-//! start makes.
+//! start makes. In developer mode it is one made from that
+//! ([`SigningKey::for_dev_mode`]).
 
-use crate::jwt_middleware::JwtClaims;
+use hmac::{Hmac, Mac};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use serde::Serialize;
+use sha2::Sha256;
 use std::env::VarError;
 use std::fmt;
 use std::io;
@@ -36,9 +39,20 @@ impl SigningKey {
     }
 
     /// A token that says `claims`.
-    pub fn sign(&self, claims: &JwtClaims) -> Result<String, SigningKeyError> {
+    pub fn sign(&self, claims: &impl Serialize) -> Result<String, SigningKeyError> {
         let key = EncodingKey::from_secret(self.0.as_bytes());
         encode(&Header::new(Algorithm::HS256), claims, &key).map_err(SigningKeyError::NotSigned)
+    }
+
+    /// The key for developer mode. In that mode everybody who asks gets a
+    /// token, and none of them counts after a start without it, because it is
+    /// another key: the HMAC of a fixed text with this one, so that every start
+    /// in developer mode has the same.
+    pub fn for_dev_mode(&self) -> Self {
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.0.as_bytes())
+            .expect("HMAC takes a key of any length");
+        mac.update(b"cave-runtime: signing key for developer mode");
+        Self(hex::encode(mac.finalize().into_bytes()))
     }
 }
 
@@ -157,6 +171,18 @@ pub fn current() -> Result<SigningKey, SigningKeyError> {
 pub fn install(key: SigningKey) {
     let first = OF_THIS_PROCESS.set(key).is_ok();
     assert!(first, "this process has a signing key already");
+}
+
+/// The key of the process that runs the unit tests of this crate: the one from
+/// the environment, or else a fixed one.
+#[cfg(test)]
+pub(crate) fn for_unit_tests() -> SigningKey {
+    static CHOSEN: std::sync::Once = std::sync::Once::new();
+    CHOSEN.call_once(|| {
+        let given = from_environment().expect("text");
+        install(given.unwrap_or_else(|| SigningKey("only-for-the-unit-tests".into())));
+    });
+    current().expect("it has been chosen")
 }
 
 fn from_environment() -> Result<Option<SigningKey>, SigningKeyError> {
