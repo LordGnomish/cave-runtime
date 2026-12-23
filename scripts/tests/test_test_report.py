@@ -132,6 +132,14 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("1 passed", result.stdout)
 
+    def test_a_test_may_say_the_beginning_of_its_name(self):
+        user = AS_USER.replace("test a_container_runs ...", "test a_container_runs_to_its_end ...")
+        root = AS_ROOT.replace("test a_container_runs ...", "test a_container_runs_to_its_end ...")
+        root += "test over_ipv6 ... ok\n"
+        result = self.report(user, root, options=["--none-left-out"])
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.report(user, user, options=["--none-left-out"]).returncode, 1)
+
     def test_a_log_without_a_test_is_a_failure(self):
         self.assertEqual(self.report("error: could not compile").returncode, 1)
         self.assertEqual(self.report(AS_USER, "").returncode, 1)

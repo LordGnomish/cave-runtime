@@ -27,6 +27,12 @@ RESULT = re.compile(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignor
 STATUS = r"(ok|FAILED|ignored(?:, .*)?)"
 
 
+def is_test(name, test):
+    """Some tests name themselves without their variant, `<name>::ipv6`, or only
+    by the beginning of their name."""
+    return test == name or test.startswith((f"{name}::", f"{name}_"))
+
+
 class Program:
     """What one run of a program of tests has written."""
 
@@ -37,12 +43,11 @@ class Program:
         self.left_out = {}  # name: reason
 
     def left_out_and_passed(self):
-        """Some tests name themselves without their variant, `<name>::ipv6`."""
         broken = [name for name, status in self.tests.items() if status == "FAILED"]
         return {
             name: reason
             for name, reason in self.left_out.items()
-            if not any(other == name or other.startswith(f"{name}::") for other in broken)
+            if not any(is_test(name, other) for other in broken)
         }
 
 
@@ -117,8 +122,10 @@ def main():
         for run in finished:
             out.update(run.left_out_and_passed())
         for run in finished:
-            for test in [test for test in out if test not in run.left_out and run.tests.get(test) == "ok"]:
-                del out[test]
+            done = [test for test, status in run.tests.items() if status == "ok"]
+            for left in [left for left in out if left not in run.left_out]:
+                if any(is_test(left, test) for test in done):
+                    del out[left]
         left_out += [f"{name}: {test}: {reason}" for test, reason in out.items()]
 
         passed += max(sum(run.counts[:2]) for run in finished) - number - len(out)
