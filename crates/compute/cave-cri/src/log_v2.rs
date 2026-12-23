@@ -15,10 +15,12 @@
 //! - Log tag — `F` for a full line, `P` for a partial line that was split
 //!   because it exceeded the runtime's per-line buffer (16 KiB in
 //!   containerd) and is continued by the next entry.
-//! - Message body — UTF-8, trailing newline stripped.
+//! - Message body — the bytes the container wrote, trailing newline
+//!   stripped.
 //!
 //! This module:
 //! - Encodes/decodes the tagged-line format.
+//! - Writes the output of a container as it comes ([`LogWriter`]).
 //! - Reads filtered tails honouring `LogOptions { follow, since_time,
 //!   until_time, tail_lines, limit_bytes }`.
 //! - Composes with `crate::logs::rotate` so rotated logs are streamed in
@@ -26,8 +28,10 @@
 
 use crate::error::{CriError, CriResult};
 use crate::logs;
+use crate::models::LogConfig;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::fs::File;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -208,42 +212,285 @@ pub fn write_log_line(
     Ok(())
 }
 
-/// Read the tagged log lines from a single file with no filtering.
-pub fn read_file(path: &Path) -> CriResult<Vec<CriLogEntry>> {
-    if !path.exists() {
-        return Ok(vec![]);
+/// Writes the output of a container to its log.
+///
+/// What arrives is written at once: whole lines as `F`, and what has no end
+/// yet as `P`. So nothing waits in memory, but for the bytes of a character
+/// that is not complete. The bytes stay what they are, whatever they are.
+///
+/// The writer moves the files itself when one is full, so there is no
+/// moment at which a line has no file. There are at most `max_files` files
+/// of `max_size_bytes` each, the current one included; the oldest lines go
+/// first.
+///
+/// Output that cannot be written, because the disk is full or the folder is
+/// gone, is given up and counted. Whoever writes to the container's output
+/// is not held up, and the log goes on as soon as it can.
+pub struct LogWriter {
+    path: PathBuf,
+    max_size: u64,
+    /// How many files there are besides the current one.
+    rotated: u32,
+    current: Option<OpenLog>,
+    /// The start of a character, per stream.
+    held: [Vec<u8>; 2],
+    /// Entries that go into the current file with the next write, and how
+    /// many bytes of output they stand for.
+    pending: Vec<u8>,
+    pending_output: u64,
+    lost: u64,
+}
+
+struct OpenLog {
+    file: File,
+    size: u64,
+}
+
+/// `.1` to `.10` are the names that are read.
+const MAX_ROTATED: u32 = 10;
+
+impl LogWriter {
+    /// Continue the log at `path`, or begin it. The folder has to be there.
+    pub fn open(path: &Path, config: &LogConfig) -> CriResult<Self> {
+        let current = open_log(path).map_err(|e| {
+            let why = format!("the log {} cannot be opened: {e}", path.display());
+            CriError::Io(std::io::Error::new(e.kind(), why))
+        })?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            max_size: match config.max_size_bytes {
+                0 => logs::DEFAULT_MAX_SIZE,
+                size => size,
+            },
+            rotated: config.max_files.saturating_sub(1).min(MAX_ROTATED),
+            current: Some(current),
+            held: Default::default(),
+            pending: Vec::new(),
+            pending_output: 0,
+            lost: 0,
+        })
     }
-    let file = std::fs::File::open(path).map_err(CriError::Io)?;
-    let reader = std::io::BufReader::new(file);
+
+    /// Bytes of output that did not get into the log.
+    pub fn lost_bytes(&self) -> u64 {
+        self.lost
+    }
+
+    /// Write `data`, which came from `stream` just now.
+    pub fn write(&mut self, stream: Stream, data: &[u8]) {
+        let mut data = [
+            std::mem::take(&mut self.held[stream as usize]),
+            data.to_vec(),
+        ]
+        .concat();
+        let whole = data.len() - unfinished_character(&data);
+        self.held[stream as usize] = data.split_off(whole);
+        self.write_entries(stream, &data);
+    }
+
+    /// Write what was held back: nothing more comes from `stream`.
+    pub fn finish(&mut self, stream: Stream) {
+        let rest = std::mem::take(&mut self.held[stream as usize]);
+        self.write_entries(stream, &rest);
+    }
+
+    fn write_entries(&mut self, stream: Stream, data: &[u8]) {
+        let time = Utc::now();
+        let mut rest = data;
+        while !rest.is_empty() {
+            let (mut line, ended) = match rest.iter().position(|b| *b == b'\n') {
+                Some(end) => (&rest[..end], true),
+                None => (rest, false),
+            };
+            rest = &rest[(line.len() + usize::from(ended)).min(rest.len())..];
+            loop {
+                let (piece, more) = line.split_at(piece_length(line));
+                let whole = ended && more.is_empty();
+                let tag = if whole { LogTag::Full } else { LogTag::Partial };
+                self.append(time, stream, tag, piece);
+                line = more;
+                if line.is_empty() {
+                    break;
+                }
+            }
+        }
+        self.flush();
+    }
+
+    fn append(&mut self, time: DateTime<Utc>, stream: Stream, tag: LogTag, message: &[u8]) {
+        let mut entry = encode_line(time, stream, tag, "").into_bytes();
+        entry.extend_from_slice(message);
+        entry.push(b'\n');
+
+        let size =
+            |log: &Self| log.current.as_ref().map_or(0, |c| c.size) + log.pending.len() as u64;
+        // An entry that is too large for any file gets one of its own.
+        if size(self) > 0 && size(self) + entry.len() as u64 > self.max_size {
+            self.flush();
+            if self.rotate().is_err() {
+                self.lost += message.len() as u64;
+                return;
+            }
+        }
+        self.pending.extend_from_slice(&entry);
+        self.pending_output += message.len() as u64;
+    }
+
+    /// Move the current file out of the way. The next write begins a new one.
+    fn rotate(&mut self) -> CriResult<()> {
+        if self.rotated == 0 {
+            if let Some(current) = &mut self.current {
+                current.file.set_len(0)?;
+                current.size = 0;
+            }
+            return Ok(());
+        }
+        logs::rotate(&self.path, self.rotated)?;
+        self.current = None;
+        Ok(())
+    }
+
+    fn flush(&mut self) {
+        use std::os::unix::fs::MetadataExt;
+        if self.pending.is_empty() {
+            return;
+        }
+        // A file that was deleted has no name any more, and nobody would
+        // read what is written to it.
+        let deleted = |c: &OpenLog| c.file.metadata().map_or(true, |meta| meta.nlink() == 0);
+        if self.current.as_ref().is_none_or(deleted) {
+            self.current = open_log(&self.path).ok();
+        }
+        let written = self.current.as_mut().is_some_and(|current| {
+            match current.file.write_all(&self.pending) {
+                Ok(()) => {
+                    current.size += self.pending.len() as u64;
+                    true
+                }
+                Err(_) => {
+                    // Half an entry would spoil the next one.
+                    current.file.set_len(current.size).ok();
+                    false
+                }
+            }
+        });
+        if !written {
+            self.lost += self.pending_output;
+        }
+        self.pending.clear();
+        self.pending_output = 0;
+    }
+}
+
+/// Open a log to add to it. Only an ordinary file is one: not what a link
+/// leads to, and nothing that waits for a reader.
+fn open_log(path: &Path) -> std::io::Result<OpenLog> {
+    use nix::libc::{O_NOCTTY, O_NOFOLLOW, O_NONBLOCK};
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .mode(0o640)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK | O_NOCTTY)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::other("it is no file"));
+    }
+    let mut size = meta.len();
+    // Whoever wrote before may have been cut off in the middle of a line.
+    let mut last = [b'\n'];
+    if size > 0 && file.read_at(&mut last, size - 1)? == 1 && last != *b"\n" {
+        file.write_all(b"\n")?;
+        size += 1;
+    }
+    Ok(OpenLog { file, size })
+}
+
+/// How many bytes at the end of `data` are the start of a UTF-8 character
+/// whose rest is still to come.
+fn unfinished_character(data: &[u8]) -> usize {
+    for back in 1..=data.len().min(3) {
+        let length = match data[data.len() - back] {
+            0x80..=0xbf => continue,
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => return 0,
+        };
+        return if length > back { back } else { 0 };
+    }
+    0
+}
+
+/// How much of `line` goes into one entry: at most [`MAX_LINE_BYTES`], and
+/// if it is text no half characters.
+fn piece_length(line: &[u8]) -> usize {
+    if line.len() <= MAX_LINE_BYTES {
+        return line.len();
+    }
+    (MAX_LINE_BYTES - 3..=MAX_LINE_BYTES)
+        .rev()
+        .find(|at| line[*at] & 0b1100_0000 != 0b1000_0000)
+        .unwrap_or(MAX_LINE_BYTES)
+}
+
+/// Read the tagged log lines from a single file with no filtering. A file
+/// that is not there has none.
+pub fn read_file(path: &Path) -> CriResult<Vec<CriLogEntry>> {
+    match File::open(path) {
+        Ok(file) => read_entries(file),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn read_entries(file: File) -> CriResult<Vec<CriLogEntry>> {
+    let mut reader = std::io::BufReader::new(file);
     let mut out = Vec::new();
-    for line in reader.lines().map_while(Result::ok) {
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? > 0 {
+        // Without its end a line is still being written.
+        if line.pop() != Some(b'\n') {
+            break;
+        }
         // Best-effort: skip lines that do not parse cleanly.
-        if let Ok(entry) = parse_line(&line) {
+        if let Ok(entry) = parse_line(&String::from_utf8_lossy(&line)) {
             out.push(entry);
         }
+        line.clear();
     }
     Ok(out)
 }
 
 /// Read all rotated and active logs for `path` in chronological order.
+///
+/// The files are opened from the newest to the oldest, which is the way
+/// they move. One that moves meanwhile is met again and left out the second
+/// time, and none is missed.
 fn read_rotated_chain(path: &Path) -> CriResult<Vec<CriLogEntry>> {
-    let stem = path.to_string_lossy().into_owned();
-    let mut all = Vec::new();
-    // Walk .N from highest down to .1 (oldest first), then the active file.
-    // We probe up to .10; rotate's max_files is configurable but always small.
-    let mut rotated_paths: Vec<PathBuf> = Vec::new();
-    for i in 1..=10u32 {
-        let p = PathBuf::from(format!("{}.{}", stem, i));
-        if p.exists() {
-            rotated_paths.push(p);
-        } else {
-            break;
+    use std::os::unix::fs::MetadataExt;
+    let stem = path.to_string_lossy();
+    let names = (1..=MAX_ROTATED).map(|i| PathBuf::from(format!("{stem}.{i}")));
+    let mut opened: Vec<File> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for name in std::iter::once(path.to_path_buf()).chain(names) {
+        match File::open(&name) {
+            Ok(file) => {
+                let meta = file.metadata()?;
+                if seen.insert((meta.dev(), meta.ino())) {
+                    opened.push(file);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
     }
-    for p in rotated_paths.iter().rev() {
-        all.extend(read_file(p)?);
+    let mut all = Vec::new();
+    for file in opened.into_iter().rev() {
+        all.extend(read_entries(file)?);
     }
-    all.extend(read_file(path)?);
     Ok(all)
 }
 
