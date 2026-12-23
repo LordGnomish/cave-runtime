@@ -29,6 +29,29 @@ pub enum Lookup<T> {
     Missing(String),
 }
 
+/// Why something that is made of objects of the cluster cannot be made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// The pod wants something that is not there.
+    Refused(String),
+    /// Nobody answers. What was there before is still good.
+    Away(String),
+}
+
+impl From<String> for Problem {
+    /// Calls of [`Cluster`] fail only if nobody answers.
+    fn from(why: String) -> Self {
+        Self::Away(why)
+    }
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Refused(why) | Self::Away(why)) = self;
+        f.write_str(why)
+    }
+}
+
 /// A token for the service account of a pod.
 #[derive(Debug, Clone)]
 pub struct Token {

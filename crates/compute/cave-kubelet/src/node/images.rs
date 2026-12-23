@@ -7,6 +7,7 @@
 //! [`RegistryClient`] and the unpacked layers to the engine; both are only
 //! removed together with the last image that needs them.
 
+use async_trait::async_trait;
 use cave_cri::auth::AuthScheme;
 use cave_cri::models::{ImageReference, OciImage};
 use cave_cri::registry::RegistryClient;
@@ -158,6 +159,37 @@ pub struct KnownImage {
     pub used_at: DateTime<Utc>,
 }
 
+/// Where images come from.
+#[async_trait]
+pub trait ImageSource: Send + Sync + 'static {
+    /// The image `name` if all of it is there. It counts as used now.
+    fn find(&self, name: &str) -> Option<OciImage>;
+    /// Pull the image `name` with the first of `credentials` the registry
+    /// takes, or without if there are none.
+    async fn pull(&self, name: &str, credentials: &[AuthScheme]) -> Result<OciImage, String>;
+    fn list(&self) -> Vec<KnownImage>;
+    /// Forget images, the one that was not used for the longest time first,
+    /// until `free` bytes of blobs are gone. `used` are the digests of the
+    /// images containers are made of. Returns the images that are left; the
+    /// layers of the others can go. Nothing may be pulled meanwhile.
+    fn forget(
+        &self,
+        used: &BTreeSet<String>,
+        limits: &ImageLimits,
+        free: u64,
+        now: DateTime<Utc>,
+    ) -> std::io::Result<Vec<OciImage>>;
+}
+
+/// The name under which an image is known, or why it is none.
+pub fn full_name(image: &str) -> Result<String, String> {
+    let mut image = ImageReference::parse_checked(image).map_err(|e| e.to_string())?;
+    if image.tag.is_none() && image.digest.is_none() {
+        image.tag = Some("latest".into());
+    }
+    Ok(image.full_reference())
+}
+
 /// The images on the disk.
 pub struct Images {
     records: PathBuf,
@@ -174,15 +206,6 @@ impl Images {
             client: RegistryClient::new(root),
             pulls: DashMap::new(),
         }
-    }
-
-    /// The name under which an image is known, or why it is none.
-    pub fn name(image: &str) -> Result<String, String> {
-        let mut image = ImageReference::parse_checked(image).map_err(|e| e.to_string())?;
-        if image.tag.is_none() && image.digest.is_none() {
-            image.tag = Some("latest".into());
-        }
-        Ok(image.full_reference())
     }
 
     fn record(&self, name: &str) -> PathBuf {
@@ -206,8 +229,38 @@ impl Images {
         }
     }
 
-    /// The image `name` if all of it is there. It counts as used now.
-    pub fn find(&self, name: &str) -> Option<OciImage> {
+    fn remember(&self, name: &str, image: &OciImage) -> std::io::Result<()> {
+        let known = KnownImage {
+            image: image.clone(),
+            used_at: Utc::now(),
+        };
+        std::fs::create_dir_all(&self.records)?;
+        let record = self.record(name);
+        let new = record.with_extension(format!("new-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&new, serde_json::to_vec(&known)?)?;
+        std::fs::rename(new, record)
+    }
+
+    /// All images with the file that says so.
+    fn known(&self) -> Vec<(PathBuf, KnownImage)> {
+        let files = std::fs::read_dir(&self.records)
+            .into_iter()
+            .flatten()
+            .flatten();
+        let files = files.map(|file| file.path());
+        let files = files.filter(|path| path.extension().is_some_and(|e| e == "json"));
+        files
+            .filter_map(|path| {
+                let known = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+                Some((path, known))
+            })
+            .collect()
+    }
+}
+
+#[async_trait]
+impl ImageSource for Images {
+    fn find(&self, name: &str) -> Option<OciImage> {
         let record = self.record(name);
         let known: KnownImage = serde_json::from_slice(&std::fs::read(&record).ok()?).ok()?;
         let is_there = |path: &Option<PathBuf>| path.as_ref().is_some_and(|path| path.exists());
@@ -223,21 +276,7 @@ impl Images {
         Some(known.image)
     }
 
-    fn remember(&self, name: &str, image: &OciImage) -> std::io::Result<()> {
-        let known = KnownImage {
-            image: image.clone(),
-            used_at: Utc::now(),
-        };
-        std::fs::create_dir_all(&self.records)?;
-        let record = self.record(name);
-        let new = record.with_extension(format!("new-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::write(&new, serde_json::to_vec(&known)?)?;
-        std::fs::rename(new, record)
-    }
-
-    /// Pull the image `name` with the first of `credentials` the registry
-    /// takes, or without if there are none.
-    pub async fn pull(&self, name: &str, credentials: &[AuthScheme]) -> Result<OciImage, String> {
+    async fn pull(&self, name: &str, credentials: &[AuthScheme]) -> Result<OciImage, String> {
         let turn = self.pulls.entry(name.into()).or_default().clone();
         let _turn = turn.lock().await;
         let nobody = [AuthScheme::None];
@@ -259,31 +298,11 @@ impl Images {
         Err(problem)
     }
 
-    /// All images with the file that says so.
-    fn known(&self) -> Vec<(PathBuf, KnownImage)> {
-        let files = std::fs::read_dir(&self.records)
-            .into_iter()
-            .flatten()
-            .flatten();
-        let files = files.map(|file| file.path());
-        let files = files.filter(|path| path.extension().is_some_and(|e| e == "json"));
-        files
-            .filter_map(|path| {
-                let known = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-                Some((path, known))
-            })
-            .collect()
-    }
-
-    pub fn list(&self) -> Vec<KnownImage> {
+    fn list(&self) -> Vec<KnownImage> {
         self.known().into_iter().map(|(_, known)| known).collect()
     }
 
-    /// Forget images, the one that was not used for the longest time first,
-    /// until `free` bytes of blobs are gone. `used` are the digests of the
-    /// images containers are made of. Returns the images that are left; the
-    /// layers of the others can go. Nothing may be pulled meanwhile.
-    pub fn forget(
+    fn forget(
         &self,
         used: &BTreeSet<String>,
         limits: &ImageLimits,

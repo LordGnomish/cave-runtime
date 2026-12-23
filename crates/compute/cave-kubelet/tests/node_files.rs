@@ -235,7 +235,7 @@ async fn what_the_environment_needs_and_is_not_there_is_named() {
         let container = &pod.spec.as_ref().unwrap().containers[0];
         let around = scene.surroundings();
         let made = env::of_container(&pod, container, &around, &*scene.cluster);
-        assert_eq!(made.await.unwrap_err(), words);
+        assert_eq!(made.await.unwrap_err().to_string(), words);
     }
 }
 

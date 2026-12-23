@@ -159,7 +159,8 @@ fn container(pod: &Pod, state: &PodState, container: &Container, now: DateTime<U
     };
     let completed =
         is_init && !is_sidecar(container) && known.end().is_some_and(|end| end.exit_code == 0);
-    let running = known.is_running();
+    // One that has to end first is never ready before.
+    let running = known.is_running() && !(is_init && !is_sidecar(container));
     json!({
         "name": container.name,
         "image": current.map_or(container.image.as_deref().unwrap_or(""), |i| &i.image),
@@ -253,7 +254,7 @@ fn conditions(pod: &Pod, state: &PodState, phase: &str, now: DateTime<Utc>) -> V
             Some(("ContainersNotInitialized", why))
         }
     };
-    let has_sandbox = match state.sandbox {
+    let has_sandbox = match state.sandbox.filter(|_| !state.released) {
         Some(_) => None,
         None => Some(("", String::new())),
     };

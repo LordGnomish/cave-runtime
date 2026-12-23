@@ -19,7 +19,7 @@ pub const FIRST_PAUSE: i64 = 10;
 pub const LONGEST_PAUSE: i64 = 300;
 
 /// A container that was made for a pod.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Instance {
     pub id: Uuid,
     /// How many there were before it.
@@ -31,14 +31,14 @@ pub struct Instance {
     pub state: InstanceState,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum InstanceState {
     Created,
     Running { since: DateTime<Utc> },
     Ended(End),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct End {
     pub exit_code: i32,
     pub signal: Option<i32>,
@@ -180,6 +180,8 @@ pub struct PodState {
     pub end: Option<PodEnd>,
     /// Somebody deleted the pod.
     pub deleted: bool,
+    /// All containers are done, and the sandbox was given back.
+    pub released: bool,
 }
 
 impl PodState {
@@ -352,7 +354,7 @@ pub fn decide(pod: &Pod, state: &PodState, now: DateTime<Utc>) -> Decision {
             });
         }
     }
-    if next.finished.is_some() || state.sandbox.is_none() {
+    if next.finished.is_some() || state.sandbox.is_none() || state.released {
         return next;
     }
     let busy = state.containers.values().any(|c| c.starting);

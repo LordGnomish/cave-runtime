@@ -2,15 +2,25 @@
 // Copyright 2026 Cave Runtime contributors
 //! The kubelet: pods that are given to this node run on it.
 
+pub mod clock;
 pub mod cluster;
 pub mod compute;
+pub mod config;
 pub mod env;
 pub mod images;
-#[cfg(target_os = "linux")]
 pub mod mounts;
 pub mod names;
+pub mod podcgroup;
+pub mod pods;
+pub mod probing;
 pub mod quantity;
+pub mod record;
+pub mod request;
+pub mod runtime;
+pub mod server;
 pub mod state;
 pub mod status;
-#[cfg(target_os = "linux")]
+pub mod steps;
 pub mod volumes;
+pub mod worker;
+pub mod writer;

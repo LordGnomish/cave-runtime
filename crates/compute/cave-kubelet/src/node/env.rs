@@ -4,7 +4,7 @@
 //! (`makeEnvironmentVariables` of `pkg/kubelet/kubelet_pods.go`,
 //! `pkg/kubelet/envvars`, `pkg/fieldpath`).
 
-use super::cluster::{Cluster, Lookup};
+use super::cluster::{Cluster, Lookup, Problem};
 use super::compute::{self, Amounts};
 use super::quantity;
 use k8s_openapi::api::core::v1::{Container, Pod, ResourceFieldSelector, Service};
@@ -199,7 +199,7 @@ pub async fn of_container(
     container: &Container,
     around: &Surroundings,
     cluster: &dyn Cluster,
-) -> Result<HashMap<String, String>, String> {
+) -> Result<HashMap<String, String>, Problem> {
     let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
     let links = pod.spec.as_ref().and_then(|spec| spec.enable_service_links);
     let mut services = cluster.services("default").await?;
@@ -217,7 +217,7 @@ pub async fn of_container(
             match cluster.config_map(namespace, &from.name).await? {
                 Lookup::Found(map) => found.extend(map.data.unwrap_or_default()),
                 Lookup::Missing(_) if from.optional == Some(true) => {}
-                Lookup::Missing(why) => return Err(why),
+                Lookup::Missing(why) => return Err(Problem::Refused(why)),
             }
         }
         if let Some(from) = &source.secret_ref {
@@ -228,7 +228,7 @@ pub async fn of_container(
                     found.extend(data.map(|(key, value)| (key, text(value.0))));
                 }
                 Lookup::Missing(_) if from.optional == Some(true) => {}
-                Lookup::Missing(why) => return Err(why),
+                Lookup::Missing(why) => return Err(Problem::Refused(why)),
             }
         }
         let named = found
@@ -245,21 +245,26 @@ pub async fn of_container(
             continue;
         };
         let value = if let Some(from) = &from.field_ref {
-            Some(field(pod, &from.field_path, around)?)
+            Some(field(pod, &from.field_path, around).map_err(Problem::Refused)?)
         } else if let Some(from) = &from.resource_field_ref {
-            Some(resource(pod, Some(container), from, around)?)
+            Some(resource(pod, Some(container), from, around).map_err(Problem::Refused)?)
         } else if let Some(from) = &from.config_map_key_ref {
             let optional = from.optional == Some(true);
             match cluster.config_map(namespace, &from.name).await? {
                 Lookup::Found(map) => {
                     let value = map.data.and_then(|mut data| data.remove(&from.key));
                     if value.is_none() && !optional {
-                        return Err(missing_key("ConfigMap", namespace, &from.name, &from.key));
+                        return Err(Problem::Refused(missing_key(
+                            "ConfigMap",
+                            namespace,
+                            &from.name,
+                            &from.key,
+                        )));
                     }
                     value
                 }
                 Lookup::Missing(_) if optional => None,
-                Lookup::Missing(why) => return Err(why),
+                Lookup::Missing(why) => return Err(Problem::Refused(why)),
             }
         } else if let Some(from) = &from.secret_key_ref {
             let optional = from.optional == Some(true);
@@ -267,18 +272,18 @@ pub async fn of_container(
                 Lookup::Found(secret) => {
                     let value = secret.data.and_then(|mut data| data.remove(&from.key));
                     if value.is_none() && !optional {
-                        return Err(missing_key("Secret", namespace, &from.name, &from.key));
+                        return Err(Problem::Refused(missing_key(
+                            "Secret", namespace, &from.name, &from.key,
+                        )));
                     }
                     value.map(|value| String::from_utf8_lossy(&value.0).into_owned())
                 }
                 Lookup::Missing(_) if optional => None,
-                Lookup::Missing(why) => return Err(why),
+                Lookup::Missing(why) => return Err(Problem::Refused(why)),
             }
         } else {
-            return Err(format!(
-                "the source of the variable {} is not supported",
-                entry.name
-            ));
+            let why = format!("the source of the variable {} is not supported", entry.name);
+            return Err(Problem::Refused(why));
         };
         if let Some(value) = value {
             made.insert(entry.name.clone(), value);

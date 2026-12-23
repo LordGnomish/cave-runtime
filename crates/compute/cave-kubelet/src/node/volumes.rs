@@ -16,7 +16,7 @@
 //! one link, `..data`, is moved to it. So a program sees the old files or
 //! the new ones and never some of both.
 
-use super::cluster::{Cluster, Lookup, Token, TokenWish};
+use super::cluster::{Cluster, Lookup, Problem, Token, TokenWish};
 use super::env::{self, Surroundings};
 use super::{compute, mounts, quantity};
 use cave_cri::models::{Mount, MountPropagation, MountType};
@@ -31,6 +31,7 @@ use std::io;
 use std::os::unix::fs::{chown, symlink, FileTypeExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use tokio::sync::OwnedMutexGuard;
 
 /// The link that all files of a volume lead through.
 const DATA: &str = "..data";
@@ -47,20 +48,6 @@ struct File {
 }
 
 type Files = BTreeMap<String, File>;
-
-/// Why the files of a volume cannot be put together.
-enum Problem {
-    /// The cluster says no.
-    Refused(String),
-    /// Nobody answers. What was there before is still good.
-    Away(String),
-}
-
-impl From<String> for Problem {
-    fn from(why: String) -> Self {
-        Self::Away(why)
-    }
-}
 
 pub struct Volumes {
     root: PathBuf,
@@ -121,7 +108,7 @@ impl Volumes {
         self.folder(uid).join("volumes").join(volume)
     }
 
-    async fn turn(&self, uid: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    async fn turn(&self, uid: &str) -> OwnedMutexGuard<()> {
         let turn = self.turns.entry(uid.into()).or_default().clone();
         turn.lock_owned().await
     }
@@ -129,9 +116,10 @@ impl Volumes {
     /// Bring all volumes of `pod` to what they should be now. It can be
     /// called again at any time, and is, to update what is mounted.
     pub async fn prepare(&self, pod: &Pod, around: &Surroundings) -> Result<(), String> {
-        let _turn = self.turn(uid(pod)).await;
+        // The work on the files keeps its turn if the caller goes away.
+        let turn = Arc::new(self.turn(uid(pod)).await);
         for volume in volumes(pod) {
-            let done = self.volume(pod, volume, around).await;
+            let done = self.volume(pod, volume, around, turn.clone()).await;
             done.map_err(|why| format!("volume {:?}: {why}", volume.name))?;
         }
         Ok(())
@@ -151,6 +139,7 @@ impl Volumes {
         pod: &Pod,
         volume: &Volume,
         around: &Surroundings,
+        turn: Arc<OwnedMutexGuard<()>>,
     ) -> Result<(), String> {
         let place = self.place(uid(pod), &volume.name);
         if let Some(source) = &volume.host_path {
@@ -173,6 +162,7 @@ impl Volumes {
         };
         let group = group(pod);
         let written = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
             std::fs::create_dir_all(&place)?;
             if in_memory && !mounts::is_mounted(&place)? {
                 mounts::memory(&place, None)?;
@@ -417,9 +407,10 @@ impl Volumes {
     }
 
     async fn take_away(&self, uid: &str, folders: Vec<PathBuf>) -> Result<(), String> {
-        let _turn = self.turn(uid).await;
+        let turn = self.turn(uid).await;
         self.tokens.retain(|wish, _| wish.pod_uid != uid);
         let gone = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
             folders.iter().try_for_each(|folder| mounts::remove(folder))
         });
         let gone = gone.await.map_err(|e| e.to_string())?;

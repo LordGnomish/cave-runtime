@@ -138,10 +138,25 @@ impl Fake {
         self.changed.notify_waiters();
     }
 
+    /// Wait until somebody ended the container, or removed it.
+    async fn end_of(&self, id: Uuid) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let seen = self.inner().containers.get(&id).cloned();
+            if seen.is_none_or(|seen| matches!(seen.phase, SeenPhase::Ended { .. })) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     /// The computer is started again: nothing runs and no sandbox is good.
     pub fn restart_computer(&self) {
         let ids: Vec<Uuid> = self.inner().containers.keys().copied().collect();
-        ids.into_iter().for_each(|id| self.end_with(id, 137, Some(9)));
+        ids.into_iter()
+            .for_each(|id| self.end_with(id, 137, Some(9)));
         for sandbox in self.inner().sandboxes.values_mut() {
             sandbox.ready = false;
         }
@@ -171,6 +186,7 @@ impl Runtime for Fake {
             sandbox: request.sandbox_id,
             labels: request.spec.labels.clone(),
             image: request.spec.image.clone(),
+            env: request.spec.env.clone(),
             created_at: self.clock.now(),
             phase: SeenPhase::Created,
             message: None,
@@ -189,7 +205,10 @@ impl Runtime for Fake {
     async fn start(&self, id: Uuid) -> Result<(), String> {
         let now = self.clock.now();
         let mut inner = self.inner();
-        let seen = inner.containers.get_mut(&id).ok_or("there is no such container")?;
+        let seen = inner
+            .containers
+            .get_mut(&id)
+            .ok_or("there is no such container")?;
         seen.phase = SeenPhase::Running { since: now };
         let name = name_of(seen);
         inner.log.push(format!("start {name}"));
@@ -207,20 +226,19 @@ impl Runtime for Fake {
             let mut inner = self.inner();
             let name = inner.containers.get(&id).map(name_of).unwrap_or_default();
             let lives = inner.lives.get_mut(&name);
-            lives.filter(|lives| !lives.is_empty()).map(|lives| lives.remove(0))
+            lives
+                .filter(|lives| !lives.is_empty())
+                .map(|lives| lives.remove(0))
         };
         if let Some((seconds, code)) = planned {
-            tokio::time::sleep(Duration::from_secs(seconds)).await;
-            self.end_with(id, code, None);
-        }
-        loop {
-            let changed = self.changed.notified();
-            let seen = self.state(id).await?;
-            if matches!(seen.phase, SeenPhase::Ended { .. }) {
-                return Ok(seen);
+            let life = tokio::time::sleep(Duration::from_secs(seconds));
+            tokio::select! {
+                () = life => self.end_with(id, code, None),
+                () = self.end_of(id) => {}
             }
-            changed.await;
         }
+        self.end_of(id).await;
+        self.state(id).await
     }
 
     async fn stop(&self, id: Uuid, grace: Duration) -> Result<(), String> {
@@ -323,11 +341,17 @@ fn image(name: &str) -> OciImage {
 impl ImageSource for FakeImages {
     fn find(&self, name: &str) -> Option<OciImage> {
         let pulled = self.pulled.lock().unwrap();
-        pulled.iter().any(|pulled| pulled == name).then(|| image(name))
+        pulled
+            .iter()
+            .any(|pulled| pulled == name)
+            .then(|| image(name))
     }
 
     async fn pull(&self, name: &str, credentials: &[AuthScheme]) -> Result<OciImage, String> {
-        self.credentials.lock().unwrap().extend(credentials.to_vec());
+        self.credentials
+            .lock()
+            .unwrap()
+            .extend(credentials.to_vec());
         if self.endless.lock().unwrap().contains(name) {
             std::future::pending::<()>().await;
         }
