@@ -285,7 +285,7 @@ fn sign_with_a_digest_above_the_order() {
     let [reduced, as_it_is] = &DIGEST_ABOVE_THE_ORDER;
     match cosign::sign(&key_pair(), reduced.message).expect("a signature") {
         Signature::EcdsaP256 { sig_b64, .. } => {
-            assert_eq!(sig_b64, STANDARD.encode(value(as_it_is)));
+            assert_eq!(sig_b64, STANDARD.encode(value(reduced)));
         }
         other => panic!("not an ecdsa-p256 signature: {other:?}"),
     }
@@ -469,17 +469,17 @@ fn verify_refuses_another_text_around_a_public_key() {
         refused(
             "label CERTIFICATE",
             &pem("CERTIFICATE", &public),
-            "unexpected PEM type label: expecting \"PUBLIC KEY\"",
+            "unexpected PEM type label: expecting \"BEGIN PUBLIC KEY\"",
         ),
         refused(
             "label EC PUBLIC KEY",
             &pem("EC PUBLIC KEY", &public),
-            "unexpected PEM type label: expecting \"PUBLIC KEY\"",
+            "unexpected PEM type label: expecting \"BEGIN PUBLIC KEY\"",
         ),
         refused(
             "label PRIVATE KEY",
             &pem("PRIVATE KEY", &public),
-            "unexpected PEM type label: expecting \"PUBLIC KEY\"",
+            "unexpected PEM type label: expecting \"BEGIN PUBLIC KEY\"",
         ),
         refused(
             "another label in the last line",
@@ -529,12 +529,12 @@ fn verify_refuses_another_structure_than_the_one_of_a_public_key() {
         refused(
             "the name of another curve",
             &spki(&named_curve(SECP384R1), &point),
-            "unknown/unsupported algorithm OID: 1.2.840.10045.3.1.7",
+            "unknown/unsupported algorithm OID: 1.3.132.0.34",
         ),
         refused(
             "the algorithm of an RSA key",
             &spki(&algorithm(RSA, &der(NULL, &[])), &point),
-            "unknown/unsupported algorithm OID: 1.2.840.10045.2.1",
+            "unknown/unsupported algorithm OID: 1.2.840.113549.1.1.1",
         ),
         refused(
             "no parameters",

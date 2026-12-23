@@ -270,11 +270,11 @@ pub const CURVES: [&Curve; 3] = [&P256, &P384, &P521];
 /// What the key of a curve signs when the hash is not the one that belongs
 /// to the curve. The nonce is the one of RFC 6979 section 3.2 with the hash
 /// that belongs to the curve in the HMAC (SHA-256 for P-256, SHA-384 for
-/// P-384), not with the hash of the message, so these are not the
-/// signatures the RFC prints for the same key, message and hash. They were
-/// computed with the algorithm of the RFC written out in Python; that
-/// program reproduces the thirty signatures of A.2.5, A.2.6 and A.2.7.
-pub const CROSSED: [(&Curve, Signed); 8] = [
+/// P-384, SHA-512 for P-521), not with the hash of the message, so these are
+/// not the signatures the RFC prints for the same key, message and hash.
+/// They were computed with the algorithm of the RFC written out in Python;
+/// that program reproduces the thirty signatures of A.2.5, A.2.6 and A.2.7.
+pub const CROSSED: [(&Curve, Signed); 10] = [
     (
         &P256,
         Signed {
@@ -353,6 +353,32 @@ pub const CROSSED: [(&Curve, Signed); 8] = [
                 243525ed8b02bc2bd595e003a14b4791",
             s: "92f99520c9ad8da8559638c92a6c48cee417f85d7f6a5841b582e73f74400f3f\
                 2fadec61d1792c232994af8f5b66a315",
+        },
+    ),
+    (
+        &P521,
+        Signed {
+            hash: HashAlg::Sha384,
+            message: b"sample",
+            r: "00bc04076e463838a671fe95e25c566541d9caa67baf4521f3326bc712b78234\
+                9d0eb1a4c5f50340a1cadaec32fc8879946d925ddc3b6671db51a62f1605d56a\
+                34a9",
+            s: "01c884a340f1e6b0051911ec3b8335da1ffea3fb3461eb258877c19802190f27\
+                61f265534a5b3ba3c22b769897ca3e0cecebcd15083948d0ee1fb2fa26033cb9\
+                65c0",
+        },
+    ),
+    (
+        &P521,
+        Signed {
+            hash: HashAlg::Sha384,
+            message: b"test",
+            r: "0000328cd8ac39e19c8c66758075c3d9d8b82cf47ca5a0f36f3241595dac5d18\
+                e0321a72f201826efd048aa819d0675c960fbfa6ad24965d4bab09ab30b3776b\
+                8295",
+            s: "0139fdbcc8a00e21200024e1828f219a1d32a6dd04093519ae8de11f40bf7ac7\
+                35abb1455dcf4c8d1db6aec9d976ecafe602ded2f05cac3c960ebde981fbe725\
+                f06c",
         },
     ),
 ];

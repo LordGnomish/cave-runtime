@@ -17,7 +17,8 @@ pub const SET: u8 = 0x31;
 /// `[0]` and `[1]`, constructed.
 pub const CONTEXT_0: u8 = 0xa0;
 pub const CONTEXT_1: u8 = 0xa1;
-/// `[1]`, primitive.
+/// `[0]` and `[1]`, primitive.
+pub const CONTEXT_0_PRIMITIVE: u8 = 0x80;
 pub const CONTEXT_1_PRIMITIVE: u8 = 0x81;
 
 /// `id-ecPublicKey` (RFC 5480 section 2.1.1), the octets after tag and

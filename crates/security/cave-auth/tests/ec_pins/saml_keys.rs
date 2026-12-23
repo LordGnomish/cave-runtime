@@ -9,11 +9,11 @@ use cave_auth::saml::SamlError;
 use cave_auth::saml::signing_ecdsa::{EcdsaCurve, EcdsaSigningKey, EcdsaVerifyingKey};
 
 use crate::encode::{
-    BIT_STRING, CONTEXT_0, CONTEXT_1_PRIMITIVE, EC_PUBLIC_KEY, INTEGER, NULL, OBJECT_IDENTIFIER,
-    OCTET_STRING, PRIVATE, PUBLIC, SEQUENCE, SET, algorithm, attributes_field, changed, compressed,
-    der, ec_private_key, integer, minus, named_curve, outer_public_key_field, parameters_field,
-    pem, pem_with_width, plus_one, private_der, private_key_info, public_der, public_key_field,
-    spki, uncompressed,
+    BIT_STRING, CONTEXT_0, CONTEXT_0_PRIMITIVE, CONTEXT_1_PRIMITIVE, EC_PUBLIC_KEY, INTEGER, NULL,
+    OBJECT_IDENTIFIER, OCTET_STRING, PRIVATE, PUBLIC, SEQUENCE, SET, algorithm, attributes_field,
+    changed, compressed, der, ec_private_key, integer, minus, named_curve, outer_public_key_field,
+    parameters_field, pem, pem_with_width, plus_one, private_der, private_key_info, public_der,
+    public_key_field, spki, uncompressed,
 };
 use crate::vectors::{CURVES, Curve};
 use crate::{ACCEPTED, Case, assert_cases, bytes, verdict};
@@ -191,22 +191,22 @@ fn another_text_around_a_public_key_is_refused() {
             (
                 "label CERTIFICATE",
                 pem("CERTIFICATE", &public),
-                "ASN.1 error: PEM error: unexpected PEM type label: expecting \"PUBLIC KEY\"",
+                "ASN.1 error: PEM error: unexpected PEM type label: expecting \"BEGIN PUBLIC KEY\"",
             ),
             (
                 "label EC PUBLIC KEY",
                 pem("EC PUBLIC KEY", &public),
-                "ASN.1 error: PEM error: unexpected PEM type label: expecting \"PUBLIC KEY\"",
+                "ASN.1 error: PEM error: unexpected PEM type label: expecting \"BEGIN PUBLIC KEY\"",
             ),
             (
                 "label PRIVATE KEY",
                 pem(PRIVATE, &public),
-                "ASN.1 error: PEM error: unexpected PEM type label: expecting \"PUBLIC KEY\"",
+                "ASN.1 error: PEM error: unexpected PEM type label: expecting \"BEGIN PUBLIC KEY\"",
             ),
             (
                 "label in small letters",
                 pem("public key", &public),
-                "ASN.1 error: PEM error: unexpected PEM type label: expecting \"PUBLIC KEY\"",
+                "ASN.1 error: PEM error: unexpected PEM type label: expecting \"BEGIN PUBLIC KEY\"",
             ),
             (
                 "another label in the last line",
@@ -286,7 +286,7 @@ fn another_structure_than_the_one_of_a_public_key_is_refused() {
             (
                 "a third field",
                 der(SEQUENCE, &[&named[..], &key, &der(NULL, &[])].concat()),
-                trailing(named.len() + key.len(), 2),
+                trailing(public.len(), 2),
             ),
             (
                 "no key",
@@ -322,17 +322,17 @@ fn another_structure_than_the_one_of_a_public_key_is_refused() {
             (
                 "the name and the key of another curve",
                 public_der(other),
-                unknown(curve_oid(curve)),
+                unknown(curve_oid(other)),
             ),
             (
                 "the name of another curve",
                 spki(&named_curve(other.oid), &point),
-                unknown(curve_oid(curve)),
+                unknown(curve_oid(other)),
             ),
             (
                 "the algorithm of an RSA key",
                 spki(&algorithm(RSA, &der(NULL, &[])), &point),
-                unknown("1.2.840.10045.2.1"),
+                unknown("1.2.840.113549.1.1.1"),
             ),
             (
                 "no parameters",
@@ -551,17 +551,17 @@ fn another_text_around_a_private_key_is_refused() {
             (
                 "label EC PRIVATE KEY",
                 pem("EC PRIVATE KEY", &private),
-                "PKCS#8 ASN.1 error: PEM error: unexpected PEM type label: expecting \"PRIVATE KEY\"",
+                "PKCS#8 ASN.1 error: PEM error: unexpected PEM type label: expecting \"BEGIN PRIVATE KEY\"",
             ),
             (
                 "label ENCRYPTED PRIVATE KEY",
                 pem("ENCRYPTED PRIVATE KEY", &private),
-                "PKCS#8 ASN.1 error: PEM error: unexpected PEM type label: expecting \"PRIVATE KEY\"",
+                "PKCS#8 ASN.1 error: PEM error: unexpected PEM type label: expecting \"BEGIN PRIVATE KEY\"",
             ),
             (
                 "label PUBLIC KEY",
                 pem(PUBLIC, &private),
-                "PKCS#8 ASN.1 error: PEM error: unexpected PEM type label: expecting \"PRIVATE KEY\"",
+                "PKCS#8 ASN.1 error: PEM error: unexpected PEM type label: expecting \"BEGIN PRIVATE KEY\"",
             ),
             (
                 "another label in the last line",
@@ -592,6 +592,9 @@ fn another_structure_than_the_one_of_a_private_key_is_refused() {
              decoded {decoded} bytes, 1 bytes remaining at DER byte {decoded}"
         )
     };
+    let not_a_version = |at: usize| {
+        format!("PKCS#8 ASN.1 error: malformed ASN.1 DER value for INTEGER at DER byte {at}")
+    };
     let unknown = |oid: &str| format!("public key error: unknown/unsupported algorithm OID: {oid}");
     let mut cases = Vec::new();
     for curve in CURVES {
@@ -601,6 +604,9 @@ fn another_structure_than_the_one_of_a_private_key_is_refused() {
         let public = public_key_field(&point(curve));
         let key = ec_private_key(1, &private, &public);
         let other = next(curve);
+        // Tag, length and version: the length has one octet on P-256 and two
+        // on the other curves.
+        let inner_version = if key.len() < 0x82 { 5 } else { 6 };
         let point = point(curve);
         let public_key_behind = private_key_info(0, &named, &key, &outer_public_key_field(&point));
         let unused_bit = [&[1], &point[..point.len() - 1], &[0]].concat();
@@ -620,12 +626,12 @@ fn another_structure_than_the_one_of_a_private_key_is_refused() {
             (
                 "the ECPrivateKey alone",
                 ec_private_key(1, &private, &[&parameters_field(curve.oid)[..], &public].concat()),
-                "PKCS#8 ASN.1 error: unexpected ASN.1 DER tag: expected SEQUENCE, got OCTET STRING at DER byte 5".into(),
+                "PKCS#8 ASN.1 error: unexpected ASN.1 DER tag: expected SEQUENCE, got OCTET STRING".into(),
             ),
             (
                 "version 2",
                 private_key_info(2, &named, &key, &[]),
-                "PKCS#8 ASN.1 error: malformed ASN.1 DER value for INTEGER".into(),
+                not_a_version(6),
             ),
             (
                 "version 1 without a public key",
@@ -658,12 +664,12 @@ fn another_structure_than_the_one_of_a_private_key_is_refused() {
             (
                 "ECPrivateKey of version 0",
                 private_key_info(0, &named, &ec_private_key(0, &private, &public), &[]),
-                "PKCS#8 ASN.1 error: malformed ASN.1 DER value for INTEGER".into(),
+                not_a_version(inner_version),
             ),
             (
                 "ECPrivateKey of version 2",
                 private_key_info(0, &named, &ec_private_key(2, &private, &public), &[]),
-                "PKCS#8 ASN.1 error: malformed ASN.1 DER value for INTEGER".into(),
+                not_a_version(inner_version),
             ),
             (
                 "the private key as INTEGER",
@@ -678,11 +684,11 @@ fn another_structure_than_the_one_of_a_private_key_is_refused() {
                 ),
                 "PKCS#8 ASN.1 error: unexpected ASN.1 DER tag: expected OCTET STRING, got INTEGER".into(),
             ),
-            ("the key of another curve", private_der(other), unknown(curve_oid(curve))),
+            ("the key of another curve", private_der(other), unknown(curve_oid(other))),
             (
                 "the algorithm of an RSA key",
                 private_key_info(0, &algorithm(RSA, &der(NULL, &[])), &key, &[]),
-                unknown("1.2.840.10045.2.1"),
+                unknown("1.2.840.113549.1.1.1"),
             ),
             (
                 "no parameters",
@@ -725,9 +731,82 @@ fn another_structure_than_the_one_of_a_private_key_is_refused() {
     assert_cases(&cases);
 }
 
+/// The name of the curve stands in the `PrivateKeyInfo`. It may stand in the
+/// `ECPrivateKey` again, once, and then it is the same name. The attributes
+/// behind the key are a constructed field, and a further field holds one
+/// element.
+#[test]
+fn a_private_key_whose_fields_contradict_each_other_is_refused() {
+    let mut cases = Vec::new();
+    for curve in CURVES {
+        let private = bytes(curve.private);
+        let public = public_key_field(&point(curve));
+        let same = parameters_field(curve.oid);
+        let other = parameters_field(next(curve).oid);
+        let attributes = attributes_field();
+        let mut primitive = attributes.clone();
+        primitive[0] = CONTEXT_0_PRIMITIVE;
+        // The one attribute of the field, twice.
+        let two = der(CONTEXT_0, &[&attributes[2..], &attributes[2..]].concat());
+        let read = |fields: &[u8], behind: &[u8]| {
+            let key = ec_private_key(1, &private, fields);
+            let info = private_key_info(0, &named_curve(curve.oid), &key, behind);
+            read_private(curve, &pem(PRIVATE, &info))
+        };
+        let another_curve = "PKCS#8 ASN.1 error: malformed ASN.1 DER value for OBJECT IDENTIFIER";
+        for (tried, ended) in [
+            ("the name of another curve", read(&other, &[])),
+            (
+                "the name of another curve and the public key",
+                read(&[&other[..], &public].concat(), &[]),
+            ),
+        ] {
+            cases.push(Case::new(
+                format!("{:?}: {tried}", curve.curve),
+                ended,
+                private_refused(curve, another_curve),
+            ));
+        }
+        // These reasons end with a position in the structure; it is left out
+        // here.
+        for (tried, ended, reason) in [
+            (
+                "the name of the curve twice",
+                read(&[&same[..], &same].concat(), &[]),
+                "PKCS#8 ASN.1 error: trailing data at end of DER message: ",
+            ),
+            (
+                "attributes, and a second such field with two elements",
+                read(&public, &[&attributes[..], &two].concat()),
+                "PKCS#8 ASN.1 error: trailing data at end of DER message: ",
+            ),
+            (
+                "attributes that are not constructed",
+                read(&public, &primitive),
+                "PKCS#8 ASN.1 error: ASN.1 CONTEXT-SPECIFIC [0] (primitive) not canonically \
+                 encoded as DER at DER byte ",
+            ),
+        ] {
+            let start = private_refused(curve, reason);
+            let start = start.trim_end_matches("\")");
+            let ended = if ended.starts_with(start) {
+                start.to_string()
+            } else {
+                ended
+            };
+            cases.push(Case::new(
+                format!("{:?}: {tried}", curve.curve),
+                ended,
+                start,
+            ));
+        }
+    }
+    assert_cases(&cases);
+}
+
 #[test]
 fn a_private_key_is_a_number_from_1_to_the_order_minus_1() {
-    let not_a_key = "PKCS#8 ASN.1 error: malformed ASN.1 DER value for SEQUENCE";
+    let not_a_key = "PKCS#8 ASN.1 error: malformed ASN.1 DER value for OCTET STRING";
     let not_its_public_key = "PKCS#8 ASN.1 error: malformed ASN.1 DER value for BIT STRING";
     let mut cases = Vec::new();
     for curve in CURVES {

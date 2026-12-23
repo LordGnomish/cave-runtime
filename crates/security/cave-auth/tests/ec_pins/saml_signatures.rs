@@ -159,8 +159,8 @@ fn both_forms_of_s_are_accepted() {
 
 #[test]
 fn sign_gives_the_signatures_of_rfc_6979() {
-    // P-256 with SHA-256 and P-384 with SHA-384.
-    for curve in [CURVES[0], CURVES[1]] {
+    // P-256 with SHA-256, P-384 with SHA-384 and P-521 with SHA-512.
+    for curve in CURVES {
         let hash = curve.curve.natural_hash();
         for signed in signatures(curve).filter(|signed| signed.hash == hash) {
             let signature = sign_with(curve, hash, signed.message).expect("a signature");
@@ -197,7 +197,7 @@ fn sign_with_a_digest_above_the_order() {
     let key = verifying_key(&P256);
     for [reduced, as_it_is] in &DIGEST_ABOVE_THE_ORDER {
         let signature = sign_with(&P256, reduced.hash, reduced.message).expect("a signature");
-        assert_eq!(signature, value(as_it_is), "{:?}", reduced.hash);
+        assert_eq!(signature, value(reduced), "{:?}", reduced.hash);
         for signed in [reduced, as_it_is] {
             assert_eq!(
                 verify_with(&key, signed.hash, signed.message, &value(signed)),

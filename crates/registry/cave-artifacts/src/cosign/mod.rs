@@ -43,6 +43,7 @@ use p256::ecdsa::signature::{Signer as _, Verifier as _};
 use p256::ecdsa::{
     Signature as P256Signature, SigningKey as P256SigningKey, VerifyingKey as P256VerifyingKey,
 };
+use p256::elliptic_curve::Generate as _;
 use p256::pkcs8::{DecodePublicKey, EncodePublicKey};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -126,7 +127,7 @@ impl KeyPair {
         let id = Uuid::new_v4().to_string();
         match alg {
             Alg::EcdsaP256 => {
-                let signing = P256SigningKey::random(&mut rand::rngs::OsRng);
+                let signing = P256SigningKey::generate();
                 KeyPair::EcdsaP256 { id, signing }
             }
             Alg::MlDsa65 => {

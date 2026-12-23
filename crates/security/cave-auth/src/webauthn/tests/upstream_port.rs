@@ -175,11 +175,11 @@ fn ceremony_1_eddsa_register_then_authenticate() {
 #[test]
 fn ceremony_2_es256_register_then_authenticate() {
     use p256::ecdsa::{SigningKey, signature::Signer as _};
-    use rand::rngs::OsRng;
+    use p256::elliptic_curve::Generate as _;
 
-    let sk = SigningKey::random(&mut OsRng);
+    let sk = SigningKey::generate();
     let vk = sk.verifying_key();
-    let pt = vk.to_encoded_point(false);
+    let pt = vk.to_sec1_point(false);
     let x: [u8; 32] = (*pt.x().unwrap()).into();
     let y: [u8; 32] = (*pt.y().unwrap()).into();
     let cose_key = CoseKey::Es256 { x, y };

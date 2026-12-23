@@ -10,7 +10,6 @@
 //! Each `wrap` returns the *Encrypted Key* (the second JWE segment) plus, for
 //! ECDH-ES, the ephemeral public key (also surfaced as `epk` in the header).
 
-use aes_gcm::aead::OsRng;
 use rsa::pkcs1v15::SigningKey; // not used here but proves the crate compiles for our deps
 // The names `RsaPrivateKey` and `RsaPublicKey` of rsa 0.9 are kept here:
 // `PublicKey` is the P-256 key of the ECDH-ES half of this file.
@@ -84,20 +83,21 @@ pub fn unwrap_rsa_oaep(
 // ship key-wrap, and pulling another crate just for that is heavier than a
 // 20-line in-tree implementation that matches RFC 3394 line-by-line.
 
-use p256::{EncodedPoint, PublicKey, ecdh::EphemeralSecret};
+use p256::elliptic_curve::Generate as _;
+use p256::{PublicKey, Sec1Point, ecdh::EphemeralSecret};
 
 pub fn wrap_ecdh_es_a256kw(
     receiver_pub: &PublicKey,
     cek: &[u8],
 ) -> Result<WrappedKey, KeyAgreementError> {
-    let ephem = EphemeralSecret::random(&mut OsRng);
+    let ephem = EphemeralSecret::generate();
     let z = ephem.diffie_hellman(receiver_pub);
     let key = concat_kdf_sha256(z.raw_secret_bytes().as_slice(), b"A256KW", 32);
     let encrypted_key = aes_key_wrap(&key, cek)?;
 
     // Encode ephemeral pub as JWK (x, y base64url-no-pad).
     use base64::Engine;
-    let point = EncodedPoint::from(ephem.public_key());
+    let point = Sec1Point::from(ephem.public_key());
     let x = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(point.x().unwrap());
     let y = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(point.y().unwrap());
 
@@ -124,13 +124,12 @@ pub fn unwrap_ecdh_es_a256kw(
     let y = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(&epk.y)
         .map_err(|e| KeyAgreementError::Ecdh(e.to_string()))?;
-    if x.len() != 32 || y.len() != 32 {
+    let (Ok(x), Ok(y)) = (x.as_slice().try_into(), y.as_slice().try_into()) else {
         return Err(KeyAgreementError::Ecdh(
             "epk coords must be 32 bytes".into(),
         ));
-    }
-    let point =
-        EncodedPoint::from_affine_coordinates(x.as_slice().into(), y.as_slice().into(), false);
+    };
+    let point = Sec1Point::from_affine_coordinates(x, y, false);
     let ephem_pub = PublicKey::from_sec1_bytes(point.as_bytes())
         .map_err(|e| KeyAgreementError::Ecdh(e.to_string()))?;
     let z = p256::ecdh::diffie_hellman(receiver_priv.to_nonzero_scalar(), ephem_pub.as_affine());
@@ -285,7 +284,7 @@ mod tests {
 
     #[test]
     fn ecdh_es_a256kw_round_trip() {
-        let secret = p256::SecretKey::random(&mut OsRng);
+        let secret = p256::SecretKey::generate();
         let public = secret.public_key();
         let cek = (0..32u8).collect::<Vec<_>>();
         let wrapped = wrap_ecdh_es_a256kw(&public, &cek).unwrap();
