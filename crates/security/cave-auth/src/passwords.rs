@@ -327,3 +327,48 @@ impl PasswordRecords for InMemory {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keycloak::user::UserStore;
+    use crate::log_lines::Lines;
+
+    struct Unreadable;
+
+    impl PasswordRecords for Unreadable {
+        fn get(&self, _: &str, _: Uuid) -> io::Result<Option<String>> {
+            Err(io::Error::other("the disk is away"))
+        }
+        fn put(&self, _: &str, _: Uuid, _: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn replace(&self, _: &str, _: Uuid, _: &str, _: &str) -> io::Result<bool> {
+            Ok(false)
+        }
+        fn remove(&self, _: &str, _: Uuid) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_log_says_why_a_sign_in_was_not_checked() {
+        let (lines, _guard) = Lines::here();
+        let passwords = Passwords::new(Arc::new(Unreadable), Cost::default()).expect("a cost");
+        let users = UserStore::with_passwords(passwords.clone());
+        for _ in 0..3 {
+            let answer = users.sign_in("r", "alice", "pw").await;
+            assert!(matches!(answer, Err(PasswordError::Records(_))));
+        }
+        assert_eq!(lines.with("the disk is away"), 3);
+
+        // Too many at once is one line a minute, whoever comes.
+        let all = passwords.room.available_permits() as u32;
+        let _all = passwords.room.clone().acquire_many_owned(all).await;
+        for _ in 0..20 {
+            let answer = users.clone().sign_in("r", "alice", "pw").await;
+            assert!(matches!(answer, Err(PasswordError::Busy)));
+        }
+        assert_eq!(lines.with("too many passwords"), 1);
+    }
+}

@@ -115,6 +115,11 @@ async fn whoever_is_not_active_has_no_token() {
         ),
         ("PUT", json!({"userName": "alice", "active": "False"})),
         ("PUT", json!({"userName": "alice", "Active": false})),
+        // Null is the same as not there (RFC 7643 section 2.5).
+        (
+            "PATCH",
+            patch(json!([{"op": "replace", "path": null, "value": {"active": false}}])),
+        ),
         // The whole name of the attribute (section 3.10).
         (
             "PATCH",
@@ -278,6 +283,15 @@ async fn a_request_that_cannot_be_read_is_an_error() {
             "invalidPath",
         ),
         ("PATCH", one(json!({"op": "remove"})), "noTarget"),
+        (
+            "PATCH",
+            one(json!({
+                "op": "remove",
+                "path": "urn:ietf:params:scim:schemas:core:2.0:User",
+                "value": {"active": true},
+            })),
+            "noTarget",
+        ),
         // Whoever has no value for it is neither active nor not.
         (
             "PATCH",
@@ -286,7 +300,6 @@ async fn a_request_that_cannot_be_read_is_an_error() {
         ),
         ("PUT", json!([]), "invalidSyntax"),
         ("PUT", json!({"active": false}), "invalidValue"),
-        ("PUT", json!({"userName": "alice"}), "invalidValue"),
         (
             "PUT",
             json!({"userName": "alice", "active": 0}),

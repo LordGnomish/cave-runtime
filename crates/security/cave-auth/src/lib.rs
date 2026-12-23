@@ -47,6 +47,8 @@ pub mod keycloak;
 pub mod ldap;
 #[cfg(unix)]
 pub mod local_token;
+#[cfg(test)]
+pub(crate) mod log_lines;
 pub mod middleware;
 pub mod oauth_endpoints;
 pub mod oid4vc;

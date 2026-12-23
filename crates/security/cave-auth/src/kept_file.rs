@@ -380,3 +380,73 @@ fn read<T: DeserializeOwned>(file: &Path) -> Result<(Mark, T), NotRead> {
     let Read { kept } = serde_json::from_str(&text).map_err(damaged)?;
     Ok((Mark::of(&about), kept))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::log_lines::Lines;
+
+    /// Somebody repairs what was outside of the file, and the file is the same.
+    /// Here one thread has the rights of another user, if root asks for it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_that_could_not_be_opened_is_asked_for_again() {
+        use nix::unistd::{Uid, setfsuid};
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::TempDir::new_in("/tmp").expect("a folder");
+        let file = KeptFile::<Vec<u8>>::in_folder(folder.path(), "some").expect("a file");
+        file.change(|kept| (kept.push(7), true)).expect("changed");
+        // That user has to get there.
+        let mode = PermissionsExt::from_mode(0o711);
+        fs::set_permissions(folder.path(), mode).expect("open to others");
+        let file = KeptFile::<Vec<u8>> {
+            seen: RwLock::default(),
+            ..file
+        };
+        let before = setfsuid(Uid::from_raw(12345));
+        let refused: Vec<_> = (0..20).map(|_| file.now().is_err()).collect();
+        let changed = setfsuid(before) == Uid::from_raw(12345);
+        if changed {
+            assert_eq!(refused, [true; 20]);
+            assert_eq!(file.lines(), 1);
+            assert_eq!(*file.now().expect("what is kept"), [7]);
+        }
+    }
+
+    #[test]
+    fn a_disk_that_does_not_answer_is_asked_again() {
+        let home = tempfile::TempDir::new().expect("a folder");
+        let [folder, away] = ["data", "away"].map(|name| home.path().join(name));
+        let file = KeptFile::<Vec<u8>>::in_folder(&folder, "some").expect("a file");
+        file.change(|kept| (kept.push(7), true)).expect("changed");
+        fs::rename(&folder, &away).expect("away");
+        fs::write(&folder, "").expect("a file in its place");
+        for _ in 0..20 {
+            file.now().expect_err("no answer");
+        }
+        assert_eq!(file.lines(), 1);
+        fs::remove_file(&folder).expect("removed");
+        fs::rename(&away, &folder).expect("back");
+        assert_eq!(*file.now().expect("what is kept"), [7]);
+    }
+
+    #[test]
+    fn the_log_says_whether_a_change_counts() {
+        let (lines, _guard) = Lines::here();
+        let file = PathBuf::from("some.json");
+        let reason = || io::Error::other("the reason");
+        write_to_log(&KeptError::NotKept {
+            file: file.clone(),
+            reason: reason(),
+        });
+        assert_eq!(lines.with("a change was not kept"), 1);
+        write_to_log(&KeptError::NotSynced {
+            file,
+            reason: reason(),
+        });
+        assert_eq!(lines.with("a change was not kept"), 1);
+        assert_eq!(lines.with("a change was kept"), 1);
+        assert_eq!(lines.with("the reason"), 2);
+    }
+}
