@@ -8,7 +8,6 @@
 //! can also serve what a registry should not. Every request is written down
 //! with its `Authorization` header.
 
-use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::header;
@@ -92,7 +91,7 @@ impl TestRegistry {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let content = Arc::new(Mutex::new(Content::default()));
-        let app = Router::new()
+        let app = axum::Router::new()
             .fallback(serve)
             .with_state((address.clone(), content.clone()));
         let server = tokio::spawn(async move {

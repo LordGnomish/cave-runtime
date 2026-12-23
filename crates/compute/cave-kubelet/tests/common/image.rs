@@ -4,9 +4,11 @@
 
 #![allow(dead_code)]
 
-use super::layer::{Layer, gzip, sha256};
-use super::registry::{OCI_CONFIG, OCI_LAYER_GZIP, OCI_MANIFEST, TestRegistry};
-use serde_json::{Value, json};
+use super::layer::Layer;
+use super::layer::{gzip, sha256};
+use super::registry::TestRegistry;
+use super::registry::{OCI_CONFIG, OCI_LAYER_GZIP, OCI_MANIFEST};
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,7 +22,7 @@ const PROGRAMS: [&str; 18] = [
 /// Put the image `library/<name>:v1` into `registry` and return its
 /// reference. It runs a script with the shell.
 pub fn serve(registry: &TestRegistry, name: &str) -> String {
-    serve_with(registry, name, json!({}))
+    serve_with(registry, name, serde_json::json!({}))
 }
 
 /// The same with more in its configuration.
@@ -55,7 +57,7 @@ pub fn serve_also(
     }
     let diff_ids: Vec<&String> = layers.iter().map(|(_, id)| id).collect();
     let blobs = layers.iter().map(|(layer, _)| {
-        json!({
+        serde_json::json!({
             "mediaType": OCI_LAYER_GZIP,
             "digest": registry.put_blob(&name, layer),
             "size": layer.len()
@@ -63,7 +65,7 @@ pub fn serve_also(
     });
     let blobs: Vec<Value> = blobs.collect();
     let here = cave_cri::manifest_list::Platform::for_containers();
-    let mut config = json!({
+    let mut config = serde_json::json!({
         "Entrypoint": ["/bin/sh", "-c"],
         "Cmd": ["sleep 100000"],
         "Env": ["PATH=/bin"],
@@ -72,7 +74,7 @@ pub fn serve_also(
     for (key, value) in more.as_object().unwrap() {
         config[key] = value.clone();
     }
-    let document = json!({
+    let document = serde_json::json!({
         "architecture": here.architecture,
         "variant": here.variant,
         "os": "linux",
@@ -80,7 +82,7 @@ pub fn serve_also(
         "rootfs": {"type": "layers", "diff_ids": diff_ids}
     });
     let document = document.to_string().into_bytes();
-    let manifest = json!({
+    let manifest = serde_json::json!({
         "schemaVersion": 2,
         "mediaType": OCI_MANIFEST,
         "config": {
