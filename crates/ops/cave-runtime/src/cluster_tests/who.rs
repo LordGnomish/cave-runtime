@@ -390,7 +390,7 @@ async fn no_session_is_taken_up_again() {
     }
 }
 
-fn tls(ca: &[u8], identity: Option<&str>) -> Arc<rustls::ClientConfig> {
+pub(super) fn tls(ca: &[u8], identity: Option<&str>) -> Arc<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     for certificate in rustls_pemfile::certs(&mut &*ca) {
         roots.add(certificate.unwrap()).unwrap();

@@ -1,0 +1,670 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! What a request does to the keys.
+//!
+//! It is what etcd v3.6.10 does (`server/etcdserver/txn/txn.go` and
+//! `server/storage/mvcc/kvstore_txn.go`, Apache-2.0), on etcd's own messages.
+//! The requests of the HTTP routes are turned into them. One request is one
+//! revision, however many keys it changes, and none if it changes nothing.
+
+use crate::error::{EtcdError, EtcdResult};
+use crate::models::{self, EventType, KeyValue, WatchEvent};
+use crate::mvcc::{Entry, Keys, Mvcc, Rev};
+use crate::pb;
+use crate::pb::request_op::Request;
+use crate::pb::response_op::Response;
+use crate::store::KvStore;
+use prost::Message;
+use std::collections::HashSet;
+use std::sync::{Arc, PoisonError, RwLockWriteGuard};
+
+// ── Reading ────────────────────────────────────────────────────────────────
+
+fn number(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn key_value(kv: &KeyValue) -> pb::KeyValue {
+    pb::KeyValue {
+        value: kv.value.clone(),
+        ..without_value(kv)
+    }
+}
+
+fn without_value(kv: &KeyValue) -> pb::KeyValue {
+    pb::KeyValue {
+        key: kv.key.clone(),
+        create_revision: number(kv.create_revision),
+        mod_revision: number(kv.mod_revision),
+        version: number(kv.version),
+        value: Vec::new(),
+        lease: kv.lease.unwrap_or(0),
+    }
+}
+
+/// `revision.go`: the key of a change in etcd's database.
+pub(crate) fn revision_key((main, sub): Rev, is_delete: bool) -> Vec<u8> {
+    let mut key = [&main.to_be_bytes()[..], b"_", &sub.to_be_bytes()].concat();
+    if is_delete {
+        key.push(b't');
+    }
+    key
+}
+
+/// A change as etcd stores it. Of a delete, there is only the key.
+pub(crate) fn stored(rev: Rev, entry: &Entry) -> (Vec<u8>, Vec<u8>) {
+    let is_delete = matches!(entry.event_type, EventType::Delete);
+    let kv = if is_delete {
+        pb::KeyValue {
+            key: entry.kv.key.clone(),
+            ..Default::default()
+        }
+    } else {
+        key_value(&entry.kv)
+    };
+    (revision_key(rev, is_delete), kv.encode_to_vec())
+}
+
+/// The header of an answer within a transaction, which has nothing else.
+fn at_revision(revision: u64) -> Option<pb::ResponseHeader> {
+    Some(pb::ResponseHeader {
+        revision: number(revision),
+        ..Default::default()
+    })
+}
+
+/// The revision a range is read at, which there has to be.
+fn revision_of(keys: &Mvcc, now: u64, req: &pb::RangeRequest) -> EtcdResult<u64> {
+    let revision = match u64::try_from(req.revision) {
+        Err(_) | Ok(0) => now,
+        Ok(revision) => revision,
+    };
+    if revision > now {
+        return Err(EtcdError::CompactionFutureRevision {
+            requested: revision,
+            current: now,
+        });
+    }
+    if revision < keys.compacted {
+        return Err(EtcdError::RevisionCompacted {
+            requested: revision,
+            compacted: keys.compacted,
+        });
+    }
+    Ok(revision)
+}
+
+/// `executeRange`, while the last revision is `now`.
+pub(crate) fn range(
+    keys: &Mvcc,
+    now: u64,
+    req: &pb::RangeRequest,
+) -> EtcdResult<pb::RangeResponse> {
+    let revision = revision_of(keys, now, req)?;
+    let wanted = Keys::new(&req.key, &req.range_end);
+    let found: Box<dyn Iterator<Item = &Arc<KeyValue>>> = if revision == now {
+        Box::new(keys.live(wanted))
+    } else {
+        Box::new(keys.at(wanted, revision))
+    };
+    let mut resp = pb::RangeResponse {
+        header: at_revision(now),
+        ..Default::default()
+    };
+    if req.count_only {
+        resp.count = found.count() as i64;
+        return Ok(resp);
+    }
+
+    let limit = usize::try_from(req.limit).ok().filter(|limit| *limit > 0);
+    let revisions = |least: i64, most: i64, revision: u64| {
+        (least == 0 || number(revision) >= least) && (most == 0 || number(revision) <= most)
+    };
+    // The first ones are enough where the order is the one they come in.
+    let enough = limit.filter(|_| req.sort_order == 0 && req.sort_target == 0);
+    let mut kvs: Vec<&Arc<KeyValue>> = Vec::new();
+    for kv in found {
+        // The filters do not change the count (`rr.Count`).
+        resp.count += 1;
+        if enough.is_none_or(|limit| kvs.len() <= limit)
+            && revisions(req.min_mod_revision, req.max_mod_revision, kv.mod_revision)
+            && revisions(
+                req.min_create_revision,
+                req.max_create_revision,
+                kv.create_revision,
+            )
+        {
+            kvs.push(kv);
+        }
+    }
+    sort(&mut kvs, req);
+    if let Some(limit) = limit {
+        resp.more = kvs.len() > limit;
+        kvs.truncate(limit);
+    }
+    let copy = if req.keys_only {
+        without_value
+    } else {
+        key_value
+    };
+    resp.kvs = kvs.into_iter().map(|kv| copy(kv)).collect();
+    Ok(resp)
+}
+
+/// Another target than the key is sorted upwards if nothing is said.
+fn sort(kvs: &mut [&Arc<KeyValue>], req: &pb::RangeRequest) {
+    use pb::range_request::{SortOrder, SortTarget};
+    match req.sort_target() {
+        SortTarget::Key => {}
+        SortTarget::Version => kvs.sort_by_key(|kv| kv.version),
+        SortTarget::Create => kvs.sort_by_key(|kv| kv.create_revision),
+        SortTarget::Mod => kvs.sort_by_key(|kv| kv.mod_revision),
+        SortTarget::Value => kvs.sort_by(|a, b| a.value.cmp(&b.value)),
+    }
+    if req.sort_order() == SortOrder::Descend {
+        kvs.reverse();
+    }
+}
+
+/// So many bytes of values are enough for one answer to a watch.
+const BYTES_AT_ONCE: usize = 1024 * 1024;
+
+/// The changes from a revision on that a watch has asked for, in the order they
+/// were made. It stops at the end of a revision after `most` events or
+/// [`BYTES_AT_ONCE`]; the second value is the revision to go on from.
+pub(crate) fn events(
+    keys: &Mvcc,
+    watched: Keys,
+    from: u64,
+    with_previous: bool,
+    most: usize,
+) -> (Vec<WatchEvent>, u64) {
+    let mut events: Vec<WatchEvent> = Vec::new();
+    let mut bytes = 0;
+    for entry in keys.since(from) {
+        let revision = entry.kv.mod_revision;
+        let is_enough = most != usize::MAX && (events.len() >= most || bytes >= BYTES_AT_ONCE);
+        if is_enough && events.last().is_some_and(|e| e.kv.mod_revision < revision) {
+            return (events, revision);
+        }
+        if !watched.contains(&entry.kv.key) {
+            continue;
+        }
+        // What a key had before is not known any more once it is compacted.
+        let previous = (with_previous && revision > keys.compacted)
+            .then(|| keys.at(Keys::new(&entry.kv.key, b""), revision - 1).next())
+            .flatten();
+        bytes += entry.kv.value.len() + previous.map_or(0, |kv| kv.value.len());
+        events.push(WatchEvent {
+            event_type: entry.event_type.clone(),
+            kv: KeyValue::clone(&entry.kv),
+            prev_kv: previous.map(|kv| KeyValue::clone(kv)),
+        });
+    }
+    (events, keys.revision + 1)
+}
+
+// ── Transactions ───────────────────────────────────────────────────────────
+
+/// `applyCompare`: it has to be so for every key there is in the range.
+fn compare(keys: &Mvcc, compare: &pb::Compare) -> bool {
+    let mut found = keys
+        .live(Keys::new(&compare.key, &compare.range_end))
+        .peekable();
+    if found.peek().is_none() {
+        // A key that is not there has version and revisions 0, which makes
+        // "create it if it does not exist" possible, and no value at all.
+        return compare.target() != pb::compare::CompareTarget::Value
+            && is_so(compare, &pb::KeyValue::default());
+    }
+    found.all(|kv| match compare.target() {
+        pb::compare::CompareTarget::Value => is_so(compare, &key_value(kv)),
+        _ => is_so(compare, &without_value(kv)),
+    })
+}
+
+/// `compareKV`. A field that is for another target than the one that is named
+/// does not count.
+fn is_so(compare: &pb::Compare, kv: &pb::KeyValue) -> bool {
+    use pb::compare::{CompareResult, CompareTarget, TargetUnion};
+    let field = compare.target_union.as_ref();
+    let order = match compare.target() {
+        CompareTarget::Value => {
+            let value = match field {
+                Some(TargetUnion::Value(value)) => value.as_slice(),
+                _ => &[],
+            };
+            kv.value.as_slice().cmp(value)
+        }
+        CompareTarget::Version => kv.version.cmp(&match field {
+            Some(TargetUnion::Version(n)) => *n,
+            _ => 0,
+        }),
+        CompareTarget::Create => kv.create_revision.cmp(&match field {
+            Some(TargetUnion::CreateRevision(n)) => *n,
+            _ => 0,
+        }),
+        CompareTarget::Mod => kv.mod_revision.cmp(&match field {
+            Some(TargetUnion::ModRevision(n)) => *n,
+            _ => 0,
+        }),
+        CompareTarget::Lease => kv.lease.cmp(&match field {
+            Some(TargetUnion::Lease(n)) => *n,
+            _ => 0,
+        }),
+    };
+    match compare.result() {
+        CompareResult::Equal => order.is_eq(),
+        CompareResult::NotEqual => order.is_ne(),
+        CompareResult::Greater => order.is_gt(),
+        CompareResult::Less => order.is_lt(),
+    }
+}
+
+/// The branch of a transaction that is taken. Every comparison is made before
+/// anything is changed, those of the transactions within included.
+struct Taken<'a> {
+    succeeded: bool,
+    ops: Vec<Step<'a>>,
+}
+
+enum Step<'a> {
+    Range(&'a pb::RangeRequest),
+    Put(&'a pb::PutRequest),
+    DeleteRange(&'a pb::DeleteRangeRequest),
+    Txn(Taken<'a>),
+}
+
+fn taken<'a>(keys: &Mvcc, req: &'a pb::TxnRequest) -> Taken<'a> {
+    let succeeded = req.compare.iter().all(|c| compare(keys, c));
+    let ops = if succeeded {
+        &req.success
+    } else {
+        &req.failure
+    };
+    let ops = ops.iter().filter_map(|op| op.request.as_ref());
+    let step = |op: &'a Request| match op {
+        Request::RequestRange(range) => Step::Range(range),
+        Request::RequestPut(put) => Step::Put(put),
+        Request::RequestDeleteRange(delete) => Step::DeleteRange(delete),
+        Request::RequestTxn(txn) => Step::Txn(taken(keys, txn)),
+    };
+    let ops = ops.map(step).collect();
+    Taken { succeeded, ops }
+}
+
+// ── Changing ───────────────────────────────────────────────────────────────
+
+/// One revision in the making. Nobody reads meanwhile; it is there for all of
+/// them, and for the watches, at the [`Change::end`].
+pub(crate) struct Change<'a> {
+    store: &'a KvStore,
+    keys: RwLockWriteGuard<'a, Mvcc>,
+    /// The last revision there is.
+    before: u64,
+    events: Vec<WatchEvent>,
+}
+
+impl<'a> Change<'a> {
+    /// Only the [`crate::store::Writer`] begins one.
+    pub fn begin(store: &'a KvStore) -> Self {
+        let keys = store.keys.write().unwrap_or_else(PoisonError::into_inner);
+        Self {
+            store,
+            before: keys.revision,
+            keys,
+            events: Vec::new(),
+        }
+    }
+
+    fn revision(&self) -> u64 {
+        self.before + u64::from(!self.events.is_empty())
+    }
+
+    fn next(&self) -> (u64, u64) {
+        (self.before + 1, self.events.len() as u64)
+    }
+
+    /// `checkPut`: a put to a lease needs the lease, and one that keeps
+    /// something needs the key.
+    pub fn check_put(&self, req: &pb::PutRequest) -> EtcdResult<()> {
+        if (req.ignore_value || req.ignore_lease) && self.keys.get(&req.key).is_none() {
+            return Err(EtcdError::KeyNotFound(
+                String::from_utf8_lossy(&req.key).into_owned(),
+            ));
+        }
+        self.store.lease_is_there(req.lease)
+    }
+
+    pub fn put(&mut self, req: &pb::PutRequest) -> pb::PutResponse {
+        let kept = self.keys.get(&req.key).cloned();
+        let value = kept.as_ref().filter(|_| req.ignore_value);
+        let value = value.map_or_else(|| req.value.clone(), |kv| kv.value.clone());
+        let lease = kept.as_ref().filter(|_| req.ignore_lease);
+        let lease = lease.map_or(Some(req.lease), |kv| kv.lease);
+        let lease = lease.filter(|lease| *lease != 0);
+        let next = self.next();
+        let (kv, before) = self.keys.put(next, &req.key, value, lease);
+        let before = before.map(Arc::unwrap_or_clone);
+        self.events.push(WatchEvent {
+            event_type: EventType::Put,
+            kv: Arc::unwrap_or_clone(kv),
+            prev_kv: before.clone(),
+        });
+        pb::PutResponse {
+            header: at_revision(self.revision()),
+            prev_kv: before.filter(|_| req.prev_kv).map(|kv| key_value(&kv)),
+        }
+    }
+
+    pub fn delete_range(&mut self, req: &pb::DeleteRangeRequest) -> pb::DeleteRangeResponse {
+        let range = Keys::new(&req.key, &req.range_end);
+        let keys: Vec<Vec<u8>> = self.keys.live(range).map(|kv| kv.key.clone()).collect();
+        let before = self.delete(&keys);
+        let prev_kvs = before.iter().filter(|_| req.prev_kv);
+        pb::DeleteRangeResponse {
+            header: at_revision(self.revision()),
+            deleted: before.len() as i64,
+            prev_kvs: prev_kvs.map(|kv| key_value(kv)).collect(),
+        }
+    }
+
+    /// Deletes those of the keys that there are.
+    pub fn delete(&mut self, keys: &[Vec<u8>]) -> Vec<Arc<KeyValue>> {
+        let mut deleted = Vec::new();
+        for key in keys {
+            let next = self.next();
+            let Some((kv, before)) = self.keys.delete(next, key) else {
+                continue;
+            };
+            self.events.push(WatchEvent {
+                event_type: EventType::Delete,
+                kv: Arc::unwrap_or_clone(kv),
+                prev_kv: Some(KeyValue::clone(&before)),
+            });
+            deleted.push(before);
+        }
+        deleted
+    }
+
+    /// The keys that are attached to a lease go with it, in one revision.
+    pub fn delete_keys_of_lease(&mut self, lease: i64) {
+        let keys: Vec<Vec<u8>> = self.keys.keys_of_lease(lease).cloned().collect();
+        self.delete(&keys);
+    }
+
+    /// `txn.Txn`. If something in it cannot be done, nothing is.
+    pub fn txn(&mut self, req: &pb::TxnRequest, checked: bool) -> EtcdResult<pb::TxnResponse> {
+        let taken = taken(&self.keys, req);
+        if checked {
+            self.check(&taken)?;
+        }
+        let mut resp = self.carry_out(taken);
+        resp.header = at_revision(self.revision());
+        Ok(resp)
+    }
+
+    fn check(&self, taken: &Taken) -> EtcdResult<()> {
+        taken.ops.iter().try_for_each(|op| match op {
+            Step::Range(range) => revision_of(&self.keys, self.before, range).map(|_| ()),
+            Step::Put(put) => self.check_put(put),
+            Step::DeleteRange(_) => Ok(()),
+            Step::Txn(txn) => self.check(txn),
+        })
+    }
+
+    fn carry_out(&mut self, taken: Taken) -> pb::TxnResponse {
+        let ops = taken.ops.into_iter().map(|op| match op {
+            // Only a range that was not checked can have no answer.
+            Step::Range(req) => {
+                let resp = range(&self.keys, self.revision(), req);
+                Response::ResponseRange(resp.unwrap_or_default())
+            }
+            Step::Put(req) => Response::ResponsePut(self.put(req)),
+            Step::DeleteRange(req) => Response::ResponseDeleteRange(self.delete_range(req)),
+            Step::Txn(txn) => Response::ResponseTxn(self.carry_out(txn)),
+        });
+        let response = |response| pb::ResponseOp {
+            response: Some(response),
+        };
+        pb::TxnResponse {
+            // `newTxnResp`: those within have an empty one.
+            header: Some(pb::ResponseHeader::default()),
+            succeeded: taken.succeeded,
+            responses: ops.map(response).collect(),
+        }
+    }
+
+    /// Makes it the last revision, if anything has changed, and tells those who
+    /// watch.
+    pub fn end(mut self) {
+        if self.events.is_empty() {
+            return;
+        }
+        let revision = self.revision();
+        self.keys.revision = revision;
+        drop(self.keys);
+        self.store.announce(revision, self.events);
+    }
+}
+
+// ── What a request has to be like ──────────────────────────────────────────
+
+fn has_key(key: &[u8]) -> EtcdResult<()> {
+    if key.is_empty() {
+        return Err(EtcdError::EmptyKey);
+    }
+    Ok(())
+}
+
+/// `checkRangeRequest` in `api/v3rpc/key.go`.
+pub(crate) fn check_range(req: &pb::RangeRequest) -> EtcdResult<()> {
+    has_key(&req.key)?;
+    let order = pb::range_request::SortOrder::try_from(req.sort_order);
+    let target = pb::range_request::SortTarget::try_from(req.sort_target);
+    if order.is_err() || target.is_err() {
+        return Err(EtcdError::InvalidSortOption);
+    }
+    Ok(())
+}
+
+/// `checkPutRequest`.
+pub(crate) fn check_put(req: &pb::PutRequest) -> EtcdResult<()> {
+    has_key(&req.key)?;
+    if req.ignore_value && !req.value.is_empty() {
+        return Err(EtcdError::ValueProvided);
+    }
+    if req.ignore_lease && req.lease != 0 {
+        return Err(EtcdError::LeaseProvided);
+    }
+    Ok(())
+}
+
+/// `checkDeleteRequest`.
+pub(crate) fn check_delete_range(req: &pb::DeleteRangeRequest) -> EtcdResult<()> {
+    has_key(&req.key)
+}
+
+/// `checkTxnRequest` and `checkIntervals`.
+pub(crate) fn check_txn(req: &pb::TxnRequest) -> EtcdResult<()> {
+    check_ops_of(req, KvStore::MAX_TXN_OPS)?;
+    changed_keys(&req.success)?;
+    changed_keys(&req.failure)?;
+    Ok(())
+}
+
+fn check_ops_of(req: &pb::TxnRequest, most: usize) -> EtcdResult<()> {
+    let ops = [req.compare.len(), req.success.len(), req.failure.len()];
+    let ops = ops.into_iter().max().unwrap_or(0);
+    if ops > most {
+        return Err(EtcdError::TooManyTxnOps { ops, max: most });
+    }
+    req.compare.iter().try_for_each(|c| has_key(&c.key))?;
+    for op in req.success.iter().chain(&req.failure) {
+        match &op.request {
+            Some(Request::RequestRange(range)) => check_range(range)?,
+            Some(Request::RequestPut(put)) => check_put(put)?,
+            Some(Request::RequestDeleteRange(delete)) => check_delete_range(delete)?,
+            Some(Request::RequestTxn(txn)) => check_ops_of(txn, most - ops)?,
+            // `ErrGRPCKeyNotFound`, whatever it has to do with it.
+            None => return Err(EtcdError::KeyNotFound(String::new())),
+        }
+    }
+    Ok(())
+}
+
+type Changed<'a> = (HashSet<&'a [u8]>, Vec<Keys<'a>>);
+
+/// The keys that are put and the ranges that are deleted. A key is changed once
+/// at most, except that both branches of a transaction may put the same one.
+fn changed_keys(ops: &[pb::RequestOp]) -> EtcdResult<Changed<'_>> {
+    let requests = || ops.iter().filter_map(|op| op.request.as_ref());
+    let mut puts = HashSet::new();
+    let mut deletes: Vec<Keys> = Vec::new();
+    for request in requests() {
+        if let Request::RequestDeleteRange(delete) = request {
+            deletes.push(Keys::new(&delete.key, &delete.range_end));
+        }
+    }
+    let is_deleted = |deletes: &[Keys], key: &[u8]| deletes.iter().any(|keys| keys.contains(key));
+    for request in requests() {
+        let Request::RequestTxn(txn) = request else {
+            continue;
+        };
+        let (puts_then, deletes_then) = changed_keys(&txn.success)?;
+        let (puts_else, deletes_else) = changed_keys(&txn.failure)?;
+        for key in puts_then.union(&puts_else) {
+            if is_deleted(&deletes, key) || !puts.insert(*key) {
+                return Err(EtcdError::DuplicateKey);
+            }
+        }
+        deletes.extend(deletes_then);
+        deletes.extend(deletes_else);
+    }
+    for request in requests() {
+        if let Request::RequestPut(put) = request {
+            if is_deleted(&deletes, &put.key) || !puts.insert(&put.key) {
+                return Err(EtcdError::DuplicateKey);
+            }
+        }
+    }
+    Ok((puts, deletes))
+}
+
+// ── The requests of the HTTP routes ────────────────────────────────────────
+
+fn bytes(text: &Option<String>) -> Vec<u8> {
+    text.as_deref().unwrap_or_default().as_bytes().to_vec()
+}
+
+fn signed(n: Option<u64>) -> i64 {
+    number(n.unwrap_or(0))
+}
+
+impl From<&models::RangeRequest> for pb::RangeRequest {
+    fn from(req: &models::RangeRequest) -> Self {
+        Self {
+            key: req.key.as_bytes().to_vec(),
+            range_end: bytes(&req.range_end),
+            limit: signed(req.limit),
+            revision: signed(req.revision),
+            keys_only: req.keys_only,
+            count_only: req.count_only,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<&models::PutRequest> for pb::PutRequest {
+    fn from(req: &models::PutRequest) -> Self {
+        Self {
+            key: req.key.as_bytes().to_vec(),
+            value: req.value.as_bytes().to_vec(),
+            lease: req.lease.unwrap_or(0),
+            prev_kv: req.prev_kv,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<&models::DeleteRangeRequest> for pb::DeleteRangeRequest {
+    fn from(req: &models::DeleteRangeRequest) -> Self {
+        Self {
+            key: req.key.as_bytes().to_vec(),
+            range_end: bytes(&req.range_end),
+            prev_kv: req.prev_kv,
+        }
+    }
+}
+
+impl From<&models::Compare> for pb::Compare {
+    fn from(req: &models::Compare) -> Self {
+        use models::{CompareResult as Result, CompareTarget as Target};
+        use pb::compare::{CompareResult, CompareTarget, TargetUnion};
+        let (target, union) = match req.target {
+            Target::Version => (
+                CompareTarget::Version,
+                TargetUnion::Version(signed(req.version)),
+            ),
+            Target::Create => (
+                CompareTarget::Create,
+                TargetUnion::CreateRevision(signed(req.mod_revision)),
+            ),
+            Target::Mod => (
+                CompareTarget::Mod,
+                TargetUnion::ModRevision(signed(req.mod_revision)),
+            ),
+            Target::Value => (CompareTarget::Value, TargetUnion::Value(bytes(&req.value))),
+        };
+        let result = match req.result {
+            Result::Equal => CompareResult::Equal,
+            Result::NotEqual => CompareResult::NotEqual,
+            Result::Greater => CompareResult::Greater,
+            Result::Less => CompareResult::Less,
+        };
+        Self {
+            result: result.into(),
+            target: target.into(),
+            key: req.key.as_bytes().to_vec(),
+            range_end: bytes(&req.range_end),
+            target_union: Some(union),
+        }
+    }
+}
+
+impl From<&models::RequestOp> for pb::RequestOp {
+    fn from(op: &models::RequestOp) -> Self {
+        let request = match op {
+            models::RequestOp::Range(req) => Request::RequestRange(req.into()),
+            models::RequestOp::Put(req) => Request::RequestPut(req.into()),
+            models::RequestOp::DeleteRange(req) => Request::RequestDeleteRange(req.into()),
+            models::RequestOp::Txn(req) => Request::RequestTxn(req.into()),
+        };
+        Self {
+            request: Some(request),
+        }
+    }
+}
+
+impl From<&models::TxnRequest> for pb::TxnRequest {
+    fn from(req: &models::TxnRequest) -> Self {
+        Self {
+            compare: req.compare.iter().map(Into::into).collect(),
+            success: req.success.iter().map(Into::into).collect(),
+            failure: req.failure.iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<pb::KeyValue> for KeyValue {
+    fn from(kv: pb::KeyValue) -> Self {
+        Self {
+            key: kv.key,
+            value: kv.value,
+            create_revision: kv.create_revision.unsigned_abs(),
+            mod_revision: kv.mod_revision.unsigned_abs(),
+            version: kv.version.unsigned_abs(),
+            lease: Some(kv.lease).filter(|lease| *lease != 0),
+        }
+    }
+}
