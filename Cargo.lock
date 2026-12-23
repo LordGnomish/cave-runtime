@@ -2685,6 +2685,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "hex",
+ "jsonwebtoken",
  "ml-kem",
  "parking_lot 0.12.5",
  "proptest",
