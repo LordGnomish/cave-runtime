@@ -579,3 +579,56 @@ async fn everything_that_is_stored_can_be_read_again() {
     let all = |store: &ResourceStore| serde_json::to_value(store.list_all()).unwrap();
     assert_eq!(all(&again), all(&server.store));
 }
+
+/// `pkg/registry/core/pod/storage/eviction.go`, `addConditionAndDeletePod`: the
+/// condition is set only on a pod that is what the client says.
+#[tokio::test]
+async fn an_eviction_changes_only_the_pod_it_is_about() {
+    let server = Server::start().await;
+    let pod = json!({ "metadata": { "name": "a" }, "spec": {
+        "nodeName": "node-a", "containers": [{ "name": "a", "image": "a" }] } });
+    let pods = "/api/v1/namespaces/default/pods";
+    let pod = server.create(pods, pod).await;
+    let one = format!("{pods}/a");
+    let evict = async |preconditions: Value| {
+        let eviction = json!({
+            "metadata": { "name": "a" }, "deleteOptions": { "preconditions": preconditions },
+        });
+        server
+            .send("POST", &format!("{one}/eviction"), eviction)
+            .await
+            .0
+    };
+    assert_eq!(evict(json!({ "uid": "another" })).await, 409);
+    assert_eq!(evict(json!({ "resourceVersion": "1" })).await, 409);
+    let (_, after) = server.send("GET", &one, Value::Null).await;
+    assert_eq!(
+        after["metadata"]["resourceVersion"],
+        pod["metadata"]["resourceVersion"]
+    );
+
+    let own = json!({
+        "uid": pod["metadata"]["uid"], "resourceVersion": pod["metadata"]["resourceVersion"],
+    });
+    assert_eq!(evict(own).await, 201);
+    let (_, after) = server.send("GET", &one, Value::Null).await;
+    assert!(after["metadata"]["deletionTimestamp"].is_string());
+    assert_eq!(after["status"]["conditions"][0]["type"], "DisruptionTarget");
+}
+
+/// Kubernetes has no verb for it (`pkg/registry/core/namespace/storage`).
+#[tokio::test]
+async fn the_namespaces_are_not_deleted_all_at_once() {
+    let server = Server::start().await;
+    let namespaces = "/api/v1/namespaces";
+    let (code, answer) = server.send("DELETE", namespaces, Value::Null).await;
+    assert_eq!((code, &answer["reason"]), (405, &json!("MethodNotAllowed")));
+    let (_, kinds) = server.send("GET", "/api/v1", Value::Null).await;
+    let verbs = |name: &str| {
+        let mut kinds = kinds["resources"].as_array().unwrap().iter();
+        let kind = kinds.find(|kind| kind["name"] == name).unwrap();
+        kind["verbs"].as_array().unwrap().clone()
+    };
+    assert!(!verbs("namespaces").contains(&json!("deletecollection")));
+    assert!(verbs("pods").contains(&json!("deletecollection")));
+}
