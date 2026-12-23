@@ -30,7 +30,7 @@ impl SubjectTokenVerifier for Provider {
         let xml = String::from_utf8(xml).map_err(|e| e.to_string())?;
         let response = check(&xml).map_err(|e| e.to_string())?;
         Ok(VerifiedToken {
-            subject: response.name_id,
+            subject: response.subject.name_id,
             issuer: Some(IDP.into()),
         })
     }

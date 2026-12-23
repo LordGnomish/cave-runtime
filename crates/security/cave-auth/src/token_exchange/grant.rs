@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::actor_token::{ActorClaim, ActorTokenError, parse_actor};
+use super::actor_token::{ActorClaim, ActorTokenError};
 use super::audience_switch::{AudienceError, AudienceRequest};
 use super::policy::{ExchangePolicy, PolicyDecision};
-use super::subject_token::{SubjectToken, SubjectTokenError, SubjectTokenType};
+use super::subject_token::{SubjectTokenError, SubjectTokenType};
 
 pub const GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 
@@ -94,14 +94,24 @@ pub enum ExchangeError {
 /// (RFC 8693 section 2.1: the server performs "the appropriate validation
 /// procedures" for the type of token). The error is the reason for the log.
 ///
-/// The parsers of this module read the claims and verify nothing.
+/// What this returns is all the exchange knows of a token: nothing reads the
+/// text of it a second time. For a SAML response that is what
+/// [`crate::saml::web_sso::verify_response`] returns.
 pub trait SubjectTokenVerifier: Send + Sync {
     fn verify(
         &self,
         token: &str,
         token_type: SubjectTokenType,
         now: DateTime<Utc>,
-    ) -> Result<(), String>;
+    ) -> Result<VerifiedToken, String>;
+}
+
+/// What a [`SubjectTokenVerifier`] has verified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedToken {
+    /// Whom the token is about: `sub`, or the `NameID` of an assertion.
+    pub subject: String,
+    pub issuer: Option<String>,
 }
 
 /// The exchanger — wires the parsers + policy + audience into the issuance path.
@@ -132,11 +142,17 @@ impl TokenExchanger {
         token: &str,
         token_type: SubjectTokenType,
         now: DateTime<Utc>,
-    ) -> Result<(), ExchangeError> {
+    ) -> Result<VerifiedToken, ExchangeError> {
         match &self.verifier {
             Some(verifier) => verifier.verify(token, token_type, now),
             None => Err("no verifier is configured".to_string()),
         }
+        .and_then(|token| {
+            if token.subject.is_empty() {
+                return Err("the token names no subject".to_string());
+            }
+            Ok(token)
+        })
         .map_err(ExchangeError::NotVerified)
     }
 
@@ -161,8 +177,6 @@ impl TokenExchanger {
         let subject_type: SubjectTokenType = req
             .subject_token_type
             .parse()
-            .map_err(ExchangeError::Subject)?;
-        let subject = SubjectToken::parse(&req.subject_token, subject_type)
             .map_err(ExchangeError::Subject)?;
 
         // RFC 8693 §2.1 — default requested type is access_token.
@@ -200,17 +214,20 @@ impl TokenExchanger {
 
         // Actor token (optional)
         let act = match (req.actor_token.as_deref(), req.actor_token_type.as_deref()) {
-            (Some(token), Some(t)) => {
-                let actor = parse_actor(token, t).map_err(ExchangeError::Actor)?;
-                let token_type = t.parse().map_err(ExchangeError::Subject)?;
-                self.verify(token, token_type, now)?;
-                Some(actor)
+            (Some(token), Some(t)) if !t.is_empty() => {
+                let token_type = t.parse().map_err(ActorTokenError::Parse)?;
+                let actor = self.verify(token, token_type, now)?;
+                Some(ActorClaim {
+                    sub: actor.subject,
+                    iss: actor.issuer,
+                    act: None,
+                })
             }
-            (Some(_), None) => return Err(ExchangeError::Actor(ActorTokenError::TypeRequired)),
+            (Some(_), _) => return Err(ExchangeError::Actor(ActorTokenError::TypeRequired)),
             _ => None,
         };
 
-        self.verify(&req.subject_token, subject_type, now)?;
+        let subject = self.verify(&req.subject_token, subject_type, now)?;
 
         let lifespan = self.default_lifespan_seconds;
         let claims = ExchangedClaims {
@@ -257,6 +274,7 @@ fn serialise_for_response(claims: &ExchangedClaims) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::token_exchange::subject_token::SubjectToken;
     use base64::Engine;
 
     fn b64u(s: &str) -> String {

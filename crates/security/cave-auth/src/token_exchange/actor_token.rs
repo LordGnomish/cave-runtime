@@ -32,7 +32,8 @@ pub enum ActorTokenError {
     Parse(#[from] SubjectTokenError),
 }
 
-/// Parse the actor side of a delegation exchange.
+/// Reads the actor side of a delegation exchange. This verifies nothing:
+/// [`super::TokenExchanger`] takes the actor from its verifier.
 pub fn parse_actor(
     actor_token: &str,
     actor_token_type: &str,

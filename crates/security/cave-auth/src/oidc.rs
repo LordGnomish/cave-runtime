@@ -359,7 +359,8 @@ impl OidcClient {
     /// * `sub` is not empty;
     /// * `nonce` is the one that was sent, if one was sent;
     /// * `at_hash`, if it is there, is the hash of `access_token`, if that
-    ///   is given (section 3.1.3.8).
+    ///   is given (section 3.1.3.8). For EdDSA no specification names the
+    ///   hash function, so an ID token with both is refused there.
     pub async fn verify_id_token(
         &self,
         id_token: &str,

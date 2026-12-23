@@ -59,7 +59,7 @@ pub async fn ciba_auth(
     }
     let client_id = Some(form.client_id.as_str());
     let secret = form.client_secret.as_deref();
-    let client = match authenticate(&state, &realm, &headers, client_id, secret).await {
+    let client = match authenticate(&state.clients, &realm, &headers, client_id, secret).await {
         Ok(client) => client,
         Err(refused) => return refused.into_response(),
     };
@@ -147,7 +147,7 @@ pub async fn ciba_approve(
     Path(realm): Path<String>,
     Form(form): Form<CibaApproveForm>,
 ) -> impl IntoResponse {
-    let mut req = match state.ciba.get(&form.auth_req_id).await {
+    let req = match state.ciba.get(&form.auth_req_id).await {
         Some(r) => r,
         None => {
             return (
@@ -172,19 +172,15 @@ pub async fn ciba_approve(
         )
             .into_response();
     }
-    if req.status != CibaStatus::Pending || Utc::now().timestamp() > req.exp_unix {
+    let approved = form.approve.unwrap_or(true);
+    let now = Utc::now().timestamp();
+    if !state.ciba.answer(&form.auth_req_id, approved, now).await {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error":"expired_token"})),
         )
             .into_response();
     }
-    req.status = if form.approve.unwrap_or(true) {
-        CibaStatus::Approved
-    } else {
-        CibaStatus::Denied
-    };
-    state.ciba.update(req).await;
     (StatusCode::OK, Json(serde_json::json!({"status":"ok"}))).into_response()
 }
 
@@ -211,80 +207,29 @@ pub async fn ciba_token(
     }
     let client_id = Some(form.client_id.as_str());
     let secret = form.client_secret.as_deref();
-    if let Err(refused) = authenticate(&state, &realm, &headers, client_id, secret).await {
+    if let Err(refused) = authenticate(&state.clients, &realm, &headers, client_id, secret).await {
         return refused.into_response();
     }
-    let mut req = match state.ciba.get(&form.auth_req_id).await {
-        Some(r) => r,
-        None => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error":"invalid_grant"})),
-            )
-                .into_response();
-        }
-    };
-    if req.realm != realm || req.client_id != form.client_id {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"invalid_grant"})),
-        )
-            .into_response();
-    }
     let now = Utc::now().timestamp();
-    if now > req.exp_unix {
-        req.status = CibaStatus::Expired;
-        state.ciba.update(req).await;
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"expired_token"})),
-        )
-            .into_response();
-    }
-    if req.last_poll_unix > 0 && (now - req.last_poll_unix) < req.interval {
-        req.last_poll_unix = now;
-        state.ciba.update(req).await;
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"slow_down"})),
-        )
-            .into_response();
-    }
-    req.last_poll_unix = now;
-    state.ciba.update(req.clone()).await;
-    match req.status {
-        CibaStatus::Pending => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"authorization_pending"})),
-        )
-            .into_response(),
-        CibaStatus::Denied => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"access_denied"})),
-        )
-            .into_response(),
-        CibaStatus::Expired => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"expired_token"})),
-        )
-            .into_response(),
-        CibaStatus::Approved => {
-            // One request, one token.
-            if state.ciba.take(&req.auth_req_id).await.is_none() {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error":"invalid_grant"})),
-                )
-                    .into_response();
-            }
+    let polled = state
+        .ciba
+        .poll(&realm, &form.client_id, &form.auth_req_id, now)
+        .await;
+    match polled {
+        Ok(request) => {
             let body = serde_json::json!({
-                "access_token": format!("ciba.{}.{}", req.auth_req_id, req.user_sub),
+                "access_token": format!("ciba.{}.{}", request.auth_req_id, request.user_sub),
                 "token_type": "Bearer",
                 "expires_in": 300,
-                "scope": req.scope,
+                "scope": request.scope,
             });
             (StatusCode::OK, Json(body)).into_response()
         }
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
     }
 }
 

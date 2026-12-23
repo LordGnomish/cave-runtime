@@ -51,6 +51,12 @@ pub trait CredentialStore: Send + Sync {
     /// error, in one step with the update, so that of two assertions with
     /// the same counter one is accepted.
     fn update_sign_count(&self, credential_id: &[u8], new_count: u32) -> Result<(), WebAuthnError>;
+    /// Sets the backup state (BS) that an assertion has shown.
+    fn update_backup_state(
+        &self,
+        credential_id: &[u8],
+        backup_state: bool,
+    ) -> Result<(), WebAuthnError>;
     fn delete(&self, credential_id: &[u8]) -> Result<(), WebAuthnError>;
 }
 
@@ -110,6 +116,19 @@ impl CredentialStore for InMemoryCredentialStore {
             )));
         }
         entry.sign_count = new_count;
+        Ok(())
+    }
+
+    fn update_backup_state(
+        &self,
+        credential_id: &[u8],
+        backup_state: bool,
+    ) -> Result<(), WebAuthnError> {
+        let mut g = self.lock()?;
+        let entry = g
+            .get_mut(credential_id)
+            .ok_or_else(|| WebAuthnError::CredentialNotFound(hex::encode(credential_id)))?;
+        entry.backup_state = backup_state;
         Ok(())
     }
 

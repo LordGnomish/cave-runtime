@@ -66,7 +66,7 @@ pub async fn device_auth(
     }
     let client_id = Some(form.client_id.as_str());
     let secret = form.client_secret.as_deref();
-    if let Err(refused) = authenticate(&state, &realm, &headers, client_id, secret).await {
+    if let Err(refused) = authenticate(&state.clients, &realm, &headers, client_id, secret).await {
         return refused.into_response();
     }
 
@@ -115,7 +115,7 @@ pub async fn device_approve(
     Path(realm): Path<String>,
     Form(form): Form<DeviceApproveForm>,
 ) -> impl IntoResponse {
-    let mut auth = match state.devices.get_by_user(&form.user_code).await {
+    let auth = match state.devices.get_by_user(&form.user_code).await {
         Some(a) => a,
         None => {
             return (
@@ -146,9 +146,15 @@ pub async fn device_approve(
         )
             .into_response();
     };
-    auth.status = DeviceStatus::Approved;
-    auth.approved_user_sub = Some(user.id.to_string());
-    state.devices.update(auth).await;
+    // It may have been answered while the password was checked.
+    let (sub, now) = (user.id.to_string(), Utc::now().timestamp());
+    if !state.devices.approve(&auth.device_code, &sub, now).await {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"expired_token"})),
+        )
+            .into_response();
+    }
     (StatusCode::OK, Json(serde_json::json!({"approved":true}))).into_response()
 }
 
@@ -185,81 +191,24 @@ pub async fn device_token(
     }
     let client_id = Some(form.client_id.as_str());
     let secret = form.client_secret.as_deref();
-    if let Err(refused) = authenticate(&state, &realm, &headers, client_id, secret).await {
+    if let Err(refused) = authenticate(&state.clients, &realm, &headers, client_id, secret).await {
         return refused.into_response();
     }
-    let mut auth = match state.devices.get_by_device(&form.device_code).await {
-        Some(a) => a,
-        None => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error":"invalid_grant"})),
-            )
-                .into_response();
-        }
-    };
-    if auth.realm != realm || auth.client_id != form.client_id {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"invalid_grant"})),
-        )
-            .into_response();
-    }
     let now = Utc::now().timestamp();
-    if now > auth.exp_unix {
-        auth.status = DeviceStatus::Expired;
-        state.devices.update(auth).await;
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"expired_token"})),
-        )
-            .into_response();
-    }
-    // slow_down: poll faster than `interval` seconds.
-    if auth.last_poll_unix > 0 && (now - auth.last_poll_unix) < auth.interval {
-        auth.last_poll_unix = now;
-        state.devices.update(auth).await;
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"slow_down"})),
-        )
-            .into_response();
-    }
-    auth.last_poll_unix = now;
-    state.devices.update(auth.clone()).await;
-
-    match auth.status {
-        DeviceStatus::Pending => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"authorization_pending"})),
-        )
-            .into_response(),
-        DeviceStatus::Denied => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"access_denied"})),
-        )
-            .into_response(),
-        DeviceStatus::Expired => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"expired_token"})),
-        )
-            .into_response(),
-        DeviceStatus::Approved => {
-            // Mint a minimal token response — the access_token is a static
-            // string in this MVP; production wiring delegates to
-            // `KeycloakTokenService::make_token_pair` once we plumb the
-            // service through OAuthEndpointsState.
-            //
-            // The device code is used up (RFC 8628 §3.5): of two requests
-            // one gets the token.
-            let taken = state.devices.take(&auth.device_code).await;
-            let Some(sub) = taken.and_then(|auth| auth.approved_user_sub) else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error":"invalid_grant"})),
-                )
-                    .into_response();
-            };
+    let polled = state
+        .devices
+        .poll(&realm, &form.client_id, &form.device_code, now)
+        .await
+        .and_then(|auth| {
+            let sub = auth.approved_user_sub.clone().ok_or("invalid_grant")?;
+            Ok((auth, sub))
+        });
+    match polled {
+        // Mint a minimal token response — the access_token is a static
+        // string in this MVP; production wiring delegates to
+        // `KeycloakTokenService::make_token_pair` once we plumb the
+        // service through OAuthEndpointsState.
+        Ok((auth, sub)) => {
             let body = serde_json::json!({
                 "access_token": format!("dev.{}.{}", auth.device_code, sub),
                 "token_type": "Bearer",
@@ -268,6 +217,11 @@ pub async fn device_token(
             });
             (StatusCode::OK, Json(body)).into_response()
         }
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
     }
 }
 

@@ -37,6 +37,10 @@ pub struct KeycloakClient {
     pub redirect_uris: Vec<String>,
     pub web_origins: Vec<String>,
     pub protocol: String,
+    /// Lets a public client ask for a code without a PKCE challenge. Off for
+    /// a new client; an update sets it.
+    #[serde(default)]
+    pub pkce_optional: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -62,6 +66,7 @@ pub struct UpdateClientRequest {
     pub secret: Option<String>,
     pub redirect_uris: Option<Vec<String>>,
     pub web_origins: Option<Vec<String>>,
+    pub pkce_optional: Option<bool>,
 }
 
 // ─── Store ───────────────────────────────────────────────────────────────────
@@ -102,6 +107,7 @@ impl ClientStore {
             redirect_uris: req.redirect_uris.unwrap_or_default(),
             web_origins: req.web_origins.unwrap_or_default(),
             protocol: req.protocol.unwrap_or_else(|| "openid-connect".to_string()),
+            pkce_optional: false,
             created_at: Utc::now(),
         };
         store.insert((realm_id.to_string(), client.id), client.clone());
@@ -157,6 +163,9 @@ impl ClientStore {
         }
         if let Some(v) = req.web_origins {
             client.web_origins = v;
+        }
+        if let Some(v) = req.pkce_optional {
+            client.pkce_optional = v;
         }
         Ok(client.clone())
     }

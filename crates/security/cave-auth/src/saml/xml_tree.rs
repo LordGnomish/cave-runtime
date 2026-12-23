@@ -12,8 +12,11 @@
 //! it (sections 2.11 and 3.3.3). Comments are left out, and the text around
 //! one is one text, as in the canonical form. Refused: a document type
 //! declaration, and with it every entity but the five predefined ones;
-//! processing instructions; more than [`MAX_DOCUMENT`] octets, or
-//! [`MAX_DEPTH`] elements inside each other.
+//! processing instructions; and what is larger than a limit:
+//! [`MAX_DOCUMENT`] octets, [`MAX_PARTS`] elements, attributes and namespace
+//! declarations, [`MAX_DEPTH`] elements inside each other,
+//! [`MAX_ATTRIBUTES`] at one element, and [`MAX_SCOPE`] declarations at an
+//! element and the ones around it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -26,12 +29,40 @@ use super::xml_text::{DOCTYPE_NOT_ALLOWED, TextRun, tag_attributes, unescape_tex
 
 pub(crate) const MAX_DOCUMENT: usize = 2 * 1024 * 1024;
 const MAX_DEPTH: usize = 100;
+const MAX_PARTS: usize = 50_000;
+const MAX_ATTRIBUTES: usize = 256;
+pub(crate) const MAX_SCOPE: usize = 64;
+/// The longest canonical form. It can be longer than the document, because a
+/// namespace is written at each element that shows it first.
+const MAX_CANONICAL: usize = 4 * MAX_DOCUMENT;
 
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
-/// The namespaces in scope of an element, by prefix; the default namespace
-/// has the empty prefix.
-type Scope = Arc<BTreeMap<String, String>>;
+/// The namespaces in scope of an element: the ones it declares, and the
+/// scope around it.
+#[derive(Default)]
+struct Scope {
+    /// Prefix and namespace; the default namespace has the empty prefix.
+    declared: Vec<(String, Arc<str>)>,
+    around: Option<Arc<Scope>>,
+    /// How many declarations there are, here and around.
+    count: usize,
+}
+
+impl Scope {
+    /// The namespace of `prefix`, if it is declared. That is an empty one
+    /// where the default namespace was taken away.
+    fn get(&self, prefix: &str) -> Option<&Arc<str>> {
+        let mut scope = Some(self);
+        while let Some(here) = scope {
+            if let Some((_, name)) = here.declared.iter().find(|(p, _)| p == prefix) {
+                return Some(name);
+            }
+            scope = here.around.as_deref();
+        }
+        None
+    }
+}
 
 /// The position of an element in its [`Tree`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,22 +71,24 @@ pub(crate) struct ElementId(usize);
 pub(crate) struct Tree {
     /// In document order; the root is the first one.
     elements: Vec<Element>,
+    /// Elements, attributes and namespace declarations.
+    parts: usize,
 }
 
 struct Element {
     prefix: String,
     local: String,
     /// Empty for no namespace.
-    namespace: String,
+    namespace: Arc<str>,
     attributes: Vec<Attribute>,
-    scope: Scope,
+    scope: Arc<Scope>,
     children: Vec<Child>,
 }
 
 struct Attribute {
     prefix: String,
     local: String,
-    namespace: String,
+    namespace: Arc<str>,
     value: String,
 }
 
@@ -121,6 +154,7 @@ impl Tree {
         let mut text = TextRun::for_reader(reader.config_mut(), false);
         let mut tree = Self {
             elements: Vec::new(),
+            parts: 0,
         };
         // The elements the reader is in, from the root down.
         let mut path: Vec<ElementId> = Vec::new();
@@ -202,12 +236,16 @@ impl Tree {
         if parent.is_none() && !self.elements.is_empty() {
             return Err(parse_error("an element behind the root element"));
         }
-        let mut scope = match parent {
-            Some(parent) => self.elements[parent.0].scope.clone(),
-            None => Scope::default(),
-        };
+        let around = parent.map(|parent| self.elements[parent.0].scope.clone());
+        let none: Arc<str> = Arc::from("");
+        let mut declared: Vec<(String, Arc<str>)> = Vec::new();
         let mut attributes = Vec::new();
-        for attribute in tag_attributes(tag) {
+        self.parts += 1;
+        for (index, attribute) in tag_attributes(tag).enumerate() {
+            self.parts += 1;
+            if index == MAX_ATTRIBUTES {
+                return Err(parse_error("too many attributes at an element"));
+            }
             let attribute = attribute.map_err(SamlError::Parse)?;
             if attribute.value.contains(&b'<') {
                 return Err(parse_error("< in an attribute value"));
@@ -224,7 +262,7 @@ impl Tree {
             let value = characters(&raw)?;
             let (prefix, local) = split_name(attribute.key.as_ref())?;
             if prefix.is_empty() && local == "xmlns" {
-                Arc::make_mut(&mut scope).insert(String::new(), value);
+                declared.push((String::new(), value.into()));
             } else if prefix == "xmlns" {
                 let allowed = match local.as_str() {
                     "xmlns" => false,
@@ -235,20 +273,37 @@ impl Tree {
                 if !allowed {
                     return Err(parse_error("a namespace declaration that is not allowed"));
                 }
-                Arc::make_mut(&mut scope).insert(local, value);
+                declared.push((local, value.into()));
             } else {
                 attributes.push(Attribute {
                     prefix,
                     local,
-                    namespace: String::new(),
+                    namespace: none.clone(),
                     value,
                 });
             }
         }
+        if self.parts > MAX_PARTS {
+            return Err(parse_error("too many elements and attributes"));
+        }
+        let scope = match around {
+            Some(around) if declared.is_empty() => around,
+            around => {
+                let count = declared.len() + around.as_ref().map_or(0, |around| around.count);
+                Arc::new(Scope {
+                    declared,
+                    around,
+                    count,
+                })
+            }
+        };
+        if scope.count > MAX_SCOPE {
+            return Err(parse_error("too many namespaces"));
+        }
         let lookup = |prefix: &str| match scope.get(prefix) {
             Some(name) => Ok(name.clone()),
-            None if prefix == "xml" => Ok(XML_NAMESPACE.to_owned()),
-            None if prefix.is_empty() => Ok(String::new()),
+            None if prefix == "xml" => Ok(XML_NAMESPACE.into()),
+            None if prefix.is_empty() => Ok(none.clone()),
             None => Err(parse_error(format!("the prefix {prefix} is not bound"))),
         };
         for attribute in &mut attributes {
@@ -350,10 +405,10 @@ impl Tree {
         element: ElementId,
         omitted: Option<ElementId>,
         inclusive: &[&str],
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, SamlError> {
         let mut out = String::new();
-        self.write(element, omitted, inclusive, &BTreeMap::new(), &mut out);
-        out.into_bytes()
+        self.write(element, omitted, inclusive, &BTreeMap::new(), &mut out)?;
+        Ok(out.into_bytes())
     }
 
     fn write(
@@ -363,9 +418,9 @@ impl Tree {
         inclusive: &[&str],
         rendered: &BTreeMap<&str, &str>,
         out: &mut String,
-    ) {
+    ) -> Result<(), SamlError> {
         if Some(id) == omitted {
-            return;
+            return Ok(());
         }
         let element = &self.elements[id.0];
         let mut rendered = rendered.clone();
@@ -381,7 +436,7 @@ impl Tree {
             .collect();
         for prefix in inclusive {
             let prefix = if *prefix == "#default" { "" } else { *prefix };
-            if prefix.is_empty() || element.scope.contains_key(prefix) {
+            if prefix.is_empty() || element.scope.get(prefix).is_some() {
                 prefixes.push(prefix);
             }
         }
@@ -396,7 +451,7 @@ impl Tree {
         out.push('<');
         out.push_str(&tag);
         for prefix in prefixes.into_iter().filter(|prefix| *prefix != "xml") {
-            let uri = element.scope.get(prefix).map_or("", String::as_str);
+            let uri = element.scope.get(prefix).map_or("", |name| name);
             // `xmlns=""` is written only where it takes something away.
             if rendered.get(prefix).copied().unwrap_or_default() == uri {
                 continue;
@@ -415,9 +470,12 @@ impl Tree {
             push_value(out, &attribute.value);
         }
         out.push('>');
+        if out.len() > MAX_CANONICAL {
+            return Err(parse_error("the canonical form is too long"));
+        }
         for child in &element.children {
             match child {
-                Child::Element(child) => self.write(*child, omitted, inclusive, &rendered, out),
+                Child::Element(child) => self.write(*child, omitted, inclusive, &rendered, out)?,
                 Child::Text(text) => {
                     for character in text.chars() {
                         match character {
@@ -434,6 +492,7 @@ impl Tree {
         out.push_str("</");
         out.push_str(&tag);
         out.push('>');
+        Ok(())
     }
 }
 

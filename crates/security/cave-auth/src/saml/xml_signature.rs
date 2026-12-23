@@ -21,7 +21,7 @@ use x509_parser::oid_registry as oid;
 
 use super::signature::{ALG_EXC_C14N, ALG_SHA256, Algorithm, SignedDocument, VerifyingMaterial};
 use super::signing_ecdsa::EcdsaVerifyingKey;
-use super::xml_tree::{ElementId, Tree};
+use super::xml_tree::{ElementId, MAX_SCOPE, Tree};
 use super::{SamlError, ns, signature};
 use crate::checks::ct_eq;
 use crate::x509;
@@ -107,7 +107,7 @@ pub fn verify_document(document: &[u8], keys: &[TrustedKey]) -> Result<Vec<u8>, 
     let tree = Tree::parse(document)?;
     let root = tree.root();
     match verify_element(&tree, root, keys)? {
-        Some(signature) => Ok(tree.canonical(root, Some(signature), &[])),
+        Some(signature) => tree.canonical(root, Some(signature), &[]),
         None => Err(refused("the document is not signed")),
     }
 }
@@ -166,11 +166,18 @@ fn exclusive(tree: &Tree, element: ElementId) -> Result<Vec<&str>, SamlError> {
     let children: Vec<_> = tree.children(element).collect();
     match children.as_slice() {
         [] => Ok(Vec::new()),
-        [list] if tree.name(*list) == (ALG_EXC_C14N, "InclusiveNamespaces") => Ok(tree
-            .attribute(*list, "PrefixList")
-            .unwrap_or_default()
-            .split_ascii_whitespace()
-            .collect()),
+        [list] if tree.name(*list) == (ALG_EXC_C14N, "InclusiveNamespaces") => {
+            let prefixes = tree.attribute(*list, "PrefixList").unwrap_or_default();
+            let prefixes: Vec<_> = prefixes
+                .split_ascii_whitespace()
+                .take(MAX_SCOPE + 1)
+                .collect();
+            // There are no more in scope anywhere.
+            if prefixes.len() > MAX_SCOPE {
+                return Err(refused("a PrefixList that is too long"));
+            }
+            Ok(prefixes)
+        }
         _ => Err(refused("a canonicalization with other parameters")),
     }
 }
@@ -232,7 +239,7 @@ pub(crate) fn verify_element(
         ));
     }
     let prefixes = exclusive(tree, exclusive_transform)?;
-    let canonical = tree.canonical(element, Some(signature), &prefixes);
+    let canonical = tree.canonical(element, Some(signature), &prefixes)?;
     let digest = match method(tree, digest_method)? {
         ALG_SHA256 => Sha256::digest(&canonical).to_vec(),
         ALG_SHA384 => Sha384::digest(&canonical).to_vec(),
@@ -244,7 +251,7 @@ pub(crate) fn verify_element(
     }
 
     let prefixes = exclusive(tree, canonicalization)?;
-    let signed_info = tree.canonical(signed_info, None, &prefixes);
+    let signed_info = tree.canonical(signed_info, None, &prefixes)?;
     let algorithm = Algorithm::from_xmldsig_alg(method(tree, signature_method)?)
         .ok_or_else(|| refused("the signature method is not supported"))?;
     let value = STANDARD.encode(decode(tree.text(value)?)?);

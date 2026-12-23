@@ -14,8 +14,9 @@
 //!
 //! With the first token, every five minutes by
 //! [`JwksCache::start_background_refresh`], and when no key verifies a
-//! token, as a provider may have changed its keys. Two fetches are at least
-//! ten seconds apart, like in Keycloak (`minTimeBetweenJwksRequests`). A
+//! token, as a provider may have changed its keys. One fetch runs at a time,
+//! and whoever waits for it gets its outcome; the next one starts ten seconds
+//! after its end or later, like in Keycloak (`minTimeBetweenJwksRequests`). A
 //! fetch that fails leaves the keys as they are; without a successful one
 //! for 24 hours (Keycloak: `maxCacheTime`) they are not used any more.
 //!
@@ -70,7 +71,7 @@ struct Fetched {
 }
 
 struct LastFetch {
-    started: Instant,
+    ended: Instant,
     error: Option<String>,
 }
 
@@ -86,7 +87,8 @@ impl JwksCache {
         }
     }
 
-    /// Sets the time between two fetches; ten seconds without this.
+    /// Sets the time from the end of a fetch to the next one; ten seconds
+    /// without this.
     pub fn with_min_refresh_interval(mut self, interval: Duration) -> Self {
         self.min_refresh_interval = interval;
         self
@@ -115,12 +117,13 @@ impl JwksCache {
             .map(|fetched| fetched.keys.clone())
     }
 
-    /// Fetches the key set and returns it. Shortly after another fetch
-    /// this returns the outcome of that one.
+    /// Fetches the key set and returns it. While another fetch runs, and
+    /// shortly after it, this returns the outcome of that one.
     pub async fn refresh(&self) -> Result<JwkSet, String> {
+        let asked = Instant::now();
         let mut last = self.last_fetch.lock().await;
         if let Some(last) = last.as_ref() {
-            if last.started.elapsed() < self.min_refresh_interval {
+            if last.ended >= asked || last.ended.elapsed() < self.min_refresh_interval {
                 if let Some(error) = &last.error {
                     return Err(error.clone());
                 }
@@ -130,20 +133,21 @@ impl JwksCache {
             }
         }
 
-        let started = Instant::now();
         info!(uri = %self.jwks_uri, "Fetching JWKS");
         let outcome = self.fetch().await;
+        let ended = Instant::now();
+        if let Ok(keys) = &outcome {
+            info!(keys = keys.keys.len(), "JWKS refreshed");
+            *self.keys.write().await = Some(Fetched {
+                keys: keys.clone(),
+                at: ended,
+            });
+        }
         *last = Some(LastFetch {
-            started,
+            ended,
             error: outcome.as_ref().err().cloned(),
         });
-        let keys = outcome?;
-        info!(keys = keys.keys.len(), "JWKS refreshed");
-        *self.keys.write().await = Some(Fetched {
-            keys: keys.clone(),
-            at: Instant::now(),
-        });
-        Ok(keys)
+        outcome
     }
 
     async fn fetch(&self) -> Result<JwkSet, String> {

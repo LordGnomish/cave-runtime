@@ -22,12 +22,27 @@ the runtime hits `v1.0`.
   - WebAuthn: `packed` attestation with certificates needs trust anchors
     (`verify_with_trust`); the statements of `tpm` and `android-key` are not
     supported and are refused.
-  - OAuth endpoints: clients authenticate, codes are bound to their client,
-    address and PKCE value and are used once, and addresses are compared
-    whole. Token exchange needs a `SubjectTokenVerifier`.
+  - `oauth_endpoints`: a confidential client authenticates with its secret
+    for pushed requests, the device grant, CIBA and revocation, and addresses
+    are compared whole. A public client sends a PKCE challenge, unless
+    `pkce_optional` is set for it. An error in the parameters goes back to
+    the client as a redirect. One of several polls for a device code or a
+    CIBA request gets the token. `AuthorizationCodeStore::redeem` checks
+    client, address and PKCE value, for an endpoint that does not exist yet;
+    the list of revoked tokens is not asked by anything yet either.
+  - `keycloak::token_endpoint`: the client authenticates for every grant and
+    for a logout, a disabled client or user gets no token, and a refresh
+    token is for its client and used once. `refresh_grant` and `logout` take
+    the ID of the client.
+  - Token exchange needs a `SubjectTokenVerifier`, and the subject and the
+    actor are the ones it returns.
+  - `AuthLayer` and `CaveAuthLayer` choose the key in the same way, and
+    neither takes a token without an issuer and an audience to compare.
+    Whoever waits for a key set gets the outcome of the fetch that runs.
   - SAML: `saml::web_sso::verify_response` and
     `SamlBroker::process_signed_response` verify a signed response and read
     only what the signature covers. Encrypted assertions are not supported.
+    A document has limits for elements, attributes and namespaces.
   - Expectations of tests that changed, with the section: a session token
     before its `nbf` is refused (RFC 7519 4.1.5); a COSE RSA key of 1024 bits
     is refused (RFC 8812 2); DPoP proofs in tests are signed, and one with an
@@ -35,7 +50,10 @@ the runtime hits `v1.0`.
     RSA key (RFC 7518 3.1); a CIBA client authenticates (CIBA Core 7.1);
     token exchange names a verifier (RFC 8693 2.1); an LDAP bind has a
     password (RFC 4513 5.1.2); exclusive C14N declares a prefix where it is
-    first used (Exclusive XML Canonicalization 3).
+    first used (Exclusive XML Canonicalization 3); in the password and
+    refresh grants and for a logout the client sends its secret (RFC 6749
+    4.3.2 and 6); an unknown `response_type` is answered with a redirect
+    (RFC 6749 4.1.2.1); a public client sends a challenge (RFC 9700 2.1.1).
 
 - `private_file` is public, for other crates that write files with a secret, and
   has `close`, which takes a file or a folder away from everybody but its owner.

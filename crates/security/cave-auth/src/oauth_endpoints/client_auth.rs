@@ -12,17 +12,18 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
-use super::OAuthEndpointsState;
 use crate::checks::ct_eq;
-use crate::keycloak::client::KeycloakClient;
+use crate::keycloak::client::{ClientStore, KeycloakClient};
 
 /// The client did not authenticate. The caller learns no more than that.
-pub(super) struct InvalidClient;
+pub(crate) struct InvalidClient;
 
 impl IntoResponse for InvalidClient {
     fn into_response(self) -> Response {
         (
             StatusCode::UNAUTHORIZED,
+            // RFC 6749 section 5.2.
+            [(header::WWW_AUTHENTICATE, "Basic realm=\"clients\"")],
             Json(serde_json::json!({"error": "invalid_client"})),
         )
             .into_response()
@@ -33,8 +34,8 @@ impl IntoResponse for InvalidClient {
 ///
 /// A public client is identified by its ID only. A confidential one has to
 /// send its secret, in one of the two ways.
-pub(super) async fn authenticate(
-    state: &OAuthEndpointsState,
+pub(crate) async fn authenticate(
+    clients: &ClientStore,
     realm: &str,
     headers: &HeaderMap,
     form_id: Option<&str>,
@@ -52,14 +53,26 @@ pub(super) async fn authenticate(
         if form_id.is_some_and(|form_id| form_id != id) {
             continue;
         }
-        let Some(client) = state.clients.get_by_client_id(realm, &id).await else {
-            continue;
-        };
-        if client.enabled && (client.public_client || has_secret(&client, &secret)) {
+        if let Ok(client) = with_secret(clients, realm, &id, &secret).await {
             return Ok(client);
         }
     }
     Err(InvalidClient)
+}
+
+/// The client `id`, if it is enabled, and a public one or one with this
+/// secret.
+pub(crate) async fn with_secret(
+    clients: &ClientStore,
+    realm: &str,
+    id: &str,
+    secret: &str,
+) -> Result<KeycloakClient, InvalidClient> {
+    clients
+        .get_by_client_id(realm, id)
+        .await
+        .filter(|client| client.enabled && (client.public_client || has_secret(client, secret)))
+        .ok_or(InvalidClient)
 }
 
 fn has_secret(client: &KeycloakClient, given: &str) -> bool {

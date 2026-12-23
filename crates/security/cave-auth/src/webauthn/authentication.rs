@@ -162,7 +162,12 @@ impl<S: CredentialStore> AuthenticationManager<S> {
         }
 
         // §7.2 — backup-state-change detection (passkey roaming).
-        stored.backup_state = auth.flags.contains(AuthFlags::BS);
+        let backup_state = auth.flags.contains(AuthFlags::BS);
+        if stored.backup_state != backup_state {
+            self.store
+                .update_backup_state(&resp.credential_id, backup_state)?;
+            stored.backup_state = backup_state;
+        }
         Ok(stored)
     }
 }

@@ -22,7 +22,7 @@
 pub mod authorize;
 pub mod authz_request;
 pub mod ciba;
-mod client_auth;
+pub(crate) mod client_auth;
 pub mod device_code;
 pub mod par;
 pub mod pkce;
@@ -96,6 +96,9 @@ impl AuthorizationCodeStore {
     /// its end, and the verifier has to belong to the challenge. A verifier
     /// for a code without a challenge is refused too: its challenge did not
     /// arrive.
+    ///
+    /// No endpoint of this crate exchanges codes yet; this is for the one that
+    /// will.
     ///
     /// The code is used up in any case. The caller has authenticated the
     /// client. The error is the `error` of the token response.
@@ -197,10 +200,45 @@ pub enum DeviceStatus {
     Expired,
 }
 
+/// Whether a request may be answered at `now`: `expired_token` after its end,
+/// `slow_down` for a poll that comes before `interval` seconds are over.
+fn check_poll(
+    now: i64,
+    exp_unix: i64,
+    interval: i64,
+    last_poll: &mut i64,
+) -> Result<(), &'static str> {
+    if now > exp_unix {
+        return Err("expired_token");
+    }
+    let before = std::mem::replace(last_poll, now);
+    if before > 0 && now - before < interval {
+        return Err("slow_down");
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Devices {
+    by_device: HashMap<String, DeviceAuthorization>,
+    /// From the user code to the device code.
+    by_user: HashMap<String, String>,
+}
+
+impl Devices {
+    fn take(&mut self, device_code: &str) -> Option<DeviceAuthorization> {
+        let auth = self.by_device.remove(device_code)?;
+        self.by_user.remove(&auth.user_code);
+        Some(auth)
+    }
+}
+
+/// The device authorizations. What decides something about one and changes it
+/// for that, [`Self::poll`] and [`Self::approve`], is one step for everybody
+/// else.
 #[derive(Clone, Default)]
 pub struct DeviceCodeStore {
-    by_device: Arc<RwLock<HashMap<String, DeviceAuthorization>>>,
-    by_user: Arc<RwLock<HashMap<String, String>>>, // user_code → device_code
+    inner: Arc<RwLock<Devices>>,
 }
 
 impl DeviceCodeStore {
@@ -209,42 +247,86 @@ impl DeviceCodeStore {
     }
 
     pub async fn put(&self, auth: DeviceAuthorization) {
-        self.by_user
-            .write()
-            .await
+        let mut devices = self.inner.write().await;
+        devices
+            .by_user
             .insert(auth.user_code.clone(), auth.device_code.clone());
-        self.by_device
-            .write()
-            .await
-            .insert(auth.device_code.clone(), auth);
+        devices.by_device.insert(auth.device_code.clone(), auth);
     }
 
     pub async fn get_by_device(&self, device_code: &str) -> Option<DeviceAuthorization> {
-        self.by_device.read().await.get(device_code).cloned()
+        self.inner.read().await.by_device.get(device_code).cloned()
     }
 
     pub async fn get_by_user(&self, user_code: &str) -> Option<DeviceAuthorization> {
-        let dc = self.by_user.read().await.get(user_code).cloned()?;
-        self.get_by_device(&dc).await
+        let devices = self.inner.read().await;
+        let device_code = devices.by_user.get(user_code)?;
+        devices.by_device.get(device_code).cloned()
     }
 
     /// Removes an authorization, so that it is used once. `None` if another
     /// request was first.
     pub async fn take(&self, device_code: &str) -> Option<DeviceAuthorization> {
-        let auth = self.by_device.write().await.remove(device_code)?;
-        self.by_user.write().await.remove(&auth.user_code);
-        Some(auth)
+        self.inner.write().await.take(device_code)
     }
 
+    /// Replaces an authorization that is there. One that was taken is not
+    /// put back.
     pub async fn update(&self, auth: DeviceAuthorization) {
-        self.by_device
+        if let Some(stored) = self
+            .inner
             .write()
             .await
-            .insert(auth.device_code.clone(), auth);
+            .by_device
+            .get_mut(&auth.device_code)
+        {
+            *stored = auth;
+        }
+    }
+
+    /// The answer to a poll of `client_id` (RFC 8628 section 3.5): the
+    /// authorization, which is taken with that, or the `error` of the token
+    /// response.
+    pub async fn poll(
+        &self,
+        realm: &str,
+        client_id: &str,
+        device_code: &str,
+        now: i64,
+    ) -> Result<DeviceAuthorization, &'static str> {
+        let mut devices = self.inner.write().await;
+        let auth = devices
+            .by_device
+            .get_mut(device_code)
+            .filter(|auth| auth.realm == realm && auth.client_id == client_id)
+            .ok_or("invalid_grant")?;
+        check_poll(now, auth.exp_unix, auth.interval, &mut auth.last_poll_unix)?;
+        match auth.status {
+            DeviceStatus::Pending => Err("authorization_pending"),
+            DeviceStatus::Denied => Err("access_denied"),
+            DeviceStatus::Expired => Err("expired_token"),
+            DeviceStatus::Approved => devices.take(device_code).ok_or("invalid_grant"),
+        }
+    }
+
+    /// Notes that the user `sub` has approved the device. `false` if it does
+    /// not wait for that any more.
+    pub async fn approve(&self, device_code: &str, sub: &str, now: i64) -> bool {
+        let mut devices = self.inner.write().await;
+        let waiting = devices
+            .by_device
+            .get_mut(device_code)
+            .filter(|auth| auth.status == DeviceStatus::Pending && now <= auth.exp_unix);
+        let Some(auth) = waiting else {
+            return false;
+        };
+        auth.status = DeviceStatus::Approved;
+        auth.approved_user_sub = Some(sub.to_owned());
+        true
     }
 
     pub async fn len(&self) -> usize {
-        self.by_device.read().await.len()
+        self.inner.read().await.by_device.len()
     }
 }
 
@@ -272,6 +354,8 @@ pub enum CibaStatus {
     Expired,
 }
 
+/// The backchannel requests. As with [`DeviceCodeStore`], [`Self::poll`] and
+/// [`Self::answer`] are one step each.
 #[derive(Clone, Default)]
 pub struct CibaStore {
     inner: Arc<RwLock<HashMap<String, CibaRequest>>>,
@@ -296,8 +380,58 @@ impl CibaStore {
         self.inner.write().await.remove(id)
     }
 
+    /// Replaces a request that is there. One that was taken is not put back.
     pub async fn update(&self, r: CibaRequest) {
-        self.inner.write().await.insert(r.auth_req_id.clone(), r);
+        if let Some(stored) = self.inner.write().await.get_mut(&r.auth_req_id) {
+            *stored = r;
+        }
+    }
+
+    /// The answer to a poll of `client_id` (CIBA Core section 11): the
+    /// request, which is taken with that, or the `error` of the token
+    /// response.
+    pub async fn poll(
+        &self,
+        realm: &str,
+        client_id: &str,
+        id: &str,
+        now: i64,
+    ) -> Result<CibaRequest, &'static str> {
+        let mut requests = self.inner.write().await;
+        let request = requests
+            .get_mut(id)
+            .filter(|request| request.realm == realm && request.client_id == client_id)
+            .ok_or("invalid_grant")?;
+        check_poll(
+            now,
+            request.exp_unix,
+            request.interval,
+            &mut request.last_poll_unix,
+        )?;
+        match request.status {
+            CibaStatus::Pending => Err("authorization_pending"),
+            CibaStatus::Denied => Err("access_denied"),
+            CibaStatus::Expired => Err("expired_token"),
+            CibaStatus::Approved => requests.remove(id).ok_or("invalid_grant"),
+        }
+    }
+
+    /// Notes what the user has decided. `false` if the request does not wait
+    /// for that any more.
+    pub async fn answer(&self, id: &str, approved: bool, now: i64) -> bool {
+        let mut requests = self.inner.write().await;
+        let waiting = requests
+            .get_mut(id)
+            .filter(|request| request.status == CibaStatus::Pending && now <= request.exp_unix);
+        let Some(request) = waiting else {
+            return false;
+        };
+        request.status = if approved {
+            CibaStatus::Approved
+        } else {
+            CibaStatus::Denied
+        };
+        true
     }
 
     pub async fn len(&self) -> usize {
@@ -321,6 +455,7 @@ impl RevocationStore {
         self.inner.write().await.insert(token.to_string());
     }
 
+    /// For the places that take tokens. None in this crate asks yet.
     pub async fn is_revoked(&self, token: &str) -> bool {
         self.inner.read().await.contains(token)
     }

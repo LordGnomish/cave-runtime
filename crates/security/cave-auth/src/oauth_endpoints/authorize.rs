@@ -39,7 +39,9 @@ use uuid::Uuid;
 
 use super::{
     AuthorizationCode, OAuthEndpointsState,
-    authz_request::{AuthzError, AuthzRequest, ResponseKind, ValidatedAuthzRequest, validate},
+    authz_request::{
+        AuthzError, AuthzRequest, ResponseKind, ValidatedAuthzRequest, require_challenge, validate,
+    },
 };
 
 const PAR_URI_PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
@@ -134,7 +136,9 @@ async fn check(
         return Err(refused("redirect_uri not allowed"));
     }
 
-    let validated = validate(req).map_err(authz_error_response)?;
+    let answer =
+        |e: AuthzError, req: &AuthzRequest| error_redirect(e.error, &e.error_description, req);
+    let validated = validate(req.clone()).map_err(|e| answer(e, &req))?;
     if validated.response_kinds != [ResponseKind::Code] {
         return Err(error_redirect(
             "unsupported_response_type",
@@ -142,6 +146,7 @@ async fn check(
             &validated.raw,
         ));
     }
+    require_challenge(&client, &validated).map_err(|e| answer(e, &req))?;
     // There is no session to resume, so without a prompt nobody is signed
     // in.
     let prompt = validated.raw.prompt.as_deref().unwrap_or_default();
@@ -245,6 +250,9 @@ pub async fn authorize_post(
     if let Some(v) = form.get("nonce") {
         q.nonce = Some(v.clone());
     }
+    if let Some(v) = form.get("prompt") {
+        q.prompt = Some(v.clone());
+    }
     // The form has an empty field for a parameter that was not there.
     if let Some(v) = form.get("code_challenge").filter(|v| !v.is_empty()) {
         q.code_challenge = Some(v.clone());
@@ -339,17 +347,6 @@ fn error_redirect(error: &'static str, desc: &str, req: &AuthzRequest) -> Respon
     }
     let url = format!("{}{}{}", req.redirect_uri, separator, params.join("&"));
     Redirect::to(&url).into_response()
-}
-
-fn authz_error_response(e: AuthzError) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        axum::Json(serde_json::json!({
-            "error": e.error,
-            "error_description": e.error_description,
-        })),
-    )
-        .into_response()
 }
 
 pub fn router(state: OAuthEndpointsState) -> Router {

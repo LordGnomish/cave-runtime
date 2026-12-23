@@ -65,7 +65,7 @@ pub async fn par_request(
     }
     let client_id = Some(form.client_id.as_str());
     let secret = form.client_secret.as_deref();
-    let client = match authenticate(&state, &realm, &headers, client_id, secret).await {
+    let client = match authenticate(&state.clients, &realm, &headers, client_id, secret).await {
         Ok(client) => client,
         Err(refused) => return refused.into_response(),
     };
@@ -96,7 +96,9 @@ pub async fn par_request(
         request_uri: None,
         response_mode: form.response_mode.clone(),
     };
-    if let Err(e) = validate(req) {
+    let checked = validate(req)
+        .and_then(|validated| super::authz_request::require_challenge(&client, &validated));
+    if let Err(e) = checked {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": e.error, "error_description": e.error_description})),

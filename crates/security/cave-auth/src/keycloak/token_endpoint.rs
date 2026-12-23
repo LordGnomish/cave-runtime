@@ -20,7 +20,12 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
-use crate::keycloak::{client::ClientStore, realm::RealmStore, user::UserStore};
+use crate::keycloak::{
+    client::{ClientStore, KeycloakClient},
+    realm::RealmStore,
+    user::UserStore,
+};
+use crate::oauth_endpoints::client_auth::{authenticate, with_secret};
 use crate::signing_key::{self, SigningKeyError};
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -102,6 +107,12 @@ struct SessionEntry {
     exp: i64,
 }
 
+impl SessionEntry {
+    fn is_of(&self, realm: &str, client_id: &str) -> bool {
+        self.realm == realm && self.client_id.as_deref() == Some(client_id)
+    }
+}
+
 #[derive(Clone, Default)]
 struct OidcSessionStore {
     inner: Arc<RwLock<HashMap<String, SessionEntry>>>,
@@ -120,8 +131,20 @@ impl OidcSessionStore {
         self.inner.read().await.get(session_state).cloned()
     }
 
-    async fn remove(&self, session_state: &str) {
-        self.inner.write().await.remove(session_state);
+    /// Removes a session, so that one of several requests gets it.
+    async fn take(&self, session_state: &str) -> Option<SessionEntry> {
+        self.inner.write().await.remove(session_state)
+    }
+
+    /// Removes a session of this client.
+    async fn remove(&self, realm: &str, client_id: &str, session_state: &str) {
+        let mut sessions = self.inner.write().await;
+        if sessions
+            .get(session_state)
+            .is_some_and(|session| session.is_of(realm, client_id))
+        {
+            sessions.remove(session_state);
+        }
     }
 }
 
@@ -170,14 +193,15 @@ impl KeycloakTokenService {
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_exp = true;
         validation.set_audience(&["account"]);
-        Self::read(token, &validation)
+        Self::read::<AccessTokenClaims>(token, &validation).filter(|claims| claims.typ == "Bearer")
     }
 
     fn decode_refresh_token_raw(token: &str) -> Option<RefreshTokenClaims> {
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_exp = true;
         validation.set_required_spec_claims(&["sub", "exp"]);
-        Self::read(token, &validation)
+        Self::read::<RefreshTokenClaims>(token, &validation)
+            .filter(|claims| claims.typ == "Refresh")
     }
 
     fn make_token_pair(
@@ -221,6 +245,14 @@ impl KeycloakTokenService {
         Ok((access, refresh))
     }
 
+    /// Whether there is a realm of this name that is enabled.
+    async fn has_realm(&self, realm: &str) -> bool {
+        let realm = self.realms.get(realm).await;
+        realm.is_some_and(|realm| realm.enabled)
+    }
+
+    /// Tokens for a user with a password (RFC 6749 section 4.3). The caller
+    /// has authenticated the client; here it is only looked up.
     pub async fn password_grant(
         &self,
         realm: &str,
@@ -228,15 +260,20 @@ impl KeycloakTokenService {
         password: &str,
         client_id: &str,
     ) -> Result<TokenResponse, &'static str> {
-        if self.realms.get(realm).await.is_none() {
+        if !self.has_realm(realm).await {
             return Err("realm_not_found");
         }
+        self.clients
+            .get_by_client_id(realm, client_id)
+            .await
+            .filter(|client| client.enabled)
+            .ok_or("invalid_client")?;
         let user = self
             .users
             .get_by_username(realm, username)
             .await
             .ok_or("invalid_credentials")?;
-        if !self.users.verify_password(realm, user.id, password).await {
+        if !self.users.verify_password(realm, user.id, password).await || !user.enabled {
             return Err("invalid_credentials");
         }
 
@@ -278,27 +315,29 @@ impl KeycloakTokenService {
         })
     }
 
+    /// A token for a client itself (section 4.4), which has to be a
+    /// confidential one.
     pub async fn client_credentials_grant(
         &self,
         realm: &str,
         client_id: &str,
         client_secret: &str,
     ) -> Result<TokenResponse, &'static str> {
-        if self.realms.get(realm).await.is_none() {
+        if !self.has_realm(realm).await {
             return Err("realm_not_found");
         }
-        let client = self
-            .clients
-            .get_by_client_id(realm, client_id)
+        let client = with_secret(&self.clients, realm, client_id, client_secret)
             .await
-            .ok_or("invalid_client")?;
+            .map_err(|_| "invalid_client")?;
+        Self::client_token(realm, &client)
+    }
+
+    /// A token for a client that has authenticated.
+    fn client_token(realm: &str, client: &KeycloakClient) -> Result<TokenResponse, &'static str> {
         if client.public_client {
             return Err("public_client_not_allowed");
         }
-        let secret = client.secret.as_deref().unwrap_or("");
-        if secret != client_secret {
-            return Err("invalid_client_secret");
-        }
+        let client_id = client.client_id.as_str();
 
         let session_state = Uuid::new_v4().to_string();
         let scope = "openid";
@@ -323,26 +362,41 @@ impl KeycloakTokenService {
         })
     }
 
+    /// New tokens for a session (section 6). The caller has authenticated the
+    /// client. A refresh token is for the client it was issued to, and is used
+    /// once.
     pub async fn refresh_grant(
         &self,
         realm: &str,
+        client_id: &str,
         refresh_token: &str,
     ) -> Result<TokenResponse, &'static str> {
-        if self.realms.get(realm).await.is_none() {
+        if !self.has_realm(realm).await {
             return Err("realm_not_found");
         }
         let claims =
             Self::decode_refresh_token_raw(refresh_token).ok_or("invalid_refresh_token")?;
 
-        // Verify session still exists
         let session = self
             .sessions
             .get(&claims.session_state)
             .await
             .ok_or("session_not_found")?;
-        if session.realm != realm {
-            return Err("realm_mismatch");
+        if !session.is_of(realm, client_id) {
+            return Err("session_of_another_client");
         }
+        let user = match session.sub.parse() {
+            Ok(id) => self.users.get(realm, id).await,
+            Err(_) => None,
+        };
+        if !user.is_some_and(|user| user.enabled) {
+            return Err("user_disabled");
+        }
+        // Of several requests at once, one goes on.
+        self.sessions
+            .take(&claims.session_state)
+            .await
+            .ok_or("session_not_found")?;
 
         let new_session_state = Uuid::new_v4().to_string();
         let (access, refresh) = Self::make_token_pair(
@@ -355,8 +409,6 @@ impl KeycloakTokenService {
             &new_session_state,
         )?;
 
-        // Rotate session
-        self.sessions.remove(&claims.session_state).await;
         self.sessions
             .insert(
                 new_session_state.clone(),
@@ -404,8 +456,9 @@ impl KeycloakTokenService {
         }
     }
 
-    pub async fn logout(&self, session_state: &str) {
-        self.sessions.remove(session_state).await;
+    /// Ends a session of this client. The caller has authenticated it.
+    pub async fn logout(&self, realm: &str, client_id: &str, session_state: &str) {
+        self.sessions.remove(realm, client_id, session_state).await;
     }
 
     /// Helper: issuer URL (pub for discovery).
@@ -436,6 +489,8 @@ pub struct IntrospectForm {
 pub struct LogoutForm {
     pub refresh_token: Option<String>,
     pub session_state: Option<String>,
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
 }
 
 // ─── Handlers ────────────────────────────────────────────────────────────────
@@ -443,25 +498,29 @@ pub struct LogoutForm {
 pub async fn token_endpoint(
     State(svc): State<KeycloakTokenService>,
     Path(realm): Path<String>,
+    headers: HeaderMap,
     Form(form): Form<TokenForm>,
 ) -> impl IntoResponse {
+    let id = form.client_id.as_deref();
+    let secret = form.client_secret.as_deref();
+    let client = match authenticate(&svc.clients, &realm, &headers, id, secret).await {
+        Ok(client) => client,
+        Err(refused) => return refused.into_response(),
+    };
     let result = match form.grant_type.as_str() {
         "password" => {
             let username = form.username.unwrap_or_default();
             let password = form.password.unwrap_or_default();
-            let client_id = form.client_id.unwrap_or_default();
-            svc.password_grant(&realm, &username, &password, &client_id)
+            svc.password_grant(&realm, &username, &password, &client.client_id)
                 .await
         }
-        "client_credentials" => {
-            let client_id = form.client_id.unwrap_or_default();
-            let client_secret = form.client_secret.unwrap_or_default();
-            svc.client_credentials_grant(&realm, &client_id, &client_secret)
-                .await
+        "client_credentials" if svc.has_realm(&realm).await => {
+            KeycloakTokenService::client_token(&realm, &client)
         }
+        "client_credentials" => Err("realm_not_found"),
         "refresh_token" => {
             let rt = form.refresh_token.unwrap_or_default();
-            svc.refresh_grant(&realm, &rt).await
+            svc.refresh_grant(&realm, &client.client_id, &rt).await
         }
         _ => Err("unsupported_grant_type"),
     };
@@ -471,13 +530,15 @@ pub async fn token_endpoint(
         Err("realm_not_found")
         | Err("invalid_credentials")
         | Err("invalid_client")
-        | Err("invalid_client_secret")
         | Err("public_client_not_allowed") => (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error":"unauthorized"})),
         )
             .into_response(),
-        Err("invalid_refresh_token") | Err("session_not_found") | Err("realm_mismatch") => (
+        Err("invalid_refresh_token")
+        | Err("session_not_found")
+        | Err("session_of_another_client")
+        | Err("user_disabled") => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error":"invalid_grant"})),
         )
@@ -546,17 +607,24 @@ pub async fn introspect_endpoint(
 pub async fn logout_endpoint(
     State(svc): State<KeycloakTokenService>,
     Path(realm): Path<String>,
+    headers: HeaderMap,
     Form(form): Form<LogoutForm>,
 ) -> impl IntoResponse {
-    let _ = realm;
+    let id = form.client_id.as_deref();
+    let secret = form.client_secret.as_deref();
+    let client = match authenticate(&svc.clients, &realm, &headers, id, secret).await {
+        Ok(client) => client,
+        Err(refused) => return refused.into_response(),
+    };
     let session = form.session_state.or(form
         .refresh_token
         .as_ref()
-        .and_then(|rt| KeycloakTokenService::decode_access_token(rt).map(|c| c.session_state)));
+        .and_then(|rt| KeycloakTokenService::decode_refresh_token_raw(rt))
+        .map(|claims| claims.session_state));
     if let Some(ss) = session {
-        svc.logout(&ss).await;
+        svc.logout(&realm, &client.client_id, &ss).await;
     }
-    StatusCode::NO_CONTENT
+    StatusCode::NO_CONTENT.into_response()
 }
 
 // ─── Router ──────────────────────────────────────────────────────────────────
