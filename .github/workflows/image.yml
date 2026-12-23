@@ -16,6 +16,8 @@ on:
       - "Dockerfile"
       - ".dockerignore"
       - "cave-runtime.yaml"
+      - "tools/**"
+      - "docs/parity/parity-index.json"
       - "scripts/image_*.sh"
       - ".github/workflows/image.yml"
   pull_request:
@@ -27,6 +29,8 @@ on:
       - "Dockerfile"
       - ".dockerignore"
       - "cave-runtime.yaml"
+      - "tools/**"
+      - "docs/parity/parity-index.json"
       - "scripts/image_*.sh"
       - ".github/workflows/image.yml"
   workflow_dispatch:

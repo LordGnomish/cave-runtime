@@ -55,7 +55,7 @@ USER 10001:10001
 
 # 8080, and 2379 and 6443 with a cluster: none of them needs root, as they are
 # above 1023.
-EXPOSE 8080 9090
+EXPOSE 8080
 
 # In a container 127.0.0.1 is the container alone, and a published port ends in
 # nothing. Who else reaches the server is then up to the port that is
