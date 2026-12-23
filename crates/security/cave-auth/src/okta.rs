@@ -448,6 +448,23 @@ async fn scim_replace_user(
     (StatusCode::OK, Json(user))
 }
 
+/// Revokes the tokens of a user, if the ID is a `cave_uid`. The error is the
+/// answer: the provider sends the request again then.
+async fn end_tokens(state: &ScimState, id: &str) -> Result<(), axum::response::Response> {
+    let Ok(uid) = uuid::Uuid::parse_str(id) else {
+        return Ok(());
+    };
+    let ended = state.token_store.revoke_all_for_user(uid).await;
+    ended.map_err(|error| {
+        tracing::error!(%error, "SCIM: the tokens of a user were not revoked");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "The change was not kept" })),
+        )
+            .into_response()
+    })
+}
+
 async fn scim_patch_user(
     State(state): State<Arc<ScimState>>,
     Path(id): Path<String>,
@@ -468,14 +485,11 @@ async fn scim_patch_user(
             if op.get("op").and_then(|o| o.as_str()) == Some("replace") {
                 if let Some(val) = op.get("value") {
                     if val.get("active") == Some(&serde_json::Value::Bool(false)) {
-                        user.active = false;
-                        let cave_uid_str = user.id.clone().unwrap_or_default();
-                        if let Ok(uid) = uuid::Uuid::parse_str(&cave_uid_str) {
-                            let token_store = state.token_store.clone();
-                            tokio::spawn(async move {
-                                token_store.revoke_all_for_user(uid).await;
-                            });
+                        let id = user.id.clone().unwrap_or_default();
+                        if let Err(answer) = end_tokens(&state, &id).await {
+                            return answer;
                         }
+                        user.active = false;
                         warn!(scim_user = %user.user_name, "SCIM: user deactivated — revoking all PATs");
                     }
                 }
@@ -490,16 +504,14 @@ async fn scim_delete_user(
     State(state): State<Arc<ScimState>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let removed = state.users.write().await.remove(&id);
-    if let Some(user) = removed {
-        info!(scim_user = %user.user_name, "SCIM: user deprovisioned");
-        // Revoke all PATs if we can parse the cave_uid from the SCIM id
-        if let Ok(uid) = uuid::Uuid::parse_str(&id) {
-            let token_store = state.token_store.clone();
-            tokio::spawn(async move {
-                token_store.revoke_all_for_user(uid).await;
-            });
+    let mut users = state.users.write().await;
+    if users.contains_key(&id) {
+        if let Err(answer) = end_tokens(&state, &id).await {
+            return answer;
         }
+    }
+    if let Some(user) = users.remove(&id) {
+        info!(scim_user = %user.user_name, "SCIM: user deprovisioned");
         StatusCode::NO_CONTENT.into_response()
     } else {
         (

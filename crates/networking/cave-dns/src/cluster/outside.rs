@@ -3,7 +3,7 @@
 //! Asks the name servers of the node and keeps what they say.
 
 use super::config::{ClusterDnsConfig, Upstream};
-use super::wire::{Answer, Question};
+use super::wire::{Answer, Question, is_short_refusal};
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,8 @@ use tracing::{info, warn};
 
 /// How long a server that did not answer is asked after the others.
 const LAST_IN_LINE: Duration = Duration::from_secs(10);
+/// How long it is remembered that a server does not know the OPT record.
+const WITHOUT_EDNS: Duration = Duration::from_secs(900);
 /// How often the file with the servers is looked at.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// The longest time answers are kept, in seconds.
@@ -117,10 +119,18 @@ struct File {
     stamp: Option<(SystemTime, u64)>,
 }
 
+#[derive(Clone)]
+struct Server {
+    address: SocketAddr,
+    /// Until when it is asked after the others.
+    last_until: Option<Instant>,
+    /// Until when it is asked without an OPT record.
+    plain_until: Option<Instant>,
+}
+
 struct Servers {
     file: Option<File>,
-    /// The servers, and until when each is asked last.
-    list: Vec<(SocketAddr, Option<Instant>)>,
+    list: Vec<Server>,
 }
 
 pub(super) struct Outside {
@@ -168,10 +178,14 @@ impl Servers {
             if own.iter().any(|own| is_same(*own, server)) {
                 warn!(%server, "this server does not ask itself; leaving the name server out");
             } else {
-                self.list.push((server, None));
+                self.list.push(Server {
+                    address: server,
+                    last_until: None,
+                    plain_until: None,
+                });
             }
         }
-        let servers: Vec<_> = self.list.iter().map(|(server, _)| server).collect();
+        let servers: Vec<_> = self.list.iter().map(|server| server.address).collect();
         info!(?servers, "name servers for other names");
     }
 
@@ -251,25 +265,53 @@ impl Outside {
         !servers.list.is_empty()
     }
 
-    fn in_line(&self) -> Vec<SocketAddr> {
+    fn in_line(&self) -> Vec<Server> {
         let now = Instant::now();
         let list = lock(&self.servers).list.clone();
-        let (last, first): (Vec<_>, Vec<_>) = list
-            .into_iter()
-            .partition(|(_, until)| until.is_some_and(|until| now < until));
-        first
-            .iter()
-            .chain(&last)
-            .map(|(server, _)| *server)
-            .collect()
+        let is_last = |server: &Server| server.last_until.is_some_and(|until| now < until);
+        let (last, mut servers): (Vec<_>, Vec<_>) = list.into_iter().partition(is_last);
+        servers.extend(last);
+        servers
     }
 
-    fn mark(&self, server: SocketAddr, answered: bool) {
-        let until = (!answered).then(|| Instant::now() + LAST_IN_LINE);
+    fn change(&self, address: SocketAddr, change: impl FnOnce(&mut Server)) {
         let mut servers = lock(&self.servers);
-        if let Some(entry) = servers.list.iter_mut().find(|(s, _)| *s == server) {
-            entry.1 = until;
+        if let Some(server) = servers.list.iter_mut().find(|s| s.address == address) {
+            change(server);
         }
+    }
+
+    /// Asks one server, with an OPT record if it knows that. Returns whether
+    /// it does, too.
+    async fn ask_one(
+        &self,
+        server: &Server,
+        question: &Question,
+        end: tokio::time::Instant,
+    ) -> std::io::Result<(Answer, bool)> {
+        let ask = async |edns: bool| {
+            let until = end.min(tokio::time::Instant::now() + self.timeout);
+            let answer = timeout_at(until, over_udp(server.address, question, edns)).await;
+            answer.unwrap_or_else(|late| Err(late.into()))
+        };
+        let short = || std::io::Error::other("the server does not say what is wrong");
+        let is_plain = server
+            .plain_until
+            .is_some_and(|until| Instant::now() < until);
+        if is_plain {
+            return Ok((ask(false).await?.ok_or_else(short)?, false));
+        }
+        let first = ask(true).await?;
+        if first.as_ref().is_none_or(Answer::may_not_know_edns) {
+            if let Ok(Some(answer)) = ask(false).await {
+                if !answer.may_not_know_edns() {
+                    let until = Instant::now() + WITHOUT_EDNS;
+                    self.change(server.address, |s| s.plain_until = Some(until));
+                    return Ok((answer, false));
+                }
+            }
+        }
+        Ok((first.ok_or_else(short)?, true))
     }
 
     /// Asks one server after the other, twice at most.
@@ -278,29 +320,30 @@ impl Outside {
         let servers = self.in_line();
         let mut failure = None;
         for server in servers.iter().chain(&servers) {
-            let now = tokio::time::Instant::now();
-            if now >= end {
+            let address = server.address;
+            if tokio::time::Instant::now() >= end {
                 break;
             }
             // A server that said that it cannot help says the same again.
-            if failure.as_ref().is_some_and(|(s, _)| s == server) {
+            if failure.as_ref().is_some_and(|(a, _)| *a == address) {
                 break;
             }
-            let until = end.min(now + self.timeout);
-            let answer = timeout_at(until, over_udp(*server, question)).await;
-            let answer = answer.unwrap_or_else(|late| Err(late.into()));
-            self.mark(*server, answer.is_ok());
-            let Ok(mut answer) = answer else { continue };
+            let answer = self.ask_one(server, question, end).await;
+            let last_until = answer.is_err().then(|| Instant::now() + LAST_IN_LINE);
+            self.change(address, |server| server.last_until = last_until);
+            let Ok((mut answer, edns)) = answer else {
+                continue;
+            };
             if answer.cut {
                 let until = end.min(tokio::time::Instant::now() + self.timeout);
-                let whole = timeout_at(until, over_tcp(*server, question)).await;
+                let whole = timeout_at(until, over_tcp(address, question, edns)).await;
                 // If that does not work, the client hears that it is cut.
                 if let Ok(Ok(whole)) = whole {
                     answer = whole;
                 }
             }
             if answer.is_failure() {
-                failure.get_or_insert((*server, answer));
+                failure.get_or_insert((address, answer));
                 continue;
             }
             let answer = Arc::new(answer);
@@ -317,7 +360,13 @@ fn new_id() -> u16 {
     uuid::Uuid::new_v4().as_u128() as u16
 }
 
-async fn over_udp(server: SocketAddr, question: &Question) -> std::io::Result<Answer> {
+/// Nothing when the server refuses the form of the question without saying
+/// which one it means.
+async fn over_udp(
+    server: SocketAddr,
+    question: &Question,
+    edns: bool,
+) -> std::io::Result<Option<Answer>> {
     let any: IpAddr = if server.is_ipv4() {
         Ipv4Addr::UNSPECIFIED.into()
     } else {
@@ -328,20 +377,24 @@ async fn over_udp(server: SocketAddr, question: &Question) -> std::io::Result<An
     let socket = UdpSocket::bind((any, 0)).await?;
     socket.connect(server).await?;
     let id = new_id();
-    socket.send(&question.to_outside(id)).await?;
+    socket.send(&question.to_outside(id, edns)).await?;
     let mut buffer = vec![0; 4096];
     loop {
         let size = socket.recv(&mut buffer).await?;
-        if let Some(answer) = Answer::read(buffer[..size].to_vec(), id, question) {
+        if is_short_refusal(&buffer[..size], id) {
+            return Ok(None);
+        }
+        let answer = Answer::read(buffer[..size].to_vec(), id, question);
+        if answer.is_some() {
             return Ok(answer);
         }
     }
 }
 
-async fn over_tcp(server: SocketAddr, question: &Question) -> std::io::Result<Answer> {
+async fn over_tcp(server: SocketAddr, question: &Question, edns: bool) -> std::io::Result<Answer> {
     let mut stream = TcpStream::connect(server).await?;
     let id = new_id();
-    let message = question.to_outside(id);
+    let message = question.to_outside(id, edns);
     let mut bytes = (message.len() as u16).to_be_bytes().to_vec();
     bytes.extend_from_slice(&message);
     stream.write_all(&bytes).await?;

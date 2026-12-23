@@ -282,6 +282,79 @@ async fn an_engine_that_is_in_use_is_shared() {
     shared.remove_sandbox(made.id).await.unwrap();
 }
 
+/// The cgroup of a pod can be busy for a while. Nobody else waits for that.
+#[tokio::test]
+async fn others_go_on_while_a_cgroup_is_removed() {
+    use cave_kubelet::node::compute::Limits;
+    use cave_kubelet::node::runtime::{CriRuntime, Runtime};
+    if !needs::root("others_go_on_while_a_cgroup_is_removed") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(CriRuntime::new(EngineOptions {
+        root: dir.path().join("state"),
+        run_dir: dir.path().join("run"),
+        monitor: env!("CARGO_BIN_EXE_cave-kubelet").into(),
+    }));
+    let path = format!("/cave-busy-{}", std::process::id());
+    let limits = Limits {
+        cpu_shares: 2,
+        cpu_quota: None,
+        memory: None,
+    };
+    runtime.make_cgroup(&path, &limits).await.unwrap();
+    let mut process = std::process::Command::new("sleep")
+        .arg("1000")
+        .spawn()
+        .unwrap();
+    let trees = std::fs::read_dir("/sys/fs/cgroup").unwrap().flatten();
+    let trees = trees
+        .map(|tree| tree.path())
+        .chain(["/sys/fs/cgroup".into()]);
+    let busy = trees.filter(|tree| {
+        let list = tree.join(&path[1..]).join("cgroup.procs");
+        std::fs::write(list, process.id().to_string()).is_ok()
+    });
+    assert!(busy.count() > 0);
+    let (removing, name) = (runtime.clone(), path.clone());
+    let removed = tokio::spawn(async move { removing.remove_cgroup(&name).await });
+    let begin = std::time::Instant::now();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let waited = begin.elapsed();
+    process.kill().unwrap();
+    process.wait().unwrap();
+    removed.await.unwrap().unwrap();
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
+}
+
+/// The node may have no address yet when the kubelet begins.
+#[test]
+fn addresses_are_looked_for_until_there_are_some() {
+    use cave_kubelet::node::measure::Addresses;
+    let ip: std::net::IpAddr = "192.0.2.10".parse().unwrap();
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let looked = count.clone();
+    let found = Addresses::new(vec![], move || {
+        let is_there = looked.fetch_add(1, Ordering::SeqCst) >= 2;
+        is_there.then_some(ip).into_iter().collect()
+    });
+    assert!(found.get().is_empty() && found.get().is_empty());
+    assert_eq!((found.get(), found.get()), (vec![ip], vec![ip]));
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    // Those that were given are the ones.
+    let given = Addresses::new(vec![ip], || panic!("nobody has to look"));
+    assert_eq!(given.get(), [ip]);
+}
+
+#[test]
+fn as_many_files_as_allowed_can_be_open() {
+    use nix::sys::resource::{getrlimit, setrlimit, Resource::RLIMIT_NOFILE};
+    let (_, most) = getrlimit(RLIMIT_NOFILE).unwrap();
+    setrlimit(RLIMIT_NOFILE, 512.min(most), most).unwrap();
+    assert_eq!(cave_kubelet::node::measure::open_files(), most);
+    assert_eq!(getrlimit(RLIMIT_NOFILE).unwrap(), (most, most));
+}
+
 // ── logs ────────────────────────────────────────────────────────────────────
 
 fn writer(path: &Path, max_size_bytes: u64, max_files: u32) -> LogWriter {

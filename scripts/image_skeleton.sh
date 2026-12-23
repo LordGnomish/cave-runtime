@@ -18,7 +18,7 @@ cd "$1"
 cp Cargo.toml Cargo.lock "$to/"
 find crates tools -name target -prune -o -type f \( \
     -name Cargo.toml -o -path '*/src/lib.rs' -o -path '*/src/main.rs' \
-    -o -path '*/src/bin/*.rs' \) -print |
+    -o -path '*/src/bin/*.rs' -o -name build.rs \) -print |
 while IFS= read -r file; do
     mkdir -p "$to/${file%/*}"
     case $file in

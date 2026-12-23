@@ -15,8 +15,6 @@ futures = { workspace = true }
 # Watches services, EndpointSlices and the node.
 kube = { workspace = true }
 k8s-openapi = { workspace = true }
-# The health port of services with a node-local policy.
-axum = { workspace = true }
 # Networks of addresses, and joining those that overlap.
 ipnet = "2"
 # A file in memory with a script for `nft`, and the lock of a file, both
@@ -24,6 +22,7 @@ ipnet = "2"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+axum = { workspace = true }
 proptest = "1"
 serde_json = { workspace = true }
 # `wget http://web` needs a name as well as an address.

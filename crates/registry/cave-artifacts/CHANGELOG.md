@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `integrations::auth::HarborAuthBridge::may_for_context` keeps to what is on
+  a limited personal token, also where the bindings of its owner decide.
 - The registry writes a layer to a file while it comes in, and sends it from
   there. A layer has up to
   10 GiB, however many requests it comes in, and a manifest up to 4 MiB; for

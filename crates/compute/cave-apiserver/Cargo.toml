@@ -32,10 +32,17 @@ sha2 = "0.10"
 # of the Google CEL spec; v0.9 covers boolean / arithmetic / has() /
 # list/map indexing — enough for the K8s VAP grammar.
 cel-interpreter = "0.9"
+# YAML bodies and applied configurations, and the lines of a watch.
+serde_yaml = { workspace = true }
+futures = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"
 reqwest = { workspace = true }
+# A client that is not ours.
+kube = { workspace = true }
+k8s-openapi = { workspace = true }
+http = "1"
 tower = { workspace = true, features = ["util"] }
 
 [features]

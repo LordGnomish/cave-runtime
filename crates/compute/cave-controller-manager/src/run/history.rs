@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! The former versions of DaemonSets and StatefulSets, each in a
+//! ControllerRevision (`pkg/controller/history`).
+
+use super::Ctx;
+use super::common::*;
+use cave_scheduler::client::informer::Object;
+use cave_scheduler::client::selector::Selector;
+use k8s_openapi::api::apps::v1::ControllerRevision;
+use k8s_openapi::api::core::v1::PodTemplateSpec;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
+use k8s_openapi::apimachinery::pkg::runtime::RawExtension;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+pub type Revision = Arc<ControllerRevision>;
+
+/// What is kept of a version: its template, as a patch that puts it back.
+pub fn data_of(t: &PodTemplateSpec) -> Value {
+    let mut t = serde_json::to_value(t).unwrap_or_default();
+    t["$patch"] = json!("replace");
+    json!({"spec": {"template": t}})
+}
+
+/// Without what means nothing, so that the same template written by another
+/// program is the same.
+fn plain(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => Value::Object(
+            m.iter()
+                .map(|(k, v)| (k.clone(), plain(v)))
+                .filter(|(k, v)| {
+                    let empty = v.is_null()
+                        || v.as_object().is_some_and(|m| m.is_empty())
+                        || v.as_array().is_some_and(|a| a.is_empty());
+                    // An empty source of a volume says which one it is.
+                    !empty || k == "emptyDir"
+                })
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.iter().map(plain).collect()),
+        v => v.clone(),
+    }
+}
+
+pub fn same_data(r: &ControllerRevision, data: &Value) -> bool {
+    r.data.as_ref().is_some_and(|d| plain(&d.0) == plain(data))
+}
+
+/// The template that a revision keeps.
+pub fn template_of(r: &ControllerRevision) -> Option<PodTemplateSpec> {
+    let mut t = r.data.as_ref()?.0["spec"]["template"].clone();
+    t.as_object_mut()?.remove("$patch");
+    serde_json::from_value(t).ok()
+}
+
+/// The revisions of an owner, the oldest first.
+pub async fn of<O: Kind>(ctx: &Ctx, owner: &O, sel: &LabelSelector) -> Result<Vec<Revision>> {
+    let sel = Selector::of(Some(sel));
+    let mut all = ctx.claim(owner, &ctx.s.revisions, &sel, |_| true).await?;
+    sort(&mut all);
+    Ok(all)
+}
+
+pub fn sort(all: &mut [Revision]) {
+    all.sort_by_key(|r| {
+        let t = r
+            .metadata
+            .creation_timestamp
+            .as_ref()
+            .map_or(0, |t| t.0.as_second());
+        (r.revision, t, r.metadata.name.clone())
+    });
+}
+
+/// A new revision, not written yet. `label` is where the hash goes.
+pub fn new<O: Kind>(
+    owner: &O,
+    t: &PodTemplateSpec,
+    number: i64,
+    collision: i32,
+    label: &str,
+) -> (ControllerRevision, String) {
+    let data = data_of(t);
+    let hash = template_hash(&data, Some(collision));
+    let mut labels = t
+        .metadata
+        .as_ref()
+        .and_then(|m| m.labels.clone())
+        .unwrap_or_default();
+    labels.insert(label.into(), hash.clone());
+    let m = owner.md();
+    let mut name = m.name.clone().unwrap_or_default();
+    name.truncate(223);
+    let r = ControllerRevision {
+        metadata: ObjectMeta {
+            name: Some(format!("{name}-{hash}")),
+            namespace: m.namespace.clone(),
+            labels: Some(labels),
+            annotations: m.annotations.clone(),
+            owner_references: Some(vec![controller_ref(owner)]),
+            ..Default::default()
+        },
+        data: Some(RawExtension(data)),
+        revision: number,
+    };
+    (r, hash)
+}
+
+/// Gives a revision the highest number again.
+pub async fn renumber(ctx: &Ctx, r: &Revision, number: i64) -> Result<Revision> {
+    let mut new = (**r).clone();
+    new.revision = number;
+    Ok(Arc::new(ctx.replace(&ctx.s.revisions, &new).await?))
+}
+
+/// Deletes the oldest of those that nobody needs, down to `keep`.
+pub async fn trim(ctx: &Ctx, unused: &[Revision], keep: Option<i32>) -> Result {
+    let keep = keep.unwrap_or(10);
+    if keep < 0 {
+        return Ok(());
+    }
+    let over = unused.len().saturating_sub(keep as usize);
+    for r in &unused[..over] {
+        ctx.delete(&ctx.s.revisions, &**r, None).await?;
+    }
+    Ok(())
+}
+
+pub fn name(r: &ControllerRevision) -> &str {
+    r.md().name.as_deref().unwrap_or("")
+}

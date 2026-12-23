@@ -11,6 +11,7 @@ use crate::cluster_tls::Caller;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{FromRequestParts, Request, State};
+use axum::http::header::CONTENT_TYPE;
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode};
 use axum::middleware::{Next, from_fn_with_state};
@@ -85,7 +86,40 @@ async fn before_etcd(State(group): State<Arc<str>>, request: Request, next: Next
         Some(who) => Refusal::forbidden(who, "use etcd"),
     };
     log(who, &request, &refusal);
+    if is_grpc(&request) {
+        return refused_to_grpc(&refusal);
+    }
     refusal.into_response()
+}
+
+/// Whether a client of etcd sends this, which looks for the status in another
+/// place than that of HTTP.
+pub fn is_grpc(request: &Request) -> bool {
+    let kind = request.headers().get(CONTENT_TYPE);
+    kind.is_some_and(|kind| kind.as_bytes().starts_with(b"application/grpc"))
+}
+
+fn refused_to_grpc(refusal: &Refusal) -> Response {
+    match refusal.code() {
+        StatusCode::UNAUTHORIZED => grpc_error(16, "the certificate is nobody's"),
+        _ => grpc_error(7, "etcdserver: permission denied"),
+    }
+}
+
+/// An error for a client of etcd. An answer without a body has the status of
+/// gRPC among its headers, and the message in ASCII ("Responses" in gRPC's
+/// PROTOCOL-HTTP2.md).
+pub fn grpc_error(status: u8, message: &str) -> Response {
+    let encoded = message.bytes().map(|byte| match byte {
+        b' '..=b'~' if byte != b'%' => char::from(byte).to_string(),
+        _ => format!("%{byte:02X}"),
+    });
+    let headers = [
+        ("content-type", "application/grpc".to_owned()),
+        ("grpc-status", status.to_string()),
+        ("grpc-message", encoded.collect()),
+    ];
+    headers.into_response()
 }
 
 /// The masters, the administrator that `cluster init` has made, and the nodes

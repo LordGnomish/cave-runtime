@@ -6,6 +6,8 @@
 //! frames of the bridge. They are always loaded whole and in one step, so
 //! what is loaded never depends on what was there before.
 
+use super::nodes::Others;
+use super::policy::Compiled;
 use super::range::Range;
 use super::types::{Attachment, AttachmentState};
 use ipnet::IpNet;
@@ -17,6 +19,7 @@ pub(crate) struct RuleSettings<'a> {
     pub(crate) ranges: &'a [Range],
     pub(crate) masquerade: bool,
     pub(crate) no_masquerade_to: &'a [IpNet],
+    pub(crate) others: &'a Others,
 }
 
 pub(crate) fn table_name(bridge: &str) -> String {
@@ -61,7 +64,10 @@ pub(crate) fn hardware_address(ips: &[IpAddr]) -> String {
 
 /// The link-local address the kernel makes from a hardware address.
 fn link_local(ips: &[IpAddr]) -> Ipv6Addr {
-    let mac = hardware_address(ips);
+    link_local_of(&hardware_address(ips))
+}
+
+pub(crate) fn link_local_of(mac: &str) -> Ipv6Addr {
     let mut octets = mac
         .split(':')
         .map(|part| u8::from_str_radix(part, 16).unwrap_or(0));
@@ -87,32 +93,129 @@ fn link_local(ips: &[IpAddr]) -> Ipv6Addr {
     ])
 }
 
-/// Both tables. Naming a table before it is deleted makes the deletion work
-/// also when it is not there.
-pub(crate) fn load(settings: &RuleSettings<'_>, attachments: &[Attachment]) -> String {
+/// Both tables, to be loaded after `empty`.
+pub(crate) fn load(
+    settings: &RuleSettings<'_>,
+    attachments: &[Attachment],
+    policies: &Compiled,
+) -> String {
     let attachments: Vec<&Attachment> = attachments
         .iter()
         .filter(|a| a.state != AttachmentState::Detaching)
         .collect();
-    let mut text = unload(settings.bridge);
-    routed(&mut text, settings, &attachments);
-    bridged(&mut text, settings.bridge, &attachments);
-    text
+    let mut text = String::new();
+    routed(&mut text, settings, &attachments, policies);
+    bridged(&mut text, settings, &attachments);
+    format!("{}{text}", entries(&text))
 }
 
-pub(crate) fn unload(bridge: &str) -> String {
+/// The chains that packets enter by, still without rules. They come first, so
+/// that a list of the rules looks the same however often they were exchanged.
+fn entries(text: &str) -> String {
+    let mut entries = String::new();
+    let lines: Vec<&str> = text.lines().collect();
+    for (n, line) in lines.iter().enumerate() {
+        let next = lines.get(n + 1).unwrap_or(&"");
+        if line.starts_with("table ") || *line == "}" {
+            let _ = writeln!(entries, "{line}");
+        } else if line.starts_with("\tchain ") && next.contains(" hook ") {
+            let _ = writeln!(entries, "{line}\n{next}\n\t}}");
+        }
+    }
+    entries
+}
+
+/// Takes everything out of the tables but the chains that packets enter by.
+///
+/// To load a table anew after deleting it is one step as well, but not for a
+/// packet that is on its way: the kernel puts a new chain in front of the old
+/// one with the same priority. A packet that passes the new one just before
+/// the step, and the old one just after it, meets no rules in either.
+pub(crate) fn empty(bridge: &str, before: &[Object]) -> String {
     let table = table_name(bridge);
     let mut text = String::new();
-    for family in ["inet", "bridge"] {
-        let _ = writeln!(
-            text,
-            "table {family} {table}\ndelete table {family} {table}"
-        );
+    for family in FAMILIES {
+        let _ = writeln!(text, "table {family} {table}\nflush table {family} {table}");
+    }
+    for object in before {
+        let (family, kind, name) = (&object.family, &object.kind, &object.name);
+        let _ = writeln!(text, "delete {kind} {family} {table} {name}");
     }
     text
 }
 
-fn routed(text: &mut String, settings: &RuleSettings<'_>, attachments: &[&Attachment]) {
+pub(crate) const FAMILIES: [&str; 2] = ["inet", "bridge"];
+
+/// A set, or a chain that others lead to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Object {
+    family: String,
+    kind: String,
+    name: String,
+}
+
+/// The objects in rules that `load` has written.
+pub(crate) fn objects(text: &str) -> Vec<Object> {
+    let mut found = Vec::new();
+    let mut family = "";
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words[..] {
+            ["table", of, _, "{"] => family = of,
+            [kind @ ("chain" | "set"), name, "{"] => {
+                let entered = lines.peek().is_some_and(|l| l.contains(" hook "));
+                if !entered {
+                    found.push(Object {
+                        family: family.into(),
+                        kind: kind.into(),
+                        name: name.into(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The same from the answers of `nft --json list table`.
+pub(crate) fn objects_loaded(bridge: &str, answer: &serde_json::Value) -> Vec<Object> {
+    let table = table_name(bridge);
+    let all = answer["nftables"].as_array();
+    all.into_iter()
+        .flatten()
+        .filter_map(|object| {
+            let (kind, object) = object.as_object()?.iter().next()?;
+            let text = |key: &str| object[key].as_str().unwrap_or("").to_string();
+            let ours = text("table") == table && FAMILIES.contains(&&*text("family"));
+            let is_led_to = matches!(&**kind, "chain" | "set") && object.get("hook").is_none();
+            (ours && is_led_to).then(|| Object {
+                family: text("family"),
+                kind: kind.clone(),
+                name: text("name"),
+            })
+        })
+        // A chain can lead to another one, but every rule is gone by then.
+        .collect()
+}
+
+/// Deletes those of our tables that are there.
+pub(crate) fn unload(bridge: &str, there: &[&str]) -> String {
+    let table = table_name(bridge);
+    let mut text = String::new();
+    for family in there {
+        let _ = writeln!(text, "delete table {family} {table}");
+    }
+    text
+}
+
+fn routed(
+    text: &mut String,
+    settings: &RuleSettings<'_>,
+    attachments: &[&Attachment],
+    policies: &Compiled,
+) {
     let bridge = settings.bridge;
     let _ = write!(
         text,
@@ -142,19 +245,21 @@ fn routed(text: &mut String, settings: &RuleSettings<'_>, attachments: &[&Attach
 		type nat hook postrouting priority srcnat; policy accept;
 ",
     );
-    for range in settings.ranges {
-        let family = family(range.is_ipv4());
-        // Both ends are on the bridge, so the answer would go straight to the
-        // client, from an address it has not asked. Through the node it comes
-        // back the way it went.
+    // A pod that calls its own mapped port would get a packet from itself.
+    for ip in attachments.iter().flat_map(|a| a.pod_ips()) {
+        let family = family(ip.is_ipv4());
         let _ = writeln!(
             text,
-            "		{family} saddr {range} {family} daddr {range} ct status dnat masquerade"
+            "		{family} saddr {ip} {family} daddr {ip} ct status dnat masquerade"
         );
+    }
+    for range in settings.ranges {
+        let family = family(range.is_ipv4());
         if !settings.masquerade {
             continue;
         }
-        for net in settings.no_masquerade_to {
+        let others = &settings.others.ranges;
+        for net in settings.no_masquerade_to.iter().chain(others) {
             if net.addr().is_ipv4() == range.is_ipv4() {
                 let _ = writeln!(text, "		{family} saddr {range} {family} daddr {net} return");
             }
@@ -164,7 +269,66 @@ fn routed(text: &mut String, settings: &RuleSettings<'_>, attachments: &[&Attach
             "		{family} saddr {range} {family} daddr != {range} oifname != \"{bridge}\" masquerade"
         );
     }
-    text.push_str("	}\n}\n");
+    text.push_str("	}\n");
+    strangers(text, settings);
+    let local: Vec<IpAddr> = attachments.iter().flat_map(|a| a.pod_ips()).collect();
+    policies.write(text, bridge, &local);
+    // Every packet between pods leaves by the interface it came in by, and the
+    // kernel would tell the sender to go there directly.
+    let _ = write!(
+        text,
+        "	chain redirects {{
+		type filter hook output priority 0; policy accept;
+		oifname \"{bridge}\" icmp type redirect drop
+		oifname \"{bridge}\" icmpv6 type nd-redirect drop
+	}}
+}}
+"
+    );
+}
+
+/// Packets that say they come from a pod and come from somewhere else.
+fn strangers(text: &mut String, settings: &RuleSettings<'_>) {
+    let bridge = settings.bridge;
+    text.push_str(
+        "	chain strangers {\n		type filter hook prerouting priority -300; policy accept;\n",
+    );
+    for range in settings.ranges {
+        let family = family(range.is_ipv4());
+        let _ = writeln!(
+            text,
+            "		iifname != {{ \"{bridge}\", \"lo\" }} {family} saddr {range} drop"
+        );
+    }
+    if let Some(tunnel) = &settings.others.tunnel {
+        let port = tunnel.port;
+        for (family, ipv4) in [("ip", true), ("ip6", false)] {
+            let nodes: Vec<String> = tunnel
+                .nodes
+                .iter()
+                .filter(|n| n.is_ipv4() == ipv4)
+                .map(|n| n.to_string())
+                .collect();
+            if !nodes.is_empty() {
+                let nodes = nodes.join(", ");
+                let _ = writeln!(
+                    text,
+                    "		udp dport {port} {family} saddr {{ {nodes} }} accept"
+                );
+            }
+        }
+        let _ = writeln!(text, "		udp dport {port} fib daddr type local drop");
+        for range in &tunnel.ranges {
+            let family = family(range.addr().is_ipv4());
+            let _ = writeln!(
+                text,
+                "		iifname \"{}\" {family} saddr {range} accept",
+                tunnel.device
+            );
+        }
+        let _ = writeln!(text, "		iifname \"{}\" drop", tunnel.device);
+    }
+    text.push_str("	}\n");
 }
 
 fn port_rules(text: &mut String, attachment: &Attachment, ip: IpAddr) {
@@ -188,9 +352,12 @@ fn port_rules(text: &mut String, attachment: &Attachment, ip: IpAddr) {
     }
 }
 
-/// What a pod may put on the bridge: frames from its own hardware address,
-/// with its own addresses. Other frames of the node are not looked at.
-fn bridged(text: &mut String, bridge: &str, attachments: &[&Attachment]) {
+/// What a pod may put on the bridge: frames for the gateway and questions to
+/// all, from its own hardware address, with its own addresses. Other frames of the node are not looked at.
+fn bridged(text: &mut String, settings: &RuleSettings<'_>, attachments: &[&Attachment]) {
+    let bridge = settings.bridge;
+    let gateways: Vec<IpAddr> = settings.ranges.iter().map(Range::gateway).collect();
+    let gateway = hardware_address(&gateways);
     let mut hardware = Vec::new();
     let mut ipv4 = Vec::new();
     let mut ipv6 = Vec::new();
@@ -212,7 +379,7 @@ fn bridged(text: &mut String, bridge: &str, attachments: &[&Attachment]) {
             .collect();
         let _ = writeln!(
             advertised,
-            "		icmpv6 type nd-neighbor-advert iifname \"{port}\" @th,64,128 != {{ {} }} drop",
+            "		iifname \"{port}\" @th,64,128 != {{ {} }} drop",
             own.join(", ")
         );
         for ip in &ips {
@@ -228,14 +395,18 @@ fn bridged(text: &mut String, bridge: &str, attachments: &[&Attachment]) {
     let _ = write!(
         text,
         "table bridge {} {{
-{}{}{}	chain prerouting {{
+{}{}{}	chain advertised {{
+{advertised}	}}
+	chain prerouting {{
 		type filter hook prerouting priority -300; policy accept;
 		iifname != \"{}*\" accept
 		iifname . ether saddr != @hardware drop
+		ether daddr != {{ {gateway}, ff:ff:ff:ff:ff:ff, 33:33:00:00:00:00-33:33:ff:ff:ff:ff }} drop
 		ether type arp iifname . arp saddr ip @ipv4 iifname . arp saddr ether @hardware accept
 		ether type ip iifname . ip saddr @ipv4 accept
 		icmpv6 type nd-router-advert drop
-{advertised}		ether type ip6 ip6 saddr :: icmpv6 type {{ nd-neighbor-solicit, mld2-listener-report }} accept
+		icmpv6 type nd-neighbor-advert jump advertised
+		ether type ip6 ip6 saddr :: icmpv6 type {{ nd-neighbor-solicit, mld2-listener-report }} accept
 		ether type ip6 iifname . ip6 saddr @ipv6 accept
 		drop
 	}}
@@ -292,8 +463,9 @@ mod tests {
             ranges: &ranges,
             masquerade: true,
             no_masquerade_to,
+            others: &Others::default(),
         };
-        load(&settings, attachments)
+        load(&settings, attachments, &Compiled::default())
     }
 
     #[test]

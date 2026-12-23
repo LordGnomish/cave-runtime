@@ -841,3 +841,368 @@ async fn a_disk_that_is_too_full_ends_the_pod() {
     scene.delete(&pod, 1).await;
     scene.until_gone().await;
 }
+
+// ── what takes long, and what does not answer ───────────────────────────────
+
+#[test]
+fn a_deadline_that_passes_during_a_step_is_no_hurry() {
+    // Should the worker not wait for anything any more, nothing else runs in
+    // its thread, so somebody outside has the watch.
+    let (done, seen) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut builder = tokio::runtime::Builder::new_current_thread();
+        let runtime = builder.enable_all().start_paused(true).build().unwrap();
+        runtime.block_on(async {
+            let scene = Scene::new();
+            scene.engine.slow(Duration::from_secs(60));
+            let pod = with(one(), json!({"activeDeadlineSeconds": 30}));
+            let pod = scene.give(pod).await;
+            let failed = |s: &Scene| s.status()["phase"] == "Failed";
+            scene.until("it is ended", failed).await;
+            assert_eq!(scene.status()["reason"], "DeadlineExceeded");
+            assert_eq!(scene.engine.count("start a"), 0);
+            scene.delete(&pod, 1).await;
+            scene.until_gone().await;
+        });
+        done.send(()).unwrap();
+    });
+    let long = Duration::from_secs(20);
+    seen.recv_timeout(long).expect("the worker does not wait");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_hook_before_a_new_start_has_a_limit_too() {
+    let scene = Scene::new();
+    scene.engine.command("alive", 1);
+    let pod = scene
+        .give(with(
+            with_container(json!({
+                "livenessProbe": probe("alive"),
+                "lifecycle": {"preStop": {"sleep": {"seconds": 7200}}}
+            })),
+            json!({"terminationGracePeriodSeconds": 10}),
+        ))
+        .await;
+    let begin = scene.clock.now();
+    let again = |s: &Scene| s.engine.count("start a") == 2;
+    scene.until("it is started again", again).await;
+    // Two probes, five seconds apart, ten for the hook and two for the end.
+    assert!(scene.seconds(begin) < 40, "{}", scene.seconds(begin));
+    assert!(scene.has_event("FailedPreStopHook"));
+    scene.delete(&pod, 1).await;
+    scene.until_gone().await;
+}
+
+/// Somebody else writes that the pod has failed.
+fn failed(mut pod: Pod) -> Pod {
+    let status = json!({"phase": "Failed", "reason": "NodeLost"});
+    pod.status = serde_json::from_value(status).unwrap();
+    pod
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pod_that_others_call_failed_does_not_run_on() {
+    // While the kubelet is away, and while it is there.
+    for is_away in [true, false] {
+        let mut scene = Scene::new();
+        let pod = scene.give(one()).await;
+        scene.until_running().await;
+        let pod = failed(pod);
+        if is_away {
+            scene.pods.close().await;
+            scene.cluster.put_pod(&pod);
+            scene.restart().await;
+            scene.pods.update(pod.clone()).await;
+        } else {
+            scene.cluster.put_pod(&pod);
+            scene.pods.update(pod.clone()).await;
+        }
+        let ended = |s: &Scene| s.engine.running().is_empty();
+        scene.until("it is stopped", ended).await;
+        let there = |s: &Scene| s.engine.there() == (1, 0, 0);
+        scene.until("the rest is given back", there).await;
+        assert_eq!(scene.engine.count("stop a 30"), 1);
+        assert_eq!(scene.engine.count("start a"), 1);
+        assert_eq!(scene.status()["phase"], "Failed");
+        assert_eq!(scene.status()["reason"], "NodeLost");
+        scene.delete(&pod, 1).await;
+        scene.until_gone().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pod_has_not_failed_while_its_container_is_made() {
+    let scene = Scene::new();
+    scene.engine.slow(Duration::from_secs(60));
+    let pod = scene.give(one()).await;
+    let made = |s: &Scene| s.engine.count("create a") == 1;
+    scene.until("it is being made", made).await;
+    scene.delete(&pod, 30).await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(scene.status()["phase"], "Pending");
+    scene.until_gone().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_files_of_a_container_go_with_it() {
+    let scene = Scene::new();
+    scene.engine.lives("a", &[(1, 1); 20]);
+    let pod = scene.give(one()).await;
+    let often = |s: &Scene| s.engine.count("start a") == 8;
+    scene.until("the eighth start", often).await;
+    let two = |s: &Scene| s.engine.attempts("a") == [6, 7];
+    scene.until("two are kept", two).await;
+    let names = |folder: std::path::PathBuf| {
+        let all = std::fs::read_dir(folder).unwrap();
+        let mut all: Vec<String> = all
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        all.sort();
+        all
+    };
+    let logs = scene.dir.path().join("logs/shop_web_u-1/a");
+    assert_eq!(names(logs), ["6.log", "6.log.1", "7.log", "7.log.1"]);
+    let messages = scene.dir.path().join("pods/u-1/containers/a");
+    assert_eq!(names(messages), ["6.message", "7.message"]);
+    scene.delete(&pod, 1).await;
+    scene.until_gone().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_files_of_one_that_never_ran_can_be_those_of_another() {
+    use cave_kubelet::node::runtime::Runtime;
+    let mut scene = Scene::new();
+    let pod = scene.give(one()).await;
+    scene.until_running().await;
+    // One with the same number that could not be removed before.
+    let request = scene.engine.requests().pop().unwrap();
+    let image = fake::image("example.org/app:v1");
+    scene.engine.create(request, &image).await.unwrap();
+    assert_eq!(scene.engine.attempts("a"), [0, 0]);
+    let log = scene.dir.path().join("logs/shop_web_u-1/a/0.log");
+    std::fs::write(&log, "what it said").unwrap();
+    scene.restart().await;
+    scene.pods.update(pod.clone()).await;
+    let one = |s: &Scene| s.engine.attempts("a") == [0];
+    scene.until("the other is gone", one).await;
+    assert_eq!(scene.engine.running(), ["a"]);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "what it said");
+    scene.delete(&pod, 1).await;
+    scene.until_gone().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_end_is_heard_though_the_engine_was_silent() {
+    let scene = Scene::new();
+    let pod = scene.give(one()).await;
+    scene.until_running().await;
+    scene.engine.mute(true);
+    scene.engine.end("a", 7);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    scene.engine.mute(false);
+    let again = |s: &Scene| s.engine.count("start a") == 2;
+    scene.until("it is started again", again).await;
+    scene.until_running().await;
+    let last = &scene.container(0)["lastState"]["terminated"];
+    assert_eq!(last["exitCode"], 7);
+    // It is stopped also if the engine is silent just then.
+    scene.engine.mute(true);
+    scene.delete(&pod, 1).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    scene.engine.mute(false);
+    scene.until_gone().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_container_that_somebody_took_away_has_ended() {
+    let scene = Scene::new();
+    let pod = scene.give(one()).await;
+    scene.until_running().await;
+    scene.engine.take("a");
+    let again = |s: &Scene| s.engine.count("start a") == 2;
+    scene.until("it is started again", again).await;
+    scene.engine.take("a");
+    scene.delete(&pod, 1).await;
+    scene.until_gone().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_probe_that_could_not_ask_says_nothing_about_the_container() {
+    let scene = Scene::new();
+    let probes = json!({"livenessProbe": probe("alive"), "readinessProbe": probe("ready")});
+    let pod = scene.give(with_container(probes)).await;
+    scene.until_running().await;
+    scene.engine.no_commands(true);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(scene.container(0)["restartCount"], 0);
+    assert_eq!(scene.condition("Ready"), "True");
+    assert!(scene.has_event("Unhealthy"));
+    scene.engine.no_commands(false);
+    scene.engine.command("alive", 1);
+    let again = |s: &Scene| s.engine.count("start a") == 2;
+    scene.until("it is started again", again).await;
+    scene.delete(&pod, 1).await;
+    scene.until_gone().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn containers_before_a_missing_program_are_removed() {
+    let scene = Scene::new();
+    scene.engine.lives("a", &[(1, 1), (1, 1)]);
+    let pod = scene.give(one()).await;
+    let twice = |s: &Scene| s.engine.count("start a") == 2;
+    scene.until("the second start", twice).await;
+    scene.engine.no_program("a");
+    let missing = |s: &Scene| s.engine.count("create a") == 5;
+    scene.until("three starts without a program", missing).await;
+    let none = |s: &Scene| s.engine.attempts("a").is_empty();
+    scene.until("the others are gone", none).await;
+    scene.delete(&pod, 1).await;
+    scene.until_gone().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clock_that_is_put_right_makes_no_pause_longer() {
+    let hours = chrono::Duration::hours(-3);
+    // After an end, after a pull that failed and with something missing.
+    for what in ["end", "image", "settings", "network"] {
+        let scene = Scene::new();
+        let mut spec = one();
+        let broken = "example.org/app:v1".to_string();
+        match what {
+            "end" => scene.engine.lives("a", &[(1, 1), (1, 1)]),
+            "image" => {
+                scene.images.broken.lock().unwrap().insert(broken);
+            }
+            "settings" => {
+                spec = with_container(json!({"envFrom": [{"configMapRef": {"name": "s"}}]}));
+            }
+            _ => *scene.network.failures.lock().unwrap() = 1,
+        }
+        let pod = scene.give(spec).await;
+        let waits = move |s: &Scene| match what {
+            "end" => s.waiting() == "CrashLoopBackOff",
+            "image" => s.waiting() == "ErrImagePull",
+            "settings" => s.waiting() == "CreateContainerConfigError",
+            _ => s.has_event("FailedCreatePodSandBox"),
+        };
+        scene.until("it waits", waits).await;
+        scene.clock.put(hours);
+        scene.images.broken.lock().unwrap().clear();
+        scene.cluster.config_map("s", json!({}));
+        let begin = tokio::time::Instant::now();
+        scene.until_running().await;
+        let time = begin.elapsed().as_secs();
+        assert!(time <= 25, "{what}: {time} s");
+        scene.delete(&pod, 1).await;
+        scene.until_gone().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_kubelet_that_begins_with_another_clock_waits_no_longer() {
+    let mut scene = Scene::new();
+    scene.engine.lives("a", &[(1, 1), (1, 1)]);
+    let pod = scene
+        .give(with_container(json!({"livenessProbe": probe("alive")})))
+        .await;
+    let waits = |s: &Scene| s.waiting() == "CrashLoopBackOff";
+    scene.until("it waits", waits).await;
+    scene.pods.close().await;
+    scene.clock.put(chrono::Duration::hours(-3));
+    scene.restart().await;
+    scene.pods.update(pod.clone()).await;
+    let begin = tokio::time::Instant::now();
+    scene.until_running().await;
+    assert!(begin.elapsed().as_secs() <= 12, "{:?}", begin.elapsed());
+    // One that ran before is asked how it is all the same.
+    scene.pods.close().await;
+    scene.clock.put(chrono::Duration::hours(-3));
+    scene.restart().await;
+    scene.pods.update(pod.clone()).await;
+    scene.engine.command("alive", 1);
+    let begin = tokio::time::Instant::now();
+    let stopped = |s: &Scene| s.engine.count("stop a 30") == 1;
+    scene.until("it is stopped", stopped).await;
+    assert!(begin.elapsed().as_secs() <= 60, "{:?}", begin.elapsed());
+    scene.delete(&pod, 1).await;
+    scene.until_gone().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_hook_does_not_keep_the_images() {
+    let scene = Scene::new();
+    scene.engine.endless("hello");
+    let hook = json!({"lifecycle": {"postStart": {"exec": {"command": ["hello"]}}}});
+    let pod = scene.give(with_container(hook)).await;
+    let runs = |s: &Scene| s.engine.count("exec hello") == 1;
+    scene.until("the hook runs", runs).await;
+    scene.pods.collect_images(95, 100).await.unwrap();
+    assert_eq!(*scene.images.cleaned.lock().unwrap(), 1);
+    scene.delete(&pod, 1).await;
+    scene.until_gone().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sandbox_that_could_not_be_given_back_is_tried_again() {
+    let scene = Scene::new();
+    *scene.network.failures.lock().unwrap() = 1;
+    *scene.network.stuck.lock().unwrap() = 3;
+    let pod = scene.give(one()).await;
+    scene.until_running().await;
+    let one = |s: &Scene| s.engine.there() == (1, 1, 1);
+    scene.until("the first sandbox is gone", one).await;
+    scene.delete(&pod, 1).await;
+    scene.until_gone().await;
+
+    // The pod does not end before all of its sandboxes are gone.
+    let scene = Scene::new();
+    *scene.network.failures.lock().unwrap() = 1;
+    *scene.network.stuck.lock().unwrap() = 12;
+    let pod = scene.give(self::one()).await;
+    scene.until_running().await;
+    scene.delete(&pod, 1).await;
+    let gone = |s: &Scene| s.cluster.pod("web").is_none();
+    scene.until("the pod is gone", gone).await;
+    assert_eq!(scene.engine.there().1, 0);
+    scene.until_gone().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_is_looked_at_like_a_new_pod() {
+    let scene = Scene::new();
+    let pod = scene.give(one()).await;
+    scene.until_running().await;
+    let mut changed = pod.clone();
+    let containers = &mut changed.spec.as_mut().unwrap().containers;
+    containers.push(serde_json::from_value(json!({"name": "../../../b", "image": "i"})).unwrap());
+    scene.pods.update(changed.clone()).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    // The pod stays as it was.
+    assert_eq!(scene.engine.running(), ["a"]);
+    assert_eq!(scene.engine.count("start a"), 1);
+    let last = scene.status()["containerStatuses"].clone();
+    assert_eq!(last.as_array().unwrap().len(), 1);
+    // That it is to go is heard all the same.
+    scene.delete(&changed, 1).await;
+    scene.until_gone().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pod_of_which_containers_were_found_is_looked_at_too() {
+    let mut scene = Scene::new();
+    let pod = scene.give(one()).await;
+    scene.until_running().await;
+    scene.pods.close().await;
+    std::fs::remove_file(scene.dir.path().join("pods/u-1/pod.json")).unwrap();
+    scene.restart().await;
+    let mut changed = pod.clone();
+    changed.spec.as_mut().unwrap().containers[0].name = "../../../b".into();
+    scene.pods.update(changed.clone()).await;
+    let failed = |s: &Scene| s.status()["phase"] == "Failed";
+    scene.until("it is refused", failed).await;
+    assert_eq!(scene.status()["reason"], "InvalidPod");
+    assert_eq!(scene.engine.running(), Vec::<String>::new());
+    scene.delete(&changed, 1).await;
+    scene.until_gone().await;
+}
