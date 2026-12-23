@@ -30,11 +30,13 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use axum_server::tls_rustls::RustlsConfig;
 use cave_apiserver::access::{Access, NODES};
+use hyper_util::rt::TokioTimer;
 use ring::{hmac, rand::SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tokio::fs;
 use tracing::{error, info, warn};
 
@@ -338,9 +340,14 @@ impl ClusterRuntime {
         let etcd_routes = cluster_access::etcd(etcd_routes, &self.manifest.cluster_name);
         let access = Access::new(self.apiserver_store.clone());
         let api_routes = cluster_access::apiserver(self.routes_of_the_apiserver(), access);
-        // As in etcd: every watch of a client can be a stream of its own.
-        serve("cave-etcd", etcd, etcd_tls, u32::MAX, etcd_routes)?;
-        serve("cave-apiserver", api, api_tls, 200, api_routes)?;
+        serve("cave-etcd", etcd, etcd_tls, Http2::OF_ETCD, etcd_routes)?;
+        serve(
+            "cave-apiserver",
+            api,
+            api_tls,
+            Http2::OF_THE_APISERVER,
+            api_routes,
+        )?;
         Ok(ports)
     }
 
@@ -496,19 +503,53 @@ fn listen(address: SocketAddr) -> Result<TcpListener> {
     TcpListener::bind(address).with_context(|| format!("cannot listen on {address}"))
 }
 
+/// How a port speaks HTTP/2.
+struct Http2 {
+    /// How many streams a connection has at a time.
+    streams: u32,
+    /// Asks a client whether it is there, so often, and lets it go when it does
+    /// not answer for so long.
+    ping: Option<(Duration, Duration)>,
+}
+
+impl Http2 {
+    /// As in etcd, every watch of a client can be a stream of its own. etcd
+    /// waits for two hours before it asks (`--grpc-keepalive-interval`); its
+    /// clients do so more often themselves. The time for the answer is that of
+    /// etcd.
+    const OF_ETCD: Self = Self {
+        streams: u32::MAX,
+        ping: Some(match cfg!(test) {
+            true => (Duration::from_secs(1), Duration::from_secs(5)),
+            false => (Duration::from_secs(60), Duration::from_secs(20)),
+        }),
+    };
+
+    const OF_THE_APISERVER: Self = Self {
+        streams: 200,
+        ping: None,
+    };
+}
+
 /// Serves `routes` on `listener` for as long as the process runs, to those whom
-/// the TLS side lets in. A connection of HTTP/2 has `streams` at a time.
+/// the TLS side lets in.
 fn serve(
     name: &'static str,
     listener: TcpListener,
     tls: RustlsConfig,
-    streams: u32,
+    http2: Http2,
     routes: Router,
 ) -> Result<()> {
     info!(addr = %listener.local_addr()?, "{name} TLS listener starting");
     let mut server = axum_server::from_tcp(listener).acceptor(Doorkeeper::new(tls, NOBODYS_TIME));
-    let mut http2 = server.http_builder().http2();
-    http2.max_concurrent_streams(streams);
+    let mut builder = server.http_builder().http2();
+    builder.max_concurrent_streams(http2.streams);
+    if let Some((interval, answer)) = http2.ping {
+        builder
+            .timer(TokioTimer::new())
+            .keep_alive_interval(interval)
+            .keep_alive_timeout(answer);
+    }
     tokio::spawn(async move {
         if let Err(e) = server.serve(routes.into_make_service()).await {
             error!(error = %e, "{name} TLS listener ended");

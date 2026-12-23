@@ -73,7 +73,7 @@ impl Lease for Server {
         let decide = |judge: &crate::auth::Judge| judge.read_lease(id, keys);
         let found = self
             .store
-            .read_as(&caller, decide, |s| s.lease_timetolive(&ask));
+            .write_as(&caller, decide, |w| w.store().lease_timetolive(&ask));
         let mut resp = pb::LeaseTimeToLiveResponse {
             header: self.header(None),
             id,
@@ -98,9 +98,11 @@ impl Lease for Server {
         req: Request<pb::LeaseLeasesRequest>,
     ) -> Answer<pb::LeaseLeasesResponse> {
         let caller = caller(req.metadata());
-        let all = self
-            .store
-            .read_as(&caller, |j| j.all_leases(), |s| Ok(s.lease_leases()))?;
+        let all = self.store.write_as(
+            &caller,
+            |j| j.all_leases(),
+            |w| Ok(w.store().lease_leases()),
+        )?;
         let mut leases: Vec<_> = all
             .leases
             .iter()
