@@ -90,6 +90,8 @@ async fn what_was_replaced_in_a_revision_is_in_its_hash() {
 async fn the_status_is_that_of_a_leader_of_one() {
     let server = Server::new();
     let empty = ok(server.maintenance().status(pb::StatusRequest {}).await);
+    // `etcdctl endpoint status` divides by it.
+    assert!(empty.db_size > 0 && empty.db_size_in_use > 0);
     server.put("a", vec![0; 5000]).await;
     let status = ok(server.maintenance().status(pb::StatusRequest {}).await);
     let own = status.header.unwrap().member_id;
