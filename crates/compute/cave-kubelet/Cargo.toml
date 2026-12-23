@@ -53,5 +53,6 @@ reqwest = { workspace = true }
 tar = "0.4"
 serde_yaml = { workspace = true }
 tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["test-util"] }
 proptest = "1"
