@@ -1071,10 +1071,12 @@ fn the_programs_of_a_cluster_have_their_roles() {
         (&scheduler, "POST", binding.to_string(), 200),
         (&scheduler, "GET", "/api/v1/pods?watch=true".into(), 200),
         (&scheduler, "PUT", format!("{leases}/kube-scheduler"), 200),
+        // For its own lock Kubernetes gives it all leases of this namespace.
+        (&scheduler, "PUT", format!("{leases}/another"), 200),
         (
             &scheduler,
             "PUT",
-            format!("{leases}/kube-controller-manager"),
+            "/apis/coordination.k8s.io/v1/namespaces/default/leases/another".into(),
             403,
         ),
         (

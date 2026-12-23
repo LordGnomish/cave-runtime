@@ -12,7 +12,7 @@
 //! |---|---|---|---|---|
 //! | the seven in [`OPEN`] | yes | yes | yes | yes |
 //! | those in [`BETWEEN_PEERS`] | 401 | 403 | yes, with its own number | 403 |
-//! | its own Node object | 401 | get, create, update, patch | a rule | a rule |
+//! | what [`node_access`] names | 401 | yes | a rule | a rule |
 //! | another path in [`PATHS`] | 401 | a rule | a rule | a rule |
 //! | a resource in [`RESOURCES`] | 401 | a rule | a rule | a rule |
 //! | a path that is in none of them | 401 | 403, or 404 for who may ask every path | | |
@@ -27,6 +27,7 @@
 //! kubernetes/kubernetes v1.36.0 (Apache-2.0), where the comments name a file.
 
 use crate::api::kinds;
+use crate::node_access::{self, May};
 use crate::rbac::{
     not_covered, stored_binding, stored_role, NonResourceAttributes, PolicyRule, RbacAuthorizer,
     ResourceAttributes, SubjectAccessReview, SubjectAccessReviewSpec, API_GROUP as RBAC,
@@ -417,11 +418,13 @@ impl Access {
         let check = match (&what, who.node_name()) {
             (Asked::Resource(object), _) if by_a_rule && gives_rights(object) => Check::Rights,
             _ if by_a_rule => return Decision::Allowed,
-            (Asked::Resource(object), Some(node)) => match on_its_own_node(node, object) {
-                Some(true) => return Decision::Allowed,
-                Some(false) => Check::OwnNode(node.into()),
-                None => return refused(&what),
-            },
+            (Asked::Resource(object), Some(node)) => {
+                match node_access::decide(&self.store, node, object, uri) {
+                    May::Yes => return Decision::Allowed,
+                    May::Named(kind) => Check::Named(kind, node.into()),
+                    May::No => return refused(&what),
+                }
+            }
             _ => return refused(&what),
         };
         let Asked::Resource(what) = what else {
@@ -500,21 +503,6 @@ fn groups_of(who: &Identity) -> Vec<String> {
     groups
 }
 
-/// Whether a node may do this because it is about its own Node object:
-/// `Some(false)` if that depends on the object in the body. It cannot delete
-/// it, as in Kubernetes: a new one would be without what an operator has noted
-/// on it, taints for example.
-fn on_its_own_node(node: &str, what: &ResourceAttributes) -> Option<bool> {
-    if (&*what.group, &*what.resource, &*what.subresource) != ("", "nodes", "") {
-        return None;
-    }
-    match what.verb.as_str() {
-        "get" | "update" | "patch" if what.name == node => Some(true),
-        "create" => Some(false),
-        _ => None,
-    }
-}
-
 /// Whether it writes a role or a binding.
 fn gives_rights(what: &ResourceAttributes) -> bool {
     what.group == RBAC && matches!(what.verb.as_str(), "create" | "update" | "patch")
@@ -532,8 +520,8 @@ pub struct ObjectCheck {
 }
 
 enum Check {
-    /// It is the Node object of this node.
-    OwnNode(String),
+    /// It is an object of this kind with the name of the node.
+    Named(&'static str, String),
     /// It gives nobody more than its writer has: "Privilege escalation
     /// prevention and bootstrapping" in the documentation, and
     /// `pkg/registry/rbac/*/policybased/storage.go`.
@@ -545,10 +533,11 @@ impl ObjectCheck {
     /// so what is looked at here is what is stored.
     pub fn examine(&self, body: &[u8]) -> Result<(), Refusal> {
         match (&self.check, self.what.resource.as_str()) {
-            (Check::OwnNode(node), _) => {
-                let sent = read(body, "Node")?;
+            (Check::Named(kind, node), _) => {
+                let sent = read(body, kind)?;
                 let sent = sent.metadata();
-                match sent.name == *node && sent.namespace.is_empty() {
+                let here = [&self.what.namespace, ""].contains(&&*sent.namespace);
+                match sent.name == *node && here {
                     true => Ok(()),
                     false => Err(self.refused_for(&sent.name, "")),
                 }
