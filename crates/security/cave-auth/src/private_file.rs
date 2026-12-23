@@ -45,3 +45,66 @@ fn write(file: &Path, text: &str, name: impl Fn(&Path) -> io::Result<()>) -> io:
     let _ = fs::remove_file(&draft);
     done
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_private_and_what_is_not() {
+        for mode in [0o600, 0o400, 0o700, 0o000] {
+            assert_eq!(look(1000, mode, 1000), Ok(()), "{mode:o}");
+            assert_eq!(look(0, mode, 0), Ok(()), "{mode:o}");
+        }
+        // The mode some file systems give to every file, and every other bit
+        // for somebody else.
+        for mode in [
+            0o755, 0o777, 0o644, 0o640, 0o620, 0o610, 0o604, 0o602, 0o601,
+        ] {
+            assert_eq!(look(1000, mode, 1000), Err(Exposed::ToOthers(mode)));
+        }
+        for (owner, me) in [(1001, 1000), (0, 1000), (1000, 0), (65534, 0)] {
+            assert_eq!(look(owner, 0o600, me), Err(Exposed::ToOwner(owner)));
+        }
+    }
+
+    /// Nothing is in the file yet when the system is asked what it has made.
+    #[test]
+    fn what_is_not_private_never_has_the_text() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let file = folder.path().join("some.key");
+        let named = std::cell::Cell::new(false);
+        let refused = write(
+            &file,
+            "text",
+            |opened| {
+                assert_eq!(opened.metadata()?.len(), 0);
+                Err(io::Error::other(Exposed::ToOthers(0o755)))
+            },
+            |_| {
+                named.set(true);
+                Ok(())
+            },
+        );
+        let reason = refused.unwrap_err().to_string();
+        assert!(reason.contains("0755"), "{reason}");
+        assert!(!named.get());
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    /// The name is too long here. Where there are no links it is the same call
+    /// that says no.
+    #[test]
+    fn a_name_that_cannot_be_given_is_explained() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let file = folder.path().join(format!("some.{}", "k".repeat(300)));
+        let refused = create(&file, "text").unwrap_err();
+        assert!(refused.to_string().contains("hard link"), "{refused}");
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+        // For whoever asks what kind of error it is, that one is not changed.
+        let file = folder.path().join("some.key");
+        create(&file, "text").unwrap();
+        let there = create(&file, "other").unwrap_err();
+        assert_eq!(there.kind(), io::ErrorKind::AlreadyExists);
+    }
+}
