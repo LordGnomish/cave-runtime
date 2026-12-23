@@ -656,9 +656,29 @@ impl Inner {
             return Ok(());
         }
         let next = self.rules_now(nodes);
-        self.tools.nft(&next.text)?;
+        self.exchange_rules(&loaded.text, &next.text)?;
         *loaded = next;
         Ok(())
+    }
+
+    /// Puts new rules in the place of those before, without a moment between.
+    fn exchange_rules(&self, before: &str, next: &str) -> Result<()> {
+        let bridge = &self.bridge.name;
+        // What is loaded is asked for when it is not known, or when somebody
+        // else has changed it, which shows by the first try failing.
+        if !before.is_empty() {
+            let empty = rules::empty(bridge, &rules::objects(before));
+            if self.tools.nft(&format!("{empty}{next}")).is_ok() {
+                return Ok(());
+            }
+        }
+        let loaded = rules::objects_loaded(bridge, &self.tools.nft_ruleset()?);
+        let empty = rules::empty(bridge, &loaded);
+        if self.tools.nft(&format!("{empty}{next}")).is_ok() {
+            return Ok(());
+        }
+        // Another version of this program may have made other chains.
+        self.tools.nft(&format!("{}{next}", rules::unload(bridge)))
     }
 
     fn rules_now(&self, nodes: &Nodes) -> Loaded {
@@ -710,7 +730,7 @@ impl Inner {
             let next = self.rules_now(&nodes);
             // Most of what happens in a cluster changes nothing on a node.
             if next.text != loaded.text {
-                self.tools.nft(&next.text)?;
+                self.exchange_rules(&loaded.text, &next.text)?;
             }
             *loaded = next;
         }

@@ -93,8 +93,7 @@ pub(crate) fn link_local_of(mac: &str) -> Ipv6Addr {
     ])
 }
 
-/// Both tables. Naming a table before it is deleted makes the deletion work
-/// also when it is not there.
+/// Both tables, to be loaded after `empty`.
 pub(crate) fn load(
     settings: &RuleSettings<'_>,
     attachments: &[Attachment],
@@ -104,16 +103,93 @@ pub(crate) fn load(
         .iter()
         .filter(|a| a.state != AttachmentState::Detaching)
         .collect();
-    let mut text = unload(settings.bridge);
+    let mut text = String::new();
     routed(&mut text, settings, &attachments, policies);
     bridged(&mut text, settings, &attachments);
     text
 }
 
+/// Takes everything out of the tables but the chains that packets enter by.
+///
+/// To load a table anew after deleting it is one step as well, but not for a
+/// packet that is on its way: the kernel puts a new chain in front of the old
+/// one with the same priority. A packet that passes the new one just before
+/// the step, and the old one just after it, meets no rules in either.
+pub(crate) fn empty(bridge: &str, before: &[Object]) -> String {
+    let table = table_name(bridge);
+    let mut text = String::new();
+    for family in FAMILIES {
+        let _ = writeln!(text, "table {family} {table}\nflush table {family} {table}");
+    }
+    for object in before {
+        let (family, kind, name) = (&object.family, &object.kind, &object.name);
+        let _ = writeln!(text, "delete {kind} {family} {table} {name}");
+    }
+    text
+}
+
+const FAMILIES: [&str; 2] = ["inet", "bridge"];
+
+/// A set, or a chain that others lead to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Object {
+    family: String,
+    kind: String,
+    name: String,
+}
+
+/// The objects in rules that `load` has written.
+pub(crate) fn objects(text: &str) -> Vec<Object> {
+    let mut found = Vec::new();
+    let mut family = "";
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words[..] {
+            ["table", of, _, "{"] => family = of,
+            [kind @ ("chain" | "set"), name, "{"] => {
+                let entered = lines.peek().is_some_and(|l| l.contains(" hook "));
+                if !entered {
+                    found.push(Object {
+                        family: family.into(),
+                        kind: kind.into(),
+                        name: name.into(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The same from the answer of `nft --json list ruleset`.
+pub(crate) fn objects_loaded(bridge: &str, answer: &serde_json::Value) -> Vec<Object> {
+    let table = table_name(bridge);
+    let all = answer["nftables"].as_array();
+    all.into_iter()
+        .flatten()
+        .filter_map(|object| {
+            let (kind, object) = object.as_object()?.iter().next()?;
+            let text = |key: &str| object[key].as_str().unwrap_or("").to_string();
+            let ours = text("table") == table && FAMILIES.contains(&&*text("family"));
+            let is_led_to = matches!(&**kind, "chain" | "set") && object.get("hook").is_none();
+            (ours && is_led_to).then(|| Object {
+                family: text("family"),
+                kind: kind.clone(),
+                name: text("name"),
+            })
+        })
+        // A chain can lead to another one, but every rule is gone by then.
+        .collect()
+}
+
+/// Deletes both tables. Naming a table before makes the deletion work also
+/// when it is not there.
 pub(crate) fn unload(bridge: &str) -> String {
     let table = table_name(bridge);
     let mut text = String::new();
-    for family in ["inet", "bridge"] {
+    for family in FAMILIES {
         let _ = writeln!(
             text,
             "table {family} {table}\ndelete table {family} {table}"
@@ -183,7 +259,8 @@ fn routed(
     }
     text.push_str("	}\n");
     strangers(text, settings);
-    policies.write(text, bridge);
+    let local: Vec<IpAddr> = attachments.iter().flat_map(|a| a.pod_ips()).collect();
+    policies.write(text, bridge, &local);
     // Every packet between pods leaves by the interface it came in by, and the
     // kernel would tell the sender to go there directly.
     let _ = write!(

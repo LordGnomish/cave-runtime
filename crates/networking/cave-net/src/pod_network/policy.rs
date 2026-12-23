@@ -455,22 +455,27 @@ impl Compiled {
         policies.iter().flat_map(|n| &self.parts[&(*direction, *n)])
     }
 
-    /// The chains for a table of the family `inet`: `policies_forward` and
-    /// `policies_input`, and what they need.
-    pub(crate) fn write(&self, text: &mut String, bridge: &str) {
-        if self.groups.is_empty() {
-            return;
-        }
+    /// The chains for a table of the family `inet`, and what they need.
+    ///
+    /// Every address of a pod of this node is in the maps, also of those
+    /// without policies, and what is not in them is dropped. While rules are
+    /// exchanged a packet can still be in the old ones when their maps are
+    /// empty already; it must not get through because nothing was found.
+    pub(crate) fn write(&self, text: &mut String, bridge: &str, local: &[IpAddr]) {
         let mut sets = Sets::default();
         let mut chains = String::new();
         for (n, (direction, _)) in self.groups.iter().enumerate() {
             let _ = writeln!(chains, "	chain policy_{n} {{");
+            let verdict = match direction {
+                Direction::Ingress => "accept",
+                Direction::Egress => "goto to_pods",
+            };
             let mut written = BTreeSet::new();
             for rule in self.rules(n) {
                 for line in rule.lines(*direction, &mut sets) {
                     // Policies often say the same.
                     if written.insert(line.clone()) {
-                        let _ = writeln!(chains, "		{line}");
+                        let _ = writeln!(chains, "		{line}{verdict}");
                     }
                 }
             }
@@ -482,64 +487,68 @@ impl Compiled {
                 "	set {name} {{\n		type {kind}\n		elements = {{ {elements} }}\n	}}"
             );
         }
-        text.push_str(&chains);
 
-        let mut input = String::new();
-        let mut forward = String::new();
+        let mut itself = String::new();
+        let mut from_pods = String::new();
+        let mut to_pods = String::new();
         for (family, ipv4) in [("ip", true), ("ip6", false)] {
-            let itself: BTreeSet<&IpAddr> = self.ingress.keys().chain(self.egress.keys()).collect();
-            let itself: Vec<String> = itself
-                .iter()
-                .filter(|ip| ip.is_ipv4() == ipv4)
-                .map(|ip| format!("{ip} . {ip}"))
-                .collect();
-            if !itself.is_empty() {
-                let _ = writeln!(
-                    forward,
-                    "		{family} saddr . {family} daddr {{ {} }} accept",
-                    itself.join(", ")
-                );
+            let own: Vec<&IpAddr> = local.iter().filter(|ip| ip.is_ipv4() == ipv4).collect();
+            if own.is_empty() {
+                continue;
             }
-            // Egress first: a rule of it leads back here, to ingress.
-            if let Some(jumps) = jumps(&self.egress, ipv4) {
-                let line = format!("		iifname \"{bridge}\" {family} saddr vmap {{ {jumps} }}\n");
-                forward.push_str(&line);
-                input.push_str(&line);
-            }
+            let pairs: Vec<String> = own.iter().map(|ip| format!("{ip} . {ip}")).collect();
+            let _ = writeln!(
+                itself,
+                "		{family} saddr . {family} daddr {{ {} }} accept",
+                pairs.join(", ")
+            );
+            let map = |groups: &BTreeMap<IpAddr, usize>, open: &str| {
+                let verdicts: Vec<String> = own
+                    .iter()
+                    .map(|ip| match groups.get(ip) {
+                        Some(group) => format!("{ip} : goto policy_{group}"),
+                        None => format!("{ip} : {open}"),
+                    })
+                    .collect();
+                verdicts.join(", ")
+            };
+            let _ = writeln!(
+                from_pods,
+                "		{family} saddr vmap {{ {} }}",
+                map(&self.egress, "goto to_pods")
+            );
+            let _ = writeln!(
+                to_pods,
+                "		{family} daddr vmap {{ {} }}",
+                map(&self.ingress, "accept")
+            );
         }
-        for (family, ipv4) in [("ip", true), ("ip6", false)] {
-            if let Some(jumps) = jumps(&self.ingress, ipv4) {
-                let _ = writeln!(
-                    forward,
-                    "		oifname \"{bridge}\" {family} daddr vmap {{ {jumps} }}"
-                );
-            }
-        }
-        // What the node itself sends to its pods passes neither chain.
+        // What the node itself sends to its pods passes none of them.
         let _ = write!(
             text,
-            "	chain policies_forward {{
+            "	chain to_pods {{
+		oifname != \"{bridge}\" accept
+{to_pods}		drop
+	}}
+{chains}	chain from_pods {{
+{from_pods}		drop
+	}}
+	chain policies_forward {{
 		type filter hook forward priority 0; policy accept;
 		ct state established,related accept
-{forward}	}}
+{itself}		iifname \"{bridge}\" goto from_pods
+		oifname \"{bridge}\" goto to_pods
+	}}
 	chain policies_input {{
 		type filter hook input priority 0; policy accept;
 		iifname != \"{bridge}\" accept
 		ct state established,related accept
 		icmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld2-listener-report }} accept
-{input}	}}
+		goto from_pods
+	}}
 "
         );
     }
-}
-
-fn jumps(addresses: &BTreeMap<IpAddr, usize>, ipv4: bool) -> Option<String> {
-    let jumps: Vec<String> = addresses
-        .iter()
-        .filter(|(ip, _)| ip.is_ipv4() == ipv4)
-        .map(|(ip, group)| format!("{ip} : jump policy_{group}"))
-        .collect();
-    (!jumps.is_empty()).then(|| jumps.join(", "))
 }
 
 impl Rule {
@@ -565,7 +574,8 @@ impl Rule {
         peer && port
     }
 
-    /// The rule as nftables has it: a line for each family it needs.
+    /// What the rule asks of a packet, as nftables has it: a line for each
+    /// family it needs.
     fn lines(&self, direction: Direction, sets: &mut Sets) -> Vec<String> {
         let side = match direction {
             Direction::Ingress => "saddr",
@@ -630,7 +640,7 @@ impl Rule {
                     format!("{family} daddr . {} dport @{set} ", protocol.keyword())
                 }
             };
-            lines.push(format!("{peer}{port}return"));
+            lines.push(format!("{peer}{port}"));
             if any_family {
                 break;
             }

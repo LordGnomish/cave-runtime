@@ -543,6 +543,19 @@ async fn there_is_no_gap_while_policies_change(node: &Node) {
     };
     c.state.policies = policies(0);
     c.apply_state().await;
+    // The chains that packets enter by are the same ones all the time: new ones
+    // would stand in front of the old ones, with a moment between them.
+    let entries = || -> Vec<String> {
+        let rules = node::run("nft", &["-a", "list", "ruleset"]);
+        let lines: Vec<&str> = rules.lines().collect();
+        let entered = lines.windows(2).filter(|two| two[1].contains(" hook "));
+        entered.map(|two| two[0].trim().to_string()).collect()
+    };
+    let before = entries();
+    assert!(
+        before.len() >= 8 && before.iter().all(|c| c.contains("# handle")),
+        "{before:?}"
+    );
     let stop = AtomicBool::new(false);
     let (good, bad) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let (stop, good, bad, cluster) = (&stop, &good, &bad, &c);
@@ -555,7 +568,7 @@ async fn there_is_no_gap_while_policies_change(node: &Node) {
                 }
             });
         }
-        for _ in 0..8 {
+        for _ in 0..16 {
             scope.spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     let short = Duration::from_millis(3);
@@ -582,6 +595,7 @@ async fn there_is_no_gap_while_policies_change(node: &Node) {
         stop.store(true, Ordering::Relaxed);
     });
     assert!(good.load(Ordering::Relaxed) > 50);
+    assert_eq!(entries(), before);
     assert_eq!(bad.load(Ordering::Relaxed), 0);
 }
 

@@ -100,12 +100,20 @@ impl Tools {
         self.run_script(self.nft_program()?, &["-f", "-"], script)
     }
 
+    pub(crate) fn nft_ruleset(&self) -> Result<serde_json::Value> {
+        // Without the elements of sets, which can be many.
+        self.ask_nft(&["-j", "-t", "list", "ruleset"])
+    }
+
     pub(crate) fn nft_chains(&self) -> Result<serde_json::Value> {
-        let args = ["-j", "list", "chains"];
+        self.ask_nft(&["-j", "list", "chains"])
+    }
+
+    fn ask_nft(&self, args: &[&str]) -> Result<serde_json::Value> {
         let nft = self.nft_program()?;
-        let text = self.run(nft, &args)?;
+        let text = self.run(nft, args)?;
         serde_json::from_str(&text).map_err(|e| NetworkError::Program {
-            command: describe(nft, &args),
+            command: describe(nft, args),
             message: format!("the answer is not JSON ({e})"),
         })
     }
