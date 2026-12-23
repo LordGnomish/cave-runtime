@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The ports of a cluster have the kinds that the controllers, the scheduler and
+  a kubelet ask for. What a node writes to its own object and to the status of
+  its pods has the limits of `NodeRestriction`.
 - The apiserver on port 8080 and on the ports of a cluster has the objects, the
   patches and the subresources of Kubernetes 1.34, see the changelog of
   cave-apiserver. Who reads may read the schemas below `/openapi`; every write
