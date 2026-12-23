@@ -23,9 +23,9 @@ that calls `cave_kubelet::node::run`.
 
 ## Trying it out
 
-```console
-$ cargo build -p cave-kubelet
-$ sudo target/debug/cave-kubelet --kubeconfig node.kubeconfig --name n1 \
+```bash
+cargo build -p cave-kubelet
+sudo target/debug/cave-kubelet --kubeconfig node.kubeconfig --name n1 \
       --root /var/tmp/cave-node --listen 192.0.2.10:10250 --client-ca ca.crt
 ```
 
@@ -97,7 +97,7 @@ needs a first process: `cave-runtime sandbox-init`, which collects the processes
 that lost their parent. It does not appear in the help and is not for people.
 
 | Below the root of the node | |
-|---|---|
+| --- | --- |
 | `pods/<uid>/pod.json` | The pod and what is known of it, for the next kubelet. |
 | `pods/<uid>/volumes` | Its volumes. Secrets are in memory only. |
 | `logs/<namespace>_<name>_<uid>/<container>` | A log for each start, `0.log` and so on. |
@@ -114,10 +114,10 @@ Most need nothing but Linux. Those with real containers need root and an OCI
 runtime. The ones in `node_real.rs` also need a kube-apiserver and an etcd, which
 they do not download:
 
-```console
-$ export CAVE_TEST_KUBE_APISERVER=/path/to/kube-apiserver
-$ export CAVE_TEST_ETCD=/path/to/etcd
-$ sudo -E cargo test -p cave-kubelet --test node_real
+```bash
+export CAVE_TEST_KUBE_APISERVER=/path/to/kube-apiserver
+export CAVE_TEST_ETCD=/path/to/etcd
+sudo -E cargo test -p cave-kubelet --test node_real
 ```
 
 What is missing is named in one line that begins with `LEFT OUT`. They were run
