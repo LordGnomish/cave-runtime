@@ -114,10 +114,14 @@ impl Setup {
     }
 
     async fn disable_client(&self, client_id: &str) {
+        self.update_client(client_id, json!({"enabled": false}))
+            .await;
+    }
+
+    async fn update_client(&self, client_id: &str, update: Value) {
         let clients = &self.state.clients;
         let client = clients.get_by_client_id("r", client_id).await;
-        let update: UpdateClientRequest =
-            serde_json::from_value(json!({"enabled": false})).expect("an update");
+        let update: UpdateClientRequest = serde_json::from_value(update).expect("an update");
         clients
             .update("r", client.expect("a client").id, update)
             .await
@@ -157,12 +161,17 @@ fn with<'a>(
     form
 }
 
-const LOGIN: [(&str, &str); 7] = [
+const LOGIN: [(&str, &str); 9] = [
     ("client_id", "public"),
     ("redirect_uri", CALLBACK),
     ("response_type", "code"),
     ("scope", "openid"),
     ("state", "xyz"),
+    (
+        "code_challenge",
+        "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    ),
+    ("code_challenge_method", "S256"),
     ("username", "alice"),
     ("password", "pw"),
 ];
@@ -207,7 +216,7 @@ async fn an_address_with_a_query_keeps_it() {
 #[tokio::test]
 async fn an_error_goes_to_a_registered_address_only() {
     let setup = Setup::new().await;
-    let query = with(&LOGIN[..5], "prompt", Some("none"));
+    let query = with(&LOGIN[..7], "prompt", Some("none"));
     let (status, location, _) = setup.get(&query).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert!(location.contains("error=login_required"));
@@ -246,14 +255,65 @@ async fn a_challenge_is_in_the_characters_of_rfc_7636() {
     let setup = Setup::new().await;
     let good = "a".repeat(43);
     let bad = format!("{} ", "a".repeat(42));
-    for (challenge, status) in [
-        (&good, StatusCode::SEE_OTHER),
-        (&bad, StatusCode::BAD_REQUEST),
-    ] {
+    for (challenge, answer) in [(&good, "code="), (&bad, "error=invalid_request&")] {
         let form = with(&LOGIN, "code_challenge", Some(challenge));
-        let form = with(&form, "code_challenge_method", Some("S256"));
-        assert_eq!(setup.post("/auth", &form).await.0, status, "{challenge}");
+        let (status, location, _) = setup.post("/auth", &form).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{challenge}");
+        assert!(
+            location.starts_with(&format!("{CALLBACK}?{answer}")),
+            "{location}"
+        );
     }
+}
+
+#[tokio::test]
+async fn an_error_in_the_parameters_goes_back_to_the_client() {
+    // RFC 6749 section 4.1.2.1.
+    let setup = Setup::new().await;
+    for (name, value, error) in [
+        ("response_type", None, "invalid_request"),
+        ("response_type", Some("other"), "unsupported_response_type"),
+        ("prompt", Some("other"), "invalid_request"),
+        ("code_challenge_method", Some("other"), "invalid_request"),
+    ] {
+        let request = with(&LOGIN, name, value);
+        for (status, location, _) in [
+            setup.get(&request).await,
+            setup.post("/auth", &request).await,
+        ] {
+            assert_eq!(status, StatusCode::SEE_OTHER, "{name}");
+            let start = format!("{CALLBACK}?error={error}&");
+            assert!(location.starts_with(&start), "{name}: {location}");
+            assert!(location.ends_with("&state=xyz"), "{name}: {location}");
+        }
+    }
+    assert_eq!(setup.state.codes.len().await, 0);
+}
+
+#[tokio::test]
+async fn a_public_client_sends_a_challenge() {
+    // RFC 9700 section 2.1.1.
+    let setup = Setup::new().await;
+    let plain = with(&LOGIN, "code_challenge", None);
+    let plain = with(&plain, "code_challenge_method", None);
+    for (_, location, _) in [setup.get(&plain).await, setup.post("/auth", &plain).await] {
+        assert!(location.contains("error=invalid_request"), "{location}");
+    }
+    let push = setup.post("/ext/par/request", &plain).await;
+    assert_eq!(push.0, StatusCode::BAD_REQUEST);
+    assert_eq!(push.2["error"], "invalid_request");
+
+    // One with a secret may do without.
+    let confidential = with(&plain, "client_id", Some("confidential"));
+    let (_, location, _) = setup.post("/auth", &confidential).await;
+    assert!(location.contains("?code="), "{location}");
+
+    // So may one that is exempted by its setting.
+    setup
+        .update_client("public", json!({"pkce_optional": true}))
+        .await;
+    let (_, location, _) = setup.post("/auth", &plain).await;
+    assert!(location.contains("?code="), "{location}");
 }
 
 #[tokio::test]
@@ -314,7 +374,7 @@ async fn pushed(setup: &Setup, realm: &str, stored: &[(&str, &str)], exp_unix: i
 #[tokio::test]
 async fn a_pushed_request_belongs_to_its_realm_and_client() {
     let setup = Setup::new().await;
-    let stored = &LOGIN[..5];
+    let stored = &LOGIN[..7];
     let good = pushed(&setup, "r", stored, now() + 60).await;
     let query = [("client_id", "public"), ("request_uri", good.as_str())];
     assert_eq!(setup.get(&query).await.0, StatusCode::OK);
@@ -342,7 +402,7 @@ async fn a_pushed_request_belongs_to_its_realm_and_client() {
 async fn a_request_is_pushed_by_its_client_for_its_address() {
     let setup = Setup::new().await;
     let path = "/ext/par/request";
-    let request = |client: &'static str| with(&LOGIN[..5], "client_id", Some(client));
+    let request = |client: &'static str| with(&LOGIN[..7], "client_id", Some(client));
     let status = |form: Vec<(&'static str, &'static str)>| {
         let setup = &setup;
         async move { setup.post(path, &form).await.0 }
@@ -612,6 +672,97 @@ async fn a_confidential_client_authenticates_for_the_device_grant() {
     }
 }
 
+/// How many of `answers` are a token.
+fn tokens(answers: Vec<(StatusCode, String, Value)>) -> usize {
+    let token = |answer: &&(StatusCode, String, Value)| answer.2["access_token"].is_string();
+    answers.iter().filter(token).count()
+}
+
+/// Sends `forms` to `paths` at the same time.
+async fn at_once(
+    setup: &Arc<Setup>,
+    requests: Vec<(&'static str, Vec<(&'static str, &'static str)>)>,
+) -> Vec<(StatusCode, String, Value)> {
+    let start = Arc::new(tokio::sync::Barrier::new(requests.len()));
+    let running: Vec<_> = requests
+        .into_iter()
+        .map(|(path, form)| {
+            let (setup, start) = (setup.clone(), start.clone());
+            tokio::spawn(async move {
+                start.wait().await;
+                setup.post(path, &form).await
+            })
+        })
+        .collect();
+    let mut answers = Vec::new();
+    for request in running {
+        answers.push(request.await.expect("an answer"));
+    }
+    answers
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn polls_at_the_same_time_get_one_token() {
+    let setup = Arc::new(Setup::new().await);
+    for _ in 0..400 {
+        device(&setup, "public", DeviceStatus::Approved, now() + 60).await;
+        let mut approved = setup.state.devices.take("device-1").await.expect("stored");
+        approved.approved_user_sub = Some("sub".into());
+        setup.state.devices.put(approved).await;
+        let polls = vec![("/token/device", DEVICE_TOKEN.to_vec()); 4];
+        assert_eq!(tokens(at_once(&setup, polls).await), 1);
+        assert_eq!(setup.state.devices.len().await, 0);
+
+        ciba(&setup, CibaStatus::Approved, now() + 60).await;
+        let polls = vec![("/token/ciba", CIBA_TOKEN.to_vec()); 4];
+        assert_eq!(tokens(at_once(&setup, polls).await), 1);
+        assert_eq!(setup.state.ciba.len().await, 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_of_the_user_stays() {
+    let setup = Arc::new(Setup::new().await);
+    let deny = with(&CIBA_APPROVE, "approve", Some("false"));
+    for _ in 0..400 {
+        ciba(&setup, CibaStatus::Pending, now() + 60).await;
+        let mut requests = vec![("/token/ciba", CIBA_TOKEN.to_vec()); 3];
+        requests.push(("/ext/ciba/approve", deny.clone()));
+        at_once(&setup, requests).await;
+        let stored = setup.state.ciba.get("request-1").await.expect("stored");
+        assert_eq!(stored.status, CibaStatus::Denied);
+    }
+}
+
+#[tokio::test]
+async fn what_is_used_up_is_not_put_back() {
+    let setup = Setup::new().await;
+    device(&setup, "public", DeviceStatus::Pending, now() + 60).await;
+    let used = setup.state.devices.take("device-1").await.expect("stored");
+    setup.state.devices.update(used).await;
+    assert_eq!(setup.state.devices.len().await, 0);
+    ciba(&setup, CibaStatus::Pending, now() + 60).await;
+    let used = setup.state.ciba.take("request-1").await.expect("stored");
+    setup.state.ciba.update(used).await;
+    assert_eq!(setup.state.ciba.len().await, 0);
+}
+
+#[tokio::test]
+async fn a_refusal_names_the_scheme_the_client_used() {
+    // RFC 6749 section 5.2.
+    let setup = Setup::new().await;
+    let form: &[_] = &[("token", "t")];
+    let request = post("/revoke", form)
+        .header(header::AUTHORIZATION, "Basic bm8=")
+        .body(encode(form))
+        .expect("a request");
+    let response = setup.app().oneshot(request).await.expect("an answer");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let scheme = response.headers().get(header::WWW_AUTHENTICATE);
+    let scheme = scheme.expect("the header").to_str().expect("text");
+    assert!(scheme.starts_with("Basic "), "{scheme}");
+}
+
 // ── CIBA ─────────────────────────────────────────────────────────────────────
 
 async fn ciba(setup: &Setup, status: CibaStatus, exp_unix: i64) {
@@ -731,7 +882,7 @@ mod exchange {
     use cave_auth::token_exchange::grant::GRANT_TYPE;
     use cave_auth::token_exchange::{
         ExchangeError, ExchangePolicy, ExchangeRequest, SubjectTokenType, SubjectTokenVerifier,
-        TokenExchanger,
+        TokenExchanger, VerifiedToken,
     };
 
     struct Only(&'static str);
@@ -742,9 +893,17 @@ mod exchange {
             token: &str,
             _: SubjectTokenType,
             _: chrono::DateTime<chrono::Utc>,
-        ) -> Result<(), String> {
+        ) -> Result<VerifiedToken, String> {
+            let claims = token.split('.').nth(1).ok_or("no claims")?;
+            let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(claims)
+                .map_err(|e| e.to_string())?;
+            let claims: Value = serde_json::from_slice(&claims).map_err(|e| e.to_string())?;
             if token.ends_with(self.0) {
-                Ok(())
+                Ok(VerifiedToken {
+                    subject: claims["sub"].as_str().unwrap_or_default().to_owned(),
+                    issuer: None,
+                })
             } else {
                 Err("another signature".into())
             }
@@ -798,6 +957,64 @@ mod exchange {
         ] {
             assert!(matches!(exchange(bad), Err(ExchangeError::NotVerified(_))));
         }
+    }
+
+    #[test]
+    fn the_subject_is_the_one_the_verifier_names() {
+        struct Names(&'static str);
+        impl SubjectTokenVerifier for Names {
+            fn verify(
+                &self,
+                token: &str,
+                _: SubjectTokenType,
+                _: chrono::DateTime<chrono::Utc>,
+            ) -> Result<VerifiedToken, String> {
+                Ok(VerifiedToken {
+                    subject: format!("{}{token}", self.0),
+                    issuer: Some("https://idp.example.com".into()),
+                })
+            }
+        }
+        let exchange = |name, subject: &str, actor: Option<&str>| {
+            TokenExchanger::new("https://idp.example.com", 300)
+                .with_verifier(Arc::new(Names(name)))
+                .exchange(
+                    request(subject.into(), actor.map(str::to_owned)),
+                    &policy(),
+                    chrono::Utc::now(),
+                )
+        };
+        // The texts have a form that only the verifier knows.
+        let claims = exchange("is-", "one", Some("two"))
+            .expect("exchanged")
+            .claims;
+        assert_eq!(claims.sub, "is-one");
+        let actor = claims.act.expect("an actor");
+        assert_eq!(actor.sub, "is-two");
+        assert_eq!(actor.iss.as_deref(), Some("https://idp.example.com"));
+        // A token about nobody is not exchanged.
+        struct Nobody;
+        impl SubjectTokenVerifier for Nobody {
+            fn verify(
+                &self,
+                _: &str,
+                _: SubjectTokenType,
+                _: chrono::DateTime<chrono::Utc>,
+            ) -> Result<VerifiedToken, String> {
+                Ok(VerifiedToken {
+                    subject: String::new(),
+                    issuer: None,
+                })
+            }
+        }
+        let result = TokenExchanger::new("https://idp.example.com", 300)
+            .with_verifier(Arc::new(Nobody))
+            .exchange(
+                request(token("alice", "good"), None),
+                &policy(),
+                chrono::Utc::now(),
+            );
+        assert!(matches!(result, Err(ExchangeError::NotVerified(_))));
     }
 
     #[test]

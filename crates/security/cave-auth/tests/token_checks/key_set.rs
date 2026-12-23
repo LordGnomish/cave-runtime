@@ -3,9 +3,13 @@
 //! The keys of a provider: which of them verify a token, and when the set
 //! is fetched.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use axum::routing::get;
+use axum::{Json, Router};
 use base64::Engine as _;
 use cave_auth::jwks::{JwksCache, TokenRefusal, verification_keys, verify_token};
 use jsonwebtoken::jwk::JwkSet;
@@ -250,6 +254,54 @@ async fn a_key_that_leaves_the_set_is_gone_after_the_next_fetch() {
     );
     assert_eq!(cache.refresh().await.expect("keys").keys.len(), 1);
     assert_eq!(cache.get_keys().await.expect("keys").keys.len(), 1);
+}
+
+/// A provider that takes `delay` for an answer, and the number of requests.
+async fn slow_provider(status: StatusCode, delay: Duration) -> (String, Arc<AtomicUsize>) {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = requests.clone();
+    let app = Router::new().route(
+        "/jwks",
+        get(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async move {
+                tokio::time::sleep(delay).await;
+                (status, Json(json!({"keys": [key(0).jwk(json!({}))]})))
+            }
+        }),
+    );
+    (format!("{}/jwks", crate::serve(app).await), requests)
+}
+
+#[tokio::test]
+async fn whoever_waits_for_a_fetch_gets_its_outcome() {
+    key(0);
+    for (status, fetched) in [(StatusCode::OK, true), (StatusCode::BAD_GATEWAY, false)] {
+        let (uri, requests) = slow_provider(status, Duration::from_millis(200)).await;
+        let cache = Arc::new(JwksCache::new(uri).with_min_refresh_interval(Duration::ZERO));
+        let waiting: Vec<_> = (0..6)
+            .map(|_| {
+                let cache = cache.clone();
+                tokio::spawn(async move { cache.get_keys().await.is_ok() })
+            })
+            .collect();
+        for caller in waiting {
+            assert_eq!(caller.await.expect("an outcome"), fetched);
+        }
+        assert_eq!(requests.load(Ordering::SeqCst), 1, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn the_time_between_two_fetches_counts_from_the_end_of_the_first() {
+    let (uri, requests) = slow_provider(StatusCode::BAD_GATEWAY, Duration::from_millis(600)).await;
+    let cache = JwksCache::new(uri).with_min_refresh_interval(Duration::from_millis(500));
+    assert!(cache.refresh().await.is_err());
+    assert!(cache.refresh().await.is_err());
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    assert!(cache.refresh().await.is_err());
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

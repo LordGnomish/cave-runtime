@@ -707,6 +707,7 @@ mod tests {
                         ("username", "testuser"),
                         ("password", "correctpassword"),
                         ("client_id", "test-client"),
+                        ("client_secret", "client-secret"),
                     ])))
                     .unwrap(),
             )
@@ -733,6 +734,7 @@ mod tests {
                         ("username", "testuser"),
                         ("password", "wrongpassword"),
                         ("client_id", "test-client"),
+                        ("client_secret", "client-secret"),
                     ])))
                     .unwrap(),
             )
@@ -756,6 +758,7 @@ mod tests {
                         ("username", "testuser"),
                         ("password", "correctpassword"),
                         ("client_id", "test-client"),
+                        ("client_secret", "client-secret"),
                     ])))
                     .unwrap(),
             )
@@ -852,6 +855,8 @@ mod tests {
                     .body(Body::from(token_form(&[
                         ("grant_type", "refresh_token"),
                         ("refresh_token", &refresh_token),
+                        ("client_id", "test-client"),
+                        ("client_secret", "client-secret"),
                     ])))
                     .unwrap(),
             )
@@ -875,6 +880,8 @@ mod tests {
                     .body(Body::from(token_form(&[
                         ("grant_type", "refresh_token"),
                         ("refresh_token", "totally.invalid.token"),
+                        ("client_id", "test-client"),
+                        ("client_secret", "client-secret"),
                     ])))
                     .unwrap(),
             )
@@ -991,7 +998,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/myrealm/protocol/openid-connect/logout")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from(format!("session_state={session_state}")))
+                    .body(Body::from(format!(
+                        "session_state={session_state}&client_id=test-client&client_secret=client-secret"
+                    )))
                     .unwrap(),
             )
             .await

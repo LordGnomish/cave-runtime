@@ -278,8 +278,17 @@ mod tests {
     struct Every;
 
     impl SubjectTokenVerifier for Every {
-        fn verify(&self, _: &str, _: SubjectTokenType, _: DateTime<Utc>) -> Result<(), String> {
-            Ok(())
+        fn verify(
+            &self,
+            token: &str,
+            token_type: SubjectTokenType,
+            _: DateTime<Utc>,
+        ) -> Result<VerifiedToken, String> {
+            let token = SubjectToken::parse(token, token_type).map_err(|e| e.to_string())?;
+            Ok(VerifiedToken {
+                subject: token.subject,
+                issuer: token.issuer,
+            })
         }
     }
 

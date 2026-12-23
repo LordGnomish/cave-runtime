@@ -8,10 +8,12 @@
 //! * `profile`: the rules of the Web Browser SSO profile (SAML 2.0 Profiles,
 //!   section 4.1.4) and of the conditions (SAML 2.0 Core, section 2.5.1).
 //! * `canonical`: Exclusive XML Canonicalization 1.0.
+//! * `exchange`: a response as the subject token of RFC 8693.
 //! * `broker`: requests that are waited for, and the identity provider side.
 
 mod broker;
 mod canonical;
 mod document;
+mod exchange;
 mod profile;
 mod signature;

@@ -435,7 +435,7 @@ mod tests {
     #[tokio::test]
     async fn authorize_get_renders_login_form() {
         let (app, _) = setup().await;
-        let uri = "/realms/myrealm/protocol/openid-connect/auth?client_id=app&redirect_uri=https://app.example/cb&response_type=code&scope=openid&state=xyz";
+        let uri = "/realms/myrealm/protocol/openid-connect/auth?client_id=app&redirect_uri=https://app.example/cb&response_type=code&scope=openid&state=xyz&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256";
         let resp = app
             .oneshot(
                 Request::builder()
@@ -459,7 +459,7 @@ mod tests {
     #[tokio::test]
     async fn authorize_get_unknown_realm_404() {
         let (app, _) = setup().await;
-        let uri = "/realms/nope/protocol/openid-connect/auth?client_id=app&redirect_uri=https://app.example/cb&response_type=code";
+        let uri = "/realms/nope/protocol/openid-connect/auth?client_id=app&redirect_uri=https://app.example/cb&response_type=code&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256";
         let resp = app
             .oneshot(
                 Request::builder()
@@ -477,7 +477,7 @@ mod tests {
     #[tokio::test]
     async fn authorize_post_emits_code_redirect() {
         let (app, state) = setup().await;
-        let uri = "/realms/myrealm/protocol/openid-connect/auth?client_id=app&redirect_uri=https://app.example/cb&response_type=code&scope=openid&state=xyz";
+        let uri = "/realms/myrealm/protocol/openid-connect/auth?client_id=app&redirect_uri=https://app.example/cb&response_type=code&scope=openid&state=xyz&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256";
         let body = "username=alice&password=hunter2";
         let resp = app
             .oneshot(
@@ -501,7 +501,7 @@ mod tests {
     #[tokio::test]
     async fn authorize_post_bad_password_rejects() {
         let (app, _) = setup().await;
-        let uri = "/realms/myrealm/protocol/openid-connect/auth?client_id=app&redirect_uri=https://app.example/cb&response_type=code";
+        let uri = "/realms/myrealm/protocol/openid-connect/auth?client_id=app&redirect_uri=https://app.example/cb&response_type=code&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256";
         let body = "username=alice&password=wrong";
         let resp = app
             .oneshot(
@@ -539,7 +539,7 @@ mod tests {
     #[tokio::test]
     async fn prompt_none_returns_login_required_redirect() {
         let (app, _) = setup().await;
-        let uri = "/realms/myrealm/protocol/openid-connect/auth?client_id=app&redirect_uri=https://app.example/cb&response_type=code&prompt=none&state=zzz";
+        let uri = "/realms/myrealm/protocol/openid-connect/auth?client_id=app&redirect_uri=https://app.example/cb&response_type=code&prompt=none&state=zzz&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256";
         let resp = app
             .oneshot(
                 Request::builder()
@@ -558,9 +558,9 @@ mod tests {
 
     // upstream: keycloak/keycloak AuthorizationEndpointTest.java:invalidResponseTypeRedirectsError
     #[tokio::test]
-    async fn invalid_response_type_returns_400_json() {
+    async fn invalid_response_type_is_an_error_for_the_client() {
         let (app, _) = setup().await;
-        let uri = "/realms/myrealm/protocol/openid-connect/auth?client_id=app&redirect_uri=https://app.example/cb&response_type=trash";
+        let uri = "/realms/myrealm/protocol/openid-connect/auth?client_id=app&redirect_uri=https://app.example/cb&response_type=trash&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256";
         let resp = app
             .oneshot(
                 Request::builder()
@@ -571,7 +571,9 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let loc = resp.headers().get("location").unwrap().to_str().unwrap();
+        assert!(loc.starts_with("https://app.example/cb?error=unsupported_response_type&"));
     }
 
     // upstream: keycloak/keycloak AuthorizationEndpointTest.java:parRequestUriResolves
@@ -583,7 +585,7 @@ mod tests {
             request_uri: par_uri.clone(),
             client_id: "app".into(),
             realm: "myrealm".into(),
-            stored_request: "client_id=app&redirect_uri=https://app.example/cb&response_type=code&scope=openid&state=fromPar".into(),
+            stored_request: "client_id=app&redirect_uri=https://app.example/cb&response_type=code&scope=openid&state=fromPar&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256".into(),
             exp_unix: Utc::now().timestamp() + 60,
         }).await;
         let url = format!(

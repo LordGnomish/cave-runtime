@@ -241,7 +241,7 @@ mod tests {
         let (app, state) = setup().await;
         let resp = app.oneshot(Request::builder().method("POST").uri("/realms/r/protocol/openid-connect/ext/par/request")
             .header("content-type", "application/x-www-form-urlencoded")
-            .body(Body::from("client_id=pc&redirect_uri=https://app/cb&response_type=code&scope=openid&state=abc")).unwrap()).await.unwrap();
+            .body(Body::from("client_id=pc&redirect_uri=https://app/cb&response_type=code&scope=openid&state=abc&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256")).unwrap()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);
         let b = body(resp).await;
         let uri = b["request_uri"].as_str().unwrap();

@@ -524,6 +524,99 @@ fn a_chain_is_followed_to_the_anchor() {
     assert_eq!(build(0, ca(), sign()), [false; 3]);
 }
 
+/// Whether a packed attestation is accepted whose certificate a root has
+/// issued that `change` made different, after `altered` had the certificate.
+fn attested_by(
+    change: impl FnOnce(&mut CertificateParams),
+    altered: impl FnOnce(Vec<u8>, &KeyPair) -> Vec<u8>,
+) -> bool {
+    let root_key = KeyPair::generate().expect("a key");
+    let mut params = CertificateParams::default();
+    params.distinguished_name.push(DnType::CommonName, "Root");
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    change(&mut params);
+    let root = params.self_signed(&root_key).expect("a certificate");
+    let (certificate, key) = Attestation::default().issue(&root, &root_key);
+    let registration = Registration::new();
+    let signature = es256(&key, &registration.signed_data());
+    let certificate = altered(certificate, &root_key);
+    registration
+        .finish(
+            InMemoryCredentialStore::new(),
+            "packed",
+            packed(-7, signature, vec![certificate]),
+            &[root.der().to_vec()],
+        )
+        .is_ok()
+}
+
+#[test]
+fn an_anchor_is_in_its_validity_period() {
+    let same = |certificate, _: &KeyPair| certificate;
+    assert!(attested_by(|_| {}, same));
+    assert!(!attested_by(
+        |root| root.not_after = rcgen::date_time_ymd(2001, 1, 1),
+        same
+    ));
+    assert!(!attested_by(
+        |root| root.not_before = rcgen::date_time_ymd(2100, 1, 1),
+        same
+    ));
+}
+
+#[test]
+fn name_constraints_are_not_supported() {
+    // RFC 5280 section 4.2.1.10 has them critical; one that is not is not
+    // evaluated either, and refused.
+    let value = [
+        &[0x30, 0x0f, 0xa0, 0x0d, 0x30, 0x0b, 0x82, 0x09][..],
+        b"localhost",
+    ]
+    .concat();
+    for critical in [false, true] {
+        let constrained = |root: &mut CertificateParams| {
+            let mut extension = CustomExtension::from_oid_content(&[2, 5, 29, 30], value.clone());
+            extension.set_criticality(critical);
+            root.custom_extensions.push(extension);
+        };
+        assert!(!attested_by(constrained, |certificate, _| certificate));
+    }
+}
+
+/// `content` as a DER element with this tag.
+fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(content.len()).expect("a short element");
+    let [high, low] = length.to_be_bytes();
+    [&[tag, 0x82, high, low][..], content].concat()
+}
+
+#[test]
+fn a_certificate_names_one_signature_algorithm() {
+    // RFC 5280 section 4.1.1.2. The signature is right in both cases.
+    let signed_again = |inner: u8| {
+        move |certificate: Vec<u8>, root_key: &KeyPair| {
+            const SHA256: [u8; 10] = [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+            let find = |octets: &[u8]| octets.windows(10).position(|part| part == SHA256);
+            // The first element of the certificate is what is signed.
+            let length = usize::from(u16::from_be_bytes([certificate[6], certificate[7]]));
+            assert_eq!((certificate[1], certificate[5]), (0x82, 0x82));
+            let mut content = certificate[4..8 + length].to_vec();
+            let position = find(&content).expect("the algorithm");
+            content[position + 9] = inner;
+            let algorithm = [&[0x30, 0x0a][..], &SHA256].concat();
+            let signature = [vec![0], es256(root_key, &content)].concat();
+            der(0x30, &[content, algorithm, der(0x03, &signature)].concat())
+        }
+    };
+    // DER has one form of a length, which `der` has for 256 octets or more.
+    let short = |octets: Vec<u8>| octets;
+    assert!(attested_by(|_| {}, |c, key| short(signed_again(2)(c, key))));
+    assert!(!attested_by(
+        |_| {},
+        |c, key| short(signed_again(3)(c, key))
+    ));
+}
+
 #[test]
 fn self_attestation_is_signed_with_the_credential_key() {
     let registration = Registration::new();
@@ -687,6 +780,25 @@ fn a_credential_stays_eligible_for_backup_or_not() {
     assert!(!verify(false, BE));
     assert!(!verify(true, 0));
     assert!(!verify(false, BS));
+}
+
+#[test]
+fn the_backup_state_is_kept_with_the_credential() {
+    // Section 7.2: the credential record has the state last seen.
+    let manager = manager(true);
+    let seen = |count: u32, flags: u8| {
+        let assertion = Assertion {
+            flags: UP | UV | flags,
+            count,
+            ..Assertion::default()
+        };
+        assert!(assertion.verify(&manager));
+        let stored = manager.0.store.get(b"credential-1").expect("the store");
+        stored.expect("the credential").backup_state
+    };
+    assert!(seen(6, BE | BS));
+    assert!(seen(7, BE | BS));
+    assert!(!seen(8, BE));
 }
 
 #[test]

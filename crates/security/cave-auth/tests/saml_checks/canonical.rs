@@ -4,6 +4,7 @@
 //! `canonicalization::exc_c14n` for namespaces and through the signature of
 //! a document for the rest.
 
+use cave_auth::saml::SamlError;
 use cave_auth::saml::canonicalization::exc_c14n;
 use cave_auth::saml::xml_signature::verify_document;
 
@@ -93,6 +94,60 @@ fn attributes_are_ordered_by_namespace_and_name() {
 fn a_processing_instruction_is_not_supported() {
     assert!(!has_canonical_form("<?p d?>", ""));
     assert!(!has_canonical_form("<?p d?>", "<?p d?>"));
+}
+
+/// Whether the parser takes `xml`, which is not signed.
+fn is_read(xml: &str) -> bool {
+    match verify_document(xml.as_bytes(), &[]) {
+        Err(SamlError::InvalidSignature(_)) => true,
+        Err(SamlError::Parse(_)) => false,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_document_has_limits() {
+    let list =
+        |count: usize, item: &dyn Fn(usize) -> String| -> String { (0..count).map(item).collect() };
+    let declare = |n: usize| format!(r#" xmlns:n{n}="urn:{n}""#);
+    // Declarations in scope of one element, on it or around it.
+    assert!(is_read(&format!("<a{}/>", list(64, &declare))));
+    assert!(!is_read(&format!("<a{}/>", list(65, &declare))));
+    let inside = |count| format!("<a{}><b{}/></a>", list(40, &declare), list(count, &declare));
+    assert!(is_read(&inside(24)));
+    assert!(!is_read(&inside(25)));
+    // Attributes of one element.
+    let attribute = |n: usize| format!(r#" x{n}="""#);
+    assert!(is_read(&format!("<a{}/>", list(256, &attribute))));
+    assert!(!is_read(&format!("<a{}/>", list(257, &attribute))));
+    // Elements and attributes of the document.
+    let element = |_: usize| "<b x=\"\"/>".to_owned();
+    assert!(is_read(&format!("<a>{}</a>", list(24_000, &element))));
+    assert!(!is_read(&format!("<a>{}</a>", list(25_000, &element))));
+}
+
+#[test]
+fn a_canonical_form_has_a_limit() {
+    // Each of the elements declares the prefix anew in the canonical form.
+    let name = "n".repeat(20_000);
+    let content = |count: usize| "<n:b></n:b>".repeat(count);
+    let document = |count: usize, signature: &str| {
+        format!(
+            r#"<r xmlns:n="{name}" ID="i">{signature}{}</r>"#,
+            content(count)
+        )
+    };
+    let read = |count: usize| {
+        let form = format!(
+            r#"<r ID="i">{}</r>"#,
+            content(count).replace("<n:b>", &format!(r#"<n:b xmlns:n="{name}">"#))
+        );
+        let signature = Signing::default().element(signer(), "i", &form);
+        let sent = document(count, &signature);
+        verify_document(sent.as_bytes(), &[signer().trusted()]).is_ok()
+    };
+    assert!(read(10));
+    assert!(!read(500));
 }
 
 #[test]

@@ -229,6 +229,35 @@ mod tests {
     }
 
     #[test]
+    fn saml_nameid_is_read_whole_and_from_the_subject() {
+        let read = |xml: &str| {
+            let token = base64::engine::general_purpose::STANDARD.encode(xml);
+            SubjectToken::parse(&token, SubjectTokenType::Saml2).map(|token| token.subject)
+        };
+        let response = |before: &str, assertions: &str| {
+            format!(
+                r#"<r xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">{before}{assertions}</r>"#
+            )
+        };
+        let assertion = |name: &str| {
+            format!(
+                "<saml:Assertion><saml:Subject><saml:NameID>{name}</saml:NameID></saml:Subject></saml:Assertion>"
+            )
+        };
+        let bob = assertion("bob");
+        assert_eq!(
+            read(&response("", &assertion("a<!-- c -->.b"))),
+            Ok("a.b".into())
+        );
+        assert_eq!(
+            read(&response("<x><saml:NameID>eve</saml:NameID></x>", &bob)),
+            Ok("bob".into())
+        );
+        assert!(read(&response("", &format!("{bob}{bob}"))).is_err());
+        assert!(read(&response("<saml:NameID>eve</saml:NameID>", "")).is_err());
+    }
+
+    #[test]
     fn saml_without_nameid_rejected() {
         let xml = r#"<saml:Response></saml:Response>"#;
         let token = base64::engine::general_purpose::STANDARD.encode(xml.as_bytes());

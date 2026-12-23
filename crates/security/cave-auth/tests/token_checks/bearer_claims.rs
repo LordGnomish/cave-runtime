@@ -44,6 +44,10 @@ fn function_layer(jwks_uri: &str, audience: &str, issuer: &str) -> Router {
 }
 
 fn tower_layer(jwks_uri: &str) -> Router {
+    tower_layer_for(jwks_uri, AUDIENCE, ISSUER)
+}
+
+fn tower_layer_for(jwks_uri: &str, audience: &str, issuer: &str) -> Router {
     static SET: Once = Once::new();
     SET.call_once(|| {
         // SAFETY: written once, to a fixed value, before anything in this
@@ -54,8 +58,8 @@ fn tower_layer(jwks_uri: &str) -> Router {
         .route("/", get(|| async { "in" }))
         .layer(AuthLayer::new(AuthLayerConfig {
             jwks_uri: jwks_uri.to_owned(),
-            audience: AUDIENCE.to_owned(),
-            issuer: ISSUER.to_owned(),
+            audience: audience.to_owned(),
+            issuer: issuer.to_owned(),
         }))
 }
 
@@ -136,7 +140,35 @@ async fn a_layer_without_issuer_or_audience_refuses_every_token() {
     for (audience, issuer) in [("", ISSUER), (AUDIENCE, ""), ("", "")] {
         let own = with(claims(), json!({"aud": audience, "iss": issuer}));
         let token = key(0).token(&crate::header(Some("a")), &own);
-        let app = function_layer(&server.uri, audience, issuer);
-        assert_eq!(status(app, &token).await, StatusCode::UNAUTHORIZED);
+        for app in [
+            function_layer(&server.uri, audience, issuer),
+            tower_layer_for(&server.uri, audience, issuer),
+        ] {
+            assert_eq!(status(app, &token).await, StatusCode::UNAUTHORIZED);
+        }
+    }
+}
+
+#[tokio::test]
+async fn both_layers_choose_the_key_in_the_same_way() {
+    let mut critical = crate::header(Some("a"));
+    critical.crit = Some(vec!["b64".into()]);
+    let good = || crate::header(Some("a"));
+    for (key_has, header, expected) in [
+        (json!({"kid": "a"}), good(), IN),
+        (json!({}), good(), IN),
+        (json!({"kid": "a"}), critical, REFUSED),
+        (json!({"kid": "b"}), good(), REFUSED),
+        (json!({"kid": "a", "use": "enc"}), good(), REFUSED),
+        (json!({"kid": "a", "key_ops": ["encrypt"]}), good(), REFUSED),
+        (json!({"kid": "a", "alg": "PS256"}), good(), REFUSED),
+    ] {
+        let server = KeySetServer::start(vec![key(0).jwk(key_has.clone())]).await;
+        let token = key(0).token(&header, &claims());
+        let answers = [
+            status(function_layer(&server.uri, AUDIENCE, ISSUER), &token).await,
+            status(tower_layer(&server.uri), &token).await,
+        ];
+        assert_eq!(answers, expected, "{key_has} {header:?}");
     }
 }
