@@ -16,7 +16,8 @@ use crate::models::{
     is_host_label, ContainerSpec, DnsConfig, LogConfig, Mount, MountPropagation, MountType,
     NetworkMode, OciImage, ResourceLimits, SeccompProfile, SecurityContext, SelinuxLabel,
 };
-use crate::oci_spec::{self, OciSeccomp, OciSpec};
+use crate::oci_spec::{self, OciResources, OciRlimit, OciSeccomp, OciSpec};
+use nix::sys::resource::{getrlimit, Resource};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -123,6 +124,11 @@ pub(crate) fn prepare(
         ));
     }
     made.process.oom_score_adj = Some(request.oom_score_adj);
+    let (_, own) = getrlimit(Resource::RLIMIT_NOFILE)
+        .map_err(|e| CriError::Runtime(format!("the limit for open files is unknown: {e}")))?;
+    for limit in &mut made.process.rlimits {
+        *limit = no_more_than(limit, own);
+    }
     made.process.apparmor_profile = security.apparmor_profile.clone();
     made.process.selinux_label = match &security.selinux_label {
         Some(label) => Some(selinux_label(label)?),
@@ -363,6 +369,17 @@ fn checked_mounts(mounts: &[Mount]) -> CriResult<Vec<Mount>> {
     Ok(checked)
 }
 
+/// `limit` for open files if this program may have `own` itself. Raising it
+/// takes a right that not every root has (`CAP_SYS_RESOURCE`).
+fn no_more_than(limit: &OciRlimit, own: u64) -> OciRlimit {
+    let hard = limit.hard.min(own);
+    OciRlimit {
+        kind: limit.kind.clone(),
+        hard,
+        soft: limit.soft.min(hard),
+    }
+}
+
 /// Zero means "not limited" in a pod and would mean "nothing at all" or an
 /// error further down.
 fn checked_limits(limits: &ResourceLimits) -> CriResult<ResourceLimits> {
@@ -382,6 +399,13 @@ fn checked_limits(limits: &ResourceLimits) -> CriResult<ResourceLimits> {
         memory_limit: limits.memory_limit.filter(|v| *v != 0),
         pids_limit: limits.pids_limit.filter(|v| *v != 0),
     })
+}
+
+/// The limits for a container that is there already.
+pub(crate) fn resources(limits: &ResourceLimits) -> CriResult<OciResources> {
+    let mut resources = oci_spec::limits(&checked_limits(limits)?);
+    resources.memory.swap = resources.memory.limit.filter(|_| swap_can_be_limited());
+    Ok(resources)
 }
 
 /// A container at its memory limit does not go on in the swap space, so the
@@ -505,6 +529,24 @@ mod tests {
 
     /// The table of the Kubernetes documentation, "Define a Command and
     /// Arguments for a Container".
+    #[test]
+    fn nobody_gives_more_open_files_than_it_has() {
+        let limit = OciRlimit {
+            kind: "RLIMIT_NOFILE".into(),
+            hard: 524_288,
+            soft: 1024,
+        };
+        for (own, hard, soft) in [
+            (u64::MAX, 524_288, 1024),
+            (524_288, 524_288, 1024),
+            (20_000, 20_000, 1024),
+            (256, 256, 256),
+        ] {
+            let given = no_more_than(&limit, own);
+            assert_eq!((given.hard, given.soft), (hard, soft), "{own}");
+        }
+    }
+
     #[test]
     fn command_and_args_go_with_entrypoint_and_cmd() {
         let from_image = image(&["/ep-1"], &["foo", "bar"]);

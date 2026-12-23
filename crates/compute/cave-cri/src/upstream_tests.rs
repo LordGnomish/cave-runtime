@@ -9,16 +9,13 @@
 #![cfg(test)]
 
 use crate::models::*;
+use crate::paths;
 use crate::paths::tests::RootEnvGuard;
-use crate::registry::RegistryClient;
 use crate::routes::CriState;
 use crate::runtime_handler::RuntimeHandlerRegistry;
-use crate::store::{ContainerStore, ImageStore, SandboxStore, SnapshotStore};
-use crate::{paths, runtime};
+use crate::store::{ImageStore, SandboxStore, SnapshotStore};
 use chrono::Utc;
-use dashmap::DashMap;
 use std::sync::{Arc, Once};
-use tokio::sync::Mutex;
 use uuid::Uuid;
 
 static INIT_ROOT: Once = Once::new();
@@ -60,164 +57,11 @@ fn dummy_image(reference: &str) -> OciImage {
     }
 }
 
-fn dummy_spec(name: &str, image: &str) -> ContainerSpec {
-    ContainerSpec {
-        name: name.into(),
-        image: image.into(),
-        command: vec!["/bin/sh".into()],
-        args: vec![],
-        env: Default::default(),
-        mounts: vec![],
-        resources: Default::default(),
-        labels: Default::default(),
-        working_dir: None,
-        user: None,
-        hostname: None,
-        network_mode: NetworkMode::Bridge,
-        restart_policy: RestartPolicy::Never,
-    }
-}
-
 /// The state of a test that holds the lock on the state root as `_root`.
+/// The containers of the CRI tests really run, see
+/// `tests/containers_rest.rs`.
 fn make_state(_root: &RootEnvGuard) -> Arc<CriState> {
-    Arc::new(CriState {
-        containers: ContainerStore::new(),
-        images: ImageStore::new(),
-        registry: RegistryClient::new(paths::image_cache_dir()),
-        sandboxes: SandboxStore::new(),
-        snapshots: SnapshotStore::new(),
-        events: Mutex::new(vec![]),
-        network: DashMap::new(),
-        runtime_handlers: RuntimeHandlerRegistry::with_defaults(),
-        credentials: crate::auth::CredentialStore::new(),
-        pull_progress: crate::pull_progress::PullProgressTracker::new(),
-        userns_allocator: crate::userns::UserNsAllocator::defaults(),
-    })
-}
-
-#[tokio::test]
-async fn test_container_create() {
-    let root = ensure_test_root_async().await;
-    let state = make_state(&root);
-    state.images.insert(dummy_image("nginx:latest"));
-    let c = runtime::create_container(
-        dummy_spec("c1", "nginx:latest"),
-        &state.images.get("nginx:latest").unwrap(),
-        &state.containers,
-    )
-    .await
-    .unwrap();
-    assert_eq!(c.status, ContainerStatus::Created);
-    assert!(state.containers.get(&c.id).is_some());
-}
-
-#[tokio::test]
-async fn test_container_start() {
-    let root = ensure_test_root_async().await;
-    let state = make_state(&root);
-    state.images.insert(dummy_image("nginx:latest"));
-    let c = runtime::create_container(
-        dummy_spec("c2", "nginx:latest"),
-        &state.images.get("nginx:latest").unwrap(),
-        &state.containers,
-    )
-    .await
-    .unwrap();
-    runtime::start_container(c.id, &state.containers)
-        .await
-        .unwrap();
-    let after = state.containers.get(&c.id).unwrap();
-    assert_eq!(after.status, ContainerStatus::Running);
-    assert!(after.pid.is_some());
-}
-
-#[tokio::test]
-async fn test_container_stop() {
-    let root = ensure_test_root_async().await;
-    let state = make_state(&root);
-    state.images.insert(dummy_image("nginx:latest"));
-    let c = runtime::create_container(
-        dummy_spec("c3", "nginx:latest"),
-        &state.images.get("nginx:latest").unwrap(),
-        &state.containers,
-    )
-    .await
-    .unwrap();
-    runtime::start_container(c.id, &state.containers)
-        .await
-        .unwrap();
-    runtime::stop_container(c.id, 0, &state.containers)
-        .await
-        .unwrap();
-    let after = state.containers.get(&c.id).unwrap();
-    assert_eq!(after.status, ContainerStatus::Stopped);
-    assert!(after.finished_at.is_some());
-}
-
-#[tokio::test]
-async fn test_container_exec() {
-    let root = ensure_test_root_async().await;
-    let state = make_state(&root);
-    state.images.insert(dummy_image("nginx:latest"));
-    let c = runtime::create_container(
-        dummy_spec("c4", "nginx:latest"),
-        &state.images.get("nginx:latest").unwrap(),
-        &state.containers,
-    )
-    .await
-    .unwrap();
-    runtime::start_container(c.id, &state.containers)
-        .await
-        .unwrap();
-
-    let req = ExecRequest {
-        command: vec!["echo".into(), "hi".into()],
-        env: Default::default(),
-        working_dir: None,
-        user: None,
-        tty: false,
-    };
-    let res = runtime::exec_in_container(c.id, &req, &state.containers)
-        .await
-        .unwrap();
-    assert!(res.duration_ms < 60_000);
-    let _ = res.exit_code;
-}
-
-#[tokio::test]
-async fn test_container_lifecycle() {
-    let root = ensure_test_root_async().await;
-    let state = make_state(&root);
-    state.images.insert(dummy_image("alpine:latest"));
-    let c = runtime::create_container(
-        dummy_spec("life", "alpine:latest"),
-        &state.images.get("alpine:latest").unwrap(),
-        &state.containers,
-    )
-    .await
-    .unwrap();
-    let id = c.id;
-
-    runtime::start_container(id, &state.containers)
-        .await
-        .unwrap();
-    assert_eq!(
-        state.containers.get(&id).unwrap().status,
-        ContainerStatus::Running
-    );
-
-    runtime::stop_container(id, 0, &state.containers)
-        .await
-        .unwrap();
-    assert_eq!(
-        state.containers.get(&id).unwrap().status,
-        ContainerStatus::Stopped
-    );
-
-    runtime::delete_container(id, &state.containers)
-        .await
-        .unwrap();
-    assert!(state.containers.get(&id).is_none());
+    crate::new_state()
 }
 
 #[tokio::test]
@@ -315,23 +159,6 @@ fn test_snapshot_prepare() {
         kind: SnapshotKind::Active,
     });
     assert_eq!(store.get(&id).unwrap().kind, SnapshotKind::Active);
-}
-
-#[tokio::test]
-async fn test_container_stats() {
-    let root = ensure_test_root_async().await;
-    let state = make_state(&root);
-    state.images.insert(dummy_image("redis:7"));
-    let c = runtime::create_container(
-        dummy_spec("stats", "redis:7"),
-        &state.images.get("redis:7").unwrap(),
-        &state.containers,
-    )
-    .await
-    .unwrap();
-    let stats = runtime::get_container_stats(c.id, &state.containers).unwrap();
-    assert_eq!(stats.container_id, c.id);
-    assert!(stats.memory_percent.is_finite());
 }
 
 // ── Cgroup v2 unified hierarchy (M9) ───────────────────────────────────────────
@@ -550,93 +377,27 @@ fn test_criu_dir_size_bytes_sums_files() {
     assert_eq!(criu::dir_size_bytes(dir.path()), 250);
 }
 
-#[tokio::test]
-async fn test_checkpoint_container_writes_manifest() {
-    let root = ensure_test_root_async().await;
-    let state = make_state(&root);
-    state.images.insert(dummy_image("redis:7"));
-    let c = runtime::create_container(
-        dummy_spec("ckpt-1", "redis:7"),
-        &state.images.get("redis:7").unwrap(),
-        &state.containers,
-    )
-    .await
-    .unwrap();
-    runtime::start_container(c.id, &state.containers)
-        .await
-        .unwrap();
-
-    let info = runtime::checkpoint_container(c.id, &state.containers)
-        .await
-        .unwrap();
-    let dir = std::path::Path::new(&info.path);
-    assert!(dir.join(criu::MANIFEST_FILENAME).exists());
-    let m = criu::read_manifest(dir).unwrap();
-    assert_eq!(m.container_id, c.id);
-    assert_eq!(m.container_name, "ckpt-1");
-}
-
-#[tokio::test]
-async fn test_restore_container_rejects_mismatched_manifest() {
-    let root = ensure_test_root_async().await;
-    let state = make_state(&root);
-    state.images.insert(dummy_image("nginx:latest"));
-    let c = runtime::create_container(
-        dummy_spec("rstr", "nginx:latest"),
-        &state.images.get("nginx:latest").unwrap(),
-        &state.containers,
-    )
-    .await
-    .unwrap();
-    // Write a manifest belonging to a *different* container.
+fn checkpoint_of(container_id: Uuid) -> (tempfile::TempDir, criu::CheckpointManifest) {
     let dir = tempfile::tempdir().unwrap();
-    let other_id = Uuid::new_v4();
-    let m = criu::CheckpointManifest {
-        container_id: other_id,
-        container_name: "other".into(),
-        image_reference: "x".into(),
-        runtime_handler: None,
-        created_at: chrono::Utc::now(),
-        criu_version: "3.19".into(),
-        options: criu::CheckpointOptions::default(),
-    };
-    criu::write_manifest(dir.path(), &m).unwrap();
-    let err = runtime::restore_container(c.id, dir.path().to_str().unwrap(), &state.containers)
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("does not match"));
-}
-
-#[tokio::test]
-async fn test_restore_container_succeeds_with_matching_manifest() {
-    let root = ensure_test_root_async().await;
-    let state = make_state(&root);
-    state.images.insert(dummy_image("nginx:latest"));
-    let c = runtime::create_container(
-        dummy_spec("rok", "nginx:latest"),
-        &state.images.get("nginx:latest").unwrap(),
-        &state.containers,
-    )
-    .await
-    .unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let m = criu::CheckpointManifest {
-        container_id: c.id,
-        container_name: "rok".into(),
+    let manifest = criu::CheckpointManifest {
+        container_id,
+        container_name: "c".into(),
         image_reference: "nginx:latest".into(),
         runtime_handler: None,
         created_at: chrono::Utc::now(),
         criu_version: "3.19".into(),
         options: criu::CheckpointOptions::default(),
     };
-    criu::write_manifest(dir.path(), &m).unwrap();
-    runtime::restore_container(c.id, dir.path().to_str().unwrap(), &state.containers)
-        .await
-        .unwrap();
-    assert_eq!(
-        state.containers.get(&c.id).unwrap().status,
-        ContainerStatus::Running
-    );
+    criu::write_manifest(dir.path(), &manifest).unwrap();
+    (dir, manifest)
+}
+
+#[test]
+fn test_restore_container_rejects_mismatched_manifest() {
+    let (dir, manifest) = checkpoint_of(Uuid::new_v4());
+    let err = criu::verify_for(dir.path(), Uuid::new_v4()).unwrap_err();
+    assert!(err.to_string().contains("does not match"));
+    criu::verify_for(dir.path(), manifest.container_id).unwrap();
 }
 
 // ── UserNS / KEP-127 ───────────────────────────────────────────────────────────
@@ -1078,6 +839,10 @@ fn make_stats_container() -> crate::models::Container {
         started_at: Some(Utc::now()),
         finished_at: None,
         exit_code: None,
+        signal: None,
+        oom_killed: false,
+        message: None,
+        sandbox_id: None,
         rootfs_path: "/tmp/r".into(),
         log_path: "/tmp/r.log".into(),
         health: None,
@@ -1087,7 +852,7 @@ fn make_stats_container() -> crate::models::Container {
 #[test]
 fn test_container_stats_linux() {
     let c = make_stats_container();
-    let s = stats::container_stats_linux(&c, None).unwrap();
+    let s = stats::container_stats_linux(&c, &Default::default(), (0, 0), None);
     let attrs = s.attributes.unwrap();
     assert_eq!(attrs.id, c.id);
     assert_eq!(s.writable_layer.fs_id.mountpoint, "/tmp/r");
@@ -1147,7 +912,7 @@ fn test_list_metric_descriptors() {
 #[test]
 fn test_render_prometheus() {
     let c = make_stats_container();
-    let s = stats::container_stats_linux(&c, None).unwrap();
+    let s = stats::container_stats_linux(&c, &Default::default(), (0, 0), None);
     let metrics = stats::linux_to_metrics(&s);
     let rendered = stats::render_prometheus(&metrics);
     assert!(rendered.contains("# TYPE container_cpu_usage_seconds_total counter"));
@@ -1171,16 +936,19 @@ fn test_container_stats_filter() {
 fn test_nano_cores_from_delta() {
     // 100 ms apart, 50_000 nano-CPU consumed → 500_000 nano_cores.
     let prev = stats::CpuUsage {
-        timestamp: 0,
-        usage_core_nano_seconds: 0,
-        usage_nano_cores: 0,
+        timestamp: Utc::now().timestamp_nanos_opt().unwrap() - 100_000_000,
+        usage_core_nano_seconds: 1_000_000,
+        usage_nano_cores: None,
     };
-    let mut c = make_stats_container();
-    c.id = Uuid::new_v4();
-    let s = stats::container_stats_linux(&c, Some(&prev)).unwrap();
-    // Without real cgroup data the delta is 0 → nano_cores = 0.
-    // We just verify the field is populated and finite.
-    assert!(s.cpu.usage_nano_cores < u64::MAX);
+    let c = make_stats_container();
+    let usage = crate::cgroup::Usage {
+        cpu_usec: 1_050,
+        ..Default::default()
+    };
+    let s = stats::container_stats_linux(&c, &usage, (0, 0), Some(&prev));
+    // A little more than 100 ms have gone by, so it is a little less.
+    let nano_cores = s.cpu.usage_nano_cores.unwrap();
+    assert!((1..=500_000).contains(&nano_cores), "{nano_cores}");
 }
 
 // ── Container log v2 ───────────────────────────────────────────────────────────
@@ -1383,18 +1151,11 @@ fn test_runtime_handler_features() {
 async fn test_network_attach() {
     let root = ensure_test_root_async().await;
     let state = make_state(&root);
-    state.images.insert(dummy_image("nginx:latest"));
-    let c = runtime::create_container(
-        dummy_spec("net", "nginx:latest"),
-        &state.images.get("nginx:latest").unwrap(),
-        &state.containers,
-    )
-    .await
-    .unwrap();
+    let id = Uuid::new_v4();
     state.network.insert(
-        c.id,
+        id,
         NetworkStatus {
-            container_id: c.id,
+            container_id: id,
             network_name: "bridge0".into(),
             ip_address: Some("10.244.0.5".into()),
             mac_address: None,
@@ -1403,5 +1164,5 @@ async fn test_network_attach() {
             attached: true,
         },
     );
-    assert!(state.network.get(&c.id).unwrap().attached);
+    assert!(state.network.get(&id).unwrap().attached);
 }

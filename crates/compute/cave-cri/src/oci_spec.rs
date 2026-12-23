@@ -5,7 +5,7 @@
 //! Produces the JSON spec passed to runc/crun.  Follows the OCI Runtime
 //! Specification: https://github.com/opencontainers/runtime-spec/blob/main/config.md
 
-use crate::models::{ContainerSpec, Mount, MountType, NetworkMode};
+use crate::models::{ContainerSpec, Mount, MountType, NetworkMode, ResourceLimits};
 use crate::seccomp::default_profile;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -401,28 +401,13 @@ pub fn generate(spec: &ContainerSpec, rootfs: &PathBuf, container_id: &str) -> O
         linux: OciLinux {
             namespaces: namespaces(&spec.network_mode),
             resources: OciResources {
-                cpu: OciCpu {
-                    shares: spec.resources.cpu_shares,
-                    quota: spec.resources.cpu_quota,
-                    period: if spec.resources.cpu_quota.is_some() {
-                        Some(100_000)
-                    } else {
-                        None
-                    },
-                },
-                memory: OciMemory {
-                    limit: spec.resources.memory_limit.map(|v| v as i64),
-                    swap: None,
-                },
-                pids: OciPids {
-                    limit: spec.resources.pids_limit.map(|v| v as i64),
-                },
                 // Nothing but null, zero, random and the like, which the
                 // runtime adds itself.
                 devices: vec![OciDeviceRule {
                     allow: false,
                     access: "rwm".into(),
                 }],
+                ..limits(&spec.resources)
             },
             seccomp: Some(seccomp),
             masked_paths: vec![
@@ -450,6 +435,25 @@ pub fn generate(spec: &ContainerSpec, rootfs: &PathBuf, container_id: &str) -> O
             rootfs_propagation: None,
         },
         annotations: HashMap::new(),
+    }
+}
+
+/// The limits of a container in the words of the specification.
+pub(crate) fn limits(limits: &ResourceLimits) -> OciResources {
+    OciResources {
+        cpu: OciCpu {
+            shares: limits.cpu_shares,
+            quota: limits.cpu_quota,
+            period: limits.cpu_quota.map(|_| 100_000),
+        },
+        memory: OciMemory {
+            limit: limits.memory_limit.map(|v| v as i64),
+            swap: None,
+        },
+        pids: OciPids {
+            limit: limits.pids_limit.map(|v| v as i64),
+        },
+        devices: vec![],
     }
 }
 

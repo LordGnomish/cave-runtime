@@ -208,7 +208,7 @@ mod on_linux {
     use std::fs::File;
     use std::io::{Read, Write};
     use std::os::fd::OwnedFd;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
     use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
     use std::sync::{Arc, Mutex};
@@ -350,29 +350,13 @@ mod on_linux {
             .map_err(|e| format!("{} cannot be started: {e}", config.runtime.display()))?;
         if !ended.success() {
             let messages = std::fs::read_to_string(&messages).unwrap_or_default();
-            return Err(last_error(&messages)
+            return Err(crate::oci_runtime::last_error(&messages)
                 .unwrap_or_else(|| format!("{} ended with {ended}", config.runtime.display())));
         }
         std::fs::read_to_string(&pid_file)
             .ok()
             .and_then(|pid| pid.trim().parse().ok())
             .ok_or_else(|| format!("{} named no process", config.runtime.display()))
-    }
-
-    /// The last error in a log of an OCI runtime with one JSON object per
-    /// line.
-    fn last_error(messages: &str) -> Option<String> {
-        let mut found = None;
-        for line in messages.lines() {
-            let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            let is_error = matches!(entry["level"].as_str(), Some("error" | "fatal"));
-            if let (true, Some(message)) = (is_error, entry["msg"].as_str()) {
-                found = Some(message.to_string());
-            }
-        }
-        found
     }
 
     impl Container {

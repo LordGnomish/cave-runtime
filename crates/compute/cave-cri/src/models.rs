@@ -48,7 +48,22 @@ pub struct Container {
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
+    /// What the first process returned, or 128 and the number of the signal
+    /// that ended it. `None` as long as the container has not ended, and if
+    /// nobody saw how it did; `message` says so then.
     pub exit_code: Option<i32>,
+    /// The signal that ended it.
+    #[serde(default)]
+    pub signal: Option<i32>,
+    /// Whether the kernel ended it for the memory it took.
+    #[serde(default)]
+    pub oom_killed: bool,
+    /// What there is to say about its state.
+    #[serde(default)]
+    pub message: Option<String>,
+    /// The pod sandbox it belongs to.
+    #[serde(default)]
+    pub sandbox_id: Option<Uuid>,
     pub rootfs_path: PathBuf,
     pub log_path: PathBuf,
     pub health: Option<HealthStatus>,
@@ -540,9 +555,11 @@ pub struct Sandbox {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContainerProcess {
     pub pid: u32,
+    /// The number of the user. Names are different in every container.
     pub user: String,
     pub command: String,
-    pub cpu_percent: f64,
+    /// `None` for a single look, which cannot tell.
+    pub cpu_percent: Option<f64>,
     pub memory_bytes: u64,
 }
 
@@ -569,8 +586,10 @@ pub struct ContainerStats {
     pub container_id: Uuid,
     pub timestamp: DateTime<Utc>,
     pub cgroup: CgroupStats,
-    pub cpu_percent: f64,
-    pub memory_percent: f64,
+    /// `None` for a single look, which cannot tell.
+    pub cpu_percent: Option<f64>,
+    /// How much of its limit it uses; `None` without a limit.
+    pub memory_percent: Option<f64>,
 }
 
 /// Snapshot kind.
@@ -704,9 +723,14 @@ pub struct ContainerUpdate {
 /// Result of exec-in-container.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecResult {
+    /// What the command returned, or 128 and the number of the signal that
+    /// ended it.
     pub exit_code: i32,
     pub stdout: String,
     pub stderr: String,
+    /// Whether there was more output than is kept.
+    #[serde(default)]
+    pub truncated: bool,
     pub duration_ms: u64,
 }
 

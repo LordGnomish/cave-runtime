@@ -44,6 +44,14 @@ pub enum CriError {
 
     #[error("exec error: {0}")]
     Exec(String),
+
+    /// Containers cannot run on this computer the way it is.
+    #[error("no container can run here: {0}")]
+    Unavailable(String),
+
+    /// This crate cannot do it, wherever it runs.
+    #[error("not supported yet: {0}")]
+    Unsupported(String),
 }
 
 pub type CriResult<T> = Result<T, CriError>;

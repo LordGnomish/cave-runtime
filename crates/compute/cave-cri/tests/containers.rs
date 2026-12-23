@@ -122,7 +122,7 @@ async fn a_container_is_apart_from_the_computer() {
 
     let mut request = world.request(&format!(
         "echo $$; cat /proc/sys/kernel/hostname /etc/hostname; ls /proc/self/fd | grep -c ^[0-9]; \
-         grep -c : /proc/net/dev; {namespaces}; ls /; test -e {} && echo not apart",
+         grep -c : /proc/net/dev; {namespaces}; ls /; if [ -e {} ]; then echo not apart; fi",
         world.dir.display()
     ));
     request.spec.hostname = Some("web-1".into());
@@ -164,6 +164,17 @@ async fn a_container_has_the_user_and_the_rights_it_is_given() {
         "id; grep -E '^(CapEff|CapBnd|NoNewPrivs|Seccomp):' /proc/self/status | tr -d '\\t'; \
                   touch /etc/x 2>/dev/null && echo wrote /etc || echo cannot write /etc; \
                   cat /etc/hosts >/dev/null && echo read hosts";
+
+    // Open files as far as this program can give them.
+    let (_, own) =
+        nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_NOFILE).unwrap();
+    let lines = world
+        .output(world.request("ulimit -Hn; ulimit -Sn"), &image)
+        .await;
+    assert_eq!(
+        lines,
+        [own.min(524_288).to_string(), own.min(1024).to_string()]
+    );
 
     // The names are those of the image, with the groups that has.
     let mut request = world.request(script);

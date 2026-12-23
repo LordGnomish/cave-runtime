@@ -1232,16 +1232,8 @@ upstream_test = "TestCRIUDirSizeBytesSumsFiles"
 local_test    = "test_criu_dir_size_bytes_sums_files"
 
 [[tests]]
-upstream_test = "TestCheckpointContainerWritesManifest"
-local_test    = "test_checkpoint_container_writes_manifest"
-
-[[tests]]
 upstream_test = "TestRestoreContainerRejectsMismatchedManifest"
 local_test    = "test_restore_container_rejects_mismatched_manifest"
-
-[[tests]]
-upstream_test = "TestRestoreContainerSucceedsWithMatchingManifest"
-local_test    = "test_restore_container_succeeds_with_matching_manifest"
 
 # Cgroup v2 unified hierarchy (M9)
 

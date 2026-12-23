@@ -528,6 +528,19 @@ pub fn read_logs(path: &Path, opts: &LogOptions) -> CriResult<Vec<CriLogEntry>> 
 
 /// Stitch consecutive `Partial` entries back into single logical lines for
 /// presentation (kubelet does this when serving `kubectl logs`).
+/// Remove a log together with the files it was rotated to.
+pub(crate) fn remove_logs(path: &Path) -> CriResult<()> {
+    let stem = path.to_string_lossy();
+    let names = (1..=MAX_ROTATED).map(|i| PathBuf::from(format!("{stem}.{i}")));
+    for name in std::iter::once(path.to_path_buf()).chain(names) {
+        match std::fs::remove_file(&name) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub fn stitch_partials(entries: Vec<CriLogEntry>) -> Vec<CriLogEntry> {
     let mut out: Vec<CriLogEntry> = Vec::with_capacity(entries.len());
     let mut buf: Option<CriLogEntry> = None;

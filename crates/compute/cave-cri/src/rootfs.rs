@@ -613,6 +613,13 @@ fn failed(member: &Path, e: std::io::Error) -> CriError {
 /// with everything in it.
 pub fn cleanup_rootfs(container_dir: &Path) -> CriResult<()> {
     unmount(&container_dir.join("merged"))?;
+    // Deleting goes into whatever is mounted, such as the folder of a volume.
+    if let Some(mount) = mount_below(container_dir)? {
+        return Err(CriError::Rootfs(format!(
+            "{} is not removed: something is mounted at {mount}",
+            container_dir.display()
+        )));
+    }
     match std::fs::remove_dir_all(container_dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             Err(CriError::Rootfs(format!("cleanup failed: {}", e)))
@@ -621,9 +628,62 @@ pub fn cleanup_rootfs(container_dir: &Path) -> CriResult<()> {
     }
 }
 
+/// A place in `dir` where something is mounted.
+#[cfg(target_os = "linux")]
+fn mount_below(dir: &Path) -> CriResult<Option<String>> {
+    let dir = match std::fs::canonicalize(dir) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo")?;
+    // The fifth field, with spaces and the like as `\040`.
+    let places = mounts.lines().filter_map(|line| line.split(' ').nth(4));
+    Ok(places
+        .map(|place| {
+            place
+                .replace("\\040", " ")
+                .replace("\\011", "\t")
+                .replace("\\012", "\n")
+                .replace("\\134", "\\")
+        })
+        .find(|place| Path::new(place).starts_with(&dir)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mount_below(_dir: &Path) -> CriResult<Option<String>> {
+    Ok(None)
+}
+
+/// The bytes that the files below `dir` take on the disk, and how many
+/// files and folders there are.
+pub(crate) fn usage(dir: &Path) -> CriResult<(u64, u64)> {
+    let (mut bytes, mut files) = (0, 0);
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let entries = match std::fs::read_dir(&folder) {
+            // The container goes on while this looks around.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            bytes += meta.blocks() * 512;
+            files += 1;
+            if meta.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
+    Ok((bytes, files))
+}
+
 /// Unmount `merged` if something is mounted there.
 #[cfg(target_os = "linux")]
-fn unmount(merged: &Path) -> CriResult<()> {
+pub(crate) fn unmount(merged: &Path) -> CriResult<()> {
     use nix::errno::Errno;
     use nix::mount::{umount2, MntFlags};
     loop {
@@ -649,7 +709,7 @@ fn unmount_failed(merged: &Path, e: nix::errno::Errno) -> CriError {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn unmount(_merged: &Path) -> CriResult<()> {
+pub(crate) fn unmount(_merged: &Path) -> CriResult<()> {
     Ok(())
 }
 

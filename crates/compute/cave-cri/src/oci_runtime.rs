@@ -9,8 +9,19 @@
 //! (`create`, `start`, `state`, `kill`, `delete`) and the few that all
 //! three programs add to it.
 
-use std::path::Path;
-use std::process::Command;
+use crate::error::{CriError, CriResult};
+use serde::Deserialize;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// The programs that can be the OCI runtime, the first one that is there
+/// counts.
+const PROGRAMS: [&str; 3] = ["runc", "crun", "youki"];
+
+/// The variable that names another one.
+pub const NAMED_BY: &str = "CAVE_OCI_RUNTIME";
 
 /// Where programs are looked for besides `PATH`, and the `PATH` an OCI
 /// runtime gets.
@@ -22,6 +33,57 @@ const PLACES: [&str; 6] = [
     "/sbin",
     "/bin",
 ];
+
+/// An operation that takes longer than this has failed. They do not wait
+/// for the container.
+const PATIENCE: Duration = Duration::from_secs(120);
+
+/// The OCI runtime of this computer: the program `CAVE_OCI_RUNTIME` names,
+/// or `runc`, `crun` or `youki` from `PATH` and the usual folders.
+pub fn find() -> CriResult<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut places: Vec<PathBuf> = std::env::split_paths(&path)
+        .filter(|place| place.is_absolute())
+        .collect();
+    for place in PLACES.map(PathBuf::from) {
+        if !places.contains(&place) {
+            places.push(place);
+        }
+    }
+    find_in(std::env::var_os(NAMED_BY).as_deref(), &places)
+}
+
+fn find_in(named: Option<&OsStr>, places: &[PathBuf]) -> CriResult<PathBuf> {
+    if let Some(named) = named {
+        let named = Path::new(named);
+        return if named.is_absolute() && is_program(named) {
+            Ok(named.into())
+        } else {
+            Err(CriError::Unavailable(format!(
+                "{NAMED_BY} is {named:?}, which has to be the absolute path of a program"
+            )))
+        };
+    }
+    PROGRAMS
+        .iter()
+        .flat_map(|name| places.iter().map(move |place| place.join(name)))
+        .find(|path| is_program(path))
+        .ok_or_else(|| {
+            let places: Vec<_> = places.iter().map(|p| p.display().to_string()).collect();
+            CriError::Unavailable(format!(
+                "there is no OCI runtime. Looked for {} in {}. Install one of them, or name one \
+                 with {NAMED_BY}",
+                PROGRAMS.join(", "),
+                places.join(", ")
+            ))
+        })
+}
+
+fn is_program(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+}
 
 /// A call of the OCI runtime `program` that keeps its state in `root`. The
 /// environment of this process may hold what is not meant for others, so it
@@ -35,6 +97,147 @@ pub(crate) fn command(program: &Path, root: &Path) -> Command {
         .arg("--root")
         .arg(root);
     command
+}
+
+/// The last error in what an OCI runtime logged with one JSON object per
+/// line.
+pub(crate) fn last_error(log: &str) -> Option<String> {
+    let mut found = None;
+    for line in log.lines() {
+        let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let is_error = matches!(entry["level"].as_str(), Some("error" | "fatal"));
+        if let (true, Some(message)) = (is_error, entry["msg"].as_str()) {
+            found = Some(message.to_string());
+        }
+    }
+    found
+}
+
+/// The state of a container as the OCI runtime prints it.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct State {
+    pub id: String,
+    /// `creating`, `created`, `running` and `stopped`, and what the
+    /// programs add to that: `paused`.
+    pub status: String,
+    /// The first process of the container, 0 if there is none.
+    #[serde(default)]
+    pub pid: u32,
+}
+
+/// The OCI runtime with the folder it keeps its state in. All ids that get
+/// here are made by this crate, and nothing else from outside becomes an
+/// argument.
+#[derive(Debug, Clone)]
+pub(crate) struct OciRuntime {
+    program: PathBuf,
+    root: PathBuf,
+}
+
+impl OciRuntime {
+    pub fn new(program: PathBuf, root: PathBuf) -> Self {
+        Self { program, root }
+    }
+
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn command(&self) -> tokio::process::Command {
+        command(&self.program, &self.root).into()
+    }
+
+    async fn call(&self, args: &[&OsStr]) -> CriResult<Vec<u8>> {
+        let operation = args[0].to_string_lossy().into_owned();
+        let failed = |why: String| {
+            CriError::Runtime(format!("{} {operation}: {why}", self.program.display()))
+        };
+        let mut command = self.command();
+        command
+            .args(["--log-format", "json"])
+            .args(args)
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(PATIENCE, command.output())
+            .await
+            .map_err(|_| failed(format!("no answer within {} seconds", PATIENCE.as_secs())))?
+            .map_err(|e| failed(e.to_string()))?;
+        if output.status.success() {
+            return Ok(output.stdout);
+        }
+        let said = String::from_utf8_lossy(&output.stderr);
+        Err(failed(last_error(&said).unwrap_or_else(|| {
+            format!("{}: {}", output.status, said.trim())
+        })))
+    }
+
+    /// The state of a container, `None` if the OCI runtime does not know it.
+    pub async fn state(&self, id: &str) -> CriResult<Option<State>> {
+        match self.call(&["state".as_ref(), id.as_ref()]).await {
+            Ok(text) => serde_json::from_slice(&text)
+                .map(Some)
+                .map_err(|e| CriError::Runtime(format!("the state of {id} cannot be read: {e}"))),
+            // All three keep a folder per container.
+            Err(_) if !self.root.join(id).exists() => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The states of all containers. Not every program has this operation.
+    pub async fn list(&self) -> CriResult<Vec<State>> {
+        let args = ["list", "--format", "json"].map(OsStr::new);
+        let text = self.call(&args).await?;
+        // `null` if there is none.
+        serde_json::from_slice::<Option<Vec<State>>>(&text)
+            .map(Option::unwrap_or_default)
+            .map_err(|e| CriError::Runtime(format!("the list of containers cannot be read: {e}")))
+    }
+
+    pub async fn start(&self, id: &str) -> CriResult<()> {
+        self.call(&["start", id].map(OsStr::new)).await.map(drop)
+    }
+
+    pub async fn kill(&self, id: &str, signal: i32) -> CriResult<()> {
+        let signal = signal.to_string();
+        let args = ["kill", id, &signal].map(OsStr::new);
+        self.call(&args).await.map(drop)
+    }
+
+    pub async fn pause(&self, id: &str) -> CriResult<()> {
+        self.call(&["pause", id].map(OsStr::new)).await.map(drop)
+    }
+
+    pub async fn resume(&self, id: &str) -> CriResult<()> {
+        self.call(&["resume", id].map(OsStr::new)).await.map(drop)
+    }
+
+    /// End a container if it runs, and forget it. One that is not known is
+    /// no error.
+    pub async fn delete(&self, id: &str) -> CriResult<()> {
+        let args = ["delete", "--force", id].map(OsStr::new);
+        match self.call(&args).await {
+            Err(_) if !self.root.join(id).exists() => Ok(()),
+            result => result.map(drop),
+        }
+    }
+
+    /// Change the limits to those in `file` (`LinuxResources` of the
+    /// runtime specification).
+    pub async fn update(&self, id: &str, file: &Path) -> CriResult<()> {
+        let args = [
+            "update".as_ref(),
+            "--resources".as_ref(),
+            file.as_os_str(),
+            id.as_ref(),
+        ];
+        self.call(&args).await.map(drop)
+    }
 }
 
 #[cfg(test)]

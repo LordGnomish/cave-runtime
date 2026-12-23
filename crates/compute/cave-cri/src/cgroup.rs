@@ -94,6 +94,93 @@ impl CgroupPaths {
     }
 }
 
+/// What the processes in a cgroup use, the ones in cgroups below it
+/// included.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// Time on the processors so far.
+    pub cpu_usec: u64,
+    pub memory: u64,
+    pub memory_peak: u64,
+    /// Memory without the part of the file cache that is given up first:
+    /// what Kubernetes compares with limits.
+    pub memory_working_set: u64,
+    /// Memory that belongs to no file.
+    pub memory_rss: u64,
+    pub memory_swap: u64,
+    pub page_faults: u64,
+    pub major_page_faults: u64,
+    pub pids: u64,
+}
+
+impl CgroupPaths {
+    /// Read the current usage. It is an error if the cgroup is gone or its
+    /// controllers are not there: zero would be a claim.
+    pub(crate) fn usage(&self) -> CriResult<Usage> {
+        let read = |controller: &str, v2: &str, v1: &str| -> CriResult<String> {
+            let file = self.file(controller, v2, v1).ok_or_else(|| {
+                CriError::Cgroup(format!(
+                    "there is no cgroup with the controller {controller}"
+                ))
+            })?;
+            std::fs::read_to_string(&file)
+                .map_err(|e| CriError::Cgroup(format!("{}: {e}", file.display())))
+        };
+        let number = |controller: &str, v2: &str, v1: &str| -> CriResult<u64> {
+            let text = read(controller, v2, v1)?;
+            text.trim()
+                .parse()
+                .map_err(|_| CriError::Cgroup(format!("{v2} or {v1} is no number: {text:?}")))
+        };
+        let memory = number("memory", "memory.current", "memory.usage_in_bytes")?;
+        let stat = read("memory", "memory.stat", "memory.stat")?;
+        let is_unified = self.unified.is_some();
+        let stat =
+            |v2: &str, v1: &str| keyed_value(&stat, if is_unified { v2 } else { v1 }).unwrap_or(0);
+        let cpu_usec = if is_unified {
+            keyed_value(&read("cpu", "cpu.stat", "")?, "usage_usec").unwrap_or(0)
+        } else {
+            number("cpuacct", "", "cpuacct.usage")? / 1000
+        };
+        // cgroup v1 counts memory and swap space together.
+        let swap = number(
+            "memory",
+            "memory.swap.current",
+            "memory.memsw.usage_in_bytes",
+        )
+        .map(|swap| {
+            if is_unified {
+                swap
+            } else {
+                swap.saturating_sub(memory)
+            }
+        });
+        Ok(Usage {
+            cpu_usec,
+            memory,
+            memory_peak: number("memory", "memory.peak", "memory.max_usage_in_bytes")
+                .unwrap_or(memory)
+                .max(memory),
+            memory_working_set: memory.saturating_sub(stat("inactive_file", "total_inactive_file")),
+            memory_rss: stat("anon", "total_rss"),
+            memory_swap: swap.unwrap_or(0),
+            page_faults: stat("pgfault", "total_pgfault"),
+            major_page_faults: stat("pgmajfault", "total_pgmajfault"),
+            pids: number("pids", "pids.current", "pids.current")?,
+        })
+    }
+
+    /// The processes in this cgroup, as this computer numbers them.
+    pub(crate) fn processes(&self) -> CriResult<Vec<u32>> {
+        let file = self
+            .file("pids", "cgroup.procs", "cgroup.procs")
+            .ok_or_else(|| CriError::Cgroup("the cgroup of the container is unknown".into()))?;
+        let text = std::fs::read_to_string(&file)
+            .map_err(|e| CriError::Cgroup(format!("{}: {e}", file.display())))?;
+        Ok(text.lines().filter_map(|pid| pid.parse().ok()).collect())
+    }
+}
+
 /// The value of `key` in a file with one `key value` per line.
 fn keyed_value(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|line| {

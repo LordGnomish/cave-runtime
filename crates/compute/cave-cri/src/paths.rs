@@ -20,6 +20,11 @@ pub fn root() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from(DEFAULT_ROOT))
 }
 
+/// Whether nobody chose another root.
+pub(crate) fn is_default_root() -> bool {
+    std::env::var_os(ENV_VAR).is_none()
+}
+
 /// Per-container subtree: `<root>/containers/<container_id>`.
 pub fn container_dir(container_id: &str) -> PathBuf {
     root().join("containers").join(container_id)

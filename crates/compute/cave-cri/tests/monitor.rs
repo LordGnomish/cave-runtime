@@ -212,8 +212,12 @@ fn output_goes_into_the_log_of_its_stream() {
 /// no signals that are held back, and an environment of its own.
 #[test]
 fn a_container_inherits_nothing_from_its_monitor() {
+    // The shell reads its own state: while it starts a program it holds all
+    // signals back, and that program could see it.
     let mut scene = Scene::new(
-        "ls /proc/$$/fd; echo; grep -E 'SigIgn|SigBlk' /proc/$$/status; echo; cat /proc/$$/environ",
+        "ls /proc/$$/fd; echo; \
+         while read -r line; do case $line in SigIgn*|SigBlk*) echo \"$line\";; esac; done \
+         < /proc/$$/status; echo; cat /proc/$$/environ",
     );
     // Something nobody should see.
     let monitor = scene.command().env("SECRET_OF_THE_SERVER", "x").spawn();
