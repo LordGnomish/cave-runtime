@@ -7,7 +7,9 @@
 //! namespaces. The actual control-plane processes are started by
 //! `cave-runtime serve` against the same data dir.
 
+use crate::cluster_files;
 use anyhow::{Context, Result, anyhow};
+use cave_auth::private_file;
 use clap::Subcommand;
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
@@ -190,8 +192,10 @@ pub fn init(
     let etcd_dir = data_dir.join("etcd");
     let kubeconfig_dir = data_dir.join("kubeconfig");
     let manifests_dir = data_dir.join("manifests");
+    // Also one that is there already, with what somebody has put into it.
+    cluster_files::close(data_dir)?;
     for d in [&pki_dir, &etcd_dir, &kubeconfig_dir, &manifests_dir] {
-        fs::create_dir_all(d).with_context(|| format!("create {}", d.display()))?;
+        private_file::make_folder(d).with_context(|| format!("create {}", d.display()))?;
     }
 
     // CA path: when `reuse_existing_ca` is set and `pki/ca.{crt,key}`
@@ -221,7 +225,7 @@ pub fn init(
     } else {
         let g = generate_root_ca(&root_cn)?;
         fs::write(pki_dir.join("ca.crt"), &g.0)?;
-        fs::write(pki_dir.join("ca.key"), &g.1)?;
+        write_secret(&pki_dir.join("ca.key"), &g.1)?;
         g
     };
 
@@ -234,11 +238,11 @@ pub fn init(
         let (leaf_cert, leaf_key) =
             generate_leaf(&ca_cert, &ca_key, component, cluster_name, &advertise_host)?;
         fs::write(pki_dir.join(format!("{}.crt", component)), &leaf_cert)?;
-        fs::write(pki_dir.join(format!("{}.key", component)), &leaf_key)?;
+        write_secret(&pki_dir.join(format!("{}.key", component)), &leaf_key)?;
     }
 
     let sa_key = KeyPair::generate().map_err(|e| anyhow!("sa keypair: {e}"))?;
-    fs::write(pki_dir.join("sa.key"), sa_key.serialize_pem())?;
+    write_secret(&pki_dir.join("sa.key"), &sa_key.serialize_pem())?;
     fs::write(pki_dir.join("sa.pub"), sa_key.public_key_pem())?;
 
     let admin_crt = fs::read_to_string(pki_dir.join("admin.crt"))?;
@@ -251,7 +255,7 @@ pub fn init(
         &admin_crt,
         &admin_key,
     );
-    fs::write(&kubeconfig_path, kubeconfig)?;
+    write_secret(&kubeconfig_path, &kubeconfig)?;
 
     fs::write(manifests_dir.join("rbac.yaml"), default_rbac_yaml())?;
     fs::write(
@@ -270,12 +274,10 @@ pub fn init(
                 .unwrap_or_else(|_| String::from("unknown")),
         }]
     });
-    fs::write(
-        data_dir.join("bootstrap-tokens.json"),
-        serde_json::to_string_pretty(&token_file)?,
+    write_secret(
+        &data_dir.join(cluster_files::TOKENS),
+        &serde_json::to_string_pretty(&token_file)?,
     )?;
-    // etcd snapshot dir — serve restores from `snapshot.bin` if it exists.
-    fs::create_dir_all(&etcd_dir)?;
 
     let parsed_peers: Vec<String> = peers_csv
         .split(',')
@@ -341,6 +343,11 @@ pub fn init(
         advertise_address
     );
     Ok(())
+}
+
+/// Writes a file that only its owner reads, from the moment it exists.
+fn write_secret(path: &Path, text: &str) -> Result<()> {
+    private_file::replace(path, text).with_context(|| format!("write {}", path.display()))
 }
 
 fn mint_bootstrap_token() -> String {
@@ -488,7 +495,7 @@ pub async fn join(
     if bootstrap_token.len() < 16 {
         return Err(anyhow!("bootstrap_token too short (need >= 16 chars)"));
     }
-    fs::create_dir_all(data_dir)?;
+    cluster_files::close(data_dir)?;
     let resolved_node_name = if node_name.is_empty() {
         hostname().unwrap_or_else(|| format!("cave-worker-{}", uuid::Uuid::new_v4().simple()))
     } else {
@@ -718,10 +725,10 @@ async fn request_kubelet_certificate(
         .ok_or_else(|| anyhow!("CSR response missing `ca` field"))?;
 
     let kubelet_dir = data_dir.join("kubelet");
-    fs::create_dir_all(&kubelet_dir)
+    private_file::make_folder(&kubelet_dir)
         .with_context(|| format!("create {}", kubelet_dir.display()))?;
     fs::write(kubelet_dir.join("tls.crt"), signed_pem)?;
-    fs::write(kubelet_dir.join("tls.key"), kubelet_kp.serialize_pem())?;
+    write_secret(&kubelet_dir.join("tls.key"), &kubelet_kp.serialize_pem())?;
     fs::write(kubelet_dir.join("ca.crt"), ca_pem)?;
     Ok(())
 }

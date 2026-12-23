@@ -24,6 +24,7 @@ use tower_http::trace::TraceLayer;
 use tracing::info;
 
 mod cluster;
+mod cluster_files;
 mod cluster_runtime;
 #[cfg(test)]
 mod cluster_tests;

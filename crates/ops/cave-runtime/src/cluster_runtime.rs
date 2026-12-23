@@ -36,6 +36,7 @@ use tokio::fs;
 use tracing::{info, warn};
 
 use crate::cluster::ClusterManifest;
+use crate::cluster_files;
 use crate::raft_core::RaftCore;
 use crate::raft_driver::{self, RaftHandle};
 use crate::raft_transport::{
@@ -81,6 +82,18 @@ impl ClusterRuntime {
                 .with_context(|| format!("read {}", manifest_path.display()))?;
             let manifest: ClusterManifest =
                 serde_json::from_str(&raw).context("parse cluster.json")?;
+
+            // Before anything secret is read or written.
+            let open = cluster_files::close(&dd)?;
+            if !open.is_empty() {
+                warn!(
+                    data_dir = %dd.display(),
+                    open = %open.join(", "),
+                    "these files of the cluster were open to other users of this computer and are \
+                     closed now; if somebody else could have read them, a new `cave-runtime \
+                     cluster init` is the clean way"
+                );
+            }
 
             let etcd_store = restore_etcd_store(&dd).await?;
             let apiserver_store = apiserver_persist::restore(&dd).await?;
@@ -515,7 +528,7 @@ pub async fn persist_etcd_snapshot(
 }
 
 async fn load_bootstrap_tokens(data_dir: &Path) -> Result<Vec<String>> {
-    let path = data_dir.join("bootstrap-tokens.json");
+    let path = data_dir.join(cluster_files::TOKENS);
     if !path.exists() {
         return Ok(Vec::new());
     }
