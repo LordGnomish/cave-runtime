@@ -386,7 +386,14 @@ impl Side {
             !self.going().await.is_empty()
         })
         .await;
-        self.going().await
+        // They are asked one after the other.
+        loop {
+            let some = self.going().await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if self.going().await == some {
+                return some;
+            }
+        }
     }
 
     /// The pods that are asked to go.
