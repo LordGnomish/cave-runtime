@@ -7,6 +7,7 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A token needs an `exp`, and one whose `nbf` has not come is refused.
 - The key for HS256 tokens is the value of `CAVE_MESH_JWT_SECRET`, which has
   at least 32 bytes: with a shorter one the server does not start, and the
   message names the variable. Without it the mesh accepts no token, and the

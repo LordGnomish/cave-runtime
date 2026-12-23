@@ -13,11 +13,21 @@ the runtime hits `v1.0`.
   the nodes in `cluster.json` with their addresses. In a cluster of one node the
   keys of a lease go when its time is over. Which commands work is in
   `crates/compute/cave-etcd/CLIENTS.md`.
+- The layers that clients push are in a folder of the server,
+  `cave-runtime-<id>`, in the folder for temporary files (`TMPDIR`), which needs
+  the room for them. The server removes its folder when it ends, and a start
+  removes those of servers that were killed.
+- `/api/erp/recruitment`, `/api/gateway/logs` and one robot account of a project
+  are for the administrator of the platform.
+- A request to `/s3` can be signed for the store instead of having a token: with
+  AWS signature version 4, or as a URL from `/s3/presign`. The store checks it.
 - A cluster has the last value of every key of its etcd after a restart, after a
   `kill -9` as well. Before, a restart could bring an older value of a key back,
-  or a key that was deleted. There is nothing to do for an update: the first
-  start goes through the whole log once, and the last values are there again.
-  More is in `docs/runbook/04-kubernetes-infrastructure.md`, section 4.13.
+  or a key that was deleted. The first start goes through the whole log once, and
+  the last values are there again. **Make a copy of the data folder before that
+  start:** where the log of the older version is not whole, older values can come
+  back. When that is so is in `docs/runbook/04-kubernetes-infrastructure.md`,
+  section 4.13.
   - The revisions and versions of the keys go on where they were. They began
     anew at every start, and they decided what was repeated from the log.
   - 2379 answers a change when it is on the disk, and with a 500 that says so if

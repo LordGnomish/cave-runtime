@@ -32,7 +32,7 @@
 //! registered claims do not have their shape, or that has an `aud`, is
 //! refused (`UnverifiedClaims`). `ES512` is not supported.
 
-use super::{GatewayPlugin, PluginCtx, PluginResult};
+use super::{GatewayPlugin, PluginCtx, PluginResult, consumer};
 use crate::models::{Consumer, JwtAlgorithm, JwtCredential};
 use crate::store::SharedStore;
 use async_trait::async_trait;
@@ -47,17 +47,6 @@ use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor}
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::fmt;
-
-/// What the service behind the gateway learns about the consumer. The gateway
-/// alone sets these.
-const CONSUMER_ID: &str = "x-consumer-id";
-const CONSUMER_CUSTOM_ID: &str = "x-consumer-custom-id";
-const CONSUMER_USERNAME: &str = "x-consumer-username";
-const CREDENTIAL_IDENTIFIER: &str = "x-credential-identifier";
-const ANONYMOUS_CONSUMER: &str = "x-anonymous-consumer";
-
-/// Set in [`PluginCtx::ctx`] while the consumer is the one of `anonymous`.
-const IS_ANONYMOUS: &str = "is_anonymous";
 
 pub struct JwtPlugin {
     store: SharedStore,
@@ -109,26 +98,14 @@ impl Settings {
     const LONGEST_EXPIRATION: f64 = 31_536_000.0;
 
     fn read(config: &Value) -> Result<Self, String> {
-        // A list would be taken for the fields in their order.
-        if !config.is_object() {
-            return Err("the settings are an object".into());
-        }
-        let settings = Self::deserialize(config).map_err(|e| e.to_string())?;
+        let settings: Self = consumer::read(config)?;
         if settings.key_claim_name.is_empty() {
             return Err("key_claim_name is empty".into());
         }
         if !(0.0..=Self::LONGEST_EXPIRATION).contains(&settings.maximum_expiration) {
             return Err("maximum_expiration is between 0 and 31536000".into());
         }
-        // It is written between quotes in a header.
-        let is_plain = |c: char| (c == ' ' || c.is_ascii_graphic()) && c != '"' && c != '\\';
-        if settings
-            .realm
-            .as_ref()
-            .is_some_and(|realm| !realm.chars().all(is_plain))
-        {
-            return Err("realm has a character that cannot be in the header".into());
-        }
+        consumer::check_realm(settings.realm.as_deref())?;
         Ok(settings)
     }
 }
@@ -358,45 +335,6 @@ impl JwtPlugin {
             consumer,
         })
     }
-
-    /// Makes `consumer` the one the request is from, for the plugins after
-    /// this one and for the service.
-    fn set_consumer(&self, ctx: &mut PluginCtx, consumer: &Consumer, credential: Option<&str>) {
-        remove_consumer_headers(ctx);
-        let mut set = |name: &str, value: Option<String>| {
-            if let Some(value) = value {
-                ctx.headers.insert(name.to_owned(), value);
-            }
-        };
-        set(CONSUMER_ID, Some(consumer.id.to_string()));
-        set(CONSUMER_CUSTOM_ID, consumer.custom_id.clone());
-        set(CONSUMER_USERNAME, consumer.username.clone());
-        set(CREDENTIAL_IDENTIFIER, credential.map(str::to_owned));
-        let anonymous = credential.is_none().then(|| "true".to_owned());
-        set(ANONYMOUS_CONSUMER, anonymous);
-        ctx.ctx.remove(IS_ANONYMOUS);
-        if credential.is_none() {
-            ctx.ctx.insert(IS_ANONYMOUS.to_owned(), Value::Bool(true));
-        }
-        ctx.consumer_id = Some(consumer.id);
-        ctx.consumer_username = consumer.username.clone();
-        let groups = self.store.groups_of_consumer(&consumer.id);
-        ctx.ctx.insert("consumer_groups".to_owned(), groups.into());
-    }
-}
-
-/// Takes away what the client says about the consumer, also where it is written
-/// with underscores: CGI and what follows it do not tell the two apart.
-fn remove_consumer_headers(ctx: &mut PluginCtx) {
-    let names = [
-        CONSUMER_ID,
-        CONSUMER_CUSTOM_ID,
-        CONSUMER_USERNAME,
-        CREDENTIAL_IDENTIFIER,
-        ANONYMOUS_CONSUMER,
-    ];
-    ctx.headers
-        .retain(|name, _| !names.contains(&name.replace('_', "-").as_str()));
 }
 
 fn unauthorized(refusal: &Refusal, realm: Option<&str>) -> Response {
@@ -424,9 +362,9 @@ impl GatewayPlugin for JwtPlugin {
 
     async fn access(&self, ctx: &mut PluginCtx, config: &Value) -> PluginResult {
         // By this plugin or by another one that has run before.
-        let authenticated = ctx.consumer_id.is_some() && !ctx.ctx.contains_key(IS_ANONYMOUS);
+        let authenticated = consumer::is_known(ctx);
         if !authenticated {
-            remove_consumer_headers(ctx);
+            consumer::remove_consumer_headers(ctx);
         }
         let settings = match Settings::read(config) {
             Ok(settings) => settings,
@@ -444,7 +382,7 @@ impl GatewayPlugin for JwtPlugin {
 
         let refusal = match self.check(ctx, &settings) {
             Ok(accepted) => {
-                self.set_consumer(ctx, &accepted.consumer, Some(&accepted.key));
+                consumer::set_consumer(&self.store, ctx, &accepted.consumer, Some(&accepted.key));
                 let algorithm = format!("{:?}", accepted.algorithm);
                 for (name, value) in [
                     ("jwt_token", accepted.token),
@@ -459,7 +397,7 @@ impl GatewayPlugin for JwtPlugin {
         };
         if let Some(name) = &settings.anonymous {
             if let Some(consumer) = self.store.get_consumer_by_id_or_name(name) {
-                self.set_consumer(ctx, &consumer, None);
+                consumer::set_consumer(&self.store, ctx, &consumer, None);
                 return PluginResult::Continue;
             }
             tracing::warn!(plugin = "jwt", "there is no consumer `{name}`");

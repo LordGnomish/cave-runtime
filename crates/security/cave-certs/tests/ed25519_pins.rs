@@ -118,7 +118,14 @@ fn composite_with(vector: &Vector, message: &[u8], classical: &[u8]) -> Vec<u8> 
 /// composite signature of `message`, with the public key of `vector`.
 fn verdict(vector: &Vector, message: &[u8], classical: &[u8]) -> Result<(), PqcError> {
     let composite = composite_with(vector, message, classical);
-    verify_dual(&composite, message, &public_key(vector), &PQC_SEED, KEY_ID)
+    let post_quantum = key_pair(vector).pqc_public_key();
+    verify_dual(
+        &composite,
+        message,
+        &public_key(vector),
+        &post_quantum,
+        KEY_ID,
+    )
 }
 
 #[test]
@@ -148,7 +155,13 @@ fn verify_dual_accepts_the_signatures_of_rfc_8032() {
         // And the composite signature as `dual_sign` returns it.
         let composite = key_pair(vector).dual_sign(&message);
         assert_eq!(
-            verify_dual(&composite, &message, &public_key(vector), &PQC_SEED, KEY_ID),
+            verify_dual(
+                &composite,
+                &message,
+                &public_key(vector),
+                &key_pair(vector).pqc_public_key(),
+                KEY_ID
+            ),
             Ok(())
         );
     }

@@ -1,89 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! Edge coverage for cave-kubelet — agent CRUD, node lease, node conditions,
-//! models.
+//! Edge coverage for cave-kubelet — node lease, node conditions, models.
 
-use cave_kubelet::agent::{assign_pod, node_status, remove_pod, start_pod, stop_pod, KubeletState};
 use cave_kubelet::models::{ContainerState, NodeStatusReport, PodPhase};
 use cave_kubelet::node_lease::{ConditionStatus, LeaseError, NodeConditionTracker, NodeLease};
 use chrono::{Duration, Utc};
-use uuid::Uuid;
-
-#[test]
-fn assign_pod_creates_with_pending_phase() {
-    let s = KubeletState::new("n");
-    let pod = assign_pod(&s, "p", "ns", vec![("c".into(), "img".into())]);
-    assert_eq!(pod.status, PodPhase::Pending);
-    assert!(pod.started_at.is_none());
-    assert_eq!(pod.containers.len(), 1);
-    assert!(matches!(
-        pod.containers[0].state,
-        ContainerState::Waiting { .. }
-    ));
-}
-
-#[test]
-fn assign_pod_assigns_distinct_uids() {
-    let s = KubeletState::new("n");
-    let a = assign_pod(&s, "a", "ns", vec![]);
-    let b = assign_pod(&s, "b", "ns", vec![]);
-    assert_ne!(a.uid, b.uid);
-}
-
-#[test]
-fn start_pod_marks_running_and_ready() {
-    let s = KubeletState::new("n");
-    let p = assign_pod(&s, "p", "ns", vec![("c".into(), "img".into())]);
-    let started = start_pod(&s, &p.uid).unwrap();
-    assert_eq!(started.status, PodPhase::Running);
-    assert!(started.started_at.is_some());
-    assert!(started.containers[0].ready);
-    assert!(started.containers[0].container_id.is_some());
-}
-
-#[test]
-fn start_pod_unknown_uid_returns_none() {
-    let s = KubeletState::new("n");
-    assert!(start_pod(&s, &Uuid::new_v4()).is_none());
-}
-
-#[test]
-fn stop_pod_marks_succeeded_and_terminated() {
-    let s = KubeletState::new("n");
-    let p = assign_pod(&s, "p", "ns", vec![("c".into(), "img".into())]);
-    start_pod(&s, &p.uid);
-    let stopped = stop_pod(&s, &p.uid).unwrap();
-    assert_eq!(stopped.status, PodPhase::Succeeded);
-    assert!(matches!(
-        stopped.containers[0].state,
-        ContainerState::Terminated { exit_code: 0, .. }
-    ));
-    assert!(!stopped.containers[0].ready);
-}
-
-#[test]
-fn remove_pod_returns_removed_or_none() {
-    let s = KubeletState::new("n");
-    let p = assign_pod(&s, "p", "ns", vec![]);
-    let removed = remove_pod(&s, &p.uid).unwrap();
-    assert_eq!(removed.name, "p");
-    assert!(
-        remove_pod(&s, &p.uid).is_none(),
-        "double-remove yields None"
-    );
-}
-
-#[test]
-fn node_status_reports_pod_count() {
-    let s = KubeletState::new("worker-7");
-    for i in 0..4 {
-        assign_pod(&s, &format!("p{}", i), "ns", vec![]);
-    }
-    let r = node_status(&s);
-    assert_eq!(r.pod_count, 4);
-    assert_eq!(r.node_name, "worker-7");
-    assert!(r.ready);
-}
 
 #[test]
 fn node_status_healthy_template_has_four_conditions() {

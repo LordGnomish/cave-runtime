@@ -20,19 +20,62 @@ const B64URL: base64::engine::general_purpose::GeneralPurpose =
 #[derive(serde::Serialize, serde::Deserialize)]
 struct JwtHeader {
     alg: String,
-    typ: String,
+    #[serde(default)]
+    typ: Option<String>,
     kid: String,
+    /// What has to be understood besides. Nothing is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    crit: Option<serde_json::Value>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct JwtClaims {
     sub: String,
-    aud: Vec<String>,
-    exp: i64,
-    iat: i64,
+    aud: Audience,
+    exp: Time,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nbf: Option<Time>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    iat: Option<Time>,
 }
 
-/// Issue a JWT-SVID, signed with ES256 and the current JWT key of `ca`.
+/// One text or a list of them (RFC 7519, section 4.1.3).
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Audience {
+    One(String),
+    Several(Vec<String>),
+}
+
+impl Audience {
+    fn into_list(self) -> Vec<String> {
+        match self {
+            Self::One(one) => vec![one],
+            Self::Several(list) => list,
+        }
+    }
+}
+
+/// Seconds since 1970, also with a fraction (RFC 7519, section 2).
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Time {
+    Whole(i64),
+    Fraction(f64),
+}
+
+impl Time {
+    /// The whole seconds up to it.
+    fn seconds(self) -> i64 {
+        match self {
+            Self::Whole(seconds) => seconds,
+            Self::Fraction(seconds) => seconds.floor() as i64,
+        }
+    }
+}
+
+/// Issue a JWT-SVID, signed with ES256 and the current JWT key of `ca`. It is
+/// good for no longer than the key.
 pub fn issue(ca: &ServerCa, entry: &RegistrationEntry, audience: Vec<String>) -> Result<JwtSvid> {
     if audience.is_empty() {
         return Err(IdentityError::JwtInvalid("audience required".into()));
@@ -45,17 +88,24 @@ pub fn issue(ca: &ServerCa, entry: &RegistrationEntry, audience: Vec<String>) ->
     } else {
         entry.jwt_svid_ttl_seconds
     };
-    let exp = now + Duration::seconds(ttl_s as i64);
+    let exp = (now + Duration::seconds(ttl_s as i64)).min(key.key.not_after);
+    if exp.timestamp() <= now.timestamp() {
+        return Err(IdentityError::SvidIssuanceFailed(
+            "the key for tokens has ended".into(),
+        ));
+    }
     let header = JwtHeader {
         alg: "ES256".into(),
-        typ: "JWT".into(),
+        typ: Some("JWT".into()),
         kid: key.key.key_id.clone(),
+        crit: None,
     };
     let claims = JwtClaims {
         sub: entry.spiffe_id.as_str().to_string(),
-        aud: audience.clone(),
-        exp: exp.timestamp(),
-        iat: now.timestamp(),
+        aud: Audience::Several(audience.clone()),
+        exp: Time::Whole(exp.timestamp()),
+        nbf: None,
+        iat: Some(Time::Whole(now.timestamp())),
     };
     let header_b64 = B64URL.encode(serde_json::to_string(&header)?);
     let claims_b64 = B64URL.encode(serde_json::to_string(&claims)?);
@@ -75,7 +125,13 @@ pub fn issue(ca: &ServerCa, entry: &RegistrationEntry, audience: Vec<String>) ->
     })
 }
 
-/// Verify a token against the bundle. Returns the decoded claims.
+/// Verify a token against the bundle, as the SPIFFE document about JWT-SVIDs
+/// says. Returns the decoded claims.
+///
+/// `typ` is `JWT` or `JOSE` if it is there, and there is no `crit`. The key is
+/// one of the bundle that is neither tainted nor has ended. `sub` is a SPIFFE ID
+/// of the trust domain of the bundle, `aud` has `audience` in it, `exp` is
+/// there and later than now, and `nbf` is not later than now if it is there.
 pub fn verify(token: &str, audience: &str, bundle: &Bundle) -> Result<JwtSvidClaims> {
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 {
@@ -99,16 +155,27 @@ pub fn verify(token: &str, audience: &str, bundle: &Bundle) -> Result<JwtSvidCla
             header.alg
         )));
     }
+    if header.typ.is_some_and(|typ| typ != "JWT" && typ != "JOSE") {
+        return Err(IdentityError::JwtInvalid("another typ than JWT".into()));
+    }
+    if header.crit.is_some() {
+        return Err(IdentityError::JwtInvalid("crit is not understood".into()));
+    }
     let claims: JwtClaims = serde_json::from_slice(&claims_json)
         .map_err(|e| IdentityError::JwtInvalid(format!("claims parse: {}", e)))?;
     let now = Utc::now().timestamp();
-    if claims.exp < now {
+    let exp = claims.exp.seconds();
+    if exp <= now {
         return Err(IdentityError::JwtInvalid("expired".into()));
     }
-    if !claims.aud.iter().any(|a| a == audience) {
+    if claims.nbf.is_some_and(|nbf| nbf.seconds() > now) {
+        return Err(IdentityError::JwtInvalid("not yet valid".into()));
+    }
+    let aud = claims.aud.into_list();
+    if !aud.iter().any(|a| a == audience) {
         return Err(IdentityError::JwtInvalid(format!(
             "audience mismatch: token={:?} want={}",
-            claims.aud, audience
+            aud, audience
         )));
     }
     let authority = bundle
@@ -122,17 +189,28 @@ pub fn verify(token: &str, audience: &str, bundle: &Bundle) -> Result<JwtSvidCla
             authority.key_id
         )));
     }
+    if authority.expires_at.is_some_and(|end| end <= Utc::now()) {
+        return Err(IdentityError::JwtInvalid(format!(
+            "kid {} has ended",
+            authority.key_id
+        )));
+    }
     let signing_input = format!("{}.{}", parts[0], parts[1]);
     if !keys::verify(&authority.public_key_der, signing_input.as_bytes(), &sig) {
         return Err(IdentityError::SvidVerificationFailed(
             "jwt signature".into(),
         ));
     }
+    if parse_spiffe_id(&claims.sub)?.trust_domain != bundle.trust_domain {
+        return Err(IdentityError::JwtInvalid(
+            "sub is of another trust domain".into(),
+        ));
+    }
     Ok(JwtSvidClaims {
         sub: claims.sub,
-        aud: claims.aud,
-        exp: claims.exp,
-        iat: claims.iat,
+        aud,
+        exp,
+        iat: claims.iat.map(Time::seconds),
     })
 }
 

@@ -240,7 +240,7 @@ async fn get_trace(
     };
 
     let engine = QueryEngine::new(state.store.clone());
-    match engine.get_trace(trace_id).await {
+    match engine.get_trace(&tenant_id, trace_id).await {
         Ok(trace) => {
             let jt = trace_to_jaeger(&trace);
             JaegerResponse::ok(vec![jt], 1, 1, 0).into_response()

@@ -1121,11 +1121,22 @@ A snapshot that cannot be read ends the start, and the message names the file.
 Put the one from a backup in its place, or move it away: the next start then
 takes every change from the log. Users and roles are in the snapshot alone.
 
-There is nothing to do for an update. Up to this version a restart could bring
-an older value of a key back, or a key that was deleted. The first start of the
-new version goes through the whole log once, in its order, and the last values
-are there again. The same happens if somebody has gone back to an older version
-in between. One from before etcd had users and roles does not keep those.
+**Before an update, stop the server and make a copy of the data folder.** Up to
+this version a restart could bring an older value of a key back, or a key that
+was deleted. The first start of the new version goes through the whole log once,
+in its order, and the last values are there again. The same happens if somebody
+has gone back to an older version in between. One from before etcd had users and
+roles does not keep those.
+
+The log of an older version is not always whole, and that start does not notice
+it yet. Older values can then come back, and the snapshot that had the newer ones
+is written over:
+
+- after the disk was full, or the power has failed, while that version wrote;
+- after its log had a line with `WAL subscriber lagged - events lost`.
+
+In both cases the copy has the newer values, in `etcd/snapshot.bin`. The older
+version shows them when it is started with the copy.
 
 ### A cluster from before the ports asked for a certificate
 

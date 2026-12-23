@@ -26,20 +26,20 @@ impl QueryEngine {
 
     // ── Trace retrieval ────────────────────────────────────────────────────
 
-    pub async fn get_trace(&self, trace_id: TraceId) -> Result<Trace> {
+    pub async fn get_trace(&self, tenant_id: &str, trace_id: TraceId) -> Result<Trace> {
         let store = self.store.read().await;
         let record = store
-            .get_trace(trace_id)
+            .get_trace(tenant_id, trace_id)
             .ok_or_else(|| TraceError::NotFound(crate::types::format_trace_id(trace_id)))?;
         record
             .to_trace()
             .ok_or_else(|| TraceError::StorageError("empty trace record".into()))
     }
 
-    pub async fn get_trace_spans(&self, trace_id: TraceId) -> Result<Vec<Span>> {
+    pub async fn get_trace_spans(&self, tenant_id: &str, trace_id: TraceId) -> Result<Vec<Span>> {
         let store = self.store.read().await;
         let record = store
-            .get_trace(trace_id)
+            .get_trace(tenant_id, trace_id)
             .ok_or_else(|| TraceError::NotFound(crate::types::format_trace_id(trace_id)))?;
         Ok(record.spans.clone())
     }
@@ -221,17 +221,25 @@ impl QueryEngine {
 
     pub async fn compare_traces(
         &self,
+        tenant_id: &str,
         trace_a: TraceId,
         trace_b: TraceId,
     ) -> Result<TraceComparisonResult> {
-        let (a, b) = tokio::try_join!(self.get_trace(trace_a), self.get_trace(trace_b),)?;
+        let (a, b) = tokio::try_join!(
+            self.get_trace(tenant_id, trace_a),
+            self.get_trace(tenant_id, trace_b),
+        )?;
         Ok(compare(&a, &b))
     }
 
     // ── Critical path ──────────────────────────────────────────────────────
 
-    pub async fn critical_path(&self, trace_id: TraceId) -> Result<CriticalPathResult> {
-        let spans = self.get_trace_spans(trace_id).await?;
+    pub async fn critical_path(
+        &self,
+        tenant_id: &str,
+        trace_id: TraceId,
+    ) -> Result<CriticalPathResult> {
+        let spans = self.get_trace_spans(tenant_id, trace_id).await?;
         let forest = crate::types::SpanNode::build_forest(&spans);
         let root = forest
             .into_iter()
@@ -443,7 +451,7 @@ mod tests {
     async fn get_trace_not_found() {
         let store = make_store();
         let engine = QueryEngine::new(store);
-        assert!(engine.get_trace(999).await.is_err());
+        assert!(engine.get_trace("default", 999).await.is_err());
     }
 
     #[tokio::test]
