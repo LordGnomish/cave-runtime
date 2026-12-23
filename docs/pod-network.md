@@ -60,6 +60,8 @@ network.detach(&container_id).await?;
   for example after `nft flush ruleset`. If somebody deleted the bridge itself,
   call `attach` again for each pod afterwards.
 - `warnings` says in plain sentences what an operator should know.
+- `NetState::connect(network)` of `cave-net` makes `GET /api/net/pods` list the
+  pods; until then it answers 503.
 - `remove` takes the bridge and the rules away when no pod is attached.
 
 ## What is on the node
