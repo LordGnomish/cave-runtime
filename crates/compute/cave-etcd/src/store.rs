@@ -4389,6 +4389,29 @@ mod tests {
         assert!(after > before, "keepalive must advance granted_at");
     }
 
+    /// The time of a lease is over, and before it is ended a client renews it:
+    /// what the client was told counts.
+    #[test]
+    fn a_lease_that_is_renewed_at_the_last_moment_stays() {
+        let store = KvStore::new();
+        let lease = store.lease_grant(&LeaseGrantRequest {
+            ttl: 1,
+            id: Some(7),
+        });
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::thread::scope(|scope| {
+            let writer = store.writer();
+            let end = scope.spawn(|| store.expire_leases());
+            // It has seen that the time is over, and waits for the writer.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let renew = LeaseKeepAliveRequest { id: lease.id };
+            assert_eq!(writer.store().lease_keepalive(&renew).unwrap().ttl, 1);
+            drop(writer);
+            end.join().unwrap();
+        });
+        assert!(store.leases.contains_key(&lease.id));
+    }
+
     #[test]
     fn test_lease_revoke_emits_event_per_attached_key() {
         // cite: etcd v3.6 server/lease/lessor.go expireExists → mvcc Delete

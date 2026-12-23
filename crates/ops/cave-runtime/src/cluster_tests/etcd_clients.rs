@@ -3,10 +3,14 @@
 //! A client of etcd at the port of etcd.
 
 use super::{Running, who::tls};
-use etcd_client::{Client, Compare, CompareOp, Error, PutOptions, Txn, TxnOp, WatchOptions};
+use etcd_client::{
+    Client, Compare, CompareOp, Error, EventType, PutOptions, Txn, TxnOp, WatchOptions,
+};
 use hyper_util::rt::TokioIo;
 use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::time::{Duration, timeout};
 use tokio_rustls::TlsConnector;
 use tonic::transport::Endpoint;
 use tower::ServiceExt;
@@ -78,4 +82,71 @@ async fn a_client_of_etcd_without_the_right_is_refused() {
         panic!("{refusal}");
     };
     assert_eq!(status.code() as i32, 7, "{status}");
+}
+
+/// Nobody renews it, as after the end of a client that had a lock.
+#[tokio::test]
+async fn the_keys_of_a_lease_go_when_its_time_is_over() {
+    let cluster = Running::new().await;
+    let mut etcd = client(&cluster, &cluster.certificate_of("admin")).await;
+    let mut watch = etcd.watch("lock", None).await.unwrap();
+    assert!(watch.message().await.unwrap().unwrap().created());
+    let renewed = etcd.lease_grant(2, None).await.unwrap().id();
+    let ended = etcd.lease_grant(2, None).await.unwrap().id();
+    for (key, lease) in [("kept", renewed), ("lock", ended)] {
+        let options = PutOptions::new().with_lease(lease);
+        etcd.put(key, "1", Some(options)).await.unwrap();
+    }
+    let put = watch.message().await.unwrap().unwrap();
+    assert_eq!(put.events()[0].event_type(), EventType::Put);
+
+    let (mut keeper, _answers) = etcd.lease_keep_alive(renewed).await.unwrap();
+    let renew = async {
+        loop {
+            keeper.keep_alive().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    };
+    let change = tokio::select! {
+        change = timeout(Duration::from_secs(20), watch.message()) => change,
+        () = renew => unreachable!(),
+    };
+    let change = change.expect("the key goes").unwrap().unwrap();
+    assert_eq!(change.events()[0].event_type(), EventType::Delete);
+    let left = etcd.leases().await.unwrap();
+    let left: Vec<_> = left.leases().iter().map(|lease| lease.id()).collect();
+    assert_eq!(left, [renewed]);
+    assert_eq!(etcd.get("kept", None).await.unwrap().count(), 1);
+}
+
+/// How many streams a port allows on one connection of HTTP/2.
+async fn streams_of(cluster: &Running, address: std::net::SocketAddr) -> u32 {
+    let ca = std::fs::read(cluster.folder.path().join("pki/ca.crt")).unwrap();
+    let config = tls(&ca, Some(&cluster.certificate_of("admin")));
+    let stream = TcpStream::connect(address).await.unwrap();
+    let connected = TlsConnector::from(config).connect(address.ip().into(), stream);
+    let mut stream = connected.await.unwrap();
+    let empty_settings = [0, 0, 0, 4, 0, 0, 0, 0, 0];
+    let start = [
+        b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".as_slice(),
+        &empty_settings,
+    ];
+    stream.write_all(&start.concat()).await.unwrap();
+    // The first frame of a server is its settings, of six bytes each.
+    let mut head = [0; 9];
+    stream.read_exact(&mut head).await.unwrap();
+    assert_eq!(head[3], 4, "{head:?}");
+    let mut settings = vec![0; usize::from(head[1]) << 8 | usize::from(head[2])];
+    stream.read_exact(&mut settings).await.unwrap();
+    let streams = settings.chunks(6).find(|setting| setting[..2] == [0, 3]);
+    let streams = streams.expect("the number of streams");
+    u32::from_be_bytes(streams[2..].try_into().unwrap())
+}
+
+/// Every watch of a client of etcd can be a stream of its own.
+#[tokio::test]
+async fn the_number_of_streams_is_that_of_etcd_at_its_port_alone() {
+    let cluster = Running::new().await;
+    assert_eq!(streams_of(&cluster, cluster.ports.etcd).await, u32::MAX);
+    assert_eq!(streams_of(&cluster, cluster.ports.apiserver).await, 200);
 }

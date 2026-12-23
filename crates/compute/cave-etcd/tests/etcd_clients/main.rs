@@ -5,6 +5,7 @@
 //! The answers were compared with those of etcd 3.6.10; where a number or a text
 //! is not obvious, it is one that etcd gave.
 
+mod calls;
 mod keys;
 mod leases;
 mod maintenance;
