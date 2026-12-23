@@ -1,17 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 // Source: goharbor/harbor@c80058d52f555c9bd4552ea14c9d3e73ba0e4b12 src/pkg/blob/manager.go + src/pkg/blob/storage.go
-//! Content-addressable in-memory registry storage.
+//! Content-addressable registry storage for the life of the process. The layers
+//! that clients push are in files, everything else is in memory.
 //!
 //! Production deployments would back this with S3/GCS/Azure Blob, but the
 //! interface is the same — only the Store impl changes.
 
-use crate::harbor::models::{Descriptor, ManifestEntry, UploadState};
+use crate::harbor::models::{Descriptor, ManifestEntry};
+use axum::body::Body;
 use bytes::Bytes;
 use chrono::Utc;
+use futures::{Stream, StreamExt};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use tokio::sync::RwLock;
+use std::io::SeekFrom;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tempfile::TempPath;
+use tokio::fs::File;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::sync::{Mutex, RwLock};
+use tokio_util::io::ReaderStream;
 use tracing::debug;
 use uuid::Uuid;
 
@@ -30,18 +40,114 @@ struct ManifestIndex {
     repos: HashSet<String>,
 }
 
-/// Thread-safe, content-addressable registry storage.
+/// The longest layer, in bytes: 10 GiB.
+pub const LARGEST_LAYER: u64 = 10 << 30;
+
+/// The content of a blob: what the server has fetched or made itself is in
+/// memory, and what a client has pushed in a file.
+#[derive(Clone)]
+enum Blob {
+    Memory(Bytes),
+    File(Arc<LayerFile>),
+}
+
+/// A file that is deleted with the last reference to it.
+struct LayerFile {
+    path: TempPath,
+    length: u64,
+}
+
+/// A layer that is coming in.
+struct Upload {
+    repository: String,
+    file: File,
+    path: TempPath,
+    /// Of what is in the file.
+    hash: Sha256,
+    length: u64,
+}
+
+/// Why a part of a layer is not taken. The upload is as it was before it.
+#[derive(Debug, thiserror::Error)]
+pub enum UploadError {
+    #[error("upload session not found")]
+    Unknown,
+    #[error("the layer is longer than {0} bytes")]
+    TooLong(u64),
+    #[error("the body broke off")]
+    BrokenOff,
+    #[error("digest mismatch")]
+    Digest,
+    #[error("the layer cannot be stored: {0}")]
+    Storage(#[from] std::io::Error),
+}
+
+impl Upload {
+    /// Writes `body` to the end of the file.
+    async fn append<E>(
+        &mut self,
+        mut body: impl Stream<Item = Result<Bytes, E>> + Unpin,
+        longest: u64,
+    ) -> Result<(), UploadError> {
+        while let Some(piece) = body.next().await {
+            let piece = piece.map_err(|_| UploadError::BrokenOff)?;
+            self.length += piece.len() as u64;
+            if self.length > longest {
+                return Err(UploadError::TooLong(longest));
+            }
+            self.hash.update(&piece);
+            self.file.write_all(&piece).await?;
+        }
+        Ok(self.file.flush().await?)
+    }
+
+    /// The same, or nothing of it.
+    async fn append_all<E>(
+        &mut self,
+        body: impl Stream<Item = Result<Bytes, E>> + Unpin,
+        longest: u64,
+    ) -> Result<(), UploadError> {
+        let (hash, length) = (self.hash.clone(), self.length);
+        let result = self.append(body, longest).await;
+        if result.is_err() {
+            (self.hash, self.length) = (hash, length);
+            // What is still on its way to the file has to arrive first.
+            let _ = self.file.flush().await;
+            self.file.set_len(length).await?;
+            self.file.seek(SeekFrom::Start(length)).await?;
+        }
+        result
+    }
+}
+
+/// Thread-safe, content-addressable registry storage. It is there as long as
+/// the process.
 pub struct RegistryStorage {
-    blobs: RwLock<HashMap<String, Bytes>>,
+    /// For the files of the layers.
+    folder: PathBuf,
+    longest: u64,
+    blobs: RwLock<HashMap<String, Blob>>,
     blob_refs: RwLock<HashMap<String, HashSet<String>>>,
     manifests: RwLock<ManifestIndex>,
-    uploads: RwLock<HashMap<String, UploadState>>,
+    /// `None` in an upload that has ended.
+    uploads: RwLock<HashMap<String, Arc<Mutex<Option<Upload>>>>>,
     aliases: RwLock<HashMap<String, String>>,
 }
 
+/// Layers of up to 10 GiB, in the folder for temporary files (`TMPDIR`).
 impl Default for RegistryStorage {
     fn default() -> Self {
+        Self::new(std::env::temp_dir(), LARGEST_LAYER)
+    }
+}
+
+impl RegistryStorage {
+    /// An empty storage that has its files in `folder` and takes no layer that
+    /// is longer than `longest` bytes.
+    pub fn new(folder: PathBuf, longest: u64) -> Self {
         Self {
+            folder,
+            longest,
             blobs: RwLock::new(HashMap::new()),
             blob_refs: RwLock::new(HashMap::new()),
             manifests: RwLock::new(ManifestIndex::default()),
@@ -54,7 +160,7 @@ impl Default for RegistryStorage {
 impl RegistryStorage {
     pub async fn get_blob_by_alias(&self, alias: &str) -> Option<Bytes> {
         let digest = self.aliases.read().await.get(alias).cloned()?;
-        self.blobs.read().await.get(&digest).cloned()
+        self.get_blob(&digest).await
     }
 
     pub async fn put_blob_with_alias(&self, alias: String, data: Bytes) {
@@ -63,7 +169,7 @@ impl RegistryStorage {
             .write()
             .await
             .entry(digest.clone())
-            .or_insert(data);
+            .or_insert(Blob::Memory(data));
         self.aliases.write().await.insert(alias, digest);
     }
 }
@@ -97,14 +203,44 @@ impl RegistryStorage {
         self.blobs.read().await.contains_key(digest)
     }
 
-    pub async fn get_blob(&self, digest: &str) -> Option<Bytes> {
+    async fn blob(&self, digest: &str) -> Option<Blob> {
         self.blobs.read().await.get(digest).cloned()
     }
 
+    /// The whole content of a blob, for one that is known to be short.
+    pub async fn get_blob(&self, digest: &str) -> Option<Bytes> {
+        match self.blob(digest).await? {
+            Blob::Memory(data) => Some(data),
+            Blob::File(file) => tokio::fs::read(&file.path).await.ok().map(Bytes::from),
+        }
+    }
+
+    pub async fn blob_length(&self, digest: &str) -> Option<u64> {
+        Some(match self.blob(digest).await? {
+            Blob::Memory(data) => data.len() as u64,
+            Blob::File(file) => file.length,
+        })
+    }
+
+    /// The content of a blob, read while it is sent.
+    pub async fn blob_body(&self, digest: &str) -> Option<Body> {
+        match self.blob(digest).await? {
+            Blob::Memory(data) => Some(Body::from(data)),
+            Blob::File(file) => {
+                let file = File::open(&file.path).await.ok()?;
+                Some(Body::from_stream(ReaderStream::new(file)))
+            }
+        }
+    }
+
     pub async fn store_blob(&self, digest: String, data: Bytes, repo: &str) {
+        self.keep(digest, Blob::Memory(data), repo).await;
+    }
+
+    async fn keep(&self, digest: String, blob: Blob, repo: &str) {
         {
             let mut blobs = self.blobs.write().await;
-            blobs.insert(digest.clone(), data);
+            blobs.entry(digest.clone()).or_insert(blob);
         }
         {
             let mut refs = self.blob_refs.write().await;
@@ -147,58 +283,77 @@ impl RegistryStorage {
 
     // ── Upload sessions ───────────────────────────────────────────────────────
 
-    pub async fn start_upload(&self, repo: &str) -> String {
+    pub async fn start_upload(&self, repo: &str) -> std::io::Result<String> {
+        let file = tempfile::Builder::new()
+            .prefix("cave-layer-")
+            .tempfile_in(&self.folder)?;
+        let (file, path) = file.into_parts();
+        let upload = Upload {
+            repository: repo.to_string(),
+            file: File::from_std(file),
+            path,
+            hash: Sha256::new(),
+            length: 0,
+        };
         let uuid = Uuid::new_v4().to_string();
-        let session = UploadState::new(uuid.clone(), repo.to_string());
-        self.uploads.write().await.insert(uuid.clone(), session);
+        let upload = Arc::new(Mutex::new(Some(upload)));
+        self.uploads.write().await.insert(uuid.clone(), upload);
         debug!(uuid = %uuid, repo = %repo, "upload started");
-        uuid
+        Ok(uuid)
     }
 
-    /// Append bytes to an in-progress upload. Returns new total offset or None
-    /// if the session doesn't exist.
-    pub async fn patch_upload(&self, uuid: &str, data: Bytes) -> Option<usize> {
-        let mut uploads = self.uploads.write().await;
-        let session = uploads.get_mut(uuid)?;
-        session.data.extend_from_slice(&data);
-        let offset = session.data.len();
-        debug!(uuid = %uuid, offset = offset, "upload chunk appended");
-        Some(offset)
+    async fn upload(&self, uuid: &str) -> Result<Arc<Mutex<Option<Upload>>>, UploadError> {
+        let uploads = self.uploads.read().await;
+        uploads.get(uuid).cloned().ok_or(UploadError::Unknown)
     }
 
-    /// Finalise an upload: verify digest, store blob, drop session.
-    /// Returns (digest, repo) on success.
-    pub async fn complete_upload(
+    /// Adds what comes in to an upload. Returns the length of all there is.
+    pub async fn append_upload<E>(
         &self,
         uuid: &str,
-        final_chunk: Bytes,
+        body: impl Stream<Item = Result<Bytes, E>> + Unpin,
+    ) -> Result<u64, UploadError> {
+        let upload = self.upload(uuid).await?;
+        let mut upload = upload.lock().await;
+        let upload = upload.as_mut().ok_or(UploadError::Unknown)?;
+        upload.append_all(body, self.longest).await?;
+        debug!(uuid = %uuid, length = upload.length, "upload chunk appended");
+        Ok(upload.length)
+    }
+
+    /// Ends an upload: compares the digest and keeps the file as a blob. The
+    /// upload stays if the digest is another one. Returns the digest.
+    pub async fn finish_upload(
+        &self,
+        uuid: &str,
         expected_digest: &str,
-    ) -> Result<(String, String), &'static str> {
-        let mut uploads = self.uploads.write().await;
-        let mut session = uploads.remove(uuid).ok_or("upload session not found")?;
-        session.data.extend_from_slice(&final_chunk);
-
-        if !verify_digest(&session.data, expected_digest) {
-            // Restore session so the client can retry
-            uploads.insert(uuid.to_string(), session);
-            return Err("digest mismatch");
+    ) -> Result<String, UploadError> {
+        let slot = self.upload(uuid).await?;
+        let mut slot = slot.lock().await;
+        let hash = slot.as_ref().ok_or(UploadError::Unknown)?.hash.clone();
+        let hash = hex::encode(hash.finalize());
+        let expected = expected_digest.strip_prefix("sha256:");
+        if hash != expected.unwrap_or(expected_digest) {
+            return Err(UploadError::Digest);
         }
-
-        let digest = compute_digest(&session.data);
-        let repo = session.repository.clone();
-        drop(uploads);
-
-        let bytes = Bytes::from(session.data);
-        self.store_blob(digest.clone(), bytes, &repo).await;
-        Ok((digest, repo))
+        let upload = slot.take().ok_or(UploadError::Unknown)?;
+        self.uploads.write().await.remove(uuid);
+        let digest = format!("sha256:{hash}");
+        let file = LayerFile {
+            path: upload.path,
+            length: upload.length,
+        };
+        self.keep(
+            digest.clone(),
+            Blob::File(Arc::new(file)),
+            &upload.repository,
+        )
+        .await;
+        Ok(digest)
     }
 
     pub async fn cancel_upload(&self, uuid: &str) -> bool {
         self.uploads.write().await.remove(uuid).is_some()
-    }
-
-    pub async fn upload_offset(&self, uuid: &str) -> Option<usize> {
-        self.uploads.read().await.get(uuid).map(|s| s.offset())
     }
 
     // ── Manifests ─────────────────────────────────────────────────────────────
@@ -374,6 +529,11 @@ use serde::Serialize;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::stream;
+
+    fn piece(data: &'static [u8]) -> impl Stream<Item = Result<Bytes, ()>> + Unpin {
+        stream::iter([Ok(Bytes::from_static(data))])
+    }
 
     #[tokio::test]
     async fn store_and_retrieve_blob() {
@@ -388,11 +548,11 @@ mod tests {
     #[tokio::test]
     async fn upload_session_lifecycle() {
         let s = RegistryStorage::default();
-        let uuid = s.start_upload("myrepo").await;
-        let offset = s.patch_upload(&uuid, Bytes::from_static(b"chunk1")).await;
-        assert_eq!(offset, Some(6));
+        let uuid = s.start_upload("myrepo").await.unwrap();
+        let offset = s.append_upload(&uuid, piece(b"chunk1")).await;
+        assert_eq!(offset.unwrap(), 6);
         let digest = compute_digest(b"chunk1");
-        let result = s.complete_upload(&uuid, Bytes::new(), &digest).await;
+        let result = s.finish_upload(&uuid, &digest).await;
         assert!(result.is_ok());
         assert!(s.has_blob(&digest).await);
     }
@@ -400,13 +560,11 @@ mod tests {
     #[tokio::test]
     async fn upload_digest_mismatch() {
         let s = RegistryStorage::default();
-        let uuid = s.start_upload("myrepo").await;
-        s.patch_upload(&uuid, Bytes::from_static(b"real data"))
-            .await;
+        let uuid = s.start_upload("myrepo").await.unwrap();
+        s.append_upload(&uuid, piece(b"real data")).await.unwrap();
         let result = s
-            .complete_upload(
+            .finish_upload(
                 &uuid,
-                Bytes::new(),
                 "sha256:0000000000000000000000000000000000000000000000000000000000000000",
             )
             .await;
