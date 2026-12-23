@@ -3,8 +3,9 @@
 use anyhow::{Context, Result};
 use clap::ValueEnum;
 use colored::Colorize;
-use reqwest::{Client, Method, StatusCode};
+use reqwest::{Client, Method, StatusCode, header};
 use serde_json::Value;
+use std::fmt;
 use std::time::Duration;
 
 #[derive(ValueEnum, Clone, Debug)]
@@ -16,6 +17,36 @@ pub enum Format {
     /// YAML
     Yaml,
 }
+
+/// The server to ask when neither `--server` nor `CAVE_SERVER` names one: this
+/// machine, on the port `cave-runtime` listens on without `--port`.
+pub fn default_server() -> String {
+    let port = cave_core::config::ServerConfig::default().port;
+    format!("http://localhost:{port}")
+}
+
+/// An answer of the server that is not 2xx.
+#[derive(Debug)]
+pub struct HttpError {
+    pub status: StatusCode,
+    /// What the server says about it, or else the path it was asked for.
+    pub message: String,
+}
+
+impl fmt::Display for HttpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "HTTP {}: {}", self.status, self.message)?;
+        if matches!(
+            self.status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ) {
+            write!(f, " — set CAVE_TOKEN or --token")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for HttpError {}
 
 /// Max number of follow-the-leader retries on `503 + Location`.
 /// Matches the production sweep-011 `Backoff::Exponential` shape
@@ -74,34 +105,27 @@ impl ApiClient {
         }
     }
 
-    async fn finish(&self, resp: reqwest::Response) -> Result<()> {
+    /// The body of an answer that is 2xx. Any other is an [`HttpError`].
+    async fn accepted(resp: reqwest::Response) -> Result<String> {
         let status = resp.status();
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            match status {
-                StatusCode::NOT_FOUND => {
-                    eprintln!("{} Endpoint not yet available (404)", "✗".red().bold());
-                }
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                    eprintln!(
-                        "{} {} — set CAVE_TOKEN or --token",
-                        "✗".red().bold(),
-                        status.as_u16()
-                    );
-                }
-                _ => {
-                    eprintln!(
-                        "{} HTTP {}: {}",
-                        "✗".red().bold(),
-                        status.as_u16(),
-                        body.trim()
-                    );
-                }
-            }
-            return Ok(());
+        if status.is_success() {
+            return resp.text().await.context("Failed to read response body");
         }
+        let path = resp.url().path().to_owned();
+        // The page the server has for a path it does not know is for browsers.
+        let is_page = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|kind| kind.as_bytes().starts_with(b"text/html"));
+        let message = match resp.text().await.unwrap_or_default().trim() {
+            reason if !reason.is_empty() && !is_page => reason.to_owned(),
+            _ => path,
+        };
+        Err(HttpError { status, message }.into())
+    }
 
-        let body = resp.text().await.context("Failed to read response body")?;
+    async fn finish(&self, resp: reqwest::Response) -> Result<()> {
+        let body = Self::accepted(resp).await?;
         if body.is_empty() {
             println!("{} Done", "✓".green().bold());
             return Ok(());
@@ -128,6 +152,22 @@ impl ApiClient {
             .send_with_leader_redirect(Method::POST, path, Some(body), None::<Vec<u8>>)
             .await?;
         self.finish(resp).await
+    }
+
+    /// Posts `body` and returns the answer instead of printing it.
+    pub async fn ask(&self, path: &str, body: Value) -> Result<Value> {
+        let resp = self
+            .send_with_leader_redirect(Method::POST, path, Some(body), None::<Vec<u8>>)
+            .await?;
+        serde_json::from_str(&Self::accepted(resp).await?).context("The answer is not JSON")
+    }
+
+    /// Prints an answer, or `table` where the output is a table.
+    pub fn show(&self, answer: &Value, table: &Value) {
+        match self.format {
+            Format::Table => self.print(table),
+            Format::Json | Format::Yaml => self.print(answer),
+        }
     }
 
     pub async fn delete(&self, path: &str) -> Result<()> {
@@ -420,11 +460,9 @@ mod tests {
             .await;
 
         let c = ApiClient::new(server.base_url(), None, Format::Json);
-        // post() consumes the 503 and prints — but we want to assert
-        // the request count, not the print output. The mock counts
-        // each hit.
         let body = serde_json::json!({});
-        c.post("/p", body).await.unwrap();
+        let refused = c.post("/p", body).await.unwrap_err();
+        assert!(refused.to_string().contains("503"), "{refused}");
         // 1 initial + 3 retries = 4 hits.
         let hits = mock.calls_async().await;
         assert_eq!(hits, 4, "should attempt 1 + 3 retries on persistent 503");
@@ -440,7 +478,8 @@ mod tests {
             })
             .await;
         let c = ApiClient::new(server.base_url(), None, Format::Json);
-        c.post("/p", serde_json::json!({})).await.unwrap();
+        let refused = c.post("/p", serde_json::json!({})).await.unwrap_err();
+        assert!(refused.to_string().contains("500"), "{refused}");
         // No retry on 500.
         assert_eq!(mock.calls_async().await, 1);
     }
@@ -455,7 +494,8 @@ mod tests {
             })
             .await;
         let c = ApiClient::new(server.base_url(), None, Format::Json);
-        c.post("/p", serde_json::json!({})).await.unwrap();
+        let refused = c.post("/p", serde_json::json!({})).await.unwrap_err();
+        assert!(refused.to_string().contains("503"), "{refused}");
         // Without a Location header there's nowhere to retry to.
         assert_eq!(mock.calls_async().await, 1);
     }

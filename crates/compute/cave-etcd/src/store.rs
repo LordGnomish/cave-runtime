@@ -46,6 +46,13 @@ const BCRYPT_COST: u32 = 4;
 #[cfg(not(test))]
 const BCRYPT_COST: u32 = 12;
 
+/// Whether `key` is in the range from `start` to `end`, which is not in it.
+/// An end of `\0` is none: the range goes on to the last key there is
+/// (`RangeRequest.range_end` in etcd's rpc.proto).
+fn in_range(key: &[u8], start: &[u8], end: &[u8]) -> bool {
+    key >= start && (end == b"\0" || key < end)
+}
+
 /// MVCC key-value store.
 pub struct KvStore {
     /// Current live key-value pairs.
@@ -223,7 +230,7 @@ impl KvStore {
     /// Whether a key falls within a watch's key/range_end pattern.
     pub fn key_matches_watch(key: &[u8], config: &WatchConfig) -> bool {
         if let Some(ref range_end) = config.range_end {
-            key >= config.key.as_slice() && key < range_end.as_slice()
+            in_range(key, &config.key, range_end)
         } else {
             key == config.key.as_slice()
         }
@@ -372,7 +379,7 @@ impl KvStore {
             let end_bytes = range_end.as_bytes().to_vec();
             for entry in self.current.iter() {
                 let k = entry.key();
-                if *k >= key_bytes && *k < end_bytes {
+                if in_range(k, &key_bytes, &end_bytes) {
                     kvs.push(entry.value().clone());
                 }
             }
@@ -426,7 +433,7 @@ impl KvStore {
             let end_bytes = range_end.as_bytes().to_vec();
             for entry in self.key_index.iter() {
                 let k = entry.key();
-                if *k >= key_bytes && *k < end_bytes {
+                if in_range(k, &key_bytes, &end_bytes) {
                     if let Some(kv) = self.get_at_revision(k, target_rev) {
                         kvs.push(kv);
                     }
@@ -485,7 +492,7 @@ impl KvStore {
             let keys_to_delete: Vec<Vec<u8>> = self
                 .current
                 .iter()
-                .filter(|e| *e.key() >= key_bytes && *e.key() < end_bytes)
+                .filter(|e| in_range(e.key(), &key_bytes, &end_bytes))
                 .map(|e| e.key().clone())
                 .collect();
 

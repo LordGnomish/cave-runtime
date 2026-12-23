@@ -160,7 +160,7 @@ fn decode_put_request(mut req: PutRequest) -> PutRequest {
 fn decode_range_request(mut req: RangeRequest) -> RangeRequest {
     req.key = String::from_utf8_lossy(&b64::decode(&req.key)).to_string();
     if let Some(ref end) = req.range_end {
-        req.range_end = Some(String::from_utf8_lossy(&b64::decode(end)).to_string());
+        req.range_end = Some(range_end_as_text(b64::decode(end)));
     }
     req
 }
@@ -169,9 +169,61 @@ fn decode_range_request(mut req: RangeRequest) -> RangeRequest {
 fn decode_delete_request(mut req: DeleteRangeRequest) -> DeleteRangeRequest {
     req.key = String::from_utf8_lossy(&b64::decode(&req.key)).to_string();
     if let Some(ref end) = req.range_end {
-        req.range_end = Some(String::from_utf8_lossy(&b64::decode(end)).to_string());
+        req.range_end = Some(range_end_as_text(b64::decode(end)));
     }
     req
+}
+
+/// Decode base64 key in WatchCreateRequest.
+fn decode_watch_request(mut req: WatchCreateRequest) -> WatchCreateRequest {
+    req.key = String::from_utf8_lossy(&b64::decode(&req.key)).to_string();
+    if let Some(ref end) = req.range_end {
+        req.range_end = Some(range_end_as_text(b64::decode(end)));
+    }
+    req
+}
+
+/// The end of a range, as text.
+///
+/// Keys are text in this store, and the end of a range need not be: the end of
+/// the prefix `п` (`d0 bf`) is `d0 c0`. The first text that sorts after those
+/// bytes ends the same range, because UTF-8 sorts the way its characters do.
+/// Where no text does, the range has no end, which is written `\0`.
+fn range_end_as_text(end: Vec<u8>) -> String {
+    let error = match String::from_utf8(end) {
+        Ok(text) => return text,
+        Err(error) => error,
+    };
+    let (text, rest) = error.as_bytes().split_at(error.utf8_error().valid_up_to());
+    let mut text = String::from_utf8_lossy(text).into_owned();
+    let mut next = first_char_after(rest);
+    loop {
+        if let Some(next) = next {
+            text.push(next);
+            return text;
+        }
+        // Nothing with this beginning sorts after `end`; a later beginning does.
+        match text.pop() {
+            Some(last) => next = (last..=char::MAX).nth(1),
+            None => return "\0".to_string(),
+        }
+    }
+}
+
+/// The first character whose UTF-8 sorts after `bytes`.
+fn first_char_after(bytes: &[u8]) -> Option<char> {
+    // The nth character: the numbers of the surrogates are none.
+    let nth = |n: u32| char::from_u32(if n < 0xd800 { n } else { n + 0x800 });
+    let (mut low, mut high) = (0, char::MAX as u32 + 1 - 0x800);
+    while low < high {
+        let middle = (low + high) / 2;
+        if nth(middle).is_some_and(|c| c.encode_utf8(&mut [0; 4]).as_bytes() > bytes) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    nth(low)
 }
 
 /// Encode KeyValue fields to base64 for response.
@@ -190,13 +242,13 @@ fn decode_request_op(op: &mut RequestOp) {
         RequestOp::Range(ref mut req) => {
             req.key = String::from_utf8_lossy(&b64::decode(&req.key)).to_string();
             if let Some(ref end) = req.range_end {
-                req.range_end = Some(String::from_utf8_lossy(&b64::decode(end)).to_string());
+                req.range_end = Some(range_end_as_text(b64::decode(end)));
             }
         }
         RequestOp::DeleteRange(ref mut req) => {
             req.key = String::from_utf8_lossy(&b64::decode(&req.key)).to_string();
             if let Some(ref end) = req.range_end {
-                req.range_end = Some(String::from_utf8_lossy(&b64::decode(end)).to_string());
+                req.range_end = Some(range_end_as_text(b64::decode(end)));
             }
         }
     }
@@ -243,14 +295,31 @@ async fn kv_range(
         })
 }
 
+/// A put, with the two flags of etcd that this server does not have.
+#[derive(serde::Deserialize)]
+struct PutBody {
+    #[serde(flatten)]
+    request: PutRequest,
+    #[serde(default, alias = "ignoreValue")]
+    ignore_value: bool,
+    #[serde(default, alias = "ignoreLease")]
+    ignore_lease: bool,
+}
+
 async fn kv_put(
     State(store): State<Arc<KvStore>>,
     bridge: Option<Extension<SharedRaftBridge>>,
     headers: HeaderMap,
-    Json(req): Json<PutRequest>,
+    Json(body): Json<PutBody>,
 ) -> Response {
+    // They ask to keep the value or the lease the key has, and leave that field
+    // out. To ignore them would be to drop what they ask to keep.
+    if body.ignore_value || body.ignore_lease {
+        let message = "ignore_value and ignore_lease are not supported";
+        return (StatusCode::BAD_REQUEST, message).into_response();
+    }
     let token = extract_token(&headers);
-    let req = decode_put_request(req);
+    let req = decode_put_request(body.request);
     if let Err(e) = store.check_auth_token(token.as_deref(), req.key.as_bytes(), PermType::Write) {
         return (StatusCode::UNAUTHORIZED, e.to_string()).into_response();
     }
@@ -409,7 +478,7 @@ async fn watch_create(
     State(store): State<Arc<KvStore>>,
     Json(req): Json<WatchCreateRequest>,
 ) -> Json<WatchResponse> {
-    Json(store.watch_create(&req))
+    Json(store.watch_create(&decode_watch_request(req)))
 }
 
 #[derive(serde::Deserialize, Default)]

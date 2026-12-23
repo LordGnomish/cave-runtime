@@ -7,6 +7,10 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A namespaced resource can be listed for all namespaces, under the path
+  without `namespaces/<name>` that Kubernetes has for it: `GET /api/v1/pods`,
+  `GET /apis/apps/v1/deployments` and so on for the 20 of them. These paths
+  were answered with 404.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 - The store is safe for several writers. Every create, update, status write

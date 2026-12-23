@@ -493,7 +493,10 @@ async fn main() -> anyhow::Result<()> {
     };
     let _ = cluster_handles; // handles run for the lifetime of the process
 
-    let port = cli.port.unwrap_or(8080);
+    // `cavectl` asks this port when it is not told another.
+    let port = cli
+        .port
+        .unwrap_or_else(|| cave_core::config::ServerConfig::default().port);
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     info!(port = port, "CAVE Runtime listening");
     // `into_make_service_with_connect_info::<SocketAddr>()` is required by
