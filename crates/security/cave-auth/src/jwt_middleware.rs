@@ -22,6 +22,9 @@ pub struct JwtClaims {
     pub email: String,
     #[serde(default)]
     pub roles: Vec<String>,
+    /// The tenant the roles that begin with `tenant` are for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
     pub exp: usize,
 }
 
@@ -73,6 +76,44 @@ fn extract_session_cookie(req: &Request) -> Option<String> {
     None
 }
 
+/// What `token` says, if the server has signed it and it has not ended.
+pub fn read_token(secret: &str, token: &str) -> Result<JwtClaims, String> {
+    let key = DecodingKey::from_secret(secret.as_bytes());
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.validate_exp = true;
+    // Don't require specific claims beyond what we decode
+    validation.required_spec_claims.clear();
+    decode::<JwtClaims>(token, &key, &validation)
+        .map(|token| token.claims)
+        .map_err(|e| e.to_string())
+}
+
+/// The token of a request: `Authorization: Bearer`, the password of
+/// `Authorization: Basic` for programs that know nothing else, or the cookie
+/// of the portal. The name that goes with a password does not count.
+pub fn token_of(req: &Request) -> Option<String> {
+    let token = extract_bearer_token(req).or_else(|| extract_password(req));
+    token.or_else(|| extract_session_cookie(req))
+}
+
+fn extract_password(req: &Request) -> Option<String> {
+    let value = req.headers().get(header::AUTHORIZATION)?.to_str().ok()?;
+    basic_password(value).map(|(_, password)| password)
+}
+
+/// The name and the password in the value of `Authorization` (RFC 7617).
+pub fn basic_password(value: &str) -> Option<(String, String)> {
+    use base64::Engine;
+    let (scheme, text) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    let text = base64::engine::general_purpose::STANDARD.decode(text.trim());
+    let text = String::from_utf8(text.ok()?).ok()?;
+    let (name, password) = text.split_once(':')?;
+    Some((name.to_owned(), password.to_owned()))
+}
+
 /// Create an auth middleware closure that captures the given AuthState.
 /// Use with `axum::middleware::from_fn(make_auth_middleware(state))`.
 pub fn make_auth_middleware(
@@ -105,12 +146,8 @@ pub async fn auth_middleware_inner(
         // means no claims, which is the dev `?tenant_id=...`
         // shortcut path.
         if let Some(token) = extract_bearer_token(&req).or_else(|| extract_session_cookie(&req)) {
-            let key = DecodingKey::from_secret(state.jwt_secret.as_bytes());
-            let mut v = Validation::new(Algorithm::HS256);
-            v.validate_exp = true;
-            v.required_spec_claims.clear();
-            if let Ok(t) = decode::<JwtClaims>(&token, &key, &v) {
-                req.extensions_mut().insert(t.claims);
+            if let Ok(claims) = read_token(&state.jwt_secret, &token) {
+                req.extensions_mut().insert(claims);
             }
         }
         return next.run(req).await;
@@ -140,15 +177,8 @@ pub async fn auth_middleware_inner(
         }
     };
 
-    let key = DecodingKey::from_secret(state.jwt_secret.as_bytes());
-    let mut validation = Validation::new(Algorithm::HS256);
-    validation.validate_exp = true;
-    // Don't require specific claims beyond what we decode
-    validation.required_spec_claims.clear();
-
-    match decode::<JwtClaims>(&token, &key, &validation) {
-        Ok(token_data) => {
-            let claims = token_data.claims;
+    match read_token(&state.jwt_secret, &token) {
+        Ok(claims) => {
             debug!(sub = %claims.sub, email = %claims.email, roles = ?claims.roles, "Token validated");
             req.extensions_mut().insert(claims);
             next.run(req).await
@@ -242,6 +272,7 @@ mod tests {
             sub: "user1".into(),
             email: "user@test.com".into(),
             roles: vec!["admin".into(), "dev".into()],
+            tenant_id: None,
             exp: (chrono::Utc::now().timestamp() + 3600) as usize,
         };
         let token = encode(
@@ -267,6 +298,7 @@ mod tests {
             sub: "user1".into(),
             email: "u@t.com".into(),
             roles: vec![],
+            tenant_id: None,
             exp: 1000, // way in the past
         };
         let token = encode(
@@ -290,6 +322,7 @@ mod tests {
             sub: "u".into(),
             email: "e".into(),
             roles: vec![],
+            tenant_id: None,
             exp: (chrono::Utc::now().timestamp() + 3600) as usize,
         };
         let token = encode(
@@ -329,11 +362,24 @@ mod tests {
     }
 
     #[test]
+    fn the_password_of_a_program_that_knows_nothing_else() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let basic = |text: &str| format!("Basic {}", STANDARD.encode(text));
+        let read = |value: &str| basic_password(value);
+        let expected = Some(("somebody".to_owned(), "a:b".to_owned()));
+        assert_eq!(read(&basic("somebody:a:b")), expected);
+        for wrong in [&basic("no colon"), "Basic ?", "Basic", "Bearer abc"] {
+            assert_eq!(read(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
     fn role_check() {
         let claims = JwtClaims {
             sub: "u".into(),
             email: "e".into(),
             roles: vec!["admin".into(), "viewer".into()],
+            tenant_id: None,
             exp: 0,
         };
         assert!(claims.has_role("admin"));
