@@ -583,8 +583,13 @@ impl ClaudeCliTaskQueue {
     /// `$HOME/.local/bin/claude` (default Claude Code installer target).
     /// Returns the first executable found.
     pub fn locate_binary() -> Option<PathBuf> {
+        Self::locate_binary_in(std::env::var("PATH").ok(), std::env::var("HOME").ok())
+    }
+
+    /// [`locate_binary`](Self::locate_binary) with the two variables given.
+    fn locate_binary_in(path_env: Option<String>, home: Option<String>) -> Option<PathBuf> {
         // 1. PATH walk.
-        if let Ok(path_env) = std::env::var("PATH") {
+        if let Some(path_env) = path_env {
             for dir in path_env.split(':') {
                 let p = PathBuf::from(dir).join("claude");
                 if Self::is_executable(&p) {
@@ -593,7 +598,7 @@ impl ClaudeCliTaskQueue {
             }
         }
         // 2. $HOME/.local/bin/claude (Claude Code installer default).
-        if let Ok(home) = std::env::var("HOME") {
+        if let Some(home) = home {
             let p = PathBuf::from(home).join(".local/bin/claude");
             if Self::is_executable(&p) {
                 return Some(p);
@@ -620,7 +625,14 @@ impl ClaudeCliTaskQueue {
     /// passed `output_log_dir`'s parent as a sensible fallback).
     /// Returns `TaskQueueError::Disabled` when no binary is found.
     pub fn from_env(output_log_dir: PathBuf) -> Result<Self, TaskQueueError> {
-        let claude_binary = Self::locate_binary().ok_or_else(|| {
+        Self::with_binary(Self::locate_binary(), output_log_dir)
+    }
+
+    fn with_binary(
+        claude_binary: Option<PathBuf>,
+        output_log_dir: PathBuf,
+    ) -> Result<Self, TaskQueueError> {
+        let claude_binary = claude_binary.ok_or_else(|| {
             TaskQueueError::Disabled(
                 "no `claude` binary found in $PATH, $HOME/.local/bin, \
                  or /usr/local/bin — install Claude Code first \
@@ -910,21 +922,43 @@ mod tests {
         m
     }
 
-    // ── ClaudeCliTaskQueue (RED phase — added 2026-05-14) ──────
+    // ── ClaudeCliTaskQueue ──────────────────────────────────────
     //
-    // These tests reference [`ClaudeCliTaskQueue`] which does NOT exist
-    // yet on this branch. `cargo test --no-run` MUST therefore fail to
-    // compile this module — that is the RED proof the GREEN commit will
-    // flip. Charter v2 TDD STRICT MODE applied to the dispatcher itself.
+    // With a program of the test in the place of `claude`, which a computer
+    // need not have.
 
-    #[tokio::test]
-    async fn claude_cli_task_queue_from_env_locates_binary_on_standard_paths() {
-        // ClaudeCliTaskQueue::from_env should resolve the `claude` binary
-        // by walking PATH and ~/.local/bin in order — no env var required.
+    /// Makes `<folder>/claude`, which can be executed.
+    fn make_program(folder: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(folder).unwrap();
+        let program = folder.join("claude");
+        std::fs::write(&program, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    #[test]
+    fn claude_cli_task_queue_from_env_locates_binary_on_standard_paths() {
+        // PATH first, in its order, and then ~/.local/bin.
         let dir = tempfile::TempDir::new().unwrap();
-        let q = ClaudeCliTaskQueue::from_env(dir.path().to_path_buf())
-            .expect("must locate claude on a Mac with Claude Code installed");
+        let of = |name: &str| dir.path().join(name).display().to_string();
+        let locate = |path: &str| {
+            ClaudeCliTaskQueue::locate_binary_in(Some(path.to_owned()), Some(of("home")))
+        };
+        let at_home = make_program(&dir.path().join("home/.local/bin"));
+        let path = format!("{}:{}:{}", of("empty"), of("first"), of("second"));
+        assert_eq!(locate(&path), Some(at_home));
+        let second = make_program(&dir.path().join("second"));
+        assert_eq!(locate(&path), Some(second));
+        let first = make_program(&dir.path().join("first"));
+        assert_eq!(locate(&path), Some(first.clone()));
+
+        let q =
+            ClaudeCliTaskQueue::with_binary(Some(first.clone()), dir.path().join("log")).unwrap();
         assert_eq!(q.backend_name(), "claude-cli");
+        assert_eq!(q.claude_binary, first);
+        let none = ClaudeCliTaskQueue::with_binary(None, dir.path().join("log"));
+        assert!(matches!(none, Err(TaskQueueError::Disabled(_))));
     }
 
     #[tokio::test]
@@ -932,8 +966,9 @@ mod tests {
         // Submit must return a stable TaskId and stash a per-task record
         // under output_log_dir so status() / output() can find it later.
         let dir = tempfile::TempDir::new().unwrap();
+        let program = make_program(&dir.path().join("bin"));
         let mut q =
-            ClaudeCliTaskQueue::from_env(dir.path().to_path_buf()).expect("claude binary present");
+            ClaudeCliTaskQueue::with_binary(Some(program), dir.path().to_path_buf()).unwrap();
         // Use a sentinel binary that just echoes a fake completion line.
         q.set_claude_binary_for_test(std::path::PathBuf::from("/bin/echo"));
         let id = q
@@ -953,7 +988,8 @@ mod tests {
     #[tokio::test]
     async fn claude_cli_task_queue_status_returns_pending_for_unknown_task() {
         let dir = tempfile::TempDir::new().unwrap();
-        let q = ClaudeCliTaskQueue::from_env(dir.path().to_path_buf()).unwrap();
+        let program = make_program(&dir.path().join("bin"));
+        let q = ClaudeCliTaskQueue::with_binary(Some(program), dir.path().to_path_buf()).unwrap();
         let err = q
             .status(&TaskId::new("claude-cli-nonexistent"))
             .await

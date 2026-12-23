@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The tests of the queue for `claude` bring a program of their own and need
+  none on the computer. They also check the order in which it is looked for.
 - **Crates in area folders are seen.** `load_from_workspace` finds the
   manifests in `crates/<area>/<crate>` and in `crates/<crate>`. For this
   repository that is 113 entries with 82 different upstreams, where it was none:
