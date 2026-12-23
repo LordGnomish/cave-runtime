@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The test server that answers 503 reads the request first, so the answer
+  arrives every time.
 - SQLite library: `rusqlite` 0.32.1 -> 0.44.0, which bundles SQLite 3.55.0
   instead of 3.46.0; RUSTSEC-2026-0459 does not apply to it. What
   `SqliteStore` stores, returns and refuses is unchanged, and so are the
