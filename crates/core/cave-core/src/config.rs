@@ -275,6 +275,13 @@ mod tests {
         assert!(sel.resolve().is_err());
     }
 
+    /// Other computers reach the server only where somebody says so.
+    #[test]
+    fn the_default_address_is_for_this_computer_only() {
+        let host: std::net::IpAddr = ServerConfig::default().host.parse().unwrap();
+        assert!(host.is_loopback(), "{host}");
+    }
+
     #[test]
     fn test_default_profile_is_local() {
         let sel = ProfileSelector::default();
