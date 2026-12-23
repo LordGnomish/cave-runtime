@@ -8,7 +8,12 @@ the runtime hits `v1.0`.
 ## [Unreleased]
 
 - `passwords` uses half of the processors at most, and
-  `Passwords::with_records` shares them with other records.
+  `Passwords::with_records` shares them with other records. `Passwords::check`
+  takes the place of `is_right`, and `UserStore::sign_in` that of
+  `verify_password`: those two said that a password is wrong when too many
+  waited for the check.
+- What is kept in a file of the data folder waits ten seconds at most for others
+  who change it, and a start removes the drafts that an ended process has left.
 - `pace` makes later tries of a password wait longer, by the address and for
   everybody together, up to some seconds, and locks nobody out.
 - `people` keeps the people who use the server in the data folder: name, address

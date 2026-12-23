@@ -29,6 +29,8 @@ the runtime hits `v1.0`.
     `CAVE_TRUSTED_PROXIES` names the proxies in front of the server,
     addresses or networks with commas between them: for a request from one of
     them the address is the one it has added to `X-Forwarded-For`.
+    They are looked at a few at once, one after the other; a change of a
+    password for which there is no room gets 503.
   - Every server has people and sessions of its own, also in a cluster: whoever
     signs in at one is not signed in at the others. Servers that share a data
     folder share them.

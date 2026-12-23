@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Whoever has the roles `tenant_admin` and `platform_admin` gets the pages of
+  the platform, in whatever order the roles are.
 - `/admin/people` shows the people of the server. `/account/password` and
   `/account/sessions` are for everybody who is signed in, with any role, and
   show their own; cave-runtime has the routes, since it has the people. The
