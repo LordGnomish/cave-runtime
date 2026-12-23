@@ -115,7 +115,7 @@ if [ ! -f "$PLIST_PATH" ]; then
     echo "   Run:"
     echo "     mkdir -p \"$HOME/Library/LaunchAgents\""
     echo "     cp scripts/com.cave.runtime.plist.template \"$PLIST_PATH\""
-    echo "     # then edit DATA-DIR / PORT / JWT-SECRET inside that file"
+    echo "     # then edit DATA_DIR / PORT inside that file"
     echo "     launchctl bootstrap gui/\$(id -u) \"$PLIST_PATH\""
     echo
     echo "✅ binary installed; daemon-restart step skipped (no plist)."
@@ -124,15 +124,29 @@ fi
 
 # -- Restart --------------------------------------------------------------
 echo "── Restarting daemon via launchctl ────────────────────────────────────"
-# `kickstart -k` restarts an already-loaded service if it exists; otherwise
-# bootstrap the plist from scratch. Both are safe — kickstart no-ops if
-# the service isn't loaded, and bootstrap fails cleanly if already loaded.
-if launchctl print "gui/$(id -u)/${PLIST_NAME}" >/dev/null 2>&1; then
-    echo "service already loaded — kickstart -k (graceful restart)"
-    launchctl kickstart -k "gui/$(id -u)/${PLIST_NAME}"
-else
-    echo "service not loaded — bootstrap"
-    launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH"
+# launchd reads the plist when it loads the service. `kickstart` would start the
+# daemon with what was in the file then, so the service is taken out and loaded
+# again: a change to the file counts from here on.
+SERVICE="gui/$(id -u)/${PLIST_NAME}"
+loaded() { launchctl print "$SERVICE" >/dev/null 2>&1; }
+if loaded; then
+    echo "service loaded — bootout"
+    # It can come back before the daemon has ended, some versions with an error
+    # that says so. What counts is whether the service is gone.
+    launchctl bootout "$SERVICE" || true
+    for _ in $(seq 300); do
+        loaded || break
+        sleep 0.1
+    done
+    if loaded; then
+        echo "❌ the service is still loaded after 30 seconds: launchctl print $SERVICE" >&2
+        exit 1
+    fi
+fi
+echo "bootstrap — $PLIST_PATH"
+if ! launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH"; then
+    echo "❌ launchd does not take the file: plutil -lint \"$PLIST_PATH\"" >&2
+    exit 1
 fi
 sleep 1
 

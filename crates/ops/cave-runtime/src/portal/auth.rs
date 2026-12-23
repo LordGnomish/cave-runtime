@@ -26,8 +26,9 @@ use axum::{
     routing::{get, post},
 };
 use cave_auth::jwt_middleware::JwtClaims;
+use cave_auth::signing_key::{self, SigningKeyError};
 use chrono::Utc;
-use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -70,11 +71,7 @@ pub const DEV_USERS: &[DevUser] = &[
     },
 ];
 
-fn jwt_secret() -> String {
-    std::env::var("CAVE_JWT_SECRET").expect("CAVE_JWT_SECRET must be set (use any string for dev)")
-}
-
-fn dev_mode_enabled() -> bool {
+pub fn dev_mode_enabled() -> bool {
     std::env::var("CAVE_DEV_MODE")
         .map(|v| v == "true" || v == "1")
         .unwrap_or(false)
@@ -115,7 +112,7 @@ pub async fn do_login(Form(body): Form<LoginForm>) -> Response {
     let token = match issue_jwt_for(user) {
         Ok(t) => t,
         Err(e) => {
-            tracing::error!(error = %e, "JWT encode failed");
+            tracing::error!(error = %e, "no session issued");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": "Failed to issue session" })),
@@ -198,15 +195,14 @@ fn read_session_token(headers: &HeaderMap) -> Option<String> {
 }
 
 fn decode_session(token: &str) -> Option<JwtClaims> {
-    let secret = std::env::var("CAVE_JWT_SECRET").ok()?;
-    let key = DecodingKey::from_secret(secret.as_bytes());
+    let key = signing_key::current().ok()?;
+    let key = DecodingKey::from_secret(key.as_str().as_bytes());
     let mut v = Validation::new(Algorithm::HS256);
     v.required_spec_claims.clear();
     decode::<JwtClaims>(token, &key, &v).ok().map(|t| t.claims)
 }
 
-fn issue_jwt_for(user: &DevUser) -> Result<String, jsonwebtoken::errors::Error> {
-    let secret = jwt_secret();
+fn issue_jwt_for(user: &DevUser) -> Result<String, SigningKeyError> {
     let exp = (Utc::now().timestamp() + SESSION_TTL_SECS) as usize;
     let claims = JwtClaims {
         sub: user.email.to_string(),
@@ -214,8 +210,7 @@ fn issue_jwt_for(user: &DevUser) -> Result<String, jsonwebtoken::errors::Error> 
         roles: user.roles.iter().map(|r| r.to_string()).collect(),
         exp,
     };
-    let key = EncodingKey::from_secret(secret.as_bytes());
-    encode(&Header::new(Algorithm::HS256), &claims, &key)
+    signing_key::current()?.sign(&claims)
 }
 
 pub fn router() -> Router {

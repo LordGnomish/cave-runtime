@@ -214,9 +214,9 @@ fi
 # ── 8. Cargo.toml license + repository sanity ───────────────────────────────
 section "8. Cargo.toml license / repository fields"
 
-NO_LICENSE=$(rg -L '^license\s*=' --glob 'crates/*/Cargo.toml' 2>/dev/null | wc -l | tr -d ' ')
-WORKSPACE_LICENSE=$(rg -l '^license\.workspace\s*=\s*true' --glob 'crates/*/Cargo.toml' 2>/dev/null | wc -l | tr -d ' ')
-NO_REPO=$(rg -L '^(repository|repository\.workspace)' --glob 'crates/*/Cargo.toml' 2>/dev/null | wc -l | tr -d ' ')
+NO_LICENSE=$(rg --files-without-match '^license\s*=' --glob 'crates/*/*/Cargo.toml' 2>/dev/null | wc -l | tr -d ' ')
+WORKSPACE_LICENSE=$(rg -l '^license\.workspace\s*=\s*true' --glob 'crates/*/*/Cargo.toml' 2>/dev/null | wc -l | tr -d ' ')
+NO_REPO=$(rg --files-without-match '^(repository|repository\.workspace)' --glob 'crates/*/*/Cargo.toml' 2>/dev/null | wc -l | tr -d ' ')
 
 note "- crates without explicit \`license =\` line (may inherit from workspace): ${NO_LICENSE}"
 note "- crates with \`license.workspace = true\`: ${WORKSPACE_LICENSE}"

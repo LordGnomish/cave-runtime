@@ -75,7 +75,7 @@ remains the multi-cluster scheduler's job (cave-cluster + cave-kamaji).
 
 ## References
 
-- [parity.manifest.toml](../../crates/cave-karpenter/parity.manifest.toml)
+- [parity.manifest.toml](../../crates/orchestration/cave-karpenter/parity.manifest.toml)
 - Upstream: <https://github.com/kubernetes-sigs/karpenter> (v1.12.0,
   released 2026-04-24)
 - ADR-001 — sovereign infrastructure
