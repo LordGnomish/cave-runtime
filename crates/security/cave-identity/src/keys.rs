@@ -5,11 +5,14 @@
 //! the public key, PKIX DER and the coordinates of a JWK.
 
 use crate::error::{IdentityError, Result};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use ring::rand::SystemRandom;
 use ring::signature::{
     ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair,
     UnparsedPublicKey,
 };
+use sha2::{Digest, Sha256};
 
 /// RFC 5480: a SubjectPublicKeyInfo for a P-256 key up to the coordinates, of
 /// which there are two with [`COORDINATE`] bytes each.
@@ -63,6 +66,15 @@ pub(crate) fn verify(public_key: &[u8], text: &[u8], signature: &[u8]) -> bool {
 pub(crate) fn coordinates(public_key: &[u8]) -> Option<(&[u8], &[u8])> {
     let both = public_key.strip_prefix(&PKIX_START)?;
     (both.len() == 2 * COORDINATE).then(|| both.split_at(COORDINATE))
+}
+
+/// The name of a key (RFC 7638): the hash of its required members, in the order
+/// of the alphabet and without blanks.
+pub(crate) fn thumbprint(public_key: &[u8]) -> Option<String> {
+    let (x, y) = coordinates(public_key)?;
+    let (x, y) = (B64URL.encode(x), B64URL.encode(y));
+    let members = format!(r#"{{"crv":"P-256","kty":"EC","x":"{x}","y":"{y}"}}"#);
+    Some(B64URL.encode(Sha256::digest(members)))
 }
 
 /// The public key with these coordinates. `None` if they do not have the

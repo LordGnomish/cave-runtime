@@ -12,6 +12,11 @@ the runtime hits `v1.0`.
   any library checks them with the published key set. The bundle and the key
   set have the coordinates of the key in `x` and `y`. The private key of an
   X.509-SVID is a new P-256 key.
+- A key is named by its RFC 7638 thumbprint. `x` and `y` in the bundle are
+  base64url without padding, keys of other types in a received bundle are left
+  out, and the discovery document offers `ES256` alone.
+- `CaKey` and `X509Svid` show no private key with `Debug` and cannot be
+  serialized.
 - What an operator sees: tokens from before the update, and from before a
   restart, are not accepted any more; workloads get new ones and relying
   parties the new bundle.

@@ -19,13 +19,14 @@ use crate::keys;
 use crate::models::{Bundle, JwtAuthority, TrustDomain, X509Authority};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::sync::{Arc, RwLock};
 
 /// Logical authority key handle — opaque DER bytes for cert + private key.
 ///
 /// The keys are P-256 key pairs; the certificates are placeholders
 /// (`synth_cert_der`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub struct CaKey {
     pub key_id: String,
     pub algorithm: SignatureAlgorithm,
@@ -35,6 +36,18 @@ pub struct CaKey {
     pub private_key_der: Option<Vec<u8>>,
     pub not_before: DateTime<Utc>,
     pub not_after: DateTime<Utc>,
+}
+
+/// Without the private key.
+impl fmt::Debug for CaKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CaKey")
+            .field("key_id", &self.key_id)
+            .field("algorithm", &self.algorithm)
+            .field("not_before", &self.not_before)
+            .field("not_after", &self.not_after)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +75,7 @@ impl SignatureAlgorithm {
 }
 
 /// X.509 authority slot — root or intermediate.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct X509Authority2 {
     pub key: CaKey,
     /// DER-encoded X.509 cert.
@@ -71,7 +84,7 @@ pub struct X509Authority2 {
 }
 
 /// JWT signing authority slot.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct JwtAuthority2 {
     pub key: CaKey,
     pub tainted: bool,
@@ -142,9 +155,9 @@ impl ServerCa {
     pub fn bootstrap(&self, now: DateTime<Utc>) -> Result<()> {
         let mut g = self.inner.write().expect("poisoned");
         let params = g.params.clone();
-        let root_key = new_key("root-0", now, params.root_ttl)?;
-        let int_key = new_key("int-0", now, params.intermediate_ttl)?;
-        let jwt_key = new_key("jwt-0", now, params.jwt_key_ttl)?;
+        let root_key = new_key(now, params.root_ttl)?;
+        let int_key = new_key(now, params.intermediate_ttl)?;
+        let jwt_key = new_key(now, params.jwt_key_ttl)?;
         g.roots.insert(
             0,
             X509Authority2 {
@@ -183,8 +196,7 @@ impl ServerCa {
             .ok_or(IdentityError::CaNotInitialised)?
             .key
             .clone();
-        let new_id = format!("int-{}", g.sequence_number);
-        let int_key = new_key(&new_id, now, params.intermediate_ttl)?;
+        let int_key = new_key(now, params.intermediate_ttl)?;
         g.intermediates.insert(
             0,
             X509Authority2 {
@@ -204,8 +216,7 @@ impl ServerCa {
     pub fn rotate_jwt_key(&self, now: DateTime<Utc>) -> Result<()> {
         let mut g = self.inner.write().expect("poisoned");
         let params = g.params.clone();
-        let new_id = format!("jwt-{}", g.sequence_number);
-        let jwt_key = new_key(&new_id, now, params.jwt_key_ttl)?;
+        let jwt_key = new_key(now, params.jwt_key_ttl)?;
         g.jwt_keys.insert(
             0,
             JwtAuthority2 {
@@ -283,14 +294,16 @@ impl ServerCa {
     }
 }
 
-/// A new P-256 key with the name `id`. It is kept in memory: after a restart
+/// A new P-256 key, named by its thumbprint. It is kept in memory: after a restart
 /// the server has other keys, and relying parties get them with the bundle.
-fn new_key(id: &str, now: DateTime<Utc>, ttl: Duration) -> Result<CaKey> {
+fn new_key(now: DateTime<Utc>, ttl: Duration) -> Result<CaKey> {
     let private_key = keys::generate()?;
+    let public_key = keys::public_key(&private_key)?;
+    let name = keys::thumbprint(&public_key);
     Ok(CaKey {
-        key_id: id.to_string(),
+        key_id: name.ok_or_else(|| IdentityError::Internal("not a P-256 key".into()))?,
         algorithm: SignatureAlgorithm::EcdsaP256Sha256,
-        public_key_der: keys::public_key(&private_key)?,
+        public_key_der: public_key,
         private_key_der: Some(private_key),
         not_before: now,
         not_after: now + ttl,
@@ -328,19 +341,21 @@ mod tests {
         let ca = ServerCa::new(TrustDomain::new("example.org"), RotationParams::default());
         ca.bootstrap(Utc::now()).unwrap();
         let before = ca.trust_bundle().sequence_number;
+        let first = ca.current_intermediate().unwrap();
         ca.rotate_intermediate(Utc::now()).unwrap();
         assert!(ca.trust_bundle().sequence_number > before);
         let int = ca.current_intermediate().unwrap();
-        assert_eq!(int.key.key_id, "int-1");
+        assert_ne!(int.key.key_id, first.key.key_id);
     }
 
     #[test]
     fn rotate_jwt_key_replaces_current() {
         let ca = ServerCa::new(TrustDomain::new("example.org"), RotationParams::default());
         ca.bootstrap(Utc::now()).unwrap();
+        let first = ca.current_jwt_key().unwrap();
         ca.rotate_jwt_key(Utc::now()).unwrap();
         let cur = ca.current_jwt_key().unwrap();
-        assert_eq!(cur.key.key_id, "jwt-1");
+        assert_ne!(cur.key.key_id, first.key.key_id);
         let b = ca.trust_bundle();
         // Within overlap, both keys remain.
         assert!(b.jwt_authorities.len() >= 1);

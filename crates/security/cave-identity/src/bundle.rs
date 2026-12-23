@@ -29,6 +29,7 @@ pub struct JwkEntry {
     pub kty: String,
     #[serde(rename = "use")]
     pub key_use: String,
+    #[serde(default)]
     pub kid: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crv: Option<String>,
@@ -48,6 +49,11 @@ pub struct JwkEntry {
     pub spiffe_tainted: Option<bool>,
 }
 
+/// For the coordinates of a key (RFC 7518, section 6.2.1.2).
+const B64URL: base64::engine::general_purpose::GeneralPurpose =
+    base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+/// For certificates (RFC 7517, section 4.7).
 const B64: base64::engine::general_purpose::GeneralPurpose =
     base64::engine::general_purpose::STANDARD;
 
@@ -78,8 +84,8 @@ pub fn marshal(b: &Bundle) -> BundleDoc {
             key_use: "jwt-svid".to_string(),
             kid: j.key_id.clone(),
             crv: Some("P-256".to_string()),
-            x: Some(B64.encode(x)),
-            y: Some(B64.encode(y)),
+            x: Some(B64URL.encode(x)),
+            y: Some(B64URL.encode(y)),
             n: None,
             e: None,
             x5c: None,
@@ -115,12 +121,15 @@ pub fn unmarshal(td: &TrustDomain, doc: &BundleDoc) -> Result<Bundle> {
                     tainted: k.spiffe_tainted.unwrap_or(false),
                 });
             }
+            // Of the keys that tokens are signed with, only these are known.
+            "jwt-svid" if k.kty != "EC" || k.crv.as_ref().is_some_and(|c| c != "P-256") => {}
             "jwt-svid" => {
                 let part = |text: &Option<String>, name: &str| {
                     let text = text.as_ref().ok_or_else(|| {
                         IdentityError::Internal(format!("jwt-svid missing {name}"))
                     })?;
-                    B64.decode(text)
+                    B64URL
+                        .decode(text)
                         .map_err(|e| IdentityError::Internal(format!("base64: {}", e)))
                 };
                 let (x, y) = (part(&k.x, "x")?, part(&k.y, "y")?);

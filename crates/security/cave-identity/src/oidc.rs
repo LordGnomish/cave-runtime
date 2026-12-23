@@ -36,11 +36,7 @@ impl OidcDiscovery {
             authorization_endpoint: format!("{}/authorize", issuer_url),
             response_types_supported: vec!["id_token".into()],
             subject_types_supported: vec!["public".into()],
-            id_token_signing_alg_values_supported: vec![
-                "ES256".into(),
-                "RS256".into(),
-                "EdDSA".into(),
-            ],
+            id_token_signing_alg_values_supported: vec!["ES256".into()],
         }
     }
 }
