@@ -96,6 +96,7 @@ impl LocalToken {
             email: "local-admin@localhost".into(),
             // The role the server asks for where a valid token is not enough.
             roles: vec!["platform_admin".into()],
+            tenant_id: None,
             exp: ends as usize,
         };
         let token = self.key.sign(&claims).map_err(io::Error::other)?;
