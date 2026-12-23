@@ -35,6 +35,7 @@ FAILED = """
      Running unittests src/lib.rs (target/debug/deps/cave_x-0123456789abcdef)
 test one::breaks ... FAILED
 test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p cave-x --lib`
    Doc-tests cave_y
 test crates/y/src/lib.rs - f (line 3) ... ok
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
@@ -63,6 +64,7 @@ class Report(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("5 passed, 1 failed", result.stdout)
         self.assertIn("cave_x: one::breaks", result.stdout)
+        self.assertIn("cargo test -p cave-x --lib", result.stdout)
 
     def test_with_the_option_every_test_has_to_run_in_one_of_the_logs(self):
         option = ["--none-left-out"]
