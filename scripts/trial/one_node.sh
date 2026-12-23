@@ -17,6 +17,7 @@ if [ "$(id -u)" != 0 ]; then
 fi
 
 build='export PATH="$HOME/.cargo/bin:$PATH"
+cargo build --locked -p cavectl
 cargo test --locked -p cave-runtime --test run_pods --no-run --message-format=json'
 if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
   messages=$(sudo -H -u "$SUDO_USER" bash -c "cd '$PWD' && $build")

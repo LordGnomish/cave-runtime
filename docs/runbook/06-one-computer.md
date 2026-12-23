@@ -49,6 +49,8 @@ kubectl get nodes
 kubectl apply -f my-app.yaml
 ```
 
+`cavectl apply -f my-app.yaml` writes to the same cluster, over port 8080.
+
 Whoever has that file can do everything in the cluster, and so can become root
 on the computer: a pod can ask for a folder of the computer, or for all rights.
 
@@ -57,6 +59,7 @@ on the computer: a pod can ask for a folder of the computer, or for all rights.
 | `--run-pods` | `CAVE_RUN_PODS=true` | off |
 | `--node-name` | `CAVE_NODE_NAME` | the name of the computer, in small letters |
 | `--pod-cidr` | `CAVE_POD_CIDR` | `10.42.0.0/24`, about 250 pods |
+| `--cluster-cidr` | `CAVE_CLUSTER_CIDR` | `10.42.0.0/16`, the pods of all nodes together |
 | `--data-dir` | `CAVE_DATA_DIR` | `$HOME/.cave` |
 | | `CAVE_ROOT_DIR` | `/var/lib/cave`, for containers and their layers |
 
@@ -111,6 +114,8 @@ kubectl describe node                                # what the kubelet has meas
 | Part | What it does | When it is not ready |
 | --- | --- | --- |
 | `network` | an address for each pod | pods wait, and the node has `NetworkUnavailable` with the reason |
+| `policies` | network policies | those of before are kept to |
+| `nodes` | the way to the pods of other nodes | the ways of before stay |
 | `services` | the addresses of services | the rules of before stay |
 | `names` | DNS, on the first address of the pod range | pods find nobody by name |
 | `kubelet` | runs the pods | pods go on, nothing new is started |
@@ -121,6 +126,11 @@ Each part runs by itself. One that ends is an error in the log with its reason,
 and starts again after 1 second, then 2, 4 and so on up to a minute. The others
 go on meanwhile. Why a part is not ready is in the log, not in `/health`, which
 answers everybody.
+
+Each part asks the apiserver with a name and rights of its own. The start puts
+the default roles of Kubernetes into the cluster, and two more,
+`system:cave-names` and `system:cave-pod-network`. A role that is there stays as
+it is.
 
 The kubelet listens on port 10250 of every address, for logs and measurements.
 It answers only those of whom the apiserver says that they may. If nobody else
@@ -133,7 +143,7 @@ along with Docker and other firewalls.
 ## Stopping and starting
 
 When the server ends, the controllers and the scheduler end first, then the
-kubelet, names, rules and network, and at last the apiserver and etcd. **The
+kubelet, names, rules, policies and network, and at last the apiserver and etcd. **The
 pods go on**, with their network and their services. Names are the exception:
 nobody answers DNS until the server runs again. The next start finds everything.
 
@@ -170,23 +180,13 @@ To go back to a server without pods and keep the cluster, leave out
 
 ## What does not work yet
 
-- **Deployments, services and names.** The apiserver does not have all kinds of
-  objects yet that the controllers, the scheduler, the services and the names
-  read before they begin: `EndpointSlice`, `Lease`, `PodDisruptionBudget`,
-  `ControllerRevision`, `ReplicationController`, `CSINode` and `events.k8s.io`.
-  Until it has them, these four parts are `starting`, and the log and
-  `/api/controller-manager/status` name what is missing. A pod with the name of
-  the node in `spec.nodeName` runs already, with an address and `hostPort`s.
 - **`kubectl logs`.** The apiserver does not ask the kubelet yet. The logs are in
   `kubelet/logs` in the data folder.
-- **Network policies.** The network can keep to them, and nobody tells it of them
-  yet: every connection is let through.
-- **One node.** Pods of other computers cannot be reached.
+- **One node.** The parts for several are there, and nobody has tried them
+  together.
 - **Pods and the apiserver.** It is at 127.0.0.1 unless you say otherwise, and
   there is no service `kubernetes` that leads to it. A program in a pod that
   asks the apiserver does not find it.
-- **Rights of the parts.** All of them ask the apiserver as one user who may do
-  everything. The apiserver has no rules for a kubelet yet.
 - `kubectl exec`, `attach`, `port-forward`; persistent volumes; and what else
   [Pods](../pods.md#what-does-not-work-yet) and
   [Services and their names](../services-and-names.md#what-does-not-work-yet)

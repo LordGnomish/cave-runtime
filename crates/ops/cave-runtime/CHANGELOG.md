@@ -13,6 +13,8 @@ the runtime hits `v1.0`.
   that starts again by itself. It is off without the option. An empty data
   folder gets a cluster first. `docs/runbook/06-one-computer.md` says what it
   needs and how to go back.
+- Port 8080 has the objects of the cluster in the data folder. Before, it had
+  others of its own, which were gone after a restart and which no part read.
 - `cave-runtime node clean-up` takes away what stays when the server has ended.
 - `/health` names the parts and their states, and `/ready` is 503 until all of
   them are ready. Without `--run-pods` there are none.

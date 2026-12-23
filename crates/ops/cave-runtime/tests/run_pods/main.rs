@@ -239,6 +239,30 @@ impl World {
         done.unwrap_or_else(|why| panic!("{why}\n{}", self.log()));
     }
 
+    /// `cavectl apply` on port 8080, with the token of this computer. Whether
+    /// there is a `cavectl`: it is built with the workspace.
+    fn cavectl_applies(&self, object: &Value) -> bool {
+        let program = Path::new(env!("CARGO_BIN_EXE_cave-runtime")).with_file_name("cavectl");
+        if !program.is_file() {
+            return false;
+        }
+        let log = self.log();
+        let line = log.lines().rfind(|l| l.contains("CAVE Runtime listening"));
+        let line: Value = serde_json::from_str(line.unwrap()).unwrap();
+        let address = line["fields"]["address"].as_str().unwrap();
+        let file = self.dir.path().join("object.json");
+        std::fs::write(&file, object.to_string()).unwrap();
+        let mut command = Command::new(program);
+        clean(&mut command);
+        command
+            .args(["--server", &format!("http://{address}"), "apply", "-f"])
+            .arg(file)
+            .env("CAVE_DATA_DIR", self.data());
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        true
+    }
+
     fn json(&self, what: &str) -> Value {
         let args: Vec<&str> = ["get"].into_iter().chain(what.split(' ')).collect();
         let text = self.kubectl(&[&args[..], &["-o", "json"]].concat(), "");
@@ -522,7 +546,13 @@ async fn what_somebody_applies_runs() {
         "apiVersion": "v1", "kind": "Service", "metadata": {"name": "web"},
         "spec": {"selector": {"app": "web"}, "ports": [{"port": 8000, "targetPort": 80}]}
     });
-    world.apply(&[deployment, service]);
+    match world.cavectl_applies(&service) {
+        true => world.apply(&[deployment]),
+        false => {
+            needs::left_out(test, "cavectl apply, there is no cavectl beside the server");
+            world.apply(&[deployment, service]);
+        }
+    }
     let first = world.until_ready_pods("web", 2);
 
     // From another pod, by the address of the service and by its name.
