@@ -78,7 +78,10 @@ async fn a_secret_is_shown_when_it_is_made() {
         ("GET", one.clone()),
         ("POST", format!("{one}/_pause")),
         ("POST", format!("{one}/_resume")),
-        ("POST", format!("{one}/_close")),
+        (
+            "PUT",
+            format!("subscriptions/{}/_close", text(&at_once, "id")),
+        ),
     ] {
         let answer = ask(&app, method, &path, json!({})).await.to_string();
         assert!(answer.contains(id), "{method} {path}: {answer}");

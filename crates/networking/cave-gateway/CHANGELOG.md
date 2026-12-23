@@ -28,6 +28,8 @@ the runtime hits `v1.0`.
   one) and go away with it. A `ttl` of a key is respected. Passwords are
   stored as a salted hash and are in no answer.
 - The rest of a path after `strip_path` starts with a slash.
+- Gravitee API: the `client_secret` of an application and the `api_key` of a
+  subscription are in the answer that makes them, and `null` in all later ones.
 - The `jwt` plugin decides on a token itself, as the plugin of Kong does: the
   claim `key_claim_name` finds the credential, the `alg` of the token has to
   be the algorithm of the credential, then the signature, `exp` and `nbf` are
