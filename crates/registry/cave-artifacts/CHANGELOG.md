@@ -13,8 +13,7 @@ the runtime hits `v1.0`.
   more the answer is 413 with `SIZE_INVALID`. The files are deleted with the
   blob, and when the server ends.
   `RegistryStorage::new` takes the folder and the longest layer;
-  `append_upload` and `finish_upload` take the place of `patch_upload` and
-  `complete_upload`.
+  `append_upload` and `finish_upload` take a layer as a stream.
 - The handle of an `ml-dsa-65` key has the two public keys: `classical_b64` and
   `pqc_public_b64`, which takes the place of `pqc_seed_b64`. It is enough to
   check a signature. Signatures and handles from before are not accepted any

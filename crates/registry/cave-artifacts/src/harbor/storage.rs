@@ -11,11 +11,12 @@ use crate::harbor::models::{Descriptor, ManifestEntry};
 use axum::body::Body;
 use bytes::Bytes;
 use chrono::Utc;
-use futures::{Stream, StreamExt};
+use futures::{Stream, StreamExt, stream};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
 use std::io::SeekFrom;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::TempPath;
 use tokio::fs::File;
@@ -60,8 +61,8 @@ struct LayerFile {
 /// A layer that is coming in.
 struct Upload {
     repository: String,
-    file: File,
-    path: TempPath,
+    /// There is none before the first part.
+    file: Option<(File, TempPath)>,
     /// Of what is in the file.
     hash: Sha256,
     length: u64,
@@ -87,6 +88,7 @@ impl Upload {
     /// Writes `body` to the end of the file.
     async fn append<E>(
         &mut self,
+        file: &mut File,
         mut body: impl Stream<Item = Result<Bytes, E>> + Unpin,
         longest: u64,
     ) -> Result<(), UploadError> {
@@ -97,26 +99,38 @@ impl Upload {
                 return Err(UploadError::TooLong(longest));
             }
             self.hash.update(&piece);
-            self.file.write_all(&piece).await?;
+            file.write_all(&piece).await?;
         }
-        Ok(self.file.flush().await?)
+        Ok(file.flush().await?)
     }
 
     /// The same, or nothing of it.
     async fn append_all<E>(
         &mut self,
         body: impl Stream<Item = Result<Bytes, E>> + Unpin,
+        folder: &Path,
         longest: u64,
     ) -> Result<(), UploadError> {
+        let (mut file, path) = match self.file.take() {
+            Some(file) => file,
+            None => {
+                let file = tempfile::Builder::new()
+                    .prefix("cave-layer-")
+                    .tempfile_in(folder)?;
+                let (file, path) = file.into_parts();
+                (File::from_std(file), path)
+            }
+        };
         let (hash, length) = (self.hash.clone(), self.length);
-        let result = self.append(body, longest).await;
+        let result = self.append(&mut file, body, longest).await;
         if result.is_err() {
             (self.hash, self.length) = (hash, length);
             // What is still on its way to the file has to arrive first.
-            let _ = self.file.flush().await;
-            self.file.set_len(length).await?;
-            self.file.seek(SeekFrom::Start(length)).await?;
+            let _ = file.flush().await;
+            file.set_len(length).await?;
+            file.seek(SeekFrom::Start(length)).await?;
         }
+        self.file = Some((file, path));
         result
     }
 }
@@ -284,15 +298,10 @@ impl RegistryStorage {
 
     // ── Upload sessions ───────────────────────────────────────────────────────
 
-    pub async fn start_upload(&self, repo: &str) -> std::io::Result<String> {
-        let file = tempfile::Builder::new()
-            .prefix("cave-layer-")
-            .tempfile_in(&self.folder)?;
-        let (file, path) = file.into_parts();
+    pub async fn start_upload(&self, repo: &str) -> String {
         let upload = Upload {
             repository: repo.to_string(),
-            file: File::from_std(file),
-            path,
+            file: None,
             hash: Sha256::new(),
             length: 0,
         };
@@ -300,7 +309,7 @@ impl RegistryStorage {
         let upload = Arc::new(Mutex::new(Some(upload)));
         self.uploads.write().await.insert(uuid.clone(), upload);
         debug!(uuid = %uuid, repo = %repo, "upload started");
-        Ok(uuid)
+        uuid
     }
 
     async fn upload(&self, uuid: &str) -> Result<Arc<Mutex<Option<Upload>>>, UploadError> {
@@ -319,7 +328,7 @@ impl RegistryStorage {
         // It is put back when the body has ended. A request that is given up
         // before leaves a file nobody knows the content of.
         let mut upload = slot.take().ok_or(UploadError::Unknown)?;
-        let result = upload.append_all(body, self.longest).await;
+        let result = upload.append_all(body, &self.folder, self.longest).await;
         let length = upload.length;
         if !matches!(result, Err(UploadError::Storage(_))) {
             *slot = Some(upload);
@@ -347,17 +356,48 @@ impl RegistryStorage {
         let upload = slot.take().ok_or(UploadError::Unknown)?;
         self.uploads.write().await.remove(uuid);
         let digest = format!("sha256:{hash}");
-        let file = LayerFile {
-            path: upload.path,
-            length: upload.length,
+        let blob = match upload.file {
+            Some((_, path)) => Blob::File(Arc::new(LayerFile {
+                path,
+                length: upload.length,
+            })),
+            None => Blob::Memory(Bytes::new()),
         };
-        self.keep(
-            digest.clone(),
-            Blob::File(Arc::new(file)),
-            &upload.repository,
-        )
-        .await;
+        self.keep(digest.clone(), blob, &upload.repository).await;
         Ok(digest)
+    }
+
+    /// `append_upload` with a part that is in memory. `None` if it is not taken.
+    pub async fn patch_upload(&self, uuid: &str, data: Bytes) -> Option<usize> {
+        let data = stream::iter([Ok::<_, Infallible>(data)]);
+        let length = self.append_upload(uuid, data).await.ok()?;
+        usize::try_from(length).ok()
+    }
+
+    /// `finish_upload` with a last part that is in memory. Returns the digest
+    /// and the repository.
+    pub async fn complete_upload(
+        &self,
+        uuid: &str,
+        final_chunk: Bytes,
+        expected_digest: &str,
+    ) -> Result<(String, String), UploadError> {
+        let slot = self.upload(uuid).await?;
+        let repository = match slot.lock().await.as_ref() {
+            Some(upload) => upload.repository.clone(),
+            None => return Err(UploadError::Unknown),
+        };
+        let last = stream::iter([Ok::<_, Infallible>(final_chunk)]);
+        self.append_upload(uuid, last).await?;
+        let digest = self.finish_upload(uuid, expected_digest).await?;
+        Ok((digest, repository))
+    }
+
+    /// The length of what has been sent.
+    pub async fn upload_offset(&self, uuid: &str) -> Option<usize> {
+        let slot = self.upload(uuid).await.ok()?;
+        let length = slot.lock().await.as_ref()?.length;
+        usize::try_from(length).ok()
     }
 
     pub async fn cancel_upload(&self, uuid: &str) -> bool {
@@ -537,11 +577,6 @@ use serde::Serialize;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures::stream;
-
-    fn piece(data: &'static [u8]) -> impl Stream<Item = Result<Bytes, ()>> + Unpin {
-        stream::iter([Ok(Bytes::from_static(data))])
-    }
 
     #[tokio::test]
     async fn store_and_retrieve_blob() {
@@ -556,11 +591,11 @@ mod tests {
     #[tokio::test]
     async fn upload_session_lifecycle() {
         let s = RegistryStorage::default();
-        let uuid = s.start_upload("myrepo").await.unwrap();
-        let offset = s.append_upload(&uuid, piece(b"chunk1")).await;
-        assert_eq!(offset.unwrap(), 6);
+        let uuid = s.start_upload("myrepo").await;
+        let offset = s.patch_upload(&uuid, Bytes::from_static(b"chunk1")).await;
+        assert_eq!(offset, Some(6));
         let digest = compute_digest(b"chunk1");
-        let result = s.finish_upload(&uuid, &digest).await;
+        let result = s.complete_upload(&uuid, Bytes::new(), &digest).await;
         assert!(result.is_ok());
         assert!(s.has_blob(&digest).await);
     }
@@ -568,11 +603,13 @@ mod tests {
     #[tokio::test]
     async fn upload_digest_mismatch() {
         let s = RegistryStorage::default();
-        let uuid = s.start_upload("myrepo").await.unwrap();
-        s.append_upload(&uuid, piece(b"real data")).await.unwrap();
+        let uuid = s.start_upload("myrepo").await;
+        s.patch_upload(&uuid, Bytes::from_static(b"real data"))
+            .await;
         let result = s
-            .finish_upload(
+            .complete_upload(
                 &uuid,
+                Bytes::new(),
                 "sha256:0000000000000000000000000000000000000000000000000000000000000000",
             )
             .await;

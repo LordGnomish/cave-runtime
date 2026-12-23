@@ -160,7 +160,7 @@ async fn a_manifest_is_short() {
 async fn an_upload_ends_with_a_request_that_is_given_up() {
     let folder = tempfile::tempdir().unwrap();
     let storage = RegistryStorage::new(folder.path().to_owned(), 100);
-    let id = storage.start_upload("repo").await.unwrap();
+    let id = storage.start_upload("repo").await;
     let first = stream::iter([Ok::<_, ()>(Bytes::from_static(b"first"))]);
     let body = first.chain(stream::pending());
     let short = Duration::from_millis(50);

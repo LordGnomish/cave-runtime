@@ -354,10 +354,7 @@ async fn initiate_upload(
         // Mount failed — fall through to normal upload
     }
 
-    let uuid = match state.storage.start_upload(name).await {
-        Ok(uuid) => uuid,
-        Err(error) => return upload_error(&UploadError::Storage(error)),
-    };
+    let uuid = state.storage.start_upload(name).await;
     Response::builder()
         .status(StatusCode::ACCEPTED)
         .header(
