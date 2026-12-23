@@ -34,6 +34,22 @@ pub fn program(home: &Path) -> Command {
     command
 }
 
+/// `command` under a umask that takes no permission away.
+pub fn permissive(command: &Command) -> Command {
+    let mut shell = Command::new("sh");
+    shell
+        .args(["-c", r#"umask 000; exec "$0" "$@""#])
+        .arg(command.get_program())
+        .args(command.get_args());
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => shell.env(name, value),
+            None => shell.env_remove(name),
+        };
+    }
+    shell
+}
+
 /// A server that listens. It ends with this value.
 pub struct Server {
     child: Child,

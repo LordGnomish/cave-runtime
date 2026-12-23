@@ -8,5 +8,6 @@
 #![cfg(unix)]
 
 mod address;
+mod local_token;
 mod server;
 mod signing_key;

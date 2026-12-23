@@ -3,13 +3,12 @@
 //! Nobody has to invent a secret: the server makes a key at its first start,
 //! keeps it, and uses that one everywhere.
 
-use crate::server::{NEEDS_A_TOKEN, Server, program};
+use crate::server::{NEEDS_A_TOKEN, Server, permissive, program};
 use cave_auth::jwt_middleware::JwtClaims;
 use jsonwebtoken::{EncodingKey, Header, encode};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Command;
 use tempfile::TempDir;
 
 /// A token that `key` signs.
@@ -35,22 +34,6 @@ fn checks_with(server: &Server, key: &str) -> bool {
     let (status, body) = server.get(NEEDS_A_TOKEN, Some(&token(key)));
     assert!(matches!(status, 200 | 401), "{status} {body}");
     status == 200
-}
-
-/// `command` under a umask that takes no permission away.
-fn permissive(command: &Command) -> Command {
-    let mut shell = Command::new("sh");
-    shell
-        .args(["-c", r#"umask 000; exec "$0" "$@""#])
-        .arg(command.get_program())
-        .args(command.get_args());
-    for (name, value) in command.get_envs() {
-        match value {
-            Some(value) => shell.env(name, value),
-            None => shell.env_remove(name),
-        };
-    }
-    shell
 }
 
 #[test]
