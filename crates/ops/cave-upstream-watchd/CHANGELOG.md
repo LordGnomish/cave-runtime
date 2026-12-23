@@ -7,6 +7,15 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **Crates in area folders are seen.** `load_from_workspace` finds the
+  manifests in `crates/<area>/<crate>` and in `crates/<crate>`. For this
+  repository that is 113 entries with 82 different upstreams, where it was none:
+  `poll` asks GitHub about them again, and `dispatch` gets gaps to work on.
+  `CharterV2Gate::read_fill_ratio` finds the crate in both layouts, and the
+  prompt names the folder that exists.
+- A manifest that cannot be read is named in the log.
+- The TDD analyzer takes the crate for the module again, not its area: a test in
+  one crate no longer counts for the code of another crate of the area.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 
