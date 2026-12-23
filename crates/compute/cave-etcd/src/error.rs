@@ -59,6 +59,11 @@ pub enum EtcdError {
     #[error("users and roles are kept by one node: authentication cannot be enabled in a cluster")]
     AuthOfOneNode,
 
+    /// The bridge takes plain puts and deletes of text; the text says what it
+    /// does not take.
+    #[error("cave-etcd: {0} not go through Raft yet, and this cluster has several nodes")]
+    OfOneNode(&'static str),
+
     #[error("too many requests")]
     TooManyRequests,
 

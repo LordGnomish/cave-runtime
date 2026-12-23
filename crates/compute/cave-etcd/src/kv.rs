@@ -15,7 +15,8 @@ use crate::pb::request_op::Request;
 use crate::pb::response_op::Response;
 use crate::store::KvStore;
 use prost::Message;
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError, RwLockWriteGuard};
 
 // ── Reading ────────────────────────────────────────────────────────────────
@@ -513,42 +514,132 @@ fn check_ops_of(req: &pb::TxnRequest, most: usize) -> EtcdResult<()> {
     Ok(())
 }
 
-type Changed<'a> = (HashSet<&'a [u8]>, Vec<Keys<'a>>);
+/// The keys that a transaction puts, and those it deletes.
+#[derive(Default)]
+struct Changed<'a> {
+    puts: BTreeSet<&'a [u8]>,
+    /// Where each span of deleted keys ends; `None`: nowhere. They neither meet
+    /// nor overlap.
+    deletes: BTreeMap<&'a [u8], Option<Cow<'a, [u8]>>>,
+}
 
-/// The keys that are put and the ranges that are deleted. A key is changed once
-/// at most, except that both branches of a transaction may put the same one.
-fn changed_keys(ops: &[pb::RequestOp]) -> EtcdResult<Changed<'_>> {
-    let requests = || ops.iter().filter_map(|op| op.request.as_ref());
-    let mut puts = HashSet::new();
-    let mut deletes: Vec<Keys> = Vec::new();
-    for request in requests() {
-        if let Request::RequestDeleteRange(delete) = request {
-            deletes.push(Keys::new(&delete.key, &delete.range_end));
+fn is_before(key: &[u8], end: &Option<Cow<[u8]>>) -> bool {
+    end.as_ref().is_none_or(|end| key < &**end)
+}
+
+impl<'a> Changed<'a> {
+    fn put(&mut self, key: &'a [u8]) -> EtcdResult<()> {
+        if self.deletes_key(key) || !self.puts.insert(key) {
+            return Err(EtcdError::DuplicateKey);
+        }
+        Ok(())
+    }
+
+    fn deletes_key(&self, key: &[u8]) -> bool {
+        let span = self.deletes.range(..=key).next_back();
+        span.is_some_and(|(_, end)| is_before(key, end))
+    }
+
+    fn delete(&mut self, mut start: &'a [u8], mut end: Option<Cow<'a, [u8]>>) {
+        if let Some((before, until)) = self.deletes.range(..=start).next_back() {
+            if until.as_ref().is_none_or(|until| start <= &**until) {
+                start = before;
+            }
+        }
+        // The spans that this one meets are in it from now on.
+        while let Some((next, until)) = self.deletes.range::<&[u8], _>(start..).next() {
+            if end.as_ref().is_some_and(|end| *next > &**end) {
+                break;
+            }
+            let goes_on = match (until, &end) {
+                (_, None) => false,
+                (None, Some(_)) => true,
+                (Some(until), Some(end)) => until > end,
+            };
+            if goes_on {
+                end.clone_from(until);
+            }
+            let next = *next;
+            self.deletes.remove(next);
+        }
+        self.deletes.insert(start, end);
+    }
+
+    /// Whether a key is put here that `deletes` has. The shorter of the two
+    /// says which one is walked through.
+    fn puts_one_of(&self, deletes: &BTreeMap<&[u8], Option<Cow<[u8]>>>) -> bool {
+        if deletes.len() < self.puts.len() {
+            return deletes.iter().any(|(start, end)| {
+                let next = self.puts.range::<&[u8], _>(*start..).next();
+                next.is_some_and(|key| is_before(key, end))
+            });
+        }
+        self.puts.iter().any(|key| {
+            let span = deletes.range::<&[u8], _>(..=*key).next_back();
+            span.is_some_and(|(_, end)| is_before(key, end))
+        })
+    }
+
+    fn add_deletes(&mut self, mut other: Self) {
+        if other.deletes.len() > self.deletes.len() {
+            std::mem::swap(&mut self.deletes, &mut other.deletes);
+        }
+        for (start, end) in other.deletes {
+            self.delete(start, end);
         }
     }
-    let is_deleted = |deletes: &[Keys], key: &[u8]| deletes.iter().any(|keys| keys.contains(key));
+}
+
+/// `checkIntervals`: a key is changed once at most, except that both branches of
+/// a transaction may put the same one.
+///
+/// The smaller of two sets goes into the larger one, so this takes about as long
+/// as sorting the keys, however they are nested.
+fn changed_keys(ops: &[pb::RequestOp]) -> EtcdResult<Changed<'_>> {
+    let requests = || ops.iter().filter_map(|op| op.request.as_ref());
+    let mut changed = Changed::default();
+    for request in requests() {
+        if let Request::RequestDeleteRange(delete) = request {
+            let end = match delete.range_end.as_slice() {
+                // The next key there can be.
+                b"" => Some(Cow::Owned([&delete.key, &b"\0"[..]].concat())),
+                b"\0" => None,
+                end if end > &*delete.key => Some(Cow::Borrowed(end)),
+                _ => continue,
+            };
+            changed.delete(&delete.key, end);
+        }
+    }
     for request in requests() {
         let Request::RequestTxn(txn) = request else {
             continue;
         };
-        let (puts_then, deletes_then) = changed_keys(&txn.success)?;
-        let (puts_else, deletes_else) = changed_keys(&txn.failure)?;
-        for key in puts_then.union(&puts_else) {
-            if is_deleted(&deletes, key) || !puts.insert(*key) {
+        let mut within = changed_keys(&txn.success)?;
+        let mut other = changed_keys(&txn.failure)?;
+        if other.puts.len() > within.puts.len() {
+            std::mem::swap(&mut within.puts, &mut other.puts);
+        }
+        within.puts.extend(std::mem::take(&mut other.puts));
+        if within.puts_one_of(&changed.deletes) {
+            return Err(EtcdError::DuplicateKey);
+        }
+        if within.puts.len() > changed.puts.len() {
+            std::mem::swap(&mut within.puts, &mut changed.puts);
+        }
+        for key in std::mem::take(&mut within.puts) {
+            if !changed.puts.insert(key) {
                 return Err(EtcdError::DuplicateKey);
             }
         }
-        deletes.extend(deletes_then);
-        deletes.extend(deletes_else);
+        changed.add_deletes(within);
+        changed.add_deletes(other);
     }
     for request in requests() {
         if let Request::RequestPut(put) = request {
-            if is_deleted(&deletes, &put.key) || !puts.insert(&put.key) {
-                return Err(EtcdError::DuplicateKey);
-            }
+            changed.put(&put.key)?;
         }
     }
-    Ok((puts, deletes))
+    Ok(changed)
 }
 
 // ── The requests of the HTTP routes ────────────────────────────────────────
@@ -666,5 +757,117 @@ impl From<pb::KeyValue> for KeyValue {
             version: kv.version.unsigned_abs(),
             lease: Some(kv.lease).filter(|lease| *lease != 0),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `checkIntervals` as it is written in etcd's key.go: every key with every
+    /// span.
+    fn as_in_etcd(ops: &[pb::RequestOp]) -> Option<(Vec<Vec<u8>>, Vec<pb::DeleteRangeRequest>)> {
+        let requests = || ops.iter().filter_map(|op| op.request.as_ref());
+        let mut puts: Vec<Vec<u8>> = Vec::new();
+        let mut deletes = Vec::new();
+        for request in requests() {
+            if let Request::RequestDeleteRange(delete) = request {
+                deletes.push(delete.clone());
+            }
+        }
+        let is_deleted = |deletes: &[pb::DeleteRangeRequest], key: &[u8]| {
+            let mut spans = deletes.iter().map(|d| Keys::new(&d.key, &d.range_end));
+            spans.any(|span| span.contains(key))
+        };
+        for request in requests() {
+            let Request::RequestTxn(txn) = request else {
+                continue;
+            };
+            let (then, deletes_then) = as_in_etcd(&txn.success)?;
+            let (or, deletes_or) = as_in_etcd(&txn.failure)?;
+            for key in &then {
+                if puts.contains(key) || is_deleted(&deletes, key) {
+                    return None;
+                }
+            }
+            for key in &or {
+                if puts.contains(key) || is_deleted(&deletes, key) {
+                    return None;
+                }
+            }
+            puts.extend(then.into_iter().chain(or));
+            deletes.extend(deletes_then.into_iter().chain(deletes_or));
+        }
+        for request in requests() {
+            if let Request::RequestPut(put) = request {
+                if puts.contains(&put.key) || is_deleted(&deletes, &put.key) {
+                    return None;
+                }
+                puts.push(put.key.clone());
+            }
+        }
+        Some((puts, deletes))
+    }
+
+    /// Numbers that look like chance and are the same in every run.
+    struct Numbers(u64);
+
+    impl Numbers {
+        fn below(&mut self, most: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (self.0 >> 33) % most
+        }
+
+        fn key(&mut self) -> Vec<u8> {
+            let length = 1 + self.below(2);
+            (0..length)
+                .map(|_| b"\0abc\xff"[self.below(5) as usize])
+                .collect()
+        }
+
+        fn ops(&mut self, depth: u64) -> Vec<pb::RequestOp> {
+            let count = self.below(4);
+            let op = |numbers: &mut Self| match numbers.below(3 + depth.min(2)) {
+                0 | 1 => Request::RequestPut(pb::PutRequest {
+                    key: numbers.key(),
+                    ..Default::default()
+                }),
+                2 => Request::RequestDeleteRange(pb::DeleteRangeRequest {
+                    key: numbers.key(),
+                    range_end: match numbers.below(4) {
+                        0 | 1 => Vec::new(),
+                        2 => vec![0],
+                        _ => numbers.key(),
+                    },
+                    prev_kv: false,
+                }),
+                _ => Request::RequestTxn(pb::TxnRequest {
+                    compare: Vec::new(),
+                    success: numbers.ops(depth - 1),
+                    failure: numbers.ops(depth - 1),
+                }),
+            };
+            (0..count)
+                .map(|_| pb::RequestOp {
+                    request: Some(op(self)),
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_key_is_changed_once_as_etcd_understands_it() {
+        let mut numbers = Numbers(7);
+        let mut taken = 0;
+        for _ in 0..60_000 {
+            let ops = numbers.ops(3);
+            let expected = as_in_etcd(&ops).is_some();
+            assert_eq!(changed_keys(&ops).is_ok(), expected, "{ops:?}");
+            taken += usize::from(expected && ops.len() > 1);
+        }
+        assert!((5_000..50_000).contains(&taken), "{taken}");
     }
 }

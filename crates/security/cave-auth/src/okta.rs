@@ -444,8 +444,57 @@ async fn scim_replace_user(
     Json(mut user): Json<ScimUser>,
 ) -> impl IntoResponse {
     user.id = Some(id.clone());
-    state.users.write().await.insert(id, user.clone());
-    (StatusCode::OK, Json(user))
+    let mut users = state.users.write().await;
+    if !user.active {
+        if let Err(answer) = end_tokens(&state, &id).await {
+            return answer;
+        }
+    }
+    users.insert(id, user.clone());
+    (StatusCode::OK, Json(user)).into_response()
+}
+
+/// What a PATCH request makes of `active` (RFC 7644 section 3.5.2), if it is
+/// about that. The names of attributes and, as some providers write them, of
+/// operations are the same in small and capital letters, and the value is
+/// `false` or the text of it. The error is a value that is neither.
+fn active_after(patch: &serde_json::Value) -> Result<Option<bool>, ()> {
+    use serde_json::Value;
+
+    let is_active = |name: &str| {
+        let name = name.rsplit(':').next().unwrap_or(name);
+        name.eq_ignore_ascii_case("active")
+    };
+    let operations = patch.get("Operations").and_then(Value::as_array);
+    let mut after = None;
+    for operation in operations.into_iter().flatten() {
+        let op = operation.get("op").and_then(Value::as_str);
+        let op = op.unwrap_or_default();
+        // To add a value to an attribute that has one is to replace it.
+        if !op.eq_ignore_ascii_case("replace") && !op.eq_ignore_ascii_case("add") {
+            continue;
+        }
+        let value = operation.get("value");
+        let value = match operation.get("path").and_then(Value::as_str) {
+            Some(path) if is_active(path) => value.unwrap_or(&Value::Null),
+            Some(_) => continue,
+            None => {
+                let attributes = value.and_then(Value::as_object);
+                let mut attributes = attributes.into_iter().flatten();
+                match attributes.find(|(name, _)| is_active(name)) {
+                    Some((_, value)) => value,
+                    None => continue,
+                }
+            }
+        };
+        after = Some(match value {
+            Value::Bool(active) => *active,
+            Value::String(text) if text.eq_ignore_ascii_case("false") => false,
+            Value::String(text) if text.eq_ignore_ascii_case("true") => true,
+            _ => return Err(()),
+        });
+    }
+    Ok(after)
 }
 
 /// Revokes the tokens of a user, if the ID is a `cave_uid`. The error is the
@@ -479,23 +528,23 @@ async fn scim_patch_user(
             .into_response();
     };
 
-    // Handle "active: false" deactivation from Okta
-    if let Some(ops) = patch.get("Operations").and_then(|o| o.as_array()) {
-        for op in ops {
-            if op.get("op").and_then(|o| o.as_str()) == Some("replace") {
-                if let Some(val) = op.get("value") {
-                    if val.get("active") == Some(&serde_json::Value::Bool(false)) {
-                        let id = user.id.clone().unwrap_or_default();
-                        if let Err(answer) = end_tokens(&state, &id).await {
-                            return answer;
-                        }
-                        user.active = false;
-                        warn!(scim_user = %user.user_name, "SCIM: user deactivated — revoking all PATs");
-                    }
-                }
-            }
+    let Ok(after) = active_after(&patch) else {
+        let error = serde_json::json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+            "scimType": "invalidValue",
+            "detail": "active is true or false",
+            "status": "400",
+        });
+        return (StatusCode::BAD_REQUEST, Json(error)).into_response();
+    };
+    let active = after.unwrap_or(user.active);
+    if !active {
+        if let Err(answer) = end_tokens(&state, &id).await {
+            return answer;
         }
+        warn!(scim_user = %user.user_name, "SCIM: user deactivated — all PATs revoked");
     }
+    user.active = active;
 
     (StatusCode::OK, Json(user.clone())).into_response()
 }
