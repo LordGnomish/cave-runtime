@@ -1,0 +1,74 @@
+name: Image
+
+# Builds the image for amd64 and arm64, each on a machine of its kind, and tries
+# it with scripts/image_smoke.sh. It is not sent to a registry.
+#
+# A pull request runs this when it touches how the image is built or what goes
+# into it from outside; a change in the code alone is built on main.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "cave-runtime.yaml"
+      - "tools/**"
+      - "docs/parity/parity-index.json"
+      - "scripts/image_*.sh"
+      - ".github/workflows/image.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/**/Cargo.toml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "cave-runtime.yaml"
+      - "tools/**"
+      - "docs/parity/parity-index.json"
+      - "scripts/image_*.sh"
+      - ".github/workflows/image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # On main the one that runs goes on, and the last of those that wait is next.
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image:
+    name: Image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: cave-runtime
+          # Only main writes the cache, and every pull request can read it.
+          cache-from: type=gha,scope=image-${{ matrix.arch }}
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope=image-{0}', matrix.arch) || '' }}
+      - name: Size
+        run: docker image ls cave-runtime
+      - name: Try it
+        run: scripts/image_smoke.sh cave-runtime

@@ -20,7 +20,12 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
-use crate::keycloak::{client::ClientStore, realm::RealmStore, user::UserStore};
+use crate::keycloak::{
+    client::{ClientStore, KeycloakClient},
+    realm::RealmStore,
+    user::UserStore,
+};
+use crate::oauth_endpoints::client_auth::{InvalidClient, authenticate, with_secret};
 use crate::signing_key::{self, SigningKeyError};
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -100,11 +105,23 @@ struct SessionEntry {
     client_id: Option<String>,
     scope: String,
     exp: i64,
+    /// The names this session had before, and until when there can be an
+    /// access token with each.
+    earlier: Vec<(String, i64)>,
+}
+
+impl SessionEntry {
+    fn is_of(&self, realm: &str, client_id: &str) -> bool {
+        self.realm == realm && self.client_id.as_deref() == Some(client_id)
+    }
 }
 
 #[derive(Clone, Default)]
 struct OidcSessionStore {
     inner: Arc<RwLock<HashMap<String, SessionEntry>>>,
+    /// The names of sessions that have ended, and until when there can be an
+    /// access token with each.
+    ended: Arc<RwLock<HashMap<String, i64>>>,
 }
 
 impl OidcSessionStore {
@@ -120,8 +137,32 @@ impl OidcSessionStore {
         self.inner.read().await.get(session_state).cloned()
     }
 
-    async fn remove(&self, session_state: &str) {
-        self.inner.write().await.remove(session_state);
+    /// Removes a session, so that one of several requests gets it.
+    async fn take(&self, session_state: &str) -> Option<SessionEntry> {
+        self.inner.write().await.remove(session_state)
+    }
+
+    /// Removes a session of this client.
+    async fn remove(&self, realm: &str, client_id: &str, session_state: &str) {
+        let mut sessions = self.inner.write().await;
+        if !sessions
+            .get(session_state)
+            .is_some_and(|session| session.is_of(realm, client_id))
+        {
+            return;
+        }
+        let Some(session) = sessions.remove(session_state) else {
+            return;
+        };
+        let now = Utc::now().timestamp();
+        let mut ended = self.ended.write().await;
+        ended.retain(|_, until| *until > now);
+        ended.insert(session_state.to_owned(), now + ACCESS_TOKEN_TTL);
+        ended.extend(session.earlier);
+    }
+
+    async fn has_ended(&self, session_state: &str) -> bool {
+        self.ended.read().await.contains_key(session_state)
     }
 }
 
@@ -170,14 +211,15 @@ impl KeycloakTokenService {
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_exp = true;
         validation.set_audience(&["account"]);
-        Self::read(token, &validation)
+        Self::read::<AccessTokenClaims>(token, &validation).filter(|claims| claims.typ == "Bearer")
     }
 
     fn decode_refresh_token_raw(token: &str) -> Option<RefreshTokenClaims> {
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_exp = true;
         validation.set_required_spec_claims(&["sub", "exp"]);
-        Self::read(token, &validation)
+        Self::read::<RefreshTokenClaims>(token, &validation)
+            .filter(|claims| claims.typ == "Refresh")
     }
 
     fn make_token_pair(
@@ -221,6 +263,14 @@ impl KeycloakTokenService {
         Ok((access, refresh))
     }
 
+    /// Whether there is a realm of this name that is enabled.
+    async fn has_realm(&self, realm: &str) -> bool {
+        let realm = self.realms.get(realm).await;
+        realm.is_some_and(|realm| realm.enabled)
+    }
+
+    /// Tokens for a user with a password (RFC 6749 section 4.3). The caller
+    /// has authenticated the client; here it is only looked up.
     pub async fn password_grant(
         &self,
         realm: &str,
@@ -228,17 +278,19 @@ impl KeycloakTokenService {
         password: &str,
         client_id: &str,
     ) -> Result<TokenResponse, &'static str> {
-        if self.realms.get(realm).await.is_none() {
+        if !self.has_realm(realm).await {
             return Err("realm_not_found");
         }
+        self.clients
+            .get_by_client_id(realm, client_id)
+            .await
+            .filter(|client| client.enabled)
+            .ok_or("invalid_client")?;
         let user = self
             .users
-            .get_by_username(realm, username)
+            .sign_in(realm, username, password)
             .await
             .ok_or("invalid_credentials")?;
-        if !self.users.verify_password(realm, user.id, password).await {
-            return Err("invalid_credentials");
-        }
 
         let session_state = Uuid::new_v4().to_string();
         let scope = "openid profile email";
@@ -263,6 +315,7 @@ impl KeycloakTokenService {
                     client_id: Some(client_id.to_string()),
                     scope: scope.to_string(),
                     exp: Utc::now().timestamp() + REFRESH_TOKEN_TTL,
+                    earlier: Vec::new(),
                 },
             )
             .await;
@@ -278,27 +331,29 @@ impl KeycloakTokenService {
         })
     }
 
+    /// A token for a client itself (section 4.4), which has to be a
+    /// confidential one.
     pub async fn client_credentials_grant(
         &self,
         realm: &str,
         client_id: &str,
         client_secret: &str,
     ) -> Result<TokenResponse, &'static str> {
-        if self.realms.get(realm).await.is_none() {
+        if !self.has_realm(realm).await {
             return Err("realm_not_found");
         }
-        let client = self
-            .clients
-            .get_by_client_id(realm, client_id)
+        let client = with_secret(&self.clients, realm, client_id, client_secret)
             .await
-            .ok_or("invalid_client")?;
+            .map_err(|_| "invalid_client")?;
+        Self::client_token(realm, &client)
+    }
+
+    /// A token for a client that has authenticated.
+    fn client_token(realm: &str, client: &KeycloakClient) -> Result<TokenResponse, &'static str> {
         if client.public_client {
             return Err("public_client_not_allowed");
         }
-        let secret = client.secret.as_deref().unwrap_or("");
-        if secret != client_secret {
-            return Err("invalid_client_secret");
-        }
+        let client_id = client.client_id.as_str();
 
         let session_state = Uuid::new_v4().to_string();
         let scope = "openid";
@@ -323,26 +378,46 @@ impl KeycloakTokenService {
         })
     }
 
+    /// New tokens for a session (section 6). The caller has authenticated the
+    /// client. A refresh token is for the client it was issued to, and is used
+    /// once.
     pub async fn refresh_grant(
         &self,
         realm: &str,
+        client_id: &str,
         refresh_token: &str,
     ) -> Result<TokenResponse, &'static str> {
-        if self.realms.get(realm).await.is_none() {
+        if !self.has_realm(realm).await {
             return Err("realm_not_found");
         }
         let claims =
             Self::decode_refresh_token_raw(refresh_token).ok_or("invalid_refresh_token")?;
 
-        // Verify session still exists
         let session = self
             .sessions
             .get(&claims.session_state)
             .await
             .ok_or("session_not_found")?;
-        if session.realm != realm {
-            return Err("realm_mismatch");
+        if !session.is_of(realm, client_id) {
+            return Err("session_of_another_client");
         }
+        let user = match session.sub.parse() {
+            Ok(id) => self.users.get(realm, id).await,
+            Err(_) => None,
+        };
+        if !user.is_some_and(|user| user.enabled) {
+            return Err("user_disabled");
+        }
+        // Of several requests at once, one goes on.
+        let session = self
+            .sessions
+            .take(&claims.session_state)
+            .await
+            .ok_or("session_not_found")?;
+        let now = Utc::now().timestamp();
+        let mut earlier = session.earlier;
+        earlier.retain(|(_, until)| *until > now);
+        earlier.push((claims.session_state.clone(), now + ACCESS_TOKEN_TTL));
 
         let new_session_state = Uuid::new_v4().to_string();
         let (access, refresh) = Self::make_token_pair(
@@ -355,8 +430,6 @@ impl KeycloakTokenService {
             &new_session_state,
         )?;
 
-        // Rotate session
-        self.sessions.remove(&claims.session_state).await;
         self.sessions
             .insert(
                 new_session_state.clone(),
@@ -368,6 +441,7 @@ impl KeycloakTokenService {
                     client_id: session.client_id,
                     scope: session.scope.clone(),
                     exp: Utc::now().timestamp() + REFRESH_TOKEN_TTL,
+                    earlier,
                 },
             )
             .await;
@@ -383,9 +457,35 @@ impl KeycloakTokenService {
         })
     }
 
+    /// The claims of an access token of this realm that is good now: its
+    /// session has not ended, and neither its user nor its client is disabled.
+    /// One that is not known here is not a reason to refuse the token.
+    async fn active_token(&self, realm: &str, token: &str) -> Option<AccessTokenClaims> {
+        let claims = Self::decode_access_token(token)?;
+        if claims.iss != Self::issuer(realm) || self.sessions.has_ended(&claims.session_state).await
+        {
+            return None;
+        }
+        if let Ok(id) = claims.sub.parse() {
+            let user = self.users.get(realm, id).await;
+            if user.is_some_and(|user| !user.enabled) {
+                return None;
+            }
+        }
+        if let Some(id) = &claims.client_id {
+            let client = self.clients.get_by_client_id(realm, id).await;
+            if client.is_some_and(|client| !client.enabled) {
+                return None;
+            }
+        }
+        Some(claims)
+    }
+
+    /// What is known about a token (RFC 7662 section 2.2). The caller has
+    /// authenticated whoever asks.
     pub async fn introspect(&self, realm: &str, token: &str) -> IntrospectionResponse {
-        match Self::decode_access_token(token) {
-            Some(claims) if claims.iss == Self::issuer(realm) => IntrospectionResponse {
+        match self.active_token(realm, token).await {
+            Some(claims) => IntrospectionResponse {
                 active: true,
                 sub: Some(claims.sub),
                 exp: Some(claims.exp),
@@ -404,8 +504,9 @@ impl KeycloakTokenService {
         }
     }
 
-    pub async fn logout(&self, session_state: &str) {
-        self.sessions.remove(session_state).await;
+    /// Ends a session of this client. The caller has authenticated it.
+    pub async fn logout(&self, realm: &str, client_id: &str, session_state: &str) {
+        self.sessions.remove(realm, client_id, session_state).await;
     }
 
     /// Helper: issuer URL (pub for discovery).
@@ -430,12 +531,16 @@ pub struct TokenForm {
 #[derive(Debug, Deserialize)]
 pub struct IntrospectForm {
     pub token: String,
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct LogoutForm {
     pub refresh_token: Option<String>,
     pub session_state: Option<String>,
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
 }
 
 // ─── Handlers ────────────────────────────────────────────────────────────────
@@ -443,25 +548,29 @@ pub struct LogoutForm {
 pub async fn token_endpoint(
     State(svc): State<KeycloakTokenService>,
     Path(realm): Path<String>,
+    headers: HeaderMap,
     Form(form): Form<TokenForm>,
 ) -> impl IntoResponse {
+    let id = form.client_id.as_deref();
+    let secret = form.client_secret.as_deref();
+    let client = match authenticate(&svc.clients, &realm, &headers, id, secret).await {
+        Ok(client) => client,
+        Err(refused) => return refused.into_response(),
+    };
     let result = match form.grant_type.as_str() {
         "password" => {
             let username = form.username.unwrap_or_default();
             let password = form.password.unwrap_or_default();
-            let client_id = form.client_id.unwrap_or_default();
-            svc.password_grant(&realm, &username, &password, &client_id)
+            svc.password_grant(&realm, &username, &password, &client.client_id)
                 .await
         }
-        "client_credentials" => {
-            let client_id = form.client_id.unwrap_or_default();
-            let client_secret = form.client_secret.unwrap_or_default();
-            svc.client_credentials_grant(&realm, &client_id, &client_secret)
-                .await
+        "client_credentials" if svc.has_realm(&realm).await => {
+            KeycloakTokenService::client_token(&realm, &client)
         }
+        "client_credentials" => Err("realm_not_found"),
         "refresh_token" => {
             let rt = form.refresh_token.unwrap_or_default();
-            svc.refresh_grant(&realm, &rt).await
+            svc.refresh_grant(&realm, &client.client_id, &rt).await
         }
         _ => Err("unsupported_grant_type"),
     };
@@ -471,13 +580,15 @@ pub async fn token_endpoint(
         Err("realm_not_found")
         | Err("invalid_credentials")
         | Err("invalid_client")
-        | Err("invalid_client_secret")
         | Err("public_client_not_allowed") => (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error":"unauthorized"})),
         )
             .into_response(),
-        Err("invalid_refresh_token") | Err("session_not_found") | Err("realm_mismatch") => (
+        Err("invalid_refresh_token")
+        | Err("session_not_found")
+        | Err("session_of_another_client")
+        | Err("user_disabled") => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error":"invalid_grant"})),
         )
@@ -516,8 +627,8 @@ pub async fn userinfo_endpoint(
             .into_response();
     };
 
-    match KeycloakTokenService::decode_access_token(token) {
-        Some(claims) if claims.iss == KeycloakTokenService::issuer_for(&realm) => {
+    match svc.active_token(&realm, token).await {
+        Some(claims) => {
             let body = serde_json::json!({
                 "sub": claims.sub,
                 "preferred_username": claims.preferred_username,
@@ -537,26 +648,42 @@ pub async fn userinfo_endpoint(
 pub async fn introspect_endpoint(
     State(svc): State<KeycloakTokenService>,
     Path(realm): Path<String>,
+    headers: HeaderMap,
     Form(form): Form<IntrospectForm>,
 ) -> impl IntoResponse {
+    let id = form.client_id.as_deref();
+    let secret = form.client_secret.as_deref();
+    match authenticate(&svc.clients, &realm, &headers, id, secret).await {
+        // Whoever has a token could be any public client.
+        Ok(client) if client.public_client => return InvalidClient.into_response(),
+        Ok(_) => {}
+        Err(refused) => return refused.into_response(),
+    }
     let result = svc.introspect(&realm, &form.token).await;
-    (StatusCode::OK, Json(serde_json::to_value(result).unwrap()))
+    (StatusCode::OK, Json(serde_json::to_value(result).unwrap())).into_response()
 }
 
 pub async fn logout_endpoint(
     State(svc): State<KeycloakTokenService>,
     Path(realm): Path<String>,
+    headers: HeaderMap,
     Form(form): Form<LogoutForm>,
 ) -> impl IntoResponse {
-    let _ = realm;
+    let id = form.client_id.as_deref();
+    let secret = form.client_secret.as_deref();
+    let client = match authenticate(&svc.clients, &realm, &headers, id, secret).await {
+        Ok(client) => client,
+        Err(refused) => return refused.into_response(),
+    };
     let session = form.session_state.or(form
         .refresh_token
         .as_ref()
-        .and_then(|rt| KeycloakTokenService::decode_access_token(rt).map(|c| c.session_state)));
+        .and_then(|rt| KeycloakTokenService::decode_refresh_token_raw(rt))
+        .map(|claims| claims.session_state));
     if let Some(ss) = session {
-        svc.logout(&ss).await;
+        svc.logout(&realm, &client.client_id, &ss).await;
     }
-    StatusCode::NO_CONTENT
+    StatusCode::NO_CONTENT.into_response()
 }
 
 // ─── Router ──────────────────────────────────────────────────────────────────
@@ -707,6 +834,7 @@ mod tests {
                         ("username", "testuser"),
                         ("password", "correctpassword"),
                         ("client_id", "test-client"),
+                        ("client_secret", "client-secret"),
                     ])))
                     .unwrap(),
             )
@@ -733,6 +861,7 @@ mod tests {
                         ("username", "testuser"),
                         ("password", "wrongpassword"),
                         ("client_id", "test-client"),
+                        ("client_secret", "client-secret"),
                     ])))
                     .unwrap(),
             )
@@ -756,6 +885,7 @@ mod tests {
                         ("username", "testuser"),
                         ("password", "correctpassword"),
                         ("client_id", "test-client"),
+                        ("client_secret", "client-secret"),
                     ])))
                     .unwrap(),
             )
@@ -852,6 +982,8 @@ mod tests {
                     .body(Body::from(token_form(&[
                         ("grant_type", "refresh_token"),
                         ("refresh_token", &refresh_token),
+                        ("client_id", "test-client"),
+                        ("client_secret", "client-secret"),
                     ])))
                     .unwrap(),
             )
@@ -875,6 +1007,8 @@ mod tests {
                     .body(Body::from(token_form(&[
                         ("grant_type", "refresh_token"),
                         ("refresh_token", "totally.invalid.token"),
+                        ("client_id", "test-client"),
+                        ("client_secret", "client-secret"),
                     ])))
                     .unwrap(),
             )
@@ -900,7 +1034,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/myrealm/protocol/openid-connect/token/introspect")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from(format!("token={access_token}")))
+                    .body(Body::from(format!(
+                        "token={access_token}&client_id=test-client&client_secret=client-secret"
+                    )))
                     .unwrap(),
             )
             .await
@@ -920,7 +1056,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/myrealm/protocol/openid-connect/token/introspect")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from("token=junk.junk.junk"))
+                    .body(Body::from(
+                        "token=junk.junk.junk&client_id=test-client&client_secret=client-secret",
+                    ))
                     .unwrap(),
             )
             .await
@@ -991,7 +1129,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/myrealm/protocol/openid-connect/logout")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from(format!("session_state={session_state}")))
+                    .body(Body::from(format!(
+                        "session_state={session_state}&client_id=test-client&client_secret=client-secret"
+                    )))
                     .unwrap(),
             )
             .await
@@ -1009,7 +1149,9 @@ mod tests {
                     .method("POST")
                     .uri("/realms/myrealm/protocol/openid-connect/token/introspect")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from(body.to_string()))
+                    .body(Body::from(format!(
+                        "{body}&client_id=test-client&client_secret=client-secret"
+                    )))
                     .unwrap(),
             )
             .await
@@ -1083,6 +1225,12 @@ mod tests {
             .password_grant("myrealm", "testuser", "correctpassword", "test-client")
             .await
             .unwrap();
+        // The other realm has a client of the same name.
+        let client = serde_json::json!({
+            "client_id": "test-client", "secret": "client-secret",
+        });
+        let client = serde_json::from_value(client).unwrap();
+        svc.clients.create("other-realm", client).await.unwrap();
         // Inject the access token but ask the introspect endpoint for a
         // different realm by routing through a separate path.
         let app = router(svc);
@@ -1092,7 +1240,10 @@ mod tests {
                     .method("POST")
                     .uri("/realms/other-realm/protocol/openid-connect/token/introspect")
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from(format!("token={}", tokens.access_token)))
+                    .body(Body::from(format!(
+                        "token={}&client_id=test-client&client_secret=client-secret",
+                        tokens.access_token
+                    )))
                     .unwrap(),
             )
             .await

@@ -1,0 +1,14 @@
+# The build takes what it compiles and nothing else: another file does not
+# start it again. A file that a program contains (`include_str!`) and that is
+# not below crates/ needs a line here.
+*
+!Cargo.toml
+!Cargo.lock
+!cave-runtime.yaml
+!crates
+!tools
+!docs/parity/parity-index.json
+!scripts/image_skeleton.sh
+**/target
+**/*.md
+crates/*/*/tests

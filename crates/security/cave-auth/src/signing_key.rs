@@ -11,6 +11,7 @@
 //! start makes. In developer mode it is one made from that
 //! ([`SigningKey::for_dev_mode`]).
 
+use cave_core::secret_key::{self, SecretKeyError};
 use hmac::{Hmac, Mac};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde::Serialize;
@@ -20,10 +21,6 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-
-/// RFC 7518, section 3.2: a key for HS256 has at least as many bits as the
-/// hash, 256.
-const LEAST_BYTES: usize = 32;
 
 static OF_THIS_PROCESS: OnceLock<SigningKey> = OnceLock::new();
 
@@ -116,6 +113,8 @@ pub enum SigningKeyError {
     NotMade { file: PathBuf, reason: io::Error },
     #[error("the signing key {} {reason}", .file.display())]
     Refused { file: PathBuf, reason: Refusal },
+    #[error("there is no signing key: {0}")]
+    NoKey(SecretKeyError),
     #[error("cannot sign a token: {0}")]
     NotSigned(jsonwebtoken::errors::Error),
 }
@@ -150,6 +149,30 @@ pub enum Refusal {
          new one, or set CAVE_JWT_SECRET"
     )]
     Damaged,
+}
+
+/// What [`cave_core::secret_key`] says, with what helps where the server has
+/// its signing key.
+impl From<SecretKeyError> for SigningKeyError {
+    fn from(error: SecretKeyError) -> Self {
+        match error {
+            SecretKeyError::FolderOfAnotherUser { folder, owner } => {
+                Self::FolderOfAnotherUser { folder, owner }
+            }
+            SecretKeyError::NotMade { file, reason } => Self::NotMade { file, reason },
+            SecretKeyError::Refused { file, reason } => Self::Refused {
+                file,
+                reason: match reason {
+                    secret_key::Refusal::Unreadable(e) => Refusal::Unreadable(e),
+                    secret_key::Refusal::NotAFile => Refusal::NotAFile,
+                    secret_key::Refusal::OfAnotherUser(owner) => Refusal::OfAnotherUser(owner),
+                    secret_key::Refusal::OpenToOthers(mode) => Refusal::OpenToOthers(mode),
+                    secret_key::Refusal::Damaged => Refusal::Damaged,
+                },
+            },
+            other => Self::NoKey(other),
+        }
+    }
 }
 
 /// The key of this process: the one the program has chosen, or else the value
@@ -199,12 +222,9 @@ pub use file::{in_folder, load};
 
 #[cfg(unix)]
 mod file {
-    use super::{LEAST_BYTES, Origin, Refusal, SigningKey, SigningKeyError, from_environment};
-    use crate::private_file::{self, Exposed};
+    use super::{Origin, SigningKey, SigningKeyError, from_environment};
     use cave_core::data_dir;
-    use rand::{RngCore, rngs::OsRng};
-    use std::fs::{self, File};
-    use std::io::{self, ErrorKind, Read};
+    use cave_core::secret_key::{self, LEAST_BYTES};
     use std::path::Path;
 
     /// The key for a program that starts, whose data folder is `folder`.
@@ -227,66 +247,9 @@ mod file {
     }
 
     /// The key in `folder`, and whether it is a new one, because there was
-    /// none. A file that is there is never written to.
-    ///
-    /// A new key is read back: no start goes on with one that the next start
-    /// would refuse.
+    /// none, see [`secret_key::in_file`].
     pub fn in_folder(folder: &Path) -> Result<(SigningKey, bool), SigningKeyError> {
-        let file = folder.join(data_dir::SIGNING_KEY);
-        let not_made = |reason| SigningKeyError::NotMade {
-            file: file.clone(),
-            reason,
-        };
-        // A link that leads nowhere is something that is there.
-        let there = fs::symlink_metadata(&file);
-        let missing = there.is_err_and(|e| e.kind() == ErrorKind::NotFound);
-        if missing {
-            private_file::make_folder(folder).map_err(not_made)?;
-        }
-        // An error here is one that reading the file shows as well.
-        if let Ok(Some(owner)) = private_file::stranger_who_has(folder) {
-            let folder = folder.to_owned();
-            return Err(SigningKeyError::FolderOfAnotherUser { folder, owner });
-        }
-        let new = missing
-            && match make(&file) {
-                Ok(()) => true,
-                // Another start was faster, and its key is the one.
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
-                Err(reason) => return Err(not_made(reason)),
-            };
-        match read(&file) {
-            Ok(key) => Ok((key, new)),
-            Err(reason) => Err(SigningKeyError::Refused { file, reason }),
-        }
-    }
-
-    fn make(file: &Path) -> io::Result<()> {
-        let mut bytes = [0; LEAST_BYTES];
-        OsRng.try_fill_bytes(&mut bytes).map_err(io::Error::other)?;
-        private_file::create(file, &format!("{}\n", hex::encode(bytes)))
-    }
-
-    fn read(file: &Path) -> Result<SigningKey, Refusal> {
-        // Asked before it is opened, because a pipe would keep the start
-        // waiting.
-        if !fs::metadata(file)?.is_file() {
-            return Err(Refusal::NotAFile);
-        }
-        let opened = File::open(file)?;
-        private_file::is_private(&opened.metadata()?).map_err(|exposed| match exposed {
-            Exposed::ToOwner(owner) => Refusal::OfAnotherUser(owner),
-            Exposed::ToOthers(mode) => Refusal::OpenToOthers(mode),
-        })?;
-        const DIGITS: usize = 2 * LEAST_BYTES;
-        let mut text = Vec::new();
-        // The digits, the end of the line, and one byte that should not be
-        // there.
-        opened.take(DIGITS as u64 + 2).read_to_end(&mut text)?;
-        let digits = text.strip_suffix(b"\n").unwrap_or(&text);
-        if digits.len() != DIGITS || !digits.iter().all(u8::is_ascii_hexdigit) {
-            return Err(Refusal::Damaged);
-        }
-        Ok(SigningKey(digits.iter().copied().map(char::from).collect()))
+        let (key, new) = secret_key::in_file(&folder.join(data_dir::SIGNING_KEY))?;
+        Ok((SigningKey(key.as_str().to_owned()), new))
     }
 }

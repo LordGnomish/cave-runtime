@@ -1,17 +1,40 @@
-# CAVE Unified Runtime — Multi-stage build
-# Target: ~50MB final image
+# CAVE Unified Runtime — the server as an image, for amd64 and arm64.
+#
+#   docker build -t cave-runtime .
+#
+# scripts/image_smoke.sh tries it, and .github/workflows/image.yml does both.
+#
+# The Rust here is a current stable one, which the crates in Cargo.lock need.
+# `rust-version` in Cargo.toml is another thing: what our own code may use.
 
-FROM rust:1.85-alpine AS builder
-
-RUN apk add --no-cache musl-dev openssl-dev openssl-libs-static
-
+FROM rust:1.100-alpine AS base
+# protoc for etcd-client; the rest for OpenSSL, which is linked into the program.
+RUN apk add --no-cache mimalloc2 musl-dev openssl-dev openssl-libs-static pkgconf protobuf-dev protoc
 WORKDIR /build
-COPY . .
 
-RUN cargo build --release --bin cave-runtime
+# The workspace without its code. It is the same after a change in the code, and
+# then the next stage is kept as well.
+FROM base AS skeleton
+COPY . .
+RUN sh scripts/image_skeleton.sh . /skeleton
+
+FROM base AS builder
+# The threads of the compiler wait for each other in the malloc of musl. This one
+# is for the build alone: the program does not contain it.
+ENV LD_PRELOAD=/usr/lib/libmimalloc.so.2
+COPY --from=skeleton /skeleton ./
+RUN cargo build --release --locked -p cave-runtime --bin cave-runtime
+COPY . .
+# cargo goes by the time of a file, and the ones that came just now are older
+# than what the line above has built in their place. `target` goes, so that the
+# layer is the program alone.
+RUN find crates tools -name '*.rs' -exec touch {} + \
+    && cargo build --release --locked -p cave-runtime --bin cave-runtime \
+    && mv target/release/cave-runtime /cave-runtime \
+    && rm -rf target
 
 # Runtime image
-FROM alpine:3.21
+FROM alpine:3.25
 
 # The program runs as a user of its own. The user's home is the data folder,
 # the only place it may write to. The number is fixed: a folder of the host that
@@ -21,7 +44,7 @@ RUN apk add --no-cache ca-certificates \
     && addgroup -S -g 10001 cave \
     && adduser -S -D -u 10001 -G cave -h /var/lib/cave cave
 
-COPY --from=builder /build/target/release/cave-runtime /usr/local/bin/cave-runtime
+COPY --from=builder /cave-runtime /usr/local/bin/cave-runtime
 COPY cave-runtime.yaml /etc/cave/cave-runtime.yaml
 
 # Where `cave-runtime cluster init` puts a cluster unless told otherwise, and
@@ -32,7 +55,7 @@ USER 10001:10001
 
 # 8080, and 2379 and 6443 with a cluster: none of them needs root, as they are
 # above 1023.
-EXPOSE 8080 9090
+EXPOSE 8080
 
 # In a container 127.0.0.1 is the container alone, and a published port ends in
 # nothing. Who else reaches the server is then up to the port that is

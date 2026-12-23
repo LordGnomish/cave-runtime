@@ -210,10 +210,20 @@ impl Mvcc {
     /// Puts back a key as it was saved. Those of one revision are numbered in
     /// the order they come in.
     pub fn restore(&mut self, kv: KeyValue) {
-        let main = kv.mod_revision;
-        let last = self.history.range((main, 0)..=(main, u64::MAX)).next_back();
-        let sub = last.map_or(0, |((_, sub), _)| sub + 1);
-        self.keep((main, sub), EventType::Put, Arc::new(kv));
+        let next = self.next_in(kv.mod_revision);
+        self.keep(next, EventType::Put, Arc::new(kv));
+    }
+
+    /// The number of the next change in a revision that is put back.
+    pub fn next_in(&self, main: u64) -> Rev {
+        let changes = self.history.range((main, 0)..=(main, u64::MAX));
+        (main, changes.last().map_or(0, |((_, sub), _)| sub + 1))
+    }
+
+    /// The revision of the last change there is, 0 if there is none.
+    pub fn last_change(&self) -> u64 {
+        let last = self.history.last_key_value();
+        last.map_or(0, |((main, _), _)| *main)
     }
 
     /// Drops what nobody can ask for any more, once `revision` is the first

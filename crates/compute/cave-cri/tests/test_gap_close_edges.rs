@@ -39,6 +39,10 @@ fn make_container(name: &str) -> Container {
         started_at: None,
         finished_at: None,
         exit_code: None,
+        signal: None,
+        oom_killed: false,
+        message: None,
+        sandbox_id: None,
         rootfs_path: PathBuf::from("/var/lib/cave/rootfs"),
         log_path: PathBuf::from("/var/log/cave/container.log"),
         health: None,
@@ -49,6 +53,7 @@ fn make_image(reference: &str) -> OciImage {
     OciImage {
         reference: reference.into(),
         digest: "sha256:abcdef".into(),
+        manifest_digest: None,
         layers: vec![OciLayer {
             digest: "sha256:layer1".into(),
             size: 1024,

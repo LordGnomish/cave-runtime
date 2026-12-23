@@ -6,12 +6,10 @@
 // CBOR shape:
 //   { alg: COSE-alg, sig: bytes, x5c: [DER-cert, ...] }
 //
-// The extra Android-specific work — extracting the `KeyDescription`
-// extension OID 1.3.6.1.4.1.11129.2.1.17 from x5c[0] and checking the
-// `attestationChallenge` matches `clientDataHash` — is exposed as a
-// dedicated helper so an RP can call into its preferred ASN.1 parser. The
-// parse step verifies the wire shape; vendor-trust + KeyDescription parsing
-// is documented as a manifest gap.
+// Not supported: the verification of this statement. It is parsed, but the
+// signature, the KeyDescription extension (OID 1.3.6.1.4.1.11129.2.1.17) and
+// the certificate chain are not checked. The registration ceremony refuses
+// the format.
 
 use ciborium::value::Value;
 
