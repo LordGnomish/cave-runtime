@@ -132,9 +132,10 @@ fn assertion_4_parity_ratio_source_is_manifest() {
 fn assertion_5_cave_streams_is_workspace_member() {
     let root = workspace_root();
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read root Cargo.toml");
+    // One entry per area; the root Cargo.toml says why.
     assert!(
-        cargo.contains("\"crates/*/*\"") || cargo.contains("\"crates/cave-streams\""),
-        "root Cargo.toml [workspace.members] must cover cave-streams (themed glob or explicit)"
+        cargo.contains("\"crates/data/*\"") || cargo.contains("\"crates/data/cave-streams\""),
+        "root Cargo.toml [workspace.members] must list \"crates/data/*\" or \"crates/data/cave-streams\""
     );
 }
 

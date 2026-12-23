@@ -162,7 +162,6 @@ Cave Runtime is the foundation layer. The full sovereign stack:
 | Layer | Project | Role |
 |-------|---------|------|
 | Foundation | **cave-runtime** (this repo) | Sovereign Cloud OS — control plane, data plane, observability |
-| Build | **MuleForge** | Build/CI mule — pre-cached toolchains for cave-runtime contributors |
 | Platform | **Pipeline Platform** | Opinionated SaaS workflow on top of cave-runtime |
 
 Each component is independently licensed and independently usable;

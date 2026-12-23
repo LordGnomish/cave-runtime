@@ -48,11 +48,6 @@
     <string>/Users/gnomish/Documents/claude/pipeline-platform-starter</string>
     <key>CAVE_SECONDARY_REPO_WEIGHT</key>
     <string>0.2</string>
-    <!-- Tertiary repo: muleforge (weight 0.2). -->
-    <key>CAVE_TERTIARY_REPO_PATH</key>
-    <string>/Users/gnomish/Documents/claude/platform/muleforge</string>
-    <key>CAVE_TERTIARY_REPO_WEIGHT</key>
-    <string>0.2</string>
   </dict>
 
   <!-- ── Logging ────────────────────────────────────────────────────── -->

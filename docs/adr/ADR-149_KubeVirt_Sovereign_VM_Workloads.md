@@ -83,7 +83,7 @@ Provider notes:
 
 ## References
 
-- [parity.manifest.toml](../../crates/cave-kubevirt/parity.manifest.toml)
+- [parity.manifest.toml](../../crates/compute/cave-kubevirt/parity.manifest.toml)
 - Upstream: <https://github.com/kubevirt/kubevirt> (v1.8.2, released
   2026-04-20)
 - ADR-001 — sovereign infrastructure
