@@ -145,7 +145,7 @@ matrix is published live, and the Charter v2 8-gate is enforced in CI.
 
 - 10-line recipe: `docs/quickstart.md`.
 - Run locally: `cargo run -p cave-runtime` → portal at
-  <http://127.0.0.1:8080>.
+  `http://127.0.0.1:8080`.
 
 ## License
 

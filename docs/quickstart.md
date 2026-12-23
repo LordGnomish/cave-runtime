@@ -29,7 +29,7 @@ server.
 | Line | What it does |
 |------|--------------|
 | `rustup default stable` | Takes the current Rust. The crates in `Cargo.lock` need 1.89 or newer. |
-| `cave-runtime &` | Starts the server in the background. The portal is on <http://127.0.0.1:8080>. |
+| `cave-runtime &` | Starts the server in the background. The portal is on `http://127.0.0.1:8080`. |
 | `curl … /healthz` | Says `ok` once the server is up. If it does not come up, this ends after half a minute without a word, and the reason is in what the server has written. |
 | `cavectl --help` | Shows the command line. |
 | `cavectl etcd put`, `get` | Writes a key and shows it, `/hello` and `world`. `cavectl` finds the token for that by itself. |

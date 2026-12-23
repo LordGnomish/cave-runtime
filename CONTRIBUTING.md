@@ -36,7 +36,7 @@ cargo test  --workspace --lib
 ```
 
 A local portal can be brought up with `cargo run -p cave-runtime`;
-navigate to <http://127.0.0.1:8080>. See
+navigate to `http://127.0.0.1:8080`. See
 [docs/quickstart.md](docs/quickstart.md) for the 10-line recipe, which
 `scripts/quickstart_smoke.sh` runs with the programs you have built, and
 [docs/runbook/](docs/runbook/) for operator-grade runbooks.
