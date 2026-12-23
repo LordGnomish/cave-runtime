@@ -162,7 +162,7 @@ fn map_group_to_role(name: &str) -> Option<CaveRole> {
 
 /// Resolve fine-grained permissions from roles + optional OAuth scopes.
 /// This is the default resolver; the RBAC engine can add per-resource bindings on top.
-fn resolve_permissions(roles: &[CaveRole], scp: Option<&str>) -> Vec<String> {
+pub(crate) fn resolve_permissions(roles: &[CaveRole], scp: Option<&str>) -> Vec<String> {
     let mut perms: Vec<String> = Vec::new();
 
     // Coarse permissions derived from role hierarchy

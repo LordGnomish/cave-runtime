@@ -9,8 +9,8 @@
 //!   makes. For what has to be good after the next start as well.
 //! * [`SecretKey::random`]: a new key, for what does not outlive the process.
 //!
-//! The file is made and read as `cave-auth` does it with the key of the
-//! server's own tokens.
+//! [`in_file`] is also where the key of the server's own tokens comes from
+//! (`cave_auth::signing_key`).
 
 use rand::{RngCore, rngs::OsRng};
 use std::env::VarError;
@@ -92,6 +92,12 @@ pub enum SecretKeyError {
     BlanksAround(&'static str),
     #[error("the operating system gives no random bytes: {0}")]
     NoRandom(String),
+    #[error(
+        "the folder {} belongs to another user (uid {owner}), who decides what is in it: start \
+         the server as that user, or name another data folder",
+        .folder.display()
+    )]
+    FolderOfAnotherUser { folder: PathBuf, owner: u32 },
     #[error("cannot make the key {}: {reason}", .file.display())]
     NotMade { file: PathBuf, reason: io::Error },
     #[error("the key {} {reason}", .file.display())]
@@ -181,66 +187,55 @@ pub fn in_file(file: &Path) -> Result<(SecretKey, bool), SecretKeyError> {
 #[cfg(unix)]
 mod file {
     use super::{LEAST_BYTES, Refusal, SecretKey, SecretKeyError};
-    use nix::unistd::Uid;
-    use std::fs::{self, DirBuilder, File, OpenOptions};
-    use std::io::{self, ErrorKind, Read, Write};
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    use crate::private_file::{self, Exposed};
+    use std::fs::{self, File};
+    use std::io::{ErrorKind, Read};
     use std::path::Path;
-    use uuid::Uuid;
 
     /// The key in `file`, and whether it is a new one, because there was none.
     /// A file that is there is never written to.
+    ///
+    /// A new key is read back: no start goes on with one that the next start
+    /// would refuse.
     pub fn in_file(file: &Path) -> Result<(SecretKey, bool), SecretKeyError> {
+        let not_made = |reason| SecretKeyError::NotMade {
+            file: file.to_owned(),
+            reason,
+        };
         // A link that leads nowhere is something that is there.
         let there = fs::symlink_metadata(file);
-        if there.is_err_and(|e| e.kind() == ErrorKind::NotFound) {
-            let key = SecretKey::random()?;
-            match create(file, &format!("{}\n", key.0)) {
-                Ok(()) => return Ok((key, true)),
+        let missing = there.is_err_and(|e| e.kind() == ErrorKind::NotFound);
+        // The folder of a name alone is the one the program runs in.
+        let folder = match file.parent() {
+            Some(folder) if folder.as_os_str().is_empty() => Path::new("."),
+            Some(folder) => folder,
+            None => file,
+        };
+        if missing {
+            private_file::make_folder(folder).map_err(not_made)?;
+        }
+        // An error here is one that reading the file shows as well.
+        if let Ok(Some(owner)) = private_file::stranger_who_has(folder) {
+            let folder = folder.to_owned();
+            return Err(SecretKeyError::FolderOfAnotherUser { folder, owner });
+        }
+        let mut new = false;
+        if missing {
+            let text = format!("{}\n", SecretKey::random()?.0);
+            match private_file::create(file, &text) {
+                Ok(()) => new = true,
                 // Another start was faster, and its key is the one.
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-                Err(reason) => {
-                    let file = file.to_owned();
-                    return Err(SecretKeyError::NotMade { file, reason });
-                }
+                Err(reason) => return Err(not_made(reason)),
             }
         }
         match read(file) {
-            Ok(key) => Ok((key, false)),
+            Ok(key) => Ok((key, new)),
             Err(reason) => {
                 let file = file.to_owned();
                 Err(SecretKeyError::Refused { file, reason })
             }
         }
-    }
-
-    /// Makes `file` with `text` in it, and the folders above it that are
-    /// missing. Nobody but their owner can get at them, from the moment they
-    /// exist: they are made with that permission, and a umask can only take
-    /// some away. The file has its name only when all of its text is in it. If
-    /// something has the name already, it stays and the error is
-    /// `AlreadyExists`.
-    fn create(file: &Path, text: &str) -> io::Result<()> {
-        if let Some(folder) = file.parent() {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(folder)?;
-        }
-        let draft = file.with_extension(Uuid::new_v4().simple().to_string());
-        let done = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&draft)
-            .and_then(|mut opened| {
-                opened.write_all(text.as_bytes())?;
-                opened.sync_all()?;
-                // Unlike a rename, a link never takes the place of a file.
-                fs::hard_link(&draft, file)
-            });
-        let _ = fs::remove_file(&draft);
-        done
     }
 
     fn read(file: &Path) -> Result<SecretKey, Refusal> {
@@ -250,14 +245,10 @@ mod file {
             return Err(Refusal::NotAFile);
         }
         let opened = File::open(file)?;
-        let about = opened.metadata()?;
-        if about.uid() != Uid::effective().as_raw() {
-            return Err(Refusal::OfAnotherUser(about.uid()));
-        }
-        let mode = about.mode() & 0o7777;
-        if mode & 0o077 != 0 {
-            return Err(Refusal::OpenToOthers(mode));
-        }
+        private_file::is_private(&opened.metadata()?).map_err(|exposed| match exposed {
+            Exposed::ToOwner(owner) => Refusal::OfAnotherUser(owner),
+            Exposed::ToOthers(mode) => Refusal::OpenToOthers(mode),
+        })?;
         const DIGITS: usize = 2 * LEAST_BYTES;
         let mut text = Vec::new();
         // The digits, the end of the line, and one byte that should not be

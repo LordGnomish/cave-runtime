@@ -1,6 +1,12 @@
 # cave-dns
 
-CoreDNS-compatible DNS server with full plugin ecosystem
+A DNS server with plugins after the model of CoreDNS, and the names of the
+services of a cluster.
+
+`cave_dns::cluster` watches the apiserver and answers for the zone of the
+cluster: [docs/services-and-names.md](../../../docs/services-and-names.md). It does
+not use the plugins. The plugin `kubernetes` only knows the services there were
+at its start.
 
 ## Status
 

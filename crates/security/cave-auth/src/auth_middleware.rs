@@ -385,7 +385,7 @@ async fn validate_service_token(state: &AuthState, token: &str) -> Result<AuthCo
             Ok(AuthContext {
                 cave_uid: synthetic_uid,
                 email: None,
-                roles: vec![CaveRole::Developer],
+                roles: claims.role.into_iter().collect(),
                 permissions: claims.scopes,
                 groups: vec![],
                 okta_claims: json!({ "service_name": claims.service_name }),

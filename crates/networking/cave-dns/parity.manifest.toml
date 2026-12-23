@@ -24,7 +24,7 @@
 #     kubernetes, log, loop_detect, metrics, ready, reload, rewrite,
 #     loadbalance, secondary, template, auto, whoami, chaos, route53,
 #     hosts, any, acl, etcd, prometheus, root, tls, trace)
-#   * Kubernetes service+pod+endpoint resolution (headless / externalName)
+#   * Kubernetes services as they were at the start (headless / externalName)
 #   * Forward with TLS (DoT), HTTPS (DoH), QUIC (DoQ) — listeners + client paths
 #   * DNSSEC (NSEC / NSEC3 / DNSKEY / RRSIG / validator)
 #   * Zone transfer (AXFR + IXFR + secondary plugin + SOA serial tracking)
@@ -128,7 +128,7 @@ note = "/etc/hosts-style static A/AAAA/PTR plugin + inline entries + fallthrough
 name = "plugin-kubernetes"
 upstream = "plugin/kubernetes/kubernetes.go + plugin/kubernetes/handler.go"
 local_files = ["src/plugins/kubernetes.rs", "src/discovery.rs", "src/manager.rs"]
-note = "K8s service+pod+endpoint resolver with cluster_domain, namespaces filter, external_names toggle, headless multi-A."
+note = "Services and Endpoints of the configured namespaces, listed once at the start: A, AAAA and CNAME, headless multi-A. No watch, no SRV, PTR, pods or negative answers; src/cluster has those and is not counted here."
 
 [[mapped]]
 name = "plugin-log"

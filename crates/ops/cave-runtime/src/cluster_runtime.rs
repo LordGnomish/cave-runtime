@@ -34,12 +34,13 @@ use ring::{hmac, rand::SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::fs;
 use tracing::{error, info, warn};
 
 use crate::cluster::ClusterManifest;
 use crate::cluster_tls::{Authority, Doorkeeper, NOBODYS_TIME, WithoutCertificate};
+use crate::etcd_files::{self, EtcdLog};
 use crate::raft_core::RaftCore;
 use crate::raft_driver::{self, RaftHandle};
 use crate::raft_transport::{
@@ -57,6 +58,9 @@ pub struct ClusterRuntime {
     pub manifest: ClusterManifest,
     pub data_dir: PathBuf,
     pub etcd_store: Arc<cave_etcd::store::KvStore>,
+    etcd_found: etcd_files::Found,
+    /// What keeps the files of etcd, once the ports are open.
+    etcd_log: Arc<OnceLock<EtcdLog>>,
     pub apiserver_store: Arc<cave_apiserver::store::ResourceStore>,
     pub bootstrap_tokens: Vec<String>,
     /// Whose certificates count at the two ports.
@@ -102,7 +106,7 @@ impl ClusterRuntime {
         // without it.
         let authority = Authority::read(&dd)?;
 
-        let etcd_store = restore_etcd_store(&dd).await?;
+        let (etcd_store, etcd_found) = etcd_files::restore(&dd).await?;
         let apiserver_store = apiserver_persist::restore(&dd).await?;
         // On the disk before a port opens, so whatever is changed later is
         // changed after it. If that fails, the next start does it again.
@@ -175,6 +179,8 @@ impl ClusterRuntime {
             manifest,
             data_dir: dd,
             etcd_store,
+            etcd_found,
+            etcd_log: Arc::default(),
             apiserver_store,
             bootstrap_tokens,
             authority,
@@ -206,6 +212,12 @@ impl ClusterRuntime {
             apiserver: api.local_addr()?,
             etcd: etcd.local_addr()?,
         };
+
+        // From here on every change of etcd is on the disk before its answer.
+        // Whoever has the ports is the only one who writes these files.
+        let etcd_log = EtcdLog::open(&self.data_dir, self.etcd_store.clone(), self.etcd_found);
+        let etcd_log = etcd_log.await?;
+        let _ = self.etcd_log.set(etcd_log.clone());
 
         // Multi-node mode: install a RaftBridge so write handlers
         // propose-and-wait through the Raft core. Single-node mode
@@ -254,18 +266,8 @@ impl ClusterRuntime {
                 );
                 Some(std::sync::Arc::new(bridge) as cave_etcd::raft_bridge::SharedRaftBridge)
             };
-        // Background: cave-etcd WAL writer — subscribes to the store's
-        // broadcast and appends every Put/Delete event to disk with fsync.
-        let etcd_wal_path = self.data_dir.join("etcd/wal.log");
-        let etcd_wal_rx = self.etcd_store.subscribe();
-        tokio::spawn(async move {
-            if let Err(e) = wal::run_writer(etcd_wal_path, etcd_wal_rx).await {
-                warn!(error = %e, "etcd WAL writer task ended");
-            }
-        });
-
-        // Background: apiserver WAL writer — same shape, framing the
-        // ResourceStore's Added/Modified/Deleted events as JSON-encoded
+        // Background: apiserver WAL writer — appends the ResourceStore's
+        // Added/Modified/Deleted events to disk with fsync, as JSON-encoded
         // payloads.
         let api_wal_path = self.data_dir.join("apiserver/wal.log");
         let api_wal_rx = self.apiserver_store.subscribe();
@@ -275,20 +277,8 @@ impl ClusterRuntime {
             }
         });
 
-        // Background: snapshot both stores every 60s. Each gets its own
-        // task so a slow flush on one side doesn't starve the other.
-        let etcd_snap_dd = self.data_dir.clone();
-        let store_for_snapshot = self.etcd_store.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(tokio::time::Duration::from_secs(60));
-            tick.tick().await; // skip the immediate first tick
-            loop {
-                tick.tick().await;
-                if let Err(e) = persist_etcd_snapshot(&etcd_snap_dd, &store_for_snapshot).await {
-                    warn!(error = %e, "periodic etcd snapshot failed");
-                }
-            }
-        });
+        // Background: a snapshot of the apiserver's store every 60s. The one of
+        // etcd is up to its log.
         let api_snap_dd = self.data_dir.clone();
         let api_store_for_snapshot = self.apiserver_store.clone();
         tokio::spawn(async move {
@@ -335,6 +325,7 @@ impl ClusterRuntime {
 
         // Last, so that the logs above hear of everything that comes in.
         let etcd_routes = self.routes_of_etcd(raft_bridge);
+        let etcd_routes = etcd_files::keeping(etcd_routes, self.etcd_store.clone(), etcd_log);
         let etcd_routes = cluster_access::etcd(etcd_routes, &self.manifest.cluster_name);
         let access = Access::new(self.apiserver_store.clone());
         let api_routes = cluster_access::apiserver(self.routes_of_the_apiserver(), access);
@@ -384,7 +375,10 @@ impl ClusterRuntime {
     /// SIGINT handler so a clean Ctrl-C produces a deterministic on-disk
     /// state without waiting for the next periodic tick.
     pub async fn shutdown_persist(&self) -> Result<()> {
-        persist_etcd_snapshot(&self.data_dir, &self.etcd_store).await?;
+        match self.etcd_log.get() {
+            Some(log) => log.snapshot().await?,
+            None => persist_etcd_snapshot(&self.data_dir, &self.etcd_store).await?,
+        }
         apiserver_persist::persist_snapshot(&self.data_dir, &self.apiserver_store).await?;
         Ok(())
     }
@@ -472,65 +466,15 @@ fn serve(
 // Persistence
 // ---------------------------------------------------------------------------
 
-async fn restore_etcd_store(data_dir: &Path) -> Result<Arc<cave_etcd::store::KvStore>> {
-    let etcd_dir = data_dir.join("etcd");
-    let snap_path = etcd_dir.join("snapshot.bin");
-    let wal_path = etcd_dir.join("wal.log");
-
-    let (store, snap_rev) = if snap_path.exists() {
-        let bytes = fs::read(&snap_path)
-            .await
-            .with_context(|| format!("read {}", snap_path.display()))?;
-        match cave_etcd::snap_db::restore_into_store(&bytes) {
-            Ok((store, header)) => {
-                info!(
-                    revision = header.revision,
-                    bytes = bytes.len(),
-                    "cave-etcd restored from snapshot"
-                );
-                (store, header.revision)
-            }
-            Err(e) => {
-                warn!(error = %e, "etcd snapshot restore failed — starting empty");
-                (cave_etcd::store::KvStore::new(), 0)
-            }
-        }
-    } else {
-        (cave_etcd::store::KvStore::new(), 0)
-    };
-
-    // WAL replay — pick up everything written after the snapshot's revision.
-    if wal_path.exists() {
-        let bytes = fs::read(&wal_path)
-            .await
-            .with_context(|| format!("read {}", wal_path.display()))?;
-        let replayed = wal::replay_into(&bytes, &store, snap_rev);
-        if replayed > 0 {
-            info!(
-                replayed,
-                snap_rev,
-                wal_bytes = bytes.len(),
-                "cave-etcd WAL replayed"
-            );
-        }
-    }
-
-    Ok(Arc::new(store))
-}
-
 pub async fn persist_etcd_snapshot(
     data_dir: &Path,
     store: &cave_etcd::store::KvStore,
 ) -> Result<()> {
-    let etcd_dir = data_dir.join("etcd");
-    fs::create_dir_all(&etcd_dir).await.ok();
+    let snap_path = data_dir.join("etcd/snapshot.bin");
     // cluster_id 0 is a placeholder — single-node MVP doesn't run Raft yet.
-    let bytes = cave_etcd::snap_db::save_from_store(store, 0);
-    let snap_path = etcd_dir.join("snapshot.bin");
-    let tmp_path = etcd_dir.join("snapshot.bin.tmp");
-    fs::write(&tmp_path, &bytes).await?;
-    fs::rename(&tmp_path, &snap_path).await?;
-    info!(bytes = bytes.len(), path = %snap_path.display(), "cave-etcd snapshot persisted");
+    let save = || Ok(cave_etcd::snap_db::save_from_store(store, 0));
+    let bytes = cluster_files::replace(&snap_path, save).await?;
+    info!(bytes, path = %snap_path.display(), "cave-etcd snapshot persisted");
     Ok(())
 }
 
@@ -886,235 +830,6 @@ const NO_NODE_NAME: &str =
     "node_name has to be a DNS name in lower case: letters, digits, `-` and `.`";
 
 // ---------------------------------------------------------------------------
-// WAL
-// ---------------------------------------------------------------------------
-
-mod wal {
-    //! Per-event append-only log for cave-etcd. Each record is:
-    //!
-    //! ```text
-    //! u32 record_len    (covers everything after this field)
-    //! u8  op_type       (0 = Put, 1 = Delete)
-    //! u64 revision      (the KvStore revision that produced the event)
-    //! u32 key_len
-    //! u32 value_len
-    //! key bytes (len = key_len)
-    //! value bytes (len = value_len)
-    //! ```
-    //!
-    //! Write path: a Tokio task subscribes to `KvStore::subscribe()` and
-    //! appends + fsync's every event it sees. The PUT response is sent to
-    //! the client before the event reaches the writer — this is an
-    //! eventually-durable WAL, not a synchronous one. Acceptable trade-off
-    //! for the MVP: the broadcast queue is in-memory and the writer drains
-    //! it in microseconds.
-    //!
-    //! Replay: read records sequentially, stop on EOF or partial record,
-    //! re-apply each (Put/Delete) to a fresh `KvStore` *unless* the event's
-    //! revision is `<= snapshot_revision` (those are already represented in
-    //! the snapshot we just restored from).
-
-    use anyhow::{Context, Result};
-    use cave_etcd::models::{EventType, PutRequest, WatchEvent};
-    use cave_etcd::store::KvStore;
-    use std::path::PathBuf;
-    use tokio::fs::OpenOptions;
-    use tokio::io::AsyncWriteExt;
-    use tokio::sync::broadcast::error::RecvError;
-    use tracing::{debug, warn};
-
-    /// Drive the WAL writer. Returns when the broadcast channel closes.
-    pub async fn run_writer(
-        wal_path: PathBuf,
-        mut rx: tokio::sync::broadcast::Receiver<WatchEvent>,
-    ) -> Result<()> {
-        if let Some(parent) = wal_path.parent() {
-            tokio::fs::create_dir_all(parent).await.ok();
-        }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&wal_path)
-            .await
-            .with_context(|| format!("open WAL {}", wal_path.display()))?;
-        loop {
-            match rx.recv().await {
-                Ok(ev) => {
-                    let bytes = encode_record(&ev);
-                    if let Err(e) = file.write_all(&bytes).await {
-                        warn!(error = %e, "WAL write failed — re-opening");
-                        continue;
-                    }
-                    if let Err(e) = file.sync_data().await {
-                        warn!(error = %e, "WAL fsync failed");
-                    }
-                }
-                Err(RecvError::Lagged(n)) => {
-                    warn!(skipped = n, "WAL subscriber lagged — events lost");
-                    continue;
-                }
-                Err(RecvError::Closed) => {
-                    debug!("WAL writer: broadcast closed, exiting");
-                    return Ok(());
-                }
-            }
-        }
-    }
-
-    /// Replay events from a WAL buffer, skipping events with `rev <= snap_rev`.
-    /// Returns the number of events applied.
-    pub fn replay_into(buf: &[u8], store: &KvStore, snap_rev: u64) -> usize {
-        let mut applied = 0;
-        let mut cursor = 0;
-        while cursor + 4 <= buf.len() {
-            let rec_len = u32::from_le_bytes([
-                buf[cursor],
-                buf[cursor + 1],
-                buf[cursor + 2],
-                buf[cursor + 3],
-            ]) as usize;
-            cursor += 4;
-            if cursor + rec_len > buf.len() {
-                warn!(
-                    cursor,
-                    rec_len,
-                    buf_len = buf.len(),
-                    "WAL: truncated record, stopping replay"
-                );
-                break;
-            }
-            let rec = &buf[cursor..cursor + rec_len];
-            cursor += rec_len;
-
-            if let Some((op, revision, key, value)) = decode_record(rec) {
-                if revision <= snap_rev {
-                    continue;
-                }
-                match op {
-                    0 => {
-                        store.put(&PutRequest {
-                            key: String::from_utf8_lossy(&key).into_owned(),
-                            value: String::from_utf8_lossy(&value).into_owned(),
-                            lease: None,
-                            prev_kv: false,
-                        });
-                        applied += 1;
-                    }
-                    1 => {
-                        store.delete_range(&cave_etcd::models::DeleteRangeRequest {
-                            key: String::from_utf8_lossy(&key).into_owned(),
-                            range_end: None,
-                            prev_kv: false,
-                        });
-                        applied += 1;
-                    }
-                    _ => warn!(op, "WAL: unknown op type, skipping"),
-                }
-            }
-        }
-        applied
-    }
-
-    fn encode_record(ev: &WatchEvent) -> Vec<u8> {
-        let op: u8 = match ev.event_type {
-            EventType::Put => 0,
-            EventType::Delete => 1,
-        };
-        let rev = ev.kv.mod_revision;
-        let key = &ev.kv.key;
-        let value = &ev.kv.value;
-        let body_len = 1 + 8 + 4 + 4 + key.len() + value.len();
-        let mut out = Vec::with_capacity(4 + body_len);
-        out.extend_from_slice(&(body_len as u32).to_le_bytes());
-        out.push(op);
-        out.extend_from_slice(&rev.to_le_bytes());
-        out.extend_from_slice(&(key.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(value.len() as u32).to_le_bytes());
-        out.extend_from_slice(key);
-        out.extend_from_slice(value);
-        out
-    }
-
-    fn decode_record(rec: &[u8]) -> Option<(u8, u64, Vec<u8>, Vec<u8>)> {
-        if rec.len() < 1 + 8 + 4 + 4 {
-            return None;
-        }
-        let op = rec[0];
-        let rev = u64::from_le_bytes(rec[1..9].try_into().ok()?);
-        let key_len = u32::from_le_bytes(rec[9..13].try_into().ok()?) as usize;
-        let val_len = u32::from_le_bytes(rec[13..17].try_into().ok()?) as usize;
-        if rec.len() < 17 + key_len + val_len {
-            return None;
-        }
-        let key = rec[17..17 + key_len].to_vec();
-        let value = rec[17 + key_len..17 + key_len + val_len].to_vec();
-        Some((op, rev, key, value))
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use cave_etcd::models::KeyValue;
-
-        fn put_event(rev: u64, key: &[u8], value: &[u8]) -> WatchEvent {
-            WatchEvent {
-                event_type: EventType::Put,
-                kv: KeyValue {
-                    key: key.to_vec(),
-                    value: value.to_vec(),
-                    create_revision: rev,
-                    mod_revision: rev,
-                    version: 1,
-                    lease: None,
-                },
-                prev_kv: None,
-            }
-        }
-
-        #[test]
-        fn record_roundtrips_through_decode() {
-            let ev = put_event(42, b"hello", b"world");
-            let bytes = encode_record(&ev);
-            // strip the 4-byte length prefix to call decode_record directly
-            let body = &bytes[4..];
-            let (op, rev, k, v) = decode_record(body).unwrap();
-            assert_eq!(op, 0);
-            assert_eq!(rev, 42);
-            assert_eq!(&k[..], b"hello");
-            assert_eq!(&v[..], b"world");
-        }
-
-        #[test]
-        fn replay_skips_events_at_or_below_snap_rev() {
-            let mut buf = Vec::new();
-            buf.extend(encode_record(&put_event(1, b"a", b"v1")));
-            buf.extend(encode_record(&put_event(2, b"b", b"v2")));
-            buf.extend(encode_record(&put_event(3, b"c", b"v3")));
-
-            let store = KvStore::new();
-            let n = replay_into(&buf, &store, 2);
-            assert_eq!(
-                n, 1,
-                "only rev=3 should replay (rev<=2 already snapshotted)"
-            );
-        }
-
-        #[test]
-        fn replay_handles_partial_trailing_record() {
-            let mut buf = Vec::new();
-            buf.extend(encode_record(&put_event(1, b"a", b"v1")));
-            buf.extend(encode_record(&put_event(2, b"b", b"v2")));
-            // truncate the last byte to simulate a partial fsync
-            buf.pop();
-
-            let store = KvStore::new();
-            let n = replay_into(&buf, &store, 0);
-            assert_eq!(n, 1, "only the first complete record should replay");
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // apiserver persistence (snapshot + WAL, mirrors the cave-etcd pattern)
 // ---------------------------------------------------------------------------
 
@@ -1153,6 +868,7 @@ mod apiserver_persist {
     //! payload bytes     (JSON-encoded Resource)
     //! ```
 
+    use crate::cluster_files;
     use anyhow::{Context, Result};
     use cave_apiserver::resources::Resource;
     use cave_apiserver::store::{ResourceStore, Snapshot, WatchEvent, WatchEventType};
@@ -1193,31 +909,17 @@ mod apiserver_persist {
                 .await
                 .with_context(|| format!("read {}", snap_path.display()))?;
             if !bytes.is_empty() {
-                match Snapshot::from_json(&bytes) {
-                    Ok(snapshot) => {
-                        info!(
-                            count = snapshot.items.len(),
-                            resource_version = snapshot.resource_version,
-                            bytes = bytes.len(),
-                            "apiserver snapshot restored"
-                        );
-                        store.restore_snapshot(snapshot);
-                    }
-                    Err(e) => {
-                        // The next snapshot takes its name, so it goes out of the way.
-                        let kept = dir.join(format!(
-                            "snapshot.json.unreadable-{}",
-                            chrono::Utc::now().format("%Y%m%dT%H%M%S%fZ")
-                        ));
-                        let moved = tokio::fs::rename(&snap_path, &kept).await;
-                        warn!(
-                            error = %e,
-                            kept = %kept.display(),
-                            moved = moved.is_ok(),
-                            "apiserver snapshot parse failed — starting empty"
-                        );
-                    }
-                }
+                // The start does not go on with less than there was.
+                let snapshot = Snapshot::from_json(&bytes);
+                let failed = || cluster_files::unreadable(&snap_path, &wal_path);
+                let snapshot = snapshot.with_context(failed)?;
+                info!(
+                    count = snapshot.items.len(),
+                    resource_version = snapshot.resource_version,
+                    bytes = bytes.len(),
+                    "apiserver snapshot restored"
+                );
+                store.restore_snapshot(snapshot);
             }
         }
 
@@ -1256,6 +958,15 @@ mod apiserver_persist {
             .open(&wal_path)
             .await
             .with_context(|| format!("open apiserver WAL {}", wal_path.display()))?;
+        // What comes behind a part of a record could not be read.
+        let log = tokio::fs::read(&wal_path).await?;
+        let (_, whole) = cluster_files::records(&log);
+        if whole < log.len() {
+            let behind = log.len() - whole;
+            warn!(log = %wal_path.display(), whole, behind, "the log ends with a part of a record");
+            file.set_len(whole as u64).await?;
+        }
+        drop(log);
         loop {
             // cave_kernel::eventbus::Subscription wraps tokio broadcast.
             match rx.recv().await {
@@ -1293,27 +1004,19 @@ mod apiserver_persist {
     /// Write `<data_dir>/apiserver/snapshot.json` atomically, and return when
     /// it is on the disk.
     pub async fn persist_snapshot(data_dir: &Path, store: &ResourceStore) -> Result<()> {
-        let dir = data_dir.join("apiserver");
-        tokio::fs::create_dir_all(&dir).await.ok();
-        let snapshot = store.snapshot();
-        let bytes = serde_json::to_vec(&snapshot).context("encode apiserver snapshot")?;
-        let snap_path = dir.join("snapshot.json");
-        let tmp_path = dir.join("snapshot.json.tmp");
-        // What a start has noted has to be there after a power cut, too.
-        let mut file = tokio::fs::File::create(&tmp_path).await?;
-        file.write_all(&bytes).await?;
-        file.flush().await?;
-        file.sync_all().await?;
-        tokio::fs::rename(&tmp_path, &snap_path).await?;
-        // The new name is in the directory. Not every file system can sync one.
-        if let Ok(dir) = tokio::fs::File::open(&dir).await {
-            let _ = dir.sync_all().await;
-        }
+        let snap_path = data_dir.join("apiserver/snapshot.json");
+        let mut written = None;
+        let save = || {
+            let snapshot = written.insert(store.snapshot());
+            serde_json::to_vec(snapshot).context("encode apiserver snapshot")
+        };
+        let bytes = cluster_files::replace(&snap_path, save).await?;
+        let snapshot = written.context("a snapshot was made")?;
         info!(
             count = snapshot.items.len(),
             resource_version = snapshot.resource_version,
             highest_version = snapshot.highest_version,
-            bytes = bytes.len(),
+            bytes,
             path = %snap_path.display(),
             "apiserver snapshot persisted"
         );
@@ -1673,24 +1376,55 @@ mod apiserver_persist {
             assert_eq!(names(&restored), ["Namespace/after"]);
         }
 
-        /// The next snapshot takes its name, so the file would be gone.
+        /// There is no start with less than there was, and the file stays where
+        /// it is.
         #[tokio::test]
         async fn a_snapshot_that_cannot_be_read_is_kept() {
             let tmp = tempfile::TempDir::new().unwrap();
-            let dir = tmp.path().join("apiserver");
-            std::fs::create_dir_all(&dir).unwrap();
+            let file = tmp.path().join("apiserver/snapshot.json");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             let cut_off = &OLD_SNAPSHOT[..OLD_SNAPSHOT.len() / 2];
-            std::fs::write(dir.join("snapshot.json"), cut_off).unwrap();
-            let store = restore(tmp.path()).await.unwrap();
-            persist_snapshot(tmp.path(), &store).await.unwrap();
+            std::fs::write(&file, cut_off).unwrap();
+            let Err(error) = restore(tmp.path()).await else {
+                panic!("it starts")
+            };
+            let error = format!("{error:#}");
+            assert!(error.contains(file.to_str().unwrap()), "{error}");
+            assert_eq!(std::fs::read(&file).unwrap(), cut_off);
+        }
 
-            let kept: Vec<Vec<u8>> = std::fs::read_dir(&dir)
-                .unwrap()
-                .map(|file| file.unwrap().path())
-                .filter(|path| path.to_string_lossy().contains("unreadable"))
-                .map(|path| std::fs::read(path).unwrap())
-                .collect();
-            assert_eq!(kept, [cut_off]);
+        /// The power can go in the middle of a write.
+        #[tokio::test]
+        async fn a_part_of_a_record_hides_no_later_change() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            for name in ["first", "second", "third"] {
+                let store = Arc::into_inner(restore(tmp.path()).await.unwrap()).unwrap();
+                logged(tmp.path(), store, async |store| {
+                    store.create(ns_resource(name)).unwrap();
+                })
+                .await;
+                let log = tmp.path().join("apiserver/wal.log");
+                let mut log = std::fs::OpenOptions::new().append(true).open(log).unwrap();
+                std::io::Write::write_all(&mut log, &[40, 0, 0, 0, 0, 9]).unwrap();
+            }
+            let restored = restore(tmp.path()).await.unwrap();
+            let expected = ["Namespace/first", "Namespace/second", "Namespace/third"];
+            assert_eq!(names(&restored), expected);
+        }
+
+        /// The snapshot of every minute and the one at the end can fall together.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn two_snapshots_do_not_take_each_others_files() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let store = Arc::new(ResourceStore::new());
+            let mut all = tokio::task::JoinSet::new();
+            for _ in 0..64 {
+                let (dir, store) = (tmp.path().to_owned(), store.clone());
+                all.spawn(async move { persist_snapshot(&dir, &store).await });
+            }
+            while let Some(written) = all.join_next().await {
+                written.unwrap().unwrap();
+            }
         }
 
         // ── Files of the program from before the store gave versions ──────
@@ -2143,12 +1877,11 @@ mod tests {
         crate::cluster::init(&dd, "wal-test", "127.0.0.1:6443", "single", "", 1, false).unwrap();
         let rt = ClusterRuntime::load(Some(&dd)).await.unwrap().unwrap();
 
-        // Spawn just the WAL writer, drive a few PUTs, drop the writer
-        // task by dropping the store reference it subscribes through.
+        // Start just the WAL writer, drive a few PUTs, and wait until they are
+        // written.
         let wal_path = dd.join("etcd/wal.log");
-        let rx = rt.etcd_store.subscribe();
-        let writer_path = wal_path.clone();
-        let handle = tokio::spawn(async move { super::wal::run_writer(writer_path, rx).await });
+        let log = EtcdLog::open(&dd, rt.etcd_store.clone(), rt.etcd_found);
+        let log = log.await.unwrap();
 
         for i in 0..5u32 {
             rt.etcd_store.put(&cave_etcd::models::PutRequest {
@@ -2158,10 +1891,7 @@ mod tests {
                 prev_kv: false,
             });
         }
-        // give the writer task a moment to drain
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-        handle.abort();
-        let _ = handle.await;
+        log.is_kept().await.unwrap();
 
         assert!(wal_path.exists(), "WAL file must exist after writes");
         let wal_size = std::fs::metadata(&wal_path).unwrap().len();

@@ -1,125 +1,143 @@
 name: Release
 
-# Tag-push release workflow. Triggers on annotated tags matching
-# `v*.*.*` (e.g. v0.1.0, v1.4.2-rc1) on main.
+# The programs of a release: cave-runtime and cavectl for Linux (amd64, arm64)
+# and macOS (arm64). A tag `v*.*.*` starts it, or somebody who names one.
 #
-# What this DOES:
-#   1. Builds release binaries for cavectl + cave-portal-web on
-#      ubuntu-latest and macos-latest.
-#   2. Drafts a GitHub release with the binaries attached.
+#   build    builds on a machine of each kind, runs the quickstart with what it
+#            has built, and packs that with a list of its parts (CycloneDX).
+#   attest   signs where and from what the archives were built.
+#   draft    puts the archives and their SHA-256 sums on a draft release. A
+#            person looks at it and publishes it.
 #
-# What this does NOT do:
-#   - cargo publish: cave-* crates are workspace-internal and not
-#     published to crates.io.
-#   - Docker image push: handled separately by infra once the registry
-#     layout is settled.
-#   - Homebrew tap update: deferred until v0.2.0.
+# A pull request that touches this runs `build` alone.
+#
+# Not here: crates.io (the crates are internal to the workspace), a registry
+# for the image (image.yml builds and tries it), a Homebrew tap.
 
 on:
   push:
     tags:
       - "v*.*.*"
+  pull_request:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/quickstart_smoke.sh"
+      - "scripts/check_release_version.sh"
+      - "scripts/package_release.sh"
+      - "scripts/draft_release.sh"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release (e.g. v0.1.1). Must already exist on main."
+        description: "Tag to release (e.g. v0.2.0). It has to exist, without a release or a draft."
         required: true
 
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  # On a pull request the name in the file names, and nothing else.
+  TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || 'pull-request' }}
+
 concurrency:
   # One release at a time per tag.
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Ubuntu 22.04 and not a newer one: a program runs with the glibc it
+          # was built with and later ones.
           - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-latest
+            runner: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
           - target: aarch64-apple-darwin
             runner: macos-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
+      # The current stable, which the crates in Cargo.lock need. There is no
+      # cache: a release is built from its sources.
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.85"
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-${{ matrix.target }}
-
-      - name: Build release binaries
-        run: |
-          cargo build --release --target ${{ matrix.target }} \
-            -p cave-cli \
-            -p cave-portal-web
-
-      - name: Package
-        id: package
+      - name: Install protoc (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libssl-dev pkg-config
+      - name: Install protoc (macOS)
+        if: runner.os == 'macOS'
+        run: brew install protobuf
+      - name: The machine is of the kind that the archive is named for
+        run: test "$(rustc -vV | sed -n 's/^host. //p')" = "${{ matrix.target }}"
+      - name: Build
+        run: cargo build --release --locked -p cave-runtime -p cavectl --bins
+      - name: The programs say the version of the tag
+        if: github.event_name != 'pull_request'
+        run: scripts/check_release_version.sh "$TAG" target/release/cave-runtime target/release/cavectl
+      - name: The quickstart
+        run: scripts/quickstart_smoke.sh
+      - name: List the parts
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF##*/}"
-          if [ "$TAG" = "" ] || [ "$TAG" = "release.yml" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          fi
-          OUT="cave-runtime-${TAG}-${{ matrix.target }}"
-          mkdir -p "dist/$OUT"
-          cp target/${{ matrix.target }}/release/cavectl       "dist/$OUT/" || true
-          cp target/${{ matrix.target }}/release/cave-portal-web "dist/$OUT/" || true
-          cp README.md LICENSE "dist/$OUT/" || true
-          tar -C dist -czf "dist/$OUT.tar.gz" "$OUT"
-          sha256sum "dist/$OUT.tar.gz" > "dist/$OUT.tar.gz.sha256"
-          {
-            echo "archive=dist/$OUT.tar.gz"
-            echo "sha256=dist/$OUT.tar.gz.sha256"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
+          cargo install --locked cargo-cyclonedx --version 0.5.10
+          cargo cyclonedx --format json --spec-version 1.5 --target "${{ matrix.target }}" --override-filename parts
+          cp crates/ops/cave-runtime/parts.json target/release/cave-runtime.cdx.json
+          cp crates/ops/cave-cli/parts.json target/release/cavectl.cdx.json
+      - name: Pack
+        run: scripts/package_release.sh "$TAG" "${{ matrix.target }}" target/release dist
+      - uses: actions/upload-artifact@v7
         with:
           name: cave-runtime-${{ matrix.target }}
-          path: |
-            ${{ steps.package.outputs.archive }}
-            ${{ steps.package.outputs.sha256 }}
+          path: dist/*
+          if-no-files-found: error
           retention-days: 30
 
-  draft-release:
-    name: Draft GitHub release
+  attest:
+    name: Attest
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: actions/attest@v4
+        with:
+          subject-path: dist/*.tar.gz
+
+  draft:
+    name: Draft release
+    if: github.event_name != 'pull_request'
+    needs: [build, attest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
-      - name: Download all build artifacts
-        uses: actions/download-artifact@v8
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
+      - uses: actions/download-artifact@v8
         with:
-          path: artifacts
-
-      - name: Resolve tag
-        id: tag
-        run: |
-          TAG="${GITHUB_REF##*/}"
-          if [ "$TAG" = "release.yml" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
-      - name: Create draft release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ steps.tag.outputs.tag }}
-          draft: true
-          generate_release_notes: true
-          files: |
-            artifacts/**/*.tar.gz
-            artifacts/**/*.sha256
+          path: dist
+          merge-multiple: true
+      - name: Draft it, with every file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: scripts/draft_release.sh "$TAG" dist
