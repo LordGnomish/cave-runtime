@@ -193,7 +193,7 @@ note = "Compiled route table → admin /admin/v1/routes + proxy lookup. src/rout
 [[mapped]]
 name = "kong-plugin-jwt"
 upstream = "kong/plugins/jwt/handler.lua"
-note = "JWT validation — HS256/RS256/ES256, bearer token, claims, anti-replay. src/plugins/jwt.rs (HMAC-SHA + RSA + ECDSA in pure-Rust)."
+note = "A token of a consumer's credential: HS, RS, PS, ES256, ES384 and EdDSA signatures, exp, nbf, maximum_expiration, anonymous. src/plugins/jwt.rs. Not covered: ES512; a token is good more than once."
 
 [[mapped]]
 name = "kong-plugin-oauth2"

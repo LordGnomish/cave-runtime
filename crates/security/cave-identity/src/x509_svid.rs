@@ -6,6 +6,7 @@
 //! X.509-SVID issuance + verification + rotation.
 
 use crate::error::{IdentityError, Result};
+use crate::keys;
 use crate::models::{Bundle, RegistrationEntry, X509Svid};
 use crate::server_ca::{ServerCa, X509Authority2};
 use crate::spiffe_id::parse_spiffe_id;
@@ -18,7 +19,8 @@ use sha2::{Digest, Sha256};
 /// for the JWKS publication path + the verifier round-trip used by the
 /// integration tests. Real cert minting plugs into [`cave_pki`] via
 /// `ServerCa::sign_x509`, which is intentionally out of scope (see
-/// [[scope_cuts]] crypto-backend).
+/// [[scope_cuts]] crypto-backend). The private key is a new P-256 key; the
+/// placeholder does not say which one.
 pub fn issue(ca: &ServerCa, entry: &RegistrationEntry) -> Result<X509Svid> {
     parse_spiffe_id(entry.spiffe_id.as_str())?;
     let int = ca.current_intermediate()?;
@@ -30,12 +32,6 @@ pub fn issue(ca: &ServerCa, entry: &RegistrationEntry) -> Result<X509Svid> {
     h.update(b":");
     h.update(&int.cert_der);
     let leaf_der = h.finalize().to_vec();
-    let priv_key_der = {
-        let mut h2 = Sha256::new();
-        h2.update(b"priv:");
-        h2.update(&leaf_der);
-        h2.finalize().to_vec()
-    };
     let ttl_seconds = if entry.x509_svid_ttl_seconds == 0 {
         3600
     } else {
@@ -45,7 +41,7 @@ pub fn issue(ca: &ServerCa, entry: &RegistrationEntry) -> Result<X509Svid> {
         spiffe_id: entry.spiffe_id.clone(),
         leaf_der,
         intermediates_der: vec![int.cert_der.clone()],
-        private_key_der: priv_key_der,
+        private_key_der: keys::generate()?,
         hint: entry.hint.clone(),
         expires_at: Utc::now() + Duration::seconds(ttl_seconds as i64),
     })

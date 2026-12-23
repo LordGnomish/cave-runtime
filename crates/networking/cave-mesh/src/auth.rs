@@ -17,10 +17,12 @@ use crate::{
         RequestContext, Source,
     },
 };
+use cave_core::secret_key::{self, SecretKeyError};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde_json::Value;
 use std::{
     collections::HashMap,
+    fmt,
     sync::{Arc, RwLock},
 };
 use tracing::{debug, info};
@@ -29,27 +31,45 @@ use tracing::{debug, info};
 // AuthEngine
 // ─────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
+/// The variable with the key for HS256 tokens.
+const KEY_VARIABLE: &str = "CAVE_MESH_JWT_SECRET";
+
+/// `AuthEngine::default()` has no key and accepts no token.
+#[derive(Clone, Default)]
 pub struct AuthEngine {
     request_auth: Arc<RwLock<HashMap<String, RequestAuthentication>>>,
     authz_policies: Arc<RwLock<HashMap<String, AuthorizationPolicy>>>,
-    /// HMAC secret for HS256 JWT validation (dev/test; prod uses per-issuer RSA keys).
-    pub hmac_secret: Arc<RwLock<String>>,
+    /// What the signature of an HS256 token is checked with.
+    hmac_key: Option<DecodingKey>,
 }
 
-impl Default for AuthEngine {
-    fn default() -> Self {
-        Self::new("cave-mesh-dev-secret")
+impl fmt::Debug for AuthEngine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthEngine")
+            .field("request_auth", &self.request_auth)
+            .field("authz_policies", &self.authz_policies)
+            .finish_non_exhaustive()
     }
 }
 
 impl AuthEngine {
+    /// An engine that accepts tokens signed with `hmac_secret`. An empty text
+    /// is not a key.
     pub fn new(hmac_secret: impl Into<String>) -> Self {
+        let secret = hmac_secret.into();
+        let key = DecodingKey::from_secret(secret.as_bytes());
         Self {
-            request_auth: Arc::new(RwLock::new(HashMap::new())),
-            authz_policies: Arc::new(RwLock::new(HashMap::new())),
-            hmac_secret: Arc::new(RwLock::new(hmac_secret.into())),
+            hmac_key: (!secret.is_empty()).then_some(key),
+            ..Self::default()
         }
+    }
+
+    /// An engine that accepts tokens signed with the value of
+    /// `CAVE_MESH_JWT_SECRET`, and none if it is not set: whoever signs the
+    /// tokens of the mesh has the key as well, so the mesh cannot make one.
+    pub fn from_environment() -> Result<Self, SecretKeyError> {
+        let key = secret_key::from_environment(KEY_VARIABLE)?;
+        Ok(key.map_or_else(Self::default, |key| Self::new(key.as_str())))
     }
 
     // ─── RequestAuthentication CRUD ──────────────────────────
@@ -96,15 +116,19 @@ impl AuthEngine {
 
     // ─── JWT Validation ──────────────────────────────────────
 
-    /// Validate a JWT using the configured HMAC secret (HS256).
+    /// Validate a JWT using the configured HMAC secret (HS256). Without one
+    /// no token is valid.
     pub fn validate_jwt(&self, token: &str) -> MeshResult<HashMap<String, Value>> {
-        let secret = self.hmac_secret.read().unwrap();
-        let key = DecodingKey::from_secret(secret.as_bytes());
+        let key = self.hmac_key.as_ref().ok_or_else(|| {
+            MeshError::Jwt(format!(
+                "there is no key to check a token with: set {KEY_VARIABLE}"
+            ))
+        })?;
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_exp = true;
         validation.set_required_spec_claims(&["sub"]);
 
-        let data = decode::<HashMap<String, Value>>(token, &key, &validation)
+        let data = decode::<HashMap<String, Value>>(token, key, &validation)
             .map_err(|e| MeshError::Jwt(e.to_string()))?;
         Ok(data.claims)
     }

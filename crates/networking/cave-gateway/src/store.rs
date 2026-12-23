@@ -208,12 +208,58 @@ impl GatewayStore {
         None
     }
 
+    /// The credential that a token with this key claim is checked with.
+    pub fn jwt_credential(&self, key: &str) -> Option<JwtCredential> {
+        let id = *self.jwt_key_idx.get(key)?.value();
+        self.jwt_creds.get(&id).map(|e| e.value().clone())
+    }
+
+    /// Stores a credential, if no other one has its key.
+    pub fn insert_jwt_credential(&self, credential: JwtCredential) -> bool {
+        use dashmap::mapref::entry::Entry;
+        match self.jwt_key_idx.entry(credential.key.clone()) {
+            Entry::Occupied(_) => false,
+            Entry::Vacant(free) => {
+                let id = credential.id;
+                self.jwt_creds.insert(id, credential);
+                free.insert(id);
+                true
+            }
+        }
+    }
+
+    /// Takes a credential away, and frees its key unless that is another's.
+    pub fn delete_jwt_credential(&self, id: &Uuid) -> bool {
+        let Some((_, credential)) = self.jwt_creds.remove(id) else {
+            return false;
+        };
+        self.jwt_key_idx
+            .remove_if(&credential.key, |_, owner| owner == id);
+        true
+    }
+
+    /// The names of the groups a consumer is in, for the `acl` plugin.
+    pub fn groups_of_consumer(&self, id: &Uuid) -> Vec<String> {
+        self.acl_groups
+            .iter()
+            .filter(|e| e.value().consumer_id == *id)
+            .map(|e| e.value().group.clone())
+            .collect()
+    }
+
     pub fn list_consumers(&self) -> Vec<Consumer> {
         self.consumers.iter().map(|e| e.value().clone()).collect()
     }
 
     pub fn delete_consumer(&self, id: &Uuid) -> bool {
         if let Some((_, c)) = self.consumers.remove(id) {
+            let theirs = |e: &dashmap::mapref::multiple::RefMulti<Uuid, JwtCredential>| {
+                (e.value().consumer_id == *id).then(|| *e.key())
+            };
+            let credentials: Vec<Uuid> = self.jwt_creds.iter().filter_map(|e| theirs(&e)).collect();
+            for credential in &credentials {
+                self.delete_jwt_credential(credential);
+            }
             if let Some(u) = c.username {
                 self.consumer_names.remove(&u);
             }
