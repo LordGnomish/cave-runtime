@@ -112,11 +112,15 @@ fn is_provisional(text: &str) -> bool {
 }
 
 /// A text that can be the value of a secret. An empty one is the absence of
-/// it, one with a place for something else is made of other values, and the
-/// registered names of protocols are public.
+/// it, one with a place for something else is made of other values, the
+/// registered names of protocols are public, and the name of a file says where
+/// the value is.
 fn is_value(text: &str) -> bool {
     let is_registered = text.starts_with("urn:") || text.starts_with("type.googleapis.com/");
-    !text.is_empty() && !text.contains('{') && !is_registered
+    let is_file = [".key", ".pem", ".crt", ".token"]
+        .iter()
+        .any(|kind| text.ends_with(kind));
+    !text.is_empty() && !text.contains('{') && !is_registered && !is_file
 }
 
 /// `[7; 32]`, `[7u8; 32]`: as many bytes as a key has, all the same.

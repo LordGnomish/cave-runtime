@@ -127,6 +127,7 @@ fn what_is_about_a_secret_is_none() {
         r#"let secret = env::var("CAVE_X_SECRET").expect("CAVE_X_SECRET is not set");"#,
         r#"let home = env::var("HOME").unwrap_or_else(|_| "/root".into());"#,
         r#"fn a() -> T { env::var("X_SECRET").expect("no") } fn b() { c.unwrap_or("text") }"#,
+        r#"const SIGNING_KEY: &str = "some.key";"#,
         r#"const TOKEN_TYPE: &str = "Bearer";"#,
         r#"Reference { secret_name: "kafka-credentials".into() }"#,
         r#"Config { password: String::new(), secret: "".into() }"#,
