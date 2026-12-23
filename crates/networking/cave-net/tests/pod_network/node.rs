@@ -83,7 +83,9 @@ pub(crate) use node_tests;
 
 /// One line on the real standard error, which the test harness does not hide.
 pub fn say(line: &str) {
-    let _ = writeln!(io::stderr(), "pod_network: {line}");
+    // In one piece: other tests write at the same time.
+    let line = format!("pod_network: {line}\n");
+    let _ = io::stderr().write_all(line.as_bytes());
 }
 
 /// Says that a part was left out because the machine does not allow it. Where

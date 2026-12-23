@@ -4,16 +4,18 @@
 Usage: scripts/test_report.py [--none-left-out] <log>...
 
 It prints Markdown: how many tests passed, failed, were left out and were
-ignored, the names of the first two and the reasons of the others. A test that
-the computer has not what it needs for says `LEFT OUT <name>: <reason>` (that of
-cave-net `pod_network: <name>: left out: <reason>`) and passes; it is counted as
-left out and not as passed. Some say it on their standard output, which `cargo
-test` shows with `-- --show-output` only.
+ignored, the names of those that failed or were left out, and the reasons of the
+last two. A test that the computer has not what it needs for says `LEFT OUT
+<name>: <reason>` (that of cave-net `pod_network: <name>: left out: <reason>`)
+and passes; it is counted as left out and not as passed. Some say it on their
+standard output, which `cargo test` shows with `-- --show-output` only.
 
-With --none-left-out every test has to run in one of the logs: some need root,
-and some an ordinary user.
+The numbers are those of the last `test result` line of each program. A program
+that is in several logs, as root and as an ordinary user for example, is counted
+once. With --none-left-out every test has to run in one of the logs.
 
-Exit 0 = nothing failed, 1 = something did, or a log has no test in it.
+Exit 0 = nothing failed, 1 = something did, a program ended without a result, or
+a log has no program in it.
 """
 import argparse
 import re
@@ -21,37 +23,60 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+RESULT = re.compile(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored")
+STATUS = r"(ok|FAILED|ignored(?:, .*)?)"
+
+
+class Program:
+    """What one run of a program of tests has written."""
+
+    def __init__(self, name):
+        self.name = name
+        self.counts = None  # passed, failed, ignored
+        self.tests = {}  # name: "ok", "FAILED" or "ignored, <reason>"
+        self.left_out = {}  # name: reason
+
+    def left_out_and_passed(self):
+        """Some tests name themselves without their variant, `<name>::ipv6`."""
+        broken = [name for name, status in self.tests.items() if status == "FAILED"]
+        return {
+            name: reason
+            for name, reason in self.left_out.items()
+            if not any(other == name or other.startswith(f"{name}::") for other in broken)
+        }
+
 
 def read(path):
-    """The results of a log, the tests that are left out in it, and the commands
-    that run again what has failed."""
-    results, left_out, again, program = [], {}, [], "?"
-    counted = 0
-    # The harness writes `test <name> ... ` first and the result later, and what a
-    # test writes itself may come between the two.
-    waiting = None
+    """The programs of a log by their key, and the commands that run again what
+    has failed."""
+    programs, again = {}, []
+    program = waiting = None
     for line in path.read_text(errors="replace").splitlines():
-        if waiting and re.match(r"(ok|FAILED|ignored(, .*)?)$", line):
-            line = f"test {waiting} ... {line}"
-        if found := re.search(r"test (\S+) \.\.\. (?!(ok|FAILED|ignored(, .*)?)$)", line):
-            waiting = found[1]
-        if found := re.match(r"\s+Running .*\(.*/(.+?)-[0-9a-f]{16}\)", line):
-            program = found[1]
-        elif found := re.match(r"\s+Doc-tests (\S+)", line):
-            program = f"{found[1]} (documentation)"
-        elif found := re.search(r"LEFT OUT (\S+): (.*)|^pod_network: (.+): left out: (.*)", line):
-            # The harness may write to the same line.
-            reason = re.sub(r"test \S+ \.\.\. $", "", found[2] or found[4])
-            left_out[(program, found[1] or found[3])] = reason
-        elif found := re.match(r"test (.+) \.\.\. (FAILED|ignored)(?:, (.*))?$", line):
-            results.append((program, found[1], found[2], found[3]))
-        elif found := re.match(r"test (\S+) \.\.\. ok$", line):
-            results.append((program, found[1], "ok", None))
-        elif found := re.match(r"test result: \w+\. (\d+) passed; (\d+) failed", line):
-            counted += int(found[1])
+        if found := re.match(r"\s+Running .*\((?:.*/)?((.+?)-[0-9a-f]{16})\)$", line):
+            program, waiting = programs.setdefault(found[1], Program(found[2])), None
+        elif found := re.match(r"\s+Doc-tests (\S+)$", line):
+            name = f"{found[1]} (documentation)"
+            program, waiting = programs.setdefault(name, Program(name)), None
         elif found := re.match(r"error: .*test failed, to rerun pass `(.*)`", line):
             again.append(f"`cargo test {found[1]}`")
-    return results, left_out, again, counted
+        if program is None:
+            continue
+
+        if found := RESULT.match(line):
+            program.counts = tuple(map(int, found.groups()))
+        # The harness writes `test <name> ... ` first and the result later, and
+        # what a test writes itself may come between the two.
+        if waiting and re.fullmatch(STATUS, line):
+            line = f"test {waiting} ... {line}"
+        if found := re.match(rf"test (.+) \.\.\. {STATUS}$", line):
+            program.tests[found[1]] = found[2]
+            waiting = None
+        elif found := re.search(r"test (\S+) \.\.\. ", line):
+            waiting = found[1]
+        if found := re.search(r"LEFT OUT (\S+): (.*)|pod_network: (.+): left out: (.*)", line):
+            reason = re.sub(r"test \S+ \.\.\. $", "", found[2] or found[4])
+            program.left_out[found[1] or found[3]] = reason
+    return programs, again
 
 
 def main():
@@ -60,41 +85,58 @@ def main():
     parser.add_argument("logs", nargs="+", type=Path)
     options = parser.parse_args()
 
-    failed, again, ignored, skipped, ran = [], [], Counter(), {}, set()
-    passed, empty = 0, []
+    runs, again, empty = {}, [], []
     for log in options.logs:
-        results, left_out, commands, counted = read(log)
+        programs, commands = read(log)
         again += commands
-        broken = {(program, name) for program, name, result, _ in results if result == "FAILED"}
-        for program, name in list(left_out):
-            if any(p == program and (n == name or n.startswith(f"{name}::")) for p, n in broken):
-                del left_out[(program, name)]
-        passed += counted - len(left_out)
-        skipped.update(left_out)
-        if not results:
-            empty.append(log)
-        for program, name, result, reason in results:
-            if result == "FAILED":
-                failed.append(f"{program}: {name}")
-            elif result == "ignored":
-                ignored[reason or "no reason given"] += 1
-            elif (program, name) not in left_out:
-                ran.add((program, name))
-    failed = sorted(set(failed))
-    if options.none_left_out:
-        skipped = {key: reason for key, reason in skipped.items() if key not in ran}
+        if not programs:
+            empty.append(str(log))
+        for key, program in programs.items():
+            runs.setdefault(key, []).append(program)
 
-    print(f"**{passed} passed, {len(failed)} failed, {len(skipped)} left out, {sum(ignored.values())} ignored**\n")
+    passed = failures = ignored = 0
+    failed, left_out, reasons = [], [], Counter()
+    for of_program in runs.values():
+        name = of_program[0].name
+        if any(run.counts is None for run in of_program):
+            failures += 1
+            failed.append(f"{name}: it ended without a result")
+        finished = [run for run in of_program if run.counts]
+        if not finished:
+            continue
+
+        broken = {test for run in finished if run.counts[1] for test, s in run.tests.items() if s == "FAILED"}
+        number = max(run.counts[1] for run in finished)
+        if len(finished) > 1:
+            number = max(number, len(broken))
+        failures += number
+        failed += [f"{name}: {test}" for test in broken] or [f"{name}: a test without a name"] * bool(number)
+
+        # Left out in one run counts only if no other run has done it.
+        out = {}
+        for run in finished:
+            out.update(run.left_out_and_passed())
+        for run in finished:
+            for test in [test for test in out if test not in run.left_out and run.tests.get(test) == "ok"]:
+                del out[test]
+        left_out += [f"{name}: {test}: {reason}" for test, reason in out.items()]
+
+        passed += max(sum(run.counts[:2]) for run in finished) - number - len(out)
+        ignored += max(run.counts[2] for run in finished)
+        said = {test: s for run in finished for test, s in run.tests.items() if s.startswith("ignored")}
+        reasons.update(s.partition(", ")[2] or "no reason given" for s in said.values())
+
+    print(f"**{passed} passed, {failures} failed, {len(left_out)} left out, {ignored} ignored**\n")
     for title, lines in (
         ("Failed", failed),
-        ("Again", again),
-        ("Left out", [f"{program}: {name}: {reason}" for (program, name), reason in skipped.items()]),
-        ("Ignored", [f"{reason}: {number}" for reason, number in ignored.most_common()]),
-        ("Without a test", [str(log) for log in empty]),
+        ("Again", dict.fromkeys(again)),
+        ("Left out", left_out),
+        ("Ignored", [f"{reason}: {number}" for reason, number in reasons.items()]),
+        ("Without a test", empty),
     ):
         if lines:
             print(f"{title}:\n\n" + "\n".join(f"- {line}" for line in sorted(lines)) + "\n")
-    return 1 if failed or empty or (options.none_left_out and skipped) else 0
+    return 1 if failures or again or empty or (options.none_left_out and left_out) else 0
 
 
 if __name__ == "__main__":
