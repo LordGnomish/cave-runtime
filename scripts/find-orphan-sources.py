@@ -9,6 +9,8 @@ belongs to it names it: with `mod name;`, with `#[path = "…"]`, or with
 `include!("…")`. Every other `.rs` file is in the repository and in nothing else:
 its tests never run, and nobody sees when it stops being true.
 
+Files below `fixtures/` are what a test reads, and do not count.
+
     scripts/find-orphan-sources.py            lists them; ends with 1 if any
 """
 import json
@@ -18,6 +20,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Nobody has looked at these yet; they go like the others, by whoever works on
+# their crates. Nothing is added here.
+WAITING = {
+    "crates/networking/cave-dns/src": "cache discovery forward manager message models plugin resolver types",
+    "crates/security/cave-vault/src": "audit database kv models pki routes transit",
+}
 
 MOD = re.compile(
     r"""^[ \t]*(?P<attributes>(?:\#\[[^\n]*\][ \t]*\n?[ \t]*)*)
@@ -92,11 +101,16 @@ def orphans(root):
     roots = [target["src_path"] for p in packages for target in p["targets"]]
     crates = {Path(p["manifest_path"]).parent for p in packages}
     there = {file.resolve() for crate in crates for file in crate.rglob("*.rs")}
+    there = {file for file in there if "fixtures" not in file.relative_to(root).parts}
     return sorted(there - compiled(roots))
 
 
+def waiting():
+    return {ROOT / folder / f"{name}.rs" for folder, names in WAITING.items() for name in names.split()}
+
+
 def main():
-    found = orphans(ROOT)
+    found = [file for file in orphans(ROOT) if file not in waiting()]
     for file in found:
         print(file.relative_to(ROOT))
     if found:

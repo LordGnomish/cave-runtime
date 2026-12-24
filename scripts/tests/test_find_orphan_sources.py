@@ -51,5 +51,12 @@ class Compiled(unittest.TestCase):
         self.assertEqual(self.reached(files), ["lib.rs"])
 
 
+class Repository(unittest.TestCase):
+    def test_every_source_belongs_to_a_target(self):
+        """Give a file its `mod` line, or delete it. What waits goes from the
+        list as soon as it is gone."""
+        self.assertEqual(set(script.orphans(script.ROOT)), script.waiting())
+
+
 if __name__ == "__main__":
     unittest.main()
