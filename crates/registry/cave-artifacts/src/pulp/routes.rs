@@ -151,10 +151,10 @@ async fn status() -> Json<serde_json::Value> {
             "platform": "3.x",
             "pulpcore": "3.49"
         },
-        "online_workers": 1,
-        "online_content_apps": 1,
-        "database_connection": { "connected": true },
-        "redis_connection": { "connected": true }
+        "online_workers": [],
+        "online_content_apps": [],
+        "database_connection": { "connected": false },
+        "redis_connection": { "connected": false }
     }))
 }
 

@@ -35,7 +35,7 @@ impl GatewayMetrics {
 
         let http_requests_total = Family::<RequestLabels, Counter>::default();
         registry.register(
-            "kong_http_requests_total",
+            "kong_http_requests",
             "Total HTTP requests",
             http_requests_total.clone(),
         );
@@ -128,5 +128,24 @@ impl GatewayPlugin for PrometheusPlugin {
                 .get_or_create(&labels)
                 .observe(latency / 1000.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_counter_has_the_name_that_is_written_down() {
+        let metrics = GatewayMetrics::new();
+        let labels = RequestLabels {
+            method: "GET".into(),
+            status: "200".into(),
+            route: "orders".into(),
+            service: "orders".into(),
+        };
+        metrics.http_requests_total.get_or_create(&labels).inc();
+        let output = metrics.render();
+        assert!(output.contains("\nkong_http_requests_total{"), "{output}");
     }
 }

@@ -61,6 +61,13 @@ impl HealthRegistry {
         // removed — use states directly
     }
 
+    /// What has been seen of the target; `Unknown` if nobody has looked.
+    pub fn status(&self, upstream_id: Uuid, target_id: Uuid) -> HealthStatus {
+        let seen = self.states.get(&upstream_id);
+        seen.and_then(|up| up.get(&target_id).map(|t| t.status.clone()))
+            .unwrap_or(HealthStatus::Unknown)
+    }
+
     pub fn is_healthy(&self, upstream_id: Uuid, target_id: Uuid) -> bool {
         if let Some(up) = self.states.get(&upstream_id) {
             if let Some(t) = up.get(&target_id) {
