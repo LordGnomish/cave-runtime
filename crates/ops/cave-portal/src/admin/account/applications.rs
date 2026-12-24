@@ -5,9 +5,12 @@
 //! consent grants. Visual port of
 //! `js/apps/account-ui/src/applications/Applications.tsx`.
 
-use super::{AccountError, account_chrome::render_account_nav, require_account_user};
+use super::{
+    AccountError, account_chrome::render_account_nav, not_connected, require_account_user,
+};
 use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_full, table_html};
+use crate::admin::state::AdminState;
 
 /// One client-application row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,8 +49,16 @@ pub fn list_applications(ctx: &RequestCtx) -> Vec<ApplicationRow> {
     ]
 }
 
-pub fn render(ctx: &RequestCtx) -> Result<String, AccountError> {
+pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AccountError> {
     require_account_user(ctx)?;
+    only_in_examples!(
+        state,
+        not_connected(
+            ctx,
+            "/account/applications",
+            "The applications that may use your account"
+        )
+    );
     let rows = list_applications(ctx);
     let table_rows: Vec<Vec<String>> = rows
         .iter()
@@ -149,25 +160,25 @@ mod tests {
     #[test]
     fn render_blocks_anonymous() {
         let ctx = RequestCtx::developer_as("acme", &[], Persona::Anonymous);
-        assert!(render(&ctx).is_err());
+        assert!(render(&AdminState::seeded(), &ctx).is_err());
     }
 
     #[test]
     fn render_includes_revoke_consent_button() {
-        let html = render(&user_ctx()).unwrap();
+        let html = render(&AdminState::seeded(), &user_ctx()).unwrap();
         assert!(html.contains("Revoke consent"));
         assert!(html.contains("/account/applications/cave-portal/revoke"));
     }
 
     #[test]
     fn render_shows_offline_marker_only_for_offline_clients() {
-        let html = render(&user_ctx()).unwrap();
+        let html = render(&AdminState::seeded(), &user_ctx()).unwrap();
         assert!(html.contains("offline access"));
     }
 
     #[test]
     fn render_lists_granted_scopes_as_code_spans() {
-        let html = render(&user_ctx()).unwrap();
+        let html = render(&AdminState::seeded(), &user_ctx()).unwrap();
         assert!(html.contains("openid"));
         assert!(html.contains("profile"));
     }

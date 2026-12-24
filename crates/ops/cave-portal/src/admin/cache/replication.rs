@@ -44,10 +44,11 @@ pub fn replication_status(
 }
 
 pub fn list_replicas(
-    _state: &AdminState,
+    state: &AdminState,
     ctx: &RequestCtx,
 ) -> Result<Vec<ReplicaPeer>, CacheViewError> {
     ctx.authorise(Permission::CacheRead)?;
+    only_in_examples!(state);
     Ok(vec![
         ReplicaPeer {
             ip: "10.244.1.10",
@@ -77,6 +78,16 @@ pub(super) fn render_section(
     state: &AdminState,
     ctx: &RequestCtx,
 ) -> Result<String, CacheViewError> {
+    only_in_examples!(state, {
+        ctx.authorise(Permission::CacheRead)?;
+        format!(
+            r#"<section id="cache-replication" class="mt-6">
+  <h2 class="text-lg font-semibold mb-2">Replication</h2>
+  {}
+</section>"#,
+            crate::admin::render::not_connected("Which cache copies which")
+        )
+    });
     let status = replication_status(state, ctx)?;
     let replicas = list_replicas(state, ctx)?;
     let replica_rows: Vec<Vec<String>> = replicas

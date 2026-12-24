@@ -135,6 +135,28 @@ pub fn page_shell_of(
     })
 }
 
+/// The only row of a table without rows: what would stand there, and why it
+/// does not.
+pub fn nothing(headers: &[&str]) -> String {
+    let what: Vec<_> = headers.iter().filter(|h| !h.is_empty()).copied().collect();
+    format!(
+        r#"<tr class="border-t"><td class="px-3 py-2 text-gray-500" colspan="{n}">Nothing here. Each row would have: {what}. {WHY_EMPTY}</td></tr>"#,
+        n = headers.len(),
+        what = escape(&what.join(", ")),
+    )
+}
+
+/// Why the pages of a server are empty.
+pub const WHY_EMPTY: &str = "The pages are not connected to the modules yet.";
+
+/// In place of figures or settings that nobody has: what would stand there.
+pub fn not_connected(what: &str) -> String {
+    format!(
+        r#"<p class="text-sm text-gray-500">Nothing here. {} would stand here. {WHY_EMPTY}</p>"#,
+        escape(what)
+    )
+}
+
 /// Render an HTML table. `headers` and `rows` are escaped; the caller does
 /// not need to.
 pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
@@ -145,6 +167,9 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
         let _ = write!(out, r#"<th class="px-3 py-2 text-left">{}</th>"#, escape(h));
     }
     out.push_str("</tr></thead><tbody>");
+    if rows.is_empty() {
+        out.push_str(&nothing(headers));
+    }
     for row in rows {
         out.push_str(r#"<tr class="border-t">"#);
         for cell in row {
@@ -176,6 +201,9 @@ pub fn table_html(headers: &[&str], rows: &[Vec<String>]) -> String {
         let _ = write!(out, r#"<th class="px-3 py-2 text-left">{}</th>"#, escape(h));
     }
     out.push_str("</tr></thead><tbody>");
+    if rows.is_empty() {
+        out.push_str(&nothing(headers));
+    }
     for row in rows {
         out.push_str(r#"<tr class="border-t">"#);
         for cell in row {

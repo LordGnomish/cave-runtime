@@ -21,10 +21,11 @@ pub struct DatasourceRow {
 }
 
 pub fn list_datasources(
-    _state: &AdminState,
+    state: &AdminState,
     ctx: &RequestCtx,
 ) -> Result<Vec<DatasourceRow>, GrafanaViewError> {
     ctx.authorise(Permission::GrafanaRead)?;
+    only_in_examples!(state);
     Ok(vec![
         DatasourceRow {
             name: "prom-prod",

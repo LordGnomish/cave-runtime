@@ -22,6 +22,7 @@ pub fn list_metrics(
     ctx: &RequestCtx,
 ) -> Result<Vec<ReconcilerRow>, ControllerManagerViewError> {
     let queues = super::queues::list_queues(state, ctx)?;
+    only_in_examples!(state);
     Ok(queues
         .into_iter()
         .map(|q| ReconcilerRow {
