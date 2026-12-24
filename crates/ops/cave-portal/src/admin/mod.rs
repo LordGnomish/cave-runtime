@@ -2124,6 +2124,59 @@ mod router_tests {
     }
 
     #[tokio::test]
+    async fn the_pages_about_the_cluster_read_it() {
+        use httpmock::prelude::*;
+        let cluster = MockServer::start();
+        for (path, item) in [
+            (
+                "/api/v1/pods",
+                serde_json::json!({"metadata": {"name": "pod-of-the-cluster"},
+                    "spec": {"nodeName": "node-of-the-cluster"}, "status": {"phase": "Running"}}),
+            ),
+            (
+                "/api/v1/nodes",
+                serde_json::json!({"metadata": {"name": "node-of-the-cluster"}}),
+            ),
+            (
+                "/api/v1/namespaces",
+                serde_json::json!({"metadata": {"name": "default"}}),
+            ),
+            (
+                "/api/v1/endpoints",
+                serde_json::json!({"metadata": {"name": "web"},
+                    "subsets": [{"addresses": [{"ip": "192.0.2.77"}]}]}),
+            ),
+        ] {
+            let body = serde_json::json!({"items": [item]});
+            cluster.mock(|when, then| {
+                when.method(GET).path(path);
+                then.status(200).json_body(body);
+            });
+        }
+        for (page, expected) in [
+            ("k8s-dashboard", "pod-of-the-cluster"),
+            ("k8s-dashboard/pods", "pod-of-the-cluster"),
+            ("k8s-dashboard/nodes", "node-of-the-cluster"),
+            ("k8s-dashboard/events", "pod-of-the-cluster"),
+            ("k8s-dashboard/scheduler/bindings", "pod-of-the-cluster"),
+            ("k8s-dashboard/scheduler/nodescores", "node-of-the-cluster"),
+            ("k8s-dashboard/scheduler/events", "pod-of-the-cluster"),
+            ("mesh", "192.0.2.77"),
+        ] {
+            // One of its own for each page: no page lives on what another read.
+            let state = AdminState::seeded();
+            let client = runtime_client::ApiserverClient::test_against(cluster.base_url());
+            state.read_from(Arc::new(client));
+            let uri = format!("/admin/{page}");
+            let mut request = Request::builder().uri(&uri).body(Body::empty()).unwrap();
+            let platform = session("platform_admin", None);
+            request.extensions_mut().insert(platform);
+            let answer = router(Arc::new(state)).oneshot(request).await.unwrap();
+            assert!(body_text(answer).await.contains(expected), "{uri}");
+        }
+    }
+
+    #[tokio::test]
     async fn admin_compliance_route_renders_behavioral_parity_card() {
         // End-to-end mount smoke: drive the router through `/admin/compliance`
         // with a forged platform_admin JWT extension (the handler is

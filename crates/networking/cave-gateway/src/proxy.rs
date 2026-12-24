@@ -354,4 +354,49 @@ mod tests {
         assert!(!is_hop_by_hop("content-type"));
         assert!(!is_hop_by_hop("authorization"));
     }
+
+    /// What `client` asks for, out of HTTP/2 and HTTP/1.1.
+    async fn asked_for(client: reqwest::ClientBuilder, certificate: rcgen::CertifiedKey) -> String {
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(certificate.key_pair.serialize_der());
+        let mut config = rustls::ServerConfig::builder_with_provider(cave_core::tls::provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.cert.der().clone()], key.into())
+            .unwrap();
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = port.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = port.accept().unwrap();
+            let tls = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+            let mut stream = rustls::StreamOwned::new(tls, stream);
+            while stream.conn.is_handshaking() {
+                stream.conn.complete_io(&mut stream.sock).unwrap();
+            }
+            let agreed = stream.conn.alpn_protocol().map(<[u8]>::to_vec);
+            String::from_utf8(agreed.unwrap_or_default()).unwrap()
+        });
+        let ca = reqwest::Certificate::from_pem(certificate.cert.pem().as_bytes()).unwrap();
+        let client = client
+            .no_proxy()
+            .add_root_certificate(ca)
+            .resolve("example.com", address)
+            .build()
+            .unwrap();
+        let url = format!("https://example.com:{}/", address.port());
+        // The server closes the connection as soon as the two have agreed.
+        let _ = client.get(url).send().await;
+        server.join().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_request_goes_to_a_service_as_http_1_1() {
+        cave_core::tls::install();
+        let made = || rcgen::generate_simple_self_signed(["example.com".into()]).unwrap();
+        // Of its own accord, the client would take HTTP/2.
+        let any = asked_for(reqwest::Client::builder(), made()).await;
+        assert_eq!(any, "h2");
+        assert_eq!(asked_for(to_services(), made()).await, "http/1.1");
+    }
 }

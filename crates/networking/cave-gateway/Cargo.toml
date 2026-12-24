@@ -53,6 +53,8 @@ futures = "0.3"
 # A certificate for the tests of src/tls.rs.
 rcgen = { version = "0.13", features = ["pem"] }
 cave-core = { path = "../../core/cave-core", features = ["http-testing"] }
+# With HTTP/2, as in the whole program.
+reqwest = { workspace = true, features = ["http2"] }
 tower = { workspace = true, features = ["util"] }
 proptest = "1"
 ring = { workspace = true }
