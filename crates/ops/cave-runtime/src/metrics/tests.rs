@@ -6,6 +6,7 @@ use super::*;
 use crate::cluster::init;
 use crate::cluster_runtime::ClusterRuntime;
 use crate::front_door::{self, Allowed, Settings};
+use crate::parts::Board;
 use crate::sign_in::SignIn;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
@@ -19,6 +20,7 @@ use chrono::Utc;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -330,6 +332,46 @@ async fn the_numbers_of_the_process_are_those_of_the_system() {
     assert!(of(&after, "cave_runtime_tasks") >= 0.0);
 }
 
+// ── The parts of a node ─────────────────────────────────────────────────────
+
+#[tokio::test(start_paused = true)]
+async fn a_part_of_a_node_is_ready_or_not_and_has_its_starts() {
+    let node = super::node::Node::default();
+    let mut registry = Registry::default();
+    let board = Board::default();
+    node.register(&mut registry, board.clone());
+    // A server that runs no pods has no such parts.
+    assert_eq!(text(&registry), "");
+
+    let mut parts = crate::parts::Parts::new(board);
+    parts.begin("names", |run| async move {
+        run.ready();
+        run.stop.cancelled().await;
+        Ok(())
+    });
+    parts.begin("services", |_| async { Err("nobody is there".into()) });
+    let of = |name: &str, part: &str| {
+        let series = format!(r#"{name}{{part="{part}"}}"#);
+        value(&text(&registry), &series)
+    };
+    while of("cave_part_starts_total", "services") != Some(3.0) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(of("cave_part_ready", "names"), Some(1.0));
+    assert_eq!(of("cave_part_starts_total", "names"), Some(1.0));
+    assert_eq!(of("cave_part_ready", "services"), Some(0.0));
+    parts.stop().await;
+    assert_eq!(of("cave_part_ready", "names"), Some(0.0));
+
+    // Nobody has looked at the network yet.
+    let warnings = || value(&text(&registry), "cave_pod_network_warnings");
+    assert_eq!(warnings(), None);
+    for number in [Some(2), Some(0), None] {
+        node.network_has(number);
+        assert_eq!(warnings(), number.map(|number| number as f64));
+    }
+}
+
 // ── The list of the names ───────────────────────────────────────────────────
 
 /// Every name that the program has.
@@ -417,6 +459,13 @@ async fn every_name_is_in_the_list() {
     to_bytes(answer.unwrap().into_body(), 1 << 20)
         .await
         .unwrap();
+    let (node, board) = (super::node::Node::default(), Board::default());
+    let mut of_node = Registry::default();
+    node.register(&mut of_node, board.clone());
+    node.network_has(Some(0));
+    let mut parts = crate::parts::Parts::new(board);
+    parts.begin("names", |_| std::future::pending());
+    numbers += &text(&of_node);
     numbers += &text(&cluster.numbers.part);
     numbers += &text(&cluster.numbers.etcd);
     let is = names(&numbers);

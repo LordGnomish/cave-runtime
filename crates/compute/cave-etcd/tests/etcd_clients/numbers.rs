@@ -148,3 +148,49 @@ async fn a_watch_whose_client_does_not_read_lags() {
         tokio::task::yield_now().await;
     }
 }
+
+/// A lease whose time is over counts as revoked, too, as in etcd. What is there
+/// after a restart was not granted again.
+#[tokio::test]
+async fn what_becomes_of_leases_is_counted() {
+    let server = Server::new();
+    let counted = |server: &Server| {
+        let numbers = numbers(server);
+        [
+            "etcd_debugging_lease_granted_total",
+            "etcd_debugging_lease_renewed_total",
+            "etcd_debugging_lease_revoked_total",
+            "etcd_debugging_server_lease_expired_total",
+        ]
+        .map(|name| value(&numbers, name))
+    };
+    let is = |numbers: [u32; 4]| numbers.map(|number| Some(f64::from(number)));
+    assert_eq!(counted(&server), is([0, 0, 0, 0]));
+    for (id, ttl) in [(1, 600), (2, 1)] {
+        let request = pb::LeaseGrantRequest { ttl, id };
+        super::ok(server.lease().lease_grant(request).await);
+    }
+    let twice = pb::LeaseGrantRequest { ttl: 600, id: 1 };
+    server.lease().lease_grant(twice).await.unwrap_err();
+    assert_eq!(counted(&server), is([2, 0, 0, 0]));
+
+    let requests = [1, 1234].map(|id| pb::LeaseKeepAliveRequest { id });
+    let requests = tokio_stream::iter(requests);
+    let mut answers = super::ok(server.lease().lease_keep_alive(requests).await);
+    while answers.message().await.unwrap().is_some() {}
+    assert_eq!(counted(&server), is([2, 1, 0, 0]));
+
+    let revoke = pb::LeaseRevokeRequest { id: 1 };
+    super::ok(server.lease().lease_revoke(revoke).await);
+    server.lease().lease_revoke(revoke).await.unwrap_err();
+    assert_eq!(counted(&server), is([2, 1, 1, 0]));
+
+    // The shortest time that there is.
+    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    server.store.expire_leases();
+    server.store.expire_leases();
+    assert_eq!(counted(&server), is([2, 1, 2, 1]));
+
+    server.store.restore_lease(3, 600);
+    assert_eq!(counted(&server), is([2, 1, 2, 1]));
+}
