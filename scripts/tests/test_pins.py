@@ -135,8 +135,18 @@ class Pins(unittest.TestCase):
         # The project goes on beside it: this is something else, such as a chart.
         chart = [release("v0.8.2", "2026-12-01"), release("project-1.8.9", "2025-07-24"), release("v0.7.6", "2025-01-01")]
         self.assertRegex(self.run_script(self.releases(*chart)).stdout, r"\| v0\.8\.2 \| 2026-12-01 \| 1 minor")
-        # It has taken the place of the old form.
-        renamed = [release("project/v0.9.0", "2026-12-01"), release("v0.8.2", "2026-11-01"), release("v0.7.6", "2025-01-01")]
+        # The same where there are only tags.
+        answers = {
+            "/repos/example/project/releases": [],
+            "/repos/example/project/tags": [{"name": r["tag_name"], "commit": {"sha": r["tag_name"]}} for r in chart],
+        }
+        for r in chart:
+            commit = {"commit": {"committer": {"date": r["published_at"]}}}
+            answers[f"/repos/example/project/commits/{r['tag_name']}"] = commit
+        self.assertRegex(self.run_script(answers).stdout, r"\| v0\.8\.2 \| 2026-12-01 \| 1 minor")
+        # It has taken the place of the old form, after some time with both.
+        both = [release("project/v0.8.1", "2026-10-01"), release("v0.8.2", "2026-11-01")]
+        renamed = [release("project/v0.9.0", "2026-12-01"), *both, release("v0.7.6", "2025-01-01")]
         self.assertRegex(self.run_script(self.releases(*renamed)).stdout, r"\| project/v0\.9\.0 \| 2026-12-01 \| 2 minor")
 
     def test_a_date_is_behind_by_days(self):
