@@ -25,9 +25,10 @@ pub mod nexus;
 pub mod pulp;
 
 use axum::{Json, Router, routing::get};
-use harbor::storage::{LARGEST_LAYER, RegistryStorage};
+use harbor::storage::{LARGEST_LAYER, LONGEST_IDLE, RegistryStorage};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Combined state graph composing one Arc per upstream sub-module.
 ///
@@ -52,6 +53,23 @@ impl ArtifactsState {
     pub fn in_folder(folder: PathBuf) -> Self {
         let storage = RegistryStorage::new(folder, LARGEST_LAYER);
         Self::with_harbor(harbor::RegistryState::with_storage(storage))
+    }
+
+    /// Ends uploads that nobody goes on with, for as long as this state is there.
+    pub fn end_idle_uploads(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let storage = Arc::downgrade(&self.harbor.storage);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                let Some(storage) = storage.upgrade() else {
+                    return;
+                };
+                let ended = storage.end_idle_uploads(LONGEST_IDLE).await;
+                if ended > 0 {
+                    tracing::info!(ended, "uploads that nobody went on with");
+                }
+            }
+        })
     }
 
     fn with_harbor(harbor: harbor::RegistryState) -> Self {

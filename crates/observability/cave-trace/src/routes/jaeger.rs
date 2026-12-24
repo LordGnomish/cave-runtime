@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     TraceState, analyzer,
     dependency::{build_dependency_graph, to_jaeger_dependencies},
-    multi_tenant::tenant_from_headers,
+    multi_tenant::{no_trace_in, tenant_from_headers},
     query::QueryEngine,
     spm::{MetricsResponse, SpmRegistry, to_jaeger_metrics},
     types::{Span, SpanStatus, Trace, TraceId, format_span_id, format_trace_id, parse_trace_id},
@@ -245,7 +245,7 @@ async fn get_trace(
             let jt = trace_to_jaeger(&trace);
             JaegerResponse::ok(vec![jt], 1, 1, 0).into_response()
         }
-        Err(e) => (StatusCode::NOT_FOUND, format!("{}", e)).into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, no_trace_in(&tenant_id)).into_response(),
     }
 }
 

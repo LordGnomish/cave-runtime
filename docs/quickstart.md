@@ -28,7 +28,7 @@ server.
 
 | Line | What it does |
 |------|--------------|
-| `rustup default stable` | Takes the current Rust. The crates in `Cargo.lock` need 1.89 or newer. |
+| `rustup default stable` | Takes the current Rust. This project needs 1.95 or newer. |
 | `cave-runtime &` | Starts the server in the background. The portal is on `http://127.0.0.1:8080`. |
 | `curl … /healthz` | Says `ok` once the server is up. If it does not come up, this ends after half a minute without a word, and the reason is in what the server has written. |
 | `cavectl --help` | Shows the command line. |
@@ -125,7 +125,7 @@ image.
 
 | Need | Why |
 |------|-----|
-| Rust **1.89+** | The crates in `Cargo.lock` need it. `rustup default stable`. |
+| Rust **1.95+** | The oldest that is supported. `rustup default stable`. |
 | `protoc` | Code generation for a handful of crates. `brew install protobuf` / `apt install protobuf-compiler`. |
 | `curl`, `jq` | Two of the ten lines above ask the server without `cavectl`. |
 | Docker (optional) | Integration tests that spin up real upstreams. |
@@ -144,6 +144,7 @@ Nothing has to be set. This is what a start looks at:
 | `CAVE_DEV_MODE` | | off |
 | `CAVE_ALLOWED_ORIGINS` | | only the pages of the server itself, by IP address or `localhost` |
 | `CAVE_WEBHOOK_SECRET` | | a webhook needs a token |
+| `CAVE_STORE_SECRET` | | a new key at every start, which only the server knows |
 | `RUST_LOG` | | `cave_runtime=info,tower_http=info` |
 
 The data folder belongs to the user the server runs as, or to root, and is on
@@ -193,6 +194,16 @@ does not count:
 ```bash
 docker login 127.0.0.1:8080 -u me --password-stdin \
   < ~/.cave/local-admin-127.0.0.1-8080.token
+```
+
+It is a store for S3 clients as well, at `/s3` and with path-style addresses.
+The access key id is `cave-access-key`, and the secret access key is the value of
+`CAVE_STORE_SECRET`, with at least 32 bytes. The server signs the URLs of
+`/s3/presign` with it too, so without the variable they are good until the next
+start. The objects are there as long as the server:
+
+```bash
+export CAVE_STORE_SECRET=$(openssl rand -hex 32)
 ```
 
 `cave-runtime --help` lists the options. There are no required external SaaS

@@ -142,13 +142,13 @@ impl Tools {
         self.conntrack.is_some()
     }
 
-    /// Makes the kernel forget the datagram flows that match. Without the
+    /// Makes the kernel forget the flows that match. Without the
     /// program nothing happens; `has_conntrack` tells.
     pub(crate) fn forget_flows(&self, filter: &[&str]) -> Result<()> {
         let Some(program) = &self.conntrack else {
             return Ok(());
         };
-        let args: Vec<&str> = ["-D", "-p", "udp"].iter().chain(filter).copied().collect();
+        let args: Vec<&str> = ["-D"].iter().chain(filter).copied().collect();
         match self.run(program, &args) {
             // This is how it says that there was no such flow.
             Err(NetworkError::Program { message, .. })
