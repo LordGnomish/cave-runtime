@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Source: keycloak/keycloak@v22.0.0 services/.../protocol/oidc/grants/TokenExchangeGrantType.java + RFC 8693 §2
+// Source: keycloak/keycloak@26.8.4 services/.../protocol/oidc/tokenexchange/StandardTokenExchangeProvider.java + RFC 8693 §2
 //
 //! `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` request/response.
+//!
+//! `tests/keycloak_answers.rs` compares this with a Keycloak, and has the
+//! differences with their reasons.
 
 use std::sync::Arc;
 
@@ -37,6 +40,22 @@ pub struct ExchangeRequest {
     pub resource: Vec<String>,
     #[serde(default)]
     pub scope: Vec<String>,
+    /// The key that the client has proven to have, with a proof of DPoP or a
+    /// certificate of its connection. The caller verifies that; it is nothing
+    /// that a request says.
+    #[serde(skip)]
+    pub proven_key: Option<KeyBinding>,
+}
+
+/// The key a token is bound to: `cnf` (RFC 7800).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum KeyBinding {
+    /// The thumbprint of a key of DPoP (RFC 9449 section 6.1)
+    #[serde(rename = "jkt")]
+    Jkt(String),
+    /// The thumbprint of a certificate (RFC 8705 section 3.1)
+    #[serde(rename = "x5t#S256")]
+    X5tS256(String),
 }
 
 /// RFC 8693 §2.2 — successful response.
@@ -62,11 +81,17 @@ pub struct ExchangedClaims {
     pub sub: String,
     pub iss: String,
     pub aud: Vec<String>,
+    /// The client that the token is for
+    pub azp: String,
     pub scopes: Vec<String>,
     pub iat: i64,
     pub exp: i64,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act: Option<ActorClaim>,
+    /// The key of the subject token, which this one is bound to as well, or the
+    /// one of the proof of DPoP that came with the request
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cnf: Option<KeyBinding>,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -88,6 +113,26 @@ pub enum ExchangeError {
     NotVerified(String),
     #[error("requested_token_type is not supported: {0:?}")]
     UnsupportedRequestedType(String),
+    #[error("a subject token of the type {0:?} is not exchanged")]
+    UnsupportedSubjectType(&'static str),
+    #[error("the subject token is not for the client {0:?}")]
+    NotForClient(String),
+    #[error("the token is bound to a key, and {0}")]
+    Bound(&'static str),
+    #[error("a token that says who may act is not exchanged")]
+    SaysWhoActs,
+}
+
+impl ExchangeError {
+    /// The status and the `error` of the answer (RFC 6749 section 5.2). The
+    /// text of the error is for the log.
+    pub fn answer(&self) -> (u16, &'static str) {
+        match self {
+            Self::BadGrantType(..) => (400, "unsupported_grant_type"),
+            Self::NotForClient(_) => (403, "access_denied"),
+            _ => (400, "invalid_request"),
+        }
+    }
 }
 
 /// Verifies the tokens of a request: signature, issuer, time, revocation
@@ -112,6 +157,35 @@ pub struct VerifiedToken {
     /// Whom the token is about: `sub`, or the `NameID` of an assertion.
     pub subject: String,
     pub issuer: Option<String>,
+    /// When it ends. The new token does not go on after that.
+    pub expires_at: DateTime<Utc>,
+    /// The client it was issued to: `azp` or `client_id`.
+    pub issued_to: Option<String>,
+    /// `aud`. Whoever exchanges an access token is one of these, or the client
+    /// it was issued to.
+    pub audience: Vec<String>,
+    /// `cnf`
+    pub bound_to: Option<KeyBinding>,
+    /// Whether it has `act` or `may_act` (RFC 8693 sections 4.1 and 4.4).
+    pub says_who_acts: bool,
+}
+
+impl VerifiedToken {
+    /// A token that is bound to a key is for the client that has the key, and
+    /// for the one it was issued to.
+    fn check_binding(&self, req: &ExchangeRequest) -> Result<(), ExchangeError> {
+        let Some(key) = &self.bound_to else {
+            return Ok(());
+        };
+        if self.issued_to.as_ref() != Some(&req.client_id) {
+            return Err(ExchangeError::Bound("was issued to another client"));
+        }
+        match &req.proven_key {
+            None => Err(ExchangeError::Bound("there is no proof of it")),
+            Some(proven) if proven != key => Err(ExchangeError::Bound("the proof has another")),
+            Some(_) => Ok(()),
+        }
+    }
 }
 
 /// The exchanger — wires the parsers + policy + audience into the issuance path.
@@ -151,16 +225,19 @@ impl TokenExchanger {
             if token.subject.is_empty() {
                 return Err("the token names no subject".to_string());
             }
+            if token.expires_at <= now {
+                return Err("the token is over".to_string());
+            }
             Ok(token)
         })
         .map_err(ExchangeError::NotVerified)
     }
 
     /// Exchanges the subject token of `req`, for the client that has
-    /// authenticated as `req.client_id`.
+    /// authenticated as `req.client_id`. A public client has not.
     ///
-    /// Not checked: whether the requested scopes are among the ones of the
-    /// subject token, and its `may_act` claim (section 4.4).
+    /// Not checked: whether the client may have the requested scopes. They need
+    /// not be among the ones of the subject token.
     pub fn exchange(
         &self,
         req: ExchangeRequest,
@@ -178,6 +255,15 @@ impl TokenExchanger {
             .subject_token_type
             .parse()
             .map_err(ExchangeError::Subject)?;
+        // An assertion is what another provider says of somebody. It is for this
+        // server, and the verifier looks at that.
+        let is_assertion = match subject_type {
+            SubjectTokenType::AccessToken => false,
+            SubjectTokenType::Saml1 | SubjectTokenType::Saml2 => true,
+            SubjectTokenType::RefreshToken | SubjectTokenType::IdToken | SubjectTokenType::Jwt => {
+                return Err(ExchangeError::UnsupportedSubjectType(subject_type.as_uri()));
+            }
+        };
 
         // RFC 8693 §2.1 — default requested type is access_token.
         let requested_type_str = req
@@ -188,10 +274,9 @@ impl TokenExchanger {
             .parse()
             .map_err(|_| ExchangeError::UnsupportedRequestedType(requested_type_str.clone()))?;
 
-        // RFC 8693 only mandates support for issuing access_token / jwt / id_token.
         if !matches!(
             requested_type,
-            SubjectTokenType::AccessToken | SubjectTokenType::Jwt | SubjectTokenType::IdToken
+            SubjectTokenType::AccessToken | SubjectTokenType::IdToken
         ) {
             return Err(ExchangeError::UnsupportedRequestedType(requested_type_str));
         }
@@ -217,6 +302,7 @@ impl TokenExchanger {
             (Some(token), Some(t)) if !t.is_empty() => {
                 let token_type = t.parse().map_err(ActorTokenError::Parse)?;
                 let actor = self.verify(token, token_type, now)?;
+                actor.check_binding(&req)?;
                 Some(ActorClaim {
                     sub: actor.subject,
                     iss: actor.issuer,
@@ -228,29 +314,57 @@ impl TokenExchanger {
         };
 
         let subject = self.verify(&req.subject_token, subject_type, now)?;
+        subject.check_binding(&req)?;
+        if subject.says_who_acts {
+            return Err(ExchangeError::SaysWhoActs);
+        }
+        let is_for_client = subject.issued_to.as_ref() == Some(&req.client_id)
+            || subject.audience.contains(&req.client_id);
+        if !is_assertion && !is_for_client {
+            return Err(ExchangeError::NotForClient(req.client_id));
+        }
 
-        let lifespan = self.default_lifespan_seconds;
+        let iat = now.timestamp();
+        // Otherwise a client could go on with a token for as long as it likes.
+        let exp = (now + Duration::seconds(self.default_lifespan_seconds)).min(subject.expires_at);
+        let exp = exp.timestamp();
+        let is_id_token = requested_type == SubjectTokenType::IdToken;
+        // Whoever sends a proof of DPoP gets a token for that key. With a
+        // certificate it is up to the client, and nobody has asked for it here.
+        let is_of_dpop = |key: &KeyBinding| matches!(key, KeyBinding::Jkt(_));
+        let bound_to = (subject.bound_to).or(req.proven_key.filter(is_of_dpop));
+        let token_type = match &bound_to {
+            // It is no token for a request (section 2.2.1).
+            _ if is_id_token => "N_A",
+            Some(KeyBinding::Jkt(_)) => "DPoP",
+            _ => "Bearer",
+        };
         let claims = ExchangedClaims {
             jti: Uuid::new_v4().to_string(),
             sub: subject.subject,
             iss: self.issuer.clone(),
-            aud: if !aud_req.audiences.is_empty() {
+            // An ID token is for the client that has asked for it.
+            aud: if is_id_token {
+                vec![req.client_id.clone()]
+            } else if !aud_req.audiences.is_empty() {
                 aud_req.audiences.clone()
             } else {
                 aud_req.resources.clone()
             },
+            azp: req.client_id,
             scopes: aud_req.scopes.clone(),
-            iat: now.timestamp(),
-            exp: (now + Duration::seconds(lifespan)).timestamp(),
+            iat,
+            exp,
             act,
+            cnf: bound_to.filter(|_| !is_id_token),
         };
 
         let access_token = serialise_for_response(&claims);
         Ok(ExchangeResponse {
             access_token,
             issued_token_type: requested_type.as_uri().to_string(),
-            token_type: "Bearer".to_string(),
-            expires_in: lifespan,
+            token_type: token_type.to_string(),
+            expires_in: exp - iat,
             refresh_token: None,
             scope: if aud_req.scopes.is_empty() {
                 None
@@ -300,12 +414,17 @@ mod tests {
             &self,
             token: &str,
             token_type: SubjectTokenType,
-            _: DateTime<Utc>,
+            now: DateTime<Utc>,
         ) -> Result<VerifiedToken, String> {
             let token = SubjectToken::parse(token, token_type).map_err(|e| e.to_string())?;
             Ok(VerifiedToken {
                 subject: token.subject,
                 issuer: token.issuer,
+                expires_at: now + Duration::hours(1),
+                issued_to: Some("client-x".into()),
+                audience: vec![],
+                bound_to: None,
+                says_who_acts: false,
             })
         }
     }
@@ -326,6 +445,7 @@ mod tests {
             audience: vec!["billing".into()],
             resource: vec![],
             scope: vec!["read".into()],
+            proven_key: None,
         }
     }
 

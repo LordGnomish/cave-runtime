@@ -53,8 +53,7 @@
 //!   /api/dashboard/health            GET
 
 use crate::{
-    alerting::{build_alert_groups, evaluate_alert_rule},
-    auth::{generate_api_key, hash_api_key, require_editor},
+    alerting::build_alert_groups,
     datasource::check_health,
     models::*,
     provisioning::{
@@ -73,6 +72,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
+use cave_auth::access::Access;
+use cave_auth::jwt_middleware::JwtClaims;
 use cave_core::not_there::not_there;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -472,15 +473,8 @@ async fn get_dashboard_permissions(State(state): State<AppState>, Path(id): Path
     }
 }
 
-async fn set_dashboard_permissions(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-    Json(perms): Json<Vec<DashboardPermission>>,
-) -> Response {
-    match state.store.set_dashboard_permissions(id, perms) {
-        Ok(_) => Json(json!({"message":"Dashboard permissions updated"})).into_response(),
-        Err(e) => store_err(e),
-    }
+async fn set_dashboard_permissions() -> Response {
+    not_there("Permissions of dashboards are not there yet.")
 }
 
 // ─── Stars ────────────────────────────────────────────────────────────────────
@@ -830,7 +824,24 @@ async fn delete_snapshot(
 }
 
 async fn list_snapshots(State(state): State<AppState>) -> Response {
-    Json(json!([])).into_response()
+    let list = |s: &Snapshot| {
+        // Not the key to delete it: that is for whoever made it.
+        json!({
+            "id": s.id,
+            "name": s.name,
+            "key": s.key,
+            "orgId": s.org_id,
+            "external": s.external,
+            "externalUrl": s.external_url,
+            "expires": s.expires,
+            "created": s.created,
+            "updated": s.updated,
+        })
+    };
+    match state.store.list_snapshots() {
+        Ok(all) => Json(all.iter().map(list).collect::<Vec<_>>()).into_response(),
+        Err(e) => store_err(e),
+    }
 }
 
 // ─── Playlists ────────────────────────────────────────────────────────────────
@@ -948,18 +959,29 @@ async fn get_user(State(state): State<AppState>, Path(id): Path<i64>) -> Respons
     }
 }
 
-async fn current_user(State(state): State<AppState>) -> Response {
+/// Whoever asks, as the token says it. The people of the server are not in the
+/// table of this module, so there is no number for them.
+async fn current_user(claims: JwtClaims) -> Response {
+    let may = |access: Access| access.is_for(Some(&claims));
+    let role = if may(Access::PlatformAdmin) {
+        "Admin"
+    } else if may(Access::Writer) {
+        "Editor"
+    } else if may(Access::Reader) {
+        "Viewer"
+    } else {
+        "None"
+    };
     Json(json!({
-        "id": 1,
-        "uid": "admin",
-        "email": "admin@localhost",
-        "login": "admin",
-        "name": "Admin",
+        "id": 0,
+        "uid": claims.sub,
+        "email": claims.email,
+        "login": claims.sub,
+        "name": claims.sub,
         "orgId": 1,
-        "orgRole": "Admin",
-        "isGrafanaAdmin": true,
+        "orgRole": role,
+        "isGrafanaAdmin": may(Access::PlatformAdmin),
         "theme": "dark",
-        "avatarUrl": "/avatar/46d229b033af06a191ff2267bca9ae56",
     }))
     .into_response()
 }
@@ -1023,21 +1045,8 @@ async fn list_api_keys(State(state): State<AppState>) -> Response {
     }
 }
 
-async fn create_api_key(
-    State(state): State<AppState>,
-    Json(req): Json<CreateApiKeyRequest>,
-) -> Response {
-    let token = generate_api_key();
-    let hash = hash_api_key(&token);
-    let ttl = req.seconds_to_live;
-
-    match state
-        .store
-        .create_api_key(1, &req.name, req.role, ttl, &hash, &token)
-    {
-        Ok(key) => Json(key).into_response(),
-        Err(e) => store_err(e),
-    }
+async fn create_api_key() -> Response {
+    not_there("Keys for this API are not there yet.")
 }
 
 async fn delete_api_key(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
@@ -1146,34 +1155,8 @@ async fn get_rule_group(
     }
 }
 
-#[derive(Deserialize)]
-struct PutRuleGroupRequest {
-    name: Option<String>,
-    interval: Option<i64>,
-    rules: Vec<AlertRule>,
-}
-
-async fn put_rule_group(
-    State(state): State<AppState>,
-    Path((folder_uid, group)): Path<(String, String)>,
-    Json(req): Json<PutRuleGroupRequest>,
-) -> Response {
-    for mut rule in req.rules {
-        rule.folder_uid = folder_uid.clone();
-        rule.rule_group = group.clone();
-        rule.org_id = 1;
-        if rule.uid.is_empty() {
-            rule.uid = Uuid::new_v4().to_string().replace('-', "")[..9].to_string();
-        }
-        if let Err(e) = state.store.upsert_alert_rule(rule) {
-            return store_err(e);
-        }
-    }
-    (
-        StatusCode::ACCEPTED,
-        Json(json!({"message":"Rule group updated"})),
-    )
-        .into_response()
+async fn put_rule_group() -> Response {
+    not_there("Nothing evaluates alert rules yet, so none is taken.")
 }
 
 async fn delete_rule_group(

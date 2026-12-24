@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Without a config file the repository is looked for at `Code/cave-runtime` in
+  the home folder of the account that runs the program. The path was written
+  out before, so that the defaults were good on one computer only.
 - The autopilot knows this repository only. `AutopilotConfig::for_instance`
   no longer carries a preset for a second project: every instance name gets
   the same built-in defaults (this repository, its `docs/parity/parity-index.json`,

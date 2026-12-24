@@ -78,71 +78,29 @@ async fn health() -> Json<serde_json::Value> {
     }))
 }
 
-async fn health_all() -> Json<serde_json::Value> {
-    // Phase 1 modules are live; rest are not yet deployed.
-    Json(serde_json::json!({
-        "modules": {
-            "secrets":   "healthy",
-            "certs":     "healthy",
-            "lint":      "healthy",
-            "docs":      "healthy",
-            "status":    "healthy",
-            "changelog": "healthy",
-            "portal":    "healthy",
-            "upstream":  "healthy",
-            "sign":      "unknown",
-            "policy":    "unknown",
-            "vulns":     "unknown",
-            "sbom":      "unknown",
-            "scan":      "unknown",
-            "pii":       "unknown",
-            "dast":      "unknown",
-            "pam":       "unknown",
-            "uptime":    "unknown",
-            "incidents": "unknown",
-            "ai-obs":    "unknown",
-            "profiler":  "unknown",
-            "forensics": "unknown",
-            "registry":  "unknown",
-            "chaos":     "unknown",
-            "flags":     "unknown",
-            "chat":      "unknown",
-            "workflows": "unknown",
-            "devlake":   "unknown",
-            "backup":    "unknown",
-            "cost":      "unknown",
-            "db":        "unknown",
-            "auth":      "unknown"
-        }
-    }))
+/// What the server that the portal is a part of has told it.
+async fn health_all(AxumState(state): AxumState<Arc<State>>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "modules": *state.served.read().await }))
 }
 
-async fn dashboard_api() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "dashboard": "ok" }))
+async fn dashboard_api() -> Response {
+    not_there("The dashboard is a page and has no data of its own.")
 }
 
-async fn nav_api() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "nav": "ok" }))
+async fn nav_api() -> Response {
+    not_there("The menu is in the pages and cannot be asked for yet.")
 }
 
-async fn modules_api() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "modules": "ok" }))
+async fn modules_api() -> Response {
+    not_there("The modules are at /api/modules.")
 }
 
-async fn search_api() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "search": "ok" }))
+async fn search_api() -> Response {
+    not_there("Search is at /admin/search.")
 }
 
-async fn notifications_api() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "notifications": "ok" }))
-}
-
-#[derive(Deserialize)]
-struct ScaffoldRequest {
-    name: String,
-    language: String,
-    template: String,
-    namespace: String,
+async fn notifications_api() -> Response {
+    not_there("Notifications are not there yet.")
 }
 
 async fn scaffold_project() -> Response {

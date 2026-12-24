@@ -43,8 +43,9 @@ jobs:
 
       - name: Install protoc
         # etcd-client's build script (pulled in by cave-dns) compiles .proto
-        # files and needs the protobuf compiler on PATH.
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+        # files and needs the protobuf compiler on PATH, and since 0.21 the
+        # types that come with it.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
 
       - name: Tests of the crates that the pull request changes
         # The gate below says what came of them, and is red when one failed.
@@ -53,8 +54,10 @@ jobs:
         env:
           BASE: ${{ steps.base.outputs.base }}
         run: |
+          # On its own: inside of the loop a failure would mean that nothing changed.
+          changed=$(git diff --name-only "$BASE...HEAD")
           crates=()
-          for folder in $(git diff --name-only "$BASE...HEAD" | grep -oE '^crates/[^/]+/[^/]+/' | sort -u); do
+          for folder in $(grep -oE '^crates/[^/]+/[^/]+/' <<< "$changed" | sort -u); do
             [ -f "$folder/Cargo.toml" ] || continue
             crates+=(-p "$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$folder/Cargo.toml" | head -1)")
           done
@@ -74,8 +77,9 @@ jobs:
             --tests-pass="$TESTS_PASS" \
             --check-stubs \
             --json \
-            --soft > tdd-report.json
+            --soft > tdd-report.json || code=$?
           cat tdd-report.json
+          exit "${code:-0}"
 
       - name: Upload TDD report
         if: always()

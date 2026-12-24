@@ -121,6 +121,11 @@ impl Mvcc {
         })
     }
 
+    /// How many keys there are or were.
+    pub fn known(&self, keys: Keys) -> usize {
+        keys.of(&self.index).count()
+    }
+
     /// The put that gives a key its value in a revision (`keyIndex.keep`). One
     /// in the revision of a delete of the same key is none.
     fn kept(&self, revs: &[Rev], revision: u64) -> Option<Rev> {

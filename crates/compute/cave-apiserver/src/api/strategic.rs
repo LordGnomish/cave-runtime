@@ -8,7 +8,7 @@
 
 use super::schema::{Node, Type};
 use serde_json::{Map, Value};
-use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 
 const DIRECTIVE: &str = "$patch";
 const RETAIN_KEYS: &str = "$retainKeys";
@@ -55,10 +55,16 @@ fn identity<'a>(item: &'a Value, key: &str) -> Option<&'a Value> {
     }
 }
 
-fn position(list: &[Value], item: &Value, key: &str) -> Option<usize> {
-    let wanted = identity(item, key)?;
-    list.iter()
-        .position(|other| identity(other, key) == Some(wanted))
+/// Where the elements of a list are, by their identities; the first one if
+/// there are several.
+fn positions<'a>(list: &'a [Value], key: &str) -> HashMap<&'a Value, usize> {
+    let mut found = HashMap::new();
+    for (index, item) in list.iter().enumerate() {
+        if let Some(identity) = identity(item, key) {
+            found.entry(identity).or_insert(index);
+        }
+    }
+    found
 }
 
 fn merge_map(
@@ -80,6 +86,7 @@ fn merge_map(
         if let Some(name) = name.strip_prefix(DELETE_FROM_LIST) {
             if let (Some(Value::Array(items)), Value::Array(gone)) = (original.get_mut(name), value)
             {
+                let gone: HashSet<&Value> = gone.iter().collect();
                 items.retain(|item| !gone.contains(item));
             }
             continue;
@@ -124,7 +131,8 @@ fn retain_keys(original: &mut Map<String, Value>, patch: &mut Map<String, Value>
         return Ok(());
     };
     let keys = keys.as_array().ok_or(WRONG)?;
-    let retained = |name: &String| keys.iter().any(|key| key.as_str() == Some(name));
+    let keys: HashSet<&str> = keys.iter().filter_map(Value::as_str).collect();
+    let retained = |name: &String| keys.contains(name.as_str());
     for (name, value) in patch.iter() {
         let special = name.starts_with(DELETE_FROM_LIST) || name.starts_with(ORDER);
         if !value.is_null() && !special && !retained(name) {
@@ -209,16 +217,17 @@ fn arrange(merged: Vec<Value>, order: &[Value], before: &[Value], key: &str) -> 
     if let Some(item) = merged.iter().find(|item| identity(item, key).is_none()) {
         return Err(no_key(item, key));
     }
+    let (order, before) = (positions(order, key), positions(before, key));
+    let place = |positions: &HashMap<&Value, usize>, item: &Value| {
+        let identity = identity(item, key)?;
+        positions.get(identity).copied()
+    };
     let (mut named, mut others): (Vec<Value>, Vec<Value>) = merged
         .into_iter()
-        .partition(|item| position(order, item, key).is_some());
-    named.sort_by_key(|item| position(order, item, key));
-    others.sort_by(
-        |a, b| match (position(before, a, key), position(before, b, key)) {
-            (Some(a), Some(b)) => a.cmp(&b),
-            _ => Ordering::Equal,
-        },
-    );
+        .partition(|item| place(&order, item).is_some());
+    named.sort_by_key(|item| place(&order, item));
+    // Those that were not there come last, in the order they have.
+    others.sort_by_key(|item| place(&before, item).unwrap_or(usize::MAX));
     let mut out = Vec::with_capacity(named.len() + others.len());
     let (mut named, mut others) = (named.into_iter().peekable(), others.into_iter().peekable());
     loop {
@@ -227,7 +236,7 @@ fn arrange(merged: Vec<Value>, order: &[Value], before: &[Value], key: &str) -> 
             (None, _) => false,
             (_, None) => true,
             (Some(a), Some(b)) => {
-                matches!((position(before, a, key), position(before, b, key)),
+                matches!((place(&before, a), place(&before, b)),
                     (Some(a), Some(b)) if a < b)
             }
         };
@@ -251,8 +260,9 @@ fn merge_list(
     if !original.iter().chain(&patch).any(Value::is_object) {
         // Plain values: each one once.
         let before = original.clone();
+        let mut there: HashSet<&Value> = before.iter().collect();
         for value in &patch {
-            if !original.contains(value) {
+            if there.insert(value) {
                 original.push(value.clone());
             }
         }
@@ -263,6 +273,7 @@ fn merge_list(
     }
     let mut changes = Vec::new();
     let mut replace = false;
+    let mut gone = HashSet::new();
     for item in patch {
         match item
             .get(DIRECTIVE)
@@ -272,7 +283,7 @@ fn merge_list(
             Some("replace") => replace = true,
             Some("delete") => {
                 let wanted = item.get(key).ok_or_else(|| no_key(&item, key))?;
-                original.retain(|other| other.get(key) != Some(wanted));
+                gone.insert(wanted.clone());
             }
             Some("merge") => {
                 return Err("merging lists cannot yet be specified in the patch".into())
@@ -280,11 +291,13 @@ fn merge_list(
             Some(_) => return Err(format!("unknown patch type: {item}")),
         }
     }
+    original.retain(|item| !item.get(key).is_some_and(|key| gone.contains(key)));
     if replace {
         return arrange(changes, &[], &[], key);
     }
     let before = original.clone();
     let elem = node.and_then(|node| node.elem.as_deref());
+    let mut there = positions(&before, key);
     for item in &changes {
         let Value::Object(change) = item else {
             return Err(no_object(item));
@@ -292,14 +305,22 @@ fn merge_list(
         if !change.contains_key(key) {
             return Err(no_key(item, key));
         }
-        match (position(&original, item, key), elem) {
+        match (
+            identity(item, key).and_then(|it| there.get(it)).copied(),
+            elem,
+        ) {
             (Some(at), Some(elem)) => {
                 let Value::Object(old) = original[at].take() else {
                     return Err(no_object(item));
                 };
                 original[at] = Value::Object(merge_map(old, change.clone(), elem)?);
             }
-            _ => original.push(item.clone()),
+            (at, _) => {
+                if let (None, Some(identity)) = (at, identity(item, key)) {
+                    there.insert(identity, original.len());
+                }
+                original.push(item.clone());
+            }
         }
     }
     arrange(original, &changes, &before, key)

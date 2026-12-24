@@ -160,18 +160,14 @@ async fn exec() -> axum::response::Response {
     not_there("Statements that come over HTTP are not carried out yet.")
 }
 
-async fn server_port() -> impl IntoResponse {
-    Json(serde_json::json!({
-        "port": 5432
-    }))
+async fn server_port() -> axum::response::Response {
+    not_there("Nothing listens for clients of PostgreSQL here yet.")
 }
 
 async fn server_info(State(state): State<Arc<RdbmsState>>) -> impl IntoResponse {
     let db = state.engine.get_database().await;
     let tables_count: usize = db.schemas.values().map(|s| s.tables.len()).sum();
     Json(ServerInfo {
-        server_version: "14.0".to_string(),
-        uptime: 0,
         databases: 1,
         tables_count,
     })

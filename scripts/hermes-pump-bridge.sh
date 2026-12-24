@@ -8,7 +8,7 @@
 # subcommands and dry-run flags until Burak signs off.
 #
 # Created:    2026-05-19 (A+C path — Hermes Agent adoption)
-# Owner:      Burak (btartan@gmail.com)
+# Owner:      see AUTHORS
 # ADR:        docs/adr/ADR-026_Hermes_Agent_Adoption.md
 # launchd:    ~/Library/LaunchAgents/com.cave.hermes-orchestrator.plist
 #             (Disabled=true on disk — Burak flips it manually)
