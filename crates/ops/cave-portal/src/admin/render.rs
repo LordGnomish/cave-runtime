@@ -194,6 +194,21 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
 /// dashboard's matrix now goes through `table_html` so badges /
 /// links / status icons render as intended.
 pub fn table_html(headers: &[&str], rows: &[Vec<String>]) -> String {
+    table_or(headers, rows, &nothing(headers))
+}
+
+/// The table of a page that has its rows from the server. Without any it says
+/// `why`.
+pub fn table_of_the_server(headers: &[&str], rows: &[Vec<String>], why: &str) -> String {
+    let none = format!(
+        r#"<tr class="border-t"><td class="px-3 py-2 text-gray-500" colspan="{}">{}</td></tr>"#,
+        headers.len(),
+        escape(why)
+    );
+    table_or(headers, rows, &none)
+}
+
+fn table_or(headers: &[&str], rows: &[Vec<String>], none: &str) -> String {
     let mut out = String::new();
     out.push_str(r#"<table class="min-w-full text-sm border-collapse">"#);
     out.push_str(r#"<thead class="bg-gray-100"><tr>"#);
@@ -202,7 +217,7 @@ pub fn table_html(headers: &[&str], rows: &[Vec<String>]) -> String {
     }
     out.push_str("</tr></thead><tbody>");
     if rows.is_empty() {
-        out.push_str(&nothing(headers));
+        out.push_str(none);
     }
     for row in rows {
         out.push_str(r#"<tr class="border-t">"#);

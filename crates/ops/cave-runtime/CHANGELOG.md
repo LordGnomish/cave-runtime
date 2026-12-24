@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **The pages of the administrator show no examples any more.** What stood in
+  most tables below `/admin` was the same on every server and came from the
+  source. They are empty until they are connected to the modules, and say so.
 - **Requests that are not carried out say so.** Many routes of the modules for
   artifacts, deployments, rollouts, pipelines, feature flags, backups, clusters,
   runbooks, streams, dashboards and access requests answered success and did

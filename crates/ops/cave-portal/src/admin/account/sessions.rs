@@ -7,7 +7,7 @@
 
 use super::{AccountError, account_chrome::render_account_nav_for, require_account_user};
 use crate::admin::permission::{Permission, RequestCtx};
-use crate::admin::render::{escape, page_shell_of, table_html};
+use crate::admin::render::{escape, page_shell_of, table_of_the_server};
 use crate::admin::state::{AdminState, AuthSession, scope};
 
 /// List sessions belonging to the *signed-in caller*. We filter the
@@ -110,9 +110,10 @@ pub fn page(ctx: &RequestCtx, sessions: &[Row]) -> String {
         } else {
             SIGN_OUT_OF_ALL
         },
-        tbl = table_html(
+        tbl = table_of_the_server(
             &["signed in at", "from", "since", "until", "action"],
-            &table_rows
+            &table_rows,
+            "You are signed in nowhere."
         ),
     );
     page_shell_of(ctx, "/account/sessions", "Sessions", &body)
@@ -182,7 +183,7 @@ mod tests {
             assert!(html.contains("/account/sessions/"));
             assert!(html.contains("Sign out"));
         } else {
-            assert!(html.contains("Nothing here"));
+            assert!(html.contains("You are signed in nowhere."));
         }
     }
 

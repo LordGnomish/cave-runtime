@@ -1,7 +1,5 @@
 /account/applications
-/account/password
 /account/profile
-/account/sessions
 /account/two-factor
 /admin/admission
 /admin/ai-obs
