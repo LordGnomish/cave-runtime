@@ -301,19 +301,19 @@ fn worked() -> Duration {
         .sum()
 }
 
-/// What it costs to unpack `layer` on top of `base`, and how it ended.
-fn cost(base: Layer, layer: Layer) -> (Duration, Result<PathBuf, String>) {
-    let scene = Scene::new();
-    let below = image_of(scene.dir.path(), vec![base], ImageConfig::default());
-    scene.store.prepare(&below).unwrap();
-    let mut image = image_of(scene.dir.path(), vec![layer], ImageConfig::default());
-    image.layers.insert(0, below.layers[0].clone());
-    let diff_id = below.config.diff_ids[0].clone();
-    image.config.diff_ids.insert(0, diff_id);
+/// What it costs to unpack `layer` on top of the layers `below`, base first,
+/// and how it ended. The disk is in memory, so nobody waits for another one.
+fn cost(below: Vec<Layer>, layer: Layer) -> (Duration, Result<PathBuf, String>) {
+    let scene = Scene::on_a_disk("size=1g");
+    let mut image = image_of(scene.dir.path(), below, ImageConfig::default());
+    scene.store.prepare(&image).unwrap();
+    let last = image_of(scene.dir.path(), vec![layer], ImageConfig::default());
+    image.layers.extend(last.layers);
+    image.config.diff_ids.extend(last.config.diff_ids);
     let before = worked();
     let done = scene.store.prepare(&image);
     let took = worked() - before;
-    let done = done.map(|layers| layers[1].folder.clone());
+    let done = done.map(|layers| layers.last().unwrap().folder.clone());
     (took, done.map_err(|e| e.to_string()))
 }
 
@@ -349,7 +349,7 @@ fn an_entry_costs_the_same_whatever_is_noted() {
     let n = 5_000;
     let base = || Layer::new().file("base", b"x");
     let cost = |layer: Layer| {
-        let (took, done) = cost(base(), layer);
+        let (took, done) = cost(vec![base()], layer);
         done.unwrap();
         took
     };
@@ -366,12 +366,16 @@ fn an_entry_costs_the_same_whatever_is_noted() {
     }
 }
 
-/// A file as deep down as `folders` say, in a layer that lists no folder.
-fn deep(layer: Layer, folders: usize) -> Layer {
-    let name = format!("{}file", "a/".repeat(folders));
+/// A file whose name is longer than the 100 bytes of a header.
+fn long(layer: Layer, name: &str) -> Layer {
     layer
         .named("name", EntryType::GNULongName, 0o644, name.as_bytes(), "")
         .file("short", b"x")
+}
+
+/// A file as deep down as `folders` say, in a layer that lists no folder.
+fn deep(layer: Layer, folders: usize) -> Layer {
+    long(layer, &format!("{}file", "a/".repeat(folders)))
 }
 
 /// A folder that a layer does not list looks like the one in the layers
@@ -381,16 +385,59 @@ fn folders_in_folders_are_looked_for_once() {
     if !needs::root("folders_in_folders_are_looked_for_once") {
         return;
     }
-    let (new, done) = cost(Layer::new().file("other", b""), deep(Layer::new(), 700));
+    let other = Layer::new().file("other", b"");
+    let (new, done) = cost(vec![other], deep(Layer::new(), 700));
     done.unwrap();
     let (again, done) = cost(
-        deep(Layer::new(), 700),
+        vec![deep(Layer::new(), 700)],
         deep(Layer::new(), 700).file("b", b""),
     );
     done.unwrap();
     assert!(
         again < new * 10,
         "{new:?} without, {again:?} with the folders below"
+    );
+}
+
+/// What an entry needs from the layers below, the look of its folder or the
+/// file it is another name of, is looked for in one of them after the other.
+/// The way down in a layer costs as much as the path is long, and not more
+/// for a folder the deeper it is.
+#[test]
+fn to_look_into_many_layers_costs_little_in_deep_folders() {
+    if !needs::root("to_look_into_many_layers_costs_little_in_deep_folders") {
+        return;
+    }
+    let path = "a/".repeat(700);
+    let cost = |below: Vec<Layer>, layer: Layer| {
+        let (took, done) = cost(below, layer);
+        done.unwrap();
+        took
+    };
+    // Twelve layers on top of `first`.
+    let layers = |first: Layer, rest: fn(Layer) -> Layer| {
+        let rest = (0..12).map(|i| rest(Layer::new().file(&format!("layer{i}"), b"")));
+        std::iter::once(first).chain(rest).collect::<Vec<_>>()
+    };
+    let folders = |layer: Layer| deep(layer, 700);
+
+    // Nothing of it is in the layers below.
+    let made = cost(layers(Layer::new(), |layer| layer), folders(Layer::new()));
+
+    // They have all folders but the last one.
+    let file = long(Layer::new(), &format!("{path}new/file"));
+    let new = cost(layers(folders(Layer::new()), folders), file);
+
+    // They have the folders, and the lowest one has the file.
+    let kept = format!("{path}kept");
+    let to_kept = Layer::new()
+        .named("link", EntryType::GNULongLink, 0o644, kept.as_bytes(), "")
+        .link_named("name", "short");
+    let link = cost(layers(long(Layer::new(), &kept), folders), to_kept);
+
+    assert!(
+        new < made * 4 && link < made * 4,
+        "{made:?} to make the folders, {new:?} with a new one in them, {link:?} for a link"
     );
 }
 
@@ -402,7 +449,8 @@ fn a_name_that_is_no_path_costs_what_its_length_does() {
         return;
     }
     let unpack = |folders: usize| {
-        let (took, done) = cost(Layer::new().file("other", b""), deep(Layer::new(), folders));
+        let other = Layer::new().file("other", b"");
+        let (took, done) = cost(vec![other], deep(Layer::new(), folders));
         let why = done.unwrap_err();
         assert!(why.contains("File name too long"), "{why:.500}");
         took
