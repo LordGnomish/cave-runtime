@@ -509,8 +509,10 @@ async fn token(
         "access_token": session.token,
         "token_type": "Bearer",
         "expires_in": lasts,
-        "scope": code.scope,
     });
+    if !code.scope.is_empty() {
+        body["scope"] = code.scope.clone().into();
+    }
     if code.scope.split_whitespace().any(|scope| scope == "openid") {
         let mut claims = json!({
             "iss": origin,

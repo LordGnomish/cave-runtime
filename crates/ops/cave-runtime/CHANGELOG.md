@@ -63,6 +63,9 @@ the runtime hits `v1.0`.
 - A webhook without a secret is refused at once. At most 64 webhooks are read at
   the same time, with 100 MiB together, and at most 8 with 50 MiB for one
   address; each has ten seconds. For more the answer is 503 with `Retry-After`.
+- A page of the portal has its window to itself
+  (`Cross-Origin-Opener-Policy: same-origin`).
+- The token endpoint of the realm leaves `scope` out when none was asked for.
 - `/metrics` has the names and passwords that were right, wrong or not looked at
   (`cave_password_checks_total`), the people, their sessions, and whether the
   server has its people (`cave_people_readable`). `observability/` has a

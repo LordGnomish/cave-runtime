@@ -11,6 +11,10 @@
 //!   there (`GET`), and who may do anything else. The longest path counts.
 //! - Whatever is in neither is for the administrator of the platform.
 //!
+//! A `GET` changes nothing, whoever asks. A browser sends one for every link,
+//! also for one on another site, and only what changes something has to come
+//! with the token of a page.
+//!
 //! The modules do not keep tenants apart, except the logs, a part of the
 //! traces and the pages of the portal. So the roles in a tenant are for those,
 //! and a module is for the roles of the whole platform. What runs something on
