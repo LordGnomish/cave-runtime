@@ -69,6 +69,7 @@ async fn a_table_without_rows_says_what_would_stand_there_and_why_it_does_not() 
 #[tokio::test]
 async fn nobody_and_nothing_is_made_up() {
     let router = router(Arc::new(AdminState::default()));
+    let mut found = Vec::new();
     for path in PAGES.lines().filter(|l| !l.is_empty()) {
         let html = page(&router, path).await;
         for made_up in [
@@ -90,9 +91,12 @@ async fn nobody_and_nothing_is_made_up() {
             "seeded",
             "fixture",
         ] {
-            assert!(!html.contains(made_up), "{path}: {made_up}");
+            if html.contains(made_up) {
+                found.push(format!("{path}: {made_up}"));
+            }
         }
     }
+    assert!(found.is_empty(), "{found:#?}");
 }
 
 /// A page whose forms and buttons nothing answers says that, and has none.

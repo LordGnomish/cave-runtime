@@ -82,10 +82,8 @@
 /admin/keda/scaledjobs
 /admin/keda/scaledobjects
 /admin/keda/triggerauthentications
-/admin/kiali
 /admin/knative
 /admin/kube-proxy
-/admin/kubelet
 /admin/kubevirt
 /admin/lakehouse
 /admin/ledger
@@ -107,7 +105,6 @@
 /admin/mlflow/models
 /admin/mlflow/registered-models
 /admin/mlflow/runs
-/admin/net
 /admin/oncall
 /admin/pam
 /admin/pg
@@ -124,7 +121,6 @@
 /admin/scan/trivy/iac
 /admin/scan/trivy/images
 /admin/scan/trivy/secrets
-/admin/scheduler
 /admin/search
 /admin/secrets
 /admin/security

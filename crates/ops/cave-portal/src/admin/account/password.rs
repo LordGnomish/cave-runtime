@@ -6,9 +6,12 @@
 //! `UpdatePasswordPage` form (`currentPassword`, `newPassword`,
 //! `confirmation`).
 
-use super::{AccountError, account_chrome::render_account_nav, require_account_user};
+use super::{
+    AccountError, account_chrome::render_account_nav, not_connected, require_account_user,
+};
 use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_full};
+use crate::admin::state::AdminState;
 
 /// Password policy hints shown next to the input — mirrors
 /// Keycloak's `passwordPolicy` realm setting (`length(8) digits(1)
@@ -50,8 +53,12 @@ impl PasswordPolicy {
     }
 }
 
-pub fn render(ctx: &RequestCtx) -> Result<String, AccountError> {
+pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AccountError> {
     require_account_user(ctx)?;
+    only_in_examples!(
+        state,
+        not_connected(ctx, "/account/password", "A form for a new password")
+    );
     let policy = PasswordPolicy::defaults();
     let hints_html: String = policy
         .hints()
@@ -132,12 +139,12 @@ mod tests {
     #[test]
     fn render_blocks_anonymous() {
         let ctx = RequestCtx::developer_as("acme", &[], Persona::Anonymous);
-        assert!(render(&ctx).is_err());
+        assert!(render(&AdminState::seeded(), &ctx).is_err());
     }
 
     #[test]
     fn render_emits_three_password_fields() {
-        let html = render(&user_ctx()).unwrap();
+        let html = render(&AdminState::seeded(), &user_ctx()).unwrap();
         assert!(html.contains(r#"name="currentPassword""#));
         assert!(html.contains(r#"name="newPassword""#));
         assert!(html.contains(r#"name="confirmation""#));
@@ -145,13 +152,13 @@ mod tests {
 
     #[test]
     fn render_emits_policy_hints_list() {
-        let html = render(&user_ctx()).unwrap();
+        let html = render(&AdminState::seeded(), &user_ctx()).unwrap();
         assert!(html.contains("at least 8 characters"));
     }
 
     #[test]
     fn render_password_inputs_carry_required_min_length() {
-        let html = render(&user_ctx()).unwrap();
+        let html = render(&AdminState::seeded(), &user_ctx()).unwrap();
         assert!(html.contains(r#"minlength="8""#));
         assert!(html.contains(r#"type="password""#));
     }

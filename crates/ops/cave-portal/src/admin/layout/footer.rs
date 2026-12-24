@@ -16,9 +16,9 @@ pub fn footer(cluster_info: &str) -> String {
   <div class="max-w-6xl mx-auto flex items-center justify-between flex-wrap gap-2">
     <span>cave-runtime · <a href="/admin/cluster/live" class="hover:text-blue-600 dark:hover:text-blue-300" data-testid="footer-cluster-link">{info}</a></span>
     <span class="flex gap-3">
-      <a href="/docs/charter" class="hover:text-blue-600 dark:hover:text-blue-300">Charter</a>
-      <a href="https://github.com/anthropic/cave-runtime/issues" target="_blank" rel="noopener" class="hover:text-blue-600 dark:hover:text-blue-300">Support ↗</a>
-      <span>Apache-2.0</span>
+      <a href="https://github.com/LordGnomish/cave-runtime#charter-v2-8-gates-per-crate" class="hover:text-blue-600 dark:hover:text-blue-300">Charter</a>
+      <a href="https://github.com/LordGnomish/cave-runtime/issues" target="_blank" rel="noopener" class="hover:text-blue-600 dark:hover:text-blue-300">Support ↗</a>
+      <span>AGPL-3.0-or-later</span>
     </span>
   </div>
 </footer>"#,
@@ -36,7 +36,7 @@ mod tests {
         assert!(html.contains("3 nodes · leader: node1"));
         assert!(html.contains("Charter"));
         assert!(html.contains("Support"));
-        assert!(html.contains("Apache-2.0"));
+        assert!(html.contains("AGPL-3.0-or-later"));
     }
 
     #[test]

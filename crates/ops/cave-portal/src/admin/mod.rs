@@ -14,6 +14,20 @@
 //! The router takes its own `Arc<AdminState>` so it can be merged into the
 //! main portal router without touching `PortalState`.
 
+/// Ends a function that makes rows up, unless the state has the examples of the
+/// tests, which a program without the feature `examples` cannot make. The second
+/// form gives what is answered instead of nothing.
+macro_rules! only_in_examples {
+    ($state:expr) => {
+        only_in_examples!($state, Default::default())
+    };
+    ($state:expr, $else:expr) => {
+        if !$state.is_seeded() {
+            return Ok($else);
+        }
+    };
+}
+
 pub mod runtime_client;
 pub mod types;
 
@@ -1631,30 +1645,34 @@ async fn contributions_leaderboard_handler(
 
 // ── 2026-05-15 Account console (A6) ─────────────────────────────────
 async fn account_profile_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    account::profile::render(&ctx)
+    account::profile::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn account_password_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    account::password::render(&ctx)
+    account::password::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn account_two_factor_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    account::two_factor::render(&ctx)
+    account::two_factor::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn account_applications_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    account::applications::render(&ctx)
+    account::applications::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
@@ -1669,121 +1687,138 @@ async fn account_sessions_handler(
 
 // ── 2026-05-15 Auth Admin console (A6) ──────────────────────────────
 async fn auth_admin_realms_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::realms::render(&ctx)
+    auth_admin::realms::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_clients_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::clients::render(&ctx)
+    auth_admin::clients::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_users_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::users::render(&ctx)
+    auth_admin::users::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_roles_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::roles::render(&ctx)
+    auth_admin::roles::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_groups_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::groups::render(&ctx)
+    auth_admin::groups::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_idp_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::idp::render(&ctx)
+    auth_admin::idp::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_flows_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::flows::render(&ctx)
+    auth_admin::flows::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_events_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::events::render(&ctx)
+    auth_admin::events::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_saml_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::saml::render(&ctx)
+    auth_admin::saml::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_webauthn_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::webauthn::render(&ctx)
+    auth_admin::webauthn::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_ldap_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::ldap::render(&ctx)
+    auth_admin::ldap::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_kerberos_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::kerberos::render(&ctx)
+    auth_admin::kerberos::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_uma_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::uma::render(&ctx)
+    auth_admin::uma::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_token_exchange_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::token_exchange::render(&ctx)
+    auth_admin::token_exchange::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_dpop_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::dpop::render(&ctx)
+    auth_admin::dpop::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_jwe_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::jwe::render(&ctx)
+    auth_admin::jwe::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_oauth_endpoints_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::oauth_endpoints::render(&ctx)
+    auth_admin::oauth_endpoints::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }

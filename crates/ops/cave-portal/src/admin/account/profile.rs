@@ -6,9 +6,12 @@
 //! `<UserProfileFormFields>` React component is rendered as a plain
 //! `<form>` here).
 
-use super::{AccountError, account_chrome::render_account_nav, require_account_user};
+use super::{
+    AccountError, account_chrome::render_account_nav, not_connected, require_account_user,
+};
 use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_full};
+use crate::admin::state::AdminState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountProfile {
@@ -40,8 +43,12 @@ impl AccountProfile {
     }
 }
 
-pub fn render(ctx: &RequestCtx) -> Result<String, AccountError> {
+pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AccountError> {
     require_account_user(ctx)?;
+    only_in_examples!(
+        state,
+        not_connected(ctx, "/account/profile", "Your name, address and language")
+    );
     let p = AccountProfile::from_ctx(ctx);
     let body = format!(
         r#"{nav}
@@ -126,13 +133,13 @@ mod tests {
     #[test]
     fn render_blocks_anonymous() {
         let ctx = RequestCtx::developer_as("acme", &[], Persona::Anonymous);
-        let err = render(&ctx).unwrap_err();
+        let err = render(&AdminState::seeded(), &ctx).unwrap_err();
         assert_eq!(err, AccountError::Unauthenticated);
     }
 
     #[test]
     fn render_emits_form_fields_matching_keycloak_personalinfo() {
-        let html = render(&user_ctx()).unwrap();
+        let html = render(&AdminState::seeded(), &user_ctx()).unwrap();
         assert!(html.contains(r#"name="username""#));
         assert!(html.contains(r#"name="email""#));
         assert!(html.contains(r#"name="firstName""#));
@@ -142,13 +149,13 @@ mod tests {
 
     #[test]
     fn render_marks_email_as_verified_when_webauthn_present() {
-        let html = render(&user_ctx()).unwrap();
+        let html = render(&AdminState::seeded(), &user_ctx()).unwrap();
         assert!(html.contains("verified"));
     }
 
     #[test]
     fn render_includes_account_nav_strip() {
-        let html = render(&user_ctx()).unwrap();
+        let html = render(&AdminState::seeded(), &user_ctx()).unwrap();
         // The nav has Personal info marked active.
         assert!(html.contains("Personal info"));
         assert!(html.contains("border-b-2 border-blue-600"));
@@ -156,7 +163,7 @@ mod tests {
 
     #[test]
     fn render_form_action_targets_post_endpoint() {
-        let html = render(&user_ctx()).unwrap();
+        let html = render(&AdminState::seeded(), &user_ctx()).unwrap();
         assert!(html.contains(r#"method="post""#));
         assert!(html.contains(r#"action="/account/profile""#));
     }

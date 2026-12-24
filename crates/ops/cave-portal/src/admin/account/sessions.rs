@@ -40,6 +40,10 @@ pub fn list_my_sessions(
     Ok(rows)
 }
 
+const SIGN_OUT_OF_ALL: &str = r#"<form method="post" action="/account/sessions/revoke-all" class="mb-3">
+    <button type="submit" class="px-3 py-1 rounded bg-red-700 text-white">Sign out of all sessions</button>
+  </form>"#;
+
 pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AccountError> {
     let rows = list_my_sessions(state, ctx)?;
     let table_rows: Vec<Vec<String>> = rows
@@ -67,12 +71,11 @@ pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AccountErr
     Sessions currently authenticated against your account.
     Upstream: <a class="text-blue-700 underline" href="https://www.keycloak.org/documentation">Keycloak Account Console</a>.
   </p>
-  <form method="post" action="/account/sessions/revoke-all" class="mb-3">
-    <button type="submit" class="px-3 py-1 rounded bg-red-700 text-white">Sign out of all sessions</button>
-  </form>
+  {all}
   {tbl}
 </section>"#,
         nav = render_account_nav("/account/sessions"),
+        all = if rows.is_empty() { "" } else { SIGN_OUT_OF_ALL },
         tbl = table_html(&["session", "realm", "expires", "action"], &table_rows),
     );
     Ok(page_shell_full(
@@ -110,6 +113,13 @@ mod tests {
     fn render_includes_sign_out_of_all_button() {
         let s = AdminState::seeded();
         let html = render(&s, &user_ctx()).unwrap();
+        assert!(!html.contains("revoke-all"), "without a session");
+
+        let mut mine = s.auth_sessions.read().unwrap()[0].clone();
+        mine.tenant = user_ctx().tenant;
+        mine.principal = user_ctx().principal;
+        s.auth_sessions.write().unwrap().push(mine);
+        let html = render(&s, &user_ctx()).unwrap();
         assert!(html.contains("Sign out of all sessions"));
         assert!(html.contains("/account/sessions/revoke-all"));
     }
@@ -126,8 +136,7 @@ mod tests {
             assert!(html.contains("/account/sessions/"));
             assert!(html.contains("Sign out"));
         } else {
-            // Empty table still renders the all-sessions button.
-            assert!(html.contains("Sign out of all sessions"));
+            assert!(html.contains("Nothing here"));
         }
     }
 

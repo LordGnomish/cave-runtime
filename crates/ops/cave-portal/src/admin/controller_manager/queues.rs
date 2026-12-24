@@ -22,6 +22,7 @@ pub fn list_queues(
     ctx: &RequestCtx,
 ) -> Result<Vec<QueueRow>, ControllerManagerViewError> {
     let leases = super::leader_election::list_leases(state, ctx)?;
+    only_in_examples!(state);
     Ok(leases
         .into_iter()
         .map(|l| QueueRow {
