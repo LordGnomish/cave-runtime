@@ -46,6 +46,8 @@ RUN apk add --no-cache ca-certificates \
 
 COPY --from=builder /cave-runtime /usr/local/bin/cave-runtime
 COPY cave-runtime.yaml /etc/cave/cave-runtime.yaml
+COPY LICENSE NOTICE /usr/share/licenses/cave-runtime/
+COPY LICENSES /usr/share/licenses/cave-runtime/LICENSES/
 
 # Where `cave-runtime cluster init` puts a cluster unless told otherwise, and
 # where the server looks for one.
