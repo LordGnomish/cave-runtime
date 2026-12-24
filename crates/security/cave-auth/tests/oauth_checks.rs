@@ -618,14 +618,14 @@ async fn a_code_that_comes_again_is_noticed_at_any_time() {
     // After the session has begun.
     store.put(code(None)).await;
     assert!(store.redeem(&redemption, 0).await.is_ok());
-    assert!(store.has_begun("code-1", session, 0).await);
+    assert!(store.has_begun("code-1", session).await);
     assert_eq!(store.begun_by("code-1").await, Some(session));
     // Before that: the session is not to go on.
     store.put(code(None)).await;
     assert!(store.redeem(&redemption, 0).await.is_ok());
     assert!(store.redeem(&redemption, 0).await.is_err());
     assert_eq!(store.begun_by("code-1").await, None);
-    assert!(!store.has_begun("code-1", session, 0).await);
+    assert!(!store.has_begun("code-1", session).await);
     // Nobody has issued this one.
     assert_eq!(store.begun_by("code-2").await, None);
 }

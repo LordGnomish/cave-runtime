@@ -89,11 +89,7 @@ impl Realm {
     async fn begin(&self, code: &AuthorizationCode, from: Address) -> Result<Begun, Refused> {
         let begun = self.server.session_for(code, from).await?;
         if let Some(session) = begun.session {
-            let now = Utc::now().timestamp();
-            self.endpoints
-                .codes
-                .has_begun(&code.code, session, now)
-                .await;
+            self.endpoints.codes.has_begun(&code.code, session).await;
         }
         Ok(begun)
     }

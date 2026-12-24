@@ -10,7 +10,8 @@ the runtime hits `v1.0`.
 - A start that finds a draft in the data folder waits for the lock for a second at
   most, also on a share whose server is away.
 - `AuthorizationCodeStore::has_begun` and `begun_by` keep for ten minutes which
-  session a code has begun. A realm with `with_users` takes `S256` only. The
+  session a code has begun, and whether the code came again. A code that nobody
+  redeems goes with the next one that is issued after its time. A realm with `with_users` takes `S256` only. The
   scope of a code is empty when none was asked for.
 - The authorization endpoint has a real page, `sign_in.html`, without a script.
   `OAuthEndpointsState::with_users` gives a realm other users than those of
