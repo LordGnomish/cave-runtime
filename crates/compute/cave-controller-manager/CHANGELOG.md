@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Where the server deletes what belongs to a deleted object itself, as
+  cave-apiserver does and says in `/version`, the garbage collector and the
+  namespace controller do not run.
 - The controllers run: `run::run(client, config, stop)` holds a Lease and runs
   the garbage collector and the controllers for ReplicaSets, Deployments, Jobs,
   CronJobs, DaemonSets, StatefulSets, endpoint slices, namespaces, silent

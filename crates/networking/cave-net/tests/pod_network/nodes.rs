@@ -726,6 +726,49 @@ async fn nothing_is_left_of_the_way_to_other_nodes(node: &Node) {
     assert_eq!(rules, "");
 }
 
+/// The port of the tunnel is for the nodes: a pod reaches it at the address of
+/// a pod, and nowhere else. On nodes that need no tunnel it is the same.
+async fn what_pods_send_to_the_port_of_the_tunnel(node: &Node, family: Family) {
+    let site = Site::new(node, "never");
+    let (from, to) = (&site.pods[0].ns, &site.nodes[1].ns);
+    let address = crate::of(family, &site.nodes[1].addresses);
+    let _servers = [
+        node::serve_udp(to, family, 8474, "node"),
+        node::serve_udp(to, family, 8475, "node"),
+        node::serve_udp(&site.pods[1].ns, family, 8474, "pod"),
+    ];
+    let client = in_ns(from, || node::udp_client(family));
+    assert_eq!(node::ask_udp(&client, address, 8475).unwrap(), "node");
+    let pod = site.ip(1, family);
+    assert_eq!(node::ask_udp(&client, pod, 8474).unwrap(), "pod");
+    assert!(node::ask_udp(&client, address, 8474).is_err());
+
+    // Behind the address of a service, too.
+    let (keyword, service) = match family {
+        Family::V4 => ("ip", "192.0.2.10"),
+        Family::V6 => ("ip6", "2001:db8:99::10"),
+    };
+    let to = std::net::SocketAddr::new(address, 0).to_string();
+    let to = to.strip_suffix(":0").unwrap();
+    let rules = format!(
+        "table inet service {{ chain prerouting {{ type nat hook prerouting priority -110; \
+         {keyword} daddr {service} udp dport 53 dnat {keyword} to {to}:8474; \
+         {keyword} daddr {service} udp dport 54 dnat {keyword} to {to}:8475; }}; }}"
+    );
+    run("ip", &["netns", "exec", "node1", "nft", &rules]);
+    let service = service.parse().unwrap();
+    assert_eq!(node::ask_udp(&client, service, 54).unwrap(), "node");
+    assert!(node::ask_udp(&client, service, 53).is_err());
+
+    // The nodes themselves use it.
+    let client = in_ns(&site.nodes[0].ns, || node::udp_client(family));
+    assert_eq!(node::ask_udp(&client, address, 8474).unwrap(), "node");
+}
+
+node_tests! { both families:
+    what_pods_send_to_the_port_of_the_tunnel,
+}
+
 node_tests! { once:
     nodes_come_and_go,
     the_way_to_other_nodes_survives_a_restart_and_a_repair,

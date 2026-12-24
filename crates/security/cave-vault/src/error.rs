@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 use axum::{
-    Json,
+    Extension, Json,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -14,6 +14,9 @@ pub type VaultResult<T> = Result<T, VaultError>;
 pub enum VaultError {
     #[error("permission denied")]
     PermissionDenied,
+    /// The same for the client. The text is for the log.
+    #[error("permission denied")]
+    NotAllowed(String),
     #[error("Vault is sealed")]
     Sealed,
     #[error("Vault is already initialized")]
@@ -56,12 +59,16 @@ pub enum VaultError {
     WrapNotFound,
     #[error("{0}")]
     Auth(String),
+    #[error("{0}")]
+    Busy(String),
 }
 
 impl VaultError {
     pub fn status(&self) -> StatusCode {
         match self {
-            VaultError::PermissionDenied | VaultError::Auth(_) => StatusCode::FORBIDDEN,
+            VaultError::PermissionDenied | VaultError::NotAllowed(_) | VaultError::Auth(_) => {
+                StatusCode::FORBIDDEN
+            }
             VaultError::BadToken | VaultError::TokenNotFound => StatusCode::FORBIDDEN,
             VaultError::NotFound(_)
             | VaultError::KeyNotFound(_)
@@ -71,7 +78,9 @@ impl VaultError {
             | VaultError::SecretNotFound
             | VaultError::LeaseNotFound
             | VaultError::WrapNotFound => StatusCode::NOT_FOUND,
-            VaultError::Sealed | VaultError::NotInitialized => StatusCode::SERVICE_UNAVAILABLE,
+            VaultError::Sealed | VaultError::NotInitialized | VaultError::Busy(_) => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             VaultError::AlreadyInitialized
             | VaultError::InvalidRequest(_)
             | VaultError::CasFailed => StatusCode::BAD_REQUEST,
@@ -80,10 +89,18 @@ impl VaultError {
     }
 }
 
+/// Beside an answer that refuses something: why, for the log.
+#[derive(Clone)]
+pub(crate) struct Why(pub String);
+
 impl IntoResponse for VaultError {
     fn into_response(self) -> Response {
         let status = self.status();
         let body = Json(json!({ "errors": [self.to_string()] }));
-        (status, body).into_response()
+        let why = match self {
+            VaultError::NotAllowed(reason) => reason,
+            other => other.to_string(),
+        };
+        (status, Extension(Why(why)), body).into_response()
     }
 }

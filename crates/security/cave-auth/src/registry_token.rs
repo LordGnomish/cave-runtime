@@ -177,6 +177,12 @@ pub fn allows(key: &SigningKey, token: &str, wanted: &[Scope]) -> Option<bool> {
     Some(wanted.iter().all(is_in))
 }
 
+/// Whose token of the registry this is.
+pub fn subject(key: &SigningKey, token: &str) -> Option<String> {
+    let claims: RegistryClaims = read(key, token, SERVICE)?;
+    Some(claims.sub)
+}
+
 fn read<T: DeserializeOwned>(key: &SigningKey, token: &str, audience: &str) -> Option<T> {
     let mut rules = Validation::new(Algorithm::HS256);
     rules.set_audience(&[audience]);

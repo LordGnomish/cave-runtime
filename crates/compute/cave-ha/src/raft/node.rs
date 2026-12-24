@@ -192,6 +192,8 @@ pub struct RaftNode {
 
     // ── Read-only ─────────────────────────────────────────────────────────
     read_only: ReadOnlyQueue,
+    /// Reads that wait until an entry of this term is committed.
+    postponed_reads: Vec<oneshot::Sender<HaResult<LogIndex>>>,
     lease: LeaderLease,
 
     // ── Snapshot ──────────────────────────────────────────────────────────
@@ -269,6 +271,7 @@ impl RaftNode {
             pre_votes_received: BTreeSet::new(),
             check_quorum_elapsed: 0,
             read_only: ReadOnlyQueue::new(ReadMode::ReadIndex),
+            postponed_reads: Vec::new(),
             lease: LeaderLease::new(lease_duration),
             snapshot_receiver: None,
             pending_snapshot_resp: None,
@@ -496,8 +499,9 @@ impl RaftNode {
                 let _ = tx.send(Err(HaError::NotLeader { leader_id }));
             }
             // Fail pending reads.
-            for req in self.read_only.drain_all() {
-                let _ = req.resp.send(Err(HaError::NotLeader { leader_id }));
+            let reads = self.read_only.drain_all().into_iter().map(|req| req.resp);
+            for resp in reads.chain(self.postponed_reads.drain(..)) {
+                let _ = resp.send(Err(HaError::NotLeader { leader_id }));
             }
         }
         if term > self.current_term {
@@ -777,6 +781,14 @@ impl RaftNode {
             }
         }
 
+        // Also a node that has not got the entries says that this one leads.
+        let membership = &self.membership;
+        let confirmed = self
+            .read_only
+            .ack_of(from, msg.seq, |acks| membership.has_quorum(acks));
+        for read in confirmed {
+            let _ = read.resp.send(Ok(read.index));
+        }
         if success {
             let committed = self.commit_index;
             self.maybe_advance_commit().await;
@@ -790,7 +802,6 @@ impl RaftNode {
             {
                 self.replicate_to(from).await;
             }
-            self.maybe_flush_reads().await;
         } else {
             self.replicate_to(from).await;
         }
@@ -1005,33 +1016,50 @@ impl RaftNode {
             .await;
             return;
         }
-        // LeaseRead: if lease is valid, reply immediately.
-        if self.read_only.mode() == ReadMode::LeaseRead && self.lease.is_valid() {
-            self.send(
-                from,
-                RaftMessage::ReadIndexReply(ReadIndexReply {
-                    term: self.current_term,
-                    id: msg.id,
-                    read_index: self.commit_index,
-                    success: true,
-                }),
-            )
-            .await;
+        let (resp, answer) = oneshot::channel();
+        self.read(resp).await;
+        let (transport, term) = (self.transport.clone(), self.current_term);
+        tokio::spawn(async move {
+            let answer = answer.await.ok().and_then(Result::ok);
+            let reply = ReadIndexReply {
+                term,
+                id: msg.id,
+                read_index: answer.unwrap_or(0),
+                success: answer.is_some(),
+            };
+            let reply = RaftMessage::ReadIndexReply(reply);
+            if let Err(e) = transport.send(from, reply).await {
+                debug!(to = from, "send failed: {e}");
+            }
+        });
+    }
+
+    /// `MsgReadIndex` in `stepLeader`, and `sendMsgReadIndexResponse`: answers
+    /// with the commit index once a majority has confirmed that this node leads,
+    /// after it was asked.
+    async fn read(&mut self, resp: oneshot::Sender<HaResult<LogIndex>>) {
+        let is_alone = self.membership.all_voters() == BTreeSet::from([self.id]);
+        let has_lease = self.read_only.mode() == ReadMode::LeaseRead && self.lease.is_valid();
+        if is_alone {
+            let _ = resp.send(Ok(self.commit_index));
             return;
         }
-        // ReadIndex: respond when heartbeat confirms quorum.
-        // Store the request; it'll be resolved in maybe_flush_reads.
-        // For cross-node: just reply immediately with current commit (simplified).
-        self.send(
-            from,
-            RaftMessage::ReadIndexReply(ReadIndexReply {
-                term: self.current_term,
-                id: msg.id,
-                read_index: self.commit_index,
-                success: true,
-            }),
-        )
-        .await;
+        // What earlier leaders have committed is known with the first entry of
+        // this term.
+        if self.log.term(self.commit_index).ok() != Some(self.current_term) {
+            self.postponed_reads.push(resp);
+            return;
+        }
+        if has_lease {
+            let _ = resp.send(Ok(self.commit_index));
+            return;
+        }
+        let next = self.peers.iter().map(|(id, peer)| (*id, peer.next_seq));
+        self.read_only
+            .add_after(self.commit_index, next.collect(), resp);
+        let itself = self.read_only.ack_of(self.id, u64::MAX, |_| false);
+        debug_assert!(itself.is_empty());
+        self.broadcast_heartbeat().await;
     }
 
     async fn handle_read_index_reply(&mut self, _from: NodeId, _msg: ReadIndexReply) {
@@ -1090,6 +1118,12 @@ impl RaftNode {
             }
         }
 
+        if self.role == Role::Leader && self.log.term(new_commit).ok() == Some(self.current_term) {
+            for resp in std::mem::take(&mut self.postponed_reads) {
+                self.read(resp).await;
+            }
+        }
+
         // Check if auto-leave joint consensus.
         if self.role == Role::Leader && self.membership.auto_leave && !self.membership.is_joint() {
             // Already transitioned; nothing to do.
@@ -1137,26 +1171,6 @@ impl RaftNode {
         // Trigger compaction if log is too large.
         if self.log.len() as u64 > self.config.log_compaction_threshold {
             self.compact_log().await;
-        }
-    }
-
-    async fn maybe_flush_reads(&mut self) {
-        if self.read_only.is_empty() {
-            return;
-        }
-        let quorum = MembershipConfig::quorum(self.membership.voters.len());
-        // Count active peers (including self).
-        let active = self.peers.values().filter(|p| p.recent_active).count() + 1;
-        if active >= quorum {
-            let ready = self.read_only.ack(self.id, quorum);
-            for req in ready {
-                if self.last_applied >= req.index {
-                    let _ = req.resp.send(Ok(req.index));
-                } else {
-                    // Re-queue: not yet applied.
-                    let _ = req.resp.send(Ok(req.index));
-                }
-            }
         }
     }
 
@@ -1279,14 +1293,7 @@ impl RaftNode {
                     return false;
                 }
                 self.metrics.read_index_requests.inc();
-                if self.read_only.mode() == ReadMode::LeaseRead && self.lease.is_valid() {
-                    let _ = resp.send(Ok(self.commit_index));
-                    return false;
-                }
-                // Queue a ReadIndex request.
-                self.read_only.add(self.commit_index, resp);
-                // Broadcast heartbeat to confirm leadership.
-                self.broadcast_heartbeat().await;
+                self.read(resp).await;
             }
             NodeCmd::AddNode { node, resp } => {
                 if self.role != Role::Leader {

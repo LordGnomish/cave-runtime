@@ -354,6 +354,19 @@ async fn a_key_has_one_owner_and_an_end() {
 }
 
 #[tokio::test]
+async fn a_key_with_no_time_has_no_end() {
+    let gateway = Gateway::with("key-auth", json!({})).await;
+    let key = json!({"key": "alices-key", "ttl": 0});
+    gateway.credential("key-auth", key).await;
+    let header = [("apikey", "alices-key")];
+    assert_eq!(gateway.who("/", &header).await.as_deref(), Some("alice"));
+    for mut credential in gateway.state.store.key_auth.iter_mut() {
+        credential.created_at = Utc::now() - Duration::days(1000);
+    }
+    assert_eq!(gateway.who("/", &header).await.as_deref(), Some("alice"));
+}
+
+#[tokio::test]
 async fn key_auth_takes_its_settings() {
     let gateway = Gateway::new().await;
     gateway

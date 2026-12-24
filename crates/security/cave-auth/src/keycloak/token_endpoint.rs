@@ -393,10 +393,7 @@ impl KeycloakTokenService {
             .users
             .sign_in(realm, username, password)
             .await
-            .map_err(|error| {
-                tracing::warn!(%error, "a sign-in was not checked");
-                "busy"
-            })?
+            .map_err(|_| "busy")?
             .ok_or("invalid_credentials")?;
 
         let scope = "openid profile email";
@@ -1586,6 +1583,33 @@ mod tests {
         let other = with_another_signature(&expected);
         assert_ne!(other, expected);
         assert!(KeycloakTokenService::decode_refresh_token_raw(&other).is_none());
+    }
+
+    /// A token of a session is good in the second of its end still.
+    #[test]
+    fn an_ended_session_is_known_as_long_as_there_is_a_token_of_it() {
+        let session = || SessionEntry {
+            realm: "r".into(),
+            sub: "s".into(),
+            username: "u".into(),
+            email: None,
+            client_id: "c".into(),
+            scope: "openid".into(),
+            changes: 0,
+            refreshed: 0,
+            exp: i64::MAX,
+        };
+        let mut sessions = Sessions::default();
+        for (name, at, known) in [
+            ("one", 1000, 1),
+            ("two", 1000 + ACCESS_TOKEN_TTL, 2),
+            ("three", 1001 + ACCESS_TOKEN_TTL, 2),
+        ] {
+            sessions.open.insert(name.into(), session());
+            sessions.end("r", "c", name, at);
+            assert_eq!(sessions.ended.len(), known, "{name}");
+        }
+        assert!(!sessions.ended.contains_key("one"));
     }
 
     #[tokio::test]

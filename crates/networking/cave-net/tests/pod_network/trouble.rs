@@ -6,7 +6,7 @@
 use crate::cni::{small_plugin, ADD, DEL};
 use crate::node::{self, ask, ask_udp, in_ns, node_tests, run, Family, Node};
 use crate::{ids, pod, pod_with_port, start};
-use cave_net::pod_network::{AttachmentState, NetworkError, NodeNetwork, PortProtocol};
+use cave_net::pod_network::{AttachmentState, NetworkError, NodeNetwork, Pod, PortProtocol};
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -237,6 +237,55 @@ async fn a_datagram_port_that_moves_takes_its_clients_along(node: &Node) {
     assert_eq!(ask_udp(&client, address, 5353).unwrap(), "b");
 }
 
+/// The next pod with an address begins without the flows of the one before,
+/// to it and from it, whatever ports were mapped.
+async fn flows_of_a_pod_that_goes_are_forgotten(node: &Node) {
+    if !node::installed("conntrack") {
+        node::leave_out("trouble::flows_of_a_pod_that_goes_are_forgotten: left out: the program conntrack is not installed");
+        return;
+    }
+    let mut config = node::config(&node.data_dir());
+    config.pod_cidrs = vec!["10.77.0.0/29".parse().unwrap()];
+    let net = NodeNetwork::open(config, &[]).await.unwrap();
+    let in_other = |id: &str| Pod::new(id, "other", id, id);
+    let (a, ips) = start(node, &net, &in_other("a")).await;
+    let (b, ips_b) = start(node, &net, &pod("b")).await;
+    let at_a = node::serve_udp(&a, Family::V4, 53, "a");
+    let at_b = node::serve_udp(&b, Family::V4, 53, "b");
+    let to_a = in_ns(&b, || node::udp_client(Family::V4));
+    let from_a = in_ns(&a, || std::net::UdpSocket::bind(("0.0.0.0", 4000)).unwrap());
+    assert_eq!(ask_udp(&to_a, ips[0], 53).unwrap(), "a");
+    assert_eq!(ask_udp(&from_a, ips_b[0], 53).unwrap(), "b");
+    // Now nothing is allowed there; what is open goes on.
+    let state = serde_json::json!({"namespaces": [], "pods": [], "policies": [{
+        "metadata": {"namespace": "other", "name": "none"},
+        "spec": {"podSelector": {}, "policyTypes": ["Ingress", "Egress"]},
+    }]});
+    let state = serde_json::from_value(state).unwrap();
+    net.apply_policies(state).await.unwrap();
+    assert_eq!(ask_udp(&to_a, ips[0], 53).unwrap(), "a");
+    assert_eq!(ask_udp(&from_a, ips_b[0], 53).unwrap(), "b");
+    drop((at_a, from_a));
+    net.detach("a").await.unwrap();
+    let mut next = None;
+    for n in 0..8 {
+        let id = format!("n{n}");
+        let (ns, new) = start(node, &net, &in_other(&id)).await;
+        if new == ips {
+            next = Some(ns);
+            break;
+        }
+        net.detach(&id).await.unwrap();
+    }
+    let next = next.expect("a pod with the address of the first");
+    let _servers = (node::serve_udp(&next, Family::V4, 53, "next"), at_b);
+    let from_next = in_ns(&next, || {
+        std::net::UdpSocket::bind(("0.0.0.0", 4000)).unwrap()
+    });
+    assert!(ask_udp(&to_a, ips[0], 53).is_err());
+    assert!(ask_udp(&from_next, ips_b[0], 53).is_err());
+}
+
 async fn a_firewall_that_rejects_at_the_end_is_named(node: &Node) {
     node::nft("table inet firewalld {\n chain filter_FORWARD {\n type filter hook forward priority 10; policy accept;\n ct state established accept\n iifname \"lo\" accept\n counter reject with icmpx type admin-prohibited\n }\n chain harmless {\n type filter hook forward priority 11; policy accept;\n tcp dport 23 drop\n }\n}\n");
     let net = node.open(&[]).await;
@@ -340,6 +389,7 @@ node_tests! { once:
     a_second_data_folder_does_not_take_the_bridge,
     a_bridge_that_was_deleted_gets_its_pods_back,
     a_datagram_port_that_moves_takes_its_clients_along,
+    flows_of_a_pod_that_goes_are_forgotten,
     a_firewall_that_rejects_at_the_end_is_named,
     an_address_of_the_node_is_not_for_a_pod,
     a_hanging_program_is_tried_once_for_all_who_wait,

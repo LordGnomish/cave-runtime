@@ -25,7 +25,7 @@
 //!    88     [payload_len]   payload bytes
 //! ```
 //!
-//! Mirrors etcd v3.6.10
+//! Mirrors etcd
 //! `server/etcdserver/api/v3rpc/maintenance.go#snapshotChunk` shape.
 
 use crate::error::{EtcdError, EtcdResult};
@@ -337,7 +337,7 @@ mod tests {
 
     #[test]
     fn test_frame_round_trip_single_chunk() {
-        // cite: etcd v3.6.10 maintenance.go snapshotChunk
+        // cite: etcd maintenance.go snapshotChunk
         let tenant_id = "sw-001";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn test_frame_partial_decode_returns_partial_error() {
-        // cite: etcd v3.6.10 (resume on partial-receive)
+        // cite: etcd (resume on partial-receive)
         let _tenant_id = "sw-002";
         let header = vec![0u8; FRAME_HEADER_LEN - 1];
         let err = decode_frame(&header);
@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn test_frame_bad_magic_rejected() {
-        // cite: etcd v3.6.10 (header validation)
+        // cite: etcd (header validation)
         let _tenant_id = "sw-003";
         let mut bytes = vec![0u8; FRAME_HEADER_LEN];
         bytes[0..4].copy_from_slice(&0xdead_beefu32.to_be_bytes());
@@ -369,7 +369,7 @@ mod tests {
 
     #[test]
     fn test_frame_corrupted_payload_detected() {
-        // cite: etcd v3.6.10 (per-frame sha256 integrity)
+        // cite: etcd (per-frame sha256 integrity)
         let tenant_id = "sw-004";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -389,7 +389,7 @@ mod tests {
 
     #[test]
     fn test_assemble_frames_round_trip() {
-        // cite: etcd v3.6.10 client/v3/snapshot reassembly
+        // cite: etcd client/v3/snapshot reassembly
         let tenant_id = "sw-005";
         let store = KvStore::new();
         for i in 0..200 {
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn test_assemble_frames_rejects_out_of_order() {
-        // cite: etcd v3.6.10 (out-of-order frame is fatal)
+        // cite: etcd (out-of-order frame is fatal)
         let tenant_id = "sw-006";
         let store = KvStore::new();
         for i in 0..50 {
@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn test_assemble_frames_rejects_mismatched_total() {
-        // cite: etcd v3.6.10 (total digest must match across frames)
+        // cite: etcd (total digest must match across frames)
         let tenant_id = "sw-007";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn test_assemble_frames_empty_input_errors() {
-        // cite: etcd v3.6.10 (empty stream is an error)
+        // cite: etcd (empty stream is an error)
         let _tenant_id = "sw-008";
         let err = assemble_frames(&[]);
         assert!(matches!(err, Err(EtcdError::SnapshotDecode(_))));
@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn test_frame_carries_checksum_string() {
-        // cite: etcd v3.6.10 (32-byte digest in header)
+        // cite: etcd (32-byte digest in header)
         let tenant_id = "sw-009";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
