@@ -608,6 +608,9 @@ async fn a_browser_hears_what_an_answer_may_do() {
         assert_eq!(header(&answer, "x-content-type-options"), "nosniff");
         assert_eq!(header(&answer, "x-frame-options"), "DENY");
         assert_eq!(header(&answer, "referrer-policy"), "same-origin");
+        let opener = answer.headers().get("cross-origin-opener-policy");
+        let opener = opener.map(|policy| policy.to_str().unwrap());
+        assert_eq!(opener, is_a_page.then_some("same-origin"), "{path}");
     }
     // Also an answer that no module has seen.
     let refused = send(&app, "GET", "/api/tracker/issues", &[]).await;

@@ -453,11 +453,16 @@ fn the_realm_says_what_it_has() {
     let without = |leave_out: &str| {
         let (status, answer) = redeem(&code_without(leave_out), VERIFIER);
         assert_eq!(status, 200, "{answer}");
-        json(&answer)["id_token"].clone()
+        json(&answer)
     };
-    assert!(without("scope").is_null());
-    let id_token = without("nonce");
-    assert!(part(id_token.as_str().unwrap(), 1).get("nonce").is_none());
+    let no_scope = without("scope");
+    assert!(no_scope.get("id_token").is_none(), "{no_scope}");
+    // An empty one is none (RFC 6749, section 3.3).
+    assert!(no_scope.get("scope").is_none(), "{no_scope}");
+    let no_nonce = without("nonce");
+    assert_eq!(no_nonce["scope"], "openid");
+    let id_token = no_nonce["id_token"].as_str().unwrap();
+    assert!(part(id_token, 1).get("nonce").is_none());
     // The document names one method.
     let (status, refused) = server.ask("GET", &address("plain", ""), "", "");
     assert_eq!(status, 303, "{refused}");
