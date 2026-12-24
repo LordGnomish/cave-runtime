@@ -605,7 +605,9 @@ async fn conntrack_that_fails_keeps_no_pod(node: &Node) {
 
 async fn a_missing_conntrack_is_named(node: &Node) {
     // An empty place where the program is, on this node only.
-    for dir in ["/usr/sbin", "/usr/bin", "/sbin", "/bin"] {
+    let path = std::env::var("PATH").unwrap();
+    let usual = ["/usr/sbin", "/usr/bin", "/sbin", "/bin"];
+    for dir in path.split(':').chain(usual) {
         let program = PathBuf::from(dir).join("conntrack");
         if program.is_file() {
             let program = program.to_str().unwrap();
