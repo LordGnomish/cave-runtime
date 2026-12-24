@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -62,6 +63,16 @@ class Names(unittest.TestCase):
         self.assertEqual(self.names("src/test/java/ATest.java", text), {("ATest", "one"), ("ATest", "two")})
         text = "class BTest {\n @Test\n fun `with a space`() {}\n}"
         self.assertEqual(self.names("src/test/kotlin/BTest.kt", text), {("BTest", "with a space")})
+
+    def test_annotations_of_a_project(self):
+        text = "class ATest {\n @ClusterTest(x = 1)\n void one() {}\n @VisibleForTesting\n void two() {}\n}"
+        self.assertEqual(self.names("src/test/java/ATest.java", text), {("ATest", "one")})
+
+    def test_many_empty_lines_take_no_time(self):
+        for path in ("test/ATest.java", "test/a.tcl", "test/a.cpp"):
+            began = time.monotonic()
+            self.assertEqual(self.names(path, "\n" * 40000), set())
+            self.assertLess(time.monotonic() - began, 1)
 
     def test_junit_3_has_no_annotation(self):
         self.assertEqual(self.names("test/ATest.java", "public void testOld() {}"), {("ATest", "testOld")})
@@ -270,6 +281,25 @@ class World(unittest.TestCase):
                 self.assertIn(said, result.stdout)
                 self.assertIn("1 of 2", result.stdout)
 
+    def test_a_class_and_its_method_and_a_class_alone(self):
+        self.files["src/test/java/PutTest.java"] = "class PutTest { @Test public void one() {} }"
+        self.files["src/test/java/OddTest.java"] = "class OddTest { @Odd public void one() {} }"
+        self.write("PutTest", "PutTest.one", "PutTest#one", "OddTest", "PutTest.two")
+        result = self.run_script("tests")
+        self.assertIn("1 of 5", result.stdout)
+        self.assertIn("PutTest.two", result.stdout)
+
+    def test_sources_in_which_no_test_is_found_say_so(self):
+        self.files = {"src/a.sql": "SELECT 1;"}
+        self.write("select one")
+        result = self.run_script("tests")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no test is found in the sources of etcd-io/etcd", result.stdout)
+
+    def test_what_was_read_is_said(self):
+        self.write("TestPut")
+        self.assertIn("etcd-io/etcd v3.7.5: 2 files, 4 tests", self.run_script("tests").stderr)
+
     def test_the_names_are_looked_up_at_the_tag_also_when_the_pin_is_wrong(self):
         self.write("TestPut", sha="a1b2c3d4e5" * 4)
         self.assertEqual(self.run_script("tests").returncode, 0)
@@ -293,6 +323,14 @@ class World(unittest.TestCase):
         self.write("TestPut")
         self.env["UPSTREAM_ARCHIVES"] = "http://127.0.0.1:9"
         self.assertEqual(self.run_script("tests").returncode, 2)
+
+    def test_what_could_not_be_asked_is_counted_also_when_it_was_said_before(self):
+        self.write("TestPut")
+        self.save()
+        self.env["UPSTREAM_ARCHIVES"] = "http://127.0.0.1:9"
+        result = self.run_script("tests", "--since", "HEAD")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("1 could not be asked", result.stdout)
 
     # What was wrong before
 
