@@ -168,10 +168,16 @@ async fn the_number_of_streams_is_that_of_etcd_at_its_port_alone() {
 /// A computer that has lost its power does not say goodbye.
 #[tokio::test]
 async fn a_client_that_does_not_answer_any_more_is_let_go() {
-    const PING: u8 = 6;
     let cluster = Running::new().await;
-    let mut silent = connection(&cluster, cluster.ports.etcd).await;
-    let mut answers = connection(&cluster, cluster.ports.etcd).await;
+    let ports = [cluster.ports.etcd, cluster.ports.apiserver];
+    let [etcd, apiserver] = ports.map(|port| asks_who_is_there(&cluster, port));
+    tokio::join!(etcd, apiserver);
+}
+
+async fn asks_who_is_there(cluster: &Running, port: std::net::SocketAddr) {
+    const PING: u8 = 6;
+    let mut silent = connection(cluster, port).await;
+    let mut answers = connection(cluster, port).await;
     let end_of_the_silent = async { while frame(&mut silent).await.is_ok() {} };
     let pings = async {
         let mut pings = 0;

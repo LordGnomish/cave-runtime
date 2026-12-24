@@ -14,6 +14,8 @@ the runtime hits `v1.0`.
   reserved, and not that the role is not enough.
 - The registry hears who writes, for its limits, and ends uploads that nobody
   goes on with.
+- The ports of a cluster ask a client over HTTP/2 once a minute whether it is
+  there, and let it go when it does not answer for 20 seconds.
 - The apiserver on port 8080 and on the ports of a cluster has the objects, the
   patches and the subresources of Kubernetes 1.34, see the changelog of
   cave-apiserver. Who reads may read the schemas below `/openapi`; every write
