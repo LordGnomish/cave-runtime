@@ -58,6 +58,30 @@ async fn a_change_is_seen_in_the_numbers_of_the_log() {
     assert!(0.0 < free && free <= size, "{free} of {size}");
 }
 
+/// As the original has it, for the same people as everything else there.
+#[tokio::test]
+async fn the_port_of_etcd_shows_what_etcd_shows() {
+    let cluster = Running::new().await;
+    let url = cluster.etcd("/metrics");
+    let (code, numbers) = get(&cluster.administrator(), &url).await.unwrap();
+    assert_eq!(code, 200);
+    let numbers = numbers.as_str().unwrap();
+    for name in [
+        r#"etcd_server_id{server_id="1"}"#,
+        "etcd_server_has_leader",
+        "etcd_mvcc_put_total",
+        "process_open_fds",
+    ] {
+        assert!(value(numbers, name).is_some(), "{name}");
+    }
+    assert!(!numbers.contains("cave_http_"));
+
+    let authority = cluster.authority();
+    let somebody = cluster.client(Some(&authority.certificate("somebody", &[], |_| {})));
+    assert_eq!(super::code(get(&somebody, &url).await), 403);
+    get(&cluster.client(None), &url).await.unwrap_err();
+}
+
 #[tokio::test]
 async fn the_ends_of_the_certificates_are_those_in_the_files() {
     let folder = TempDir::new().unwrap();
