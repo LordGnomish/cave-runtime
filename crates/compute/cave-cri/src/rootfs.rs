@@ -250,8 +250,8 @@ pub(crate) fn unpack_layer(
 fn finish_layer(layer_root: &Path, unpacked: &Unpacked) -> CriResult<bool> {
     let top = Folder::open(layer_root)?;
     let failed = |path: &Path, e: std::io::Error| {
-        let name = path.strip_prefix(layer_root).unwrap_or(path);
-        CriError::Rootfs(format!("{name:?} of the layer cannot be marked: {e}"))
+        let name = shown(path.strip_prefix(layer_root).unwrap_or(path));
+        CriError::Rootfs(format!("{name} of the layer cannot be marked: {e}"))
     };
     for (path, notes) in &unpacked.folders {
         let entry = |name: &OsStr| path.join(name);
@@ -537,7 +537,8 @@ fn hard_link(
     lower: &[PathBuf],
     keep_owner: bool,
 ) -> Result<(), String> {
-    let refused = |why: &dyn std::fmt::Display| format!("the hard link to {target:?}: {why}");
+    let refused =
+        |why: &dyn std::fmt::Display| format!("the hard link to {}: {why}", shown(target));
     containment::check_member_name(target).map_err(|why| refused(&why))?;
     let dir = containment::member_dir(layer_root, target).map_err(|why| refused(&why))?;
     let name = target
@@ -826,16 +827,35 @@ fn set_time(path: &Path, seconds: u64) -> std::io::Result<()> {
 
 /// The error for a layer member that is refused.
 fn rejected(member: &Path, why: impl std::fmt::Display) -> CriError {
-    CriError::Rootfs(format!("layer member {:?} rejected: {}", member, why))
+    CriError::Rootfs(format!("layer member {} rejected: {}", shown(member), why))
 }
 
 /// The error for a layer member that cannot be unpacked.
 fn failed(member: &Path, e: std::io::Error) -> CriError {
-    CriError::Rootfs(format!(
-        "layer extraction failed for {:?}: {}",
-        member,
-        error_chain(&e)
-    ))
+    let member = shown(member);
+    let mut why = error_chain(&e);
+    // `tar` names the member again, twice, and what a link leads to.
+    if why.len() > 4 * LONGEST_PATH {
+        why = format!("{}: it or what it leads to is no path", e.kind());
+    }
+    CriError::Rootfs(format!("layer extraction failed for {member}: {why}"))
+}
+
+/// Linux takes no longer path. A name in a layer can have a mebibyte.
+const LONGEST_PATH: usize = 4096;
+
+/// A name as it stands in an error: of one that is too long for a path only
+/// the beginning.
+fn shown(name: &Path) -> String {
+    let bytes = name.as_os_str().as_bytes();
+    if bytes.len() <= LONGEST_PATH {
+        return format!("{name:?}");
+    }
+    let begin = OsStr::from_bytes(&bytes[..100]);
+    format!(
+        "the name of {} bytes that begins with {begin:?}",
+        bytes.len()
+    )
 }
 
 /// Unmount the root file system in `container_dir` and remove the folder
