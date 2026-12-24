@@ -73,8 +73,7 @@ not: a key that had one has none any more and stays until somebody deletes it.
 That is so for the lock of `etcdctl lock` and for the events of Kubernetes.
 
 A transaction or a delete of several keys that was being written when the server
-was killed, and so has no answer, can be there in part. A key that it deletes and
-puts again can be gone then.
+was killed, and so has no answer, is there as a whole or not at all.
 
 ## Several nodes
 

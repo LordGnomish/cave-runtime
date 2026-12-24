@@ -44,7 +44,12 @@ the runtime hits `v1.0`.
     once.
   - `etcd/wal.log` has a mark in front of every snapshot. It says from where on
     the revisions of the log can be compared. What an older version has written
-    behind it is repeated in its order. An older version can read the log.
+    behind it is repeated in its order.
+  - What a transaction or a delete of several keys has changed is one record in
+    the log. After a `kill -9` or a power failure it is there as a whole or not
+    at all. An older version can read the other records and passes these over, so
+    end the server with SIGTERM before going back to one: the snapshot has
+    everything then.
   - A snapshot that cannot be read ends the start, that of etcd and that of the
     apiserver. The message names the file and what to do. Before, the cluster
     went on without what was in it.
