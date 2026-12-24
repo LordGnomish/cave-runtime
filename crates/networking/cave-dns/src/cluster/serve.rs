@@ -4,7 +4,7 @@
 
 use super::answer::{Decision, Records, Zone};
 use super::config::{ClusterDnsConfig, Limits};
-use super::http::{ROOM, serve, state};
+use super::http::{Room, serve, state};
 use super::names::Names;
 use super::outside::Outside;
 use super::places::{Place, Places};
@@ -29,7 +29,7 @@ const LONGEST_QUESTION: usize = 4096;
 /// How many questions of one connection are worked on at a time.
 const AT_A_TIME: usize = 32;
 /// How long to wait when the system has no more sockets or memory.
-const BREATHER: Duration = Duration::from_millis(50);
+const BREATHER: Duration = Duration::from_secs(1);
 
 struct Server {
     zone: Zone,
@@ -125,17 +125,13 @@ impl ClusterDns {
         }
         if let Some(listener) = self.http {
             let server = Arc::clone(&self.server);
-            tasks.spawn(serve(
-                listener,
-                Arc::new(Semaphore::new(ROOM)),
-                move |path| {
-                    state(
-                        path,
-                        server.is_ready(),
-                        "waiting for the objects of the cluster",
-                    )
-                },
-            ));
+            tasks.spawn(serve(listener, Room::new(), move |path| {
+                state(
+                    path,
+                    server.is_ready(),
+                    "waiting for the objects of the cluster",
+                )
+            }));
         }
         info!(addresses = ?self.addresses, "answering questions about the cluster");
         let end = stopped(stop, &mut tasks).await;

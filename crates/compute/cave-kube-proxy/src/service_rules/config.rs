@@ -33,7 +33,8 @@ pub struct ServiceRulesConfig {
     pub remove_at_stop: bool,
     /// How often it looks whether the rules are still there.
     pub check_every: Duration,
-    /// How long one run of a program can take.
+    /// How long one run of a program can take. A long script has more time: as
+    /// much again for every megabyte.
     pub program_timeout: Duration,
 }
 

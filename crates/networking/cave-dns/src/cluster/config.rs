@@ -83,12 +83,29 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             connections: 200,
-            connections_of_a_client: 100,
+            connections_of_a_client: 40,
             questions: 256,
-            questions_of_a_client: 128,
+            questions_of_a_client: 64,
             waiting_bytes: 32 << 20,
             waiting_bytes_of_a_client: 4 << 20,
             idle: Duration::from_secs(10),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_client_has_a_part_of_everything() {
+        let limits = Limits::default();
+        for (all, of_a_client) in [
+            (limits.connections, limits.connections_of_a_client),
+            (limits.questions, limits.questions_of_a_client),
+            (limits.waiting_bytes, limits.waiting_bytes_of_a_client),
+        ] {
+            assert!(of_a_client * 4 <= all, "{of_a_client} of {all}");
         }
     }
 }

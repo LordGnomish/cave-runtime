@@ -8,7 +8,7 @@
 # cave-runbook, cave-docs-site, cave-upstream).
 
 [upstream]
-org     = "cave-runtime"
+org     = "LordGnomish"
 repo    = "cave-runtime"
 version = "v0.1.0"
 

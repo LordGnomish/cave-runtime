@@ -113,11 +113,13 @@ something is still mounted there, nothing is deleted, and it is tried again.
 
 Most need nothing but Linux. Those with real containers need root and an OCI
 runtime. The ones in `node_real.rs` also need a kube-apiserver and an etcd, which
-they do not download:
+they do not download. `scripts/test_programs.sh` does, for them and for the
+comparisons of other crates:
 
 ```bash
-export CAVE_TEST_KUBE_APISERVER=/path/to/kube-apiserver
-export CAVE_TEST_ETCD=/path/to/etcd
+scripts/test_programs.sh ~/test-programs
+export CAVE_TEST_KUBE_APISERVER=~/test-programs/kube-apiserver
+export CAVE_TEST_ETCD=~/test-programs/etcd
 sudo -E cargo test -p cave-kubelet --test node_real
 ```
 

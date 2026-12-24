@@ -39,7 +39,7 @@ to an apiserver. Nothing in `run` uses them.
 `cargo test -p cave-controller-manager` needs nothing but the workspace. With
 `CAVE_K8S_BIN=<directory>` two more things happen: the manifests in
 `tests/manifests` go to a server with the scheduler and the controllers of
-Kubernetes 1.36 and to one with ours, and the objects that result are compared;
+Kubernetes 1.38 and to one with ours, and the objects that result are compared;
 and a thousand pods are run on the real apiserver. Programs that are missing in
 the directory are fetched and checked.
 
