@@ -18,7 +18,7 @@ name       = "Plane (Linear-style issue tracking)"
 license    = "AGPL-3.0"
 language   = "TypeScript"
 url        = "https://github.com/makeplane/plane"
-source_sha = "c9e3d9a3e4f8a5b2c1d7e6f0a9b8c7d6e5f4a3b2"   # v1.3.0 tag commit
+source_sha = "cf696d200d3e222390a01ba20e833eb11a5ed881"
 
 [parity]
 # 2026-05-28 honest close — implemented real jql_engine + roadmap + analytics + automation;

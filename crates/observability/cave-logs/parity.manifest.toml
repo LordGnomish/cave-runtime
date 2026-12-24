@@ -27,6 +27,7 @@
 org     = "grafana"
 repo    = "loki"
 version = "v3.4.0"
+source_sha = "24084b3dd801d81ceeaf1f187b83b55b30d2257d"
 name    = "Loki"
 license = "AGPL-3.0"
 language= "Go"
@@ -43,7 +44,6 @@ honest_ratio   = 0.8750          # (mapped 15 + skipped 6) / 24 — partial excl
 adr_justified_ratio = 1.0        # 7 skipped (full-cluster sharding modes + multi-tenant gateway + cross-ingester queue rebalancer all deferred to obs-stack-ray-2 / cave-mesh) + 2 partials (compactor retention+dry_run; query-scheduler single-process) all architecturally justified
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source = "manifest"
-source_sha     = "5b9f6a7d3e2c1b8a4f6e9c5d7a2b8e1f3c9d6e4a"  # v3.4.0 tag sha (grafana/loki)
 last_audit     = "2026-05-28"
 infra_only     = false
 
@@ -267,110 +267,6 @@ local_name    = "detect_anomaly"
 file          = "src/alerting.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
-
-[[tests]]
-upstream_test = "pkg/chunkenc/memchunk_test.go::TestNoneRoundtrip"
-local_test    = "roundtrip_none"
-
-[[tests]]
-upstream_test = "pkg/chunkenc/memchunk_test.go::TestSnappy"
-local_test    = "roundtrip_snappy"
-
-[[tests]]
-upstream_test = "pkg/chunkenc/memchunk_test.go::TestGzip"
-local_test    = "roundtrip_gzip"
-
-[[tests]]
-upstream_test = "pkg/chunkenc/memchunk_test.go::TestLz4"
-local_test    = "roundtrip_lz4"
-
-[[tests]]
-upstream_test = "pkg/chunkenc/memchunk_test.go::TestZstd"
-local_test    = "roundtrip_zstd"
-
-[[tests]]
-upstream_test = "pkg/chunkenc/memchunk_test.go::TestSnappyRaw"
-local_test    = "snappy_raw_roundtrip"
-
-[[tests]]
-upstream_test = "pkg/ingester/ingester_test.go::TestHeadFlush"
-local_test    = "head_chunk_flush_threshold"
-
-[[tests]]
-upstream_test = "pkg/logql/syntax/parser_test.go::TestStreamSelectorOnly"
-local_test    = "parse_stream_selector_only"
-
-[[tests]]
-upstream_test = "pkg/logql/syntax/parser_test.go::TestPipeline"
-local_test    = "parse_log_query_with_pipeline"
-
-[[tests]]
-upstream_test = "pkg/logql/syntax/parser_test.go::TestRate"
-local_test    = "parse_rate"
-
-[[tests]]
-upstream_test = "pkg/logql/syntax/parser_test.go::TestSumBy"
-local_test    = "parse_sum_by"
-
-[[tests]]
-upstream_test = "pkg/logql/syntax/parser_test.go::TestTopk"
-local_test    = "parse_topk"
-
-[[tests]]
-upstream_test = "pkg/logql/syntax/parser_test.go::TestLabelFilter"
-local_test    = "parse_label_filter"
-
-[[tests]]
-upstream_test = "pkg/logql/syntax/parser_test.go::TestLineFormat"
-local_test    = "parse_line_format"
-
-[[tests]]
-upstream_test = "pkg/logql/syntax/parser_test.go::TestBinaryExpr"
-local_test    = "parse_binary_expr"
-
-[[tests]]
-upstream_test = "pkg/logql/syntax/labels_test.go::TestEq"
-local_test    = "labels_match_eq"
-
-[[tests]]
-upstream_test = "pkg/logql/syntax/labels_test.go::TestNeq"
-local_test    = "labels_match_neq"
-
-[[tests]]
-upstream_test = "pkg/logql/syntax/labels_test.go::TestRegex"
-local_test    = "labels_match_regex"
-
-[[tests]]
-upstream_test = "pkg/logql/log/pipeline_test.go::TestLineFilter"
-local_test    = "pipeline_line_filter_contains"
-
-[[tests]]
-upstream_test = "pkg/logql/log/pipeline_test.go::TestJsonParser"
-local_test    = "pipeline_json_parser"
-
-[[tests]]
-upstream_test = "pkg/logql/log/pipeline_test.go::TestLogfmtParser"
-local_test    = "pipeline_logfmt_parser"
-
-[[tests]]
-upstream_test = "pkg/logql/log/pipeline_test.go::TestLineFormat"
-local_test    = "pipeline_line_format"
-
-[[tests]]
-upstream_test = "pkg/logql/log/pipeline_test.go::TestDecolorize"
-local_test    = "pipeline_decolorize"
-
-[[tests]]
-upstream_test = "pkg/logql/engine_test.go::TestLogQuery"
-local_test    = "evaluator_log_query"
-
-[[tests]]
-upstream_test = "clients/pkg/logentry/stages/fluentd_test.go::TestForward"
-local_test    = "forward_mode_basic"
-
-[[tests]]
-upstream_test = "clients/pkg/logentry/stages/msgpack_test.go::TestBasic"
-local_test    = "msgpack_reader_basic_types"
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
 

@@ -22,7 +22,7 @@ org        = "cloudnative-pg"
 repo       = "cloudnative-pg"
 version    = "1.24.0"
 license    = "Apache-2.0"
-source_sha = "1.24.0"   # release-tag pin; refresh on operator bump
+source_sha = "5fe5bb6b9292c73ebfc1463680b8863abbdb3de3"
 
 [parity]
 # Package-level inventory against CloudNativePG v1.24 + PgBouncer 1.21.
@@ -60,6 +60,7 @@ target_tests = 30        # qwen-pump B-prime target (#[test] count in tests/qwen
 org     = "cloudnative-pg"
 repo    = "cloudnative-pg"
 version = "1.24.0"
+source_sha = "5fe5bb6b9292c73ebfc1463680b8863abbdb3de3"
 role    = "primary-operator"
 notes   = "Cluster CRD spec, Barman backup integration, connection pooling, PVCResize, tablespace mgmt."
 
@@ -67,6 +68,8 @@ notes   = "Cluster CRD spec, Barman backup integration, connection pooling, PVCR
 org     = "pgbouncer"
 repo    = "pgbouncer"
 version = "1.21.0"
+source_sha = "c120cde9cae348482bbf6bad3bd2cc4723229883"
+tag     = "pgbouncer_1_21_0"
 role    = "secondary-pooler"
 notes   = "Connection-pooler subset of the operator surface — pool stats, pool sizing, pool routing."
 
@@ -656,70 +659,6 @@ local_path    = "/api/pg/health"
 
 # Qwen-pump B-prime cycle 1778427170 (model=qwen3.6:35b-a3b-coding-mxfp8, success_at_retry=2)
 
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_pool_utilisation_pct_basic"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_pool_utilisation_pct_zero_current"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_pool_utilisation_pct_full_capacity"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_bloated_tables_empty_list"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_bloated_tables_filter_by_ratio"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_needs_vacuum_basic"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_replication_healthy_healthy_status"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_size_alert_records_empty_list"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_size_alert_records_filter_by_threshold"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_slow_queries_empty_list"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_slow_queries_filter_by_threshold"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_module_name_constant"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_pg_result_type_exists"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_pg_error_enum_exists"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_backup_status_enum_exists"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_pool_mode_enum_exists"
-
 [portal_ui]
 upstream_ui  = "CloudNativePG (CRD)"
 upstream_url = "https://cloudnative-pg.io/"
@@ -728,7 +667,6 @@ loc          = 300
 priority     = "P1"
 notes        = "Cluster lifecycle UI"
 last_audit   = "2026-05-11"
-
 
 # ═════════════════════════════════════════════════════════════════════════════
 # Package-level inventory (added 2026-05-12 — measured, not self-reported)
@@ -865,4 +803,3 @@ note         = "Cross-cluster (replica-cluster) replication failover deferred to
 upstream_pkg = "cloudnative-pg:pkg/management/postgres/pgaudit/"
 reason       = "extension-mgmt"
 note         = "Extension-management subsystem (pgaudit / pg_stat_statements / pg_partman) deferred. The operator does not manage Postgres extensions on a per-cluster basis today; that wave will introduce a `cave-rdbms-extension-manager` sibling."
-

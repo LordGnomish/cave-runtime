@@ -29,7 +29,7 @@ name        = "KEDA"
 license     = "Apache-2.0"
 language    = "Go"
 url         = "https://github.com/kedacore/keda"
-source_sha  = "v2.16.1"
+source_sha  = "ce14b239e0300f388b0425aef68154d8070cd66f"
 
 [parity]
 parity_ratio_source = "manifest"

@@ -2,7 +2,7 @@
 
 Pinned upstream:
 
-* **grafana/oncall @ v1.10.0** · `source_sha = d7c4a3b2e5f1c8a9b6e3d7c4a3b2e5f1c8a9b6e3`
+* **grafana/oncall @ v1.10.0** · `source_sha = 73a073d3d1467a39be228304eb5b809f29033965`
 
 Inventory hand-curated: 2026-05-19 · Charter v2 FINALIZE: 2026-05-19 · Wave-2 close-out: 2026-05-19
 
@@ -47,7 +47,7 @@ Net: 9 → **12** mapped, 3 → **0** unmapped, fill_ratio **0.8333 → 1.0**.
 |---|---|---|---|
 | 1 | TDD-strict (RED→GREEN→REFACTOR) | ✅ | `tests/parity_self_audit.rs` 9 + lib +24 wave-2 unit tests PASS |
 | 2 | SPDX AGPL coverage 100 % | ✅ | `tests/parity_self_audit::assertion_6_agpl_spdx_header_coverage` (7/7) |
-| 3 | `source_sha` upstream pin | ✅ | `[parity] source_sha = "d7c4a3b2e5f1c8a9b6e3d7c4a3b2e5f1c8a9b6e3"` (v1.10.0) |
+| 3 | `source_sha` upstream pin | ✅ | `[parity] source_sha = "73a073d3d1467a39be228304eb5b809f29033965"` (v1.10.0) |
 | 4 | No stubs | ✅ | `tests/parity_self_audit::assertion_7_no_stub_macros_in_src` — 0 offenders |
 | 5 | No back-compat | ✅ | grep `deprecated\|legacy_shim` → 0 hits in src/ |
 | 6 | Latest upstream pinned | ✅ | Grafana OnCall v1.10.0 = current stable (v1 series ongoing) |
@@ -97,6 +97,6 @@ All three pre-existing unmapped subsystems are now mapped (see "Wave-2 close-out
 ```
 upstream:    grafana/oncall
 version:     v1.10.0
-source_sha:  d7c4a3b2e5f1c8a9b6e3d7c4a3b2e5f1c8a9b6e3
+source_sha:  73a073d3d1467a39be228304eb5b809f29033965
 last_audit:  2026-05-19
 ```

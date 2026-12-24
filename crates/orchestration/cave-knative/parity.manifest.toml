@@ -39,7 +39,7 @@ name        = "Knative Serving + Eventing"
 license     = "Apache-2.0"
 language    = "Go"
 url         = "https://github.com/knative/serving"
-source_sha  = "knative-v1.22.0"
+source_sha  = "370ad5a2a599e1966787e66e4443e1bad131fa7a"
 
 [parity]
 parity_ratio_source = "manifest"

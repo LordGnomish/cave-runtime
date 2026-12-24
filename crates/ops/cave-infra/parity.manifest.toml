@@ -10,7 +10,7 @@
 org        = "hashicorp"
 repo       = "terraform"
 version    = "v1.12.1"
-source_sha = "1af16f86d5c9a3ecac25cfe30d0a7c10b95cfb5e"
+source_sha = "33aa0f719b08aa42217777a43df597eefabc4448"
 name       = "HashiCorp Terraform"
 license    = "BUSL-1.1"
 language   = "Go"

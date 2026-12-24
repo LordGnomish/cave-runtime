@@ -210,42 +210,6 @@ file          = "src/health.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
 
-[[tests]]
-upstream_test = "test_cache_key_diff_messages"
-local_test    = "test_cache_key_different_messages_different_key"
-
-[[tests]]
-upstream_test = "test_cache_set_and_hit"
-local_test    = "test_cache_set_and_hit"
-
-[[tests]]
-upstream_test = "test_rate_limit_first_allowed"
-local_test    = "test_rate_limit_first_request_allowed"
-
-[[tests]]
-upstream_test = "test_routing_falls_back"
-local_test    = "fallback_strategy_tries_next_on_failure"
-
-[[tests]]
-upstream_test = "test_lowest_cost_picks_cheap_model"
-local_test    = "router_max_cost_filter_kicks_opus_out"
-
-[[tests]]
-upstream_test = "test_request_logging"
-local_test    = "test_request_logging"
-
-[[tests]]
-upstream_test = "test_secret_keychain_resolution"
-local_test    = "keychain_used_when_env_missing"
-
-[[tests]]
-upstream_test = "test_health_endpoint"
-local_test    = "check_all_reports_healthy_for_mock_provider"
-
-[[tests]]
-upstream_test = "test_retry_on_500"
-local_test    = "should_retry_on_429_and_503"
-
 # ── Surface mappings ─────────────────────────────────────────────────────────
 
 [[surfaces]]

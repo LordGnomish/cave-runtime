@@ -12,7 +12,7 @@ name       = "LibreChat"
 license    = "MIT"
 language   = "TypeScript"
 url        = "https://github.com/danny-avila/LibreChat"
-source_sha = "v0.7.6"   # LibreChat v0.7.6 release tag (latest stable as of 2026-05-28)
+source_sha = "9b118d42de3f99e9c8c85d0beb46d4ae5fd74a4c"
 
 [parity]
 # 2026-05-28 honest close — implemented real channel/message/presence/search/stats;
