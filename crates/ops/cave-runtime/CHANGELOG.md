@@ -7,6 +7,14 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **The server has numbers for Prometheus** at `/metrics` on port 8080, for the
+  administrator of the platform: requests, errors and times for each route of the
+  front door, and memory, open files, processor and start of the process. The
+  names are in `observability/metrics.txt`; how Prometheus reads them, and what
+  to do about each alert, is in `docs/runbook/11-numbers-and-alerts.md`.
+- The dashboards and alerts in `observability/` are those that the numbers of the
+  server can fill. The other 90 pairs asked for names that nothing had, and are
+  gone. The page `/admin/compliance` shows that of each crate.
 - **People sign in with a name and a password.** The first start with this makes the
   administrator `admin` and writes the password into `first-admin.password` in
   the data folder, a file that only the user reads whom the server runs as. It
