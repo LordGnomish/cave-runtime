@@ -106,14 +106,16 @@ fn soft_does_not_change_the_verdict() {
 }
 
 /// The calls of the program in `.github/workflows/parity-tdd.yml`, each as its
-/// arguments, with `main` for the base that the job looks up.
-fn calls_of_the_ci_job() -> Vec<Vec<String>> {
+/// arguments, with `main` for the base that the job looks up and `tests_pass` for
+/// the result of the tests that it has run.
+fn calls_of_the_ci_job(tests_pass: &str) -> Vec<Vec<String>> {
     let workflow = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .map(|dir| dir.join(".github/workflows/parity-tdd.yml"))
         .find(|path| path.is_file())
         .expect("the workflow of the TDD gate");
     let text = std::fs::read_to_string(workflow).unwrap();
+    assert!(text.contains("TESTS_PASS: ${{ steps.tests.outcome == 'success' }}"));
     let joined = text.replace("\\\n", " ");
     joined
         .lines()
@@ -124,6 +126,7 @@ fn calls_of_the_ci_job() -> Vec<Vec<String>> {
                 .unwrap()
                 .replace("${{ steps.base.outputs.base }}", "main")
                 .replace("$BASE", "main")
+                .replace("$TESTS_PASS", tests_pass)
                 .replace('"', "")
                 .split_whitespace()
                 .map(str::to_string)
@@ -134,7 +137,7 @@ fn calls_of_the_ci_job() -> Vec<Vec<String>> {
 
 #[test]
 fn the_calls_of_the_ci_job_are_understood() {
-    let calls = calls_of_the_ci_job();
+    let calls = calls_of_the_ci_job("true");
     assert_eq!(calls.len(), 2, "{calls:?}");
     let good = good_branch();
     let code_first = branch_with(&["crates/ops/cave-foo/src/lib.rs"]);
@@ -146,4 +149,9 @@ fn the_calls_of_the_ci_job_are_understood() {
         let done = check(code_first.path(), &args);
         assert_eq!(done.status.code(), Some(1), "{args:?}: {done:?}");
     }
+    // The first call has the result of the tests that the job runs itself.
+    let after_a_failure = &calls_of_the_ci_job("false")[0];
+    let args: Vec<&str> = after_a_failure.iter().map(String::as_str).collect();
+    let done = check(good.path(), &args);
+    assert_eq!(done.status.code(), Some(1), "{args:?}: {done:?}");
 }
