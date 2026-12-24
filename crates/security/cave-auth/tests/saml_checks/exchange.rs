@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use cave_auth::token_exchange::grant::GRANT_TYPE;
+use cave_auth::token_exchange::grant::{ExchangedClaims, GRANT_TYPE};
 use cave_auth::token_exchange::{
-    ExchangePolicy, ExchangeRequest, SubjectTokenType, SubjectTokenVerifier, TokenExchanger,
-    VerifiedToken,
+    ExchangeError, ExchangePolicy, ExchangeRequest, SubjectTokenType, SubjectTokenVerifier,
+    TokenExchanger, VerifiedToken,
 };
 use chrono::{DateTime, Utc};
 
@@ -36,13 +36,13 @@ impl SubjectTokenVerifier for Provider {
             issued_to: None,
             audience: vec![],
             bound_to: None,
-            says_who_acts: false,
+            may_act: None,
+            act: None,
         })
     }
 }
 
-/// The subject and the actor of the token that is given for `xml` as both.
-fn exchanged(xml: &str) -> (String, String) {
+fn exchange(xml: &str, actor: Option<&str>) -> Result<ExchangedClaims, ExchangeError> {
     let saml = SubjectTokenType::Saml2.as_uri().to_owned();
     let policy = ExchangePolicy::new();
     policy.allow("app", "api");
@@ -51,20 +51,32 @@ fn exchanged(xml: &str) -> (String, String) {
         client_id: "app".into(),
         subject_token: STANDARD.encode(xml),
         subject_token_type: saml.clone(),
-        actor_token: Some(STANDARD.encode(xml)),
-        actor_token_type: Some(saml),
+        actor_token: actor.map(|xml| STANDARD.encode(xml)),
+        actor_token_type: actor.map(|_| saml),
         requested_token_type: None,
         audience: vec!["api".into()],
         resource: vec![],
         scope: vec![],
         proven_key: None,
     };
-    let claims = TokenExchanger::new("https://sp.example.com", 300)
+    let exchanger = TokenExchanger::new("https://sp.example.com", 300);
+    let answer = exchanger
         .with_verifier(Arc::new(Provider))
-        .exchange(request, &policy, Utc::now())
-        .expect("exchanged")
-        .claims;
-    (claims.sub, claims.act.expect("an actor").sub)
+        .exchange(request, &policy, Utc::now());
+    answer.map(|answer| answer.claims)
+}
+
+/// The subject of the token that is given for `xml`.
+fn exchanged(xml: &str) -> String {
+    exchange(xml, None).expect("exchanged").sub
+}
+
+/// An actor shows an access token of this server, as in Keycloak.
+#[test]
+fn an_assertion_is_no_actor() {
+    let xml = Response::with(Assertion::default().signed()).xml("");
+    let refused = exchange(&xml, Some(&xml)).expect_err("no actor");
+    assert_eq!(refused.answer(), (400, "invalid_request"));
 }
 
 #[test]
@@ -80,7 +92,7 @@ fn a_comment_in_the_name_does_not_end_it() {
         .replace("admin.smith", "admin<!-- -->.smith");
     let name = "admin.smith".to_owned();
     let response = Response::with(signed).xml("");
-    assert_eq!(exchanged(&response), (name.clone(), name));
+    assert_eq!(exchanged(&response), name);
 }
 
 #[test]
@@ -91,5 +103,5 @@ fn a_name_outside_of_the_assertion_is_not_the_subject() {
         element("NameID", "root")
     ));
     let name = "alice".to_owned();
-    assert_eq!(exchanged(&response.xml("")), (name.clone(), name));
+    assert_eq!(exchanged(&response.xml("")), name);
 }

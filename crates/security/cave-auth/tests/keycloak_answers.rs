@@ -8,8 +8,8 @@
 use std::sync::Arc;
 
 use cave_auth::token_exchange::{
-    ExchangePolicy, ExchangeRequest, KeyBinding, SubjectTokenType, SubjectTokenVerifier,
-    TokenExchanger, VerifiedToken,
+    ActorClaim, ExchangePolicy, ExchangeRequest, KeyBinding, MayAct, SubjectTokenType,
+    SubjectTokenVerifier, TokenExchanger, VerifiedToken,
 };
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
@@ -34,22 +34,40 @@ impl SubjectTokenVerifier for Tokens {
         now: DateTime<Utc>,
     ) -> Result<VerifiedToken, String> {
         let (issued_to, audience, seconds) = match token {
-            "front" => ("front", ["req", "off"], 600),
-            "own" => ("req", ["target", "target2"], 298),
+            "front" | "bob" => ("front", ["req", "off"], 600),
+            "own" | "bob at req" => ("req", ["target", "target2"], 298),
             "short" => ("short", ["req", "account"], 38),
-            "elsewhere" => ("target", ["account", "account"], 298),
-            "acting" => ("acting", ["req", "account"], 298),
-            "bound" => ("bound", ["req", "target"], 298),
+            "elsewhere" | "bob elsewhere" => ("target", ["account", "account"], 298),
+            "bound" | "bob bound" => ("bound", ["req", "target"], 298),
+            name if name.starts_with("acting") => ("acting", ["req", "bound"], 298),
             _ => return Err("nobody has signed it".into()),
         };
+        let may_act = |sub: &str, iss: Option<&str>, client_id: Option<&str>| MayAct {
+            sub: sub.into(),
+            iss: iss.map(String::from),
+            client_id: client_id.map(String::from),
+        };
+        let user = if token.starts_with("bob") {
+            "bob"
+        } else {
+            "alice"
+        };
         Ok(VerifiedToken {
-            subject: "alice".into(),
+            subject: user.into(),
             issuer: None,
             expires_at: now + Duration::seconds(seconds),
             issued_to: Some(issued_to.into()),
             audience: audience.map(String::from).to_vec(),
-            bound_to: (token == "bound").then(key),
-            says_who_acts: token == "acting",
+            bound_to: token.ends_with("bound").then(key),
+            may_act: match token {
+                "acting" => Some(may_act("bob", None, None)),
+                "acting else" => Some(may_act("somebody", None, None)),
+                "acting at req" => Some(may_act("bob", None, Some("req"))),
+                "acting there" => Some(may_act("bob", Some("https://there.example.com"), None)),
+                "acting self" => Some(may_act("alice", None, None)),
+                _ => None,
+            },
+            act: None,
         })
     }
 }
@@ -59,7 +77,7 @@ fn key() -> KeyBinding {
 }
 
 /// The cases with another answer here, and why.
-const DIFFERENT: [(&str, &str); 4] = [
+const DIFFERENT: [(&str, &str); 2] = [
     (
         "an audience that nobody knows",
         "the policy does not know the clients, so it is one that is not allowed",
@@ -67,14 +85,6 @@ const DIFFERENT: [(&str, &str); 4] = [
     (
         "no audience",
         "there are no mappers that would add one, so the request has to name it",
-    ),
-    (
-        "an actor",
-        "RFC 8693 section 4.1: the actor is in the new token",
-    ),
-    (
-        "an actor without its type",
-        "RFC 8693 section 2.1: the type is required",
     ),
 ];
 
@@ -84,6 +94,7 @@ fn token_exchange() {
     for client in ["req", "bound"] {
         policy.allow(client, "target");
         policy.allow(client, "target2");
+        policy.allow_scope(client, "email");
     }
     let exchanger = TokenExchanger::new("https://idp.example.com", 300);
     let exchanger = exchanger.with_verifier(Arc::new(Tokens));
@@ -105,7 +116,8 @@ fn token_exchange() {
                     serde_json::from_value(all).expect("audiences")
                 }),
                 resource: vec![],
-                scope: vec![],
+                scope: text("scope")
+                    .map_or(vec![], |all| all.split(' ').map(String::from).collect()),
                 proven_key: (case["request"]["proof"] == true).then(key),
             },
             &policy,
@@ -126,7 +138,7 @@ fn token_exchange() {
                     "same_subject": claims.sub == "alice",
                     "ends_with_the_subject_token": claims.exp == ends,
                     "bound": claims.cnf.is_some(),
-                    "act": claims.act.is_some(),
+                    "act": claims.act,
                 }})
             }
             Err(error) => {
@@ -151,16 +163,10 @@ fn token_exchange_with_keys_and_assertions() {
         fn verify(
             &self,
             _: &str,
-            kind: SubjectTokenType,
+            _: SubjectTokenType,
             _: DateTime<Utc>,
         ) -> Result<VerifiedToken, String> {
-            // The actor is somebody with a key.
-            let is_actor = kind == SubjectTokenType::Jwt;
-            let bound_to = is_actor.then(key).or(self.0.bound_to.clone());
-            Ok(VerifiedToken {
-                bound_to,
-                ..self.0.clone()
-            })
+            Ok(self.0.clone())
         }
     }
 
@@ -174,11 +180,11 @@ fn token_exchange_with_keys_and_assertions() {
         issued_to: Some("req".into()),
         audience: vec![],
         bound_to: None,
-        says_who_acts: false,
+        may_act: None,
+        act: None,
     };
-    let exchange = |token: &VerifiedToken, kind: SubjectTokenType, proven_key, asked, actor| {
+    let exchange = |token: &VerifiedToken, kind: SubjectTokenType, proven_key, asked| {
         let exchanger = TokenExchanger::new("https://idp.example.com", 300);
-        let actor: Option<SubjectTokenType> = actor;
         let asked: Option<SubjectTokenType> = asked;
         let answer = exchanger
             .with_verifier(Arc::new(Same(token.clone())))
@@ -201,7 +207,7 @@ fn token_exchange_with_keys_and_assertions() {
             );
         answer.map_err(|error| error.answer())
     };
-    use SubjectTokenType::{AccessToken, IdToken, Jwt, Saml2};
+    use SubjectTokenType::{AccessToken, IdToken, Saml2};
     let refused = Err((400, "invalid_request"));
     let of = |answer: Result<cave_auth::token_exchange::ExchangeResponse, (u16, &'static str)>| {
         answer.map(|answer| (answer.token_type, answer.expires_in, answer.claims.cnf))
@@ -217,16 +223,12 @@ fn token_exchange_with_keys_and_assertions() {
         Some(key()),
         Some(KeyBinding::Jkt("a certificate".into())),
     ] {
-        assert_eq!(
-            of(exchange(&bound, AccessToken, other, None, None)),
-            refused
-        );
+        assert_eq!(of(exchange(&bound, AccessToken, other, None)), refused);
     }
     let answer = of(exchange(
         &bound,
         AccessToken,
         Some(certificate.clone()),
-        None,
         None,
     ));
     let cnf = json!({"x5t#S256": "a certificate"});
@@ -238,7 +240,6 @@ fn token_exchange_with_keys_and_assertions() {
         AccessToken,
         Some(certificate),
         Some(IdToken),
-        None,
     ));
     assert_eq!(answer, Ok(("N_A".into(), 60, None)));
 
@@ -246,7 +247,7 @@ fn token_exchange_with_keys_and_assertions() {
         expires_at: now,
         ..token.clone()
     };
-    assert_eq!(of(exchange(&over, AccessToken, None, None, None)), refused);
+    assert_eq!(of(exchange(&over, AccessToken, None, None)), refused);
 
     // A provider does not know the clients. The verifier looks at whom the
     // assertion is for.
@@ -254,16 +255,83 @@ fn token_exchange_with_keys_and_assertions() {
         issued_to: None,
         ..token.clone()
     };
-    let answer = of(exchange(&assertion, Saml2, None, None, None));
+    let answer = of(exchange(&assertion, Saml2, None, None));
     assert_eq!(answer, Ok(("Bearer".into(), 60, None)));
-    let answer = of(exchange(&assertion, AccessToken, None, None, None));
+    let answer = of(exchange(&assertion, AccessToken, None, None));
     assert_eq!(answer, Err((403, "access_denied")));
 
-    // An actor proves the key as well.
-    let answer = of(exchange(&token, AccessToken, None, None, Some(Jwt)));
-    assert_eq!(answer, refused);
-    let answer = of(exchange(&token, AccessToken, Some(key()), None, Some(Jwt)));
-    assert_eq!(answer, Ok(("DPoP".into(), 60, Some(key()))));
+    // A token that says who has acted is for no other exchange.
+    let acted = VerifiedToken {
+        act: Some(ActorClaim {
+            sub: "bob".into(),
+            iss: None,
+            client_id: None,
+            act: None,
+        }),
+        ..token.clone()
+    };
+    assert_eq!(of(exchange(&acted, AccessToken, None, None)), refused);
+}
+
+/// Who has acted for the actor stays in the new token (RFC 8693 section 4.1).
+#[test]
+fn an_actor_brings_those_before_along() {
+    struct Chain;
+    impl SubjectTokenVerifier for Chain {
+        fn verify(
+            &self,
+            token: &str,
+            _: SubjectTokenType,
+            now: DateTime<Utc>,
+        ) -> Result<VerifiedToken, String> {
+            let is_subject = token == "alice";
+            Ok(VerifiedToken {
+                subject: token.into(),
+                issuer: None,
+                expires_at: now + Duration::seconds(60),
+                issued_to: Some("req".into()),
+                audience: vec![],
+                bound_to: None,
+                may_act: is_subject.then(|| MayAct {
+                    sub: "bob".into(),
+                    iss: Some("https://idp.example.com".into()),
+                    client_id: None,
+                }),
+                act: (!is_subject).then(|| ActorClaim {
+                    sub: "carol".into(),
+                    iss: None,
+                    client_id: None,
+                    act: None,
+                }),
+            })
+        }
+    }
+    let access_token = SubjectTokenType::AccessToken.as_uri();
+    let policy = ExchangePolicy::new();
+    policy.allow("req", "target");
+    let exchanger = TokenExchanger::new("https://idp.example.com", 300);
+    let answer = exchanger.with_verifier(Arc::new(Chain)).exchange(
+        ExchangeRequest {
+            grant_type: "urn:ietf:params:oauth:grant-type:token-exchange".into(),
+            client_id: "req".into(),
+            subject_token: "alice".into(),
+            subject_token_type: access_token.into(),
+            actor_token: Some("bob".into()),
+            actor_token_type: Some(access_token.into()),
+            requested_token_type: None,
+            audience: vec!["target".into()],
+            resource: vec![],
+            scope: vec![],
+            proven_key: None,
+        },
+        &policy,
+        Utc::now(),
+    );
+    let act = answer.expect("exchanged").claims.act;
+    let expected = json!({
+        "sub": "bob", "iss": "https://idp.example.com", "act": {"sub": "carol"},
+    });
+    assert_eq!(serde_json::to_value(act).expect("JSON"), expected);
 }
 
 /// Each reason is about a case that there is.
