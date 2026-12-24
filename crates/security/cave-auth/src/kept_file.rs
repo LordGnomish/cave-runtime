@@ -393,6 +393,7 @@ mod tests {
 
     /// Somebody repairs what was outside of the file, and the file is the same.
     /// Here one thread has the rights of another user, if root asks for it.
+    /// Whoever is not root takes the rights of the file away.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_file_that_could_not_be_opened_is_asked_for_again() {
@@ -403,20 +404,39 @@ mod tests {
         let file = KeptFile::<Vec<u8>>::in_folder(folder.path(), "some").expect("a file");
         file.change(|kept| (kept.push(7), true)).expect("changed");
         // That user has to get there.
-        let mode = PermissionsExt::from_mode(0o711);
-        fs::set_permissions(folder.path(), mode).expect("open to others");
+        let mode = |path: &Path, mode| fs::set_permissions(path, PermissionsExt::from_mode(mode));
+        mode(folder.path(), 0o711).expect("open to others");
         let file = KeptFile::<Vec<u8>> {
             seen: RwLock::default(),
             ..file
         };
+        let reads = file.reads();
         let before = setfsuid(Uid::from_raw(12345));
-        let refused: Vec<_> = (0..20).map(|_| file.now().is_err()).collect();
-        let changed = setfsuid(before) == Uid::from_raw(12345);
-        if changed {
-            assert_eq!(refused, [true; 20]);
-            assert_eq!(file.lines(), 1);
-            assert_eq!(*file.now().expect("what is kept"), [7]);
+        let is_other = setfsuid(Uid::from_raw(12345)) == Uid::from_raw(12345);
+        if !is_other {
+            mode(&file.file, 0o000).expect("closed");
         }
+        let refused: Vec<_> = (0..20).map(|_| file.now().is_err()).collect();
+        setfsuid(before);
+        if !is_other {
+            mode(&file.file, 0o600).expect("open");
+        }
+        assert_eq!(refused, [true; 20]);
+        assert_eq!((file.reads() - reads, file.lines()), (20, 1));
+        assert_eq!(*file.now().expect("what is kept"), [7]);
+    }
+
+    #[test]
+    fn a_change_that_is_not_kept_is_in_the_log() {
+        let (lines, _guard) = Lines::here();
+        let folder = tempfile::TempDir::new().expect("a folder");
+        let file = KeptFile::<Vec<u8>>::in_folder(folder.path(), "some").expect("a file");
+        let lock = folder.path().join("some.lock");
+        let _ = fs::remove_file(&lock);
+        fs::create_dir(&lock).expect("a folder in its place");
+        file.change(|kept| (kept.push(7), true))
+            .expect_err("no lock");
+        assert_eq!(lines.with("a change was not kept"), 1);
     }
 
     #[test]

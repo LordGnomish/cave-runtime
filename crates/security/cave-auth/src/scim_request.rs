@@ -466,3 +466,80 @@ fn only_primary(list: &mut [Value], only: Option<usize>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::response::IntoResponse as _;
+    use serde_json::json;
+
+    use super::*;
+
+    fn patch(operations: Vec<Value>) -> Result<ScimUser, NotRead> {
+        let user = user_in(&json!({"userName": "alice"}), true).expect("a user");
+        patched(&user, &json!({"Operations": operations}))
+    }
+
+    fn emails(from: usize, to: usize) -> Vec<Value> {
+        let email = |n| json!({"value": format!("{n}@example.com")});
+        (from..to).map(email).collect()
+    }
+
+    /// Whoever runs the server sees that a provider is told no, and why.
+    #[test]
+    fn a_request_that_is_refused_is_in_the_log() {
+        let (lines, _guard) = crate::log_lines::Lines::here();
+        let refused = patch(vec![json!({
+            "op": "replace", "value": {"active": false, "emails": [{"type": "a secret"}]},
+        })]);
+        let _ = refused.expect_err("no value").into_response();
+        assert_eq!(lines.with("invalidValue"), 1);
+        assert_eq!(lines.with("a value of a list has a value"), 1);
+        assert_eq!(lines.with("a secret"), 0);
+    }
+
+    #[test]
+    fn a_request_has_a_limit() {
+        let body = |emails: Vec<Value>| json!({"userName": "alice", "emails": emails});
+        let user = user_in(&body(emails(0, LONGEST)), true).expect("as many as can be");
+        assert_eq!(user.emails.len(), LONGEST);
+        let refused = |user: Result<ScimUser, NotRead>| user.expect_err("too much").0;
+        assert_eq!(
+            refused(user_in(&body(emails(0, LONGEST + 1)), true)),
+            "tooMany"
+        );
+
+        let add = |emails| json!({"op": "add", "path": "emails", "value": emails});
+        let one = |n| add(emails(n, n + 1));
+        assert!(patch((0..LONGEST).map(one).collect()).is_ok());
+        assert_eq!(refused(patch((0..=LONGEST).map(one).collect())), "tooMany");
+        // All values of a request together, also the same ones again.
+        let half = || add(emails(0, LONGEST / 2 + 1));
+        assert_eq!(refused(patch(vec![half(), half()])), "tooMany");
+        // The ones that are there count for the list.
+        let more = json!({"Operations": [one(LONGEST)]});
+        assert_eq!(refused(patched(&user, &more)), "tooMany");
+        let more = json!({"op": "add", "path": "emails[value eq \"x\"].type", "value": "work"});
+        let more = json!({"Operations": [more]});
+        assert_eq!(refused(patched(&user, &more)), "tooMany");
+
+        let name = |length| json!({"userName": "a".repeat(length)});
+        assert!(user_in(&name(LONGEST), true).is_ok());
+        assert_eq!(refused(user_in(&name(LONGEST + 1), true)), "invalidValue");
+        let long = json!({"op": "add", "path": "name.givenName", "value": "a".repeat(LONGEST + 1)});
+        assert_eq!(refused(patch(vec![long])), "invalidValue");
+    }
+
+    /// The time for many names is the one for reading them.
+    #[test]
+    fn many_names_are_read_in_one_go() {
+        let mut body: Object = (0..100_000).map(|n| (format!("n{n}"), 1.into())).collect();
+        body.insert("userName".into(), "alice".into());
+        let begun = std::time::Instant::now();
+        assert!(user_in(&body.clone().into(), true).is_ok());
+        // One after the other with all before it is minutes.
+        assert!(begun.elapsed().as_secs() < 10);
+        body.insert("N99999".into(), 1.into());
+        let twice = user_in(&body.into(), true).expect_err("a name is there twice");
+        assert_eq!(twice.0, "invalidSyntax");
+    }
+}

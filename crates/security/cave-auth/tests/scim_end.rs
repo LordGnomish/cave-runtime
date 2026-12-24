@@ -355,6 +355,45 @@ async fn a_change_that_waits_holds_up_no_other_request() {
     }
 }
 
+/// A PUT that does not say `active` leaves it as it is when the user is written,
+/// also if another request has changed it meanwhile.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_put_that_waits_leaves_active_as_it_is_then() {
+    use nix::fcntl::{Flock, FlockArg};
+
+    let home = tempfile::TempDir::new().expect("a folder");
+    let store = TokenStore::in_folder(home.path()).expect("a store");
+    let provider = Arc::new(Provider::new(store).await);
+    let active = |value: bool| patch(json!([{"op": "replace", "path": "active", "value": value}]));
+    assert_eq!(
+        provider.send("PATCH", active(false)).await.0,
+        StatusCode::OK
+    );
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(home.path().join("tokens.lock"))
+        .expect("the file of the lock");
+    let lock = Flock::lock(lock, FlockArg::LockExclusive).map_err(|(_, e)| e);
+    let lock = lock.expect("the lock");
+    let put = tokio::spawn({
+        let provider = provider.clone();
+        async move { provider.send("PUT", json!({"userName": "bob"})).await }
+    });
+    // Long enough for it to begin.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!put.is_finished());
+    assert_eq!(provider.send("PATCH", active(true)).await.0, StatusCode::OK);
+    drop(lock);
+    let (status, user) = put.await.expect("an answer");
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (&user["userName"], &user["active"]),
+        (&json!("bob"), &json!(true))
+    );
+    assert!(provider.is_active().await);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn an_end_that_is_not_kept_is_not_confirmed() {

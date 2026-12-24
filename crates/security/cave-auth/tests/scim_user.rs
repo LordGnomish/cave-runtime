@@ -69,7 +69,6 @@ async fn names_are_the_same_in_small_and_capital_letters() {
         "USERNAME": "alice", "Active": "True",
         "Name": {"GivenName": "Alice"},
         "Emails": [{"Value": "a@example.com", "Type": "work", "Primary": "True"}],
-        "GROUPS": [{"VALUE": "g1", "Display": "one"}],
         "displayName": "not kept",
     });
     let (path, added) = add(&app, user.clone()).await;
@@ -82,9 +81,18 @@ async fn names_are_the_same_in_small_and_capital_letters() {
         assert_eq!(user["emails"][0]["value"], "a@example.com");
         assert_eq!(user["emails"][0]["type"], "work");
         assert_eq!(user["emails"][0]["primary"], true);
-        assert_eq!(user["groups"][0]["value"], "g1");
-        assert_eq!(user["groups"][0]["display"], "one");
     }
+}
+
+/// They are read only: what is said about them is left out (RFC 7643 section
+/// 4.1.2, RFC 7644 section 3.5.1).
+#[tokio::test]
+async fn the_groups_of_a_user_are_not_set_here() {
+    let app = app();
+    let (path, added) = add(&app, alice()).await;
+    assert_eq!(added["groups"], json!([]));
+    let (status, put) = send(&app, "PUT", &path, &alice()).await;
+    assert_eq!((status, &put["groups"]), (StatusCode::OK, &json!([])));
 }
 
 /// `active` is not required (RFC 7643 section 8.7.1).
@@ -109,7 +117,7 @@ async fn without_active_a_user_is_active_or_as_before() {
 #[tokio::test]
 async fn a_patch_changes_what_it_says() {
     type Check = fn(&Value) -> bool;
-    let cases: [(Value, Check); 23] = [
+    let cases: Vec<(Value, Check)> = vec![
         (
             json!({"op": "replace", "path": "userName", "value": "bob"}),
             |user| user["userName"] == "bob",
@@ -209,18 +217,27 @@ async fn a_patch_changes_what_it_says() {
             json!({"op": "replace", "path": "emails", "value": null}),
             |user| user["emails"] == json!([]),
         ),
-        (
-            json!({"op": "add", "path": "groups", "value": [{"value": "g2"}]}),
-            |user| values(&user["groups"]) == ["g1", "g2"],
-        ),
         // Only the ones that are named.
         (
-            json!({"op": "remove", "path": "groups", "value": [{"value": "g2"}]}),
-            |user| values(&user["groups"]) == ["g1"],
+            json!({
+                "op": "remove", "path": "emails",
+                "value": [{"value": "home@example.com"}, {"value": "new@example.com"}],
+            }),
+            |user| values(&user["emails"]) == ["work@example.com"],
+        ),
+        // Without its value there is nothing left of it.
+        (
+            json!({"op": "remove", "path": "emails[type eq \"work\"].value"}),
+            |user| values(&user["emails"]) == ["home@example.com"],
         ),
         (
-            json!({"op": "remove", "path": "groups", "value": [{"value": "g1"}]}),
-            |user| user["groups"] == json!([]),
+            json!({"op": "replace", "path": "emails[type eq \"work\"].value", "value": null}),
+            |user| values(&user["emails"]) == ["home@example.com"],
+        ),
+        // Whoever sends all they know does not mean to change the groups.
+        (
+            json!({"op": "replace", "value": {"userName": "bob", "groups": [{"value": "g"}]}}),
+            |user| user["userName"] == "bob" && user["groups"] == json!([]),
         ),
         // What this server does not keep is no error.
         (
@@ -283,8 +300,15 @@ async fn a_patch_with_an_error_changes_nothing() {
             json!({"op": "replace", "path": "emails[type eq \"work\"", "value": "a"}),
             "invalidPath",
         ),
+        // The groups of a user are the business of the group (RFC 7643 section
+        // 4.1.2).
         (
-            json!({"op": "remove", "path": "emails[type eq \"work\"].value"}),
+            json!({"op": "add", "path": "groups", "value": [{"value": "g"}]}),
+            "mutability",
+        ),
+        (json!({"op": "remove", "path": "Groups"}), "mutability"),
+        (
+            json!({"op": "replace", "path": "groups[value eq \"g\"].display", "value": "x"}),
             "mutability",
         ),
     ] {
