@@ -7,9 +7,10 @@
 //! of an object, an element of a list that has keys, or a value of a list that
 //! is a set. What is atomic is one field, whatever is in it.
 
+use super::names::{self, shortened};
 use super::schema::{ListType, Node, Type};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// One step of a path, in the form of `managedFields`: `f:spec`,
 /// `k:{"name":"main"}` or `v:"example.com/finalizer"`.
@@ -56,12 +57,19 @@ impl Set {
 
     pub fn union(&self, other: &Self) -> Self {
         let mut out = self.clone();
-        out.members.extend(other.members.iter().cloned());
-        for (element, set) in &other.children {
-            let child = out.children.entry(element.clone()).or_default();
-            *child = child.union(set);
-        }
+        out.extend(other);
         out
+    }
+
+    /// Adds everything in `other`.
+    pub fn extend(&mut self, other: &Self) {
+        self.members.extend(other.members.iter().cloned());
+        for (element, set) in &other.children {
+            self.children
+                .entry(element.clone())
+                .or_default()
+                .extend(set);
+        }
     }
 
     pub fn intersection(&self, other: &Self) -> Self {
@@ -150,14 +158,26 @@ impl Set {
         out
     }
 
-    /// The paths in the set as Kubernetes shows them in a message.
+    /// The paths in the set as Kubernetes shows them in a message, or the first
+    /// ones if there are many.
     pub fn paths(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.members.iter().map(|e| show(e)).collect();
-        for (element, set) in &self.children {
-            let first = show(element);
-            out.extend(set.paths().into_iter().map(|rest| format!("{first}{rest}")));
-        }
+        let mut out = Vec::new();
+        self.add_paths("", &mut out);
         out
+    }
+
+    fn add_paths(&self, before: &str, out: &mut Vec<String>) {
+        for element in self.members.iter().take(names::MOST) {
+            names::add(out, || format!("{before}{}", show(element)));
+        }
+        for (element, set) in &self.children {
+            if out.len() >= names::MOST {
+                return;
+            }
+            if !set.is_empty() {
+                set.add_paths(&shortened(format!("{before}{}", show(element))), out);
+            }
+        }
     }
 
     /// The JSON of `fieldsV1`.
@@ -318,24 +338,35 @@ fn items(value: Option<&Value>) -> &[Value] {
 }
 
 /// Checks a configuration that is to be applied: every field has to be known
-/// and of the right type, and no element of a list may be there twice.
-pub fn check(value: &Value, node: &Node, path: &str, errors: &mut Vec<String>) {
+/// and of the right type, and no element of a list may be there twice. The
+/// errors are the ones for a message.
+pub fn check(value: &Value, node: &Node, errors: &mut Vec<String>) {
+    check_at(value, node, &mut Vec::new(), errors);
+}
+
+fn check_at(value: &Value, node: &Node, path: &mut Vec<Element>, errors: &mut Vec<String>) {
+    let at = |path: &[Element]| -> String { path.iter().map(|element| show(element)).collect() };
     let mut wrong = |expected: &str| {
-        let got = match value {
-            Value::String(text) => format!("&value.valueUnstructured{{Value:{text:?}}}"),
-            other => format!("&value.valueUnstructured{{Value:{other}}}"),
-        };
-        errors.push(format!("{path}: expected {expected}, got {got}"));
+        names::add(errors, || {
+            let got = match value {
+                Value::String(text) => format!("&value.valueUnstructured{{Value:{text:?}}}"),
+                other => format!("&value.valueUnstructured{{Value:{other}}}"),
+            };
+            format!("{}: expected {expected}, got {got}", at(path))
+        });
     };
     match (node.kind, value) {
         (_, Value::Null) | (Type::Any, _) => {}
         (Type::Object | Type::Map, Value::Object(fields)) => {
             for (name, value) in fields {
-                let path = format!("{path}.{name}");
+                path.push(field(name));
                 match node.child(name) {
-                    Some(node) => check(value, node, &path, errors),
-                    None => errors.push(format!("{path}: field not declared in schema")),
+                    Some(node) => check_at(value, node, path, errors),
+                    None => names::add(errors, || {
+                        format!("{}: field not declared in schema", at(path))
+                    }),
                 }
+                path.pop();
             }
         }
         (Type::List, Value::Array(items)) => {
@@ -347,17 +378,21 @@ pub fn check(value: &Value, node: &Node, path: &str, errors: &mut Vec<String>) {
                     match element_of(node, item) {
                         Ok(element) => element,
                         Err(why) => {
-                            errors.push(format!("{path}: element {index}: {why}"));
+                            names::add(errors, || format!("{}: element {index}: {why}", at(path)));
                             return;
                         }
                     }
                 };
-                let shown = show(&element);
-                if !seen.insert(element) {
-                    errors.push(format!("{path}: duplicate entries for key {shown}"));
+                if !seen.insert(element.clone()) {
+                    names::add(errors, || {
+                        let shown = show(&element);
+                        format!("{}: duplicate entries for key {shown}", at(path))
+                    });
                 }
                 if let Some(elem) = &node.elem {
-                    check(item, elem, &format!("{path}{shown}"), errors);
+                    path.push(element);
+                    check_at(item, elem, path, errors);
+                    path.pop();
                 }
             }
         }
@@ -406,10 +441,14 @@ fn collect(value: &Value, node: &Node, path: &mut Vec<Element>, set: &mut Set) {
                 .iter()
                 .filter_map(|item| Some((element_of(node, item).ok()?, item)))
                 .collect();
+            let mut times: HashMap<&Element, usize> = HashMap::new();
+            for (element, _) in &found {
+                *times.entry(element).or_default() += 1;
+            }
             for (element, item) in &found {
                 path.push(element.clone());
                 // An element that is there twice is one field.
-                if found.iter().filter(|(other, _)| other == element).count() == 1 {
+                if times.get(element) == Some(&1) {
                     collect(item, elem, path, set);
                 }
                 set.insert(path);
@@ -579,17 +618,21 @@ fn merged_items(live: &[Value], applied: &[Value], node: &Node, elem: &Node) -> 
         named
     };
     let (left, right) = (named(live), named(applied));
-    // The one element with this name; one that is there twice is not merged.
-    fn single<'a>(list: &'a [(Element, Value)], name: &str) -> Option<&'a Value> {
-        let mut found = list.iter().filter(|(element, _)| element == name);
-        match (found.next(), found.next()) {
-            (Some((_, value)), None) => Some(value),
-            _ => None,
-        }
+    // The elements by their names; one that is there twice is not merged.
+    let mut ours: HashMap<&str, Option<&Value>> = HashMap::new();
+    for (element, value) in &left {
+        let there = ours.entry(element);
+        there
+            .and_modify(|value| *value = None)
+            .or_insert(Some(value));
     }
-    let has = |list: &[(Element, Value)], name: &str| list.iter().any(|(e, _)| e == name);
+    let theirs: HashSet<&str> = right.iter().map(|(element, _)| element.as_str()).collect();
+    let single = |name: &str| ours.get(name).copied().flatten();
 
-    let mut shared = right.iter().map(|(e, _)| e).filter(|e| has(&left, e));
+    let mut shared = right
+        .iter()
+        .map(|(e, _)| e)
+        .filter(|e| ours.contains_key(e.as_str()));
     let mut next_shared = shared.next();
     let mut done: BTreeSet<&Element> = BTreeSet::new();
     let mut out = Vec::new();
@@ -599,20 +642,20 @@ fn merged_items(live: &[Value], applied: &[Value], node: &Node, elem: &Node) -> 
             let name = &left[l].0;
             if *name == right[r].0 {
                 done.insert(name);
-                out.extend(merged(single(&left, name), Some(&right[r].1), elem));
+                out.extend(merged(single(name), Some(&right[r].1), elem));
                 l += 1;
                 r += 1;
                 next_shared = shared.next();
                 continue;
             }
-            if has(&right, name) && next_shared.is_some_and(|next| next != name) {
+            if theirs.contains(name.as_str()) && next_shared.is_some_and(|next| next != name) {
                 l += 1;
                 continue;
             }
         }
         if l < left.len() {
             let name = &left[l].0;
-            if !has(&right, name) {
+            if !theirs.contains(name.as_str()) {
                 out.push(left[l].1.clone());
                 l += 1;
                 continue;
@@ -623,7 +666,7 @@ fn merged_items(live: &[Value], applied: &[Value], node: &Node, elem: &Node) -> 
         if r < right.len() {
             let name = &right[r].0;
             done.insert(name);
-            out.extend(merged(single(&left, name), Some(&right[r].1), elem));
+            out.extend(merged(single(name), Some(&right[r].1), elem));
             r += 1;
             if next_shared == Some(name) {
                 next_shared = shared.next();
