@@ -18,7 +18,7 @@ use cave_kubelet::node::measure::{Disk, Memory};
 use cave_kubelet::node::nodeobject::{conditions, Health};
 use cave_kubelet::node::pods::Parts;
 use cave_kubelet::node::run::run_with;
-use cave_kubelet::node::server::ServerConfig;
+use cave_kubelet::node::server::{Listen, ServerConfig};
 use fake::{Fake, FakeImages, FakeNetwork};
 use serde_json::{json, Value};
 use small::Small;
@@ -136,7 +136,7 @@ async fn a_kubelet_takes_its_pods_and_no_others() {
 
 /// A kubelet with an engine of the test.
 struct Kubelet {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     engine: Arc<Fake>,
     address: std::net::SocketAddr,
     stop: CancellationToken,
@@ -145,19 +145,34 @@ struct Kubelet {
 
 impl Kubelet {
     fn start(small: &Small) -> Self {
+        Self::start_with(small, None)
+    }
+
+    fn start_with(small: &Small, shown: Option<Arc<cave_kubelet::agent::KubeletState>>) -> Self {
+        Self::start_at(small, shown, "192.0.2.10", |address| Listen::At(address))
+    }
+
+    /// The same on a node with the address `node`.
+    fn start_at(
+        small: &Small,
+        shown: Option<Arc<cave_kubelet::agent::KubeletState>>,
+        node: &str,
+        listen: impl Fn(std::net::SocketAddr) -> Listen,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let engine = Fake::new(Clock::of_computer());
         let mut config = NodeConfig::new("n1", dir.path());
-        config.host_ips = vec!["192.0.2.10".parse().unwrap()];
+        config.host_ips = vec![node.parse().unwrap()];
         config.capacity = [("cpu", 4000), ("memory", 8 << 30), ("pods", 110)]
             .map(|(name, amount)| (name.to_string(), amount))
             .into();
         config.node_status_period = Duration::from_millis(100);
+        config.shown = shown;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         drop(listener);
         config.server = Some(ServerConfig {
-            address,
+            listen: listen(address),
             certificate: None,
             client_ca: None,
         });
@@ -171,7 +186,7 @@ impl Kubelet {
         };
         let stop = CancellationToken::new();
         Self {
-            _dir: dir,
+            dir,
             engine,
             address,
             task: tokio::spawn(run_with(small.client(), parts, stop.clone())),
@@ -262,6 +277,37 @@ async fn the_port_leaves_room_for_the_pods() {
         assert!(end.await.expect("it is still open").is_err());
     }
     kubelet.end().await;
+}
+
+/// The port is open where the others of the cluster look for it, and nowhere
+/// else.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_port_is_open_at_the_address_of_the_node_alone() {
+    let small = Small::start().await;
+    let node = "127.0.0.2";
+    let kubelet = Kubelet::start_at(&small, None, node, |address| Listen::AtNode(address.port()));
+    let port = kubelet.address.port();
+    let connects = |ip: &str| std::net::TcpStream::connect((ip, port)).is_ok();
+    until("the port is open", || connects(node)).await;
+    assert!(!connects("127.0.0.1"));
+    until("the node says which", || {
+        let node = small.get(NODE).unwrap_or_default();
+        node["status"]["daemonEndpoints"]["kubeletEndpoint"]["Port"] == port
+    })
+    .await;
+    kubelet.end().await;
+}
+
+/// A port that somebody else has is an error, as it is for a given address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_port_of_the_node_that_is_taken_ends_the_kubelet() {
+    let small = Small::start().await;
+    let taken = std::net::TcpListener::bind("127.0.0.2:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let kubelet = Kubelet::start_at(&small, None, "127.0.0.2", |_| Listen::AtNode(port));
+    let ended = tokio::time::timeout(Duration::from_secs(10), kubelet.task).await;
+    let why = ended.expect("it goes on").unwrap().unwrap_err();
+    assert!(why.contains(&format!("127.0.0.2:{port}")), "{why}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -417,3 +463,90 @@ async fn an_event_that_repeats_is_not_written_every_time() {
 }
 
 const EVENTS: &str = "/api/v1/namespaces/shop/events";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_program_shows_of_its_kubelet_is_what_there_is() {
+    use axum::body::Body;
+    use tower::ServiceExt;
+    let shown = cave_kubelet::new_state();
+    let get = |path: &'static str| {
+        let app = cave_kubelet::router(shown.clone());
+        async move {
+            let request = axum::http::Request::get(path).body(Body::empty()).unwrap();
+            let answer = app.oneshot(request).await.unwrap();
+            let body = axum::body::to_bytes(answer.into_body(), 1 << 20).await;
+            serde_json::from_slice::<Value>(&body.unwrap()).unwrap()
+        }
+    };
+    let small = Small::start().await;
+    small.put(POD, pod("n1"));
+    let kubelet = Kubelet::start_with(&small, Some(shown.clone()));
+    let runs = || small.get(POD).unwrap()["status"]["phase"] == "Running";
+    until("the pod runs", runs).await;
+    let is_ready = || {
+        small
+            .get(NODE)
+            .is_some_and(|node| !node["status"].is_null())
+    };
+    until("the node has said something", is_ready).await;
+    let pods = get("/api/kubelet/pods").await;
+    let [web] = &pods.as_array().unwrap()[..] else {
+        panic!("{pods}")
+    };
+    assert_eq!(
+        (&web["name"], &web["namespace"]),
+        (&json!("web"), &json!("shop"))
+    );
+    assert_eq!(
+        (&web["status"], &web["node_name"]),
+        (&json!("Running"), &json!("n1"))
+    );
+    assert_eq!(web["uid"], small.get(POD).unwrap()["metadata"]["uid"]);
+    let container = &web["containers"][0];
+    assert_eq!(
+        (&container["name"], &container["ready"]),
+        (&json!("a"), &json!(true))
+    );
+    assert!(container["state"]["Running"]["started_at"].is_string());
+    let node = get("/api/kubelet/status").await;
+    assert_eq!(
+        (&node["ready"], &node["node_name"]),
+        (&json!(true), &json!("n1"))
+    );
+    assert_eq!(
+        (&node["pod_count"], &node["pod_capacity"]),
+        (&json!(1), &json!(110))
+    );
+    // Without it there is nothing again.
+    kubelet.end().await;
+    assert_eq!(get("/api/kubelet/pods").await, json!([]));
+    assert_eq!(get("/api/kubelet/status").await["ready"], false);
+}
+
+/// A node can begin before it has an address. A certificate without one is not
+/// for its later life.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_without_an_address_is_not_kept() {
+    let small = Small::start().await;
+    let kubelet = Kubelet::start(&small);
+    let port = kubelet.address;
+    until("the port is open", || {
+        std::net::TcpStream::connect(port).is_ok()
+    })
+    .await;
+    let dir = kubelet.dir.path().to_path_buf();
+    // This one had an address.
+    assert!(dir.join("pki/kubelet.crt").exists());
+    kubelet.end().await;
+    let folder = tempfile::tempdir().unwrap();
+    let config = NodeConfig::new("n1", folder.path());
+    let make = |ips: &[&str]| {
+        let ips = ips.iter().map(|ip| ip.parse().unwrap()).collect();
+        cave_kubelet::node::server::own_certificate(&config, ips).unwrap()
+    };
+    let read = |files: &(std::path::PathBuf, std::path::PathBuf)| std::fs::read(&files.0).unwrap();
+    let without = read(&make(&[]));
+    let first = read(&make(&["192.0.2.10"]));
+    assert_ne!(without, first);
+    assert_eq!(read(&make(&["192.0.2.10"])), first);
+}
