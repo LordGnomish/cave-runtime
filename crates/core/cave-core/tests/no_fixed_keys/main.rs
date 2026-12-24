@@ -39,11 +39,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "stands for the token that the command is called with",
     ),
     (
-        "cave-runbook/src/executor.rs",
-        r#"`secret` is "all""#,
-        "the name of a secret in a runbook, and `all` is every one",
-    ),
-    (
         "cave-upstream/src/bin/cave-upstream-watchd.rs",
         r#"`github_token` is "<redacted>""#,
         "what is printed instead of the token",
