@@ -14,7 +14,7 @@ use super::policy::{
 };
 use super::rules;
 use super::tools::Tools;
-use super::types::{check_id, Attachment, AttachmentState, Pod, PortProtocol, Provider};
+use super::types::{check_id, Attachment, AttachmentState, Pod, Provider};
 use ipnet::IpNet;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
@@ -603,7 +603,7 @@ impl Inner {
         }
         self.bridge.unwire(&self.tools, &entry.attachment)?;
         self.bridge
-            .forget_flows_to_pod(&self.tools, &entry.attachment)
+            .forget_flows_of_pod(&self.tools, &entry.attachment)
     }
 
     /// A pod that cannot go does not keep the others; the first error is the
@@ -994,14 +994,10 @@ impl Inner {
             Ok(chains) => warnings.extend(chains),
             Err(e) => warnings.push(format!("the firewall could not be looked at: {e}")),
         }
-        let has_udp_port = |a: &Attachment| {
-            let mut ports = a.pod.ports.iter();
-            ports.any(|p| p.protocol == PortProtocol::Udp)
-        };
-        if !self.tools.has_conntrack() && self.on_bridge().iter().any(has_udp_port) {
+        if !self.tools.has_conntrack() && !self.on_bridge().is_empty() {
             warnings.push(
-                "the program conntrack is not installed: a client that goes on sending datagrams to \
-                 a mapped port is not led to a pod that takes the place of another"
+                "the program conntrack is not installed: flows of a pod that goes are not forgotten, \
+                 and mapped ports for datagrams and policies need that"
                     .into(),
             );
         }

@@ -49,6 +49,10 @@ fn comparable(object: Value) -> Value {
             port["nodePort"] = Value::Null;
         }
     }
+    // One second can end between the two.
+    if object["kind"] == "PersistentVolume" {
+        object["status"]["lastPhaseTransitionTime"] = Value::Null;
+    }
     // Protobuf has no difference between an empty list and none.
     if object["rules"] == json!([]) {
         object["rules"] = Value::Null;

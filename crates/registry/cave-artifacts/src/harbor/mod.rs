@@ -34,6 +34,11 @@ use cave_db::CavePool;
 use std::sync::Arc;
 use storage::RegistryStorage;
 
+/// Who writes to the registry. A server that has asked who it is puts it in the
+/// extensions of the request. Without it all writers are one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Writer(pub String);
+
 /// Module state shared across all handlers.
 pub struct RegistryState {
     pub pool: Arc<CavePool>,

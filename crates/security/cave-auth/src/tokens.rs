@@ -823,6 +823,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_change_that_has_waited_too_long_is_in_the_log() {
+        let (lines, _guard) = crate::log_lines::Lines::here();
+        let store = TokenStore::new(b"");
+        let _turn = store.turn.lock().await;
+        let refused = store.create_service_token("s", vec![], 1).await;
+        assert!(matches!(refused, Err(TokensError::Stopped(_))));
+        assert_eq!(lines.with("others wait before it"), 1);
+    }
+
+    #[tokio::test]
     async fn what_was_written_is_not_read_again() {
         let folder = tempfile::TempDir::new().expect("a folder");
         let store = TokenStore::in_folder(folder.path()).expect("a store");

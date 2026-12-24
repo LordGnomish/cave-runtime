@@ -25,12 +25,9 @@ This crate is currently in a pre-open-source-launch phase, with feature parity t
 
 ## Public API
 
-- `AuthContext`: The primary struct holding tenant, user, and session state for request processing.
-- `authenticate()`: Top-level function to validate credentials and issue tokens or sessions.
-- `authorize()`: Function to check if a specific action is permitted under current RBAC/ABAC rules.
-- `ScimClient`: Struct for interacting with external SCIM 2.0 compliant directories.
-- `TokenManager`: Struct handling the lifecycle of access and refresh tokens.
-- `TenantResolver`: Utility for identifying and isolating tenant contexts from incoming requests.
+Other crates use the names in the list of
+[ADR-RUNTIME-AUTH-INTERFACE-001](../../../docs/adr/ADR-RUNTIME-AUTH-INTERFACE-001.md)
+and no others.
 
 ## Tests
 
@@ -42,6 +39,6 @@ Apache-2.0
 
 ## See also
 
-- [../cave-runtime](../cave-runtime)
-- [../cave-network](../cave-network)
-- [../cave-storage](../cave-storage)
+- [cave-runtime](../../ops/cave-runtime)
+- [cave-net](../../networking/cave-net)
+- [cave-store](../../data/cave-store)

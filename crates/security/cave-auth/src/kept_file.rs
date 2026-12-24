@@ -14,7 +14,7 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
@@ -22,6 +22,7 @@ use nix::fcntl::{Flock, FlockArg};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::checks::OnceAMinute;
 use crate::private_file;
 
 /// How long a change waits for the lock.
@@ -43,10 +44,11 @@ pub enum KeptError {
     NotSynced { file: PathBuf, reason: io::Error },
 }
 
-/// Which file it is that has the name at the moment. A new one has another
-/// number or another time.
+/// Which file it is that has the name at the moment, and who may read it. A new
+/// one has another number or another time. The times alone can be the same for
+/// two changes that come soon after each other.
 #[derive(PartialEq)]
-struct Mark([i64; 7]);
+struct Mark([i64; 9]);
 
 impl Mark {
     fn of(about: &Metadata) -> Self {
@@ -58,6 +60,8 @@ impl Mark {
             about.mtime_nsec(),
             about.ctime(),
             about.ctime_nsec(),
+            i64::from(about.mode()),
+            i64::from(about.uid()),
         ])
     }
 }
@@ -66,13 +70,11 @@ impl Mark {
 enum NotRead {
     /// It has to become another file first.
     Refused(String),
-    /// The disk did not answer, or the process has no more files to open. The
-    /// next question can have an answer.
+    /// The disk did not answer, the process has no more files to open, or
+    /// something outside of the file is in the way. The next question can have
+    /// an answer.
     Failed(io::Error),
 }
-
-/// How long a reason that can go by itself is not written to the log again.
-const SAID_AGAIN_AFTER: Duration = Duration::from_secs(60);
 
 /// What a file has, or why it is refused.
 type Found<T> = Result<Arc<T>, String>;
@@ -84,7 +86,7 @@ pub(crate) struct KeptFile<T> {
     lock: PathBuf,
     seen: RwLock<Option<(Mark, Found<T>)>>,
     /// When a failure of the disk was last in the log.
-    said: Mutex<Option<Instant>>,
+    said: OnceAMinute,
     #[cfg(test)]
     lines: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -108,7 +110,7 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> KeptFile<T> {
             file: folder.join(format!("{name}.json")),
             lock: folder.join(format!("{name}.lock")),
             seen: RwLock::new(None),
-            said: Mutex::new(None),
+            said: OnceAMinute::default(),
             #[cfg(test)]
             lines: Default::default(),
             #[cfg(test)]
@@ -219,9 +221,7 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> KeptFile<T> {
     /// The error when the disk does not answer. It is in the log once a minute.
     fn failed(&self, reason: &io::Error) -> KeptError {
         let error = self.refused(reason.to_string());
-        let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
-        if said.is_none_or(|said| said.elapsed() >= SAID_AGAIN_AFTER) {
-            *said = Some(Instant::now());
+        if self.said.is_time() {
             self.say(&error);
         }
         error
@@ -249,12 +249,8 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> KeptFile<T> {
             .alone(LONGEST_WAIT)
             .map_err(|e| self.not_kept(e))
             .and_then(|_alone| self.change_alone(work));
-        match &changed {
-            Err(error @ KeptError::NotSynced { .. }) => {
-                tracing::error!(%error, "a change was kept, and is maybe not on the disk");
-            }
-            Err(error) => tracing::error!(%error, "a change was not kept"),
-            Ok(_) => {}
+        if let Err(error) = &changed {
+            write_to_log(error);
         }
         changed
     }
@@ -342,6 +338,15 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> KeptFile<T> {
     }
 }
 
+/// Says whether a change that has an error counts.
+fn write_to_log(error: &KeptError) {
+    if let KeptError::NotSynced { .. } = error {
+        tracing::error!(%error, "a change was kept, and is maybe not on the disk");
+    } else {
+        tracing::error!(%error, "a change was not kept");
+    }
+}
+
 /// The end of the name of a draft, as [`private_file::replace`] makes it.
 fn is_draft(end: &str) -> bool {
     end.len() == 32 && end.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -357,8 +362,8 @@ fn read<T: DeserializeOwned>(file: &Path) -> Result<(Mark, T), NotRead> {
         kept: T,
     }
     let unreadable = |e: io::Error| match e.kind() {
-        // The rights of a file are in its mark, and so is a text that is none.
-        ErrorKind::PermissionDenied | ErrorKind::InvalidData => NotRead::Refused(e.to_string()),
+        // What is in the file is no text.
+        ErrorKind::InvalidData => NotRead::Refused(e.to_string()),
         _ => NotRead::Failed(e),
     };
     let mut opened = File::open(file).map_err(unreadable)?;
@@ -379,4 +384,95 @@ fn read<T: DeserializeOwned>(file: &Path) -> Result<(Mark, T), NotRead> {
     }
     let Read { kept } = serde_json::from_str(&text).map_err(damaged)?;
     Ok((Mark::of(&about), kept))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::log_lines::Lines;
+
+    /// Somebody repairs what was outside of the file, and the file is the same.
+    /// Here one thread has the rights of another user, if root asks for it.
+    /// Whoever is not root takes the rights of the file away.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_that_could_not_be_opened_is_asked_for_again() {
+        use nix::unistd::{Uid, setfsuid};
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::TempDir::new_in("/tmp").expect("a folder");
+        let file = KeptFile::<Vec<u8>>::in_folder(folder.path(), "some").expect("a file");
+        file.change(|kept| (kept.push(7), true)).expect("changed");
+        // That user has to get there.
+        let mode = |path: &Path, mode| fs::set_permissions(path, PermissionsExt::from_mode(mode));
+        mode(folder.path(), 0o711).expect("open to others");
+        let file = KeptFile::<Vec<u8>> {
+            seen: RwLock::default(),
+            ..file
+        };
+        let reads = file.reads();
+        let before = setfsuid(Uid::from_raw(12345));
+        let now = setfsuid(Uid::from_raw(12345));
+        let is_other = now != before;
+        if !is_other {
+            mode(&file.file, 0o000).expect("closed");
+        }
+        let refused: Vec<_> = (0..20).map(|_| file.now().is_err()).collect();
+        setfsuid(before);
+        if !is_other {
+            mode(&file.file, 0o600).expect("open");
+        }
+        assert_eq!(refused, [true; 20]);
+        assert_eq!((file.reads() - reads, file.lines()), (20, 1));
+        assert_eq!(*file.now().expect("what is kept"), [7]);
+    }
+
+    #[test]
+    fn a_change_that_is_not_kept_is_in_the_log() {
+        let (lines, _guard) = Lines::here();
+        let folder = tempfile::TempDir::new().expect("a folder");
+        let file = KeptFile::<Vec<u8>>::in_folder(folder.path(), "some").expect("a file");
+        let lock = folder.path().join("some.lock");
+        let _ = fs::remove_file(&lock);
+        fs::create_dir(&lock).expect("a folder in its place");
+        file.change(|kept| (kept.push(7), true))
+            .expect_err("no lock");
+        assert_eq!(lines.with("a change was not kept"), 1);
+    }
+
+    #[test]
+    fn a_disk_that_does_not_answer_is_asked_again() {
+        let home = tempfile::TempDir::new().expect("a folder");
+        let [folder, away] = ["data", "away"].map(|name| home.path().join(name));
+        let file = KeptFile::<Vec<u8>>::in_folder(&folder, "some").expect("a file");
+        file.change(|kept| (kept.push(7), true)).expect("changed");
+        fs::rename(&folder, &away).expect("away");
+        fs::write(&folder, "").expect("a file in its place");
+        for _ in 0..20 {
+            file.now().expect_err("no answer");
+        }
+        assert_eq!(file.lines(), 1);
+        fs::remove_file(&folder).expect("removed");
+        fs::rename(&away, &folder).expect("back");
+        assert_eq!(*file.now().expect("what is kept"), [7]);
+    }
+
+    #[test]
+    fn the_log_says_whether_a_change_counts() {
+        let (lines, _guard) = Lines::here();
+        let file = PathBuf::from("some.json");
+        let reason = || io::Error::other("the reason");
+        write_to_log(&KeptError::NotKept {
+            file: file.clone(),
+            reason: reason(),
+        });
+        assert_eq!(lines.with("a change was not kept"), 1);
+        write_to_log(&KeptError::NotSynced {
+            file,
+            reason: reason(),
+        });
+        assert_eq!(lines.with("a change was not kept"), 1);
+        assert_eq!(lines.with("a change was kept"), 1);
+        assert_eq!(lines.with("the reason"), 2);
+    }
 }

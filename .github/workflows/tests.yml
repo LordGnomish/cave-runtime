@@ -141,5 +141,8 @@ jobs:
           set -o pipefail
           code=0
           scripts/test_report.py --none-left-out user.log root.log | tee -a "$GITHUB_STEP_SUMMARY" || code=1
-          scripts/test_report.py others.log | tee -a "$GITHUB_STEP_SUMMARY" || code=1
+          scripts/test_report.py \
+            --may-be-left-out a_kernel_without_ipv6_is_named \
+            --may-be-left-out without_the_rights_the_error_says_so \
+            others.log | tee -a "$GITHUB_STEP_SUMMARY" || code=1
           exit "$code"
