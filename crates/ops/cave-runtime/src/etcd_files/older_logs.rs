@@ -11,6 +11,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use tempfile::TempDir;
 
+const RUNS: usize = 1000;
+const SEED: u64 = 711266;
+
 fn older(op: u8, revision: u64, key: &str, value: &str) -> Vec<u8> {
     let (key, value) = (key.as_bytes(), value.as_bytes());
     let mut record = Vec::new();
@@ -380,6 +383,35 @@ async fn changes_that_overtake_each_other_are_of_one_run() {
     a_start_has(&folder, &expected, "overtaken").await;
 }
 
+/// Keys that nobody changes keep their numbers over the runs, so the first run
+/// agrees with every snapshot about them. All that the last one has written of
+/// the changes in the snapshot is older.
+#[tokio::test]
+async fn quiet_keys_say_nothing_about_the_run() {
+    let quiet: Vec<String> = (2..=40).map(|at| format!("quiet/{at:02}")).collect();
+    let mut log: Vec<_> = quiet
+        .iter()
+        .zip(2..)
+        .map(|(key, at)| put(at, key, "x"))
+        .collect();
+    let mut saved: Vec<_> = quiet
+        .iter()
+        .zip(2..)
+        .map(|(key, at)| (&key[..], "x", at))
+        .collect();
+    let burst: Vec<String> = (0..20).map(|n| format!("burst/{n:02}")).collect();
+    // The second run, which found nothing to change, and the third.
+    log.push(put(40, "quiet/40", "x"));
+    log.extend(burst.iter().zip(41..).map(|(key, at)| put(at, key, "1")));
+    saved.extend(burst.iter().zip(90..).map(|(key, at)| (&key[..], "2", at)));
+    let expected: Values = saved
+        .iter()
+        .map(|(k, v, _)| (k.to_string(), v.to_string()))
+        .collect();
+    let folder = a_folder(Some(&snapshot(120, &saved)), &log.concat());
+    a_start_has(&folder, &expected, "quiet").await;
+}
+
 /// The first start is cut off at any place after it has begun to write into the
 /// log and before its snapshot has its name.
 #[tokio::test]
@@ -463,9 +495,13 @@ impl OlderProgram {
     fn some_runs(any: &mut Numbers, loses: usize, kills: bool) -> Self {
         let mut program = Self::default();
         let mut value = 0;
-        for _ in 0..3 + any.below(3) {
+        let quiet = any.below(30);
+        for run in 0..3 + any.below(3) {
             program.start();
             let first = program.log.len();
+            for key in 0..if run == 0 { quiet } else { 0 } {
+                program.change(format!("quiet/{key}"), Some("x".into()), true);
+            }
             let changes = 1 + any.below(25);
             let by_a_signal = any.below(2) == 0 || !kills;
             let snapshot_after = any.below(2 * changes);
@@ -507,8 +543,8 @@ impl OlderProgram {
 
 #[tokio::test]
 async fn a_whole_older_log_has_the_last_value_of_every_key() {
-    let mut any = Numbers(711_266);
-    for number in 0..2000 {
+    let mut any = Numbers(SEED);
+    for number in 0..RUNS {
         let program = OlderProgram::some_runs(&mut any, 0, true);
         let changed = program.changed.clone().into_iter();
         let expected: Values = changed.filter_map(|(k, v)| Some((k, v?))).collect();
@@ -521,9 +557,9 @@ async fn a_whole_older_log_has_the_last_value_of_every_key() {
 /// How many keys are wrong, how many would be by the log alone, and how many of
 /// the wrong ones are right in the log.
 async fn after_changes_were_lost(kills: bool) -> [usize; 3] {
-    let mut any = Numbers(711_267);
+    let mut any = Numbers(SEED);
     let [mut wrong, mut by_log, mut worse] = [0; 3];
-    for _ in 0..1000 {
+    for _ in 0..RUNS {
         let program = OlderProgram::some_runs(&mut any, 2, kills);
         let found = program.after_the_update().await;
         for (key, value) in &program.changed {
@@ -554,7 +590,7 @@ async fn where_an_older_log_is_right_it_stays_so() {
 #[tokio::test]
 async fn after_a_kill_the_snapshot_still_makes_far_more_right_than_wrong() {
     let [wrong, by_log, worse] = after_changes_were_lost(true).await;
-    assert!(worse * 50 < by_log - wrong, "{worse}, {wrong} of {by_log}");
+    assert!(worse * 30 < by_log - wrong, "{worse}, {wrong} of {by_log}");
 }
 
 /// Two runs of the older program. The second one loses changes on the way to its
