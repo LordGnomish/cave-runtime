@@ -5115,6 +5115,8 @@ fn prefix_range_end(prefix: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod refused_tests;
 #[cfg(test)]
+mod routes_tests;
+#[cfg(test)]
 mod server_contract_tests;
 
 #[cfg(test)]
