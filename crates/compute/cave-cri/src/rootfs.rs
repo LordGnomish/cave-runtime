@@ -1074,11 +1074,11 @@ mod tests {
     impl Unpacked {
         /// The entries of lower layers that are deleted.
         fn whiteouts(&self) -> Vec<PathBuf> {
-            let of_one = |(folder, notes): (&Box<Path>, &Notes)| -> Vec<PathBuf> {
-                let names = notes.whiteouts.iter();
-                names.map(|name| folder.join(&**name)).collect()
-            };
-            self.folders.iter().flat_map(of_one).collect()
+            let mut found = Vec::new();
+            for (folder, notes) in &self.folders {
+                found.extend(notes.whiteouts.iter().map(|name| folder.join(&**name)));
+            }
+            found
         }
 
         /// The folders of which nothing is left in lower layers.
