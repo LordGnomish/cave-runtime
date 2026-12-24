@@ -68,6 +68,7 @@ notes   = "Cluster CRD spec, Barman backup integration, connection pooling, PVCR
 org     = "pgbouncer"
 repo    = "pgbouncer"
 version = "1.21.0"
+source_sha = "c120cde9cae348482bbf6bad3bd2cc4723229883"
 tag     = "pgbouncer_1_21_0"
 role    = "secondary-pooler"
 notes   = "Connection-pooler subset of the operator surface — pool stats, pool sizing, pool routing."

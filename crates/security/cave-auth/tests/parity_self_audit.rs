@@ -51,7 +51,7 @@ fn gate_2_source_sha_present_and_matches_version() {
     );
     assert_eq!(
         sha.as_deref(),
-        Some("v22.0.0"),
+        Some("b825ba97b489d715f7ca1984c19bd95afb355a38"),
         "source_sha must match the pinned upstream version (got {:?})",
         sha
     );

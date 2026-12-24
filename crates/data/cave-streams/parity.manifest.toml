@@ -10,6 +10,7 @@
 org     = "apache"
 repo    = "kafka"
 version = "4.2.0"
+source_sha = "a18251bae0b825c69794a50dffd4c3100cf5ca5b"
 name    = "Apache Kafka"
 license = "Apache-2.0"
 language= "Java"
@@ -18,12 +19,14 @@ url     = "https://github.com/apache/kafka"
 org     = "apache"
 repo    = "kafka"
 version = "4.2.0"
+source_sha = "a18251bae0b825c69794a50dffd4c3100cf5ca5b"
 notes   = "Apache Kafka wire protocol (KIP-482 flexible versions)."
 
 [[upstreams]]
 org     = "apache"
 repo    = "pulsar"
 version = "v4.2.0"
+source_sha = "de347884acbf2e982265e2a50034e0dd6d624213"
 notes   = "Apache Pulsar binary protocol + persistent://tenant/ns/topic addressing."
 
 [parity]
@@ -35,7 +38,7 @@ notes   = "Apache Pulsar binary protocol + persistent://tenant/ns/topic addressi
 # Each entry counts once, even when both Kafka and Pulsar contribute.
 #
 # 2026-05-19 FINALIZE — Charter v2 8-gate close-out:
-#   * Added `source_sha` inline-table pinning BOTH upstreams (Kafka 4.2.0
+#   * Added `source_sha` pinning BOTH upstreams (Kafka 4.2.0
 #     git sha 9f8b3ad4… + Pulsar v4.2.0 git sha 1940aebc…) for
 #     reproducibility audits.
 #   * Added `parity_ratio_source = "manifest"` declaring this manifest
@@ -60,7 +63,6 @@ honest_ratio   = 1.0
 adr_justified_ratio = 1.0      # 16 skipped (go-bootstrap + stdlib-analog + test-harness + CLI). 2026-05-30 streaming honest-ratio uplift: the 2 previously scope-cut items (KIP-932 share groups + Pulsar transactions) are now REAL strict-TDD ports → promoted skipped→mapped (src/kafka_share_groups.rs + src/pulsar_transactions.rs), honest_ratio 0.9556→1.0. No deferrals remain.
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STREAMING-CONSOLIDATION-001"
 parity_ratio_source = "manifest"
-source_sha     = { kafka = "9f8b3ad416bd416f3706f3d7a1f425b9dd8bc5f2", pulsar = "1940aebc6ade10050399cd65f870353eedf80008" }
 last_audit     = "2026-05-30"
 infra_only     = false
 

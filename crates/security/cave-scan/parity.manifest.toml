@@ -8,6 +8,7 @@
 org        = "SonarSource"
 repo       = "sonarqube"
 version    = "v10.4.1"
+tag        = "10.4.1.88267"
 name       = "SonarQube"
 license    = "LGPL-3.0"
 language   = "Java"
