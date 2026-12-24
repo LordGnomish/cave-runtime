@@ -18,6 +18,7 @@ use cave_cri::diff::apply_layer;
 use cave_cri::layers::LayerStore;
 use cave_cri::models::ImageConfig;
 use layer::{gzip, image_of, Layer};
+use nix::mount::{mount, umount2, MntFlags, MsFlags};
 use nix::sys::resource::{getrusage, UsageWho};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -34,13 +35,27 @@ const HEADER_BYTES: usize = 1024 * 1024;
 struct Scene {
     dir: tempfile::TempDir,
     store: LayerStore,
+    is_disk: bool,
 }
 
 impl Scene {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = LayerStore::new(dir.path().join("state"));
-        Self { dir, store }
+        Self {
+            dir,
+            store,
+            is_disk: false,
+        }
+    }
+
+    /// Everything is on a small disk (`options` are those of tmpfs).
+    fn on_a_disk(options: &str) -> Self {
+        let mut scene = Self::new();
+        let (kind, flags) = (Some("tmpfs"), MsFlags::empty());
+        mount(kind, scene.dir.path(), kind, flags, Some(options)).unwrap();
+        scene.is_disk = true;
+        scene
     }
 
     /// Unpack an image with these layers, base first. The result is the
@@ -53,7 +68,7 @@ impl Scene {
         }
     }
 
-    /// The names of what there is in the folder of the layers.
+    /// The names of what is in the folder of the layers.
     fn left(&self) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(self.dir.path().join("state/layers")) else {
             return vec![];
@@ -61,6 +76,14 @@ impl Scene {
         entries
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect()
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        if self.is_disk {
+            umount2(self.dir.path(), MntFlags::MNT_DETACH).unwrap();
+        }
     }
 }
 
@@ -354,4 +377,59 @@ fn a_name_that_is_no_path_costs_what_its_length_does() {
     let (short, long, applied) = (unpack(4_000), unpack(folders), apply(folders));
     assert!(long < short * 5, "{short:?} for 8 KiB, {long:?} for 1 MiB");
     assert!(applied < short * 5, "{applied:?} for `diff::apply_layer`");
+}
+
+/// What a hard link copies from a layer below is limited like the layer
+/// itself, to 64 GiB. It counts as the size of the file says, also if the
+/// file has nothing but holes: a copy would fill them.
+#[test]
+fn hard_links_copy_as_much_as_a_layer_may_have() {
+    if !needs::root("hard_links_copy_as_much_as_a_layer_may_have") {
+        return;
+    }
+    let most = 64 * 1024 * 1024 * 1024;
+    let scene = Scene::on_a_disk("size=16m");
+    let base = || {
+        let layer = Layer::new().file("small", b"x");
+        with_sparse_file(layer, "holes", most, &[(most, b"")])
+    };
+
+    let more = Layer::new()
+        .link_named("one", "small")
+        .link_named("two", "holes");
+    let why = scene.unpack(vec![base(), more]).unwrap_err();
+    assert!(
+        why.contains("\"two\"") && why.contains(&most.to_string()),
+        "{why}"
+    );
+
+    // This much is allowed, only that the disk has no room for it.
+    let all = Layer::new().link_named("two", "holes");
+    let why = scene.unpack(vec![base(), all]).unwrap_err();
+    assert!(why.contains("No space left on device"), "{why}");
+}
+
+/// A disk can be full of files while it has room for bytes. Nobody can look
+/// that up later: when a layer cannot be unpacked, all of it is removed.
+#[test]
+fn a_disk_that_takes_no_more_files_is_called_that() {
+    if !needs::root("a_disk_that_takes_no_more_files_is_called_that") {
+        return;
+    }
+    let scene = Scene::on_a_disk("nr_inodes=300");
+    for name in ["f", "folder/f", ".wh.f", "folder/.wh.f"] {
+        let layer = (0..400).fold(Layer::new(), |layer, i| {
+            layer.file(&format!("{name}{i}"), b"")
+        });
+        let why = scene.unpack(vec![layer]).unwrap_err();
+        assert!(why.contains("No space left on device"), "{name}: {why}");
+        assert!(why.contains("all 300 inodes"), "{name}: {why}");
+        assert_eq!(scene.left(), [""; 0], "{name}");
+    }
+
+    let scene = Scene::on_a_disk("size=1m");
+    let layer = Layer::new().file("large", &vec![0; 2 * 1024 * 1024]);
+    let why = scene.unpack(vec![layer]).unwrap_err();
+    assert!(why.contains("No space left on device"), "{why}");
+    assert!(!why.contains("inodes"), "{why}");
 }
