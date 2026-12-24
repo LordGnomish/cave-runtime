@@ -4,13 +4,14 @@
 //!
 //! These tests pin the *exact bytes* (or close-to-exact field shape)
 //! cave-net emits on its observable wire surfaces, and verify each
-//! against what upstream Cilium v1.19.3 would produce.
+//! against what upstream Cilium v1.20.6 would produce.
 //!
 //! Three kinds of wire surface are covered:
 //!
 //!   1. Prometheus text exposition — every metric name, type tag, and
-//!      label-format detail is byte-comparable to a golden string we
-//!      built from `pkg/metrics/metrics.go`.
+//!      label-format detail is byte-comparable. The names and types are
+//!      compared with those that `cilium/record.py` reads out of
+//!      `pkg/metrics/metrics.go`.
 //!   2. JSON CRD shape — `CiliumEnvoyConfig` resources serialise with
 //!      the upstream `@type` field key (not `type_url`) so an existing
 //!      Cilium-formatted CRD instance round-trips.
@@ -19,105 +20,56 @@
 //!      numeric ID Cilium does so cross-cluster identity exchange works.
 
 use cave_net::cilium::cec::{CecSpec, EnvoyResource};
+use cave_net::cilium::hubble::DropReason;
 use cave_net::cilium::metrics::{registry, render_exposition, Kind, MetricDef};
-use cave_net::cilium::reserved_ids::ReservedIdentity;
+use cave_net::cilium::reserved_ids::{full_table, ReservedIdentity};
 use cave_net::cilium::xds::type_url;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // ── 1. Prometheus exposition ────────────────────────────────────────────────
 
+/// The values in `cilium/values.txt`, which `cilium/record.py` reads out of the
+/// source of Cilium: the words after `what` in each of its lines.
+fn upstream(what: &str) -> BTreeSet<(String, String)> {
+    let lines = include_str!("cilium/values.txt").lines();
+    let found: BTreeSet<_> = lines
+        .filter_map(|l| l.strip_prefix(what)?.trim().split_once(' '))
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+    assert!(found.len() > 10, "{what}: {found:?}");
+    found
+}
+
 #[test]
 fn metric_full_names_byte_match_upstream() {
-    // Pulled from upstream pkg/metrics/metrics.go @ v1.19.3.
-    // Every single metric the agent registers must produce exactly this
-    // dotted name when concatenated.
-    let expected: &[&str] = &[
-        "cilium_k8s_workqueue_depth",
-        "cilium_k8s_workqueue_adds_total",
-        "cilium_k8s_workqueue_queue_duration_seconds",
-        "cilium_k8s_workqueue_work_duration_seconds",
-        "cilium_k8s_workqueue_unfinished_work_seconds",
-        "cilium_k8s_workqueue_longest_running_processor_seconds",
-        "cilium_k8s_workqueue_retries_total",
-        "cilium_agent_bootstrap_seconds",
-        "cilium_agent_api_process_time_seconds",
-        "cilium_agent_endpoint_regenerations_total",
-        "cilium_agent_endpoint_state",
-        "cilium_agent_endpoint_regeneration_time_stats_seconds",
-        "cilium_agent_policy",
-        "cilium_agent_policy_max_revision",
-        "cilium_agent_policy_change_total",
-        "cilium_agent_policy_endpoint_enforcement_status",
-        "cilium_agent_policy_implementation_delay",
-        "cilium_agent_policy_incremental_update_duration",
-        "cilium_agent_identity",
-        "cilium_agent_identity_label_sources",
-        "cilium_agent_event_ts",
-        "cilium_k8s_k8s_event_lag_seconds",
-        "cilium_agent_proxy_redirects",
-        "cilium_agent_policy_l7_total",
-        "cilium_agent_proxy_upstream_reply_seconds",
-        "cilium_agent_proxy_datapath_update_timeout_total",
-        "cilium_datapath_conntrack_gc_runs_total",
-        "cilium_datapath_conntrack_gc_key_fallbacks_total",
-        "cilium_datapath_conntrack_gc_entries",
-        "cilium_datapath_nat_gc_entries",
-        "cilium_datapath_conntrack_gc_duration_seconds",
-        "cilium_datapath_conntrack_gc_interval_seconds",
-        "cilium_datapath_conntrack_dump_resets_total",
-        "cilium_datapath_signals_handled_total",
-        "cilium_agent_services_events_total",
-        "cilium_agent_service_implementation_delay",
-        "cilium_agent_controllers_runs_total",
-        "cilium_agent_controllers_runs_duration_seconds",
-        "cilium_agent_subprocess_start_total",
-        "cilium_k8s_kubernetes_events_total",
-        "cilium_k8s_kubernetes_events_received_total",
-        "cilium_k8s_client_api_latency_time_seconds",
-        "cilium_k8s_client_rate_limiter_duration_seconds",
-        "cilium_k8s_client_api_calls_total",
-        "cilium_k8s_terminating_endpoints_events_total",
-        "cilium_agent_ipam_events_total",
-        "cilium_agent_ipam_capacity",
-        "cilium_kvstore_operations_duration_seconds",
-        "cilium_kvstore_events_queue_seconds",
-        "cilium_kvstore_quorum_errors_total",
-        "cilium_ipcache_errors_total",
-        "cilium_ipcache_events_total",
-        "cilium_fqdn_gc_deletions_total",
-        "cilium_fqdn_active_names",
-        "cilium_fqdn_active_ips",
-        "cilium_fqdn_alive_zombie_connections",
-        "cilium_agent_selectors",
-        "cilium_api_limiter_semaphore_rejected_total",
-        "cilium_api_limiter_wait_history_duration_seconds",
-        "cilium_api_limiter_wait_duration_seconds",
-        "cilium_api_limiter_processing_duration_seconds",
-        "cilium_api_limiter_requests_in_flight",
-        "cilium_api_limiter_rate_limit",
-        "cilium_api_limiter_adjustment_factor",
-        "cilium_api_limiter_processed_requests_total",
-        "cilium_api_limiter_endpoint_propagation_delay_seconds",
-        "cilium_bpf_syscall_duration_seconds",
-        "cilium_bpf_map_ops_total",
-        "cilium_bpf_map_capacity",
-        "cilium_agent_version",
-        "cilium_node_health_connectivity_status",
-        "cilium_node_health_connectivity_latency_seconds",
-        "cilium_errors_warnings_total",
-    ];
-    let names: Vec<String> = registry().iter().map(|m| m.full_name()).collect();
-    let names_str: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
-    assert_eq!(
-        names_str.len(),
-        expected.len(),
-        "metric count mismatch: rust={} upstream={}",
-        names_str.len(),
-        expected.len()
+    let ours: BTreeSet<_> = registry()
+        .iter()
+        .map(|m| (m.full_name(), m.kind.as_prom().to_string()))
+        .collect();
+    let theirs = upstream("metric");
+    let only_ours: Vec<_> = ours.difference(&theirs).collect();
+    let only_theirs: Vec<_> = theirs.difference(&ours).collect();
+    assert!(
+        only_ours.is_empty() && only_theirs.is_empty(),
+        "only here: {only_ours:#?}, only in Cilium: {only_theirs:#?}"
     );
-    for (got, want) in names_str.iter().zip(expected.iter()) {
-        assert_eq!(got, want, "metric name drift");
+}
+
+#[test]
+fn drop_reasons_have_the_codes_and_names_of_hubble() {
+    let theirs = upstream("drop");
+    for (code, name) in &theirs {
+        let code = code.parse().unwrap();
+        let reason = DropReason::from_code(code);
+        if code != 0 && !matches!(reason, DropReason::Unknown(_)) {
+            assert_eq!(reason.description(), name, "{code}");
+        }
     }
+    let known = theirs.iter().filter(|(code, _)| {
+        let reason = DropReason::from_code(code.parse().unwrap());
+        !matches!(reason, DropReason::None | DropReason::Unknown(_))
+    });
+    assert_eq!(known.count(), 6);
 }
 
 #[test]
@@ -220,11 +172,22 @@ fn reserved_identity_numeric_ids_byte_match_upstream() {
         (ReservedIdentity::Ingress, 8),
         (ReservedIdentity::WorldIPv4, 9),
         (ReservedIdentity::WorldIPv6, 10),
-        (ReservedIdentity::EncryptedOverlay, 11),
+        (ReservedIdentity::AggregateCluster, 11),
+        (ReservedIdentity::AggregateClusterMesh, 12),
+        (ReservedIdentity::AggregateWorld, 13),
+        (ReservedIdentity::AggregateRemoteNode, 14),
     ];
     for (r, expected) in pairs {
         assert_eq!(r.numeric(), *expected);
     }
+    let ours: BTreeSet<_> = full_table()
+        .iter()
+        .map(|(n, r)| {
+            let name = r.label().strip_prefix("reserved:").unwrap();
+            (n.to_string(), name.to_string())
+        })
+        .collect();
+    assert_eq!(ours, upstream("identity"));
 }
 
 #[test]

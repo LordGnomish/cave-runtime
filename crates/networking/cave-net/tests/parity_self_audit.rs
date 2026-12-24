@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! Charter v2 self-audit — cave-net's own `parity.manifest.toml` must
-//! carry an honest measured `fill_ratio` against cilium/cilium v1.19.3,
+//! carry an honest measured `fill_ratio` against cilium/cilium v1.20.6,
 //! a pinned `source_sha` for reproducibility, the 2026-05-19 FINALIZE
 //! audit date, and structurally consistent counts.
 //!
@@ -37,13 +37,13 @@ fn extract_after(text: &str, needle: &str) -> Option<String> {
 }
 
 #[test]
-fn upstream_version_is_pinned_v1_19_3() {
+fn upstream_version_is_pinned_v1_20_6() {
     let m = manifest_text();
     let v = extract_after(&m, "\nversion ").or_else(|| extract_after(&m, "\nversion="));
     assert_eq!(
         v.as_deref(),
-        Some("v1.19.3"),
-        "manifest [upstream] version must pin cilium v1.19.3 (was {:?})",
+        Some("v1.20.6"),
+        "manifest [upstream] version must pin cilium v1.20.6 (was {:?})",
         v
     );
 }
@@ -55,12 +55,12 @@ fn upstream_source_sha_is_present_and_matches_version() {
     assert!(
         sha.is_some() && !sha.as_deref().unwrap().is_empty(),
         "manifest [upstream] source_sha must be set for reproducibility \
-         (got {:?}). Charter v2 close-out: pin to the v1.19.3 tag tree-ish.",
+         (got {:?}). Charter v2 close-out: pin to the v1.20.6 tag tree-ish.",
         sha
     );
     assert_eq!(
         sha.as_deref(),
-        Some("v1.19.3"),
+        Some("v1.20.6"),
         "source_sha should match the pinned upstream version \
          (got {:?})",
         sha

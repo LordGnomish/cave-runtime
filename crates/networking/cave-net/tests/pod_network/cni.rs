@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! The CNI plugins of an operator, with small plugins that write down how they
 //! are called, and with the real ones where they are installed. The protocol
-//! is that of containernetworking/cni SPEC.md 1.1.0 (tag v1.3.0).
+//! is that of containernetworking/cni SPEC.md 1.1.0 (tag v1.3.1).
 
 use crate::node::{self, ask, node_tests, run, Family, Node};
 use crate::{ids, pod, pod_with_port, start};
