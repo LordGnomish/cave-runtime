@@ -568,6 +568,12 @@ mod tests {
         let one = |n| add(emails(n, n + 1));
         assert!(patch((0..LONGEST).map(one).collect()).is_ok());
         assert_eq!(refused(patch((0..=LONGEST).map(one).collect())), "tooMany");
+        let named = |_| json!({"op": "replace", "path": "userName", "value": "bob"});
+        assert!(patch((0..LONGEST).map(named).collect()).is_ok());
+        assert_eq!(
+            refused(patch((0..=LONGEST).map(named).collect())),
+            "tooMany"
+        );
         // All values of a request together, also the same ones again.
         let half = || add(emails(0, LONGEST / 2 + 1));
         assert_eq!(refused(patch(vec![half(), half()])), "tooMany");

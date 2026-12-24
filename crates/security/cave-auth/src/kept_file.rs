@@ -412,7 +412,8 @@ mod tests {
         };
         let reads = file.reads();
         let before = setfsuid(Uid::from_raw(12345));
-        let is_other = setfsuid(Uid::from_raw(12345)) == Uid::from_raw(12345);
+        let now = setfsuid(Uid::from_raw(12345));
+        let is_other = now != before;
         if !is_other {
             mode(&file.file, 0o000).expect("closed");
         }
