@@ -144,6 +144,8 @@ class World(unittest.TestCase):
                 world.asked.append(self.path)
                 if "/license" in self.path:
                     status, body = 200, json.dumps(world.licence).encode()
+                elif self.path == f"/repos/etcd-io/etcd/commits/{world.commit[:12]}":
+                    status, body = 200, json.dumps({"sha": world.commit}).encode()
                 elif self.path == f"/etcd-io/etcd/tar.gz/{world.commit}":
                     status, body = 200, world.archive()
                 else:
@@ -156,7 +158,7 @@ class World(unittest.TestCase):
                 pass
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         here = f"http://127.0.0.1:{server.server_port}"
@@ -164,6 +166,7 @@ class World(unittest.TestCase):
             "PATH": os.environ["PATH"],
             "GITHUB_API_URL": here,
             "UPSTREAM_ARCHIVES": here,
+            "UPSTREAM_WAITS": "0 0",
             "UPSTREAM_GIT": (self.top / "github").as_uri(),
         }
 
@@ -224,6 +227,11 @@ class World(unittest.TestCase):
         text = self.manifest.read_text().replace('version = "3.7"', 'version = "3.7"\ntag = "v3.7.5"')
         self.manifest.write_text(text)
         self.assertEqual(self.run_script("pins").returncode, 0)
+
+    def test_a_commit_without_a_tag_as_go_names_it(self):
+        for commit, code in ((self.commit[:12], 0), ("a1b2c3d4e5f6", 1)):
+            self.write(version=f"v0.0.0-20260218021500-{commit}")
+            self.assertEqual(self.run_script("pins").returncode, code)
 
     def test_a_repository_that_does_not_answer_is_not_good(self):
         self.write()
