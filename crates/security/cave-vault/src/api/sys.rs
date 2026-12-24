@@ -393,6 +393,7 @@ pub async fn write_policy(
         .or(body.rules)
         .ok_or_else(|| VaultError::InvalidRequest("policy required".into()))?;
     let policy = crate::core::Policy::parse(&name, &hcl)?;
+    policy.refuse_what_is_not_kept()?;
     let mut ps = state.policy_store.write().await;
     ps.put(policy);
     Ok(VaultResponse::new())

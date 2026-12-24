@@ -337,3 +337,23 @@ fn a_pod_reaches_itself() {
     assert!(compiled.lets_through(&packet(0, 0)));
     assert!(!compiled.lets_through(&packet(1, 0)));
 }
+
+/// Each exception is a line of its own.
+#[test]
+fn exceptions_are_compared_one_by_one() {
+    for direction in ["ingress", "egress"] {
+        let peers = if direction == "ingress" { "from" } else { "to" };
+        let state = one_policy(
+            json!({"podSelector": {}, "policyTypes": ["Ingress", "Egress"], direction: [{peers: [
+                {"ipBlock": {"cidr": "10.0.0.0/8", "except": ["10.1.0.0/16", "10.2.0.0/16"]}},
+            ]}]}),
+        );
+        let mut text = String::new();
+        let local: Vec<IpAddr> = vec!["10.0.0.10".parse().unwrap()];
+        Compiled::new(&state, &everywhere(&state)).write(&mut text, "cave0", &local);
+        assert!(!text.contains("!= {"), "{text}");
+        for except in ["10.1.0.0/16", "10.2.0.0/16"] {
+            assert!(text.contains(&format!("addr {except} return")), "{text}");
+        }
+    }
+}

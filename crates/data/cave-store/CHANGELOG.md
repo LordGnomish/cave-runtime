@@ -7,6 +7,13 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- An object in one request, and a part of one, has up to 64 MiB, and every other
+  body up to 2 MiB. For more the answer is 400 with `EntityTooLarge`. Longer
+  objects come in parts, as the clients of S3 send them by themselves.
+- `/s3/presign` answers with a URL at the host that was asked, below `/s3`, and
+  with `https` if a proxy in front sets `X-Forwarded-Proto` to it.
+- The files of a store in memory go with it.
+  `StoreState::in_memory_with_files_in` takes the folder for them.
 - The S3 side asks who may do what before every handler. A request is signed
   with AWS signature version 4, in the header or in the URL, has a URL that
   `/s3/presign` gave out, or was let in by the server in front. Everybody else

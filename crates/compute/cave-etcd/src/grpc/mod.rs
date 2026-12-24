@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! The gRPC services of etcd v3.6.10, for etcd's own clients.
+//! The gRPC services of etcd, for etcd's own clients.
 //!
 //! The handlers are those of `server/etcdserver/api/v3rpc` (Apache-2.0): what a
 //! request has to be like, who may ask, and what the answer says. Who may ask is

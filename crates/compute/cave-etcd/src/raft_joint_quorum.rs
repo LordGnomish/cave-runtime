@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Joint-consensus committed-index calculation.
 //!
-//! Mirrors etcd v3.6 `raft/quorum/joint.go` (`JointConfig.CommittedIndex`)
+//! Mirrors etcd `raft/quorum/joint.go` (`JointConfig.CommittedIndex`)
 //! and `raft/quorum/majority.go` (`MajorityConfig.CommittedIndex`).
 //!
 //! # Algorithm
@@ -28,8 +28,8 @@
 //!
 //! # References
 //!
-//! * <https://github.com/etcd-io/etcd/blob/v3.6.10/raft/quorum/joint.go>
-//! * <https://github.com/etcd-io/etcd/blob/v3.6.10/raft/quorum/majority.go>
+//! * <https://github.com/etcd-io/raft/blob/main/quorum/joint.go>
+//! * <https://github.com/etcd-io/raft/blob/main/quorum/majority.go>
 //! * Ongaro & Ousterhout §4.3 "Cluster membership changes"
 
 use std::collections::HashMap;

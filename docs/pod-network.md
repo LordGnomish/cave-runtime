@@ -18,9 +18,10 @@ model in memory and changes nothing on the node.
   `nftables`). With CNI plugins only `ip` is needed, and what the plugins need.
 - Tested with `nft` 1.0.9. An earlier form of the rules was loaded with 0.9.8,
   1.0.2, 1.0.6, 1.1.3 and 1.1.7 as well.
-- `conntrack` (package `conntrack`) is optional. Without it, a client that goes
-  on sending datagrams to a mapped UDP port is not led to a pod that takes the
-  place of another; `warnings` says so.
+- `conntrack` (package `conntrack`) makes the node forget the flows of a pod
+  that goes, and lead the clients of a mapped UDP port to the pod that has it
+  now. A node starts without the program, and `warnings` says so; install it
+  where there are policies or mapped UDP ports.
 - Root, or `CAP_NET_ADMIN` and `CAP_SYS_ADMIN`.
 - A range of addresses for the pods that no other network of the node uses. An
   overlap is refused at the start.
@@ -164,6 +165,9 @@ and the throughput of one connection was the same with and without policies
   pod ranges, so the nodes need not tell them to each other. It uses UDP port
   8474 (`tunnel_port`), which has to be open between the nodes and the same on
   all of them. Packets for it are taken from known nodes only.
+- The port of the tunnel is for the nodes. What a pod sends to that UDP port
+  goes to pods and nowhere else, also on a node without a tunnel. A service
+  outside the cluster on UDP 8474 needs another `tunnel_port`.
 - **The tunnel does not encrypt.** Who can read the network between the nodes
   can read what pods send each other. With routes it is the same.
 - A pod that sends more than fits through the tunnel is told so by its own node

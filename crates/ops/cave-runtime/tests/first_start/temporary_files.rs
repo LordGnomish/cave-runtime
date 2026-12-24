@@ -18,16 +18,20 @@ fn program_with(home: &Path, temporary: &Path) -> Command {
 }
 
 /// The folders of servers in `temporary`, each with the number of its layers.
+/// There is nothing else.
 fn folders(temporary: &Path) -> Vec<usize> {
-    let all = fs::read_dir(temporary).unwrap().map(Result::unwrap);
-    let servers = all.filter(|one| {
-        let name = one.file_name().into_string().unwrap();
-        assert!(!name.starts_with("cave-layer-"), "{name}");
-        name.starts_with("cave-runtime-")
-    });
-    let mut counts: Vec<_> = servers
-        .map(|folder| fs::read_dir(folder.path()).unwrap().count())
-        .collect();
+    let names = |folder: &Path| -> Vec<String> {
+        let all = fs::read_dir(folder).unwrap();
+        all.map(|one| one.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    let mut counts = Vec::new();
+    for server in names(temporary) {
+        assert!(server.starts_with("cave-runtime-"), "{server}");
+        let files = names(&temporary.join(server));
+        let layers = files.iter().filter(|file| file.starts_with("cave-layer-"));
+        counts.push(layers.count());
+    }
     counts.sort();
     counts
 }

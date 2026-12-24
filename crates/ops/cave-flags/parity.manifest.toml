@@ -30,14 +30,14 @@ source_root = "src"
 # partial subsystems have data-model coverage but no runtime flow yet, skipped
 # subsystems are handed off to a sibling crate by architectural decision, and
 # unmapped subsystems are honest gaps deferred to a later sprint.
-mapped_count          = 30
-partial_count         = 3
+mapped_count          = 26
+partial_count         = 5
 skipped_count         = 32
-unmapped_count        = 0
+unmapped_count        = 2
 total                 = 65
-fill_ratio            = 1.0      # (mapped + partial + skipped) / total = 65/65 — 2 P2/P3 deferrals formalised as out-of-launch-scope per ADR-RUNTIME-PARITY-100-PCT-001 §5
-honest_ratio          = 0.9538   # (mapped + skipped) / total           = 62/65
-adr_justified_ratio   = 1.0      # 32 skipped scope_cut to siblings (cave-portal/cave-auth/cave-noti/cave-metrics) = out-of-scope-subsystem; 3 partial = out-of-launch-scope.
+fill_ratio            = 0.9692   # (mapped + partial + skipped) / total = 63/65 — 2 P2/P3 deferrals formalised as out-of-launch-scope per ADR-RUNTIME-PARITY-100-PCT-001 §5
+honest_ratio          = 0.8923   # (mapped + skipped) / total           = 58/65
+adr_justified_ratio   = 0.9692   # 32 skipped scope_cut to siblings (cave-portal/cave-auth/cave-noti/cave-metrics) = out-of-scope-subsystem; 3 partial = out-of-launch-scope.
 adr_justification     = "ADR-RUNTIME-PARITY-100-PCT-001"
 parity_ratio_source   = "manifest"
 last_audit            = "2026-05-28"
@@ -186,16 +186,6 @@ local_path    = "/api/client/features/{name}"
 
 [[surfaces]]
 kind          = "http"
-upstream_path = "/api/client/metrics"
-local_path    = "/api/client/metrics"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/api/client/register"
-local_path    = "/api/client/register"
-
-[[surfaces]]
-kind          = "http"
 upstream_path = "/api/frontend"
 local_path    = "/api/frontend"
 
@@ -233,11 +223,6 @@ local_path    = "/api/admin/environments/{name}"
 kind          = "http"
 upstream_path = "/api/admin/strategies"
 local_path    = "/api/admin/strategies"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/api/admin/api-tokens"
-local_path    = "/api/admin/api-tokens/{secret}"
 
 [[surfaces]]
 kind          = "http"
@@ -298,11 +283,11 @@ notes    = "/api/client/features and /api/client/features/{name}"
 
 [[unmapped]]
 upstream = "src/lib/routes/client-api/metrics.ts"
-notes    = "the route answers 501: what clients count is not kept"
+notes    = "the route answers 404: what clients count is not kept"
 
 [[unmapped]]
 upstream = "src/lib/routes/client-api/register.ts"
-notes    = "the route answers 501: which clients there are is not kept"
+notes    = "the route answers 404: which clients there are is not kept"
 
 [[mapped]]
 upstream = "src/lib/routes/proxy-api"
@@ -339,10 +324,10 @@ upstream = "src/lib/routes/admin-api/projects.ts"
 local    = "src/routes.rs admin_list_projects/admin_get_project"
 notes    = "the default project is shown; making, changing and removing others answers 501"
 
-[[mapped]]
+[[partial]]
 upstream = "src/lib/services/api-token-service.ts"
 local    = "src/store.rs api_tokens schema + /api/admin/api-tokens"
-notes    = "DB schema + admin surface (token types: client/frontend/admin)"
+notes    = "the schema is there and the list is shown; making and removing a token answers 501"
 
 [[mapped]]
 upstream = "src/lib/services/context-service.ts"

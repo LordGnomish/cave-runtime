@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 pub const VERSION: &str = "v1.38.0";
-const ETCD: &str = "v3.7.3";
+const ETCD: &str = "v3.7.5";
 
 /// The programs, or why they cannot be had.
 pub fn programs() -> Result<PathBuf, String> {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! `snap.db` file format — the on-disk snapshot artefact etcd v3.6 emits
+//! `snap.db` file format — the on-disk snapshot artefact etcd emits
 //! and reads on `--initial-cluster-state existing` boot.
 //!
 //! Wire layout (network byte order):
@@ -25,8 +25,8 @@
 //! `<len:u32 BE | JSON>`. It is written only when there are any, so that a
 //! folder without them stays readable for a server that knows version 1.
 //!
-//! Mirrors etcd v3.6.10
-//!   `server/etcdserver/snap/db.go` (file layout),
+//! Mirrors etcd
+//!   `server/etcdserver/api/snap/db.go` (file layout),
 //!   `server/etcdserver/server.go#applySnapshot` (restore-from-snapshot
 //!   startup path).
 

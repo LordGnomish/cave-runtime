@@ -13,8 +13,8 @@
 use axum::{
     Router,
     body::Bytes,
-    extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    extract::{OriginalUri, Path, Query, State},
+    http::{HeaderMap, StatusCode, Uri, header, uri::Authority},
     response::{IntoResponse, Response},
     routing::{delete, get, head, post, put},
 };
@@ -923,8 +923,19 @@ struct PresignRequest {
 
 async fn generate_presigned_url(
     State(state): State<Arc<StoreState>>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
     axum::Json(req): axum::Json<PresignRequest>,
 ) -> Response {
+    let Some(base) = address_of_the_store(&uri, &headers) else {
+        let reason = "the request does not say which host it is for";
+        return s3_error(
+            StatusCode::BAD_REQUEST,
+            "InvalidRequest",
+            reason,
+            "/presign",
+        );
+    };
     let params = presigned::PresignedUrlParams {
         bucket: req.bucket,
         key: req.key,
@@ -941,16 +952,32 @@ async fn generate_presigned_url(
             "/presign",
         );
     }
-    let url = presigned::generate(
-        "http://localhost:9000",
-        &params,
-        state.s3_secret_key.as_bytes(),
-    );
+    let url = presigned::generate(&base, &params, state.s3_secret_key.as_bytes());
     axum::Json(serde_json::json!({
         "url": url.url,
         "expires_at": url.expires_at,
     }))
     .into_response()
+}
+
+/// Where the client has found the store: the host it has asked and the path
+/// before `/presign`, with `https` if a proxy in front says so.
+fn address_of_the_store(uri: &Uri, headers: &HeaderMap) -> Option<String> {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok());
+    let host = host.or_else(|| uri.authority().map(|host| host.as_str()))?;
+    let host: Authority = host.parse().ok()?;
+    if host.as_str().contains('@') {
+        return None;
+    }
+    let by_proxy = headers.get("x-forwarded-proto");
+    let scheme = match by_proxy.is_some_and(|scheme| scheme == "https") {
+        true => "https",
+        false => "http",
+    };
+    let prefix = uri.path().strip_suffix("/presign")?;
+    Some(format!("{scheme}://{host}{prefix}"))
 }
 
 // ── Router ────────────────────────────────────────────────────────────────────
@@ -974,6 +1001,8 @@ pub fn s3_router(state: Arc<StoreState>) -> Router {
         .route("/{bucket}/{*key}", head(head_object))
         .route("/{bucket}/{*key}", delete(delete_object))
         .route("/{bucket}/{*key}", post(post_object))
+        // `access::check` has a limit for each kind of request.
+        .layer(axum::extract::DefaultBodyLimit::disable())
         .route_layer(check)
         .with_state(state)
 }
