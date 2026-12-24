@@ -333,9 +333,10 @@ fn strangers(text: &mut String, settings: &RuleSettings<'_>) {
     text.push_str("	}\n");
 }
 
-/// The port of the tunnel is for the nodes. What a pod sends there goes to
-/// pods only, also on a node that has no tunnel itself. In the forward chain
-/// the address behind a service is known.
+/// The port of the tunnel is for the nodes. What a pod sends there, or a
+/// service leads there, goes to pods only, also on a node that has no tunnel
+/// itself. In these chains the address behind a service is known. A client
+/// that is no node may have the same port, and gets its answers.
 fn for_nodes(text: &mut String, settings: &RuleSettings<'_>) {
     text.push_str("	chain tunnel_port {\n");
     let own = settings.ranges.iter().map(|r| r.to_string());
@@ -344,16 +345,26 @@ fn for_nodes(text: &mut String, settings: &RuleSettings<'_>) {
         let family = family(!range.contains(':'));
         let _ = writeln!(text, "		{family} daddr {range} accept");
     }
+    for address in &settings.others.addresses {
+        let family = family(address.is_ipv4());
+        let _ = writeln!(text, "		{family} daddr {address} drop");
+    }
+    let (bridge, port) = (settings.bridge, settings.tunnel_port);
     let _ = write!(
         text,
-        "		drop
+        "		ct direction reply accept
+		drop
 	}}
 	chain for_nodes {{
 		type filter hook forward priority -1; policy accept;
-		iifname \"{}\" udp dport {} jump tunnel_port
+		iifname \"{bridge}\" udp dport {port} jump tunnel_port
+		ct status dnat udp dport {port} jump tunnel_port
 	}}
-",
-        settings.bridge, settings.tunnel_port
+	chain for_this_node {{
+		type filter hook input priority -1; policy accept;
+		ct status dnat udp dport {port} drop
+	}}
+"
     );
 }
 
