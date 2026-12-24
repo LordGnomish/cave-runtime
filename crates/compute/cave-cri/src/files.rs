@@ -20,8 +20,8 @@ pub(crate) use on_linux::{open_ordinary, open_ordinary_below, Folder};
 mod on_linux {
     use super::*;
     use rustix::fs::{
-        fsetxattr, futimens, makedev, mknodat, openat2, statat, AtFlags, Mode, OFlags,
-        ResolveFlags, Timespec, Timestamps, XattrFlags, CWD,
+        fsetxattr, fsync, futimens, makedev, mknodat, openat2, statat, syncfs, AtFlags, Mode,
+        OFlags, ResolveFlags, Timespec, Timestamps, XattrFlags, CWD,
     };
     use std::os::fd::{AsRawFd, OwnedFd};
 
@@ -142,6 +142,19 @@ mod on_linux {
             };
             Ok(futimens(&self.0, &times)?)
         }
+
+        /// Wait until everything is written that is only in memory yet of
+        /// the disk this folder is on, whoever has changed it. That is one
+        /// call and not one for each file. It is an error if something could
+        /// not be written since this folder was opened (from Linux 5.8 on).
+        pub(crate) fn flush_disk(&self) -> io::Result<()> {
+            Ok(syncfs(&self.0)?)
+        }
+
+        /// Wait until the names in this folder are written to the disk.
+        pub(crate) fn flush_names(&self) -> io::Result<()> {
+            Ok(fsync(&self.0)?)
+        }
     }
 }
 
@@ -190,6 +203,14 @@ impl Folder {
     }
 
     pub(crate) fn set_time(&self, _seconds: u64) -> io::Result<()> {
+        match *self {}
+    }
+
+    pub(crate) fn flush_disk(&self) -> io::Result<()> {
+        match *self {}
+    }
+
+    pub(crate) fn flush_names(&self) -> io::Result<()> {
         match *self {}
     }
 }

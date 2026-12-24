@@ -11,17 +11,19 @@
 //! layers below.
 //!
 //! A layer is unpacked next to its place and moved there when it is
-//! complete and has the digest the image gives for it. So a folder under a
-//! chain id is always a whole layer.
+//! complete, has the digest the image gives for it, and is on the disk. So a
+//! folder under a chain id is always a whole layer, also after a power cut.
 //!
 //! `<root>/l` has a short name for every layer. mount(2) takes one page of
 //! options, and the whole paths of some forty layers would fill it.
 
 use crate::content::digest::{Digest, DigestAlgorithm};
 use crate::error::{CriError, CriResult};
+use crate::files::Folder;
 use crate::models::{OciImage, OciLayer};
 use crate::paths::private_dir;
 use crate::rootfs::{overlay_lower_dirs, unpack_layer};
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -134,16 +136,30 @@ impl LayerStore {
             .join(format!("{UNFINISHED}{}", uuid::Uuid::new_v4().simple()));
         // Topmost first, as overlayfs would look for a folder.
         let lower = overlay_lower_dirs(below);
+        let failed = |e: &dyn Display| CriError::Rootfs(format!("layer {}: {e}", layer.digest));
         let done = (|| {
+            // From before the first file on: what cannot be written since it
+            // was opened is an error of `flush_disk`.
+            let disk = Folder::open(&self.layers)?;
             private_dir(&new)?;
-            let hides_lower = unpack_layer(blob, &new.join("fs"), &lower, diff_id)
-                .map_err(|e| CriError::Rootfs(format!("layer {}: {e}", layer.digest)))?;
+            let hides_lower =
+                unpack_layer(blob, &new.join("fs"), &lower, diff_id).map_err(|e| failed(&e))?;
             if hides_lower {
                 std::fs::write(new.join(HIDES_LOWER), b"")?;
             }
-            private_dir(place.parent().unwrap_or(&self.layers))?;
+            let names = place.parent().unwrap_or(&self.layers);
+            private_dir(names)?;
+            // Whatever has a name counts as a whole layer, and names can be
+            // on the disk long before the files: it is enough that another
+            // program flushes a file of its own. containerd makes this call
+            // at the same point if it is configured to (`doSyncFs` in
+            // core/diff/apply/apply_linux.go, v2.4.4).
+            disk.flush_disk()
+                .map_err(|e| failed(&format_args!("it cannot be written to the disk: {e}")))?;
             std::fs::rename(&new, place)?;
-            Ok(())
+            Folder::open(names)?
+                .flush_names()
+                .map_err(|e| failed(&format_args!("its name cannot be written to the disk: {e}")))
         })();
         done.map_err(|e| {
             let e = self.with_missing_inodes(e);
