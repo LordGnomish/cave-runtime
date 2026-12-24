@@ -149,6 +149,9 @@ class World(unittest.TestCase):
         upstream.mkdir(parents=True)
         self.git(upstream, "init", "-q", "-b", "main")
         self.git(upstream, "commit", "-q", "--allow-empty", "-m", "one")
+        self.git(upstream, "tag", "v3.6.0")
+        self.older = self.git(upstream, "rev-parse", "HEAD")
+        self.git(upstream, "commit", "-q", "--allow-empty", "-m", "two")
         self.git(upstream, "tag", "-a", "v3.7.5", "-m", "a tag with a text")
         self.commit = self.git(upstream, "rev-parse", "v3.7.5^{commit}")
         self.object = self.git(upstream, "rev-parse", "v3.7.5")
@@ -166,6 +169,8 @@ class World(unittest.TestCase):
                     status, body = 200, json.dumps(world.licence).encode()
                 elif self.path == f"/repos/etcd-io/etcd/commits/{world.commit[:12]}":
                     status, body = 200, json.dumps({"sha": world.commit}).encode()
+                elif self.path == f"/etcd-io/etcd/tar.gz/{world.older}":
+                    status, body = 200, world.archive({"kv_test.go": "func TestPut(t *testing.T) {}\nfunc TestOld(t *testing.T) {}"})
                 elif self.path == f"/etcd-io/etcd/tar.gz/{world.commit}":
                     status, body = 200, world.archive()
                 else:
@@ -197,10 +202,10 @@ class World(unittest.TestCase):
         who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
         return subprocess.check_output(["git", *who, *arguments], cwd=folder, text=True).strip()
 
-    def archive(self):
+    def archive(self, files=None):
         out = io.BytesIO()
         with tarfile.open(fileobj=out, mode="w:gz") as tar:
-            for name, text in self.files.items():
+            for name, text in (files or self.files).items():
                 member = tarfile.TarInfo(f"etcd-3.7.5/{name}")
                 member.size = len(text.encode())
                 tar.addfile(member, io.BytesIO(text.encode()))
@@ -256,6 +261,16 @@ class World(unittest.TestCase):
             self.write(version=f"v0.0.0-20260218021500-{commit}")
             self.assertEqual(self.run_script("pins").returncode, code)
 
+    def test_git_that_does_not_end_is_not_good(self):
+        programs = self.top / "programs"
+        programs.mkdir()
+        (programs / "git").write_text("#!/bin/sh\nexec sleep 30\n")
+        (programs / "git").chmod(0o755)
+        self.write()
+        self.env |= {"PATH": f"{programs}:{self.env['PATH']}", "UPSTREAM_SECONDS": "0.1"}
+        result = self.run_script("pins")
+        self.assertEqual(result.returncode, 2, result.stdout)
+
     def test_a_repository_that_does_not_answer_is_not_good(self):
         self.write()
         self.env["UPSTREAM_GIT"] = (self.top / "nowhere").as_uri()
@@ -276,6 +291,14 @@ class World(unittest.TestCase):
         )
         result = self.run_script("tests")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_name_of_a_file_is_that_of_a_file_of_tests(self):
+        self.files["README.md"] = "text"
+        self.files["web/a.test.tsx"] = "it('x', f)"
+        self.write("kvstore_test.go", "server/mvcc/kvstore_test.go", "a.test.tsx", "README.md")
+        result = self.run_script("tests")
+        self.assertIn("1 of 4", result.stdout)
+        self.assertIn("README.md", result.stdout)
 
     def test_names_that_are_not_there(self):
         for name, said in (
@@ -372,6 +395,17 @@ class World(unittest.TestCase):
         self.write("TestInvented", "TestInventedToo", sha="a1b2c3d4e5" * 4)
         self.assertEqual(self.run_script("pins", "--since", "HEAD").returncode, 1)
         self.assertEqual(self.run_script("tests", "--since", "HEAD").returncode, 1)
+
+    def test_a_test_that_is_gone_in_a_newer_version_counts(self):
+        self.write("TestPut", "TestOld", "TestNever", version="v3.6.0", sha=self.older)
+        self.save()
+        self.write("TestPut", "TestOld", "TestNever")
+        result = self.run_script("tests", "--since", "HEAD")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("2 of 3", result.stdout)
+        self.assertIn("1 count", result.stdout)
+        self.assertRegex(result.stdout, r"TestOld .*\*\*wrong\*\*")
+        self.assertRegex(result.stdout, r"TestNever .*said before")
 
     def test_only_the_manifests_that_changed_are_asked_for(self):
         self.write("TestInvented")
