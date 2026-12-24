@@ -221,16 +221,19 @@ impl PartitionLog {
     }
 
     fn maybe_enforce_retention(&mut self) {
-        // Size-based retention
+        // Size-based retention. As in Kafka the oldest goes only when at least
+        // the limit stays without it.
         if self.config.retention_bytes > 0 {
-            let total_bytes: usize = self.batches.iter().map(|b| b.data.len()).sum();
+            let mut total_bytes: usize = self.batches.iter().map(|b| b.data.len()).sum();
             let limit = self.config.retention_bytes as usize;
-            while total_bytes > limit {
-                if let Some(front) = self.batches.pop_front() {
-                    self.log_start_offset = front.base_offset + front.record_count() as i64;
-                } else {
+            while let Some(front) = self.batches.front() {
+                let rest = total_bytes - front.data.len();
+                if rest < limit {
                     break;
                 }
+                total_bytes = rest;
+                self.log_start_offset = front.base_offset + front.record_count() as i64;
+                self.batches.pop_front();
             }
         }
         // Time-based retention

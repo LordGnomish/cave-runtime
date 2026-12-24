@@ -139,22 +139,35 @@ pub struct CpuManager {
     /// node_id → BTreeSet of cpu ids (sorted, exclusive availability)
     pub per_node: BTreeMap<u32, BTreeSet<u32>>,
     pub assigned: BTreeMap<(Uuid, String), Vec<u32>>,
+    /// cpu id → the node it belongs to
+    home: BTreeMap<u32, u32>,
 }
 
 impl CpuManager {
     pub fn new(numa_layout: &[(u32, Vec<u32>)]) -> Self {
         let mut per_node = BTreeMap::new();
+        let mut home = BTreeMap::new();
         for (node, cpus) in numa_layout {
             per_node.insert(*node, cpus.iter().copied().collect());
+            home.extend(cpus.iter().map(|cpu| (*cpu, *node)));
         }
         Self {
             per_node,
+            home,
             assigned: BTreeMap::new(),
         }
     }
 
     pub fn available_total(&self) -> u32 {
         self.per_node.values().map(|s| s.len() as u32).sum()
+    }
+
+    fn give_back(&mut self, cpus: &[u32]) {
+        for cpu in cpus {
+            if let Some(node) = self.home.get(cpu) {
+                self.per_node.entry(*node).or_default().insert(*cpu);
+            }
+        }
     }
 
     pub fn allocate_exclusive(
@@ -216,12 +229,7 @@ impl CpuManager {
         }
         if chosen.len() < request as usize {
             // Roll back partial.
-            for cpu in &chosen {
-                for set in self.per_node.values_mut() {
-                    set.insert(*cpu);
-                    break;
-                }
-            }
+            self.give_back(&chosen);
             return Err(TopologyError::InsufficientCpu {
                 requested: request,
                 available: chosen.len() as u32,
@@ -237,13 +245,7 @@ impl CpuManager {
             .assigned
             .remove(&(pod_uid, container.into()))
             .ok_or_else(|| TopologyError::NoCpuAssignment(container.into()))?;
-        // Return CPUs to whichever node they came from (lowest-id node hosting).
-        for cpu in &cpus {
-            // Re-insert into the first node (we don't preserve origin map).
-            if let Some((_, set)) = self.per_node.iter_mut().next() {
-                set.insert(*cpu);
-            }
-        }
+        self.give_back(&cpus);
         Ok(cpus)
     }
 }
