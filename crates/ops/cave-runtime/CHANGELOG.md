@@ -7,6 +7,25 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **Requests that are not carried out say so.** Many routes of the modules for
+  artifacts, deployments, rollouts, pipelines, feature flags, backups, clusters,
+  runbooks, streams, dashboards and access requests answered success and did
+  nothing. They answer 501 now, with a sentence that says what is not there yet.
+  A script that went on after such a success stops there now. **Nothing was
+  lost:** what those routes took was never kept. Whoever relied on a backup, a
+  schedule or a quota from there has none, and never had.
+  - Metrics and registrations of Unleash clients get 404. Flags are answered as
+    before.
+  - A runbook with commands, HTTP calls, Kubernetes actions, messages, waiting
+    or conditions does not start. Before, it said that everything was done.
+- The first page and `/api/modules` have the modules from the program. `served`
+  says whether this server has the routes of a module, in place of `status`;
+  `/api/health` and `/api/portal/health/all` say `served` for `healthy`.
+  `/api/cache/health` says `not running`.
+- `GET /admin/v1/upstreams/{upstream}/health` says `HEALTHCHECKS_OFF` for a
+  target that nobody has looked at, and `UNHEALTHY` for one that the proxy
+  leaves out.
+
 - The apiserver on port 8080 and on the ports of a cluster has the objects, the
   patches and the subresources of Kubernetes 1.34, see the changelog of
   cave-apiserver. Who reads may read the schemas below `/openapi`; every write

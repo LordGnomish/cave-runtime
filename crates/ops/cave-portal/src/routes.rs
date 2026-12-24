@@ -103,14 +103,6 @@ async fn notifications_api() -> Response {
     not_there("Notifications are not there yet.")
 }
 
-#[derive(Deserialize)]
-struct ScaffoldRequest {
-    name: String,
-    language: String,
-    template: String,
-    namespace: String,
-}
-
 async fn scaffold_project() -> Response {
     not_there("Projects are not made here yet.")
 }
