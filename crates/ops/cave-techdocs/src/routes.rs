@@ -85,7 +85,6 @@ async fn metadata_techdocs(
 /// GET /api/techdocs/metadata/entity/:namespace/:kind/:name
 ///
 /// Upstream: router.ts GET /metadata/entity/:namespace/:kind/:name
-/// Returns a catalog-compatible stub — full catalog integration is out of scope here.
 async fn metadata_entity() -> Response {
     not_there("The catalogue is not asked yet, so nothing is known of the entity.")
 }
@@ -120,7 +119,6 @@ async fn static_file(
 /// POST /api/techdocs/sync/:namespace/:kind/:name
 ///
 /// Upstream: router.ts POST /sync/:namespace/:kind/:name
-/// Returns {"status":"queued"} — sync is async in upstream too.
 async fn sync_entity() -> Response {
     not_there("Documentation is not built yet.")
 }

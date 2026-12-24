@@ -572,11 +572,6 @@ local_test    = "test_parser_insert_on_conflict_do_update_set"
 # adds an HTTP admin API alongside.
 
 [[surfaces]]
-kind          = "tcp"
-upstream_path = "/postgres-wire-v3"
-local_path    = "/api/rdbms/server/port"
-
-[[surfaces]]
 kind          = "http"
 upstream_path = "/health"
 local_path    = "/api/rdbms/health"
@@ -608,18 +603,8 @@ local_path    = "/api/rdbms/databases/{db}/schemas/{schema}/tables/{table}/rows"
 
 [[surfaces]]
 kind          = "http"
-upstream_path = "/exec"
-local_path    = "/api/rdbms/exec"
-
-[[surfaces]]
-kind          = "http"
 upstream_path = "/server/info"
 local_path    = "/api/rdbms/server/info"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/explain"
-local_path    = "/api/rdbms/explain"
 
 [portal_ui]
 upstream_ui  = "pgAdmin (external)"

@@ -7,6 +7,24 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **Requests that are not carried out say so.** Many routes of the modules for
+  artifacts, deployments, rollouts, pipelines, feature flags, backups, clusters,
+  runbooks, streams, dashboards and access requests answered success and did
+  nothing. They answer 501 now, with a sentence that says what is not there yet.
+  A script that went on after such a success stops there now. **Nothing was
+  lost:** what those routes took was never kept. Whoever relied on a backup, a
+  schedule or a quota from there has none, and never had.
+  - Metrics and registrations of Unleash clients get 404. Flags are answered as
+    before.
+  - A runbook with commands, HTTP calls, Kubernetes actions, messages, waiting
+    or conditions does not start. Before, it said that everything was done.
+- The first page and `/api/modules` have the modules from the program. `served`
+  says whether this server has the routes of a module, in place of `status`;
+  `/api/health` and `/api/portal/health/all` say `served` for `healthy`.
+  `/api/cache/health` says `not running`.
+- `GET /admin/v1/upstreams/{upstream}/health` says `HEALTHCHECKS_OFF` for a
+  target that nobody has looked at, and `UNHEALTHY` for one that the proxy
+  leaves out.
 - **The server has numbers for Prometheus** at `/metrics` on port 8080, for the
   administrator of the platform: requests, errors and times for each route of the
   front door, and memory, open files, processor and start of the process. The
@@ -124,11 +142,21 @@ the runtime hits `v1.0`.
   AWS signature version 4, or as a URL from `/s3/presign`. The store checks it.
 - A cluster has the last value of every key of its etcd after a restart, after a
   `kill -9` as well. Before, a restart could bring an older value of a key back,
-  or a key that was deleted. The first start goes through the whole log once, and
-  the last values are there again. **Make a copy of the data folder before that
-  start:** where the log of the older version is not whole, older values can come
-  back. When that is so is in `docs/runbook/04-kubernetes-infrastructure.md`,
-  section 4.13.
+  or a key that was deleted. **Make a copy of the data folder before the first
+  start of this version.** That start goes through the whole log once, and the last
+  values are there again. More is in
+  `docs/runbook/04-kubernetes-infrastructure.md`, section 4.13.
+  - The log of an older version can have a part of a record in its middle, after a
+    full disk or a power cut, and it can lack changes that the snapshot has. The
+    first start leaves the one out and takes the others from the snapshot, for
+    etcd and for the apiserver. If a key is different afterwards from what it was
+    in the snapshot, that stays as `snapshot.bin.kept-1` or
+    `snapshot.json.kept-1`, and a line names it.
+  - What a start cuts off the end of a log stays as `wal.log.cut-1`.
+  - The log of etcd gets the changes of a moment with more than 4096 of them, or
+    with a full disk, afterwards. If somebody empties it while the server runs, it
+    goes on and gets every key. Before, it was filled with zeros, and what came
+    behind them could not be read.
   - The revisions and versions of the keys go on where they were. They began
     anew at every start, and they decided what was repeated from the log.
   - 2379 answers a change when it is on the disk, and with a 500 that says so if
@@ -137,7 +165,12 @@ the runtime hits `v1.0`.
     once.
   - `etcd/wal.log` has a mark in front of every snapshot. It says from where on
     the revisions of the log can be compared. What an older version has written
-    behind it is repeated in its order. An older version can read the log.
+    behind it is repeated in its order.
+  - What a transaction or a delete of several keys has changed is one record in
+    the log. After a `kill -9` or a power failure it is there as a whole or not
+    at all. An older version can read the other records and passes these over, so
+    end the server with SIGTERM before going back to one: the snapshot has
+    everything then.
   - A snapshot that cannot be read ends the start, that of etcd and that of the
     apiserver. The message names the file and what to do. Before, the cluster
     went on without what was in it.

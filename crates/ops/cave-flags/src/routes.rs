@@ -143,6 +143,14 @@ pub fn create_router(state: Arc<FlagsState>) -> Router {
 
 // ── Health ─────────────────────────────────────────────────────────────────────
 
+/// 404 and not 501: after 501 the SDK for Node.js sends nothing any more until
+/// its program starts again, and does not say so. After 404 it waits longer.
+fn not_taken(sentence: &str) -> Response {
+    let mut answer = not_there(sentence);
+    *answer.status_mut() = StatusCode::NOT_FOUND;
+    answer
+}
+
 async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "module": "cave-flags",
@@ -207,12 +215,12 @@ async fn client_feature_single(
 
 /// POST /api/client/metrics
 async fn client_metrics() -> Response {
-    not_there("What clients count is not kept yet.")
+    not_taken("What clients count is not kept yet.")
 }
 
 /// POST /api/client/register
 async fn client_register() -> Response {
-    not_there("Which clients there are is not kept yet.")
+    not_taken("Which clients there are is not kept yet.")
 }
 
 // ── Frontend ───────────────────────────────────────────────────────────────────
@@ -508,10 +516,19 @@ async fn admin_update_strategy(
     if let Some(segs) = req.segments {
         s.segments = segs;
     }
+    if let Some(order) = req.sort_order {
+        s.sort_order = order;
+    }
     if let Some(v) = req.variants {
         s.variants = v;
     }
-    Ok(Json(s.clone()))
+    let changed = s.clone();
+    // The environments have copies, and those decide.
+    let copies = flag.environments.iter_mut().flat_map(|e| &mut e.strategies);
+    for copy in copies.filter(|s| s.id == sid) {
+        *copy = changed.clone();
+    }
+    Ok(Json(changed))
 }
 
 async fn admin_delete_strategy(

@@ -833,6 +833,20 @@ impl DashboardStore {
         Ok(snapshot)
     }
 
+    /// Those that have not expired, the newest first.
+    pub fn list_snapshots(&self) -> StoreResult<Vec<Snapshot>> {
+        let inner = self.inner.read().map_err(|_| StoreError::Lock)?;
+        let now = Utc::now();
+        let mut all: Vec<_> = inner
+            .snapshots
+            .values()
+            .filter(|s| s.expires > now)
+            .cloned()
+            .collect();
+        all.sort_by_key(|s| std::cmp::Reverse(s.id));
+        Ok(all)
+    }
+
     pub fn get_snapshot(&self, key: &str) -> StoreResult<Snapshot> {
         let inner = self.inner.read().map_err(|_| StoreError::Lock)?;
         let snap = inner
