@@ -5,7 +5,7 @@
 
 [advisories]
 ignore = [
-    # paste 1.0.15 — unmaintained proc-macro. No upstream replacement yet.
+    # paste 1.0.15 — archived proc-macro, through cel-interpreter.
     "RUSTSEC-2024-0436",
     # chrono 0.4 — unmaintained, jiff takes its place crate by crate.
     "RUSTSEC-2026-0543",

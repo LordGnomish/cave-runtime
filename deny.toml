@@ -70,8 +70,9 @@ yanked = "warn"
 # Each ignored advisory MUST carry a rationale comment. Reviewed
 # 2026-12-24. Reassess at next quarterly bump.
 ignore = [
-    # paste 1.0.15 — unmaintained. Pure proc-macro; transitive via many
-    # crates. No CVE, no upstream replacement gained traction yet.
+    # paste 1.0.15 — its author no longer maintains it and has archived it; no
+    # weakness is reported. It runs only while cel-interpreter 0.9 is built, the last one
+    # that asks for it, and goes with the step to cel.
     "RUSTSEC-2024-0436",
     # chrono 0.4 — unmaintained since September 2026; no weakness is reported.
     # 96 of our crates use it, in about 6000 places, and so do postgres-types
