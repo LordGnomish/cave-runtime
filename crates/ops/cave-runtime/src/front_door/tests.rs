@@ -1000,3 +1000,154 @@ async fn a_token_without_a_tenant_of_its_own_gets_no_logs() {
         }
     }
 }
+
+// ── The lines of the log about somebody without a session ───────────────────
+
+/// What is written to the log while it is there, line by line.
+#[derive(Clone, Default)]
+struct Written(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Written {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Written {
+    fn begin(&self) -> tracing::subscriber::DefaultGuard {
+        let to = self.clone();
+        let log = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || to.clone())
+            .finish();
+        tracing::subscriber::set_default(log)
+    }
+
+    /// The lines since the last time, those about who has done what.
+    fn take(&self) -> Vec<Value> {
+        let bytes = std::mem::take(&mut *self.0.lock().unwrap());
+        let text = String::from_utf8(bytes).unwrap();
+        let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
+        lines
+            .filter(|line: &Value| line["target"] == super::AUDIT)
+            .map(|line| line["fields"].clone())
+            .collect()
+    }
+}
+
+fn from(address: &str, method: &str, path: &str, token: Option<&str>) -> Request<Body> {
+    let address = std::net::SocketAddr::new(address.parse().unwrap(), 40000);
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", HERE)
+        .extension(axum::extract::ConnectInfo(address));
+    if let Some(token) = token {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    request.body(Body::empty()).unwrap()
+}
+
+/// Long enough that a minute is over, and that whoever waits for it is done.
+async fn a_minute() {
+    tokio::time::sleep(std::time::Duration::from_secs(61)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn equal_requests_without_a_session_are_one_line_in_a_minute() {
+    let key = key();
+    let parts = Parts::new();
+    let modules = Router::new()
+        .route("/admin/vault", get(echo))
+        .route("/auth/logout", post(echo));
+    let app = before(modules, settings(&key, ""), &parts.http);
+    let ask = async |request| app.clone().oneshot(request).await.unwrap().status();
+    let log = Written::default();
+    let _log = log.begin();
+    for _ in 0..50 {
+        let status = ask(from("192.0.2.1", "GET", "/admin/vault", None)).await;
+        assert_eq!(status, 401);
+    }
+    let first = log.take();
+    assert_eq!(first.len(), 1, "{first:#?}");
+    assert_eq!(first[0]["message"], "refused");
+    assert!(first[0].get("again").is_none(), "{first:#?}");
+    assert_eq!(parts.http.quiet.folded.get(), 49);
+
+    // Another client, route or answer has a line of its own. One client can have
+    // all addresses of an IPv6 network.
+    for (address, method, path) in [
+        ("192.0.2.2", "GET", "/admin/vault"),
+        ("192.0.2.1", "HEAD", "/admin/vault"),
+        ("192.0.2.1", "GET", "/nothing"),
+        ("2001:db8::1", "GET", "/admin/vault"),
+        ("2001:db8::ffff:1", "GET", "/admin/vault"),
+    ] {
+        ask(from(address, method, path, None)).await;
+    }
+    assert_eq!(log.take().len(), 4);
+
+    // When the minute is over the log says how many there were, without another
+    // request, and the next one is a line again.
+    a_minute().await;
+    let mut more = log.take();
+    more.sort_by_key(|line| line["again"].as_u64());
+    let again: Vec<_> = more.iter().map(|line| line["again"].as_u64()).collect();
+    assert_eq!(again, [Some(1), Some(49)], "{more:#?}");
+    for name in ["message", "method", "route", "status", "why"] {
+        assert_eq!(more[1][name], first[0][name], "{name}");
+    }
+    ask(from("192.0.2.1", "GET", "/admin/vault", None)).await;
+    assert_eq!(log.take().len(), 1);
+    a_minute().await;
+    assert_eq!(log.take(), [Value::Null; 0]);
+}
+
+/// Who has done something, or was not let do it, can be counted by the lines.
+#[tokio::test(start_paused = true)]
+async fn what_somebody_with_a_token_does_has_a_line_each_time() {
+    let key = key();
+    let app = door(&key, "");
+    let log = Written::default();
+    let _log = log.begin();
+    let token = token(&key, "viewer", Some("acme"));
+    for (method, path, expected) in [
+        ("GET", "/admin/vault", 403),
+        ("POST", "/api/tracker/issues", 403),
+        // Everybody may, and it is done.
+        ("POST", "/auth/logout", 200),
+    ] {
+        let token = (path != "/auth/logout").then_some(&*token);
+        for _ in 0..3 {
+            let request = from("192.0.2.1", method, path, token);
+            let answer = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(answer.status(), expected, "{path}");
+        }
+        assert_eq!(log.take().len(), 3, "{path}");
+    }
+}
+
+/// However many addresses ask, the lines of a minute have an end.
+#[tokio::test(start_paused = true)]
+async fn the_clients_with_a_line_of_their_own_have_a_limit() {
+    let app = door(&key(), "");
+    let log = Written::default();
+    let _log = log.begin();
+    let all = super::quiet::MOST + 200;
+    for number in 0..all {
+        let address = format!("198.18.{}.{}", number / 256, number % 256);
+        let request = from(&address, "GET", "/admin/vault", None);
+        app.clone().oneshot(request).await.unwrap();
+    }
+    // The first of the rest has a line too.
+    assert_eq!(log.take().len(), super::quiet::MOST + 1);
+    a_minute().await;
+    let rest = log.take();
+    assert_eq!(rest.len(), 1, "{rest:#?}");
+    assert_eq!(rest[0]["again"], 199);
+}
