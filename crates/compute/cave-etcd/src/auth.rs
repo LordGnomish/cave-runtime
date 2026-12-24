@@ -2,9 +2,9 @@
 // Copyright 2026 Cave Runtime contributors
 //! Who may do what: users, roles, tokens and the decision about a request.
 //!
-//! The behaviour is that of etcd v3.6.10 (Apache-2.0, Copyright The etcd
+//! The behaviour is that of etcd (Apache-2.0, Copyright The etcd
 //! Authors): `server/auth/store.go`, `server/auth/range_perm_cache.go`,
-//! `server/auth/simple_token.go`, `server/etcdserver/apply/apply_auth.go`,
+//! `server/auth/simple_token.go`, `server/etcdserver/apply/auth.go`,
 //! `server/etcdserver/txn/txn.go` and the checks in
 //! `server/etcdserver/v3_server.go`. `AUTH.md` has the rule of each route.
 //!

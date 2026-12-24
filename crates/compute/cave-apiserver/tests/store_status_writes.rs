@@ -97,8 +97,14 @@ async fn put(url: &str, body: &Value) -> (u16, Value) {
 }
 
 /// Sends `sent` to the status route of the stored `kind`, and states that the
-/// status in it is all that arrives.
-async fn only_the_status_arrives(store: &Arc<ResourceStore>, kind: &str, path: &str, sent: Value) {
+/// status in it arrives, these parts of its metadata, and nothing else.
+async fn this_arrives(
+    store: &Arc<ResourceStore>,
+    kind: &str,
+    path: &str,
+    sent: Value,
+    metadata: &[&str],
+) {
     let name = sent["metadata"]["name"].as_str().unwrap();
     let before = as_json(&store.get(kind, NS, name).unwrap());
     let url = serve(store, path).await;
@@ -109,6 +115,10 @@ async fn only_the_status_arrives(store: &Arc<ResourceStore>, kind: &str, path: &
 
     let mut expected = before.clone();
     expected["status"] = sent["status"].clone();
+    for field in metadata {
+        assert_ne!(expected["metadata"][*field], sent["metadata"][*field]);
+        expected["metadata"][*field] = sent["metadata"][*field].clone();
+    }
     expected["metadata"]["resourceVersion"] = answer["metadata"]["resourceVersion"].clone();
     assert_ne!(expected["status"], before["status"]);
     assert_ne!(
@@ -134,11 +144,15 @@ fn with_other_metadata(resource: &Resource) -> Value {
     metadata["labels"] = json!({ "app": "another" });
     metadata["annotations"] = json!({ "note": "sent with the status" });
     metadata["finalizers"] = json!(["example.com/wait"]);
+    metadata["ownerReferences"] = json!([{ "apiVersion": "v1", "kind": "Node", "name": "none",
+        "uid": "00000000-0000-0000-0000-000000000001" }]);
     sent
 }
 
+/// The owners of a pod stay (`podStatusStrategy.PrepareForUpdate` in
+/// pkg/registry/core/pod/strategy.go of kubernetes/kubernetes v1.34.0).
 #[tokio::test]
-async fn the_status_route_of_a_pod_changes_the_status_only() {
+async fn the_status_route_of_a_pod_changes_no_spec_and_no_owner() {
     let store = Arc::new(ResourceStore::new());
     let stored = store.create(pod("web")).unwrap();
     let mut sent = with_other_metadata(&stored);
@@ -148,11 +162,15 @@ async fn the_status_route_of_a_pod_changes_the_status_only() {
     sent["status"]["podIP"] = json!("192.0.2.7");
     sent["status"]["podIPs"] = json!([{ "ip": "192.0.2.7" }]);
     let path = "/api/v1/namespaces/default/pods/web/status";
-    only_the_status_arrives(&store, "Pod", path, sent).await;
+    let metadata = ["labels", "annotations", "finalizers"];
+    this_arrives(&store, "Pod", path, sent, &metadata).await;
 }
 
+/// The labels of a deployment stay (`deploymentStatusStrategy.PrepareForUpdate`
+/// in pkg/registry/apps/deployment/strategy.go of kubernetes/kubernetes
+/// v1.34.0).
 #[tokio::test]
-async fn the_status_route_of_a_deployment_changes_the_status_only() {
+async fn the_status_route_of_a_deployment_changes_no_spec_and_no_label() {
     let store = Arc::new(ResourceStore::new());
     let stored = store.create(deployment("api")).unwrap();
     let mut sent = with_other_metadata(&stored);
@@ -160,7 +178,8 @@ async fn the_status_route_of_a_deployment_changes_the_status_only() {
     sent["spec"]["selector"]["matchLabels"] = json!({ "app": "another" });
     sent["status"]["readyReplicas"] = json!(1);
     let path = "/apis/apps/v1/namespaces/default/deployments/api/status";
-    only_the_status_arrives(&store, "Deployment", path, sent).await;
+    let metadata = ["annotations", "finalizers", "ownerReferences"];
+    this_arrives(&store, "Deployment", path, sent, &metadata).await;
 }
 
 #[tokio::test]
@@ -355,7 +374,7 @@ async fn the_writers_of_the_spec_and_of_the_status_do_not_undo_each_other() {
             unreachable!()
         };
         unscheduled.spec.node_name = None;
-        let created = store.create(Resource::Pod(unscheduled)).unwrap();
+        store.create(Resource::Pod(unscheduled)).unwrap();
         let path = "/api/v1/namespaces/default/pods/web/status";
         let url = serve(&store, path).await;
 
@@ -371,13 +390,14 @@ async fn the_writers_of_the_spec_and_of_the_status_do_not_undo_each_other() {
         let scheduler = tokio::task::spawn_blocking(move || {
             change_pod(&scheduler, |pod| pod.spec.node_name = Some("node-a".into()));
         });
-        // The kubelet sends the pod as it knew it at the start, every time.
-        let mut report = as_json(&created);
-        report["metadata"]["resourceVersion"] = json!("0");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        // The kubelet sends what it knows about the pod, as a patch: a whole
+        // pod would bring its metadata of that time along.
         for step in 0..10 {
-            report["status"]["phase"] = json!(format!("Running/{step}"));
-            let (code, answer) = put(&url, &report).await;
-            assert_eq!(code, 200, "round {round}: {answer}");
+            let report = json!({ "status": { "phase": format!("Running/{step}") } });
+            let sent = client.patch(&url).body(report.to_string());
+            let sent = sent.header("content-type", "application/merge-patch+json");
+            assert_eq!(sent.send().await.unwrap().status(), 200, "round {round}");
         }
         person.await.unwrap();
         scheduler.await.unwrap();

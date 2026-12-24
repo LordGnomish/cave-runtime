@@ -4,7 +4,7 @@
 //! the *learner-bootstrap* state machine that drives a new member from
 //! `Joining` → `CatchingUp` → `Healthy`.
 //!
-//! Mirrors etcd v3.6.10
+//! Mirrors etcd
 //!   `server/etcdserver/api/rafthttp/snapshot_sender.go` (chunked send),
 //!   `server/etcdserver/api/rafthttp/peer.go` (learner-bootstrap loop).
 

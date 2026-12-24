@@ -3,7 +3,7 @@
 //! What an object says when its writer has left something out.
 //!
 //! Follows kubernetes/kubernetes v1.34.0, `pkg/apis/{core,apps,batch,
-//! networking,rbac,storage}/v1/defaults.go` (Apache-2.0).
+//! discovery,networking,rbac,storage}/v1/defaults.go` (Apache-2.0).
 
 use super::json::{at, default, entries, fields, fields_at, items, set, text, Fields};
 use super::kinds::{Kind, RBAC};
@@ -87,6 +87,17 @@ pub fn set_defaults(object: &mut Value, kind: &Kind) {
             );
         }
         "ReplicaSet" => default(fields_at(object, &["spec"]), "replicas", 1),
+        "ReplicationController" => {
+            default(fields_at(object, &["spec"]), "replicas", 1);
+            let labels = at(object, &["spec", "template", "metadata", "labels"]).cloned();
+            for path in [&["spec", "selector"], &["metadata", "labels"]] {
+                if entries(object, path).next().is_none() {
+                    if let Some(labels) = &labels {
+                        set(object, path, Some(labels.clone()));
+                    }
+                }
+            }
+        }
         "StatefulSet" => stateful_set(object),
         "Job" => job(object),
         "CronJob" => {
@@ -219,6 +230,10 @@ fn before_the_fields(name: &str, value: &mut Fields) {
         | "core.v1.ServicePort"
         | "core.v1.EndpointPort"
         | "networking.v1.NetworkPolicyPort" => default(value, "protocol", "TCP"),
+        "discovery.v1.EndpointPort" => {
+            default(value, "name", "");
+            default(value, "protocol", "TCP");
+        }
         "core.v1.Probe" => {
             default(value, "timeoutSeconds", 1);
             default(value, "periodSeconds", 10);

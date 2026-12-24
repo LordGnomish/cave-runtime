@@ -1131,6 +1131,7 @@ fn meta_labels(r: &Resource) -> HashMap<String, String> {
         Resource::KubeEvent(e) => e.metadata.labels.clone(),
         Resource::ResourceQuota(q) => q.metadata.labels.clone(),
         Resource::LimitRange(l) => l.metadata.labels.clone(),
+        other => other.metadata().labels.clone(),
     }
 }
 

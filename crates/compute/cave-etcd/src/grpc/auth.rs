@@ -81,8 +81,9 @@ impl Auth for Server {
         &self,
         req: Request<pb::AuthStatusRequest>,
     ) -> Answer<pb::AuthStatusResponse> {
+        // Also for those who have not signed in; a token has to be a good one.
         let caller = caller(req.metadata());
-        self.store.read_as(&caller, |j| j.root(), |_| Ok(()))?;
+        self.store.read_as(&caller, |_| Ok(()), |_| Ok(()))?;
         Ok(Response::new(pb::AuthStatusResponse {
             header: self.header(None),
             enabled: self.store.auth_is_enabled(),

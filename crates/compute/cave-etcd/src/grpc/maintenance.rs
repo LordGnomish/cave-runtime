@@ -8,16 +8,13 @@ use crate::error::EtcdError;
 use crate::models::{self, AlarmAction, AlarmType};
 use crate::pb::{self, cluster_server::Cluster, maintenance_server::Maintenance};
 use crate::store::KvStore;
-use crate::{bolt, kv};
+use crate::{bolt, kv, version};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
 /// `snapshotSendBufferSize`.
 const PART_OF_A_SNAPSHOT: usize = 32 * 1024;
-
-/// The version of the format of a snapshot, `storageVersion` in `meta`.
-const STORAGE_VERSION: &str = "3.6.0";
 
 impl Server {
     fn members(&self) -> Vec<models::Member> {
@@ -118,8 +115,11 @@ impl Maintenance for Server {
     }
 
     async fn status(&self, req: Request<pb::StatusRequest>) -> Answer<pb::StatusResponse> {
-        self.only_root(&req)?;
-        let (header, size) = (self.header(None), self.store.estimated_db_bytes() as i64);
+        let caller = caller(req.metadata());
+        self.store.read_as(&caller, |j| j.signed_in(), |_| Ok(()))?;
+        // The file of an etcd without keys has a page too.
+        let size = (4096 + self.store.estimated_db_bytes()) as i64;
+        let header = self.header(None);
         let index = self.store.current_revision();
         let leader = self.leader();
         let mut errors: Vec<String> = Vec::new();
@@ -139,7 +139,7 @@ impl Maintenance for Server {
             raft_applied_index: index,
             raft_term: header.as_ref().map_or(0, |header| header.raft_term),
             errors,
-            storage_version: STORAGE_VERSION.into(),
+            storage_version: version::storage(),
             downgrade_info: Some(pb::DowngradeInfo::default()),
             header,
             ..Default::default()
@@ -193,7 +193,7 @@ impl Maintenance for Server {
                     header,
                     remaining_bytes: remaining as u64,
                     blob: part.to_vec(),
-                    version: STORAGE_VERSION.into(),
+                    version: version::storage(),
                 };
                 if parts.send(Ok(part)).await.is_err() {
                     return;
@@ -259,10 +259,15 @@ impl KvStore {
         }
         let mut hash = crate::crc32c::Crc32c::new();
         hash.write(b"key");
+        // `WriteKeyValue`: what the compaction has left of a key counts while
+        // it is what the key has, or if there is no key at all.
+        let has_kept = keys.has_kept(revision);
         for (rev, entry) in keys.history().take_while(|(rev, _)| rev.0 <= revision) {
-            let is_delete = matches!(entry.event_type, models::EventType::Delete);
-            if is_delete && rev.0 == keys.compacted {
-                continue;
+            if rev.0 <= keys.compacted {
+                let is_kept = !has_kept || keys.is_kept(*rev, &entry.kv.key, revision);
+                if entry.is_delete() || !is_kept {
+                    continue;
+                }
             }
             let (key, value) = kv::stored(*rev, entry);
             hash.write(&key);

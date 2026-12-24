@@ -47,6 +47,8 @@ pub mod keycloak;
 pub mod ldap;
 #[cfg(unix)]
 pub mod local_token;
+#[cfg(test)]
+pub(crate) mod log_lines;
 pub mod middleware;
 pub mod oauth_endpoints;
 pub mod oid4vc;
@@ -77,6 +79,7 @@ pub use middleware::CaveAuthLayer;
 pub mod oidc;
 pub mod pat;
 pub mod scim;
+pub(crate) mod scim_request;
 pub mod session;
 pub mod tenant;
 pub mod token;

@@ -25,6 +25,8 @@ fn changed_statuses() -> HashMap<&'static str, (&'static str, Value)> {
         ("DaemonSet", ("numberReady", json!(3))),
         ("ReplicaSet", ("readyReplicas", json!(3))),
         ("Job", ("succeeded", json!(1))),
+        ("PodDisruptionBudget", ("disruptionsAllowed", json!(1))),
+        ("ReplicationController", ("readyReplicas", json!(3))),
         (
             "CronJob",
             ("lastScheduleTime", json!("2026-01-01T00:00:00Z")),
@@ -175,6 +177,21 @@ fn one_of_each_kind() -> Vec<Resource> {
             subjects: vec![],
             role_ref: role_ref()
         }),
+        object!(Lease {
+            spec: LeaseSpec::default()
+        }),
+        object!(EndpointSlice {
+            address_type: "IPv4".into()
+        }),
+        object!(PodDisruptionBudget {
+            status: PodDisruptionBudgetStatus::default()
+        }),
+        object!(ControllerRevision { revision: 1 }),
+        object!(ReplicationController {
+            spec: ReplicationControllerSpec::default(),
+            status: ReplicationControllerStatus::default()
+        }),
+        object!(CSINode {}),
     ]
 }
 
@@ -207,7 +224,13 @@ fn number_of_kinds(any: &Resource) -> usize {
         | Resource::Role(_)
         | Resource::ClusterRole(_)
         | Resource::RoleBinding(_)
-        | Resource::ClusterRoleBinding(_) => 26,
+        | Resource::ClusterRoleBinding(_)
+        | Resource::Lease(_)
+        | Resource::EndpointSlice(_)
+        | Resource::PodDisruptionBudget(_)
+        | Resource::ControllerRevision(_)
+        | Resource::ReplicationController(_)
+        | Resource::CSINode(_) => 32,
     }
 }
 
