@@ -350,9 +350,17 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> KeptFile<T> {
         })
     }
 
-    /// The lock, if nobody has it.
+    /// The lock, if nobody has it. Whoever does not hear that within a second
+    /// takes it for one that somebody has.
     fn try_alone(&self) -> io::Result<Option<Flock<File>>> {
-        try_lock(&self.lock)
+        let lock = self.lock.clone();
+        let (got, wait) = mpsc::channel();
+        // As in `alone`: the thread gives back what it gets too late.
+        std::thread::Builder::new().spawn(move || {
+            let _ = got.send(try_lock(&lock));
+        })?;
+        wait.recv_timeout(Duration::from_secs(1))
+            .unwrap_or(Ok(None))
     }
 }
 

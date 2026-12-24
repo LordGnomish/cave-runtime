@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A start that finds a draft in the data folder waits for the lock for a second at
+  most, also on a share whose server is away.
 - `AuthorizationCodeStore::has_begun` and `begun_by` keep for ten minutes which
   session a code has begun. A realm with `with_users` takes `S256` only. The
   scope of a code is empty when none was asked for.
