@@ -320,7 +320,59 @@ fn the_log_of_a_cluster_from_before_goes_on() {
     let (folder, ()) = run(folder, async |etcd| etcd.put("k", "newer").await);
     assert!(fs::read(&log).unwrap().starts_with(&before));
     let files = fs::read_dir(folder.path().join("etcd")).unwrap();
-    assert_eq!(files.count(), 2);
+    let mut files: Vec<_> = files.map(|file| file.unwrap().file_name()).collect();
+    files.sort();
+    // The snapshot of the program from before had an older value of `k`.
+    let expected = ["snapshot.bin", "snapshot.bin.kept-1", "wal.log"];
+    assert_eq!(files, expected);
+}
+
+/// A record as the program from before wrote it (38e79b0c).
+fn old_record(op: u8, revision: u64, key: &str, value: &str) -> Vec<u8> {
+    let length = |bytes: usize| (bytes as u32).to_le_bytes();
+    let mut record = length(17 + key.len() + value.len()).to_vec();
+    record.push(op);
+    record.extend(revision.to_le_bytes());
+    record.extend([length(key.len()), length(value.len())].concat());
+    record.extend([key, value].concat().bytes());
+    record
+}
+
+/// The disk was full for a while: the log has a part of a record in its middle
+/// and lacks what came next. The snapshot has all of it.
+#[test]
+fn a_cluster_from_before_whose_disk_was_full_has_what_it_had() {
+    let log = [
+        old_record(0, 1, "k", "before it"),
+        old_record(0, 2, "gone", "x"),
+        old_record(0, 3, "other", "old"),
+        old_record(0, 4, "other", "new")[..25].to_vec(),
+        // 5 was a request that found nothing to delete, 6 is `k`.
+        old_record(1, 7, "gone", ""),
+        old_record(0, 8, "new", "x"),
+    ];
+    let store = cave_etcd::store::KvStore::new();
+    for (key, value, revision) in [
+        ("other", "new", 4),
+        ("k", "a day later", 6),
+        ("new", "x", 8),
+    ] {
+        store.restore_put(key.as_bytes(), value.as_bytes(), revision);
+    }
+    let folder = a_cluster();
+    let etcd = folder.path().join("etcd");
+    fs::create_dir_all(&etcd).unwrap();
+    let snapshot = cave_etcd::snap_db::save_from_store(&store, 0);
+    fs::write(etcd.join("snapshot.bin"), snapshot).unwrap();
+    fs::write(etcd.join("wal.log"), log.concat()).unwrap();
+    let expected = pairs(&[("k", "a day later"), ("new", "x"), ("other", "new")]);
+    let (folder, ()) = run(folder, async |etcd| {
+        assert_eq!(etcd.values().await, expected);
+    });
+    fs::remove_file(etcd.join("snapshot.bin")).unwrap();
+    run(folder, async |etcd| {
+        assert_eq!(etcd.values().await, expected);
+    });
 }
 
 /// Without the snapshot, whatever happened to it, every change comes from the

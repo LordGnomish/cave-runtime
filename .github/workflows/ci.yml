@@ -43,6 +43,15 @@ jobs:
         # levels; see the header of the script for the failure it caused.
         run: python3 scripts/check-workspace-members.py
 
+  private-details:
+    name: No private details
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: No home folder and no address of a person in the files
+        run: python3 scripts/check_private_details.py
+
   scripts:
     name: Scripts
     runs-on: ubuntu-latest

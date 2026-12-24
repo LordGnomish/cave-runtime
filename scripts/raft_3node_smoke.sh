@@ -84,6 +84,18 @@ wait_for_leader() {
   done
 }
 
+# wait_for_all: until every port of the three nodes answers a client. Two nodes
+# are enough for a leader, so the third can still be on its way then.
+wait_for_all() {
+  local end=$((SECONDS + WAIT_SECONDS)) port
+  for port in $PORT1 $PORT2 $PORT3 $ETCD1 $ETCD2 $ETCD3; do
+    until admin --max-time 3 -o /dev/null "https://127.0.0.1:$port/healthz"; do
+      [ "$SECONDS" -lt "$end" ] || { echo "FAIL: no answer at port $port after $WAIT_SECONDS s"; exit 1; }
+      sleep 0.2
+    done
+  done
+}
+
 # ── build ───────────────────────────────────────────────────────────────────
 if [ -z "${SKIP_BUILD:-}" ]; then
   echo "==> cargo build (debug profile) — may take a minute"
@@ -166,6 +178,7 @@ if [ -z "$LEADER_URL" ]; then
   exit 1
 fi
 echo "  leader: $LEADER_URL"
+wait_for_all
 
 # ── who is not known, and who is not a node ─────────────────────────────────
 echo "==> the same without a certificate, and a vote from the administrator"

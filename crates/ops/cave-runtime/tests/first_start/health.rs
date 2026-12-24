@@ -6,10 +6,10 @@ use crate::server::{NEEDS_A_TOKEN, Server, program};
 use tempfile::TempDir;
 
 #[test]
-fn three_paths_say_how_it_is_and_nothing_else() {
+fn two_paths_say_how_it_is_and_nothing_else() {
     let home = TempDir::new().unwrap();
     let server = Server::start(program(home.path()));
-    for path in ["/healthz", "/readyz", "/livez", "/healthz?verbose"] {
+    for path in ["/healthz", "/readyz", "/healthz?verbose"] {
         for token in [None, Some("not-a-token")] {
             assert_eq!(server.get(path, token), (200, "ok".into()), "{path}");
         }
@@ -34,9 +34,17 @@ fn a_path_that_only_looks_like_them_needs_a_token() {
         "/readyz/",
         "/readyz/ping",
         "/readyzz",
+        "/livez",
         "/livez/",
         "/livez/ping",
         "/live",
+        "/health",
+        "/ready",
+        "/api/health",
+        "/api/modules",
+        "/api/parity",
+        "/api/portal/health",
+        "/api/portal/runtime/progress",
         "/version",
         "/metrics",
         NEEDS_A_TOKEN,

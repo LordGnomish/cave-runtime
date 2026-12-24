@@ -2,7 +2,7 @@
 
 **Date:** 2026-05-23
 **Branch:** `claude/cave-dns-close-2026-05-23` (off `origin/main` @ `76101add`)
-**Worktree:** `/Users/gnomish/Code/cave-runtime/.claude/worktrees/agent-a9b6fc3966f26b59c`
+**Worktree:** `$HOME/Code/cave-runtime/.claude/worktrees/agent-a9b6fc3966f26b59c`
 
 ## Branch tip
 

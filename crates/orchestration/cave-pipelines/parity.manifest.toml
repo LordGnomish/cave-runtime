@@ -399,16 +399,13 @@ local_path    = "/api/pipelines/health"
 kind          = "http"
 upstream_path = "/apis/tekton.dev/v1/pipelines"
 local_path    = "/api/pipelines"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/apis/tekton.dev/v1/pipelines/{id}"
 local_path    = "/api/pipelines/{id}"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/apis/tekton.dev/v1/pipelines/{id}/runs"
-local_path    = "/api/pipelines/{id}/runs"
+note          = "GET; DELETE, PUT answers 501"
 
 [[surfaces]]
 kind          = "http"
@@ -439,6 +436,7 @@ local_path    = "/api/task-runs/{run_id}/logs"
 kind          = "http"
 upstream_path = "/apis/tekton.dev/v1/tasks"
 local_path    = "/api/tasks"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"
@@ -459,26 +457,18 @@ local_path    = "/api/catalog/tasks/{name}"
 kind          = "http"
 upstream_path = "/apis/triggers.tekton.dev/v1beta1/eventlisteners"
 local_path    = "/api/event-listeners"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/apis/triggers.tekton.dev/v1beta1/cron-triggers"
 local_path    = "/api/triggers/cron"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/apis/triggers.tekton.dev/v1beta1/webhooks"
-local_path    = "/api/triggers/webhook"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/apis/migrate/jenkins/import"
 local_path    = "/api/jenkins/import"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/apis/git/github/build-status"
-local_path    = "/api/build-status"
 
 [portal_ui]
 upstream_ui  = "Tekton Dashboard"

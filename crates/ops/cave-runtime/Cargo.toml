@@ -17,6 +17,11 @@ license.workspace = true
 name = "cave-runtime"
 path = "src/main.rs"
 
+[features]
+# `CAVE_DEV_MODE`: two users with known passwords, and a token for whoever asks.
+# A release is built without it.
+developer-mode = []
+
 [dependencies]
 # Shared infrastructure
 cave-etcd = { path = "../../compute/cave-etcd" }
@@ -40,7 +45,6 @@ cave-vault = { path = "../../security/cave-vault" }
 # Infrastructure-as-Code
 cave-infra = { path = "../cave-infra" }
 # Data services
-cave-cache = { path = "../../data/cave-cache" }
 cave-store = { path = "../../data/cave-store" }
 # Platform API
 cave-gitops-config = { path = "../cave-gitops-config" }
@@ -128,6 +132,7 @@ futures = { workspace = true }
 tower-http = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+prometheus-client = { workspace = true }
 clap = { workspace = true, features = ["env"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -158,12 +163,16 @@ thiserror = "1"
 # The checksum of a record in the log of etcd, as in cave-etcd.
 crc32fast = "1"
 async-trait = { workspace = true }
+# Reads the token of the page in a form (the WHATWG URL standard). In the
+# workspace through axum.
+form_urlencoded = "1"
 # What a server on `[::]` listens on. In the workspace through tokio.
 socket2 = "0.6"
 
 [target.'cfg(unix)'.dependencies]
 # Ends by the signal that has asked for it. In the workspace through cave-cri.
-nix = { version = "0.29", features = ["signal"] }
+# `feature` is `sysconf`, for the numbers of the process.
+nix = { version = "0.29", features = ["signal", "feature"] }
 
 [dev-dependencies]
 # A client of etcd that knows nothing of this one. The version of cave-dns.

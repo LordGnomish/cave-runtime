@@ -86,6 +86,9 @@ is another one than before.
 A transaction or a delete of several keys that was being written when the server
 was killed, and so has no answer, is there as a whole or not at all.
 
+A transaction or a delete of several keys that was being written when the server
+was killed, and so has no answer, is there as a whole or not at all.
+
 ## Several nodes
 
 Where writes go through Raft, `put` and `del` of text do. The bridge cannot

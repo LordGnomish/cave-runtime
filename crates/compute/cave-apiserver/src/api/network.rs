@@ -6,7 +6,7 @@
 use super::json::{at, default, fields, fields_at, items, set, text};
 use super::validate::Errors;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -53,15 +53,15 @@ pub fn keep(old: &Value, new: &mut Value) {
         }
     }
     if wants_node_ports(old) && wants_node_ports(new) {
-        let old_ports = items(old, &["spec", "ports"]).to_vec();
+        let place = |port: &Value| (port.get("port").cloned(), port.get("protocol").cloned());
+        let mut before = HashMap::new();
+        for port in items(old, &["spec", "ports"]) {
+            before.entry(place(port)).or_insert(port.get("nodePort"));
+        }
         if let Some(Value::Array(ports)) = new.pointer_mut("/spec/ports") {
             for port in ports {
-                let same = |field: &str, other: &Value| other.get(field) == port.get(field);
-                let before = old_ports
-                    .iter()
-                    .find(|old| same("port", old) && same("protocol", old));
-                if let Some(number) = before.and_then(|old| old.get("nodePort")).cloned() {
-                    default(fields(port), "nodePort", number);
+                if let Some(Some(number)) = before.get(&place(port)).copied() {
+                    default(fields(port), "nodePort", number.clone());
                 }
             }
         }
