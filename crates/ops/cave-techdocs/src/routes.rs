@@ -196,19 +196,6 @@ mod tests {
         .unwrap()
     }
 
-    async fn post_req(app: Router, path: &str) -> axum::response::Response {
-        app.oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(path)
-                .header("content-type", "application/json")
-                .body(Body::from("{}"))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
-    }
-
     /// GET /api/techdocs/health → 200 {"status":"ok","upstream":"Backstage TechDocs"}
     ///
     /// Upstream: router.test.ts — "health endpoint returns 200"
@@ -240,28 +227,6 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
-    /// GET /api/techdocs/metadata/entity/... → 200 with stub containing kind/name/namespace.
-    ///
-    /// Upstream: router.test.ts — "metadata/entity returns entity stub"
-    #[tokio::test]
-    async fn metadata_entity_returns_stub() {
-        let (app, _tmp) = test_app();
-        let resp = get_req(
-            app,
-            "/api/techdocs/metadata/entity/default/Component/my-service",
-        )
-        .await;
-        assert_eq!(resp.status(), StatusCode::OK);
-
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["kind"], "Component");
-        assert_eq!(json["metadata"]["name"], "my-service");
-        assert_eq!(json["metadata"]["namespace"], "default");
-    }
-
     /// GET /api/techdocs/static/docs/... → 404 when file is missing.
     ///
     /// Upstream: router.test.ts — "static file returns 404 when missing"
@@ -274,21 +239,5 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-    }
-
-    /// POST /api/techdocs/sync/... → 200 {"status":"queued"}
-    ///
-    /// Upstream: router.test.ts — "sync endpoint queues build"
-    #[tokio::test]
-    async fn sync_queues_build() {
-        let (app, _tmp) = test_app();
-        let resp = post_req(app, "/api/techdocs/sync/default/Component/my-service").await;
-        assert_eq!(resp.status(), StatusCode::OK);
-
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["status"], "queued");
     }
 }

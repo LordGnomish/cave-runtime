@@ -733,7 +733,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn server_status_returns_available() {
+    async fn server_status_says_that_nothing_makes_backups() {
         let app = create_router(test_state());
         let resp = app
             .oneshot(
@@ -747,48 +747,23 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let json = body_json(resp.into_body()).await;
-        assert_eq!(json["phase"], "available");
-        assert!(json["plugins"].as_array().unwrap().len() > 0);
+        assert_eq!(json["phase"], "unavailable");
+        assert_eq!(json["plugins"], serde_json::json!([]));
+    }
+
+    /// A backup as a store would have it. No route makes one yet.
+    async fn keep_a_backup(state: &BackupState) -> Uuid {
+        let backup = crate::engine::create_backup("kept".into(), BackupSpec::default());
+        let id = backup.id;
+        state.store.write().await.backups.insert(id, backup);
+        id
     }
 
     #[tokio::test]
-    async fn create_and_get_backup() {
-        let app = create_router(test_state());
-        let body = serde_json::json!({
-            "name": "test-backup",
-            "spec": {
-                "storage_location": "default",
-                "included_namespaces": ["default"],
-                "excluded_namespaces": [],
-                "included_resources": [],
-                "excluded_resources": [],
-                "label_selector": {},
-                "include_cluster_resources": false,
-                "ttl_hours": 24,
-                "hooks": [],
-                "default_volumes_to_fs_backup": false,
-            }
-        });
-
-        let create_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/backup/backups")
-                    .header("content-type", "application/json")
-                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(create_resp.status(), StatusCode::OK);
-        let created = body_json(create_resp.into_body()).await;
-        let id = created["id"].as_str().unwrap().to_string();
-        assert_eq!(created["phase"], "in_progress");
-
-        let get_resp = app
-            .clone()
+    async fn a_backup_in_the_store_is_shown() {
+        let state = test_state();
+        let id = keep_a_backup(&state).await;
+        let get_resp = create_router(state)
             .oneshot(
                 Request::builder()
                     .method(Method::GET)
@@ -800,7 +775,7 @@ mod tests {
             .unwrap();
         assert_eq!(get_resp.status(), StatusCode::OK);
         let fetched = body_json(get_resp.into_body()).await;
-        assert_eq!(fetched["id"], id);
+        assert_eq!(fetched["id"], id.to_string());
     }
 
     #[tokio::test]
@@ -837,47 +812,32 @@ mod tests {
         assert!(json.as_array().unwrap().is_empty());
     }
 
+    #[test]
+    fn an_expression_that_is_not_cron_is_not_valid() {
+        assert!(!crate::schedule::validate_cron("not-a-cron"));
+    }
+
     #[tokio::test]
-    async fn create_schedule_invalid_cron_returns_422() {
+    async fn a_storage_location_that_nobody_looked_at_is_not_available() {
         let app = create_router(test_state());
         let body = serde_json::json!({
-            "name": "bad-sched",
-            "cron_expression": "not-a-cron",
-            "template": BackupSpec::default(),
+            "name": "elsewhere", "provider": "s3", "bucket": "backups", "region": "eu-west-1",
         });
         let resp = app
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
-                    .uri("/api/backup/schedules")
-                    .header("content-type", "application/json")
-                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    }
-
-    #[tokio::test]
-    async fn list_storage_locations_includes_default() {
-        let app = create_router(test_state());
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
                     .uri("/api/backup/storage-locations")
-                    .body(Body::empty())
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::CREATED);
         let json = body_json(resp.into_body()).await;
-        let locations = json.as_array().unwrap();
-        assert_eq!(locations.len(), 1);
-        assert_eq!(locations[0]["name"], "default");
-        assert_eq!(locations[0]["is_default"], true);
+        assert_eq!(json["phase"], "unavailable");
+        assert!(json["last_validated_at"].is_null());
     }
 
     #[tokio::test]
@@ -885,25 +845,7 @@ mod tests {
         let state = test_state();
         let app = create_router(state.clone());
 
-        // Create
-        let body = serde_json::json!({
-            "name": "del-test",
-            "spec": BackupSpec::default(),
-        });
-        let create_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/backup/backups")
-                    .header("content-type", "application/json")
-                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let created = body_json(create_resp.into_body()).await;
-        let id = created["id"].as_str().unwrap().to_string();
+        let id = keep_a_backup(&state).await;
 
         // Delete
         let del_resp = app
@@ -936,28 +878,19 @@ mod tests {
     #[tokio::test]
     async fn pause_unpause_schedule() {
         let state = test_state();
+        let id = Uuid::new_v4();
+        let schedule = crate::models::Schedule {
+            id,
+            name: "nightly".into(),
+            cron_expression: "0 0 * * *".into(),
+            template: BackupSpec::default(),
+            paused: false,
+            last_backup_at: None,
+            last_backup_phase: None,
+            created_at: Utc::now(),
+        };
+        state.store.write().await.schedules.insert(id, schedule);
         let app = create_router(state.clone());
-
-        let body = serde_json::json!({
-            "name": "nightly",
-            "cron_expression": "0 0 * * *",
-            "template": BackupSpec::default(),
-        });
-        let create_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/backup/schedules")
-                    .header("content-type", "application/json")
-                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(create_resp.status(), StatusCode::CREATED);
-        let created = body_json(create_resp.into_body()).await;
-        let id = created["id"].as_str().unwrap().to_string();
 
         // Pause
         let pause_resp = app

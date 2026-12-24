@@ -327,6 +327,8 @@ mod tests {
         s.create("cluster-1", pool_req("system")).unwrap();
         let scaled = s.scale("cluster-1", "system", 5).unwrap();
         assert_eq!(scaled.node_count, 5);
+        // Nobody has made the nodes yet.
+        assert_eq!(scaled.status, NodePoolStatus::Scaling);
     }
 
     #[test]

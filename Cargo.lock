@@ -911,6 +911,7 @@ name = "cave-backup"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cave-core",
  "chrono",
  "proptest",
  "serde",
@@ -1071,6 +1072,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "cave-core",
  "chrono",
  "dashmap",
  "proptest",
@@ -1148,6 +1150,7 @@ dependencies = [
 name = "cave-core"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "chrono",
  "config",
  "crc32fast",
@@ -1160,6 +1163,8 @@ dependencies = [
  "serde_yaml",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "tower",
  "uuid",
 ]
 
@@ -1313,6 +1318,7 @@ name = "cave-deploy"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cave-core",
  "cave-db",
  "chrono",
  "proptest",
@@ -1321,6 +1327,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "uuid",
 ]
@@ -1497,6 +1504,7 @@ name = "cave-flags"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cave-core",
  "cave-db",
  "chrono",
  "deadpool-postgres",
@@ -2077,10 +2085,12 @@ name = "cave-pam"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cave-core",
  "chrono",
  "proptest",
  "serde",
  "serde_json",
+ "tokio",
  "uuid",
 ]
 
@@ -2115,6 +2125,7 @@ name = "cave-pipelines"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cave-core",
  "cave-db",
  "chrono",
  "proptest",
@@ -2171,6 +2182,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "cave-auth",
+ "cave-core",
  "cave-db",
  "cave-kernel",
  "cave-upstream",
@@ -2277,11 +2289,13 @@ name = "cave-rollouts"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cave-core",
  "cave-db",
  "chrono",
  "proptest",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
  "uuid",
 ]
@@ -2291,6 +2305,7 @@ name = "cave-runbook"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cave-core",
  "chrono",
  "proptest",
  "serde",
@@ -2673,6 +2688,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
+ "cave-core",
  "chrono",
  "dashmap",
  "flate2",
@@ -2695,6 +2711,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "cave-core",
  "proptest",
  "serde",
  "serde_json",

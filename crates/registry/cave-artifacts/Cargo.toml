@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-cave-core = { path = "../../core/cave-core" }
+cave-core = { path = "../../core/cave-core", features = ["http"] }
 cave-auth = { path = "../../security/cave-auth" }
 cave-db = { path = "../../data/cave-db" }
 cave-scan = { path = "../../security/cave-scan" }
@@ -36,5 +36,7 @@ ed25519-dalek = { workspace = true }
 p256 = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true }
+cave-core = { path = "../../core/cave-core", features = ["http-testing"] }
 proptest = "1"
 tower = { workspace = true }

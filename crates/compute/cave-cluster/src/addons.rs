@@ -203,7 +203,7 @@ mod tests {
         let addon = m
             .install("prod", "cert-manager", None, HashMap::new())
             .unwrap();
-        assert_eq!(addon.status, AddonStatus::Running);
+        assert_eq!(addon.status, AddonStatus::Installing);
         assert!(!addon.current_version.is_empty());
         let got = m.get("prod", "cert-manager").unwrap();
         assert_eq!(got.name, "cert-manager");
@@ -225,7 +225,7 @@ mod tests {
             .unwrap();
         let upgraded = m.upgrade("c1", "metrics-server", "0.7.1".into()).unwrap();
         assert_eq!(upgraded.current_version, "0.7.1");
-        assert_eq!(upgraded.status, AddonStatus::Running);
+        assert_eq!(upgraded.status, AddonStatus::Upgrading);
     }
 
     #[test]

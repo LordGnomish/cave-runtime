@@ -286,7 +286,8 @@ mod tests {
         let s = store();
         let c = s.create(create_req("my-cluster"), "alice").unwrap();
         assert_eq!(c.spec.name, "my-cluster");
-        assert_eq!(c.status, ClusterStatus::Running);
+        // Nobody has made it yet.
+        assert_eq!(c.status, ClusterStatus::Provisioning);
         let got = s.get("my-cluster").unwrap();
         assert_eq!(got.id, c.id);
     }
@@ -313,9 +314,12 @@ mod tests {
     fn upgrade_cluster() {
         let s = store();
         s.create(create_req("upgrade-me"), "alice").unwrap();
+        // Not before it runs.
+        assert!(s.upgrade("upgrade-me", "1.30").is_err());
+        s.set_status("upgrade-me", ClusterStatus::Running).unwrap();
         let upgraded = s.upgrade("upgrade-me", "1.30").unwrap();
         assert_eq!(upgraded.spec.kubernetes_version, "1.30");
-        assert_eq!(upgraded.status, ClusterStatus::Running);
+        assert_eq!(upgraded.status, ClusterStatus::Upgrading);
     }
 
     #[test]

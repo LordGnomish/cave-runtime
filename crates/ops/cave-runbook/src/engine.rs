@@ -280,10 +280,8 @@ mod tests {
             });
         let mut exec = create_execution(&runbook, "test", TriggerType::Manual, HashMap::new());
         run_execution(&runbook, &mut exec);
-        assert!(
-            exec.status == ExecutionStatus::Completed
-                || exec.status == ExecutionStatus::WaitingForApproval
-        );
+        // Its first step is a command, and no command runs yet.
+        assert_eq!(exec.status, ExecutionStatus::Failed);
     }
 
     #[test]

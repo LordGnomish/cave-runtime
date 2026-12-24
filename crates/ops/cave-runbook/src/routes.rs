@@ -642,7 +642,12 @@ mod tests {
         let rb = crate::library::deployment_rollback_template();
         let mut exec =
             crate::engine::create_execution(&rb, "test", TriggerType::Manual, HashMap::new());
-        crate::engine::run_execution(&rb, &mut exec);
+        let approval = rb
+            .steps
+            .iter()
+            .position(|s| matches!(s.step_type, StepType::ManualApproval { .. }))
+            .unwrap();
+        exec.step_results[approval].status = StepStatus::WaitingForApproval;
         let reqs = build_approval_requests(&exec, &rb);
         assert!(!reqs.is_empty());
         assert!(reqs.iter().all(|r| r.status == ApprovalStatus::Pending));
