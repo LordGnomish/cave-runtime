@@ -77,6 +77,27 @@ follow it.
     passes, one lane), made and checked by `cave_auth::passwords`. The users of
     etcd keep bcrypt, because etcd has it so.
 
+12. **`oauth_endpoints` and `keycloak` go to Keycloak 26.8.4,** measured beside
+    a running server of that release. No name of the list goes away or gets
+    another signature. What they answer changes:
+    - Introspection says of an access token that it is active only to a client
+      in its `aud`, and of a refresh token only to the client it was issued to.
+      A client gets a list of audiences for its tokens. A public client gets
+      403.
+    - A wrong password is 400 `invalid_grant` and no longer 401. A wrong secret
+      of a client stays 401.
+    - The claim `session_state` of the tokens is `sid`. The answer of the token
+      endpoint keeps `session_state`.
+    - The answer of the authorization endpoint has `iss` ([RFC 9207][rfc9207]).
+      A redirect address that has a parameter of that answer in it, like `code`
+      or `state`, is refused, and so is a pushed request with a value of more
+      than 4000 characters.
+    - Tokens that were given back stay so after a restart, if the server has a
+      folder for them.
+
+    Each comes as a pull request of its own, with the comparison. A refresh
+    token stays good for one use, which Keycloak has as an option.
+
 ### The interface
 
 - `access` and `jwt_middleware`: for cave-runtime, cave-portal, and
@@ -130,6 +151,8 @@ cave-core that cave-auth passes on.
 - Point 9 differs from OpenBao on purpose. A program that writes logins with a
   token of few policies needs `sudo` on `auth/token/create` here.
 - Each check of a password takes 19 MiB of memory while it runs.
+- Point 12: a client that introspects tokens needs its name in their `aud`.
+  Whoever reads `session_state` from a token reads `sid`.
 - The list is kept by hand. Nothing in CI compares it with the code.
 
 ### Open questions
@@ -145,6 +168,10 @@ any order. After them comes #83, which corrects the list if its names have
 changed by then. The tests of points 4 to 6 are in `tests/scim_user.rs` of
 cave-auth (#99), those of points 9 to 11 in `tests/logins.rs` of cave-vault
 (#96).
+
+Point 12 goes in after #83 or before it. #83 changes the authorization endpoint
+and its codes, so whichever comes second repairs both, and its own sign-in has
+to take an answer with `iss`.
 
 ## Looked at again
 
@@ -162,6 +189,7 @@ cave-auth (#99), those of points 9 to 11 in `tests/logins.rs` of cave-vault
 [99]: https://github.com/LordGnomish/cave-runtime/pull/99
 [rfc7643]: https://www.rfc-editor.org/rfc/rfc7643#section-8.7.1
 [rfc7644]: https://www.rfc-editor.org/rfc/rfc7644#section-3.5.2
+[rfc9207]: https://www.rfc-editor.org/rfc/rfc9207
 [owasp]: https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html
 [bao-token]: https://github.com/openbao/openbao/blob/v2.7.4/internal/vault/token_store.go#L4362-L4379
 [bao-users]: https://github.com/openbao/openbao/blob/v2.7.4/internal/builtin/credential/userpass/path_users.go

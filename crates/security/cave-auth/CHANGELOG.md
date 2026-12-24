@@ -40,6 +40,18 @@ the runtime hits `v1.0`.
   signed in with, also when they are renewed.
 - `webhook_signature::can_be_good` says by the headers alone that a request is
   not good.
+- `token_exchange` follows Keycloak 26.8.4. A new token ends with the subject
+  token at the latest. An access token is exchanged by a client in its `aud`, or
+  by the one it was issued to; one that is bound to a key by that one alone,
+  with a proof, and the new token is bound to the same key. A proof with a token
+  that is bound to nothing binds the new one. A subject token is
+  an access token or an assertion, and has neither `act` nor `may_act`. An ID
+  token is for the client that asks, and a JWT cannot be asked for. A
+  `SubjectTokenVerifier` says all this in `VerifiedToken`, the caller names the
+  key in `ExchangeRequest::proven_key`, and `ExchangeError::answer` has the
+  status and the code of the answer.
+- `tests/keycloak` has scripts that write down what a real Keycloak answers, and
+  `tests/keycloak_answers.rs` compares it with this crate.
 - `access::is_tenant` says whether a tenant can have a name, and
   `registry_token::subject` whose token of the registry it is.
 - `access`: an empty `tenant_id`, one with blanks around it, and the reserved

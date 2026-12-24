@@ -6,6 +6,9 @@ Copyright 2026 Cave Runtime contributors
 # cave-auth — Charter v2 Parity Report
 
 **Upstream:** [keycloak/keycloak](https://github.com/keycloak/keycloak) pinned **v22.0.0**.
+**On the way to 26.8.4:** the parts go there one after the other, each compared
+with a running server of that release (`tests/keycloak`). So far: token exchange.
+The rows of `parity.manifest.toml` with `follows = "26.8.4"` say which.
 **Upstream license:** Apache-2.0.
 **cave-auth license:** AGPL-3.0-or-later (Charter v2 workspace rule).
 **Last audit:** 2026-05-19.
@@ -53,7 +56,7 @@ model/, federation/, oidc/, saml/, admin-rest/) of roughly ~80 K LOC.
 | 17| LDAP federation                 | `src/ldap/`               | `federation/ldap`                                       |
 | 18| Kerberos / SPNEGO               | `src/kerberos/`           | `federation/kerberos + RFC 4178 + RFC 4120`             |
 | 19| UMA 2.0 federated authz         | `src/uma/`                | `services/.../authorization/ + Kantara UMA 2.0`         |
-| 20| token-exchange (RFC 8693)       | `src/token_exchange/`     | `services/.../grants/TokenExchangeGrantType.java`       |
+| 20| token-exchange (RFC 8693)       | `src/token_exchange/`     | `services/.../tokenexchange/StandardTokenExchangeProvider.java` (26.8.4) |
 | 21| DPoP (RFC 9449)                 | `src/dpop/`               | RFC 9449 + RFC 7638                                     |
 | 22| JWE (RFC 7516 / RFC 7518)       | `src/jwe/`                | RFC 7516 + RFC 7518                                     |
 | 23| WebAuthn (passkey)              | `src/webauthn/`           | `services/.../webauthn/ + webauthn4j@v0.24.0`           |
