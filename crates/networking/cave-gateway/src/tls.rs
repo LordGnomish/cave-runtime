@@ -10,7 +10,7 @@ use crate::store::GatewayStore;
 use cave_core::tls::provider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::ClientHello;
-use rustls::{ConfigBuilder, ServerConfig, ServerConnection, WantsVerifier};
+use rustls::{ConfigBuilder, ServerConfig, WantsVerifier};
 use rustls_pemfile::{certs, pkcs8_private_keys, rsa_private_keys};
 use std::collections::HashMap;
 use std::io::BufReader;
