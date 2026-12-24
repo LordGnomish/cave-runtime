@@ -116,6 +116,7 @@ page shows. No release is built with it:
 ```bash
 CAVE_DEV_MODE=true cargo run -p cave-runtime --features developer-mode
 cargo test -p cave-runtime --features developer-mode   # with its tests
+```
 
 ### A branch that goes on after its merge
 
