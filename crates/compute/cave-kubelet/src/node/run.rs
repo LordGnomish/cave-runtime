@@ -9,6 +9,7 @@ use super::images::Images;
 use super::nodeobject::NodeObject;
 use super::pods::{Parts, Pods};
 use super::runtime::CriRuntime;
+use super::server::Listen;
 use super::{measure, server};
 use crate::agent::KubeletState;
 use futures::StreamExt;
@@ -67,36 +68,44 @@ pub async fn run_with(client: Client, parts: Parts, stop: CancellationToken) -> 
     let pods = Arc::new(Pods::new(parts));
     // Also if this ends somewhere below, or is dropped.
     let _shown = Shown::begin(&config, &pods);
-    let open = match &config.server {
-        Some(server) => Some(server::open(server, &pods).await?),
-        None => None,
+    // A node can begin before it has the address its port is for.
+    let (open, port) = match &config.server {
+        Some(server) => match server.listen {
+            Listen::At(_) => {
+                let open = server::open(server, &pods).await?;
+                let port = open.port;
+                (Some(open), Some(port))
+            }
+            Listen::AtNode(port) => (None, Some(port)),
+        },
+        None => (None, None),
     };
-    let port = open.as_ref().map(|open| open.port);
     let begins = "the pods of before are looked for".to_string();
     let (recovering, recovered) = watch::channel(Some(begins));
     let node = NodeObject::new(client.clone(), pods.clone(), recovered, port);
     tracing::info!(node = %config.node_name, "the kubelet begins");
 
     let port = async {
-        match open {
-            Some(open) => {
-                let pods = pods.clone();
-                server::serve(open, client.clone(), pods, files, stop.clone()).await
-            }
-            None => std::future::pending().await,
-        }
+        let open = match (open, &config.server) {
+            (Some(open), _) => open,
+            (None, Some(server)) => server::open(server, &pods).await?,
+            (None, None) => std::future::pending().await,
+        };
+        server::serve(open, client.clone(), pods.clone(), files, stop.clone()).await;
+        Ok(())
     };
+    let mut ended = Ok(());
     tokio::select! {
         () = follow(&client, &pods, recovering) => {}
         () = node.keep() => {}
         () = node.keep_lease() => {}
         () = look_after_images(&pods) => {}
-        () = port => {}
+        done = port => ended = done,
         () = stop.cancelled() => {}
     }
     pods.close().await;
     tracing::info!(node = %config.node_name, "the kubelet ends, its pods go on");
-    Ok(())
+    ended
 }
 
 /// Shows the pods to the program for as long as it lives.

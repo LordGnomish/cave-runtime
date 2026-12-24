@@ -6,8 +6,8 @@
 
 use crate::parts::Run;
 use cave_net::pod_network::{
-    ClusterNodes, ClusterState, ContainerPort, LabelSelector, NamespaceInfo, NetworkPolicy,
-    NetworkPolicySpec, NodeInfo, NodeSource, PodInfo, PolicyName, PolicySource, Protocol,
+    ClusterNodes, ClusterState, ContainerPort, LabelSelector, NamespaceInfo, NetworkError,
+    NetworkPolicy, NetworkPolicySpec, NodeInfo, PodInfo, PolicyName, Protocol,
 };
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::{Namespace, Node, Pod};
@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 
 /// Many objects often change together.
 const TOGETHER: Duration = Duration::from_millis(100);
@@ -102,10 +103,69 @@ fn lock<T>(objects: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     objects.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Tells a state each time it is another one. The part is ready when somebody
-/// asks for the second: then the first is in force.
-struct Teller<T> {
+/// Somebody who tells a state each time it is another one.
+pub trait Source {
+    type State: Clone;
+
+    /// The next state; `None` when there will be no other. Whoever does not
+    /// wait for the answer misses nothing.
+    fn next(&mut self) -> impl Future<Output = Option<Self::State>> + Send;
+}
+
+/// How long until something is tried again that did not work, and until a node
+/// that cannot be reached is.
+const AGAIN: Duration = Duration::from_secs(1);
+const LATER: Duration = Duration::from_secs(60);
+
+/// Puts what `source` tells in force with `apply`, always the last state. The
+/// part is ready as long as that is in force; when it is not, the part says
+/// why, and it is tried again. What `apply` answers is for an operator to know.
+pub async fn keep_in_force<S: Source, F>(
+    mut source: S,
     run: Run,
+    apply: impl Fn(S::State) -> F,
+) -> Result<(), String>
+where
+    F: Future<Output = Result<Vec<String>, NetworkError>>,
+{
+    let mut said = Vec::new();
+    let Some(mut state) = source.next().await else {
+        return Ok(());
+    };
+    loop {
+        let again = match apply(state.clone()).await {
+            Ok(problems) => {
+                run.ready();
+                for new in problems.iter().filter(|new| !said.contains(*new)) {
+                    tracing::warn!("{new}");
+                }
+                said = problems;
+                (!said.is_empty()).then_some(LATER)
+            }
+            Err(NetworkError::Removed) => return Err(NetworkError::Removed.to_string()),
+            Err(why) => {
+                let why = format!("the last state is not in force: {why}");
+                if said.first() != Some(&why) {
+                    tracing::error!("{why}");
+                }
+                run.not_ready(&why);
+                said = vec![why];
+                Some(AGAIN)
+            }
+        };
+        tokio::select! {
+            told = source.next() => match told {
+                Some(told) => state = told,
+                None => return Ok(()),
+            },
+            () = tokio::time::sleep(again.unwrap_or_default()), if again.is_some() => {}
+        }
+    }
+}
+
+/// Waits until a state is another one than the last.
+struct Teller<T> {
+    stop: CancellationToken,
     news: Arc<Notify>,
     last: Option<T>,
     /// The watches end with it.
@@ -114,9 +174,6 @@ struct Teller<T> {
 
 impl<T: Clone + PartialEq> Teller<T> {
     async fn next(&mut self, state: impl Fn() -> Option<T>) -> Option<T> {
-        if self.last.is_some() {
-            self.run.ready();
-        }
         loop {
             if let Some(state) = state().filter(|state| self.last.as_ref() != Some(state)) {
                 self.last = Some(state.clone());
@@ -124,7 +181,7 @@ impl<T: Clone + PartialEq> Teller<T> {
             }
             tokio::select! {
                 () = self.news.notified() => tokio::time::sleep(TOGETHER).await,
-                () = self.run.stop.cancelled() => return None,
+                () = self.stop.cancelled() => return None,
             }
         }
     }
@@ -140,14 +197,14 @@ pub struct Policies {
 }
 
 impl Policies {
-    pub fn new(client: &Client, run: Run) -> Self {
+    pub fn new(client: &Client, run: &Run) -> Self {
         let (mut tasks, news) = (JoinSet::new(), Arc::new(Notify::new()));
         Self {
             namespaces: Known::follow(&mut tasks, client, &news, namespace_of),
             pods: Known::follow(&mut tasks, client, &news, pod_of),
             policies: Known::follow(&mut tasks, client, &news, policy_of),
             teller: Teller {
-                run,
+                stop: run.stop.clone(),
                 news,
                 last: None,
                 _tasks: tasks,
@@ -156,7 +213,9 @@ impl Policies {
     }
 }
 
-impl PolicySource for Policies {
+impl Source for Policies {
+    type State = ClusterState;
+
     async fn next(&mut self) -> Option<ClusterState> {
         let (namespaces, pods, policies) = (&self.namespaces, &self.pods, &self.policies);
         let state = || {
@@ -240,13 +299,13 @@ pub struct Nodes {
 }
 
 impl Nodes {
-    pub fn new(client: &Client, own: &str, run: Run) -> Self {
+    pub fn new(client: &Client, own: &str, run: &Run) -> Self {
         let (mut tasks, news) = (JoinSet::new(), Arc::new(Notify::new()));
         Self {
             own: own.into(),
             nodes: Known::follow(&mut tasks, client, &news, node_of),
             teller: Teller {
-                run,
+                stop: run.stop.clone(),
                 news,
                 last: None,
                 _tasks: tasks,
@@ -255,7 +314,9 @@ impl Nodes {
     }
 }
 
-impl NodeSource for Nodes {
+impl Source for Nodes {
+    type State = ClusterNodes;
+
     async fn next(&mut self) -> Option<ClusterNodes> {
         let (own, nodes) = (&self.own, &self.nodes);
         let state = || {

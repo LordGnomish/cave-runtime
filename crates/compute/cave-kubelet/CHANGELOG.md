@@ -16,6 +16,8 @@ the runtime hits `v1.0`.
   it in it.
 - `NodeConfig::shown`: `/api/kubelet` shows the pods and the conditions that the
   kubelet of the program knows.
+- `ServerConfig::listen` in place of `address`: `Listen::AtNode` opens the port at the
+  address of the node, as soon as it has one, and nowhere else.
 - What still runs in a sandbox that is lost is stopped before the pod gets a new
   one.
 - `/api/kubelet` has no made-up pods any more. The calls that made, started,

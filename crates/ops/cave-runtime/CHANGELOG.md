@@ -12,7 +12,11 @@ the runtime hits `v1.0`.
   kubelet, the controllers and the scheduler run in this program, each as a part
   that starts again by itself. It is off without the option. An empty data
   folder gets a cluster first. `docs/runbook/06-one-computer.md` says what it
-  needs and how to go back.
+  needs and how to go back. **A cluster that is there already:** what is written
+  in it begins to run with this option, see the runbook.
+- `--run-pods` and `CAVE_DEV_MODE` do not go together: the server ends with a
+  sentence that says so. The network of the pods is the one of this program, also
+  where another one has files in `/etc/cni/net.d`; the log names them.
 - Port 8080 has the objects of the cluster in the data folder. Before, it had
   others of its own, which were gone after a restart and which no part read.
 - `cave-runtime node clean-up` takes away what stays when the server has ended.

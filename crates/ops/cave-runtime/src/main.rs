@@ -224,7 +224,7 @@ async fn main() -> anyhow::Result<()> {
     // Before the modules, because they need room there too.
     let files = temporary_files(&std::env::temp_dir())?;
     let data_folder = cli.data_dir.as_deref();
-    let node = node_to_be(&cli.node, data_dir.as_deref())?;
+    let node = node_to_be(&cli.node, data_dir.as_deref(), dev_mode)?;
     let cluster = ClusterRuntime::load(data_folder)
         .await
         .context("the cluster does not start")?;
@@ -279,10 +279,15 @@ impl Default for Local {
 fn node_to_be(
     options: &NodeOptions,
     data_dir: Option<&std::path::Path>,
+    dev_mode: bool,
 ) -> anyhow::Result<Option<String>> {
     if !options.run_pods {
         return Ok(None);
     }
+    anyhow::ensure!(
+        !dev_mode,
+        "CAVE_DEV_MODE and --run-pods do not go together: leave out one of them"
+    );
     let missing = node::missing();
     if !missing.is_empty() {
         let missing = missing.join("; ");
@@ -301,6 +306,7 @@ fn node_to_be(
 fn node_to_be(
     options: &NodeOptions,
     _: Option<&std::path::Path>,
+    _: bool,
 ) -> anyhow::Result<Option<String>> {
     if options.run_pods {
         tracing::warn!(

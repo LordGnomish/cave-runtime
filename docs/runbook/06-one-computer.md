@@ -69,10 +69,31 @@ the cluster, and so can become root on the computer: a pod can ask for a folder 
 | `--data-dir` | `CAVE_DATA_DIR` | `$HOME/.cave` |
 | | `CAVE_ROOT_DIR` | `/var/lib/cave`, for containers and their layers |
 
+Pods always get the network of this program. If another one, such as Podman, has
+left files in `/etc/cni/net.d`, the log names them, and pods do not use them.
+
+`--run-pods` does not go together with `CAVE_DEV_MODE`: the server does not start.
+
 Services get their addresses from `10.96.0.0/16`, which cannot be changed. The
 ranges must not be ones that the computer reaches already. The one for the pods is
 written into the object of the node at the first start, and that counts from
 then on.
+
+## With a cluster that is there already
+
+- **What is written in the cluster begins to run.** Deployments, Jobs and pods
+  that somebody applied while nothing ran them get their pods with the first
+  start with `--run-pods`. Look first, with a server without the option:
+  `kubectl get deployments,statefulsets,daemonsets,jobs,cronjobs,pods -A`.
+- `cavectl` and port 8080 show the objects of the cluster now, with the option
+  and without it. What they had before was in memory and went at every end of
+  the server, so nothing of it is lost by this.
+- The start adds the default roles of Kubernetes that are missing. It changes
+  none that is there.
+- Only one server of a cluster can have the option: the parts for several nodes
+  have not been tried together.
+- Make a copy of the data folder before, with the server stopped. To go back,
+  see [below](#going-back).
 
 ## As a service
 
@@ -127,7 +148,7 @@ Both need a token, and [Quickstart](../quickstart.md) says where it comes from.
 | Part | What it does | When it is not ready |
 | --- | --- | --- |
 | `network` | an address for each pod | pods wait, and the node has `NetworkUnavailable` with the reason |
-| `policies` | network policies | those of before are kept to |
+| `policies` | network policies | the last ones are not in force, those of before are kept to |
 | `nodes` | the way to the pods of other nodes | the ways of before stay |
 | `services` | the addresses of services | the rules of before stay |
 | `names` | DNS, on the first address of the pod range | pods find nobody by name |
@@ -145,8 +166,8 @@ the default roles of Kubernetes into the cluster, and two more,
 `system:cave-names` and `system:cave-pod-network`. A role that is there stays as
 it is.
 
-The kubelet listens on port 10250 of every address, for logs and measurements.
-It answers only those of whom the apiserver says that they may. If nobody else
+The kubelet listens on port 10250 of the address of the node and of no other, for
+logs and measurements. It answers only those of whom the apiserver says that they may. If nobody else
 is to reach it, close the port in the firewall.
 
 [The network of the pods](../pod-network.md) says what changes on the computer:

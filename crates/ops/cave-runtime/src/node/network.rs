@@ -41,6 +41,31 @@ pub struct PodsNetwork {
     why: Mutex<String>,
 }
 
+/// Where container programs look for the network they are to use.
+const USUAL: &str = "/etc/cni/net.d";
+
+/// The network of the pods, always the one of this program: what a program
+/// like Podman has left in the usual folder is for its own containers, and it
+/// knows neither the policies nor the names of the cluster.
+pub(super) fn config_of(folder: &Path, ranges: Vec<IpNet>) -> NodeNetworkConfig {
+    let mut config = NodeNetworkConfig::new(folder, ranges);
+    config.cni_conf_dir = folder.join("no-plugins");
+    config
+}
+
+/// The files of other networks in a folder like [`USUAL`].
+fn networks_of_others(folder: &Path) -> Vec<String> {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let names = files.map(|file| file.file_name().to_string_lossy().into_owned());
+    let is_one = |name: &String| {
+        let end = Path::new(name).extension().and_then(|end| end.to_str());
+        matches!(end, Some("conf" | "conflist" | "json"))
+    };
+    let mut names: Vec<String> = names.filter(is_one).collect();
+    names.sort();
+    names
+}
+
 fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -107,7 +132,13 @@ impl PodsNetwork {
         }
         let ranges = self.ranges(nodes).await?;
         let running = self.running().await?;
-        let config = NodeNetworkConfig::new(&self.folder, ranges.clone());
+        for file in networks_of_others(Path::new(USUAL)) {
+            tracing::warn!(
+                "{USUAL}/{file} is there from another network: pods do not use it, they get the \
+                 network of this program"
+            );
+        }
+        let config = config_of(&self.folder, ranges.clone());
         let open = NodeNetwork::open(config, &running).await.map_err(text)?;
         self.shown.connect(open.clone());
         *network = Some(open);

@@ -23,7 +23,7 @@ fn main() {
 mod on_linux {
     use cave_kubelet::node::config::NodeConfig;
     use cave_kubelet::node::run::run;
-    use cave_kubelet::node::server::ServerConfig;
+    use cave_kubelet::node::server::{Listen, ServerConfig};
     use kube::config::{KubeConfigOptions, Kubeconfig};
     use kube::{Client, Config};
     use std::path::Path;
@@ -71,7 +71,7 @@ mod on_linux {
             return Err(USAGE.into());
         }
         config.server = listen.map(|address| ServerConfig {
-            address,
+            listen: Listen::At(address),
             certificate: None,
             client_ca,
         });

@@ -22,7 +22,7 @@ use cave_kube_proxy::service_rules::{self, ServiceRulesConfig};
 use cave_kubelet::agent::KubeletState;
 use cave_kubelet::node::config::NodeConfig;
 use cave_kubelet::node::measure;
-use cave_kubelet::node::server::ServerConfig;
+use cave_kubelet::node::server::{Listen, ServerConfig};
 use cave_net::pod_network::NodeNetwork;
 use cave_scheduler::run::SchedulerConfig;
 use identity::Who;
@@ -37,8 +37,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The port the apiserver asks a kubelet at, on every address of the node.
-/// Nobody gets an answer there of whom the apiserver does not say that they
+/// The port the apiserver asks a kubelet at, at the address of the node. Nobody gets an answer there of whom the apiserver does not say that they
 /// may.
 const KUBELET_PORT: u16 = 10250;
 
@@ -132,11 +131,12 @@ pub fn begin(
             let Some(network) = opened(&net, &run).await else {
                 return Ok(());
             };
-            let source = feeds::Policies::new(&api, run);
-            network
-                .follow_policies(source)
-                .await
-                .map_err(|e| e.to_string())
+            let source = feeds::Policies::new(&api, &run);
+            feeds::keep_in_force(source, run, move |state| {
+                let network = network.clone();
+                async move { network.apply_policies(state).await }
+            })
+            .await
         }
     });
 
@@ -148,11 +148,12 @@ pub fn begin(
             let Some(network) = opened(&net, &run).await else {
                 return Ok(());
             };
-            let source = feeds::Nodes::new(&api, &node, run);
-            network
-                .follow_nodes(source)
-                .await
-                .map_err(|e| e.to_string())
+            let source = feeds::Nodes::new(&api, &node, &run);
+            feeds::keep_in_force(source, run, move |nodes| {
+                let network = network.clone();
+                async move { network.apply_nodes(nodes).await }
+            })
+            .await
         }
     });
 
@@ -237,7 +238,7 @@ fn kubelet_config(
         shared_engine: Some(local.cri.engine.clone()),
         shown: Some(local.kubelet.clone()),
         server: Some(ServerConfig {
-            address: SocketAddr::from((Ipv4Addr::UNSPECIFIED, KUBELET_PORT)),
+            listen: Listen::AtNode(KUBELET_PORT),
             certificate: Some((pki.join("kubelet.crt"), pki.join("kubelet.key"))),
             client_ca: Some(authority.as_bytes().to_vec()),
         }),

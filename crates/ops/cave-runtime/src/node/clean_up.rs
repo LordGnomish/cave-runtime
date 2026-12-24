@@ -9,7 +9,7 @@ use cave_cri::runtime::{ContainerEngine, EngineOptions};
 use cave_kube_proxy::service_rules::{self, ServiceRulesConfig};
 use cave_kubelet::node::mounts;
 use cave_kubelet::node::runtime::{CriRuntime, Runtime, labels};
-use cave_net::pod_network::{NodeNetwork, NodeNetworkConfig};
+use cave_net::pod_network::NodeNetwork;
 use ipnet::IpNet;
 use std::path::Path;
 
@@ -38,7 +38,7 @@ pub async fn run(data: &Path, range: IpNet, with_pods: bool) -> Result<()> {
     for container in containers {
         runtime.remove(container.id).await.map_err(text)?;
     }
-    let config = NodeNetworkConfig::new(data.join("network"), vec![range]);
+    let config = super::network::config_of(&data.join("network"), vec![range]);
     // Nothing runs, so what is attached goes with this.
     let network = NodeNetwork::open(config, &[]).await;
     let network = network.context("the network of the pods")?;
