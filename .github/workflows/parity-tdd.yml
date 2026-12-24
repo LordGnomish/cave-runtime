@@ -65,11 +65,13 @@ jobs:
         # `--soft` keeps parity_ratio_delta out of the verdict so the gate
         # is driven by stub_count + TDD compliance + tests_pass. The
         # parity-index job below contributes its own signal.
+        env:
+          TESTS_PASS: ${{ steps.tests.outcome == 'success' }}
         run: |
           ./target/debug/cave-tdd-check \
             --base "${{ steps.base.outputs.base }}" \
             --branch HEAD \
-            --tests-pass=${{ steps.tests.outcome == 'success' }} \
+            --tests-pass="$TESTS_PASS" \
             --check-stubs \
             --json \
             --soft > tdd-report.json
