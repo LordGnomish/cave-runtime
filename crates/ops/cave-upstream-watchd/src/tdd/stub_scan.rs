@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! Stub scanner — counts `todo!()` / `unimplemented!()` / `unreachable!()`
-//! macro invocations in the implementation files of a branch.
+//! Stub scanner — counts `todo!()` / `unimplemented!()` macro invocations in
+//! the implementation files of a branch.
 //!
-//! Charter Golden Rule §1 says **no stubs in production code**. The scan
+//! Rule 4 of README.md says **no stubs**, and names these two. `unreachable!()`
+//! says that a branch cannot be reached, and is none. The scan
 //! is whole-file (it does not diff against base) on purpose: stubs that
 //! were already present before the branch are still stubs that the
 //! Charter gate should refuse to ship.
@@ -17,7 +18,6 @@ use crate::tdd::git_inspector::{GitError, GitInspector};
 pub enum StubKind {
     Todo,
     Unimplemented,
-    Unreachable,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -100,7 +100,6 @@ fn scan_body(path: &Path, body: &str, out: &mut Vec<StubFinding>) {
         for (kind, needle) in [
             (StubKind::Todo, "todo!("),
             (StubKind::Unimplemented, "unimplemented!("),
-            (StubKind::Unreachable, "unreachable!("),
         ] {
             if stripped.contains(needle) {
                 out.push(StubFinding {
@@ -114,50 +113,71 @@ fn scan_body(path: &Path, body: &str, out: &mut Vec<StubFinding>) {
     }
 }
 
-/// Replace the contents of every double-quoted string literal with spaces
-/// (length-preserving) so a subsequent `contains` check sees only non-string
-/// code. Handles standard `\"` escapes and `\\` so `"a\"b"` is treated as one
-/// literal containing `a"b`. Does NOT handle raw strings (`r"..."` /
-/// `r#"..."#`) — those are rare in production and the worst case is a
-/// false positive (over-report), which is the gate's safe failure mode.
+/// Replace every string literal with spaces (length-preserving), so that a
+/// `contains` check sees only what is code. It knows `"..."` with its escapes,
+/// raw strings with any number of `#`, and a quote as a character, `'"'`. What
+/// follows `//` goes too, and a quote in it begins nothing. Line breaks stay, so
+/// that lines keep their numbers.
 pub(crate) fn strip_string_literals(src: &str) -> String {
+    let chars: Vec<char> = src.chars().collect();
     let mut out = String::with_capacity(src.len());
-    let mut in_str = false;
-    let mut chars = src.chars().peekable();
-    while let Some(c) = chars.next() {
-        if !in_str {
-            if c == '"' {
-                in_str = true;
-                out.push(' '); // preserve column
-            } else {
-                out.push(c);
-            }
-        } else {
-            if c == '\\' {
-                // skip escaped char (preserve column by emitting two spaces)
-                out.push(' ');
-                if let Some(next) = chars.next() {
-                    // Preserve newline so downstream line splitting stays
-                    // accurate when the escape was at end-of-line.
-                    if next == '\n' {
-                        out.push('\n');
-                    } else {
-                        out.push(' ');
-                    }
-                }
-            } else if c == '"' {
-                in_str = false;
-                out.push(' ');
-            } else if c == '\n' {
-                // Preserve newline — multi-line strings keep line indices
-                // aligned for the per-line scan.
-                out.push('\n');
-            } else {
-                out.push(' ');
-            }
+    let mut at = 0;
+    while at < chars.len() {
+        let end = end_of_literal(&chars, at);
+        for c in &chars[at..end] {
+            out.push(if *c == '\n' { '\n' } else { ' ' });
         }
+        if end == at {
+            out.push(chars[at]);
+        }
+        at = end.max(at + 1);
     }
     out
+}
+
+/// Where the literal that begins at `at` ends, or `at` if none begins there.
+fn end_of_literal(chars: &[char], at: usize) -> usize {
+    let is = |i: usize, c: char| chars.get(i) == Some(&c);
+    match chars[at] {
+        '"' => end_after(chars, at + 1, '"'),
+        '/' if is(at + 1, '/') => {
+            let rest = chars[at..].iter().position(|c| *c == '\n');
+            rest.map_or(chars.len(), |length| at + length)
+        }
+        // `'x'` and `'\n'`, but not the lifetime `'x`.
+        '\'' if is(at + 1, '\\') => end_after(chars, at + 1, '\''),
+        '\'' if is(at + 2, '\'') => at + 3,
+        'r' if !begins_in_a_name(chars, at) => {
+            let marks = chars[at + 1..].iter().take_while(|c| **c == '#').count();
+            if !is(at + 1 + marks, '"') {
+                return at;
+            }
+            let mut i = at + 2 + marks;
+            while i < chars.len() {
+                if is(i, '"') && (1..=marks).all(|n| is(i + n, '#')) {
+                    return i + 1 + marks;
+                }
+                i += 1;
+            }
+            i
+        }
+        _ => at,
+    }
+}
+
+/// `br"..."` and `cr"..."` are raw strings, the `r` of `for` is not.
+fn begins_in_a_name(chars: &[char], at: usize) -> bool {
+    let in_name = |i: usize| chars[i].is_alphanumeric() || chars[i] == '_';
+    let first = (0..at).rev().take_while(|i| in_name(*i)).last();
+    first.is_some_and(|first| !(first + 1 == at && matches!(chars[first], 'b' | 'c')))
+}
+
+/// The place after the `close` that no backslash stands before.
+fn end_after(chars: &[char], mut at: usize, close: char) -> usize {
+    while at < chars.len() && chars[at] != close {
+        at += if chars[at] == '\\' { 2 } else { 1 };
+    }
+    (at + 1).min(chars.len())
 }
 
 #[cfg(test)]
@@ -175,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_unimplemented_and_unreachable() {
+    fn finds_unimplemented_and_not_unreachable() {
         let body = "
 fn a() { unimplemented!() }
 fn b(x: i32) -> i32 {
@@ -186,9 +206,8 @@ fn b(x: i32) -> i32 {
 ";
         let mut out = Vec::new();
         scan_body(Path::new("x.rs"), body, &mut out);
-        assert_eq!(out.len(), 2);
+        assert_eq!(out.len(), 1);
         assert_eq!(out[0].kind, StubKind::Unimplemented);
-        assert_eq!(out[1].kind, StubKind::Unreachable);
     }
 
     #[test]

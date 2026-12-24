@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The TDD gate looks for the stubs that rule 4 of README.md names, `todo!()` and
+  `unimplemented!()`. It knows raw strings and quotes in comments, and takes a
+  folder that ends in `_tests` for tests.
 - The TDD gate judges a branch that lives on after its work is on `main` as one
   commit by what came after the two had the same content. It names the stubs
   that it finds, and the CI job shows its report also when it refuses.

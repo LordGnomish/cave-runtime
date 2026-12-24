@@ -39,6 +39,11 @@ pub fn classify_file<P: AsRef<Path>>(path: P) -> FileKind {
         return FileKind::Test;
     }
 
+    // A module of tests that is a folder, `src/cluster_tests/`.
+    if raw.contains("_tests/") {
+        return FileKind::Test;
+    }
+
     // 2. File-name patterns: `_test.rs`, `_tests.rs`, `*_test.go` etc.
     if let Some(name) = Path::new(&raw).file_name().and_then(|n| n.to_str()) {
         if name.ends_with("_test.rs")

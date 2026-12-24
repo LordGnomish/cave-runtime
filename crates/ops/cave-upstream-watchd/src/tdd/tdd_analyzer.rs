@@ -24,7 +24,7 @@
 //! made before impl" — is the observable trace of a red→green cycle the
 //! author *actually performed*. A team that squashes red→green pairs into
 //! one commit forfeits the heuristic; that is a Charter §1 choice they
-//! make. The CLI exposes `--verify-red-runtime` for the heavyweight check.
+//! make.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

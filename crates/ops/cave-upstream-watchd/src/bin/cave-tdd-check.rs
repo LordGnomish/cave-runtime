@@ -66,8 +66,8 @@ struct Args {
     #[arg(long)]
     json: bool,
 
-    /// Also scan for `todo!()` / `unimplemented!()` / `unreachable!()`
-    /// stubs in impl files touched by the branch. A non-zero count fails
+    /// Also scan for `todo!()` / `unimplemented!()` stubs
+    /// in impl files touched by the branch. A non-zero count fails
     /// the gate even when TDD compliance is otherwise green.
     #[arg(long)]
     check_stubs: bool,
