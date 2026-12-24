@@ -370,6 +370,9 @@ mod tests {
         assert_eq!(agreed(config(), ca, &hybrid), NamedGroup::X25519MLKEM768);
         let classical = agreed(config(), ca, &[kx_group::X25519]);
         assert_eq!(classical, NamedGroup::X25519);
+        // Whatever our order says: a server goes by the ranking of rustls.
+        let two = [kx_group::X25519, kx_group::SECP384R1];
+        assert_eq!(agreed(config(), ca, &two), NamedGroup::secp384r1);
         assert!(build_mtls_server_config(resolver.clone(), &certificate).is_ok());
     }
 }
