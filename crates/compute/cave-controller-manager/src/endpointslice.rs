@@ -59,11 +59,6 @@ pub fn reconcile(
     })
 }
 
-/// Stub: topology-aware hint placement. Not implemented.
-pub fn place_topology_hints(_spec: &EndpointSliceSpec) -> Result<Reconcile, ControllerError> {
-    unimplemented!("Topology-aware hints — see pkg/controller/endpointslice/topologycache")
-}
-
 #[allow(dead_code)]
 const FILE_CITE: Cite = Cite::new(
     "pkg/controller/endpointslice/endpointslice_controller.go",
