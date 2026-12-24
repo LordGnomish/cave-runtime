@@ -61,3 +61,24 @@ file = "crates/compute/cave-apiserver/src/api/discovery.rs"
 pattern = 'pub const VERSION: &str = "(.*)"'
 repo = "kubernetes/kubernetes"
 reason = "clients choose what they send by it"
+
+[[constant]]
+name = "the kube-apiserver of the tests"
+file = "scripts/test_programs.sh"
+pattern = '(?m)^fetch kube-apiserver-(\S+) '
+repo = "kubernetes/kubernetes"
+reason = "our programs are compared with this Kubernetes"
+
+[[constant]]
+name = "the etcd of the tests"
+file = "scripts/test_programs.sh"
+pattern = '(?m)^fetch etcd-(\S+) '
+repo = "etcd-io/etcd"
+reason = "our programs are compared with this etcd"
+
+[[constant]]
+name = "the coredns of the tests"
+file = "scripts/test_programs.sh"
+pattern = '(?m)^fetch coredns-(\S+) '
+repo = "coredns/coredns"
+reason = "our programs are compared with this CoreDNS"
