@@ -105,15 +105,113 @@ fn soft_does_not_change_the_verdict() {
     assert_eq!(done.status.code(), Some(1), "{done:?}");
 }
 
-/// The calls of the program in `.github/workflows/parity-tdd.yml`, each as its
-/// arguments, with `main` for the base that the job looks up.
-fn calls_of_the_ci_job() -> Vec<Vec<String>> {
-    let workflow = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+/// The workflow of the gate, or another one.
+fn workflow(name: &str) -> String {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
-        .map(|dir| dir.join(".github/workflows/parity-tdd.yml"))
+        .map(|dir| dir.join(".github/workflows").join(name))
         .find(|path| path.is_file())
-        .expect("the workflow of the TDD gate");
-    let text = std::fs::read_to_string(workflow).unwrap();
+        .expect(name);
+    std::fs::read_to_string(file).unwrap()
+}
+
+/// Runs the script of a step of the CI job in `repo` as GitHub does, with a
+/// `cargo` that only says what it is asked for.
+fn run_step(repo: &Path, step: &str, base: &str) -> Output {
+    let text = workflow("parity-tdd.yml");
+    let (_, step) = text.split_once(&format!("- name: {step}\n")).unwrap();
+    let (_, script) = step.split_once("run: |\n").unwrap();
+    let script: Vec<&str> = script
+        .lines()
+        .map_while(|line| line.strip_prefix("          "))
+        .collect();
+    let script = script
+        .join("\n")
+        .replace("${{ steps.base.outputs.base }}", base)
+        .replace(
+            "./target/debug/cave-tdd-check",
+            env!("CARGO_BIN_EXE_cave-tdd-check"),
+        );
+    Command::new("bash")
+        .current_dir(repo)
+        .envs([("BASE", base), ("TESTS_PASS", "true")])
+        .args([
+            "-e",
+            "-c",
+            &format!("cargo() {{ echo cargo \"$@\"; }}\n{script}"),
+        ])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_ci_job_shows_its_report_when_it_refuses() {
+    let step = "Run cave-tdd-check (soft mode)";
+    let code_first = branch_with(&["crates/ops/cave-foo/src/lib.rs"]);
+    for (repo, code) in [(&good_branch(), 0), (&code_first, 1)] {
+        let done = run_step(repo.path(), step, "main");
+        assert_eq!(done.status.code(), Some(code), "{done:?}");
+        assert_eq!(report(&done)["pass"], code == 0, "{done:?}");
+    }
+}
+
+#[test]
+fn the_ci_job_tests_the_crates_that_change() {
+    let step = "Tests of the crates that the pull request changes";
+    let repo = good_branch();
+    std::fs::write(
+        repo.path().join("crates/ops/cave-foo/Cargo.toml"),
+        "name = \"foo\"\n",
+    )
+    .unwrap();
+    let done = run_step(repo.path(), step, "main");
+    let said = String::from_utf8_lossy(&done.stdout);
+    assert!(done.status.success(), "{done:?}");
+    assert!(
+        said.ends_with("cargo test --locked --no-fail-fast -p foo\n"),
+        "{said}"
+    );
+    // Nothing to compare with is a failure, and not a change of no crate.
+    let done = run_step(repo.path(), step, "not-there");
+    assert!(!done.status.success(), "{done:?}");
+}
+
+/// It runs tests as the job "Test" of ci.yml does.
+#[test]
+fn the_ci_job_installs_what_the_tests_need() {
+    let packages = |name: &str| -> Vec<String> {
+        let text = workflow(name);
+        let (_, list) = text.split_once("--no-install-recommends ").unwrap();
+        let list = list.lines().next().unwrap();
+        list.split_whitespace().map(str::to_string).collect()
+    };
+    let here = packages("parity-tdd.yml");
+    for package in packages("ci.yml") {
+        assert!(here.contains(&package), "{package} is not in {here:?}");
+    }
+}
+
+#[test]
+fn a_stub_is_named() {
+    let repo = good_branch();
+    let file = "crates/ops/cave-foo/src/lib.rs";
+    std::fs::write(repo.path().join(file), "fn later() {\n    todo!()\n}\n").unwrap();
+    git(repo.path(), &["commit", "-q", "-a", "-m", "later"]);
+    let done = check(repo.path(), &["--check-stubs", "--json"]);
+    assert_eq!(done.status.code(), Some(1), "{done:?}");
+    let stub = &report(&done)["stubs"][0];
+    assert_eq!((&stub["path"], &stub["line"]), (&file.into(), &2.into()));
+    let done = check(repo.path(), &["--check-stubs"]);
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(said.contains(&format!("{file}:2: todo!()")), "{said}");
+}
+
+/// The calls of the program in `.github/workflows/parity-tdd.yml`, each as its
+/// arguments, with `main` for the base that the job looks up and `tests_pass` for
+/// the result of the tests that it has run.
+fn calls_of_the_ci_job(tests_pass: &str) -> Vec<Vec<String>> {
+    let text = workflow("parity-tdd.yml");
+    assert!(text.contains("TESTS_PASS: ${{ steps.tests.outcome == 'success' }}"));
     let joined = text.replace("\\\n", " ");
     joined
         .lines()
@@ -124,6 +222,7 @@ fn calls_of_the_ci_job() -> Vec<Vec<String>> {
                 .unwrap()
                 .replace("${{ steps.base.outputs.base }}", "main")
                 .replace("$BASE", "main")
+                .replace("$TESTS_PASS", tests_pass)
                 .replace('"', "")
                 .split_whitespace()
                 .map(str::to_string)
@@ -134,7 +233,7 @@ fn calls_of_the_ci_job() -> Vec<Vec<String>> {
 
 #[test]
 fn the_calls_of_the_ci_job_are_understood() {
-    let calls = calls_of_the_ci_job();
+    let calls = calls_of_the_ci_job("true");
     assert_eq!(calls.len(), 2, "{calls:?}");
     let good = good_branch();
     let code_first = branch_with(&["crates/ops/cave-foo/src/lib.rs"]);
@@ -146,4 +245,9 @@ fn the_calls_of_the_ci_job_are_understood() {
         let done = check(code_first.path(), &args);
         assert_eq!(done.status.code(), Some(1), "{args:?}: {done:?}");
     }
+    // The first call has the result of the tests that the job runs itself.
+    let after_a_failure = &calls_of_the_ci_job("false")[0];
+    let args: Vec<&str> = after_a_failure.iter().map(String::as_str).collect();
+    let done = check(good.path(), &args);
+    assert_eq!(done.status.code(), Some(1), "{args:?}: {done:?}");
 }
