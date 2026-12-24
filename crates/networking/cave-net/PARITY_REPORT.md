@@ -1,6 +1,6 @@
 # cave-net — Cilium parity report
 
-Pinned upstream: **cilium/cilium @ v1.20.6** (`source_sha = "v1.20.6"`)
+Pinned upstream: **cilium/cilium @ v1.20.6** (`source_sha = "377d3a6afa357478bf7cabc31ffd86cbc68dab3b"`)
 Sprint branch: `feat/cni-mesh-cache-batch3`
 Generated: 2026-04-29 · Honest-audit revision 2026-05-13 · **Charter v2 FINALIZE 2026-05-19** · **Wave-3 paperwork 2026-05-19**
 
@@ -64,7 +64,7 @@ its last part is a word in the file.
 |---|------------------------------|--------|----------|
 | 1 | **TDD-strict**               | ✅ PASS | `tests/parity_self_audit.rs` lands `[RED]` (2 failures: missing `source_sha`, stale `last_audit`) then `[GREEN]` (manifest pin + date) — see commits `35ecab8a` (RED) and `657e583c` (GREEN). |
 | 2 | **SPDX coverage**            | ✅ PASS | 100/100 `.rs` files carry `// SPDX-License-Identifier: AGPL-3.0-or-later` (workspace sweep `bcf64002` already on main; verified by `every_rs_file_carries_agpl_spdx` test). |
-| 3 | **source_sha pinned**        | ✅ PASS | `[upstream] source_sha = "v1.20.6"` (matches `[upstream] version`; same convention as cave-auth FINALIZE `f51bbdeb` and cave-portal). |
+| 3 | **source_sha pinned**        | ✅ PASS | `[upstream] source_sha = "377d3a6afa357478bf7cabc31ffd86cbc68dab3b"`, the commit of v1.20.6. |
 | 4 | **No stubs / unimplemented** | ✅ PASS | `todos_unimpl = 0` (verified by `rg 'todo!\|unimplemented!\|TODO\|FIXME' crates/cave-net/`). |
 | 5 | **No backcompat shims**      | ✅ PASS | Charter v2 forbids backcompat; manifest `[[skipped]]` rows are all `stdlib-analog` / `UI-spec` / `orchestrator-handles` — not `backcompat`. |
 | 6 | **Latest upstream version**  | ✅ PASS | v1.20.6 is the newest release on 2026-12-24. |

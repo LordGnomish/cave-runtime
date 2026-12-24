@@ -55,12 +55,12 @@ fn upstream_source_sha_is_present_and_matches_version() {
     assert!(
         sha.is_some() && !sha.as_deref().unwrap().is_empty(),
         "manifest [upstream] source_sha must be set for reproducibility \
-         (got {:?}). Charter v2 close-out: pin to the v1.20.6 tag tree-ish.",
+         (got {:?}). Charter v2 close-out: pin to the commit of v1.20.6.",
         sha
     );
     assert_eq!(
         sha.as_deref(),
-        Some("v1.20.6"),
+        Some("377d3a6afa357478bf7cabc31ffd86cbc68dab3b"),
         "source_sha should match the pinned upstream version \
          (got {:?})",
         sha
