@@ -275,9 +275,15 @@ async fn two_snapshots_do_not_take_each_others_files() {
 /// SIGKILL. The third run did not have the changes of the second any more. It
 /// wrote `later`; SIGTERM.
 fn a_cluster_from_before() -> TempDir {
+    a_cluster_with("etcd_before_marks")
+}
+
+/// A new cluster with the etcd that an older version has written.
+fn a_cluster_with(files: &str) -> TempDir {
     let folder = a_cluster();
     let etcd = folder.path().join("etcd");
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/etcd_before_marks");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let fixtures = fixtures.join(files);
     for (from, to) in [("snapshot.bin", "snapshot.bin"), ("wal.bin", "wal.log")] {
         fs::copy(fixtures.join(from), etcd.join(to)).unwrap();
     }
@@ -332,6 +338,33 @@ fn without_a_snapshot_the_logs_have_everything() {
         (folder, _) = run(folder, async |etcd| {
             assert_eq!(etcd.values().await, expected);
         });
+    }
+}
+
+/// Written by cave-runtime at 10806b84, asked with etcdctl. What one request has
+/// changed is several records of one revision there. First run: puts, a
+/// transaction, the deletion of `many/`, `leased` with a lease; SIGTERM. Second
+/// run: the same of `many/`, a transaction that deletes `two`, one that deletes
+/// everything from `b` on and puts `c` again, `last`; SIGKILL.
+#[test]
+fn a_cluster_with_the_records_of_a_revision_one_by_one() {
+    let expected = [("a", "first"), ("c", "second"), ("last", "x")];
+    for with_the_snapshot in [true, false] {
+        let mut folder = a_cluster_with("etcd_before_whole_revisions");
+        if !with_the_snapshot {
+            fs::remove_file(folder.path().join("etcd/snapshot.bin")).unwrap();
+        }
+        for _ in 0..2 {
+            (folder, _) = run(folder, async |etcd| {
+                assert_eq!(etcd.values().await, pairs(&expected));
+                if with_the_snapshot {
+                    let everything = etcd.everything().await;
+                    let revisions = everything["kvs"].as_array().unwrap().iter();
+                    let revisions = revisions.map(|kv| kv["mod_revision"].as_u64().unwrap());
+                    assert_eq!(revisions.collect::<Vec<_>>(), [4, 18, 19]);
+                }
+            });
+        }
     }
 }
 

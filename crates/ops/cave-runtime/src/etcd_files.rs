@@ -1268,4 +1268,52 @@ mod tests {
         }
         assert_eq!(store.take_lease_changes(), [(7, Some(60))]);
     }
+
+    // ── What a record says about itself ──────────────────────────────────
+
+    /// The power can go while a write is on its way: some of its bytes are zeros
+    /// then, at the end or in the middle, and the lengths are right.
+    #[tokio::test]
+    async fn a_record_with_zeros_in_it_is_no_record() {
+        let first = [mark(1), record_of_lease(7, Some(60), 1)].concat();
+        let one = record_of(&[event(2, "key", Some(7))]);
+        let two = record_of(&[event(2, "key", Some(7)), event(2, "other", None)]);
+        let lease = record_of_lease(8, Some(90), 1);
+        for last in [one, two, lease, put(2, "key", "value").encode()] {
+            let whole = [&first[..], &last].concat();
+            for begin in first.len() + 4..whole.len() {
+                for end in begin + 1..=whole.len() {
+                    let mut log = whole.clone();
+                    log[begin..end].fill(0);
+                    if log == whole {
+                        continue;
+                    }
+                    let left = leases_in(None, log.clone()).await;
+                    assert_eq!(left, [(7, 60, Vec::new())], "{begin}..{end}");
+                    let keys = found(None, log).await;
+                    assert_eq!(keys.len(), 1, "{begin}..{end}: {keys:?}");
+                }
+            }
+        }
+    }
+
+    /// Whether a write was cut off is seen at the last byte.
+    #[test]
+    fn the_last_byte_of_every_record_is_one() {
+        let of_a_key = record_of(&[event(2, "key", Some(7))]);
+        for record in [of_a_key, mark(1), record_of_lease(7, None, 1)] {
+            assert_eq!(record.last(), Some(&1));
+        }
+    }
+
+    /// One from before there were checksums has the 1 alone behind the value.
+    #[test]
+    fn a_record_without_a_checksum_is_read() {
+        let new = put(2, "key", "value");
+        let mut old = older(&[new]);
+        old.push(1);
+        let length = old.len() as u32 - 4;
+        old[..4].copy_from_slice(&length.to_le_bytes());
+        assert_eq!(records_in(&old), (vec![new], old.len()));
+    }
 }
