@@ -418,6 +418,10 @@ fn the_realm_says_what_it_has() {
     assert!(location(&refused).contains("error=invalid_request"));
     // It says who somebody is, and opens nothing.
     assert_eq!(server.get(TO_READ, Some(id)).0, 401);
+    // The code of this one has come twice.
+    let ended = answer["access_token"].as_str().unwrap();
+    assert_eq!(server.get(TO_READ, Some(ended)).0, 401);
+    let answer = json(&redeem(&code(), VERIFIER).1);
     let token = answer["access_token"].as_str().unwrap();
     assert_eq!(server.get(TO_READ, Some(token)).0, 200);
 
