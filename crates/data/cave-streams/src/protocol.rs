@@ -3,7 +3,7 @@
 //! Kafka wire protocol — API keys, framing, encode/decode primitives.
 //!
 //! Implements the Kafka binary protocol as defined in the Apache Kafka
-//! protocol guide (https://kafka.apache.org/protocol.html).
+//! protocol guide (<https://kafka.apache.org/protocol.html>).
 //!
 //! All integers are big-endian. Strings are length-prefixed (INT16 length,
 //! followed by UTF-8 bytes; -1 means null). Arrays are INT32-prefixed.

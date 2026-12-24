@@ -16,7 +16,7 @@ pub mod bson;
 /// Change streams — oplog tail cursor.
 pub mod change_streams;
 
-/// Codec implementations for BSON types.
+// Codec implementations for BSON types.
 pub mod codec;
 
 /// GridFS — chunked file storage.
@@ -46,7 +46,7 @@ pub mod query;
 /// MongoDB → PostgreSQL SQL translation (hybrid backend).
 pub mod sql;
 
-/// Pluggable storage backends (in-memory + SQL).
+// Pluggable storage backends (in-memory + SQL).
 pub mod backend;
 
 /// Replication oplog and applier.

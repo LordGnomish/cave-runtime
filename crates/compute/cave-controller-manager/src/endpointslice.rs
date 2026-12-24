@@ -3,7 +3,7 @@
 //! EndpointSlice controller — projects ready pods into one or more
 //! `discovery.k8s.io/v1.EndpointSlice` objects.
 //!
-//! Upstream: [`pkg/controller/endpointslice`]. The full controller chunks
+//! Upstream: `pkg/controller/endpointslice`. The full controller chunks
 //! endpoints across slices, manages slice ownership labels, and reconciles
 //! topology hints. This scaffold implements the chunking arithmetic.
 
@@ -57,11 +57,6 @@ pub fn reconcile(
         Ordering::Greater => Reconcile::Create(want - obs.current_slice_count),
         Ordering::Less => Reconcile::Delete(obs.current_slice_count - want),
     })
-}
-
-/// Stub: topology-aware hint placement. Not implemented.
-pub fn place_topology_hints(_spec: &EndpointSliceSpec) -> Result<Reconcile, ControllerError> {
-    unimplemented!("Topology-aware hints — see pkg/controller/endpointslice/topologycache")
 }
 
 #[allow(dead_code)]

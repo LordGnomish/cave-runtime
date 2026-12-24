@@ -47,6 +47,12 @@ class GitHub:
                 path = self.path.split("?")[0]
                 outer.asked.append(path)
                 answer = answers.get(path)
+                if answer is None and re.fullmatch("/repos/[^/]+/[^/]+", path):
+                    answer = {"full_name": path.removeprefix("/repos/"), "archived": False}
+                if answer == "cut":
+                    # The connection ends without a word.
+                    self.close_connection = True
+                    return
                 self.send_response(200 if answer is not None else 404)
                 self.end_headers()
                 self.wfile.write(json.dumps(answer if answer is not None else {"message": "Not Found"}).encode())
@@ -103,7 +109,7 @@ class Pins(unittest.TestCase):
         self.crate("cave-a", "v1.2.0")
         # The time counts from the first newer minor version, not from the newest.
         old = self.releases(release("v1.4.1", "2026-12-20"), release("v1.3.0", "2026-11-01"))
-        self.assertEqual(self.run_script(old, self.REQUIRED).returncode, 1)
+        self.assertEqual(self.run_script(old, self.REQUIRED).returncode, 3)
         self.assertEqual(self.run_script(old).returncode, 0)
         young = self.releases(release("v1.3.0", "2026-12-10"), release("v1.2.0", "2026-01-01"))
         self.assertEqual(self.run_script(young, self.REQUIRED).returncode, 0)
@@ -161,7 +167,7 @@ class Pins(unittest.TestCase):
     def test_a_pin_that_is_newer_than_every_release_is_not_current(self):
         self.crate("cave-a", "v1.5.0")
         result = self.run_script(self.releases(release("v1.4.0", "2026-11-01")), self.REQUIRED)
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 3)
         self.assertIn("ours is newer than every release", result.stdout)
 
     def test_a_list_that_does_not_reach_our_version_says_so(self):
@@ -187,7 +193,7 @@ class Pins(unittest.TestCase):
             "/repos/example/project/commits/430": day,
         }
         result = self.run_script(answers, self.REQUIRED)
-        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.returncode, 3, result.stderr)
         self.assertRegex(result.stdout, r"\| 4\.2\.0 \| 4\.3\.1 \| 2026-09-01 \| 1 minor")
 
     def test_what_cannot_be_asked_is_named(self):
@@ -199,7 +205,7 @@ class Pins(unittest.TestCase):
         self.assertRegex(result.stdout, r"\| cave-a \|.*not asked.*404")
         self.assertRegex(result.stdout, r"\| cave-b \| example/other \| main \|.*no version is pinned")
         # Nobody knows whether it is current.
-        self.assertEqual(self.run_script(answers, self.REQUIRED).returncode, 1)
+        self.assertEqual(self.run_script(answers, self.REQUIRED).returncode, 3)
 
     def test_an_exception_has_a_reason_and_an_end(self):
         self.crate("cave-a", "v1.2.0")
@@ -208,7 +214,7 @@ class Pins(unittest.TestCase):
         result = self.run_script(found, rule)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("waits for the owner", result.stdout)
-        self.assertEqual(self.run_script(found, rule.replace("2027-01-31", "2026-12-22")).returncode, 1)
+        self.assertEqual(self.run_script(found, rule.replace("2027-01-31", "2026-12-22")).returncode, 3)
         self.assertEqual(self.run_script(found, rule.replace("until = 2027-01-31\n", "")).returncode, 2)
 
     def test_a_required_crate_that_is_not_there_is_an_error(self):
@@ -221,7 +227,7 @@ class Pins(unittest.TestCase):
         rule += 'pattern = \'VERSION: &str = "(.*)"\'\nrepo = "example/project"\nreason = "clients ask it"\n'
         found = self.releases(release("v1.4.0", "2026-11-01"))
         result = self.run_script(found, rule)
-        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.returncode, 3, result.stderr)
         self.assertRegex(result.stdout, r"the API server says \| example/project \| v1\.2\.0 \| v1\.4\.0")
         self.assertEqual(self.run_script(found, rule.replace("VERSION:", "OTHER:")).returncode, 2)
 
@@ -229,7 +235,48 @@ class Pins(unittest.TestCase):
         self.crate("cave-a", "v1.2.0")
         self.crate("cave-b", "v1.2.0")
         self.run_script(self.releases(release("v1.2.0", "2026-11-01")))
-        self.assertEqual(self.asked, ["/repos/example/project/releases"])
+        self.assertEqual(self.asked, ["/repos/example/project", "/repos/example/project/releases"])
+
+    def test_a_connection_that_is_cut_has_a_row(self):
+        self.crate("cave-a", "v1.2.0")
+        self.crate("cave-b", "v1.2.0", "example/other")
+        answers = {"/repos/example/project/releases": "cut"} | self.releases(
+            release("v1.2.0", "2026-11-01"), repo="example/other"
+        )
+        result = self.run_script(answers, self.REQUIRED)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertRegex(result.stdout, r"\| cave-a \|.*not asked")
+        self.assertRegex(result.stdout, r"\| cave-b \|.*\| current")
+
+    def test_a_project_that_has_ended_or_moved_says_so(self):
+        self.crate("cave-a", "v1.2.0")
+        self.crate("cave-b", "v1.2.0", "example/other")
+        answers = self.releases(release("v1.2.0", "2026-01-01"))
+        answers |= self.releases(release("v1.2.0", "2026-01-01"), repo="example/other")
+        answers["/repos/example/project"] = {"full_name": "example/project", "archived": True}
+        answers["/repos/example/other"] = {"full_name": "example/renamed", "archived": False}
+        result = self.run_script(answers)
+        self.assertRegex(result.stdout, r"\| cave-a \|.*\| current; the project is archived")
+        self.assertRegex(result.stdout, r"\| cave-b \|.*\| current; the project is now example/renamed")
+
+    def test_a_younger_release_of_another_form_is_said(self):
+        self.crate("cave-a", "v1.2.0.Final")
+        found = [release("v1.9.0", "2026-12-01"), release("v1.2.0.Final", "2026-01-01"), release("sdk/v3.0.0", "2025-01-01")]
+        self.assertIn("current; younger, of another form: v1.9.0 of 2026-12-01", self.run_script(self.releases(*found)).stdout)
+        same = [release("v1.9.0", "2025-12-01"), release("v1.2.0.Final", "2026-01-01")]
+        self.assertNotIn("another form", self.run_script(self.releases(*same)).stdout)
+
+    def test_every_upstream_of_the_repository_has_a_row(self):
+        expected = set()
+        for path in REPO.glob("crates/*/*/parity.manifest.toml"):
+            for value in tomllib.loads(path.read_text()).values():
+                for table in value if isinstance(value, list) else [value]:
+                    if isinstance(table, dict) and {"org", "repo", "version"} <= table.keys():
+                        expected.add((path.parent.name, f"{table['org']}/{table['repo']}", table["version"]))
+        pins = script()
+        found = set(pins.pins(REPO))
+        self.assertEqual({row for row in expected if row[1] != pins.OWN} - found, set())
+        self.assertIn("opencontainers/runc", {repo for _, repo, _ in found})
 
     def test_the_project_itself_is_not_an_upstream(self):
         self.crate("cave-a", "v0.1.0", "LordGnomish/cave-runtime")
@@ -271,6 +318,13 @@ class Rules(unittest.TestCase):
         self.assertEqual(re.findall(r'cron: ["\'](.*)["\']', text), ["17 5 * * *"])
         self.assertIn("scripts/pins.py", text)
         self.assertNotIn(".ci-cache", text)
+        # What Python ends with after a mistake is not what a pin that is behind is.
+        self.assertRegex(text, r'"\$code" -eq 3 \]')
+
+    def test_the_programs_of_the_tests_are_compared_too(self):
+        rules = tomllib.loads((REPO / "scripts/pins.toml").read_text())
+        repos = {rule["repo"] for rule in rules["constant"] if rule["file"] == "scripts/test_programs.sh"}
+        self.assertEqual(repos, {"kubernetes/kubernetes", "etcd-io/etcd", "coredns/coredns"})
 
 
 if __name__ == "__main__":

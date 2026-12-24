@@ -24,13 +24,13 @@
 //! made before impl" — is the observable trace of a red→green cycle the
 //! author *actually performed*. A team that squashes red→green pairs into
 //! one commit forfeits the heuristic; that is a Charter §1 choice they
-//! make. The CLI exposes `--verify-red-runtime` for the heavyweight check.
+//! make.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::tdd::classifier::{FileKind, classify_file, module_of};
-use crate::tdd::git_inspector::GitInspector;
+use crate::tdd::git_inspector::{FileChangeKind, GitInspector};
 use crate::tdd::{ClassifiedCommit, CommitKind, TddCompliance, TddDetails, TddError, TddFinding};
 
 /// Stateless façade. Convenience wrapper around [`analyze_tdd_compliance`].
@@ -135,7 +135,7 @@ pub fn analyze_tdd_compliance<I: GitInspector + ?Sized>(
     };
 
     // 4. no_skip_attribute — scan every test file currently in branch
-    let ignore_findings = scan_for_ignore_attr(inspector, branch, &raw_commits)?;
+    let ignore_findings = scan_for_ignore_attr(inspector, base, branch, &raw_commits)?;
     let no_skip_attribute = ignore_findings.is_empty();
     for f in ignore_findings {
         violations.push(f);
@@ -160,7 +160,11 @@ fn classify_commit(c: &crate::tdd::git_inspector::CommitInfo) -> ClassifiedCommi
     let mut modules: Vec<String> = Vec::new();
 
     for f in &c.files {
-        match classify_file(&f.path) {
+        let kind = match f.kind {
+            FileChangeKind::Comments => FileKind::NonCode,
+            _ => classify_file(&f.path),
+        };
+        match kind {
             FileKind::Test => {
                 has_test = true;
                 let m = module_of(&f.path);
@@ -204,11 +208,13 @@ fn classify_commit(c: &crate::tdd::git_inspector::CommitInfo) -> ClassifiedCommi
 
 fn scan_for_ignore_attr<I: GitInspector + ?Sized>(
     inspector: &I,
+    base: &str,
     branch: &str,
     commits: &[crate::tdd::git_inspector::CommitInfo],
 ) -> Result<Vec<TddFinding>, TddError> {
     // Collect unique test-file paths touched by any commit on the branch,
-    // then read each at branch tip and grep for `#[ignore]`.
+    // then read each at branch tip and grep for `#[ignore]`. What `base` ignores
+    // in the same file already is not the work of the branch.
     let mut test_paths: HashMap<String, std::path::PathBuf> = HashMap::new();
     for c in commits {
         for f in &c.files {
@@ -228,9 +234,35 @@ fn scan_for_ignore_attr<I: GitInspector + ?Sized>(
             Some(b) => b,
             None => continue,
         };
-        findings.extend(scan_ignore_in_body(path, &body));
+        let before = inspector
+            .read_at_commit(base, path)
+            .map_err(TddError::Git)?
+            .unwrap_or_default();
+        let mut old: Vec<&str> = scan_ignore_in_body(path, &before)
+            .iter()
+            .filter_map(|found| test_below(&before, found))
+            .collect();
+        for found in scan_ignore_in_body(path, &body) {
+            let name = test_below(&body, &found);
+            match old.iter().position(|old| Some(*old) == name) {
+                Some(at) => drop(old.swap_remove(at)),
+                None => findings.push(found),
+            }
+        }
     }
     Ok(findings)
+}
+
+/// The name of the test that an `#[ignore]` belongs to.
+fn test_below<'a>(body: &'a str, found: &TddFinding) -> Option<&'a str> {
+    let TddFinding::IgnoreAttribute { line, .. } = found else {
+        return None;
+    };
+    body.lines().skip(*line).find_map(|line| {
+        let (before, name) = line.split_once("fn ")?;
+        let is_code = before.is_empty() || before.ends_with(' ');
+        (is_code && !before.contains("//")).then(|| name.split(['(', '<']).next().unwrap().trim())
+    })
 }
 
 /// Public so the pre-commit hook can reuse it.
@@ -261,7 +293,7 @@ pub fn scan_ignore_in_body(path: &Path, body: &str) -> Vec<TddFinding> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tdd::git_inspector::{CommitInfo, FileChange, FileChangeKind, GitError};
+    use crate::tdd::git_inspector::{CommitInfo, FileChange, GitError};
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::Mutex;

@@ -4,7 +4,7 @@
 //!
 //! When a registry stores a single tag for multiple platforms it serves a
 //! "manifest list" (Docker) or "image index" (OCI) instead of a leaf
-//! manifest. Each entry pins one (architecture, os, [variant]) tuple to a
+//! manifest. Each entry pins one `(architecture, os, [variant])` tuple to a
 //! concrete leaf-manifest digest.
 //!
 //! Upstream:

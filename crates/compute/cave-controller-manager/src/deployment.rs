@@ -3,7 +3,7 @@
 //! Deployment controller — tracks `apps/v1.Deployment` and its owned
 //! ReplicaSets.
 //!
-//! Upstream: [`pkg/controller/deployment`]. The full controller does
+//! Upstream: `pkg/controller/deployment`. The full controller does
 //! rolling-update planning (max-surge / max-unavailable), rollback, pause,
 //! and ReplicaSet GC. This scaffold implements only replica diffing and
 //! defers strategy bodies to [`unimplemented!`].

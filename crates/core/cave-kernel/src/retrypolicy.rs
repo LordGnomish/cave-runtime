@@ -4,7 +4,7 @@
 //!
 //! Upstream cite: AWS SDK `@aws-sdk/util-retry` for jitter strategies (full,
 //! equal, decorrelated) — see "Exponential Backoff And Jitter"
-//! (https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/).
+//! (<https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/>).
 //! `resilience4j` Retry pattern for retryable error classification.
 //!
 //! Strategies:

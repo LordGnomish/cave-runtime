@@ -3,7 +3,7 @@
 //! Iceberg PartitionSpec — partition transforms bound to source field ids.
 //!
 //! Mirrors apache/iceberg-rust crates/iceberg/src/spec/partition.rs and
-//! the spec at https://iceberg.apache.org/spec/#partition-transforms.
+//! the spec at <https://iceberg.apache.org/spec/#partition-transforms.>
 
 use crate::table_format::iceberg::error::{IcebergError, IcebergResult};
 use crate::table_format::iceberg::schema::Schema;

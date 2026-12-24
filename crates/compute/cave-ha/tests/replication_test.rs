@@ -197,12 +197,6 @@ async fn test_read_index() {
 }
 
 /// Log consistency after follower restart (simulated by reconnecting).
-///
-/// Timing-sensitive: relies on the follower catching up within ~800ms after
-/// the partition is healed. Catch-up speed depends on the heartbeat interval
-/// and the scheduler's promptness, both of which race under parallel test
-/// runs. Re-enable once the Raft kernel exposes a deterministic-clock hook.
-#[ignore = "requires deterministic-clock harness — catch-up timing races scheduler"]
 #[tokio::test]
 async fn test_follower_catches_up() {
     let (handles, _, network) = spawn_cluster_kv(3).await;
@@ -225,11 +219,16 @@ async fn test_follower_catches_up() {
     network.heal(ldr, follower_id);
 
     // Wait for follower to catch up.
-    tokio::time::sleep(Duration::from_millis(800)).await;
-
     let leader_ci = h.status().await.unwrap().commit_index;
     let follower_h = handles.iter().find(|h| h.node_id == follower_id).unwrap();
-    let follower_ci = follower_h.status().await.unwrap().commit_index;
+    let mut follower_ci = 0;
+    for _ in 0..100 {
+        follower_ci = follower_h.status().await.unwrap().commit_index;
+        if follower_ci == leader_ci {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     assert_eq!(
         follower_ci, leader_ci,

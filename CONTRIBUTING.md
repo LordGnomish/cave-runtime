@@ -6,9 +6,8 @@ but the rules are simple, machine-checkable, and the same for everyone.
 
 ## TL;DR
 
-1. Read three ADRs: [CHARTER-001](docs/adr/ADR-CHARTER-001.md),
-   [GOLDEN-001](docs/adr/ADR-GOLDEN-001-upstream-parity.md),
-   [GOLDEN-003](docs/adr/ADR-GOLDEN-003-no-backcompat-pqc.md).
+1. Read [the eight gates](#the-non-negotiables-charter-v2-8-gates) below, and
+   the [decisions](docs/adr/README.md) for the area you work on.
 2. Pick an upstream feature. Find the upstream test for it. Port that
    test as `[RED]`. See it fail.
 3. Implement until it passes. Commit as `[GREEN]`.
@@ -116,6 +115,20 @@ page shows. No release is built with it:
 ```bash
 CAVE_DEV_MODE=true cargo run -p cave-runtime --features developer-mode
 cargo test -p cave-runtime --features developer-mode   # with its tests
+```
+
+### A branch that goes on after its merge
+
+`main` gets a pull request as one commit, so the branch and `main` have the same
+work with different commits. Take the content of `main` as it is and keep the
+history of the branch; an ordinary push is enough then, and the TDD gate judges
+only what comes after:
+
+```bash
+git fetch origin
+git checkout --detach origin/main
+git merge -s ours origin/<branch>
+git checkout -B <branch>
 ```
 
 ## Pull-Request checklist

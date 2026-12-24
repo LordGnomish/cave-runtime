@@ -69,7 +69,7 @@ pub fn build_router_prompt(subsystem: &str, completion: f64, upstream: Option<&s
 }
 
 /// Heuristic context window keyed on distance-from-parity: linearly interpolate
-/// between [`CTX_MIN`] (at/above parity) and [`CTX_MAX`] (greenfield). Further
+/// between `CTX_MIN` (at/above parity) and `CTX_MAX` (greenfield). Further
 /// behind ⇒ larger window.
 pub fn default_context_tokens(completion: f64) -> u32 {
     let gap = (1.0 - completion).clamp(0.0, 1.0);

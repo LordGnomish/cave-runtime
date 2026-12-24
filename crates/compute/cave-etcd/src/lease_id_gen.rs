@@ -39,7 +39,7 @@ impl LeaseIdGenerator {
         }
     }
 
-    /// Push a fixed candidate into the queue — the next call to [`next`]
+    /// Push a fixed candidate into the queue — the next call to `next`
     /// (and only that one) returns this value.  Used by the deeper-003
     /// test suite to inject a collision for the retry path.
     pub fn enqueue_fixed(&self, id: i64) {

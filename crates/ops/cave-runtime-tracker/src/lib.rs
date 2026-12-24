@@ -13,7 +13,7 @@
 //!   * **Phase 1** (future) — wire `cavectl runtime-tracker apply` to
 //!     open a port-loop task when an upstream drifts past a threshold.
 //!
-//! It is the sibling of [`cave-llm-tracker`] (the local-LLM seat) and
+//! It is the sibling of `cave-llm-tracker` (the local-LLM seat) and
 //! shares its daily-report shape, but is a deliberately separate copy.
 //! It serves the cave-runtime platform seat only: its registry, schedule
 //! and binary are shared with no other project.

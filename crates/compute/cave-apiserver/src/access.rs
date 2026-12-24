@@ -10,11 +10,11 @@
 //!
 //! | Path | nobody | a node, `system:nodes` | a peer, `system:cave-peers` | everybody else |
 //! |---|---|---|---|---|
-//! | the seven in [`OPEN`] | yes | yes | yes | yes |
-//! | those in [`BETWEEN_PEERS`] | 401 | 403 | yes, with its own number | 403 |
+//! | the seven in `OPEN` | yes | yes | yes | yes |
+//! | those in `BETWEEN_PEERS` | 401 | 403 | yes, with its own number | 403 |
 //! | what [`node_access`] names | 401 | yes | a rule | a rule |
-//! | another path in [`PATHS`] | 401 | a rule | a rule | a rule |
-//! | a resource in [`RESOURCES`] | 401 | a rule | a rule | a rule |
+//! | another path in `PATHS` | 401 | a rule | a rule | a rule |
+//! | a resource in `RESOURCES` | 401 | a rule | a rule | a rule |
 //! | a path that is in none of them | 401 | 403, or 404 for who may ask every path | | |
 //!
 //! A rule is one of the roles that are stored in the apiserver and bound to

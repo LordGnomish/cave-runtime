@@ -90,7 +90,7 @@ pub mod kubelet_config;
 /// Node lease management.
 pub mod node_lease;
 
-/// Plugin watcher for dynamic updates.
+// Plugin watcher for dynamic updates.
 pub mod plugin_watcher;
 
 /// Topology manager for resource placement.
@@ -114,8 +114,8 @@ pub mod pod_status_manager;
 /// Mirrors `pkg/kubelet/prober/worker.go` + `prober/results/`.
 pub mod prober;
 
-/// k8s-core push batch2 2026-05-13: preStop / postStart hook
-/// orchestration with per-hook timeouts. Mirrors `pkg/kubelet/lifecycle/`.
+// k8s-core push batch2 2026-05-13: preStop / postStart hook
+// orchestration with per-hook timeouts. Mirrors `pkg/kubelet/lifecycle/`.
 pub mod lifecycle;
 
 /// k8s-core push batch2 2026-05-13: critical-pod preemption admit
@@ -140,11 +140,11 @@ pub mod userns;
 /// `pkg/kubelet/cm/util/cgroups/`.
 pub mod cgroups;
 
-/// upstream test port batch4 2026-05-14: PLEG
-/// (PodLifecycleEventGenerator) diff state machine. Mirrors
-/// `pkg/kubelet/pleg/generic.go` — produces ContainerStarted /
-/// Died / Removed / Changed events from successive runtime
-/// snapshots.
+// upstream test port batch4 2026-05-14: PLEG
+// (PodLifecycleEventGenerator) diff state machine. Mirrors
+// `pkg/kubelet/pleg/generic.go` — produces ContainerStarted /
+// Died / Removed / Changed events from successive runtime
+// snapshots.
 pub mod pleg;
 
 use agent::KubeletState;

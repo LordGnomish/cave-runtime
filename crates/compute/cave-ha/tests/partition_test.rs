@@ -311,12 +311,6 @@ async fn test_flaky_network_consensus() {
 }
 
 /// Quorum loss detection via check-quorum.
-///
-/// Timing-sensitive: relies on the check-quorum interval (8 ticks × 100ms ≈ 800ms)
-/// firing within a 1500ms window. Flaky under loaded CI / parallel test workers
-/// because the tokio scheduler isn't real-time. Re-enable once the Raft kernel
-/// exposes a deterministic-clock test hook.
-#[ignore = "requires deterministic-clock harness — flaky under parallel scheduling"]
 #[tokio::test]
 async fn test_quorum_loss_detection() {
     let (handles, network) = spawn_cluster(3, true, true).await;
@@ -331,18 +325,16 @@ async fn test_quorum_loss_detection() {
         }
     }
 
-    // Wait for check-quorum to fire (config: 8 ticks × 100ms = ~800ms).
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-
-    // Leader should step down.
+    // The leader asks itself every 8 ticks of 100 ms who has answered since the
+    // last time, so it steps down in the second round at the latest.
     let leader_h = handles.iter().find(|h| h.node_id == leader_id).unwrap();
-    if let Ok(s) = leader_h.status().await {
-        // check_quorum should have demoted it to Follower.
-        assert_ne!(
-            s.role, "Leader",
-            "leader should step down after quorum loss, but role is {}",
-            s.role
+    let begin = tokio::time::Instant::now();
+    while leader_h.status().await.unwrap().role == "Leader" {
+        assert!(
+            begin.elapsed() < Duration::from_secs(10),
+            "leader should step down after quorum loss"
         );
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
     // Heal and verify new election.

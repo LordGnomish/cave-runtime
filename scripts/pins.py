@@ -8,13 +8,15 @@ each upstream, or for its tags where it has no releases, and prints one table as
 Markdown. A prerelease, a draft, and a tag of another kind (`sdk/v2.75.0`,
 `helm-chart-3.0.0`, `v1-end-of-support`) is no newest version.
 
-scripts/pins.toml names the crates that have to be current. It ends with 1 when
+scripts/pins.toml names the crates that have to be current. It ends with 3 when
 one of them has been behind by a minor version or more for longer than 14 days,
 counted from the first newer one, or could not be compared; with 2 when the rules
-are wrong; and with 0 otherwise. GITHUB_TOKEN is used when it is there.
+are wrong; and with 0 otherwise. 1 is what Python ends with after a mistake in
+this file. GITHUB_TOKEN is used when it is there.
 """
 import argparse
 import datetime
+import http.client
 import json
 import os
 import re
@@ -29,6 +31,9 @@ ROOT = Path(__file__).resolve().parents[1]
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 OWN = "LordGnomish/cave-runtime"
 PATIENCE = datetime.timedelta(days=14)
+# No answer, one that ends too early, or one that is no JSON.
+NO_ANSWER = (OSError, http.client.HTTPException, ValueError)
+BEFORE_A_RELEASE = re.compile(r"(?<![a-z])(rc|alpha|beta|dev|nightly|preview|canary|snapshot|m|cr)(?![a-z])", re.I)
 
 
 class WrongRules(Exception):
@@ -87,7 +92,7 @@ def ask(path):
         except urllib.error.HTTPError as error:
             if error.code < 500 or wait is None:
                 raise
-        except (urllib.error.URLError, TimeoutError):
+        except NO_ANSWER:
             if wait is None:
                 raise
         time.sleep(wait)
@@ -100,12 +105,21 @@ class Upstream:
     def __init__(self, repo):
         self.repo, self.days, self.commits, self.why = repo, {}, {}, None
         self.whole = True  # Whether the list has every release or tag
+        self.others = {}  # Releases that are marked as not stable
+        self.fate = ""
         try:
+            itself = ask(f"/repos/{repo}")
+            if itself["full_name"].lower() != repo.lower():
+                self.fate += f"; the project is now {itself['full_name']}"
+            if itself["archived"]:
+                self.fate += "; the project is archived"
             releases = ask(f"/repos/{repo}/releases?per_page=100")
             self.whole = len(releases) < 100
             for found in releases:
                 if not found["prerelease"] and not found["draft"]:
                     self.days[found["tag_name"]] = found["published_at"][:10]
+                elif not found["draft"]:
+                    self.others[found["tag_name"]] = found["published_at"][:10]
             if not self.days:
                 tags = ask(f"/repos/{repo}/tags?per_page=100")
                 self.whole = len(tags) < 100
@@ -113,7 +127,7 @@ class Upstream:
                     self.commits[found["name"]] = found["commit"]["sha"]
         except urllib.error.HTTPError as error:
             self.why = f"GitHub answers {error.code}"
-        except (urllib.error.URLError, TimeoutError) as error:
+        except NO_ANSWER as error:
             self.why = f"GitHub does not answer ({error})"
 
     def versions(self, pin):
@@ -124,6 +138,19 @@ class Upstream:
         forms = {same for _, same in found.values()}
         beside = len(forms) == 2 and self.day(newest(True)) > self.day(newest(False))
         return sorted((numbers, tag) for tag, (numbers, same) in found.items() if same or not beside)
+
+    def younger(self, pin, day):
+        """What came after `day` and has another form than the pin: an upstream may
+        have begun to name its versions in another way."""
+        found = {
+            tag: since
+            for tag, since in {**self.days, **self.others}.items()
+            if since > str(day) and version(tag, pin, self.repo) is None and not BEFORE_A_RELEASE.search(tag)
+        }
+        if not found:
+            return ""
+        tag = max(found, key=found.get)
+        return f"; younger, of another form: {tag} of {found[tag]}"
 
     def day(self, tag):
         if tag not in self.days:
@@ -140,6 +167,10 @@ class Row:
         self.newest = self.day = ""
         self.late = self.unknown = False
         self.said = self.compare(upstream, today)
+        self.current = self.said == "current"
+        if self.said in ("current", "a patch"):
+            self.said += upstream.younger(pin, self.day)
+        self.said += upstream.fate
 
     def compare(self, upstream, today):
         self.unknown = True
@@ -167,7 +198,7 @@ class Row:
             if not newer:
                 return "a patch"
             since = min(upstream.day(tag) for tag in (newer if not upstream.commits else newer[:1]))
-        except (urllib.error.URLError, TimeoutError) as error:
+        except NO_ANSWER as error:
             self.unknown = True
             return f"not asked: the day of a tag is missing ({error})"
         self.late = today - since > PATIENCE
@@ -184,8 +215,10 @@ def pins(root):
     """(crate, repository, version) of every upstream in the manifests."""
     for path in sorted(root.glob("crates/*/*/parity.manifest.toml")):
         manifest = tomllib.loads(path.read_text())
-        one = [manifest["upstream"]] if "upstream" in manifest else []
-        for upstream in one + manifest.get("upstreams", []):
+        lists = [value if isinstance(value, list) else [value] for value in manifest.values()]
+        for upstream in (table for tables in lists for table in tables):
+            if not isinstance(upstream, dict) or not {"org", "repo"} <= upstream.keys():
+                continue
             repo = f"{upstream.get('org')}/{upstream.get('repo')}"
             if repo != OWN:
                 yield path.parent.name, repo, str(upstream.get("version", ""))
@@ -232,15 +265,15 @@ def main():
         rows.append(Row(name, upstreams[repo], pin, options.today))
 
     red = [r for r in rows if r.name in required and (r.late or r.unknown) and r.name not in exceptions]
-    order = lambda r: (r not in red, r.name not in required, r.said == "current", r.name)
-    current = sum(r.said == "current" for r in rows)
+    order = lambda r: (r not in red, r.name not in required, r.current, r.name)
+    current = sum(r.current for r in rows)
     print(f"**{len(rows)} pins, {current} current, {sum(r.unknown for r in rows)} not compared, {len(red)} have to change**\n")
     print("| Crate | Upstream | Ours | Newest stable | From | Behind | |")
     print("|---|---|---|---|---|---|---|")
     for r in sorted(rows, key=order):
         note = "**has to change**" if r in red else exceptions.get(r.name, "has to be current" if r.name in required else "")
         print(f"| {r.name} | {r.repo} | {r.pin} | {r.newest} | {r.day} | {r.said} | {note} |")
-    return 1 if red else 0
+    return 3 if red else 0
 
 
 if __name__ == "__main__":

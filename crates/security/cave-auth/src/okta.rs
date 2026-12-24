@@ -35,7 +35,7 @@ use crate::tokens::TokenStore;
 /// Okta custom authorization server configuration.
 #[derive(Debug, Clone)]
 pub struct OktaAuthServerConfig {
-    /// Okta org domain, e.g. "https://company.okta.com"
+    /// Okta org domain, e.g. "<https://company.okta.com>"
     pub domain: String,
     /// Custom authorization server ID (or "default")
     pub auth_server_id: String,

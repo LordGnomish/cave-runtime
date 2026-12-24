@@ -155,6 +155,65 @@ fn real_git_ignore_attribute_is_detected() {
     assert!(!r.is_pass());
 }
 
+/// What a compiler does not see needs no test before it.
+#[test]
+fn a_change_of_comments_is_no_code() {
+    let dir = init_repo();
+    let file = "crates/cave-foo/src/parser.rs";
+    let old = "/// Reads [`x`].\npub fn parse() -> &'static str { \"a // b\" }\n";
+    commit_file(dir.path(), file, old, "feat: what was there");
+    let passes = |name: &str, body: &str| {
+        git(dir.path(), &["checkout", "-q", "-b", name, "main"]);
+        commit_file(dir.path(), file, body, "a change");
+        let inspector = ShellGitInspector::new(dir.path());
+        analyze_tdd_compliance(&inspector, "main", name, true)
+            .unwrap()
+            .is_pass()
+    };
+    assert!(passes(
+        "comments",
+        "// Reads `x`.\npub fn parse() -> &'static str {\n    \"a // b\" // here\n}\n"
+    ));
+    for (name, from, to) in [
+        ("string", "a // b", "a // c"),
+        ("spaces", "a // b", "a  // b"),
+        ("name", "parse", "read"),
+        ("joined", "pub fn", "pubfn"),
+        ("taken-out", "pub fn", "// pub fn"),
+    ] {
+        assert!(!passes(name, &old.replace(from, to)), "{name}");
+    }
+}
+
+/// The list of a pull request asks for no new `#[ignore]`.
+#[test]
+fn an_ignored_test_that_was_there_is_not_new() {
+    let dir = init_repo();
+    let file = "crates/cave-foo/tests/parser.rs";
+    let old = "#[test]\n#[ignore = \"later\"]\nfn old() {}\n";
+    commit_file(dir.path(), file, old, "test: what was there");
+    git(dir.path(), &["checkout", "-q", "-b", "feat/foo"]);
+    let refused = |body: &str| {
+        commit_file(dir.path(), file, body, "test: a change");
+        let inspector = ShellGitInspector::new(dir.path());
+        let r = analyze_tdd_compliance(&inspector, "main", "feat/foo", true).unwrap();
+        assert_eq!(r.is_pass(), r.no_skip_attribute);
+        !r.is_pass()
+    };
+    let moved =
+        "#[test]\nfn first() {}\n\n#[ignore = \"other words\"]\n#[test]\nasync fn old() {}\n";
+    assert!(!refused(moved));
+    // Another one instead of it, one more, and one of the same name elsewhere.
+    assert!(refused("#[test]\n#[ignore = \"later\"]\nfn other() {}\n"));
+    assert!(refused(&format!(
+        "{old}#[test]\n#[ignore]\nfn other() {{}}\n"
+    )));
+    assert!(refused(&format!(
+        "{old}mod m {{\n    #[test]\n    #[ignore]\n    fn old() {{}}\n}}\n"
+    )));
+    assert!(!refused("#[test]\nfn old() {}\n"));
+}
+
 #[test]
 fn real_git_renamed_test_file_classified_correctly() {
     let dir = init_repo();

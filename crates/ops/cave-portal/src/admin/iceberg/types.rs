@@ -55,7 +55,7 @@ pub struct PartitionField {
     pub field_id: u32,
     pub source_id: u32,
     pub name: String,
-    /// "identity" | "year" | "month" | "day" | "hour" | "bucket[N]" | "truncate[N]"
+    /// `identity`, `year`, `month`, `day`, `hour`, `bucket[N]` or `truncate[N]`
     pub transform: String,
 }
 

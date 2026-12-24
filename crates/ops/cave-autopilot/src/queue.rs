@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Priority task queue.
 //!
-//! Turns the ranked [`Subsystem`](crate::tracker::Subsystem) list into
+//! Turns the ranked [`Subsystem`] list into
 //! deduplicated [`Task`]s and tracks each task's lifecycle. The daemon pulls
 //! one task at a time, runs it through the escalation ladder, and records the
 //! outcome back here so metrics and the daily report can read it.
@@ -84,7 +84,7 @@ impl TaskQueue {
     }
 
     /// Highest-priority `Pending` task's id, if any. Does **not** mutate state;
-    /// call [`Self::start`] to claim it.
+    /// call `Self::start` to claim it.
     pub fn peek_next_id(&self) -> Option<String> {
         self.tasks
             .values()

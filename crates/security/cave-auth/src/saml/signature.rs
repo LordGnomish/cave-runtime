@@ -140,7 +140,7 @@ impl Algorithm {
         }
     }
 
-    /// Inverse of [`xmldsig_alg`] — returns `None` for unknown URNs
+    /// Inverse of `xmldsig_alg` — returns `None` for unknown URNs
     /// so callers can surface "unsupported algorithm" cleanly.
     pub fn from_xmldsig_alg(urn: &str) -> Option<Self> {
         match urn {

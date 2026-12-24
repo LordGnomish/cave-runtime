@@ -109,7 +109,7 @@ jobs:
           code=0
           python3 scripts/pins.py >pins.md || code=$?
           tee -a "$GITHUB_STEP_SUMMARY" <pins.md
-          if [ "$code" -eq 1 ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+          if [ "$code" -eq 3 ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             echo "This is not the fault of a pull request." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi

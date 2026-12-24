@@ -14,7 +14,7 @@ use super::gssapi::InitialContextToken;
 use super::spnego::NegTokenInit;
 
 /// HTTP-side handler. Stateless — the caller decides what to do
-/// when [`decode_request`] returns `Ok`.
+/// when `decode_request` returns `Ok`.
 pub struct NegotiateHandler;
 
 impl Default for NegotiateHandler {

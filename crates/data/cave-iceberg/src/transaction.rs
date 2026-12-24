@@ -7,7 +7,7 @@
 //! `TableMetadata`, layers one or more pending [`WritePlan`]s, and
 //! produces a new `TableMetadata` whose `current_snapshot_id` points
 //! at a freshly-minted [`Snapshot`]. The commit primitive is delegated
-//! to the underlying [`Catalog::replace_table_metadata`] — the cave
+//! to the underlying `Catalog::replace_table_metadata` — the cave
 //! transaction coordinator does **not** assume a CAS object-store
 //! (object-store CAS is a v0.2 milestone tracked under
 //! `lakehouse-ray-2`).

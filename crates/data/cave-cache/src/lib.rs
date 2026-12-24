@@ -13,14 +13,14 @@ pub mod acl;
 /// Persistent ACL audit log (`ACL LOG` + on-disk tail).
 pub mod acl_log;
 
-/// The cluster module.
-///
-/// Manages cluster topology, node communication, and data sharding.
+// The cluster module.
+//
+// Manages cluster topology, node communication, and data sharding.
 pub mod cluster;
 
-/// The codec module.
-///
-/// Handles serialization and deserialization of data types.
+// The codec module.
+//
+// Handles serialization and deserialization of data types.
 pub mod codec;
 
 /// The commands module.
@@ -58,9 +58,9 @@ pub mod keyspace;
 /// Handles RDB and AOF persistence mechanisms.
 pub mod persistence;
 
-/// The RESP protocol module.
-///
-/// Implements RESP2 and RESP3 wire protocol parsing and serialization.
+// The RESP protocol module.
+//
+// Implements RESP2 and RESP3 wire protocol parsing and serialization.
 pub mod resp;
 
 /// The server module.

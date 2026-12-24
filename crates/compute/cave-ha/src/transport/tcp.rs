@@ -3,7 +3,8 @@
 //! TCP transport for production inter-node communication.
 //!
 //! Wire format (per frame):
-//!   [u32 length (big-endian)][u32 checksum][JSON payload]
+//!   [u32 length (big-endian)][u32 checksum][u64 id of the sender][JSON message]
+//! The length and the checksum are those of what follows them.
 //!
 //! Each established connection is maintained as a persistent session with
 //! automatic reconnection on failure.
@@ -78,7 +79,8 @@ impl TcpTransport {
 #[async_trait]
 impl Transport for TcpTransport {
     async fn send(&self, to: NodeId, msg: RaftMessage) -> HaResult<()> {
-        let payload = serde_json::to_vec(&msg)?;
+        let mut payload = self.from.to_be_bytes().to_vec();
+        serde_json::to_writer(&mut payload, &msg)?;
         let frame = encode_frame(&payload);
         match self.get_or_connect(to).await {
             Ok(tx) => {

@@ -41,7 +41,7 @@ pub fn escape(input: &str) -> String {
 /// **2026-05-14 sidebar mass adoption.** The default no longer hides
 /// the sidebar — every handler that calls `page_shell(title, body)`
 /// now ships with the navigation visible. The fallback persona is
-/// [`Persona::PlatformAdmin`] because the legacy callers (~136 of
+/// `Persona::PlatformAdmin` because the legacy callers (~136 of
 /// them) all sit behind the platform-admin JWT gate; rendering the
 /// full nav for them is the right default. Callers that want
 /// persona-aware filtering + active-route highlight should migrate

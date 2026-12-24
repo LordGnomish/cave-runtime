@@ -129,12 +129,19 @@ impl MemLog {
         Ok(self.entries[start..end].to_vec())
     }
 
-    /// Append entries, truncating any conflicting suffix first.
+    /// Append entries. One that is there already, with the same term, stays as it
+    /// is, and so does what follows it; from the first of another term on the old
+    /// ones go (`maybeAppend` and `findConflict` of log.go in go.etcd.io/raft).
     pub fn append(&mut self, entries: Vec<LogEntry>) {
         for e in entries {
+            if e.index <= self.snapshot_index {
+                continue;
+            }
             let offset = (e.index - self.first_index()) as usize;
-            if offset < self.entries.len() {
-                // Conflict: truncate from here.
+            if let Some(old) = self.entries.get(offset) {
+                if old.term == e.term {
+                    continue;
+                }
                 self.entries.truncate(offset);
             }
             self.entries.push(e);

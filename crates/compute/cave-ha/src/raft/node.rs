@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Core Raft state machine — drives election, replication, snapshotting, and read-only queries.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -123,8 +123,8 @@ struct PeerState {
     next_index: LogIndex,
     /// Highest log index known to be replicated on this peer.
     match_index: LogIndex,
-    /// In-flight AppendEntries requests (pipelining).
-    inflight: u64,
+    /// The numbers of the messages with entries that have no answer yet.
+    inflight: VecDeque<u64>,
     /// Pipeline sequence counter.
     next_seq: u64,
     /// Last time we received a response from this peer.
@@ -140,7 +140,7 @@ impl PeerState {
         Self {
             next_index,
             match_index: 0,
-            inflight: 0,
+            inflight: VecDeque::new(),
             next_seq: 1,
             last_response: Instant::now(),
             snapshot_in_progress: false,
@@ -466,7 +466,6 @@ impl RaftNode {
         self.check_quorum_elapsed = 0;
         self.transfer_to = None;
         self.transfer_elapsed = 0;
-        self.lease.renew();
         self.metrics.is_leader.set(1i64);
         self.metrics.leader_id.set(self.id as i64);
         self.metrics.leader_changes.inc();
@@ -676,6 +675,10 @@ impl RaftNode {
             return;
         }
 
+        // What this leader has seen here. Entries that follow may be of another
+        // one.
+        let seen = msg.prev_log_index + msg.entries.len() as LogIndex;
+
         // Append new entries.
         if !msg.entries.is_empty() {
             self.log.append(msg.entries);
@@ -683,7 +686,7 @@ impl RaftNode {
 
         // Advance commit index.
         if msg.leader_commit > self.commit_index {
-            let new_commit = msg.leader_commit.min(self.log.last_index());
+            let new_commit = msg.leader_commit.min(seen);
             self.advance_commit(new_commit).await;
         }
 
@@ -694,7 +697,7 @@ impl RaftNode {
                 success: true,
                 conflict_index: 0,
                 conflict_term: None,
-                last_log_index: self.log.last_index(),
+                last_log_index: seen,
                 seq: msg.seq,
             }),
         )
@@ -745,8 +748,9 @@ impl RaftNode {
         let success = msg.success;
         {
             let peer = self.peers.get_mut(&from).unwrap();
-            // Decrement pipeline inflight count.
-            peer.inflight = peer.inflight.saturating_sub(1);
+            // What was sent before the message that has an answer now has come
+            // or is lost.
+            peer.inflight.retain(|seq| *seq > msg.seq);
             peer.last_response = Instant::now();
             peer.recent_active = true;
 
@@ -783,6 +787,12 @@ impl RaftNode {
 
         // Also a node that has not got the entries says that this one leads.
         let membership = &self.membership;
+        let itself = self.id;
+        self.lease.answered(from, msg.seq, |acks| {
+            let mut acks = acks.clone();
+            acks.insert(itself);
+            membership.has_quorum(&acks)
+        });
         let confirmed = self
             .read_only
             .ack_of(from, msg.seq, |acks| membership.has_quorum(acks));
@@ -811,15 +821,11 @@ impl RaftNode {
 
     async fn broadcast_heartbeat(&mut self) {
         self.metrics.heartbeats_sent.inc();
-        self.lease.renew();
+        let next = self.peers.iter().map(|(id, peer)| (*id, peer.next_seq));
+        self.lease.ask(Instant::now(), next.collect());
         let peer_ids: Vec<NodeId> = self.peers.keys().copied().collect();
         for peer_id in peer_ids {
-            // What has no answer by now may be lost, and the window is for what
-            // is on its way.
-            if let Some(peer) = self.peers.get_mut(&peer_id) {
-                peer.inflight = 0;
-            }
-            self.replicate_to(peer_id).await;
+            self.send_append_to(peer_id, true).await;
         }
     }
 
@@ -831,6 +837,12 @@ impl RaftNode {
     }
 
     async fn replicate_to(&mut self, peer_id: NodeId) {
+        self.send_append_to(peer_id, false).await;
+    }
+
+    /// While the window of a node is full it gets a heartbeat only, without
+    /// entries.
+    async fn send_append_to(&mut self, peer_id: NodeId, heartbeat: bool) {
         let peer = match self.peers.get_mut(&peer_id) {
             Some(p) => p,
             None => return,
@@ -839,7 +851,8 @@ impl RaftNode {
         if peer.snapshot_in_progress {
             return;
         }
-        if peer.inflight >= self.config.pipeline_depth as u64 {
+        let is_full = peer.inflight.len() >= self.config.pipeline_depth;
+        if is_full && !heartbeat {
             return; // Flow control: pipeline full.
         }
 
@@ -858,7 +871,7 @@ impl RaftNode {
         let last_index = self.log.last_index();
         let hi = (next + self.config.max_append_entries as u64).min(last_index + 1);
 
-        let entries = if next <= last_index {
+        let entries = if next <= last_index && !is_full {
             self.log.slice(next, hi).unwrap_or_default()
         } else {
             vec![]
@@ -868,7 +881,7 @@ impl RaftNode {
         let seq = peer.next_seq;
         peer.next_seq += 1;
         if !entries.is_empty() {
-            peer.inflight += 1;
+            peer.inflight.push_back(seq);
         }
 
         self.metrics.append_entries_sent.inc();

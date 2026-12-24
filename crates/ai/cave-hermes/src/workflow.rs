@@ -6,7 +6,7 @@
 //! checkpoint pattern that `agent/run_agent.py` uses to survive provider
 //! errors. The MVP layout: a [`Workflow`] is an ordered list of named
 //! steps; advancing the workflow drops a [`Checkpoint`] every time a step
-//! transitions to `Done`. If the process dies, [`Workflow::resume_from`]
+//! transitions to `Done`. If the process dies, `Workflow::resume_from`
 //! replays the journal and seeks to the last incomplete step.
 //!
 //! No tasks run in this module — the planner produces step lists and the
@@ -186,8 +186,8 @@ impl Workflow {
     }
 }
 
-/// Persisted snapshot. Each call to [`save`] writes a JSON blob keyed by
-/// the workflow id; [`load`] reads it back.
+/// Persisted snapshot. Each call to `save` writes a JSON blob keyed by
+/// the workflow id; `load` reads it back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checkpoint {
     pub workflow_id: String,

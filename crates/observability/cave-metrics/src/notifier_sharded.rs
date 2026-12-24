@@ -7,7 +7,7 @@
 //! The upstream `Notifier` keeps one queue per Alertmanager peer, applies
 //! a token-bucket retry budget per peer, and dispatches alert
 //! notifications round-robin across peers that still have budget. We
-//! port that shape: a `ShardedNotifier` owns a Vec<PeerQueue> indexed
+//! port that shape: a `ShardedNotifier` owns a `Vec<PeerQueue>` indexed
 //! by Alertmanager URL.
 
 use std::collections::VecDeque;

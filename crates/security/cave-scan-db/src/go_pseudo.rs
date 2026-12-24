@@ -2,7 +2,7 @@
 // Source: aquasecurity/trivy-db@2034dd8 pkg/utils/utils.go
 //! Go module pseudo-version normalisation and comparison.
 //!
-//! Go module pseudo-versions (https://go.dev/ref/mod#pseudo-versions) encode
+//! Go module pseudo-versions (<https://go.dev/ref/mod#pseudo-versions>) encode
 //! a commit timestamp and short hash in the version string, e.g.:
 //!
 //! * `v0.0.0-20210423082822-c015be86a520`    — standard form (base 0.0.0)

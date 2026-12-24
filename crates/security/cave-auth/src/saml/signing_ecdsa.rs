@@ -173,7 +173,7 @@ impl EcdsaSigningKey {
         }
     }
 
-    /// Inverse of [`to_pkcs8_pem`]. Detects the curve by trying each
+    /// Inverse of `to_pkcs8_pem`. Detects the curve by trying each
     /// in turn (P-256 first, then P-384, then P-521) — the PKCS#8
     /// `AlgorithmIdentifier` carries the curve OID so non-matching
     /// curves fast-fail.
