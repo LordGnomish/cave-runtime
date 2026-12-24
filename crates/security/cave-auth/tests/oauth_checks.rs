@@ -519,6 +519,7 @@ fn code(challenge: Option<String>) -> AuthorizationCode {
         nonce: None,
         code_challenge_method: challenge.as_ref().map(|_| PkceMethod::S256),
         code_challenge: challenge,
+        holder: None,
         exp_unix: 1000,
     }
 }
