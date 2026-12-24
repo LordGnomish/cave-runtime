@@ -32,6 +32,7 @@
 # explicit "Out: build (deprecate)"), HPA-direct integration.
 
 [upstream]
+method = "ported"
 org         = "knative"
 repo        = "serving"
 version     = "knative-v1.22.0"

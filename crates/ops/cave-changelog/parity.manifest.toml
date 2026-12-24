@@ -5,6 +5,7 @@
 # repository was retired; project transferred to the Twisted org).
 
 [upstream]
+method = "reimplemented"
 org     = "twisted"
 repo    = "towncrier"
 version = "25.8.0"

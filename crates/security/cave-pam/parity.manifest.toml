@@ -7,6 +7,7 @@
 # "Session models and engine" promoted partial → mapped.
 
 [upstream]
+method = "ported"
 org        = "gravitational"
 repo       = "teleport"
 version    = "v17.0.4"

@@ -18,6 +18,7 @@
 #     [[scope_cuts]] cover deferred Portal/cavectl breadth (Phase 2).
 
 [upstream]
+method = "reimplemented"
 org     = "grafana"
 repo    = "oncall"
 version = "v1.10.0"

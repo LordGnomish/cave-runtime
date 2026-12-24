@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! Change streams — parity with `src/mongo/db/pipeline/change_stream.cpp`
-//! (MongoDB r7.0.0 spec) and FerretDB's change-stream handler.
+//! Change streams — parity with the chapter "Change Streams" of the
+//! manual of MongoDB 7.0 and FerretDB's change-stream handler.
 //!
 //! A change stream is a tail-cursor over the oplog filtered to events
 //! affecting a specific collection / database / cluster. Events are

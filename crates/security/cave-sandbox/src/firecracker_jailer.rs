@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from firecracker-microvm/firecracker, Apache-2.0: Copyright the authors of firecracker-microvm/firecracker
 // NOTICE: jailer params adapted from firecracker-microvm/firecracker
 // src/jailer/src/main.rs (Apache-2.0).
 //! Firecracker `jailer` — chroot wrapper around the VMM.

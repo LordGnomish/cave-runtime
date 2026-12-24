@@ -12,6 +12,7 @@
 # 2026-05-29 Charter v2 close — fill_ratio 0.0 → 1.0
 
 [upstream]
+method = "ported"
 org     = "argoproj"
 repo    = "argo-cd"
 version = "v3.4.2"

@@ -6,6 +6,7 @@
 # upstreams as `[[upstreams]]` rather than the single `[upstream]` form.
 
 [upstream]
+method = "ported"
 # Primary upstream (kept for the legacy single-upstream parity audit).
 org     = "apache"
 repo    = "kafka"

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from kedacore/keda, Apache-2.0: Copyright 2020 The KEDA Authors
 //! Dynatrace scaler — Metric Data Points API scaler.
 //!
 //! Faithful line-port of kedacore/keda v2.16.1 pkg/scalers/dynatrace_scaler.go:

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from aquasecurity/kube-bench, Apache-2.0: Copyright 2017-2019 Aqua Security Software Ltd.
+// Ported in part from kubescape/kubescape, Apache-2.0: Copyright the authors of kubescape/kubescape
 //! cave-bench — K8s security benchmarks.
 //!
 //! Dual deep-port:

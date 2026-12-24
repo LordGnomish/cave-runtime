@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from firecracker-microvm/firecracker, Apache-2.0: Copyright the authors of firecracker-microvm/firecracker
 // NOTICE: REST surface adapted from firecracker-microvm/firecracker
 // src/api_server/* (Apache-2.0).
 //! Firecracker REST API — axum router mirroring the upstream surface.

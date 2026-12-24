@@ -41,6 +41,7 @@
 #   * file-watcher reload notifier (we have a poll-loop only)
 
 [upstream]
+method = "reimplemented"
 org        = "coredns"
 repo       = "coredns"
 version    = "v1.14.3"

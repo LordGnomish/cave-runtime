@@ -5,6 +5,7 @@
 # Issue / Severity taxonomy.
 
 [upstream]
+method = "ported"
 org        = "SonarSource"
 repo       = "sonarqube"
 version    = "v10.4.1"

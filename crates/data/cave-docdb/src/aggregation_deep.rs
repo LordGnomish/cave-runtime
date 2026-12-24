@@ -2,8 +2,8 @@
 // Copyright 2026 Cave Runtime contributors
 //! Aggregation pipeline — deep stages.
 //!
-//! Parity with `src/mongo/db/pipeline/document_source_*.cpp`
-//! (MongoDB r7.0.0 spec) and the FerretDB Go translator's
+//! Parity with the chapter "Aggregation Stages" of the manual of
+//! MongoDB 7.0 and the FerretDB Go translator's
 //! `internal/handlers/pg/aggregation/*` equivalents.
 //!
 //! Stages implemented here:

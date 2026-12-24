@@ -1,8 +1,8 @@
 # cave-docdb — Charter v2 8-gate Close-out Report
 
 **Audit date**: 2026-05-19
-**Primary upstream**: `FerretDB/FerretDB @ v2.0.0` (Apache-2.0, Go) — clean-room reference
-**Wire-spec upstream**: `mongodb/mongo @ r7.0.0` (SSPL-1.0) — *spec only, no code copied*
+**Primary upstream**: `FerretDB/FerretDB @ v2.0.0` (Apache-2.0, Go)
+**Wire-spec upstream**: `mongodb/mongo @ r7.0.0` (SSPL-1.0) — *its public manual only, the source is not opened*
 **Crate root**: `crates/cave-docdb/`
 
 ## Scope
@@ -34,7 +34,7 @@ query plan cache, and query hints are all **out of scope** and counted as
 
 ## License posture
 
-We pin FerretDB v2.0.0 (Apache-2.0, Go) as the **clean-room reference**:
+We pin FerretDB v2.0.0 (Apache-2.0, Go) as the reference:
 implementation semantics follow FerretDB's translator, re-expressed in
 Rust under AGPL-3.0-or-later. The mongodb/mongo r7.0.0 pin in
 `spec_upstream` documents the wire-protocol and command-semantics spec

@@ -7,6 +7,7 @@
 # transactions/savepoints, and information_schema/pg_catalog views.
 
 [upstream]
+method = "reimplemented"
 org         = "postgres"
 repo        = "postgres"
 version     = "16.0"

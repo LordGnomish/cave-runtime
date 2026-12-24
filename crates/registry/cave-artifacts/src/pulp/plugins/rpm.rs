@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from pulp/pulp_rpm, GPL-2.0-or-later: Copyright © 2014 Pulp Project developers
 // Source: pulp/pulp_rpm@79bcad7807c617b6512fbedd4d43db623d0a417f pulp_rpm/app/models.py
 //! pulp_rpm — RPM package content plugin.
 

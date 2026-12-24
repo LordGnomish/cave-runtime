@@ -6,6 +6,7 @@
 # (PQC) JWS keys, plus an Okta and a generic OIDC adapter.
 
 [upstream]
+method = "ported"
 org        = "keycloak"
 repo       = "keycloak"
 version    = "v22.0.0"

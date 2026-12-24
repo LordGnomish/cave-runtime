@@ -10,6 +10,7 @@
 # ADR-RUNTIME-PARITY-100-PCT-001 §5.
 
 [upstream]
+method = "reimplemented"
 org        = "opencost"
 repo       = "opencost"
 version    = "v1.108.0"

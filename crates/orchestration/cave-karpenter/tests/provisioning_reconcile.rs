@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from kubernetes-sigs/karpenter, Apache-2.0: Copyright The Kubernetes Authors
 //! NodePool provisioning controller — faithful port of
 //! kubernetes-sigs/karpenter v1.4.0 pkg/controllers/provisioning/provisioner.go
 //!   Provisioner.Reconcile : batch pods → Schedule → CreateNodeClaims

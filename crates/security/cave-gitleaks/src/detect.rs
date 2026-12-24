@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from gitleaks/gitleaks, MIT: Copyright (c) 2019 Zachary Rice
 //! Detection engine — single-pass line scan with allowlist, keyword
 //! pre-filter, regex match, optional entropy gate, and secret redaction.
 //!

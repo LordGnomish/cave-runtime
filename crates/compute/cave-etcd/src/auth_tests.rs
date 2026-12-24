@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from etcd-io/etcd, Apache-2.0: Copyright The etcd Authors
 //! Signing in and permissions, seen through the HTTP API.
 //!
 //! Most of these tests are ported from etcd (Apache-2.0,

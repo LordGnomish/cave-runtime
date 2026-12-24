@@ -18,6 +18,7 @@
 # here. Admission webhook validation is owned by cave-admission.
 
 [upstream]
+method = "ported"
 org         = "kubernetes-sigs"
 repo        = "karpenter"
 version     = "v1.4.0"

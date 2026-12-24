@@ -25,6 +25,7 @@
 #     all green.
 
 [upstream]
+method = "ported"
 org        = "containerd"
 repo       = "containerd"
 version    = "v2.2.3"

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Charter v2 8-gate self-audit for cave-docdb (MongoDB wire / FerretDB-style
-// clean-room reimplementation).
+// reimplementation).
 //
 // Asserts that the close-out invariants for this crate hold:
 //   * SPDX coverage 100% of src/*.rs
-//   * source_sha pinned in manifest (FerretDB clean-room reference + mongodb wire pin)
+//   * source_sha pinned in manifest (FerretDB reference + mongodb wire pin)
 //   * last_audit = 2026-05-24
 //   * parity_ratio_source = "manifest"
 //   * fill_ratio >= 0.90  (honest measured against the in-scope inventory)

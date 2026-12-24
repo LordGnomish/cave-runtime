@@ -13,6 +13,7 @@
 #   - Charter v2 8-gate self-audit
 
 [upstream]
+method = "reimplemented"
 org        = "langfuse"
 repo       = "langfuse"
 version    = "v3.75.1"

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: keycloak/keycloak@v22.0.0 federation/kerberos/.../ + RFC 2743 §3.1 (GSSAPI InitialContextToken)
 
 //! GSSAPI initial-context-token wrapper. RFC 2743 §3.1 defines:

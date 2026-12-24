@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from cloudnative-pg/cloudnative-pg, Apache-2.0: Copyright the authors of cloudnative-pg/cloudnative-pg
 //! Built-in monitoring queries — CloudNativePG `pkg/postgres/monitoring/default_queries.go` analog.
 //!
 //! Upstream ships a YAML catalog of monitoring queries the operator

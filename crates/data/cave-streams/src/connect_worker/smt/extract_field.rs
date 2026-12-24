@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cave Runtime contributors
+// Ported in part from apache/kafka, Apache-2.0: Copyright 2026 The Apache Software Foundation
 //
 // Source: apache/kafka@9f8b3ad416bd416f3706f3d7a1f425b9dd8bc5f2
 //   connect/transforms/src/main/java/org/apache/kafka/connect/transforms/ExtractField.java

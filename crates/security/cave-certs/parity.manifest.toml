@@ -2,6 +2,7 @@
 # Upstream: cert-manager/cert-manager  https://github.com/cert-manager/cert-manager
 
 [upstream]
+method = "ported"
 org        = "cert-manager"
 repo       = "cert-manager"
 version    = "v1.17.2"

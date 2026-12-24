@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from DefectDojo/django-DefectDojo, BSD-3-Clause: Copyright the authors of DefectDojo/django-DefectDojo
 //! `/admin/vulns/dedup` — dedup algorithm + scanner mapping reference.
 //!
 //! Source: DefectDojo/django-DefectDojo@6eab8738 settings.dist.py:978-1135

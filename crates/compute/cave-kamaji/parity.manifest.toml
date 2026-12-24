@@ -26,6 +26,7 @@
 # cave_runtime_kamaji_not_vcluster memory.
 
 [upstream]
+method = "ported"
 org         = "clastix"
 repo        = "kamaji"
 version     = "v1.0.0"

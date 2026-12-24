@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: keycloak/keycloak@v22.0.0 saml-core-api/src/main/java/org/keycloak/dom/saml/v2/assertion/AssertionType.java + AuthnContextClassRefType.java + ConditionsType.java
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //

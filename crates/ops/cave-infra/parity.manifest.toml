@@ -7,6 +7,7 @@
 # and template/cookbook expansion.
 
 [upstream]
+method = "reimplemented"
 org        = "hashicorp"
 repo       = "terraform"
 version    = "v1.12.1"

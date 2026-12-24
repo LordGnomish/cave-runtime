@@ -22,6 +22,7 @@
 # pure in-crate result extraction + validation + activation gates).
 
 [upstream]
+method = "ported"
 org         = "kedacore"
 repo        = "keda"
 version     = "v2.16.1"

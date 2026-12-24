@@ -22,6 +22,7 @@
 #     lakehouse-ray-2 — see [[scope_cuts]].
 
 [upstream]
+method = "ported"
 org      = "apache"
 repo     = "iceberg-rust"
 version  = "v0.9.1"

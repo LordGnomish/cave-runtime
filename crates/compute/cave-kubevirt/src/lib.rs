@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from kubevirt/kubevirt, Apache-2.0: Copyright the authors of kubevirt/kubevirt
 //! cave-kubevirt: KubeVirt VM-as-K8s-pod reimplementation (deep port).
 //!
 //! Upstream: kubevirt/kubevirt v1.8.2

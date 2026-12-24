@@ -7,6 +7,7 @@
 # Tekton catalog, GitHub commit-status reporter, Jenkinsfile importer.
 
 [upstream]
+method = "ported"
 org     = "tektoncd"
 repo    = "pipeline"
 version = "v0.55.0"

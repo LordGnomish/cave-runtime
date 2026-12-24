@@ -14,6 +14,7 @@
 # HTTP route wiring → cave-portal-api, percolate → out-of-launch-scope.
 
 [upstream]
+method = "reimplemented"
 org        = "manticoresoftware"
 repo       = "manticoresearch"
 version    = "25.8.2"

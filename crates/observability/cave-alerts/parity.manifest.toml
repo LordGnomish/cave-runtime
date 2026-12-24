@@ -7,6 +7,7 @@
 # PagerDuty, OpsGenie, webhook), and Prometheus-format rule files.
 
 [upstream]
+method = "ported"
 org     = "prometheus"
 repo    = "alertmanager"
 version = "v0.26.0"

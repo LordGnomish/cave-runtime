@@ -16,6 +16,7 @@
 # separate "rule-pack-import" ray.
 
 [upstream]
+method = "ported"
 org         = "gitleaks"
 repo        = "gitleaks"
 version     = "v8.29.1"

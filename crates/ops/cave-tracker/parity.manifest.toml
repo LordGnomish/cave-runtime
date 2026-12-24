@@ -11,6 +11,7 @@
 #   - ADR-justified 6 genuine scope-cuts to sibling crates / out-of-scope.
 
 [upstream]
+method = "reimplemented"
 org        = "makeplane"
 repo       = "plane"
 version    = "v1.3.0"

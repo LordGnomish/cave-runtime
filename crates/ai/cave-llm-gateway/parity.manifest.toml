@@ -12,6 +12,7 @@
 #   - cave-llm-tracker bench wire + cavectl `llm-gateway` subcommand
 
 [upstream]
+method = "reimplemented"
 org      = "BerriAI"
 repo     = "litellm"
 version  = "v1.85.1"

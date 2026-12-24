@@ -56,6 +56,7 @@
 #   - Gravitee CLI → cave-cli
 
 [upstream]
+method = "ported"
 org        = "Kong"
 repo       = "kong"
 version    = "3.9.1"
