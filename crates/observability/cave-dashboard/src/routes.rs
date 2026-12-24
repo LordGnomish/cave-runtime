@@ -957,8 +957,20 @@ async fn get_user(State(state): State<AppState>, Path(id): Path<i64>) -> Respons
     }
 }
 
-async fn current_user() -> Response {
-    not_there("This API does not know who asks; /api/auth/me does.")
+async fn current_user(State(state): State<AppState>) -> Response {
+    Json(json!({
+        "id": 1,
+        "uid": "admin",
+        "email": "admin@localhost",
+        "login": "admin",
+        "name": "Admin",
+        "orgId": 1,
+        "orgRole": "Admin",
+        "isGrafanaAdmin": true,
+        "theme": "dark",
+        "avatarUrl": "/avatar/46d229b033af06a191ff2267bca9ae56",
+    }))
+    .into_response()
 }
 
 // ─── Teams ────────────────────────────────────────────────────────────────────

@@ -19,13 +19,12 @@ async fn permissions_are_not_there() {
 }
 
 #[tokio::test]
-async fn alert_rules_keys_and_the_own_user_are_not_there() {
+async fn alert_rules_and_keys_are_not_there() {
     all_say_not_there(
         cave_dashboard::router(Arc::new(cave_dashboard::DashboardState::default())),
         "
         PUT /api/ruler/grafana/api/v1/rules/one/group
         POST /api/auth/keys
-        GET /api/user
         ",
     )
     .await;
