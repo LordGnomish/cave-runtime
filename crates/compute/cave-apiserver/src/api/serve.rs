@@ -1769,7 +1769,7 @@ fn default_timeout() -> Duration {
 struct Watch {
     call: Call,
     filter: Filter,
-    latest: tokio::sync::watch::Receiver<u64>,
+    kept: tokio::sync::watch::Receiver<u64>,
     /// All changes up to this version have been sent.
     seen: u64,
     waiting: VecDeque<Bytes>,
@@ -1806,7 +1806,7 @@ impl Call {
         }
         let now = tokio::time::Instant::now();
         let mut watch = Watch {
-            latest: self.store.latest(),
+            kept: self.store.kept(),
             bookmarks: self.flag("allowWatchBookmarks"),
             filter,
             seen: asked,
@@ -1866,7 +1866,7 @@ impl Watch {
                 return None;
             }
             // From here on a new change wakes the wait below.
-            self.latest.borrow_and_update();
+            self.kept.borrow_and_update();
             match self
                 .call
                 .store
@@ -1890,7 +1890,7 @@ impl Watch {
                 }
             }
             tokio::select! {
-                changed = self.latest.changed() => {
+                changed = self.kept.changed() => {
                     // The store is gone, and nothing will change any more.
                     if changed.is_err() {
                         return None;

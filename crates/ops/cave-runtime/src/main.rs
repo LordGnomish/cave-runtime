@@ -29,6 +29,7 @@ use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 use tracing::info;
 
+mod apiserver_log;
 mod cluster;
 mod cluster_access;
 mod cluster_defaults;
