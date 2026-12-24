@@ -857,10 +857,101 @@ mod tests {
         assert_eq!(web.node, "n1");
         assert_eq!(web.status, "Running");
         assert_eq!(web.restart_count, 3); // 2 + 1
-        // Pod without label inherits caller's tenant (fallback path).
         let api = pods.iter().find(|p| p.pod_name == "api-0").unwrap();
         assert_eq!(api.status, "Pending");
-        assert_eq!(api.tenant.as_str(), "acme");
+        assert_eq!(api.tenant, TenantId::system());
+    }
+
+    /// The pages that ask the apiserver, for an administrator of a tenant and
+    /// for the one of the platform. An object without a tenant belongs to the
+    /// platform.
+    #[tokio::test]
+    async fn an_object_without_a_tenant_belongs_to_the_platform() {
+        use crate::admin::state::AdminState;
+        use axum::{body::Body, http::Request};
+        use cave_auth::jwt_middleware::JwtClaims;
+        use tower::ServiceExt;
+
+        let server = MockServer::start();
+        let own = r#""labels":{"cave.io/tenant":"acme"}"#;
+        let of = |path: &str, own_object: &str, other: &str| {
+            let body = format!(r#"{{"items":[{own_object},{other}]}}"#);
+            server.mock(|when, then| {
+                when.method(GET).path(path);
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(body);
+            });
+        };
+        let named = |name: &str, labels: &str, rest: &str| {
+            let labels = if labels.is_empty() {
+                String::new()
+            } else {
+                format!(",{labels}")
+            };
+            format!(r#"{{"metadata":{{"name":"{name}","namespace":"prod"{labels}}},{rest}}}"#)
+        };
+        let spec = r#""spec":{"nodeName":"n"},"status":{"phase":"Running"}"#;
+        of(
+            "/api/v1/pods",
+            &named("pod-of-acme", own, spec),
+            &named("pod-of-nobody", "", spec),
+        );
+        let ready = r#""status":{"conditions":[{"type":"Ready","status":"True"}]}"#;
+        of(
+            "/api/v1/nodes",
+            &named("node-of-acme", own, ready),
+            &named("node-of-nobody", "", ready),
+        );
+        let scaled = r#""spec":{"scaleTargetRef":{"name":"app"},"maxReplicaCount":5}"#;
+        of(
+            "/apis/keda.sh/v1alpha1/scaledobjects",
+            &named("scaled-of-acme", own, scaled),
+            &named("scaled-of-nobody", "", scaled),
+        );
+        let at = |ip: &str| format!(r#""subsets":[{{"addresses":[{{"ip":"{ip}"}}]}}]"#);
+        of(
+            "/api/v1/endpoints",
+            &named("svc-of-acme", own, &at("192.0.2.1")),
+            &named("svc-of-nobody", "", &at("192.0.2.2")),
+        );
+
+        let state = Arc::new(AdminState::default());
+        let client = ApiserverClient::test_against(server.base_url());
+        state.set_runtime_client(Arc::new(client));
+        let router = crate::admin::router(state.clone());
+        // The same pages for both, one after the other and back.
+        for (role, tenant, own, other) in [
+            ("tenant_admin", Some("acme"), "of-acme", "of-nobody"),
+            ("platform_admin", None, "of-nobody", "of-acme"),
+            ("tenant_admin", Some("acme"), "of-acme", "of-nobody"),
+        ] {
+            for path in [
+                "/admin/k8s-dashboard/pods",
+                "/admin/k8s-dashboard/scheduler/queue",
+                "/admin/keda",
+            ] {
+                let who: JwtClaims = serde_json::from_value(serde_json::json!({
+                    "sub": "somebody", "email": "", "roles": [role],
+                    "tenant_id": tenant, "exp": 4_102_444_800_u64,
+                }))
+                .unwrap();
+                let mut request = Request::get(path).body(Body::empty()).unwrap();
+                request.extensions_mut().insert(who);
+                let answer = router.clone().oneshot(request).await.unwrap();
+                assert_eq!(answer.status(), 200, "{role} {path}");
+                let html = axum::body::to_bytes(answer.into_body(), 1 << 24).await;
+                let html = String::from_utf8(html.unwrap().to_vec()).unwrap();
+                assert!(html.contains(own), "{role} {path}");
+                assert!(!html.contains(other), "{role} {path}");
+            }
+        }
+        // The addresses are shown on a page that leads elsewhere.
+        let acme = tenant();
+        state.materialise_net_endpoints(&acme).await.unwrap();
+        let endpoints = state.net_endpoints.read().unwrap();
+        let of_acme = endpoints.iter().filter(|e| e.tenant == acme);
+        assert_eq!(of_acme.map(|e| &e.ip).collect::<Vec<_>>(), ["192.0.2.1"]);
     }
 
     #[tokio::test]
