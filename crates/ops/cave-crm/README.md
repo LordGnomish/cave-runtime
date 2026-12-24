@@ -38,10 +38,9 @@ Unit tests cover all core business logic and data validation rules. Integration 
 
 ## License
 
-Apache-2.0
+AGPL-3.0-or-later
 
 ## See also
 
-- [../cave-auth](../cave-auth)
-- [../cave-db](../cave-db)
-- [../cave-api](../cave-api)
+- [cave-auth](../../security/cave-auth)
+- [cave-db](../../data/cave-db)
