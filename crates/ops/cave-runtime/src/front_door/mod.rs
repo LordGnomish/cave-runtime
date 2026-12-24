@@ -288,15 +288,20 @@ fn claims_of(request: &Request) -> Option<String> {
     claims.map(|claims| claims.sub.clone())
 }
 
+/// Whether a browser shows the answer.
+fn is_for_a_person(request: &Request) -> bool {
+    let accepts = request.headers().get(header::ACCEPT);
+    let html = accepts
+        .and_then(|accepts| accepts.to_str().ok())
+        .is_some_and(|accepts| accepts.contains("text/html"));
+    html && request.method() == Method::GET
+}
+
 /// The answer to somebody without a token that counts (RFC 6750, section 3).
 /// A browser that shows the answer goes to the page for signing in, and comes
 /// back from there.
 fn sign_in(request: &Request, wrong_token: bool) -> Response {
-    let accepts = request.headers().get(header::ACCEPT);
-    let for_a_person = accepts
-        .and_then(|accepts| accepts.to_str().ok())
-        .is_some_and(|accepts| accepts.contains("text/html"));
-    if for_a_person && request.method() == Method::GET {
+    if is_for_a_person(request) {
         let page = request.uri().path_and_query();
         return portal::found(&portal::login_for(page.map_or("/", |page| page.as_str())));
     }

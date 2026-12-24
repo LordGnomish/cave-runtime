@@ -19,6 +19,12 @@ the runtime hits `v1.0`.
 - `auth_routes::router` has `/api/auth/me` only. `/api/auth/token` is in
   `auth_routes::for_developers`.
 - `jwt_middleware::token_of` reads the header `Authorization` and no cookie.
+- `pace`: the addresses take turns with one try of each, and a network of IPv6
+  with 56 bits counts as well.
+- `people`: `anonymous`, `default` and `fake` are not taken as a tenant. A
+  password that many people have had, or that is the same again and again, is
+  refused. The list of the former is in `people/known_passwords.txt`, with its
+  source. Changes wait for each other instead of a thread for each.
 - `passwords` uses half of the processors at most, and
   `Passwords::with_records` shares them with other records. `Passwords::check`
   takes the place of `is_right`, and `UserStore::sign_in` that of

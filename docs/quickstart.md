@@ -110,8 +110,8 @@ cavectl user list
 ```
 
 `cavectl` asks for the passwords; a password has 15 characters or more.
-`cavectl user --help` shows the rest. Everybody changes their own password at
-`/account/password`.
+`cavectl user --help` shows the rest. A password that many people
+have had is refused. Everybody changes their own password at `/account/password`.
 
 The sign-in is OpenID Connect with an authorization code and PKCE: the server
 has a realm of its own, `/.well-known/openid-configuration`, with these people as
@@ -240,6 +240,9 @@ for twelve hours.
 docker login 127.0.0.1:8080 -u ada
 ```
 
+A person has 50 of these at once, and the next one ends the oldest. So a build
+system signs in once and not for every job, or a push breaks off.
+
 A program without a person takes a token as the password, and the name does not
 count then. The sign-in lasts as long as the token does. With this one that is
 two minutes at most, so a push that takes longer breaks off:
@@ -272,7 +275,8 @@ cargo run -p cave-runtime
 # → http://127.0.0.1:8080/api/...    API surface, with a token as in section 1
 ```
 
-There is no `/metrics` for Prometheus yet.
+There is no `/metrics` for the whole server yet. `/api/auth/metrics` has the
+numbers of the sign-ins for Prometheus, with a token whose role reads.
 
 Smoke-test the control plane:
 

@@ -7,12 +7,14 @@
 //! - this has what the sign-in page, the registry and the change of a password
 //!   have in common: who it is, at the pace that [`cave_auth::pace`] allows;
 //! - [`api`] is for programs, `cavectl user` first of all;
+//! - [`numbers`] is for whoever watches the server;
 //! - [`pages`] is the same for the portal.
 //!
 //! The people themselves are in [`cave_auth::people`]. In developer mode there
 //! are none, and the sign-in page has the two users of that mode.
 
 mod api;
+mod numbers;
 mod pages;
 pub mod portal;
 pub mod session;
@@ -28,6 +30,7 @@ use cave_auth::oauth_endpoints::users::{Attempt, Checked, Users};
 use cave_auth::pace::{LONGEST, Pace, TooMany};
 use cave_auth::people::{Gate, Kind, People, PeopleError, SignedIn};
 use cave_auth::signing_key::{SigningKey, SigningKeyError};
+use numbers::Counts;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,6 +39,7 @@ pub struct SignIn {
     pub gate: Gate,
     pub cookies: Cookies,
     pace: Pace,
+    counts: Counts,
     origins: Allowed,
 }
 
@@ -58,6 +62,7 @@ impl SignIn {
             cookies: Cookies::new(&key),
             gate: Gate::new(key, people),
             pace: Pace::default(),
+            counts: Counts::default(),
             origins,
         }
     }
@@ -74,6 +79,12 @@ impl SignIn {
         password: &str,
         from: Address,
     ) -> Result<SignedIn, Refused> {
+        let looked = self.look(name, password, from).await;
+        self.counts.count(looked.as_ref().err());
+        looked
+    }
+
+    async fn look(&self, name: &str, password: &str, from: Address) -> Result<SignedIn, Refused> {
         let people = self.gate.people().ok_or(Refused::Nobody)?;
         let signed_in = async {
             people
@@ -93,17 +104,12 @@ impl SignIn {
         new: &str,
         from: Address,
     ) -> Result<(), Problem> {
+        // The place is free when this comes back: the change can take longer.
+        let signed_in = self.look(name, present, from).await?;
         let people = self.gate.people().ok_or(Refused::Nobody)?;
-        let one = self.pace.begin(from.0).await.map_err(Refused::from)?;
-        let changed = people.change_own_password(name, present, new).await;
-        match &changed {
-            Err(PeopleError::Wrong) => log_wrong(from),
-            _ => one.right(),
-        }
-        if changed.is_ok() {
-            tracing::info!("a person has changed their password");
-        }
-        Ok(changed?)
+        people.replace_password(&signed_in, present, new).await?;
+        tracing::info!("a person has changed their password");
+        Ok(())
     }
 
     /// Begins a session for somebody whose password was right.
@@ -315,6 +321,9 @@ impl From<Refused> for Problem {
                         folder, or the log says why";
             return Self(StatusCode::CONFLICT, text.into());
         }
+        if matches!(refused, Refused::Wrong) {
+            return PeopleError::Wrong.into();
+        }
         Self(refused.status(), refused.text())
     }
 }
@@ -347,6 +356,7 @@ type Mine = Option<Extension<cave_auth::people::Holder>>;
 pub fn router(sign_in: Arc<SignIn>) -> anyhow::Result<Router> {
     let of_people = Router::new()
         .merge(api::router())
+        .merge(numbers::router())
         .merge(pages::router())
         .with_state(sign_in.clone());
     Ok(of_people.merge(portal::router(sign_in)?))
@@ -365,5 +375,39 @@ mod tests {
         let answer = Problem::from(Refused::TooMany).into_response();
         assert_eq!(answer.status(), StatusCode::TOO_MANY_REQUESTS);
         assert!(answer.headers().contains_key(header::RETRY_AFTER));
+    }
+
+    /// The place of whoever changes a password is free as soon as the present
+    /// one was right: the change can wait for another server.
+    #[tokio::test]
+    async fn nobody_waits_for_the_change_of_a_password() {
+        use nix::fcntl::{Flock, FlockArg};
+        let folder = tempfile::tempdir().unwrap();
+        let (people, file) = People::open(folder.path()).await.unwrap();
+        let password = std::fs::read_to_string(file.unwrap()).unwrap();
+        let password = password.trim_end().to_owned();
+        let (key, _) = cave_auth::signing_key::in_folder(folder.path()).unwrap();
+        let server = Arc::new(SignIn::new(key, Some(people), Allowed::default()));
+        let lock = std::fs::File::create(folder.path().join("people.lock")).unwrap();
+        let lock = Flock::lock(lock, FlockArg::LockExclusive).unwrap();
+        let changes: Vec<_> = (0..cave_auth::passwords::at_once())
+            .map(|_| {
+                let (server, password) = (server.clone(), password.clone());
+                let new = "another password, as long";
+                let change = async move {
+                    server
+                        .change_password("admin", &password, new, Address(None))
+                        .await
+                };
+                tokio::spawn(change)
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let looked = server.check("admin", &password, Address(None));
+        let looked = tokio::time::timeout(Duration::from_secs(5), looked).await;
+        assert!(looked.expect("there is a place").is_ok());
+        drop(lock);
+        let done = futures::future::join_all(changes).await;
+        assert!(done.into_iter().any(|change| change.unwrap().is_ok()));
     }
 }

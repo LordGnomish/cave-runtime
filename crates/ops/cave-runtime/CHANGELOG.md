@@ -7,6 +7,15 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `GET /api/auth/metrics` has numbers for Prometheus: names and passwords that
+  were right, wrong or not looked at, the people, their sessions, and whether
+  the server has its people (`cave_auth_realm_up`). It is for whoever reads.
+  The dashboard and the alerts of cave-auth in `observability/` ask for these
+  names.
+- The log says once when a request has `X-Forwarded-For` and
+  `CAVE_TRUSTED_PROXIES` does not name the proxy.
+- The place of whoever changes a password is free for others as soon as the
+  present one was right.
 - **People sign in with a name and a password.** The first start with this makes the
   administrator `admin` and writes the password into `first-admin.password` in
   the data folder, a file that only the user reads whom the server runs as. It
