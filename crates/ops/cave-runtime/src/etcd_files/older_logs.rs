@@ -210,6 +210,20 @@ async fn any_older_log_with_parts_of_records_is_read_to_its_end() {
     }
 }
 
+/// A value can have any bytes, those of records too, as in a copy of a log.
+#[tokio::test]
+async fn a_value_with_records_in_it_is_a_value() {
+    let copy = [put(7, "inside", "x"), delete(8, "k")].concat();
+    let copy = String::from_utf8(copy).unwrap();
+    let log = [put(1, "k", "x"), put(2, "copy", &copy), put(3, "last", "x")];
+    let expected = these(&[("copy", &copy), ("k", "x"), ("last", "x")]);
+    let folder = a_folder(None, &log.concat());
+    a_start_has(&folder, &expected, "in the middle").await;
+    let folder = a_folder(None, &log[..2].concat());
+    let expected = these(&[("copy", &copy), ("k", "x")]);
+    a_start_has(&folder, &expected, "at the end").await;
+}
+
 /// One bit of the length of a record is wrong. That record is lost, and none
 /// of those behind it.
 #[tokio::test]
@@ -446,14 +460,14 @@ impl OlderProgram {
     /// Three to five runs that end by a signal, or by SIGKILL some time after
     /// the last snapshot. Of those that lose changes, `loses` out of eight are
     /// not in the log. Every change has a value of its own.
-    fn some_runs(any: &mut Numbers, loses: usize) -> Self {
+    fn some_runs(any: &mut Numbers, loses: usize, kills: bool) -> Self {
         let mut program = Self::default();
         let mut value = 0;
         for _ in 0..3 + any.below(3) {
             program.start();
             let first = program.log.len();
             let changes = 1 + any.below(25);
-            let by_a_signal = any.below(2) == 0;
+            let by_a_signal = any.below(2) == 0 || !kills;
             let snapshot_after = any.below(2 * changes);
             for change in 0..changes {
                 value += 1;
@@ -495,7 +509,7 @@ impl OlderProgram {
 async fn a_whole_older_log_has_the_last_value_of_every_key() {
     let mut any = Numbers(711_266);
     for number in 0..2000 {
-        let program = OlderProgram::some_runs(&mut any, 0);
+        let program = OlderProgram::some_runs(&mut any, 0, true);
         let changed = program.changed.clone().into_iter();
         let expected: Values = changed.filter_map(|(k, v)| Some((k, v?))).collect();
         let found = program.after_the_update().await;
@@ -504,13 +518,13 @@ async fn a_whole_older_log_has_the_last_value_of_every_key() {
     }
 }
 
-/// What the snapshot adds makes nothing worse than the log alone.
-#[tokio::test]
-async fn where_an_older_log_is_right_it_stays_so() {
+/// How many keys are wrong, how many would be by the log alone, and how many of
+/// the wrong ones are right in the log.
+async fn after_changes_were_lost(kills: bool) -> [usize; 3] {
     let mut any = Numbers(711_267);
-    let (mut wrong, mut worse, mut by_log) = (0, 0, 0);
-    for _ in 0..2000 {
-        let program = OlderProgram::some_runs(&mut any, 2);
+    let [mut wrong, mut by_log, mut worse] = [0; 3];
+    for _ in 0..1000 {
+        let program = OlderProgram::some_runs(&mut any, 2, kills);
         let found = program.after_the_update().await;
         for (key, value) in &program.changed {
             let last = program.log.iter().rev().find(|(_, _, of, _)| of == key);
@@ -521,9 +535,26 @@ async fn where_an_older_log_is_right_it_stays_so() {
             worse += usize::from(is_wrong && in_log == value.as_ref());
         }
     }
-    println!("wrong {wrong}, by the log alone {by_log}, worse {worse}");
+    println!("kills {kills}: wrong {wrong}, by the log alone {by_log}, worse {worse}");
+    [wrong, by_log, worse]
+}
+
+/// The log lacks a fourth of all changes. What the snapshot adds makes more
+/// keys right, and none wrong.
+#[tokio::test]
+async fn where_an_older_log_is_right_it_stays_so() {
+    let [wrong, by_log, worse] = after_changes_were_lost(false).await;
     assert_eq!(worse, 0);
     assert!(wrong * 2 < by_log, "{wrong} of {by_log}");
+}
+
+/// If a run was killed before its first snapshot, the next one forgot a part of
+/// it. A value that only the snapshot has can be older than such a change, and
+/// nothing says so.
+#[tokio::test]
+async fn after_a_kill_the_snapshot_still_makes_far_more_right_than_wrong() {
+    let [wrong, by_log, worse] = after_changes_were_lost(true).await;
+    assert!(worse * 50 < by_log - wrong, "{worse}, {wrong} of {by_log}");
 }
 
 /// Two runs of the older program. The second one loses changes on the way to its

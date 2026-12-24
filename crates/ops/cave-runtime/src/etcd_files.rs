@@ -180,15 +180,14 @@ fn whole_at(bytes: &[u8]) -> Option<usize> {
     let whole = |bytes: &[u8]| {
         let (length, older) = header(bytes)?;
         let record = bytes.get(..length)?;
-        (older || record.ends_with(&[1])).then_some((length, older))
+        (older || record.ends_with(&[1])).then_some(length)
     };
-    let (length, older) = whole(bytes)?;
-    // One that was cut off takes what it lacks from the next one, which begins
-    // inside it then.
-    let goes_on = || length == bytes.len() || whole(&bytes[length..]).is_some();
-    if !older && goes_on() {
+    let length = whole(bytes)?;
+    if length == bytes.len() || whole(&bytes[length..]).is_some() {
         return Some(length);
     }
+    // One that was cut off takes what it lacks from the next one, which begins
+    // inside it then.
     let another_inside = (1..length).any(|at| header(&bytes[at..]).is_some());
     (!another_inside).then_some(length)
 }
@@ -222,7 +221,7 @@ fn read(log: &[u8]) -> (Vec<Record<'_>>, Records<'_>) {
 // ── A start ──────────────────────────────────────────────────────────────────
 
 /// What a start has found out about the log.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Found {
     /// How long it is.
     length: u64,
@@ -239,8 +238,8 @@ struct Before {
     different: usize,
     /// Records of what only the snapshot had.
     lacking: Vec<u8>,
-    /// How many these are.
-    lacks: usize,
+    /// How many of these are about a key that has another state in the log.
+    newer: usize,
 }
 
 /// Every key there is, as it is now.
@@ -375,7 +374,7 @@ fn add_what_it_lacks(
 ) -> Before {
     let known = gaps::known_to_the_snapshot(kvs, revision, log);
     let repeated = by_key(store);
-    let mut lacking = Vec::new();
+    let (mut lacking, mut newer) = (Vec::new(), 0);
     for (key, value) in &known {
         let is = repeated.get(*key).map(|kv| &kv.value[..]);
         let revision = store.current_revision() + 1;
@@ -383,6 +382,7 @@ fn add_what_it_lacks(
             // It is there, because the log has nothing about it.
             Some(value) if is == Some(value) => record_of_key(&repeated[*key]),
             value => {
+                newer += 1;
                 let (op, value) = match value {
                     Some(value) => (PUT, *value),
                     None => (DELETE, &b""[..]),
@@ -408,7 +408,7 @@ fn add_what_it_lacks(
         snapshot,
         different: names.iter().filter(is_different).count(),
         lacking,
-        lacks: known.len(),
+        newer,
     }
 }
 
@@ -498,9 +498,12 @@ impl Before {
     /// Nothing takes the place of the snapshot before there is a copy of it, if
     /// anything in it is different now.
     async fn keep(&self, snapshot: &Path) -> Result<()> {
-        if self.lacks > 0 {
-            let keys = self.lacks;
-            info!(keys, "the log of etcd gets what only the snapshot had");
+        if self.newer > 0 {
+            warn!(
+                keys = self.newer,
+                "the log of etcd lacks changes; these keys are as in the snapshot, and the log \
+                 gets that"
+            );
         }
         if self.different > 0 {
             let kept = cluster_files::keep(snapshot, "kept", &self.snapshot).await?;
