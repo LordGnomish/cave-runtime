@@ -114,7 +114,9 @@ async fn http(port: u16, path: &str) -> (u16, String) {
         return (0, String::new());
     };
     let request = format!("GET {path} HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\r\n");
-    stream.write_all(request.as_bytes()).await.unwrap();
+    if stream.write_all(request.as_bytes()).await.is_err() {
+        return (0, String::new());
+    }
     let mut answer = String::new();
     let _ = stream.read_to_string(&mut answer).await;
     let status = answer.split(' ').nth(1).and_then(|s| s.parse().ok());
