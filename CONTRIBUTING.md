@@ -120,6 +120,16 @@ cargo test -p cave-runtime --features developer-mode   # with its tests
 
 ## Pull-Request checklist
 
+A pull request opens as a draft. A draft runs the quick checks: the form, both
+versions of Rust that have to build it, Clippy, every test of the workspace with
+the current Rust, the documentation and the licences.
+
+What takes long waits until the pull request is marked as ready for review: the
+tests with the oldest Rust that is supported, real containers and networks, the
+quickstart with three nodes, the image and the programs of a release. They run on
+`main` as well, and nothing goes into `main` before them. Pull requests that are
+checked together, on a branch that has all of them, need that branch to be ready.
+
 The PR template will surface this automatically. Manual version:
 
 - [ ] All commits follow [Conventional Commits](https://www.conventionalcommits.org/):

@@ -21,6 +21,7 @@ on:
       - "scripts/image_*.sh"
       - ".github/workflows/image.yml"
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     paths:
       - "crates/**/Cargo.toml"
@@ -46,6 +47,8 @@ concurrency:
 jobs:
   image:
     name: Image (${{ matrix.arch }})
+    # A draft waits: see CONTRIBUTING.md.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:

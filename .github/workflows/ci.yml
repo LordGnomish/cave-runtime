@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, develop]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main, develop]
 
 # Default to read-only token. Individual jobs that need more (e.g.
@@ -104,6 +105,8 @@ jobs:
 
   test:
     name: Test
+    # A draft waits: see CONTRIBUTING.md.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
