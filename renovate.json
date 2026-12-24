@@ -1,0 +1,53 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "Gate 6 of CONTRIBUTING.md, always the latest upstream: every library and every action stays at its current stable release.",
+    "Newer ones come as pull requests on Monday morning, signed off as CONTRIBUTING.md asks."
+  ],
+  "extends": ["config:recommended"],
+  "schedule": ["* 0-5 * * 1"],
+  "minimumReleaseAge": "3 days",
+  "semanticCommits": "enabled",
+  "semanticCommitType": "chore",
+  "semanticCommitScope": "deps",
+  "commitBody": "Signed-off-by: {{{gitAuthor}}}",
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["* 0-5 * * 1"]
+  },
+  "packageRules": [
+    {
+      "description": "What Cargo.lock can take by itself comes with the weekly renewal of that file, and small steps of the actions are one pull request.",
+      "matchManagers": ["cargo", "github-actions", "dockerfile"],
+      "matchUpdateTypes": ["patch", "digest"],
+      "groupName": "small steps"
+    },
+    {
+      "description": "These share the traits of digest, cipher and aead, and fit together only when all of them are raised.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["aead", "aes", "aes-gcm", "cbc", "chacha20poly1305", "cipher", "ctr", "digest", "hkdf", "hmac", "md-5", "p256", "pbkdf2", "sha1", "sha2"],
+      "groupName": "ciphers and hashes"
+    },
+    {
+      "description": "The code that prost-build and tonic-build write needs the same prost and tonic, and etcd-client brings them along.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["etcd-client", "prost", "prost-*", "tonic", "tonic-*"],
+      "groupName": "gRPC"
+    },
+    {
+      "description": "Each release of kube needs one release of k8s-openapi.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["k8s-openapi", "kube", "kube-*"],
+      "groupName": "Kubernetes client"
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["rustls", "rustls-*", "tokio-rustls", "axum-server"],
+      "groupName": "TLS"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "semanticCommitType": "ci"
+    }
+  ]
+}
