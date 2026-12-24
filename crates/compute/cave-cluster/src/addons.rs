@@ -119,7 +119,7 @@ impl AddonManager {
             current_version: chosen_version,
             available_versions: versions,
             config,
-            status: AddonStatus::Running,
+            status: AddonStatus::Installing,
             namespace: addon_namespace(addon_name).to_string(),
         };
 
@@ -155,7 +155,6 @@ impl AddonManager {
             .ok_or_else(|| ClusterError::AddonNotFound(addon_name.to_string()))?;
         addon.status = AddonStatus::Upgrading;
         addon.current_version = version;
-        addon.status = AddonStatus::Running;
         Ok(addon.clone())
     }
 

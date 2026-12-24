@@ -111,9 +111,9 @@ local    = "src/addons.rs"
 upstream = "util/kubeconfig/kubeconfig.go"
 local    = "src/kubeconfig.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "util/etcd/etcd.go"
-local    = "src/etcd.rs"
+reason   = "Backups and restores of etcd were not carried out; their records said that they were. The file is gone, and the routes answer 501."
 
 [[files]]
 upstream = "internal/util/network/network.go"

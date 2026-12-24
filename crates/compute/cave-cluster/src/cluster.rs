@@ -175,12 +175,20 @@ impl ClusterStore {
             enable_rbac: true,
             audit_logging: req.audit_logging,
         };
-        let mut cluster = Cluster::new(spec, created_by.to_string());
-        // Simulate synchronous provisioning for in-memory store
-        cluster.transition(ClusterStatus::Running);
+        let cluster = Cluster::new(spec, created_by.to_string());
         let result = cluster.clone();
         self.clusters.insert(req.name, cluster);
         Ok(result)
+    }
+
+    /// What whoever makes or changes the cluster has seen. The store itself only
+    /// knows what was asked for.
+    pub fn set_status(&self, name: &str, status: ClusterStatus) -> ClusterResult<()> {
+        self.clusters
+            .get_mut(name)
+            .ok_or_else(|| ClusterError::NotFound(name.to_string()))?
+            .transition(status);
+        Ok(())
     }
 
     pub fn get(&self, name: &str) -> ClusterResult<Cluster> {
@@ -224,7 +232,6 @@ impl ClusterStore {
 
         cluster.transition(ClusterStatus::Upgrading);
         cluster.spec.kubernetes_version = target_version.to_string();
-        cluster.transition(ClusterStatus::Running);
 
         Ok(cluster.clone())
     }

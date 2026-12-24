@@ -3,6 +3,7 @@
 //! HTTP routes for cave-runbook.
 use crate::RunbookState;
 use crate::models::*;
+use axum::response::Response;
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -10,6 +11,7 @@ use axum::{
     response::IntoResponse,
     routing::{delete, get, post},
 };
+use cave_core::not_there::not_there;
 use chrono::Utc;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -44,16 +46,6 @@ pub struct ExecuteRequest {
 pub struct ApprovalDecisionRequest {
     pub decided_by: String,
     pub reason: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct CreateTriggerRequest {
-    pub runbook_id: Uuid,
-    pub trigger_type: TriggerType,
-    pub cron_expression: Option<String>,
-    pub alert_source: Option<String>,
-    pub alert_condition: Option<String>,
-    pub parameters: Option<HashMap<String, serde_json::Value>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -247,7 +239,7 @@ async fn list_steps(
 async fn execute_runbook(
     State(state): State<Arc<RunbookState>>,
     Json(req): Json<ExecuteRequest>,
-) -> impl IntoResponse {
+) -> Response {
     let runbook = {
         let store = state.store.read().await;
         store.runbooks.get(&req.runbook_id).cloned()
@@ -259,7 +251,8 @@ async fn execute_runbook(
             return (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({ "error": "runbook not found" })),
-            );
+            )
+                .into_response();
         }
     };
 
@@ -272,7 +265,22 @@ async fn execute_runbook(
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({ "error": "step validation failed", "details": all_errors })),
-        );
+        )
+            .into_response();
+    }
+
+    // Before anything runs, and before anybody is asked to approve it.
+    let missing: std::collections::BTreeSet<String> = runbook
+        .steps
+        .iter()
+        .filter_map(crate::engine::not_there_yet)
+        .collect();
+    if !missing.is_empty() {
+        let missing: Vec<String> = missing.into_iter().collect();
+        return not_there(&format!(
+            "The runbook does not run: {}.",
+            missing.join(", ")
+        ));
     }
 
     let triggered_by = req.triggered_by.unwrap_or_else(|| "api".to_string());
@@ -296,6 +304,7 @@ async fn execute_runbook(
         StatusCode::CREATED,
         Json(serde_json::to_value(&execution).unwrap()),
     )
+        .into_response()
 }
 
 fn build_approval_requests(execution: &Execution, runbook: &Runbook) -> Vec<ApprovalRequest> {
@@ -316,7 +325,13 @@ fn build_approval_requests(execution: &Execution, runbook: &Runbook) -> Vec<Appr
                     id: Uuid::new_v4(),
                     execution_id: execution.id,
                     step_id: sr.step_id.clone(),
-                    message: message.clone(),
+                    // With the parameters filled in, as whoever runs it wrote it down.
+                    message: sr
+                        .output
+                        .as_ref()
+                        .and_then(|o| o["message"].as_str())
+                        .unwrap_or(message)
+                        .to_string(),
                     approvers: approvers.clone(),
                     approved_by: None,
                     rejected_by: None,
@@ -443,7 +458,8 @@ async fn approve_request(
     Path(id): Path<Uuid>,
     Json(req): Json<ApprovalDecisionRequest>,
 ) -> impl IntoResponse {
-    let mut store = state.store.write().await;
+    let mut guard = state.store.write().await;
+    let store = &mut *guard;
     let (execution_id, step_id) = match store.approval_requests.get_mut(&id) {
         Some(ar) => {
             if ar.status != ApprovalStatus::Pending {
@@ -482,8 +498,19 @@ async fn approve_request(
         }
         if execution.status == ExecutionStatus::WaitingForApproval {
             execution.status = ExecutionStatus::Running;
-            // Resume remaining pending steps
-            resume_execution_after_approval(execution);
+            match store.runbooks.get(&execution.runbook_id) {
+                Some(runbook) => {
+                    crate::engine::run_execution(runbook, execution);
+                    for asked in build_approval_requests(execution, runbook) {
+                        store.approval_requests.insert(asked.id, asked);
+                    }
+                }
+                // Somebody has removed it meanwhile: the rest is not known.
+                None => {
+                    execution.status = ExecutionStatus::Failed;
+                    execution.completed_at = Some(Utc::now());
+                }
+            }
         }
     }
 
@@ -533,61 +560,12 @@ async fn reject_request(
     )
 }
 
-/// After an approval, mark remaining pending steps as completed (simulation).
-fn resume_execution_after_approval(execution: &mut Execution) {
-    for sr in execution.step_results.iter_mut() {
-        if sr.status == StepStatus::Pending {
-            sr.status = StepStatus::Completed;
-            sr.started_at = Some(Utc::now());
-            sr.completed_at = Some(Utc::now());
-            sr.logs.push(format!(
-                "[{}] Step completed after approval",
-                Utc::now().to_rfc3339()
-            ));
-        }
-    }
-    execution.status = ExecutionStatus::Completed;
-    execution.completed_at = Some(Utc::now());
-}
-
 // ---------------------------------------------------------------------------
 // Trigger handlers
 // ---------------------------------------------------------------------------
 
-async fn create_trigger(
-    State(state): State<Arc<RunbookState>>,
-    Json(req): Json<CreateTriggerRequest>,
-) -> impl IntoResponse {
-    // Verify runbook exists
-    {
-        let store = state.store.read().await;
-        if !store.runbooks.contains_key(&req.runbook_id) {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": "runbook not found" })),
-            );
-        }
-    }
-
-    let trigger = RunbookTrigger {
-        id: Uuid::new_v4(),
-        runbook_id: req.runbook_id,
-        trigger_type: req.trigger_type,
-        cron_expression: req.cron_expression,
-        alert_source: req.alert_source,
-        alert_condition: req.alert_condition,
-        parameters: req.parameters.unwrap_or_default(),
-        enabled: true,
-        last_triggered_at: None,
-        created_at: Utc::now(),
-    };
-
-    let mut store = state.store.write().await;
-    store.triggers.insert(trigger.id, trigger.clone());
-    (
-        StatusCode::CREATED,
-        Json(serde_json::to_value(&trigger).unwrap()),
-    )
+async fn create_trigger() -> Response {
+    not_there("Nothing starts a runbook by itself yet.")
 }
 
 async fn list_triggers(State(state): State<Arc<RunbookState>>) -> impl IntoResponse {

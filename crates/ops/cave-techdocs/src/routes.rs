@@ -4,7 +4,7 @@
 //!
 //! Upstream: backstage/plugins/techdocs-backend/src/service/router.ts
 
-use crate::models::{EntityMetadata, EntityMetadataInner, EntityName};
+use crate::models::EntityName;
 use crate::publisher::{Publisher, TechDocsError};
 use axum::{
     Json, Router,
@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use std::collections::HashMap;
+use cave_core::not_there::not_there;
 use std::sync::Arc;
 
 /// Shared application state for TechDocs routes.
@@ -86,23 +86,8 @@ async fn metadata_techdocs(
 ///
 /// Upstream: router.ts GET /metadata/entity/:namespace/:kind/:name
 /// Returns a catalog-compatible stub — full catalog integration is out of scope here.
-async fn metadata_entity(
-    Path((namespace, kind, name)): Path<(String, String, String)>,
-) -> Json<EntityMetadata> {
-    let uid = uuid::Uuid::new_v4().to_string();
-    Json(EntityMetadata {
-        api_version: "backstage.io/v1alpha1".to_string(),
-        kind: kind,
-        metadata: EntityMetadataInner {
-            namespace: namespace,
-            name: name,
-            description: None,
-            annotations: HashMap::new(),
-            labels: HashMap::new(),
-            uid,
-        },
-        spec: serde_json::json!({}),
-    })
+async fn metadata_entity() -> Response {
+    not_there("The catalogue is not asked yet, so nothing is known of the entity.")
 }
 
 /// GET /api/techdocs/static/docs/:namespace/:kind/:name/*path
@@ -136,16 +121,8 @@ async fn static_file(
 ///
 /// Upstream: router.ts POST /sync/:namespace/:kind/:name
 /// Returns {"status":"queued"} — sync is async in upstream too.
-async fn sync_entity(
-    Path((namespace, kind, name)): Path<(String, String, String)>,
-) -> Json<serde_json::Value> {
-    tracing::info!(
-        namespace = %namespace,
-        kind = %kind,
-        name = %name,
-        "techdocs sync queued"
-    );
-    Json(serde_json::json!({ "status": "queued" }))
+async fn sync_entity() -> Response {
+    not_there("Documentation is not built yet.")
 }
 
 /// Infer content-type from file extension.

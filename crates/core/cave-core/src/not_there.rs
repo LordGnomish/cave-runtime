@@ -6,6 +6,18 @@
 //! stays in the router, so that who asks learns what is missing instead of
 //! "not found".
 
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+
+/// 501, and a sentence that says what is not there.
+pub fn not_there(sentence: &str) -> Response {
+    let body = serde_json::json!({ "error": "not implemented", "message": sentence });
+    (StatusCode::NOT_IMPLEMENTED, Json(body)).into_response()
+}
+
 /// Asks a router the way a client would, and complains about every route that
 /// does not say that it carries nothing out.
 #[cfg(feature = "http-testing")]

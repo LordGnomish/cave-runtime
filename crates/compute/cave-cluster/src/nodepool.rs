@@ -80,7 +80,7 @@ impl NodePool {
             labels: HashMap::new(),
             taints: vec![],
             kubernetes_version: None,
-            status: NodePoolStatus::Running,
+            status: NodePoolStatus::Provisioning,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         })
@@ -121,7 +121,6 @@ impl NodePool {
         }
         self.status = NodePoolStatus::Scaling;
         self.node_count = node_count;
-        self.status = NodePoolStatus::Running;
         self.updated_at = Utc::now();
         Ok(())
     }

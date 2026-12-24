@@ -22,7 +22,7 @@
 use bytes::{Buf, BufMut, BytesMut};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 
 use crate::error::{StreamsError, StreamsResult};
 use crate::pulsar_topic::TopicName;
@@ -417,14 +417,10 @@ impl PulsarServer {
                 partition: prod.topic.partition.unwrap_or(0),
             });
         }
-        prod.last_sequence_id = s.sequence_id as i64;
-        let entry_id = session.next_entry_id.fetch_add(1, Ordering::SeqCst);
-        Ok(BaseCommand::SendReceipt(self.pulsar_build_send_receipt(
-            s.producer_id,
-            s.sequence_id,
-            entry_id,
-            prod.topic.partition.unwrap_or(-1),
-        )))
+        // A receipt says that the message is stored. It would be lost.
+        Err(StreamsError::NotThere(
+            "messages that come over the protocol of Pulsar are not stored",
+        ))
     }
 
     pub fn pulsar_build_send_receipt(
