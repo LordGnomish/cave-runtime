@@ -511,7 +511,23 @@ def overlay_workspace(crates):
     return overlay
 
 
+def differences(old, new):
+    """The crates whose entry is another one, but for the last commit: that is
+    of the history, and a checkout or a squash gives it another value."""
+
+    def entry(index, name):
+        found = index.get("crates", {}).get(name)
+        return found and {k: v for k, v in found.items() if k not in ("last_commit", "last_commit_at")}
+
+    names = sorted({*old.get("crates", {}), *new["crates"]})
+    return [name for name in names if entry(old, name) != entry(new, name)]
+
+
 def main():
+    check = sys.argv[1:] == ["--check"]
+    if sys.argv[1:] and not check:
+        print(f"usage: {sys.argv[0]} [--check]", file=sys.stderr)
+        return 2
     if AUDIT_PATH.exists():
         md = AUDIT_PATH.read_text()
         crates = parse_audit(md)
@@ -528,6 +544,13 @@ def main():
         "disk_overlay_stats": overlay,
         "crates": crates,
     }
+    if check:
+        # What is written would come back from JSON in the same form.
+        changed = differences(json.loads(OUT_PATH.read_text()), json.loads(json.dumps(out)))
+        for name in changed:
+            print(f"the index has another entry than the manifest: {name}", file=sys.stderr)
+        return 1 if changed else 0
+
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(json.dumps(out, indent=2, sort_keys=True))
 
