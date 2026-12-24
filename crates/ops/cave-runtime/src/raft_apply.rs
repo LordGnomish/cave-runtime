@@ -472,10 +472,11 @@ pub async fn propose_and_wait(
 ) -> Result<LogIndex, WriteError> {
     let bytes = cmd.encode()?;
     let mut rx = notifier.subscribe();
-    let assigned_index = {
+    let (assigned_index, proposal) = {
         let mut guard = core.lock().await;
+        let begun = std::time::Instant::now();
         match guard.propose(bytes) {
-            Ok(idx) => idx,
+            Ok(idx) => (idx, guard.numbers.proposed(begun)),
             Err(ProposeError::NotLeader(_role, _leader_id)) => {
                 // The bridge layer in cave-runtime resolves the leader
                 // ID to a URL (it knows the peer registry); from here
@@ -488,6 +489,7 @@ pub async fn propose_and_wait(
     // Cheap-fast path: maybe the daemon already ran by the time we
     // got here (single-node, or a very fast leader).
     if *rx.borrow() >= assigned_index {
+        proposal.is_applied();
         return Ok(assigned_index);
     }
     let deadline = tokio::time::sleep(timeout);
@@ -499,6 +501,7 @@ pub async fn propose_and_wait(
                     return Err(WriteError::Internal("apply notifier closed".into()));
                 }
                 if *rx.borrow() >= assigned_index {
+                    proposal.is_applied();
                     return Ok(assigned_index);
                 }
             }

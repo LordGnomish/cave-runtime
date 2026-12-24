@@ -3,6 +3,8 @@
 
 use super::process::linux::{Stat, limit};
 use super::*;
+use crate::cluster::init;
+use crate::cluster_runtime::ClusterRuntime;
 use crate::front_door::{self, Settings};
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
@@ -86,8 +88,15 @@ impl Server {
     }
 }
 
+/// The numbers of one part.
+pub fn text(part: &Registry) -> String {
+    let mut text = String::new();
+    prometheus_text::encode(&mut text, part).unwrap();
+    text
+}
+
 /// The value of the series with this name and these labels.
-fn value(numbers: &str, series: &str) -> Option<f64> {
+pub fn value(numbers: &str, series: &str) -> Option<f64> {
     let line = numbers.lines().find_map(|line| line.strip_prefix(series))?;
     line.strip_prefix(' ')?.parse().ok()
 }
@@ -346,7 +355,13 @@ fn names(numbers: &str) -> BTreeSet<String> {
 async fn every_name_is_in_the_list() {
     let server = Server::new();
     server.ask("GET", "/healthz", "").await;
-    let (_, numbers) = server.numbers(None).await;
+    let (_, mut numbers) = server.numbers(None).await;
+    // A node of two, which has all that a node which is alone has, and more.
+    let folder = TempDir::new().unwrap();
+    let peers = "2:127.0.0.1:1";
+    init(folder.path(), "c", "127.0.0.1:0", "multi", peers, 1, false).unwrap();
+    let cluster = ClusterRuntime::load(Some(folder.path())).await;
+    numbers += &text(&cluster.unwrap().unwrap().numbers.part);
     let is = names(&numbers);
     let file = observability(LIST);
     if std::env::var_os("CAVE_WRITE_METRICS").is_some() {

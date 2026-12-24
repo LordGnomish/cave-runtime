@@ -37,6 +37,7 @@
 use crate::cluster_access::{grpc_error, is_grpc};
 use crate::cluster_files;
 use crate::cluster_runtime::persist_etcd_snapshot;
+use crate::metrics::disk::Log;
 use anyhow::{Context, Result, anyhow, bail};
 use axum::Router;
 use axum::extract::{Request, State};
@@ -275,7 +276,12 @@ struct Ask {
 impl EtcdLog {
     /// Keeps what changes in `store` from now on. Whoever calls this has the
     /// ports of the cluster, so no other program writes these files.
-    pub async fn open(data_dir: &Path, store: Arc<KvStore>, found: Found) -> Result<Self> {
+    pub async fn open(
+        data_dir: &Path,
+        store: Arc<KvStore>,
+        found: Found,
+        numbers: Log,
+    ) -> Result<Self> {
         let files = Files::of(data_dir);
         let log = files.log();
         let failed = || format!("open {}", log.display());
@@ -306,6 +312,7 @@ impl EtcdLog {
             length: whole,
             revision: 0,
             gap: false,
+            numbers,
         };
         writer.snapshot().await?;
         tokio::spawn(writer.run());
@@ -344,6 +351,7 @@ struct Writer {
     revision: u64,
     /// There are changes that the log does not have. The next snapshot has them.
     gap: bool,
+    numbers: Log,
 }
 
 impl Writer {
@@ -420,13 +428,22 @@ impl Writer {
             if self.file.metadata().await?.len() != self.length {
                 self.file.set_len(self.length).await?;
             }
+            let begun = Instant::now();
             self.file.write_all(records).await?;
             self.file.flush().await?;
-            self.file.sync_data().await
+            let written = Instant::now();
+            self.numbers.write.observe((written - begun).as_secs_f64());
+            self.file.sync_data().await?;
+            self.numbers.sync.observe(written.elapsed().as_secs_f64());
+            io::Result::Ok(())
         };
         match written.await {
-            Ok(()) => self.length += records.len() as u64,
+            Ok(()) => {
+                self.length += records.len() as u64;
+                self.numbers.bytes.inc_by(records.len() as i64);
+            }
             Err(e) => {
+                self.numbers.failures.inc();
                 self.gap = true;
                 let _ = self.file.set_len(self.length).await;
                 return Err(e);
@@ -729,7 +746,7 @@ mod tests {
         let folder = tempfile::TempDir::new().unwrap();
         let log = Files::of(folder.path()).log();
         let (store, found) = restore(folder.path()).await.unwrap();
-        let first = EtcdLog::open(folder.path(), store.clone(), found).await;
+        let first = EtcdLog::open(folder.path(), store.clone(), found, Log::default()).await;
         let first = first.unwrap();
         let (second, found) = restore(folder.path()).await.unwrap();
         store.put(&cave_etcd::models::PutRequest {
@@ -740,12 +757,14 @@ mod tests {
         });
         first.is_kept().await.unwrap();
         let written = std::fs::read(&log).unwrap();
-        let error = EtcdLog::open(folder.path(), second, found).await;
+        let error = EtcdLog::open(folder.path(), second, found, Log::default()).await;
         let error = format!("{:#}", error.unwrap_err());
         assert!(error.contains("start this one again"), "{error}");
         assert_eq!(std::fs::read(&log).unwrap(), written);
         let (third, found) = restore(folder.path()).await.unwrap();
         assert_eq!(third.current_revision(), store.current_revision());
-        EtcdLog::open(folder.path(), third, found).await.unwrap();
+        EtcdLog::open(folder.path(), third, found, Log::default())
+            .await
+            .unwrap();
     }
 }
