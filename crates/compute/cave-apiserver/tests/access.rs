@@ -180,7 +180,7 @@ impl Cluster {
     ) -> (u16, String) {
         let method = method.parse().unwrap();
         let refusal = match self.access.decide(who, &method, &uri(path)) {
-            Decision::Allowed => return (200, String::new()),
+            Decision::Allowed | Decision::AllowedTo(_) => return (200, String::new()),
             Decision::AllowedFor(check) => match check.examine(body.to_string().as_bytes()) {
                 Ok(()) => return (200, String::new()),
                 Err(refusal) => refusal,
@@ -316,7 +316,7 @@ fn a_request_is_a_verb_on_a_resource_or_on_a_path() {
 }
 
 #[test]
-fn a_get_or_a_list_that_watches_is_a_watch() {
+fn a_list_that_watches_is_a_watch() {
     let pods = "/api/v1/namespaces/demo/pods";
     for (query, verb) in [
         ("", "list"),
@@ -338,8 +338,9 @@ fn a_get_or_a_list_that_watches_is_a_watch() {
         let expected = format!(r#"{verb} /pods "demo" """#);
         assert_eq!(what("GET", &format!("{pods}{query}")), expected, "{query}");
     }
+    // What names an object reads that one (`NewRequestInfo` in requestinfo.go).
     let one = what("GET", "/api/v1/namespaces/demo/pods/web?watch=true");
-    assert_eq!(one, r#"watch /pods "demo" "web""#);
+    assert_eq!(one, r#"get /pods "demo" "web""#);
     let created = what("POST", "/api/v1/namespaces/demo/pods?watch=true");
     assert_eq!(created, r#"create /pods "demo" """#);
 }
@@ -880,8 +881,9 @@ fn a_node_reads_and_writes_its_own_object_and_nothing_else() {
         ("GET", "/api/v1/nodes/N1", 403),
         ("GET", "/api/v1/nodes/n1%20", 403),
         ("PUT", "/api/v1/nodes/n2", 403),
-        // This takes a rule.
-        ("PUT", "/api/v1/nodes/n1/status", 403),
+        ("PUT", "/api/v1/nodes/n1/status", 200),
+        ("PATCH", "/api/v1/nodes/n1/status", 200),
+        ("PATCH", "/api/v1/nodes/n2/status", 403),
         ("DELETE", "/api/v1/nodes/n2", 403),
         ("GET", "/api/v1/nodes", 403),
         ("GET", "/api/v1/nodes?fieldSelector=metadata.name%3Dn1", 403),
@@ -909,7 +911,299 @@ fn a_node_reads_and_writes_its_own_object_and_nothing_else() {
     // apiserver/pkg/endpoints/handlers/create.go).
     assert_eq!(creates(json!({"metadata": {"name": "n1"}})).0, 200);
     assert_eq!(creates(json!({"metadata": {}})).0, 403);
+    // It cannot give itself every label.
+    let labelled =
+        |label: &str| creates(json!({"metadata": {"name": "n1", "labels": {label: "a"}}}));
+    assert_eq!(labelled("kubernetes.io/hostname").0, 200);
+    let (code, message) = labelled("node-restriction.kubernetes.io/a");
+    assert_eq!(code, 403);
+    assert!(
+        message.contains("node-restriction.kubernetes.io/a"),
+        "{message}"
+    );
     assert_eq!(creates(Value::Null).0, 422);
+}
+
+/// `plugin/pkg/auth/authorizer/node/node_authorizer.go`, and for what is in a
+/// body `plugin/pkg/admission/noderestriction/admission.go`.
+#[test]
+fn a_node_sees_to_the_pods_that_it_has() {
+    let cluster = Cluster::new();
+    let pod = |name: &str, node: &str, secret: &str| {
+        json!({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": "demo"}, "spec": {
+            "nodeName": node, "serviceAccountName": format!("of-{name}"),
+            "imagePullSecrets": [{"name": format!("{secret}-pull")}],
+            "containers": [{"name": "c", "image": "a",
+                "env": [{"name": "A", "valueFrom": {"secretKeyRef": {"name": format!("{secret}-env"), "key": "k"}}}],
+                "envFrom": [{"configMapRef": {"name": format!("{secret}-from")}}]}],
+            "volumes": [
+                {"name": "a", "secret": {"secretName": secret}},
+                {"name": "b", "projected": {"sources": [{"configMap": {"name": format!("{secret}-map")}}]}},
+                {"name": "c", "persistentVolumeClaim": {"claimName": format!("{secret}-claim")}}]}})
+    };
+    let put = |object: Value| cluster.put(serde_json::from_value(object).unwrap());
+    put(pod("mine", "n1", "s1"));
+    put(pod("other", "n2", "s2"));
+    put(pod("new", "", "s3"));
+    for (claim, volume) in [("s1-claim", "pv1"), ("s2-claim", "pv2")] {
+        put(json!({"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+            "metadata": {"name": claim, "namespace": "demo"}, "spec": {"volumeName": volume}}));
+    }
+    let own = someone("system:node:n1", &["system:nodes"]);
+    let demo = "/api/v1/namespaces/demo";
+    let leases = "/apis/coordination.k8s.io/v1/namespaces";
+    let csi = "/apis/storage.k8s.io/v1/csinodes";
+    for (method, path, code) in [
+        ("GET", format!("{demo}/pods/mine"), 200),
+        ("PATCH", format!("{demo}/pods/mine/status"), 200),
+        ("PUT", format!("{demo}/pods/mine/status"), 200),
+        ("DELETE", format!("{demo}/pods/mine"), 200),
+        ("POST", format!("{demo}/pods/mine/eviction"), 200),
+        ("PATCH", format!("{demo}/pods/mine"), 403),
+        ("POST", format!("{demo}/pods/mine/binding"), 403),
+        ("GET", format!("{demo}/pods/other"), 403),
+        ("PATCH", format!("{demo}/pods/other/status"), 403),
+        ("PATCH", format!("{demo}/pods/new/status"), 403),
+        ("PATCH", format!("{demo}/pods/none/status"), 403),
+        ("DELETE", format!("{demo}/pods/other"), 403),
+        ("POST", format!("{demo}/pods"), 403),
+        ("DELETE", format!("{demo}/pods"), 403),
+        // Lists of what it has, and of nothing else.
+        (
+            "GET",
+            "/api/v1/pods?fieldSelector=spec.nodeName%3Dn1".into(),
+            200,
+        ),
+        (
+            "GET",
+            "/api/v1/pods?watch=true&fieldSelector=spec.nodeName=n1,status.phase!=Failed".into(),
+            200,
+        ),
+        (
+            "GET",
+            "/api/v1/pods?fieldSelector=spec.nodeName%3Dn2".into(),
+            403,
+        ),
+        (
+            "GET",
+            "/api/v1/pods?fieldSelector=spec.nodeName!%3Dn1".into(),
+            403,
+        ),
+        ("GET", "/api/v1/pods".into(), 403),
+        (
+            "GET",
+            format!("{demo}/pods/other?watch=true&fieldSelector=spec.nodeName%3Dn1"),
+            403,
+        ),
+        // What its pods name.
+        ("GET", format!("{demo}/secrets/s1"), 200),
+        ("GET", format!("{demo}/secrets/s1-env"), 200),
+        ("GET", format!("{demo}/secrets/s1-pull"), 200),
+        (
+            "GET",
+            format!("{demo}/secrets?watch=1&fieldSelector=metadata.name%3Ds1"),
+            200,
+        ),
+        ("GET", format!("{demo}/configmaps/s1-from"), 200),
+        ("GET", format!("{demo}/configmaps/s1-map"), 200),
+        (
+            "GET",
+            format!("{demo}/persistentvolumeclaims/s1-claim"),
+            200,
+        ),
+        ("GET", "/api/v1/persistentvolumes/pv1".into(), 200),
+        ("GET", format!("{demo}/serviceaccounts/of-mine"), 200),
+        ("GET", format!("{demo}/secrets/s2"), 403),
+        ("GET", format!("{demo}/secrets/s3"), 403),
+        ("GET", format!("{demo}/secrets/s1-map"), 403),
+        ("GET", "/api/v1/namespaces/default/secrets/s1".into(), 403),
+        ("GET", format!("{demo}/secrets"), 403),
+        (
+            "GET",
+            format!("{demo}/secrets?fieldSelector=metadata.name!%3Ds1"),
+            403,
+        ),
+        ("PUT", format!("{demo}/secrets/s1"), 403),
+        ("GET", format!("{demo}/configmaps/s2-map"), 403),
+        ("GET", "/api/v1/persistentvolumes/pv2".into(), 403),
+        ("GET", format!("{demo}/serviceaccounts/of-other"), 403),
+        // Its lease and its drivers.
+        ("GET", format!("{leases}/kube-node-lease/leases/n1"), 200),
+        ("PUT", format!("{leases}/kube-node-lease/leases/n1"), 200),
+        ("PUT", format!("{leases}/kube-node-lease/leases/n2"), 403),
+        ("GET", format!("{leases}/kube-node-lease/leases"), 403),
+        ("PUT", format!("{leases}/kube-system/leases/n1"), 403),
+        ("PATCH", format!("{csi}/n1"), 200),
+        ("PATCH", format!("{csi}/n2"), 403),
+        // What every node needs to know, and what it tells.
+        ("GET", "/api/v1/services?watch=true".into(), 200),
+        ("PUT", format!("{demo}/services/web"), 403),
+        ("POST", format!("{demo}/events"), 200),
+        ("GET", format!("{demo}/events"), 403),
+        ("GET", "/api/v1/namespaces".into(), 403),
+        (
+            "GET",
+            "/apis/rbac.authorization.k8s.io/v1/clusterroles".into(),
+            403,
+        ),
+    ] {
+        assert_eq!(
+            cluster.asks(Some(&own), method, &path),
+            code,
+            "{method} {path}"
+        );
+    }
+    // The name of a new object is in the body.
+    let lease = |name: &str| json!({"metadata": {"name": name}});
+    for path in [format!("{leases}/kube-node-lease/leases"), csi.to_string()] {
+        let sends = |name| cluster.sends(Some(&own), "POST", &path, &lease(name)).0;
+        assert_eq!((sends("n1"), sends("n2")), (200, 403), "{path}");
+    }
+    let elsewhere = format!("{leases}/default/leases");
+    assert_eq!(
+        cluster
+            .sends(Some(&own), "POST", &elsewhere, &lease("n1"))
+            .0,
+        403
+    );
+}
+
+/// The roles are those of `plugin/pkg/auth/authorizer/rbac/bootstrappolicy`,
+/// and `schema/default_roles.py` has read them from a kube-apiserver.
+#[test]
+fn the_programs_of_a_cluster_have_their_roles() {
+    let cluster = Cluster::new();
+    let scheduler = someone("system:kube-scheduler", &[]);
+    let binding = "/api/v1/namespaces/demo/pods/p/binding";
+    assert_eq!(cluster.asks(Some(&scheduler), "POST", binding), 403);
+    cave_apiserver::default_roles::create(&cluster.store);
+
+    let account = |name: &str| someone(&format!("system:serviceaccount:kube-system:{name}"), &[]);
+    let manager = someone("system:kube-controller-manager", &[]);
+    let proxy = someone("system:kube-proxy", &[]);
+    let (apps, core) = ("/apis/apps/v1/namespaces/demo", "/api/v1/namespaces/demo");
+    let leases = "/apis/coordination.k8s.io/v1/namespaces/kube-system/leases";
+    for (who, method, path, code) in [
+        (&scheduler, "POST", binding.to_string(), 200),
+        (&scheduler, "GET", "/api/v1/pods?watch=true".into(), 200),
+        (&scheduler, "PUT", format!("{leases}/kube-scheduler"), 200),
+        // For its own lock Kubernetes gives it all leases of this namespace.
+        (&scheduler, "PUT", format!("{leases}/another"), 200),
+        (
+            &scheduler,
+            "PUT",
+            "/apis/coordination.k8s.io/v1/namespaces/default/leases/another".into(),
+            403,
+        ),
+        (
+            &scheduler,
+            "PATCH",
+            format!("{core}/persistentvolumeclaims/c"),
+            200,
+        ),
+        (&scheduler, "POST", format!("{core}/pods"), 403),
+        (&scheduler, "GET", format!("{core}/secrets/s"), 403),
+        (
+            &manager,
+            "PUT",
+            format!("{leases}/kube-controller-manager"),
+            200,
+        ),
+        (&manager, "GET", format!("{apps}/deployments?watch=1"), 200),
+        (&manager, "DELETE", format!("{core}/pods/p"), 403),
+        (
+            &account("replicaset-controller"),
+            "POST",
+            format!("{core}/pods"),
+            200,
+        ),
+        (
+            &account("replicaset-controller"),
+            "PUT",
+            format!("{apps}/replicasets/r/status"),
+            200,
+        ),
+        (
+            &account("replicaset-controller"),
+            "PUT",
+            format!("{apps}/deployments/d/status"),
+            403,
+        ),
+        (
+            &account("deployment-controller"),
+            "POST",
+            format!("{apps}/replicasets"),
+            200,
+        ),
+        (
+            &account("deployment-controller"),
+            "POST",
+            format!("{core}/pods"),
+            403,
+        ),
+        (
+            &account("generic-garbage-collector"),
+            "DELETE",
+            format!("{core}/secrets/s"),
+            200,
+        ),
+        (
+            &account("namespace-controller"),
+            "PUT",
+            "/api/v1/namespaces/demo/finalize".into(),
+            200,
+        ),
+        (
+            &account("cronjob-controller"),
+            "PUT",
+            "/api/v1/namespaces/demo/finalize".into(),
+            403,
+        ),
+        (&account("default"), "GET", format!("{core}/pods"), 403),
+        (
+            &proxy,
+            "GET",
+            "/apis/discovery.k8s.io/v1/endpointslices?watch=1".into(),
+            200,
+        ),
+        (&proxy, "GET", format!("{core}/secrets/s"), 403),
+        // Everybody who is known may ask what there is.
+        (&alice(), "GET", "/apis".into(), 200),
+        (&alice(), "GET", "/openapi/v3/apis/apps/v1".into(), 200),
+        (&alice(), "GET", "/api/v1/nodes".into(), 403),
+        // The role of the nodes is there, and nobody has it: a rule cannot say
+        // which pods are those of a node.
+        (
+            &someone("system:node:n1", &["system:nodes"]),
+            "GET",
+            format!("{core}/secrets/s"),
+            403,
+        ),
+    ] {
+        assert_eq!(
+            cluster.asks(Some(who), method, &path),
+            code,
+            "{} {method} {path}",
+            who.user
+        );
+    }
+
+    // Every binding leads to a role, and a second time nothing is new.
+    let count = |kind: &str| cluster.store.list(kind, "").len();
+    let before = cluster.store.version();
+    assert_eq!(
+        (count("ClusterRole"), count("ClusterRoleBinding")),
+        (45, 45)
+    );
+    cave_apiserver::default_roles::create(&cluster.store);
+    assert_eq!(cluster.store.version(), before);
+    for binding in cluster.store.list("ClusterRoleBinding", "") {
+        let role = serde_json::to_value(&binding).unwrap()["roleRef"]["name"].clone();
+        cluster
+            .store
+            .get("ClusterRole", "", role.as_str().unwrap())
+            .unwrap();
+    }
 }
 
 /// Name and group belong together (`NodeIdentity` in
