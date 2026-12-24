@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! TDD tests for raft_joint_quorum — joint committed-index calculation.
 //!
-//! Mirrors the behavioural contract of etcd v3.6:
+//! Mirrors the behavioural contract of etcd:
 //!   raft/quorum/joint.go   — JointConfig.CommittedIndex
 //!   raft/quorum/majority.go — MajorityConfig.CommittedIndex
 //!

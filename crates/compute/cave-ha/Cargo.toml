@@ -20,6 +20,6 @@ async-trait = "0.1"
 rand = "0.8"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 proptest = "1"
-tokio = { workspace = true }
 futures = { workspace = true }

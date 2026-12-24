@@ -8,7 +8,7 @@ Tracked by `parity.manifest.toml`. Current fill ratio: **1.0000** (honest: 0.647
 
 ## Upstream
 
-- [cave-runtime/cave-llm-tracker](https://github.com/cave-runtime/cave-runtime/tree/main/crates/cave-llm-tracker) — `cave-llm-tracker (multi-source aggregator)` (License: AGPL-3.0-or-later), tracked at version `2026-05-21`.
+- [cave-runtime/cave-llm-tracker](https://github.com/LordGnomish/cave-runtime/tree/main/crates/ai/cave-llm-tracker) — `cave-llm-tracker (multi-source aggregator)` (License: AGPL-3.0-or-later), tracked at version `2026-05-21`.
 
 
 ## Public surface

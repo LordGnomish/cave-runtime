@@ -97,7 +97,9 @@ async fn smoke_ollama_chat_live() {
         .as_deref()
         != Some("1")
     {
-        eprintln!("skipping live-ollama chat smoke (set CAVE_LLM_GATEWAY_SMOKE_OLLAMA=1)");
+        let line = "LEFT OUT smoke_ollama_chat_live: CAVE_LLM_GATEWAY_SMOKE_OLLAMA is not 1\n";
+        // To standard error itself: the harness keeps what a passing test prints.
+        std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
         return;
     }
     // Discover a model first.

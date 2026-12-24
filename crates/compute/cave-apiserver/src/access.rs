@@ -12,7 +12,7 @@
 //! |---|---|---|---|---|
 //! | the seven in [`OPEN`] | yes | yes | yes | yes |
 //! | those in [`BETWEEN_PEERS`] | 401 | 403 | yes, with its own number | 403 |
-//! | its own Node object | 401 | get, create, update, patch | a rule | a rule |
+//! | what [`node_access`] names | 401 | yes | a rule | a rule |
 //! | another path in [`PATHS`] | 401 | a rule | a rule | a rule |
 //! | a resource in [`RESOURCES`] | 401 | a rule | a rule | a rule |
 //! | a path that is in none of them | 401 | 403, or 404 for who may ask every path | | |
@@ -27,6 +27,8 @@
 //! kubernetes/kubernetes v1.36.0 (Apache-2.0), where the comments name a file.
 
 use crate::api::{body, json, kinds};
+pub use crate::node_access::NodeWriter;
+use crate::node_access::{self, not_its_own_labels, May};
 use crate::rbac::{
     not_covered, stored_binding, stored_role, NonResourceAttributes, PolicyRule, RbacAuthorizer,
     ResourceAttributes, SubjectAccessReview, SubjectAccessReviewSpec, API_GROUP as RBAC,
@@ -38,7 +40,7 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use percent_encoding::percent_decode_str;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// The group that may do everything, whatever the roles say.
@@ -131,6 +133,14 @@ const PATHS: &[&str] = &[
     "/apis/rbac.authorization.k8s.io/v1",
     "/apis/storage.k8s.io",
     "/apis/storage.k8s.io/v1",
+    "/apis/coordination.k8s.io",
+    "/apis/coordination.k8s.io/v1",
+    "/apis/discovery.k8s.io",
+    "/apis/discovery.k8s.io/v1",
+    "/apis/events.k8s.io",
+    "/apis/events.k8s.io/v1",
+    "/apis/policy",
+    "/apis/policy/v1",
     "/openapi/v3",
     "/openapi/v3/api/v1",
     "/openapi/v3/apis/apps/v1",
@@ -138,6 +148,10 @@ const PATHS: &[&str] = &[
     "/openapi/v3/apis/networking.k8s.io/v1",
     "/openapi/v3/apis/rbac.authorization.k8s.io/v1",
     "/openapi/v3/apis/storage.k8s.io/v1",
+    "/openapi/v3/apis/coordination.k8s.io/v1",
+    "/openapi/v3/apis/discovery.k8s.io/v1",
+    "/openapi/v3/apis/events.k8s.io/v1",
+    "/openapi/v3/apis/policy/v1",
     "/api/apiserver/health",
     "/api/apiserver/parity",
     // Of the ports of a cluster, in cave-runtime.
@@ -191,7 +205,7 @@ const STATUS: &[&str] = &["status"];
 const AND_SCALE: &[&str] = &["status", "scale"];
 
 const RESOURCES: &[ResourcePath] = &[
-    of_the_cluster("", "namespaces", STATUS),
+    of_the_cluster("", "namespaces", &["status", "finalize"]),
     of_the_cluster("", "nodes", STATUS),
     of_the_cluster("", "persistentvolumes", STATUS),
     // This one is in cave-runtime, for the port of a cluster.
@@ -206,15 +220,22 @@ const RESOURCES: &[ResourcePath] = &[
     in_namespaces("", "persistentvolumeclaims", STATUS),
     in_namespaces("", "resourcequotas", STATUS),
     in_namespaces("", "limitranges", &[]),
+    in_namespaces("", "replicationcontrollers", AND_SCALE),
     in_namespaces("apps", "deployments", AND_SCALE),
     in_namespaces("apps", "statefulsets", AND_SCALE),
     in_namespaces("apps", "daemonsets", STATUS),
     in_namespaces("apps", "replicasets", AND_SCALE),
+    in_namespaces("apps", "controllerrevisions", &[]),
     in_namespaces("batch", "jobs", STATUS),
     in_namespaces("batch", "cronjobs", STATUS),
     in_namespaces("networking.k8s.io", "ingresses", STATUS),
     in_namespaces("networking.k8s.io", "networkpolicies", &[]),
     of_the_cluster("storage.k8s.io", "storageclasses", &[]),
+    of_the_cluster("storage.k8s.io", "csinodes", &[]),
+    in_namespaces("coordination.k8s.io", "leases", &[]),
+    in_namespaces("discovery.k8s.io", "endpointslices", &[]),
+    in_namespaces("events.k8s.io", "events", &[]),
+    in_namespaces("policy", "poddisruptionbudgets", STATUS),
     in_namespaces(RBAC, "roles", &[]),
     in_namespaces(RBAC, "rolebindings", &[]),
     of_the_cluster(RBAC, "clusterroles", &[]),
@@ -255,8 +276,8 @@ pub fn asked(method: &Method, uri: &Uri) -> Option<Asked> {
     };
     let (namespace, plural, parts) = match parts {
         // A namespace is in itself: what is bound in it can be about it.
-        // `status` below it is its own, and no resource in it.
-        ["namespaces", name] | ["namespaces", name, "status"] => {
+        // `status` and `finalize` below it are its own, and no resources in it.
+        ["namespaces", name] | ["namespaces", name, "status" | "finalize"] => {
             (Some(*name), "namespaces", &parts[1..])
         }
         ["namespaces", namespace, plural, parts @ ..] => (Some(*namespace), *plural, parts),
@@ -304,10 +325,11 @@ fn on_a_path(method: &Method, path: &str) -> Asked {
 /// rule for every verb fits that.
 fn verb(method: &Method, uri: &Uri, one_object: bool) -> Option<&'static str> {
     Some(match *method {
-        // The router answers HEAD with the route for GET.
-        Method::GET | Method::HEAD => match (watches(uri)?, one_object) {
-            (true, _) => "watch",
-            (false, true) => "get",
+        // The router answers HEAD with the route for GET. What names an object
+        // reads that one, whatever its parameters say.
+        Method::GET | Method::HEAD => match (one_object, watches(uri)?) {
+            (true, _) => "get",
+            (false, true) => "watch",
             (false, false) => "list",
         },
         Method::POST => "create",
@@ -360,6 +382,9 @@ pub enum Decision {
     /// It goes on if [`ObjectCheck::examine`] has nothing against the object in
     /// its body.
     AllowedFor(ObjectCheck),
+    /// It goes on with this among its extensions: the route looks at what the
+    /// node changes.
+    AllowedTo(NodeWriter),
     /// It ends here, with this answer.
     Refused(Refusal),
 }
@@ -411,14 +436,26 @@ impl Access {
             return Decision::Allowed;
         }
         let by_a_rule = self.rules_give(who, &what);
+        // A node keeps its limits, whatever a rule gives it.
+        let writer = match (&what, who.node_name()) {
+            (Asked::Resource(object), Some(node)) => NodeWriter::of(node, object),
+            _ => None,
+        };
+        let allowed = || {
+            writer
+                .clone()
+                .map_or(Decision::Allowed, Decision::AllowedTo)
+        };
         let check = match (&what, who.node_name()) {
             (Asked::Resource(object), _) if by_a_rule && gives_rights(object) => Check::Rights,
-            _ if by_a_rule => return Decision::Allowed,
-            (Asked::Resource(object), Some(node)) => match on_its_own_node(node, object) {
-                Some(true) => return Decision::Allowed,
-                Some(false) => Check::OwnNode(node.into()),
-                None => return refused(&what),
-            },
+            _ if by_a_rule => return allowed(),
+            (Asked::Resource(object), Some(node)) => {
+                match node_access::decide(&self.store, node, object, uri) {
+                    May::Yes => return allowed(),
+                    May::Named(kind) => Check::Named(kind, node.into()),
+                    May::No => return refused(&what),
+                }
+            }
             _ => return refused(&what),
         };
         let Asked::Resource(what) = what else {
@@ -447,9 +484,14 @@ impl Access {
             verb: "create".into(),
             ..what
         };
-        let its_own = who
-            .node_name()
-            .is_some_and(|node| node == what.name && on_its_own_node(node, &what).is_some());
+        // The object that is made has the name in the address.
+        let its_own = who.node_name().is_some_and(|node| {
+            match node_access::decide(&self.store, node, &what, uri) {
+                May::Yes => true,
+                May::Named(_) => node == what.name && what.subresource.is_empty(),
+                May::No => false,
+            }
+        });
         let what = Asked::Resource(what);
         let may = its_own || self.rules_give(who, &what);
         (!may).then(|| NoCreate(Refusal::to(who, &what)))
@@ -520,21 +562,6 @@ fn groups_of(who: &Identity) -> Vec<String> {
     groups
 }
 
-/// Whether a node may do this because it is about its own Node object:
-/// `Some(false)` if that depends on the object in the body. It cannot delete
-/// it, as in Kubernetes: a new one would be without what an operator has noted
-/// on it, taints for example.
-fn on_its_own_node(node: &str, what: &ResourceAttributes) -> Option<bool> {
-    if (&*what.group, &*what.resource, &*what.subresource) != ("", "nodes", "") {
-        return None;
-    }
-    match what.verb.as_str() {
-        "get" | "update" | "patch" if what.name == node => Some(true),
-        "create" => Some(false),
-        _ => None,
-    }
-}
-
 /// Whether it writes a role or a binding.
 fn gives_rights(what: &ResourceAttributes) -> bool {
     what.group == RBAC && matches!(what.verb.as_str(), "create" | "update" | "patch")
@@ -552,8 +579,8 @@ pub struct ObjectCheck {
 }
 
 enum Check {
-    /// It is the Node object of this node.
-    OwnNode(String),
+    /// It is an object of this kind with the name of the node.
+    Named(&'static str, String),
     /// It gives nobody more than its writer has: "Privilege escalation
     /// prevention and bootstrapping" in the documentation, and
     /// `pkg/registry/rbac/*/policybased/storage.go`.
@@ -565,13 +592,22 @@ impl ObjectCheck {
     /// like the route reads it, so what is looked at here is what is stored.
     pub fn examine(&self, form: &str, body: &[u8]) -> Result<(), Refusal> {
         match (&self.check, self.what.resource.as_str()) {
-            (Check::OwnNode(node), _) => {
-                let sent = read(form, body, "Node")?;
-                let sent = sent.metadata();
-                match sent.name == *node && sent.namespace.is_empty() {
-                    true => Ok(()),
-                    false => Err(self.refused_for(&sent.name, "")),
+            (Check::Named(kind, node), _) => {
+                let object = read(form, body, kind)?;
+                let sent = object.metadata();
+                let here = [&self.what.namespace, ""].contains(&&*sent.namespace);
+                if sent.name != *node || !here {
+                    return Err(self.refused_for(&sent.name, ""));
                 }
+                let labels = match *kind {
+                    "Node" => not_its_own_labels(&Value::Null, &object.to_object()),
+                    _ => Vec::new(),
+                };
+                if labels.is_empty() {
+                    return Ok(());
+                }
+                let why = format!(": not with the labels {}", labels.join(", "));
+                Err(self.refused_for(&sent.name, &why))
             }
             // It is a change to an object, not an object, so what it gives is
             // open. Who may give everything may send it.

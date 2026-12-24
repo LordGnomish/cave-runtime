@@ -805,8 +805,8 @@ async fn a_command_runs_in_the_container() {
     let id = world.start(request, &image).await;
     world.until_line(id, "ready").await;
 
-    let script = "cat mark; id -u; echo $FROM_IMAGE$OF_THE_POD$HERE; readlink /proc/1/ns/net \
-                  /proc/self/ns/net; grep -E '^(NoNewPrivs|Seccomp):' /proc/self/status | tr -d '\\t'; \
+    let script = "cat mark; id -u; echo $FROM_IMAGE$OF_THE_POD$HERE; readlink /proc/1/ns/net; \
+                  readlink /proc/self/ns/net; grep -E '^(NoNewPrivs|Seccomp):' /proc/self/status | tr -d '\\t'; \
                   echo problem >&2; exit 4";
     let mut request = exec(&["sh", "-c", script]);
     request.env.insert("HERE".into(), "2".into());

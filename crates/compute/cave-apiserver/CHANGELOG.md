@@ -34,6 +34,20 @@ the runtime hits `v1.0`.
 - `DELETE /api/v1/namespaces` is a 405, as in Kubernetes.
 - `ObjectMeta::whole` counts only for an object of the same kind.
 - Quotas and limit ranges are stored and have no effect.
+- A write to a status takes the metadata along that Kubernetes takes along: not
+  the labels of a Deployment and not the owners of a Pod. What a node changes of
+  its own object and of its pods has the limits of `NodeRestriction`;
+  `Access::decide` says so with `Decision::AllowedTo`.
+- An owner is what the whole reference names, not only its uid. An object that
+  is created when its owner has just gone goes, too. `/version` says in the
+  header `cave-collects` that the server sees to this itself.
+- The kinds that the controllers, the scheduler and a kubelet ask for: Lease,
+  EndpointSlice, PodDisruptionBudget, ControllerRevision, ReplicationController,
+  CSINode, the events of `events.k8s.io`, and `namespaces/<name>/finalize`. An
+  eviction asks the disruption budget of the pod.
+- `default_roles` has the roles that Kubernetes 1.34 gives to the scheduler, to
+  each controller and to the proxy of the nodes. A node may write its own
+  status and that of its pods, renew its lease, and read what its pods name.
 - The server takes and returns the objects of Kubernetes 1.34, for the 26 kinds
   it has. A manifest that works there works here, and comes back with the
   names, the defaults and the forms Kubernetes gives it. Before, the fields had

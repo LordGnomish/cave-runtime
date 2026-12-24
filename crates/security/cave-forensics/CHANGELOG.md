@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The manifest counts the 44 subsystems of Tetragon. Falco has a crate of its
+  own, cave-falco, and is no longer among them: `fill_ratio` is 0.9545.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

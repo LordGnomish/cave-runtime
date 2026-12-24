@@ -3,7 +3,7 @@
 //! The keys and what they were before.
 //!
 //! What etcd has in its `key` bucket and in the index over it
-//! (`server/storage/mvcc` of etcd v3.6.10, Apache-2.0): a revision is one
+//! (`server/storage/mvcc` of etcd, Apache-2.0): a revision is one
 //! request that changed something, and the changes within it are numbered from
 //! 0. Everything is behind one lock, so whoever reads sees whole revisions.
 
@@ -63,7 +63,7 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    fn is_delete(&self) -> bool {
+    pub fn is_delete(&self) -> bool {
         matches!(self.event_type, EventType::Delete)
     }
 
@@ -119,6 +119,28 @@ impl Mvcc {
             let entry = self.history.get(revs[..until].last()?)?;
             (!entry.is_delete()).then_some(&entry.kv)
         })
+    }
+
+    /// The put that gives a key its value in a revision (`keyIndex.keep`). One
+    /// in the revision of a delete of the same key is none.
+    fn kept(&self, revs: &[Rev], revision: u64) -> Option<Rev> {
+        let until = revs.partition_point(|(main, _)| *main <= revision);
+        let is_delete = |rev: &Rev| self.history.get(rev).is_none_or(Entry::is_delete);
+        let mut newest = revs[..until].iter().rev();
+        let last = newest.next().filter(|rev| !is_delete(rev))?;
+        let mut same = newest.take_while(|(main, _)| *main == revision);
+        (!same.any(is_delete)).then_some(*last)
+    }
+
+    /// Whether there is a key that has something kept.
+    pub fn has_kept(&self, revision: u64) -> bool {
+        let mut keys = self.index.values();
+        keys.any(|revs| self.kept(revs, revision).is_some())
+    }
+
+    pub fn is_kept(&self, rev: Rev, key: &[u8], revision: u64) -> bool {
+        let revs = self.index.get(key);
+        revs.is_some_and(|revs| self.kept(revs, revision) == Some(rev))
     }
 
     /// The changes from a revision on, oldest first.

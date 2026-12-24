@@ -1460,9 +1460,20 @@ impl CachedSnapshot {
 /// Process-wide cache shared by HTML handler, JSON endpoint, and the
 /// background refresher. `OnceLock` so we initialise lazily without a
 /// global init step.
+#[cfg(not(test))]
 fn cache_cell() -> &'static Mutex<Option<CachedSnapshot>> {
     static CELL: OnceLock<Mutex<Option<CachedSnapshot>>> = OnceLock::new();
     CELL.get_or_init(|| Mutex::new(None))
+}
+
+/// One for each test, which has a thread of its own: the pages that other tests
+/// ask for fill the cache at any moment.
+#[cfg(test)]
+fn cache_cell() -> &'static Mutex<Option<CachedSnapshot>> {
+    thread_local! {
+        static CELL: &'static Mutex<Option<CachedSnapshot>> = Box::leak(Box::default());
+    }
+    CELL.with(|cell| *cell)
 }
 
 /// Default cache freshness window — the JSON endpoint advertises the

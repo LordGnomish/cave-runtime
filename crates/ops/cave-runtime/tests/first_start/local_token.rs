@@ -113,11 +113,19 @@ fn the_file_is_named_for_the_address_and_the_port() {
     }
 }
 
+/// Says that a test is left out here. To standard error itself: the harness
+/// keeps to itself what a test that passes prints.
+fn left_out(test: &str, why: &str) {
+    let line = format!("LEFT OUT {test}: {why}\n");
+    std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
+}
+
 /// Whoever has the port on 127.0.0.1 is somebody else then.
 #[test]
 fn a_server_that_is_not_there_for_this_computer_writes_none() {
     let Some(ip) = address_for_others() else {
-        return;
+        let test = "local_token::a_server_that_is_not_there_for_this_computer_writes_none";
+        return left_out(test, "this computer has no address for others");
     };
     let home = TempDir::new().unwrap();
     let mut command = program(home.path());
@@ -190,7 +198,8 @@ fn a_folder_of_another_user_gets_none() {
     let folder = home.path().join(".cave");
     fs::create_dir(&folder).unwrap();
     if chown(&folder, Some(12345), None).is_err() {
-        return;
+        let test = "local_token::a_folder_of_another_user_gets_none";
+        return left_out(test, "it needs root");
     }
     let output = Server::refused(program(home.path()));
     for part in [folder.to_str().unwrap(), "12345", "CAVE_JWT_SECRET"] {

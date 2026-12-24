@@ -3,7 +3,7 @@
 //! Raft membership v2 — ConfChangeV2 wire format, joint-consensus state
 //! machine, cluster-id validation, and member-set diff helpers.
 //!
-//! Mirrors etcd v3.6.10
+//! Mirrors etcd
 //!   `raft/raftpb/raft.proto` (ConfChangeV2 + ConfChangeTransition),
 //!   `raft/confchange/confchange.go` (joint-consensus apply rules),
 //!   `server/etcdserver/server.go#ValidateClusterAndAssignIDs`,
@@ -27,7 +27,7 @@ pub enum ConfChangeType {
 pub enum ConfChangeTransition {
     /// "Auto" — leave joint config implicitly when committed.
     Auto,
-    /// "Implicit" — same as Auto in v3.6 but distinguished for older code.
+    /// "Implicit" — same as Auto in but distinguished for older code.
     Implicit,
     /// "Explicit" — caller must issue a separate `LeaveJoint` change.
     Explicit,
@@ -289,7 +289,7 @@ impl MembershipMachine {
         Ok(())
     }
 
-    /// Promote a learner to voter (separate RPC in etcd v3.6).
+    /// Promote a learner to voter (separate RPC in etcd).
     pub fn promote_learner(&self, id: u64) -> Result<(), MembershipError> {
         let mut state = self.state.write().unwrap();
         if !state.learners.remove(&id) {

@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //
 //! Charter v2 self-audit — cave-kamaji must carry an honest,
-//! measured `fill_ratio` against upstream clastix-labs/kamaji
+//! measured `fill_ratio` against upstream clastix/kamaji
 //! v1.0.0, a pinned `source_sha` for reproducibility, the
 //! 2026-05-19 close-out audit date, `parity_ratio_source =
 //! "manifest"`, 100% AGPL SPDX header coverage, no stub macros in

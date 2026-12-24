@@ -45,7 +45,7 @@ pub struct ApplyArgs {
 
 #[derive(Args, Debug)]
 pub struct GetArgs {
-    /// Resource type: pods, nodes, namespaces, deployments, services, configmaps, secrets, ingresses, networkpolicies, jobs, cronjobs, daemonsets, statefulsets, replicasets, pvcs, pvs, storageclasses, serviceaccounts, roles, rolebindings, clusterroles, clusterrolebindings, resourcequotas, limitranges, events, endpoints
+    /// Resource type: pods, nodes, namespaces, deployments, services, configmaps, secrets, ingresses, networkpolicies, jobs, cronjobs, daemonsets, statefulsets, replicasets, pvcs, pvs, storageclasses, serviceaccounts, roles, rolebindings, clusterroles, clusterrolebindings, resourcequotas, limitranges, events, endpoints, endpointslices, leases, poddisruptionbudgets, controllerrevisions, replicationcontrollers, csinodes
     pub resource: String,
     /// Resource name (omit to list)
     pub name: Option<String>,

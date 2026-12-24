@@ -105,6 +105,13 @@ struct Subresource {
 fn subresources(kind: &Kind) -> Vec<Subresource> {
     const CHANGE: &[&str] = &["get", "patch", "update"];
     let mut all = Vec::new();
+    if kind.kind == "Namespace" {
+        all.push(Subresource {
+            name: "finalize",
+            body: None,
+            verbs: &["update"],
+        });
+    }
     if kind.kind == "Pod" {
         all.push(Subresource {
             name: "binding",
@@ -142,7 +149,8 @@ fn of_group_version(api_version: &str) -> impl Iterator<Item = &'static Kind> + 
 
 /// The fields a `kubectl` cache compares: it changes when the types do.
 fn storage_hash(kind: &Kind) -> String {
-    let hash = Sha256::digest(format!("{}/{}", kind.api_version(), kind.kind));
+    let kind = super::kinds::by_kind(kind.stored).unwrap_or(kind);
+    let hash = Sha256::digest(format!("{}/{}/{}", kind.group, kind.version, kind.kind));
     super::base64::encode(&hash[..8])
 }
 
@@ -306,6 +314,8 @@ pub fn openapi(api_version: &str) -> Option<Value> {
         for sub in subresources(kind) {
             let methods: &[&str] = if sub.verbs == ["create"] {
                 &["post"]
+            } else if sub.verbs == ["update"] {
+                &["put"]
             } else {
                 &["get", "put", "patch"]
             };

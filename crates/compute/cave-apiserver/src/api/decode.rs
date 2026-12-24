@@ -185,7 +185,7 @@ impl Walk<'_> {
             (Type::Quantity, Value::Number(number)) => quantity(&number.to_string()),
             (Type::Time, Value::String(text)) => Ok(write_time(parse_time(&text)?).into()),
             (Type::MicroTime, Value::String(text)) => {
-                let time = parse_time(&text)?;
+                let time = parse_micro_time(&text)?;
                 Ok(time.to_rfc3339_opts(SecondsFormat::Micros, true).into())
             }
             (_, value) => Err(self.mismatch(&value, node)),
@@ -240,6 +240,22 @@ fn parse_time(text: &str) -> Result<DateTime<Utc>, String> {
     if !(0..=9999).contains(&time.year()) {
         return Err(format!(
             "parsing time {text:?}: year outside of range [0,9999]"
+        ));
+    }
+    Ok(time)
+}
+
+/// A time with six decimals, as Kubernetes wants it for these fields. More are
+/// taken, and cut off.
+fn parse_micro_time(text: &str) -> Result<DateTime<Utc>, String> {
+    let time = parse_time(text)?;
+    let decimals = text.split_once('.').map_or(0, |(_, rest)| {
+        rest.bytes().take_while(u8::is_ascii_digit).count()
+    });
+    if decimals < 6 {
+        return Err(format!(
+            "parsing time {text:?} as \"2006-01-02T15:04:05.000000Z07:00\": it has {decimals} \
+             decimals and not 6"
         ));
     }
     Ok(time)

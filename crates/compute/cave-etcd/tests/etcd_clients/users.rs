@@ -11,7 +11,7 @@ const NOBODY: &str = "etcdserver: user name is empty";
 
 /// A server with `root`, and with `foo` who may read and write `/foo/`.
 /// Returns their tokens.
-async fn with_users() -> (Server, String, String) {
+pub async fn with_users() -> (Server, String, String) {
     let server = Server::new();
     for name in ["root", "foo"] {
         let role = pb::AuthRoleAddRequest { name: name.into() };
@@ -216,17 +216,41 @@ async fn the_server_is_administered_by_root() {
         kv: compact CompactionRequest;
         cluster: member_add MemberAddRequest, member_remove MemberRemoveRequest,
             member_update MemberUpdateRequest, member_promote MemberPromoteRequest;
-        maintenance: status StatusRequest, defragment DefragmentRequest, hash HashRequest,
+        maintenance: defragment DefragmentRequest, hash HashRequest,
             hash_kv HashKvRequest, snapshot SnapshotRequest, move_leader MoveLeaderRequest,
             downgrade DowngradeRequest;
         auth: auth_enable AuthEnableRequest, auth_disable AuthDisableRequest,
-            auth_status AuthStatusRequest, user_list AuthUserListRequest,
+            user_list AuthUserListRequest,
             user_grant_role AuthUserGrantRoleRequest, user_revoke_role AuthUserRevokeRoleRequest,
             user_delete AuthUserDeleteRequest, role_list AuthRoleListRequest,
             role_add AuthRoleAddRequest, role_delete AuthRoleDeleteRequest,
             role_revoke_permission AuthRoleRevokePermissionRequest;
     }
-    assert_eq!(asked, 23);
+    assert_eq!(asked, 21);
+}
+
+/// Every user may ask how the server is (`authMaintenanceServer.Status`), and
+/// everybody whether users are asked for (`needAdminPermission`).
+#[tokio::test]
+async fn the_status_is_for_every_user() {
+    const INVALID: &str = "etcdserver: invalid auth token";
+    let (server, root, ann) = with_users().await;
+    for token in [&root, &ann] {
+        let status = with(token, pb::StatusRequest {});
+        assert_ne!(ok(server.maintenance().status(status).await).leader, 0);
+        let status = with(token, pb::AuthStatusRequest {});
+        assert!(ok(server.auth().auth_status(status).await).enabled);
+    }
+    let answer = server.maintenance().status(pb::StatusRequest {}).await;
+    refused(answer, Code::InvalidArgument, NOBODY);
+    let answer = server.auth().auth_status(pb::AuthStatusRequest {}).await;
+    assert!(ok(answer).enabled);
+    let status = with("nope", pb::StatusRequest {});
+    let answer = server.maintenance().status(status).await;
+    refused(answer, Code::Unauthenticated, INVALID);
+    let status = with("nope", pb::AuthStatusRequest {});
+    let answer = server.auth().auth_status(status).await;
+    refused(answer, Code::Unauthenticated, INVALID);
 }
 
 /// The keys of a lease are for those who may read them, also if one is attached

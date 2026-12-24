@@ -10,6 +10,13 @@ the runtime hits `v1.0`.
 - On the ports of a cluster an update or an apply that makes an object takes the
   right to create it, and roles and bindings can be written in YAML and
   protobuf.
+- The ports of a cluster have the kinds that the controllers, the scheduler and
+  a kubelet ask for. What a node writes to its own object and to the status of
+  its pods has the limits of `NodeRestriction`.
+- The TLS ports of a cluster send an answer at once (`TCP_NODELAY`). One that
+  takes more than one packet came about 40 ms later before.
+- The ports of a cluster ask a client over HTTP/2 once a minute whether it is
+  there, and let it go when it does not answer for 20 seconds.
 - The apiserver on port 8080 and on the ports of a cluster has the objects, the
   patches and the subresources of Kubernetes 1.34, see the changelog of
   cave-apiserver. Who reads may read the schemas below `/openapi`; every write
@@ -149,6 +156,7 @@ the runtime hits `v1.0`.
   away, writes the snapshots of a cluster and ends by that signal. Before,
   Ctrl-C did not end a server with a cluster folder, and SIGTERM ended it
   without the snapshots.
+- The address of the project leads to its repository, `LordGnomish/cave-runtime`.
 - `/healthz`, `/readyz` and `/livez` answer `ok` without a token. The first two
   needed one, and the third was only on the port of a cluster.
 - The line `CAVE Runtime listening` in the log has an `address`, with the port

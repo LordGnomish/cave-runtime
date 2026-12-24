@@ -8,7 +8,7 @@ Tracked by `parity.manifest.toml`. Current fill ratio: **0.9577** (honest: 0.929
 
 ## Upstream
 
-- [etcd-io/etcd](https://github.com/etcd-io/etcd) (License: Apache-2.0), tracked at version `v3.6.10`.
+- [etcd-io/etcd](https://github.com/etcd-io/etcd) (License: Apache-2.0), tracked at the version in `parity.manifest.toml`.
 
 
 ## Public surface

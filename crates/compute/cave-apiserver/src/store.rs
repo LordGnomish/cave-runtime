@@ -35,7 +35,7 @@
 //! generic/registry/store.go::Update` and `pkg/storage/etcd3/store.go`.
 
 use crate::api::json::{at, fields_at, items, set, text};
-use crate::api::kinds::{by_kind, Kind};
+use crate::api::kinds::{by_kind, Kind, KINDS};
 use crate::api::{decode, defaults, names, schema};
 use crate::error::{ApiError, ApiResult};
 use crate::resources::Resource;
@@ -63,7 +63,8 @@ const CHANGES_KEPT: usize = 4096;
 /// whatever it has.
 const SIZE_KEPT: usize = 64 * 1024 * 1024;
 
-/// How often a change is made anew because the object has changed meanwhile.
+/// How often a change is made anew because the object has changed meanwhile. The
+/// last time nobody else can change anything.
 const MOST_ATTEMPTS: usize = 100;
 
 /// What a writer reads whose version is not the stored one: upstream
@@ -106,7 +107,6 @@ struct Stored {
 /// The names of the objects are in the order of the store.
 #[derive(Default)]
 struct Index {
-    uids: HashMap<String, BTreeSet<ResourceKey>>,
     /// The objects that name an owner, by the uid of the owner.
     owned: HashMap<String, BTreeSet<ResourceKey>>,
     /// How many objects there are in a namespace.
@@ -530,12 +530,17 @@ impl ResourceStore {
     ) -> ApiResult<Result<Arc<Value>, E>> {
         let key = key(kind, namespace, name);
         self.in_turn(&turn_of(kind, &key), || {
-            for _ in 0..MOST_ATTEMPTS {
-                let (stored, services, version) = {
-                    let state = self.read();
+            for attempt in 1.. {
+                // Whoever has lost that often against others keeps them out.
+                let mut kept = (attempt == MOST_ATTEMPTS).then(|| self.write());
+                let read = |state: &State| {
                     let stored = state.resources.get(&key).cloned();
                     let stored = stored.ok_or_else(|| not_found(kind.stored, name))?;
-                    (stored, state.services_for(kind), state.services)
+                    ApiResult::Ok((stored, state.services_for(kind), state.services))
+                };
+                let (stored, services, version) = match &kept {
+                    Some(state) => read(state)?,
+                    None => read(&self.read())?,
                 };
                 let live = &stored.object;
                 let object = match change(live, &services) {
@@ -549,7 +554,7 @@ impl ResourceStore {
                 if dry_run {
                     return Ok(Ok(resource.to_object()));
                 }
-                let mut state = self.write();
+                let mut state = kept.take().unwrap_or_else(|| self.write());
                 let now = state.resources.get(&key).map(|stored| &stored.object);
                 let unchanged = now.is_some_and(|now| Arc::ptr_eq(now, live));
                 if unchanged && (kind.kind != "Service" || state.services == version) {
@@ -588,7 +593,7 @@ impl ResourceStore {
         let marked = marked(&stored, kind, how, now);
         let waits = !items(&marked, &["metadata", "finalizers"]).is_empty()
             || grace_of(&marked) > 0
-            || kind.kind == "Namespace" && state.has_content(name)
+            || kind.kind == "Namespace" && (state.has_content(name) || waits_for_others(&marked))
             || how.propagation == Propagation::Foreground && !state.dependents(&stored).is_empty();
         if how.dry_run {
             return Ok(Deleted {
@@ -746,32 +751,58 @@ impl ResourceStore {
         last
     }
 
+    /// Whether an object names an owner that is not there.
+    pub fn misses_an_owner(&self, object: &Value) -> bool {
+        let count = items(object, &["metadata", "ownerReferences"]).len();
+        count > 0
+            && self
+                .read()
+                .owners_left(object)
+                .is_none_or(|left| left.len() < count)
+    }
+
+    /// Does with an object what would have been done if its owner had gone
+    /// later: an owner can go while somebody creates an object for it.
+    pub fn collect_if_ownerless(&self, object: &Value, now: DateTime<Utc>) {
+        let Some(kind) = by_kind(text(object, &["kind"])) else {
+            return;
+        };
+        let place = |field: &str| text(object, &["metadata", field]);
+        let key = key(kind, place("namespace"), place("name"));
+        let mut state = self.write();
+        let there = state.object(&key);
+        if there.is_some_and(|there| text(&there, &["metadata", "uid"]) == place("uid")) {
+            let mut work = Vec::new();
+            self.see_to_owners(&mut state, key, &mut work);
+            self.follow(&mut state, work, now);
+        }
+    }
+
+    /// Takes the owners that are gone from an object, or notes in `work` that
+    /// it goes if there is no other one.
+    fn see_to_owners(&self, state: &mut State, key: ResourceKey, work: &mut Vec<Work>) {
+        let Some(object) = state.object(&key) else {
+            return;
+        };
+        match state.owners_left(&object) {
+            None => work.push(Work::Delete(key, Propagation::Background)),
+            Some(left) if left.len() < items(&object, &["metadata", "ownerReferences"]).len() => {
+                self.set_owners(state, &object, left);
+            }
+            Some(_) => {}
+        }
+    }
+
     /// Does what follows from a deletion, and what follows from that, the last
     /// step in `work` first (the garbage collector of Kubernetes).
     fn follow(&self, state: &mut State, mut work: Vec<Work>, now: DateTime<Utc>) {
         while let Some(step) = work.pop() {
             match step {
                 Work::Collect(deleted) => {
-                    let uid = text(&deleted, &["metadata", "uid"]).to_string();
                     let dependents = state.dependents(&deleted);
                     work.push(Work::Finish(deleted));
                     for key in dependents.into_iter().rev() {
-                        let Some(dependent) = state.object(&key) else {
-                            continue;
-                        };
-                        let owners = items(&dependent, &["metadata", "ownerReferences"]).iter();
-                        let others: Vec<Value> = owners
-                            .filter(|owner| {
-                                let other = text(owner, &["uid"]);
-                                other != uid && state.index.uids.contains_key(other)
-                            })
-                            .cloned()
-                            .collect();
-                        if others.is_empty() {
-                            work.push(Work::Delete(key, Propagation::Background));
-                        } else {
-                            self.set_owners(state, &dependent, others);
-                        }
+                        self.see_to_owners(state, key, &mut work);
                     }
                 }
                 Work::Delete(key, propagation) => {
@@ -1001,6 +1032,42 @@ impl State {
         self.put(key_of(&resource), Stored { resource, object });
     }
 
+    /// The object that a reference names, for one in `namespace`.
+    fn owner(&self, reference: &Value, namespace: &str) -> Owner {
+        let version = text(reference, &["apiVersion"]);
+        let named = text(reference, &["kind"]);
+        let kind = KINDS
+            .iter()
+            .find(|k| k.group == group_of(version) && k.kind == named);
+        let Some(kind) = kind else {
+            return Owner::Unknown;
+        };
+        // Nothing of the whole cluster belongs to something in a namespace.
+        if kind.namespaced && namespace.is_empty() {
+            return Owner::Unknown;
+        }
+        let place = if kind.namespaced { namespace } else { "" };
+        let key = key(kind, place, text(reference, &["name"]));
+        let uid = text(reference, &["uid"]);
+        match self.resources.get(&key) {
+            Some(found) if text(&found.object, &["metadata", "uid"]) == uid => Owner::There(key),
+            _ => Owner::Gone,
+        }
+    }
+
+    /// The references of an object to owners that are not gone, `None` if all
+    /// of them are.
+    fn owners_left(&self, object: &Value) -> Option<Vec<Value>> {
+        let namespace = text(object, &["metadata", "namespace"]);
+        let owners = items(object, &["metadata", "ownerReferences"]);
+        let left: Vec<Value> = owners
+            .iter()
+            .filter(|one| !matches!(self.owner(one, namespace), Owner::Gone))
+            .cloned()
+            .collect();
+        (!left.is_empty() || owners.is_empty()).then_some(left)
+    }
+
     /// Stores an object and returns the one that was there.
     fn put(&mut self, key: ResourceKey, stored: Stored) -> Option<Stored> {
         let before = self.take(&key);
@@ -1060,20 +1127,41 @@ impl State {
         self.index.namespaces.contains_key(namespace)
     }
 
-    /// The objects that name `owner` as an owner.
+    /// The objects that name `owner` as an owner. The uid alone does not make
+    /// it one: the namespace, the kind and the name have to be right, too.
     fn dependents(&self, owner: &Value) -> Vec<ResourceKey> {
-        let owned = self.index.owned.get(text(owner, &["metadata", "uid"]));
-        owned.into_iter().flatten().cloned().collect()
+        let of_owner = |field: &str| text(owner, &["metadata", field]);
+        let (uid, name) = (of_owner("uid"), of_owner("name"));
+        let namespace = of_owner("namespace");
+        let kind = text(owner, &["kind"]);
+        let group = group_of(text(owner, &["apiVersion"]));
+        let names_it = |key: &ResourceKey| {
+            let Some(stored) = self.resources.get(key) else {
+                return false;
+            };
+            (namespace.is_empty() || namespace == key.1)
+                && items(&stored.object, &["metadata", "ownerReferences"])
+                    .iter()
+                    .any(|one| {
+                        text(one, &["uid"]) == uid
+                            && text(one, &["name"]) == name
+                            && text(one, &["kind"]) == kind
+                            && group_of(text(one, &["apiVersion"])) == group
+                    })
+        };
+        let owned = self.index.owned.get(uid).into_iter().flatten();
+        owned.filter(|key| names_it(key)).cloned().collect()
     }
 
     /// The owners of an object and its namespace.
     fn waiting_for(&self, object: &Value) -> Vec<ResourceKey> {
         let namespace = text(object, &["metadata", "namespace"]);
-        let owners = owners_of(object).into_iter();
-        owners
-            .filter_map(|uid| self.index.uids.get(uid))
-            .flatten()
-            .cloned()
+        items(object, &["metadata", "ownerReferences"])
+            .iter()
+            .filter_map(|owner| match self.owner(owner, namespace) {
+                Owner::There(key) => Some(key),
+                _ => None,
+            })
             .chain([("Namespace".into(), String::new(), namespace.into())])
             .collect()
     }
@@ -1085,6 +1173,11 @@ impl State {
             .map(|stored| &stored.resource)
             .ok_or_else(|| not_found(sent.kind(), sent.name()))
     }
+}
+
+/// `apps` of `apps/v1`, and nothing of `v1`.
+fn group_of(api_version: &str) -> &str {
+    api_version.split_once('/').map_or("", |(group, _)| group)
 }
 
 /// One step of what follows from a deletion.
@@ -1108,8 +1201,6 @@ fn owners_of(object: &Value) -> BTreeSet<&str> {
 
 impl Index {
     fn add(&mut self, key: &ResourceKey, object: &Value) {
-        let uid = text(object, &["metadata", "uid"]);
-        self.uids.entry(uid.into()).or_default().insert(key.clone());
         for owner in owners_of(object) {
             let owned = self.owned.entry(owner.into()).or_default();
             owned.insert(key.clone());
@@ -1128,7 +1219,6 @@ impl Index {
                 }
             }
         }
-        forget(&mut self.uids, text(object, &["metadata", "uid"]), key);
         for owner in owners_of(object) {
             forget(&mut self.owned, owner, key);
         }
@@ -1216,6 +1306,13 @@ fn next_of(stored: &Resource, mut sent: Resource) -> Resource {
             .get("spec")
             .cloned()
             .unwrap_or_default();
+        if resource.kind() == "EndpointSlice" {
+            // It has no spec: everything counts, and of its metadata the labels.
+            let mut slice = Value::clone(&resource.to_object());
+            let labels = at(&slice, &["metadata", "labels"]).cloned();
+            set(&mut slice, &["metadata"], labels);
+            return slice;
+        }
         if resource.kind() == "Pod" {
             // The node of a pod is chosen for it, which is no change of what
             // is wanted.
@@ -1274,6 +1371,14 @@ fn same_but_version(a: &Value, b: &Value) -> bool {
         object
     };
     but_version(a) == but_version(b)
+}
+
+/// What a reference to an owner leads to.
+enum Owner {
+    There(ResourceKey),
+    Gone,
+    /// It is of a kind that is not here, so nobody can say.
+    Unknown,
 }
 
 // ── Deletion ──────────────────────────────────────────────────────────────────
@@ -1370,13 +1475,21 @@ fn is_marked(object: &Value) -> bool {
     at(object, &["metadata", "deletionTimestamp"]).is_some()
 }
 
+/// Whether a namespace has a finalizer in its spec that somebody else takes
+/// away. The one of Kubernetes stands for the content, which the store sees to.
+fn waits_for_others(namespace: &Value) -> bool {
+    items(namespace, &["spec", "finalizers"])
+        .iter()
+        .any(|finalizer| finalizer != "kubernetes")
+}
+
 /// Whether an object is marked to be deleted and has nothing to wait for.
 fn is_finished(object: &Value, state: &State) -> bool {
     is_marked(object)
         && items(object, &["metadata", "finalizers"]).is_empty()
         && grace_of(object) == 0
         && !(text(object, &["kind"]) == "Namespace"
-            && state.has_content(text(object, &["metadata", "name"])))
+            && (state.has_content(text(object, &["metadata", "name"])) || waits_for_others(object)))
 }
 
 impl Default for ResourceStore {

@@ -378,6 +378,36 @@ pub fn validate(object: &Value, kind: &Kind) -> Errors {
         "NetworkPolicy" => network_policy(&mut errors, spec),
         "Role" | "ClusterRole" => rules(&mut errors, object, kind),
         "RoleBinding" | "ClusterRoleBinding" => binding(&mut errors, object, kind),
+        "Lease" => lease(&mut errors, spec),
+        "EndpointSlice" => endpoint_slice(&mut errors, object),
+        "PodDisruptionBudget" => disruption_budget(&mut errors, spec),
+        "ControllerRevision" => {
+            match object.get("data") {
+                Some(Value::Object(_)) => {}
+                None | Some(Value::Null) => errors.required("data", "data is mandatory"),
+                Some(_) => errors.required("data", "data must be a valid JSON object"),
+            }
+            if let Some(revision) = object.get("revision") {
+                if revision.as_i64().is_some_and(|n| n < 0) {
+                    errors.invalid("revision", revision, NOT_NEGATIVE);
+                }
+            }
+        }
+        "ReplicationController" => replication_controller(&mut errors, spec),
+        "CSINode" => csi_node(&mut errors, spec),
+        "Event" => event(&mut errors, object, kind),
+        "Namespace" => {
+            for (index, finalizer) in items(spec, &["finalizers"]).iter().enumerate() {
+                let name = finalizer.as_str().unwrap_or_default();
+                let field = format!("spec.finalizers[{index}]");
+                errors.name(field.clone(), name, Rule::QualifiedName);
+                let standard = matches!(name, "kubernetes" | "orphan" | "foregroundDeletion");
+                if !name.contains('/') && !standard {
+                    let why = "name is neither a standard finalizer name nor is it fully qualified";
+                    errors.invalid(field, finalizer, why);
+                }
+            }
+        }
         "StorageClass" => {
             if text(object, &["provisioner"]).is_empty() {
                 errors.required("provisioner", "");
@@ -395,9 +425,8 @@ pub fn validate(object: &Value, kind: &Kind) -> Errors {
     errors
 }
 
-/// Checks the change from `old` to `new`, both whole objects.
-pub fn validate_update(old: &Value, new: &Value, kind: &Kind) -> Errors {
-    let mut errors = Errors::default();
+/// An object that is to go waits for what it has, and for nothing more.
+fn no_new_finalizers(errors: &mut Errors, old: &Value, new: &Value) {
     if at(old, &["metadata", "deletionTimestamp"]).is_some() {
         let before: HashSet<&Value> = items(old, &["metadata", "finalizers"]).iter().collect();
         let added: Vec<String> = items(new, &["metadata", "finalizers"])
@@ -416,8 +445,19 @@ pub fn validate_update(old: &Value, new: &Value, kind: &Kind) -> Errors {
             );
         }
     }
-    let more = validate(new, kind).0.into_iter();
-    errors.0.extend(more.take(MOST - errors.0.len()));
+}
+
+/// Checks the change from `old` to `new`, both whole objects.
+pub fn validate_update(old: &Value, new: &Value, kind: &Kind) -> Errors {
+    let mut errors = Errors::default();
+    no_new_finalizers(&mut errors, old, new);
+    let mut now = validate(new, kind);
+    if kind.kind == "EndpointSlice" && old.get("endpoints") == new.get("endpoints") {
+        // They were good enough once.
+        now.0.retain(|error| !error.field.starts_with("endpoints"));
+    }
+    let room = MOST - errors.0.len();
+    errors.0.extend(now.0.into_iter().take(room));
     let none = Value::Null;
     let spec = |object: &'_ Value| object.get("spec").cloned().unwrap_or(Value::Null);
     let (old_spec, new_spec) = (spec(old), spec(new));
@@ -486,6 +526,34 @@ pub fn validate_update(old: &Value, new: &Value, kind: &Kind) -> Errors {
                 errors.invalid("spec.clusterIPs[0]", ips, "may not change once set");
             }
         }
+        "EndpointSlice" => {
+            if old.get("addressType") != new.get("addressType") {
+                let value = new.get("addressType").unwrap_or(&none);
+                errors.invalid("addressType", value, "field is immutable");
+            }
+        }
+        "ControllerRevision" => {
+            if old.get("data") != new.get("data") {
+                let value = new.get("data").unwrap_or(&none);
+                errors.invalid("data", value, "field is immutable");
+            }
+        }
+        "CSINode" => {
+            // Only how many volumes a driver can have may change.
+            let fixed = |driver: &Value| {
+                let mut driver = driver.clone();
+                super::json::set(&mut driver, &["allocatable"], None);
+                driver
+            };
+            for old in items(&old_spec, &["drivers"]) {
+                for new in items(&new_spec, &["drivers"]) {
+                    if old["name"] == new["name"] && fixed(old) != fixed(new) {
+                        errors.invalid("spec.drivers", new, "field is immutable");
+                    }
+                }
+            }
+        }
+        "Event" if kind.group == super::events::GROUP => event_update(&mut errors, old, new, kind),
         "ConfigMap" | "Secret" if old.get("immutable") == Some(&Value::Bool(true)) => {
             const WHY: &str = "field is immutable when `immutable` is set";
             if new.get("immutable") != Some(&Value::Bool(true)) {
@@ -536,6 +604,426 @@ pub fn validate_update(old: &Value, new: &Value, kind: &Kind) -> Errors {
     errors
 }
 
+/// Checks a status that somebody writes; most of them can say what they want.
+pub fn validate_status(old: &Value, object: &Value, kind: &Kind) -> Errors {
+    let mut errors = Errors::default();
+    no_new_finalizers(&mut errors, old, object);
+    metadata(&mut errors, object, kind);
+    let status = object.get("status").unwrap_or(&Value::Null);
+    match kind.kind {
+        "PodDisruptionBudget" => errors.not_negative(
+            "status",
+            status,
+            &[
+                "disruptionsAllowed",
+                "currentHealthy",
+                "desiredHealthy",
+                "expectedPods",
+            ],
+        ),
+        "ReplicationController" => {
+            const COUNTS: &[&str] = &["fullyLabeledReplicas", "readyReplicas", "availableReplicas"];
+            errors.not_negative("status", status, &["replicas"]);
+            errors.not_negative("status", status, COUNTS);
+            errors.not_negative("status", status, &["observedGeneration"]);
+            let count = |field: &str| status.get(field).and_then(Value::as_i64).unwrap_or(0);
+            for field in COUNTS {
+                if count(field) > count("replicas") {
+                    let why = "cannot be greater than status.replicas";
+                    errors.invalid(format!("status.{field}"), &status[*field], why);
+                }
+            }
+            if count("availableReplicas") > count("readyReplicas") {
+                let (field, value) = ("status.availableReplicas", &status["availableReplicas"]);
+                errors.invalid(field, value, "cannot be greater than readyReplicas");
+            }
+        }
+        _ => {}
+    }
+    errors
+}
+
+const NOT_NEGATIVE: &str = "must be greater than or equal to 0";
+
+/// `pkg/apis/coordination/validation`.
+fn lease(errors: &mut Errors, spec: &Value) {
+    if let Some(seconds) = spec.get("leaseDurationSeconds") {
+        if seconds.as_i64().is_some_and(|n| n <= 0) {
+            errors.invalid(
+                "spec.leaseDurationSeconds",
+                seconds,
+                "must be greater than 0",
+            );
+        }
+    }
+    errors.not_negative("spec", spec, &["leaseTransitions"]);
+}
+
+/// `pkg/apis/discovery/validation`.
+fn endpoint_slice(errors: &mut Errors, object: &Value) {
+    let kind = text(object, &["addressType"]);
+    if kind.is_empty() {
+        errors.required("addressType", "");
+    } else {
+        errors.one_of("", object, "addressType", &["FQDN", "IPv4", "IPv6"]);
+    }
+    let too_many = |errors: &mut Errors, field: &str, count: usize, most: usize| {
+        if count > most {
+            let why = format!("Too many: {count}: must have at most {most} items");
+            errors.add(field, "FieldValueTooMany", why);
+        }
+        count > most
+    };
+    let ports = items(object, &["ports"]);
+    if !too_many(errors, "ports", ports.len(), 20_000) {
+        let mut names = BTreeSet::new();
+        for (index, port) in ports.iter().enumerate() {
+            let (path, name) = (format!("ports[{index}]"), text(port, &["name"]));
+            if !name.is_empty() {
+                errors.name(format!("{path}.name"), name, Rule::Label);
+            }
+            if !names.insert(name) {
+                errors.duplicate(format!("{path}.name"), &name.into());
+            }
+            errors.one_of(&path, port, "protocol", PROTOCOLS);
+            if let Some(protocol) = port.get("appProtocol").and_then(Value::as_str) {
+                errors.name(format!("{path}.appProtocol"), protocol, Rule::QualifiedName);
+            }
+        }
+    }
+    let endpoints = items(object, &["endpoints"]);
+    if too_many(errors, "endpoints", endpoints.len(), 1000) {
+        return;
+    }
+    for (index, endpoint) in endpoints.iter().enumerate() {
+        let path = format!("endpoints[{index}]");
+        let addresses = items(endpoint, &["addresses"]);
+        let field = format!("{path}.addresses");
+        if addresses.is_empty() {
+            errors.required(field.clone(), "must contain at least 1 address");
+        }
+        too_many(errors, &field, addresses.len(), 100);
+        for (index, address) in addresses.iter().enumerate() {
+            let one = format!("{field}[{index}]");
+            endpoint_address(errors, kind, &field, one, address);
+        }
+        if let Some(node) = endpoint.get("nodeName").and_then(Value::as_str) {
+            errors.name(format!("{path}.nodeName"), node, Rule::Subdomain);
+        }
+        if let Some(name) = endpoint.get("hostname").and_then(Value::as_str) {
+            errors.name(format!("{path}.hostname"), name, Rule::Label);
+        }
+        for (list, rule) in [
+            ("forZones", Rule::LabelValue),
+            ("forNodes", Rule::Subdomain),
+        ] {
+            let hints = items(endpoint, &["hints", list]);
+            let field = format!("{path}.hints.{list}");
+            if too_many(errors, &field, hints.len(), 8) {
+                continue;
+            }
+            let mut names = BTreeSet::new();
+            for (index, hint) in hints.iter().enumerate() {
+                let (field, name) = (format!("{field}[{index}].name"), text(hint, &["name"]));
+                if !names.insert(name) {
+                    errors.duplicate(field.clone(), &name.into());
+                }
+                errors.name(field, name, rule);
+            }
+        }
+    }
+}
+
+fn endpoint_address(errors: &mut Errors, kind: &str, all: &str, one: String, address: &Value) {
+    use std::net::IpAddr;
+    let written = address.as_str().unwrap_or_default();
+    if kind == "FQDN" {
+        let name = written.strip_suffix('.').unwrap_or(written);
+        errors.name(one.clone(), name, Rule::Subdomain);
+        if name.split('.').count() < 2 {
+            let why = "should be a domain with at least two segments separated by dots";
+            errors.invalid(one, address, why);
+        }
+        return;
+    }
+    if !matches!(kind, "IPv4" | "IPv6") {
+        return;
+    }
+    let Ok(ip) = written.parse::<IpAddr>() else {
+        let why = "must be a valid IP address, (e.g. 10.9.8.7 or 2001:db8::ffff)";
+        errors.invalid(one, address, why);
+        return;
+    };
+    if ip.is_ipv4() != (kind == "IPv4") {
+        errors.invalid(all, address, &format!("must be an {kind} address"));
+    }
+    // Nothing that means the node itself.
+    let link_local = match ip {
+        IpAddr::V4(ip) => ip.is_link_local(),
+        IpAddr::V6(ip) => ip.segments()[0] & 0xffc0 == 0xfe80,
+    };
+    let link_local_multicast = match ip {
+        IpAddr::V4(ip) => ip.octets()[..3] == [224, 0, 0],
+        IpAddr::V6(ip) => ip.segments()[0] & 0xff0f == 0xff02,
+    };
+    for (is, why) in [
+        (
+            ip.is_unspecified(),
+            format!("may not be unspecified ({written})"),
+        ),
+        (
+            ip.is_loopback(),
+            "may not be in the loopback range (127.0.0.0/8, ::1/128)".to_string(),
+        ),
+        (
+            link_local,
+            "may not be in the link-local range (169.254.0.0/16, fe80::/10)".to_string(),
+        ),
+        (
+            link_local_multicast,
+            "may not be in the link-local multicast range (224.0.0.0/24, ff02::/10)".to_string(),
+        ),
+    ] {
+        if is {
+            errors.invalid(one.clone(), address, &why);
+        }
+    }
+}
+
+/// `pkg/apis/policy/validation`.
+fn disruption_budget(errors: &mut Errors, spec: &Value) {
+    let given = |field: &str| spec.get(field).filter(|value| !value.is_null());
+    let limits = ["minAvailable", "maxUnavailable"];
+    if limits.iter().all(|field| given(field).is_some()) {
+        let why = "minAvailable and maxUnavailable cannot be both set";
+        errors.invalid("spec", spec, why);
+    }
+    for field in limits {
+        let Some(value) = given(field) else { continue };
+        let path = format!("spec.{field}");
+        let Some(share) = value.as_str() else {
+            errors.not_negative("spec", spec, &[field]);
+            continue;
+        };
+        let digits = share.strip_suffix('%').unwrap_or_default();
+        if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+            errors.invalid(path, value, WRONG_SHARE);
+        } else if !digits.parse::<u64>().is_ok_and(|share| share <= 100) {
+            errors.invalid(path, value, "must not be greater than 100%");
+        }
+    }
+    if let Some(chosen) = given("selector") {
+        selector(errors, "spec.selector", chosen);
+    }
+    errors.one_of(
+        "spec",
+        spec,
+        "unhealthyPodEvictionPolicy",
+        &["AlwaysAllow", "IfHealthyBudget"],
+    );
+}
+
+/// `ValidateReplicationControllerSpec`.
+fn replication_controller(errors: &mut Errors, spec: &Value) {
+    errors.not_negative("spec", spec, &["minReadySeconds", "replicas"]);
+    let chosen = spec.get("selector").filter(|selector| {
+        selector
+            .as_object()
+            .is_some_and(|labels| !labels.is_empty())
+    });
+    if chosen.is_none() {
+        errors.required("spec.selector", "");
+    }
+    let Some(pod) = spec.get("template").filter(|pod| !pod.is_null()) else {
+        errors.required("spec.template", "");
+        return;
+    };
+    let empty = Value::Object(Default::default());
+    let labels = at(pod, &["metadata", "labels"]).unwrap_or(&empty);
+    if let Some(chosen) = chosen {
+        if !selects(&serde_json::json!({ "matchLabels": chosen }), labels) {
+            let why = "`selector` does not match template `labels`";
+            errors.invalid("spec.template.metadata.labels", labels, why);
+        }
+    }
+    template(errors, "spec.template", pod);
+    errors.one_of(
+        "spec.template.spec",
+        &pod["spec"],
+        "restartPolicy",
+        &["Always"],
+    );
+}
+
+/// `ValidateCSINode`.
+fn csi_node(errors: &mut Errors, spec: &Value) {
+    let mut names = BTreeSet::new();
+    for (index, driver) in items(spec, &["drivers"]).iter().enumerate() {
+        let path = format!("spec.drivers[{index}]");
+        let (name, id) = (text(driver, &["name"]), text(driver, &["nodeID"]));
+        if name.is_empty() {
+            errors.required(format!("{path}.name"), "");
+        }
+        if name.len() > 63 {
+            let why = "Too long: may not be more than 63 bytes".to_string();
+            errors.add(format!("{path}.name"), "FieldValueTooLong", why);
+        }
+        errors.name(
+            format!("{path}.name"),
+            &name.to_lowercase(),
+            Rule::Subdomain,
+        );
+        if id.is_empty() {
+            errors.required(format!("{path}.nodeID"), "");
+        } else if id.len() > 256 {
+            let why = "must be 256 characters or less";
+            errors.invalid(format!("{path}.nodeID"), &id.into(), why);
+        }
+        if let Some(limits) = driver.get("allocatable") {
+            errors.not_negative(&format!("{path}.allocatable"), limits, &["count"]);
+        }
+        if !names.insert(name) {
+            errors.duplicate(format!("{path}.name"), &name.into());
+        }
+        let mut keys = BTreeSet::new();
+        for key in items(driver, &["topologyKeys"]) {
+            let name = key.as_str().unwrap_or_default();
+            if name.is_empty() {
+                errors.required(path.clone(), "");
+            }
+            if !keys.insert(name) {
+                errors.duplicate(path.clone(), key);
+            }
+            errors.name(path.clone(), name, Rule::QualifiedName);
+        }
+    }
+}
+
+/// `pkg/apis/core/validation/events.go`. The fields have the names of the core
+/// group in what it says, but for one.
+fn event(errors: &mut Errors, object: &Value, kind: &Kind) {
+    let is_new = kind.group == super::events::GROUP;
+    let object = &super::events::to_stored(object.clone(), kind);
+    let namespace = text(object, &["metadata", "namespace"]);
+    let about = text(object, &["involvedObject", "namespace"]);
+    let controller_field = if is_new {
+        "reportingController"
+    } else {
+        "reportingComponent"
+    };
+    let has = |field: &str| object.get(field).is_some_and(|value| !value.is_null());
+    let other = |errors: &mut Errors| {
+        let why = "does not match event.namespace";
+        errors.invalid("involvedObject.namespace", &about.into(), why);
+    };
+    if has("eventTime") {
+        if about.is_empty() && !matches!(namespace, "default" | "kube-system") {
+            other(errors);
+        }
+        let controller = text(object, &["reportingComponent"]);
+        if controller.is_empty() {
+            errors.required(controller_field, "");
+        }
+        errors.name(controller_field, controller, Rule::QualifiedName);
+        for (field, most) in [
+            ("reportingInstance", 128),
+            ("action", 128),
+            ("reason", 128),
+            ("message", 1024),
+        ] {
+            let value = text(object, &[field]);
+            if value.is_empty() && field != "message" {
+                errors.required(field, "");
+            }
+            if value.len() > most {
+                let why = format!("can have at most {most} characters");
+                errors.invalid(field, &"".into(), &why);
+            }
+        }
+    } else if about.is_empty() && !matches!(namespace, "" | "default")
+        || !about.is_empty() && about != namespace
+    {
+        other(errors);
+    }
+}
+
+/// What a new event of the newer group has to have beside that.
+fn new_event(errors: &mut Errors, object: &Value) {
+    let has = |field: &str| object.get(field).is_some_and(|value| !value.is_null());
+    series(errors, object);
+    if !has("eventTime") {
+        errors.required("eventTime", "");
+    }
+    let kind = text(object, &["type"]);
+    if !matches!(kind, "Normal" | "Warning") {
+        errors.invalid("type", &"".into(), &format!("has invalid value: {kind}"));
+    }
+    let source = ["component", "host"]
+        .iter()
+        .any(|field| !text(object, &["source", field]).is_empty());
+    let count = object.get("count").is_some_and(|count| *count != 0);
+    for (is_set, field) in [
+        (has("firstTimestamp"), "firstTimestamp"),
+        (has("lastTimestamp"), "lastTimestamp"),
+        (count, "count"),
+        (source, "source"),
+    ] {
+        if is_set {
+            errors.invalid(field, &"".into(), "needs to be unset");
+        }
+    }
+}
+
+fn series(errors: &mut Errors, event: &Value) {
+    let Some(series) = event.get("series").filter(|series| !series.is_null()) else {
+        return;
+    };
+    if series["count"].as_i64().unwrap_or_default() < 2 {
+        errors.invalid("series.count", &"".into(), "should be at least 2");
+    }
+    if series["lastObservedTime"].is_null() {
+        errors.required("series.lastObservedTime", "");
+    }
+}
+
+/// Of an event of the newer group only the series and the metadata change.
+fn event_update(errors: &mut Errors, old: &Value, new: &Value, kind: &Kind) {
+    let core = |event: &Value| super::events::to_stored(event.clone(), kind);
+    let (old, new) = (core(old), core(new));
+    if old.get("series") != new.get("series") {
+        series(errors, &new);
+    }
+    for (field, name) in [
+        ("involvedObject", "involvedObject"),
+        ("reason", "reason"),
+        ("message", "message"),
+        ("source", "source"),
+        ("firstTimestamp", "firstTimestamp"),
+        ("lastTimestamp", "lastTimestamp"),
+        ("count", "count"),
+        ("type", "type"),
+        ("eventTime", "eventTime"),
+        ("action", "action"),
+        ("related", "related"),
+        ("reportingComponent", "reportingController"),
+        ("reportingInstance", "reportingInstance"),
+    ] {
+        if old.get(field) != new.get(field) {
+            let value = new.get(field).unwrap_or(&Value::Null);
+            errors.invalid(name, value, "field is immutable");
+        }
+    }
+}
+
+/// Checks an object that is not there yet, beside [`validate`].
+pub fn validate_new(object: &Value, kind: &Kind) -> Errors {
+    let mut errors = validate(object, kind);
+    if kind.group == super::events::GROUP {
+        new_event(&mut errors, &super::events::to_stored(object.clone(), kind));
+    }
+    errors
+}
+
 fn metadata(errors: &mut Errors, object: &Value, kind: &Kind) {
     let rule = match kind.kind {
         "Namespace" | "StatefulSet" => Rule::Label,
@@ -546,7 +1034,7 @@ fn metadata(errors: &mut Errors, object: &Value, kind: &Kind) {
     let name = text(object, &["metadata", "name"]);
     if name.is_empty() {
         errors.required("metadata.name", "name or generateName is required");
-    } else if kind.kind != "Event" {
+    } else if kind.kind != "Event" || kind.group == super::events::GROUP {
         errors.name("metadata.name", name, rule);
     }
     if kind.kind == "CronJob" && name.len() > 52 {
@@ -661,6 +1149,8 @@ fn is_blank(value: Option<&Value>) -> bool {
     }
 }
 
+const WRONG_SHARE: &str = "a valid percent string must be a numeric string followed by an ending \
+     '%' (e.g. '1%',  or '93%', regex used for validation is '[0-9]+%')";
 const PROTOCOLS: &[&str] = &["SCTP", "TCP", "UDP"];
 
 /// The fields of a pod, or of the template of one, at `path`.
@@ -1212,10 +1702,8 @@ fn workload(errors: &mut Errors, spec: &Value, kind: &Kind) {
         if let Some(Value::String(share)) = at(strategy, &["rollingUpdate", name]) {
             let digits = share.strip_suffix('%').unwrap_or_default();
             if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
-                let why = "a valid percent string must be a numeric string followed by an ending \
-                     '%' (e.g. '1%',  or '93%', regex used for validation is '[0-9]+%')";
                 let field = format!("spec.{field}.rollingUpdate.{name}");
-                errors.invalid(field, &share.as_str().into(), why);
+                errors.invalid(field, &share.as_str().into(), WRONG_SHARE);
             }
         }
     }

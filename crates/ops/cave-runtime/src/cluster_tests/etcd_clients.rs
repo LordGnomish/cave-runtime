@@ -26,6 +26,8 @@ async fn client(cluster: &Running, identity: &str) -> Client {
         let connector = TlsConnector::from(config.clone());
         async move {
             let stream = TcpStream::connect(address).await?;
+            // As every connection of a client in Go.
+            stream.set_nodelay(true)?;
             let stream = connector.connect(address.ip().into(), stream).await?;
             let (_, connection) = stream.get_ref();
             assert_eq!(connection.alpn_protocol(), Some(&b"h2"[..]));
@@ -67,6 +69,23 @@ async fn a_client_of_etcd_is_at_home_at_the_port_of_etcd() {
     let kv = change.events()[0].kv().unwrap();
     let revision = created.header().unwrap().revision();
     assert_eq!((kv.value(), kv.mod_revision()), (&value[..], revision));
+}
+
+/// An answer in several packets does not wait until the client has said that it
+/// has the first one, which takes a client 40 ms.
+#[tokio::test]
+async fn an_answer_does_not_wait_for_the_client() {
+    let cluster = Running::new().await;
+    let mut etcd = client(&cluster, &cluster.certificate_of("admin")).await;
+    etcd.put("a", vec![b'x'; 2000], None).await.unwrap();
+    let mut times = Vec::new();
+    for _ in 0..41 {
+        let asked = std::time::Instant::now();
+        assert_eq!(etcd.get("a", None).await.unwrap().kvs().len(), 1);
+        times.push(asked.elapsed());
+    }
+    times.sort();
+    assert!(times[20] < Duration::from_millis(35), "{times:?}");
 }
 
 /// What stands in front of the port stands in front of this too.
@@ -168,10 +187,16 @@ async fn the_number_of_streams_is_that_of_etcd_at_its_port_alone() {
 /// A computer that has lost its power does not say goodbye.
 #[tokio::test]
 async fn a_client_that_does_not_answer_any_more_is_let_go() {
-    const PING: u8 = 6;
     let cluster = Running::new().await;
-    let mut silent = connection(&cluster, cluster.ports.etcd).await;
-    let mut answers = connection(&cluster, cluster.ports.etcd).await;
+    let ports = [cluster.ports.etcd, cluster.ports.apiserver];
+    let [etcd, apiserver] = ports.map(|port| asks_who_is_there(&cluster, port));
+    tokio::join!(etcd, apiserver);
+}
+
+async fn asks_who_is_there(cluster: &Running, port: std::net::SocketAddr) {
+    const PING: u8 = 6;
+    let mut silent = connection(cluster, port).await;
+    let mut answers = connection(cluster, port).await;
     let end_of_the_silent = async { while frame(&mut silent).await.is_ok() {} };
     let pings = async {
         let mut pings = 0;
