@@ -347,13 +347,13 @@ impl ApiserverClient {
 
 #[async_trait]
 impl RuntimeClient for ApiserverClient {
-    async fn list_kubelet_pods(&self, tenant: &TenantId) -> Result<Vec<KubeletPod>, RuntimeError> {
+    async fn list_kubelet_pods(&self, _: &TenantId) -> Result<Vec<KubeletPod>, RuntimeError> {
         let list: PodList = self.get_json("/api/v1/pods").await?;
         Ok(list
             .items
             .into_iter()
             .map(|p| KubeletPod {
-                tenant: pod_tenant_from_labels(&p, tenant),
+                tenant: p.metadata.tenant(),
                 node: p.spec.node_name.unwrap_or_default(),
                 pod_name: p.metadata.name.unwrap_or_default(),
                 status: pod_phase_to_status(p.status.as_ref().and_then(|s| s.phase.as_deref())),
@@ -367,10 +367,7 @@ impl RuntimeClient for ApiserverClient {
             .collect())
     }
 
-    async fn list_scheduler_nodes(
-        &self,
-        tenant: &TenantId,
-    ) -> Result<Vec<SchedulerNode>, RuntimeError> {
+    async fn list_scheduler_nodes(&self, _: &TenantId) -> Result<Vec<SchedulerNode>, RuntimeError> {
         let list: NodeList = self.get_json("/api/v1/nodes").await?;
         Ok(list
             .items
@@ -399,7 +396,7 @@ impl RuntimeClient for ApiserverClient {
                     .map(|t| t.iter().map(|t| t.key.clone()).collect())
                     .unwrap_or_default();
                 SchedulerNode {
-                    tenant: tenant.clone(),
+                    tenant: n.metadata.tenant(),
                     name: n.metadata.name.unwrap_or_default(),
                     ready,
                     allocatable_cpu_milli,
@@ -410,13 +407,11 @@ impl RuntimeClient for ApiserverClient {
             .collect())
     }
 
-    async fn list_net_endpoints(
-        &self,
-        tenant: &TenantId,
-    ) -> Result<Vec<NetEndpoint>, RuntimeError> {
+    async fn list_net_endpoints(&self, _: &TenantId) -> Result<Vec<NetEndpoint>, RuntimeError> {
         let list: EndpointsList = self.get_json("/api/v1/endpoints").await?;
         let mut out = Vec::new();
         for e in list.items {
+            let tenant = e.metadata.tenant();
             let namespace = e.metadata.namespace.unwrap_or_default();
             for subset in e.subsets.unwrap_or_default() {
                 let ready_addrs = subset.addresses.unwrap_or_default();
@@ -445,7 +440,7 @@ impl RuntimeClient for ApiserverClient {
 
     async fn list_keda_scaled_objects(
         &self,
-        tenant: &TenantId,
+        _: &TenantId,
     ) -> Result<Vec<KedaScaledObject>, RuntimeError> {
         let list: ScaledObjectList = self
             .get_json("/apis/keda.sh/v1alpha1/scaledobjects")
@@ -467,7 +462,7 @@ impl RuntimeClient for ApiserverClient {
                     .and_then(|a| a.get("autoscaling.keda.sh/paused-replicas"))
                     .is_some();
                 KedaScaledObject {
-                    tenant: tenant.clone(),
+                    tenant: so.metadata.tenant(),
                     name: so.metadata.name.unwrap_or_default(),
                     target_ref: so
                         .spec
@@ -509,15 +504,6 @@ fn pod_phase_to_status(phase: Option<&str>) -> &'static str {
         Some("Pending") | None => "Pending",
         Some(_) => "Unknown",
     }
-}
-
-fn pod_tenant_from_labels(pod: &Pod, fallback: &TenantId) -> TenantId {
-    pod.metadata
-        .labels
-        .as_ref()
-        .and_then(|l| l.get("cave.io/tenant"))
-        .and_then(|t| TenantId::new(t).ok())
-        .unwrap_or_else(|| fallback.clone())
 }
 
 /// Quick-and-dirty cpu parser — handles "500m" / "1" / "2.5". Anything
@@ -641,6 +627,17 @@ struct ObjectMeta {
     labels: Option<std::collections::HashMap<String, String>>,
     #[serde(default)]
     annotations: Option<std::collections::HashMap<String, String>>,
+}
+
+impl ObjectMeta {
+    /// The tenant that the label `cave.io/tenant` names. An object without one
+    /// belongs to the platform.
+    fn tenant(&self) -> TenantId {
+        let label = self.labels.as_ref().and_then(|l| l.get("cave.io/tenant"));
+        label
+            .and_then(|tenant| TenantId::new(tenant).ok())
+            .unwrap_or_else(TenantId::system)
+    }
 }
 #[derive(Debug, Deserialize, Default)]
 struct PodSpec {
@@ -928,7 +925,9 @@ mod tests {
         ] {
             for path in [
                 "/admin/k8s-dashboard/pods",
+                // It asks for the nodes that the next page shows.
                 "/admin/k8s-dashboard/scheduler/queue",
+                "/admin/k8s-dashboard/nodes",
                 "/admin/keda",
             ] {
                 let who: JwtClaims = serde_json::from_value(serde_json::json!({
@@ -942,7 +941,10 @@ mod tests {
                 assert_eq!(answer.status(), 200, "{role} {path}");
                 let html = axum::body::to_bytes(answer.into_body(), 1 << 24).await;
                 let html = String::from_utf8(html.unwrap().to_vec()).unwrap();
-                assert!(html.contains(own), "{role} {path}");
+                assert!(
+                    html.contains(own) || path.ends_with("queue"),
+                    "{role} {path}"
+                );
                 assert!(!html.contains(other), "{role} {path}");
             }
         }
@@ -1221,7 +1223,7 @@ mod tests {
         let _m = server.mock(|when, then| {
             when.method(GET).path("/api/v1/pods");
             then.status(200).body(
-                r#"{"items":[{"metadata":{"name":"acme-pod"},"spec":{"nodeName":"n1"},"status":{"phase":"Running"}}]}"#,
+                r#"{"items":[{"metadata":{"name":"acme-pod","labels":{"cave.io/tenant":"acme"}},"spec":{"nodeName":"n1"},"status":{"phase":"Running"}}]}"#,
             );
         });
         let state = AdminState::empty();

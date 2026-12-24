@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Pods, nodes, endpoints and scaled objects of a cluster belong to the tenant
+  that their label `cave.io/tenant` names, and to the platform without it. The
+  administrator of a tenant sees those of the tenant.
 - **The pages of a new server are empty.** Users, clusters, rules and figures that
   were examples from the source are gone from every server; only the tests of
   this crate have them (feature `examples`). A table without rows says what would
