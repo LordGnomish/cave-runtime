@@ -26,6 +26,9 @@ bash scripts/hermes-pump-bridge.sh status
 ```sh
 chmod +x scripts/hermes-pump-bridge.sh
 plutil -lint scripts/com.cave.hermes-orchestrator.plist
+# launchd does not read $HOME: the copy has the folder written out.
+sed "s|\$HOME|$HOME|g" scripts/com.cave.hermes-orchestrator.plist \
+  > ~/Library/LaunchAgents/com.cave.hermes-orchestrator.plist
 # Edit the host copy at ~/Library/LaunchAgents/... to remove
 # <key>Disabled</key><true/>, OR:
 /bin/launchctl enable    gui/$UID/com.cave.hermes-orchestrator

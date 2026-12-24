@@ -746,6 +746,28 @@ async fn without_a_tunnel_the_near_nodes_are_reached(node: &Node) {
     ask(&site.pods[0].ns, site.ip(1, Family::V4), 80).unwrap();
 }
 
+/// The tunnel is there and works, and once `ip` fails for it.
+async fn a_tunnel_that_works_is_not_given_up(node: &Node) {
+    let dir = crate::trouble::stand_in(
+        node,
+        "ip",
+        "[ \"$1\" = -batch ] || exec $real \"$@\"\n\
+         told=$(cat)\n\
+         case $told in *\"dev cave0x address\"*) [ ! -e $dir/fail ] || exit 1;; esac\n\
+         echo \"$told\" | exec $real \"$@\"",
+    );
+    let mut site = Site::new(node, "when needed");
+    site.all_reach_each_other(Family::V4);
+    let all: Vec<NodeInfo> = site.nodes.iter().map(Agent::info).collect();
+    std::fs::write(dir.join("fail"), "").unwrap();
+    let problems = site.nodes[0].know(&all);
+    assert_eq!(problems.len(), ranges(3).len(), "{problems:?}");
+    let _server = node::serve(&site.pods[2].ns, Family::V4, 80);
+    ask(&site.pods[0].ns, site.ip(2, Family::V4), 80).expect("the way of before");
+    std::fs::remove_file(dir.join("fail")).unwrap();
+    assert_eq!(site.nodes[0].know(&all), Vec::<String>::new());
+}
+
 /// The far node begins again with the range of a node that is gone.
 async fn a_node_gets_another_range(node: &Node) {
     let mut site = Site::new(node, "when needed");
@@ -952,6 +974,7 @@ node_tests! { once:
     the_way_to_other_nodes_survives_a_restart_and_a_repair,
     a_node_that_cannot_be_used_is_named_and_the_others_work,
     without_a_tunnel_the_near_nodes_are_reached,
+    a_tunnel_that_works_is_not_given_up,
     a_node_gets_another_range,
     other_addresses_do_not_come_through_the_tunnel,
     nothing_is_left_of_the_way_to_other_nodes,

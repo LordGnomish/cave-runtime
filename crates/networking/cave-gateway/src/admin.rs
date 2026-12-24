@@ -7,9 +7,10 @@
 
 use crate::models::*;
 use crate::plugins::{NAMES, check_config, is_for_all_consumers};
+use crate::proxy::ProxyEngine;
 use crate::store::SharedStore;
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -20,6 +21,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 pub type AdminState = SharedStore;
@@ -186,25 +188,8 @@ async fn root_info() -> Json<Value> {
     }))
 }
 
-async fn node_status(State(store): State<AdminState>) -> Json<Value> {
-    Json(json!({
-        "server": {
-            "connections_accepted": 0u64,
-            "connections_active": 0u64,
-            "connections_handled": 0u64,
-            "connections_reading": 0u64,
-            "connections_waiting": 0u64,
-            "connections_writing": 0u64,
-            "total_requests": 0u64,
-        },
-        "database": {
-            "reachable": true,
-        },
-        "memory": {
-            "workers_lua_vms": [],
-        },
-        "configuration_hash": "unknown",
-    }))
+async fn node_status() -> axum::response::Response {
+    not_there("Connections and requests are not counted yet.")
 }
 
 // ── Services ──────────────────────────────────────────────────────────────────
@@ -660,6 +645,7 @@ async fn set_target_unhealthy() -> axum::response::Response {
 
 async fn get_upstream_health(
     State(store): State<AdminState>,
+    Extension(proxy): Extension<Arc<ProxyEngine>>,
     Path(id_or_name): Path<String>,
 ) -> impl IntoResponse {
     match store.get_upstream_by_id_or_name(&id_or_name) {
@@ -672,13 +658,12 @@ async fn get_upstream_health(
                         "id": t.id,
                         "target": t.target,
                         "weight": t.weight,
-                        "health": "HEALTHY",
+                        "health": proxy.health_of(up.id, t.id),
                         "data": {}
                     })
                 })
                 .collect();
-            Json(json!({"data": health_data, "node_id": Uuid::new_v4(), "now": Utc::now()}))
-                .into_response()
+            Json(json!({"data": health_data, "now": Utc::now()})).into_response()
         }
         None => not_found("upstream"),
     }

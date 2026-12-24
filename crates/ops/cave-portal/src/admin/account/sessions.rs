@@ -5,9 +5,9 @@
 //! per-session revoke. Visual port of
 //! `js/apps/account-ui/src/account-security/DeviceActivity.tsx`.
 
-use super::{AccountError, account_chrome::render_account_nav, require_account_user};
+use super::{AccountError, account_chrome::render_account_nav_for, require_account_user};
 use crate::admin::permission::{Permission, RequestCtx};
-use crate::admin::render::{escape, page_shell_full, table_html};
+use crate::admin::render::{escape, page_shell_of, table_html};
 use crate::admin::state::{AdminState, AuthSession, scope};
 
 /// List sessions belonging to the *signed-in caller*. We filter the
@@ -40,20 +40,50 @@ pub fn list_my_sessions(
     Ok(rows)
 }
 
+/// The page with the sessions that are in the state of the portal.
 pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AccountError> {
     let rows = list_my_sessions(state, ctx)?;
-    let table_rows: Vec<Vec<String>> = rows
+    let row = |r: &AuthSession| Row {
+        id: r.session_id.clone(),
+        kind: r.realm.clone(),
+        from: String::new(),
+        began: String::new(),
+        ends: r.expires_unix.to_string(),
+        here: false,
+    };
+    Ok(page(ctx, &rows.iter().map(row).collect::<Vec<_>>()))
+}
+
+/// A session on the page.
+#[derive(Debug, Clone)]
+pub struct Row {
+    pub id: String,
+    /// What it is for: the portal, or the registry.
+    pub kind: String,
+    /// The address it was begun from.
+    pub from: String,
+    pub began: String,
+    pub ends: String,
+    /// Whether it is the one that asks for the page.
+    pub here: bool,
+}
+
+/// The page for whoever is signed in.
+pub fn page(ctx: &RequestCtx, sessions: &[Row]) -> String {
+    let table_rows: Vec<Vec<String>> = sessions
         .iter()
-        .map(|r| {
+        .map(|row| {
+            let here = if row.here { " (this one)" } else { "" };
             vec![
-                escape(&r.session_id),
-                escape(&r.realm),
-                r.expires_unix.to_string(),
+                format!("{}{here}", escape(&row.kind)),
+                escape(&row.from),
+                escape(&row.began),
+                escape(&row.ends),
                 format!(
                     r#"<form method="post" action="/account/sessions/{id}/revoke" class="inline">
   <button type="submit" class="text-red-700 underline">Sign out</button>
 </form>"#,
-                    id = escape(&r.session_id)
+                    id = escape(&row.id)
                 ),
             ]
         })
@@ -72,15 +102,20 @@ pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AccountErr
   </form>
   {tbl}
 </section>"#,
-        nav = render_account_nav("/account/sessions"),
-        tbl = table_html(&["session", "realm", "expires", "action"], &table_rows),
+        nav = render_account_nav_for(ctx.persona, "/account/sessions"),
+        tbl = table_html(
+            &["signed in at", "from", "since", "until", "action"],
+            &table_rows
+        ),
     );
-    Ok(page_shell_full(
-        ctx,
-        "/account/sessions",
-        &format!("account/sessions · {}", escape(ctx.tenant.as_str())),
-        &body,
-    ))
+    page_shell_of(ctx, "/account/sessions", "Sessions", &body)
+}
+
+/// What either page says to a token that is of no person.
+pub fn page_for_a_program(ctx: &RequestCtx, path: &str) -> String {
+    let body = "<p>This is the token of a program, or of the developer mode. It has neither a \
+                password nor a session that could be ended, and is good until it ends.</p>";
+    page_shell_of(ctx, path, "Account", body)
 }
 
 #[cfg(test)]

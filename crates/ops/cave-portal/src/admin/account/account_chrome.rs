@@ -8,6 +8,7 @@
 //! Applications, Sessions, Resources) plus a top-right sign-out
 //! affordance.
 
+use crate::admin::permission::Persona;
 use crate::admin::render::escape;
 
 /// One entry in the account-console nav strip.
@@ -47,12 +48,25 @@ pub fn account_nav_items() -> Vec<AccountNavItem> {
 
 /// Render the nav strip. `current_path` highlights the active tab.
 pub fn render_account_nav(current_path: &str) -> String {
-    let items = account_nav_items();
+    nav_of(&account_nav_items(), current_path)
+}
+
+/// The same with the pages that `persona` may open: whoever administers
+/// nothing has the password and the sessions.
+pub fn render_account_nav_for(persona: Persona, current_path: &str) -> String {
+    let mut items = account_nav_items();
+    if persona == Persona::Anonymous {
+        items.retain(|item| matches!(item.href, "/account/password" | "/account/sessions"));
+    }
+    nav_of(&items, current_path)
+}
+
+fn nav_of(items: &[AccountNavItem], current_path: &str) -> String {
     let mut out = String::from(
         r#"<nav aria-label="Account console" class="border-b border-zinc-200 dark:border-zinc-700 mb-4">
   <ul class="flex flex-wrap gap-1 text-sm">"#,
     );
-    for it in &items {
+    for it in items {
         let active = it.href == current_path;
         let cls = if active {
             "px-3 py-2 border-b-2 border-blue-600 text-blue-700 font-medium"

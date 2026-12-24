@@ -7,7 +7,9 @@
   run left off via the on-disk `dispatched.jsonl` state.
 
   Install:
-    cp scripts/com.cave.auto-port-dispatcher.plist ~/Library/LaunchAgents/
+    # launchd does not read $HOME: the copy has the folder written out.
+    sed "s|\$HOME|$HOME|g" scripts/com.cave.auto-port-dispatcher.plist \
+      > ~/Library/LaunchAgents/com.cave.auto-port-dispatcher.plist
     launchctl load -w ~/Library/LaunchAgents/com.cave.auto-port-dispatcher.plist
 
   Uninstall:
@@ -69,9 +71,9 @@
          $HOME/.local/bin then /usr/local/bin. Make sure both
          the watchd binary AND the `claude` binary are reachable. -->
     <key>PATH</key>
-    <string>/Users/gnomish/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>HOME</key>
-    <string>/Users/gnomish</string>
+    <string>$HOME</string>
   </dict>
 
   <key>StartInterval</key>
@@ -81,10 +83,10 @@
   <true/>
 
   <key>StandardOutPath</key>
-  <string>/Users/gnomish/Library/Application Support/cave-runtime/watchd/dispatch.log</string>
+  <string>$HOME/Library/Application Support/cave-runtime/watchd/dispatch.log</string>
 
   <key>StandardErrorPath</key>
-  <string>/Users/gnomish/Library/Application Support/cave-runtime/watchd/dispatch.err</string>
+  <string>$HOME/Library/Application Support/cave-runtime/watchd/dispatch.err</string>
 
   <!-- ANTHROPIC_API_KEY block removed 2026-05-14: ClaudeCliTaskQueue
        uses the operator's local Claude Code session (no external key

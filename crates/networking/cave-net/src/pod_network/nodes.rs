@@ -273,6 +273,9 @@ impl Plan {
                 done => done,
             },
         };
+        // As long as the tunnel of before is there, its routes work, and they
+        // go with it.
+        let mut left_alone = Vec::new();
         if let Err(error) = &made {
             let (far, near) = std::mem::take(&mut self.ways)
                 .into_iter()
@@ -287,6 +290,7 @@ impl Plan {
                     "node {node}: there is no tunnel to its pod range {}: {error}",
                     way.range
                 ));
+                left_alone.push(way.range);
             }
         }
 
@@ -316,7 +320,7 @@ impl Plan {
             wanted.ends.extend(lines.end);
         }
         self.problems.append(&mut problems);
-        have.remove_all_but(&wanted, tools, bridge)
+        have.remove_all_but(&wanted, &left_alone, tools, bridge)
     }
 }
 
@@ -426,13 +430,20 @@ impl Existing {
         Ok(existing)
     }
 
-    fn remove_all_but(&self, wanted: &Self, tools: &Tools, bridge: &Bridge) -> Result<()> {
+    /// The routes to the ranges `left_alone` stay as they are.
+    fn remove_all_but(
+        &self,
+        wanted: &Self,
+        left_alone: &[IpNet],
+        tools: &Tools,
+        bridge: &Bridge,
+    ) -> Result<()> {
         let tunnel = tunnel_name(&bridge.name);
         // A range that has a new route has lost the old one by that.
         let ranges: BTreeMap<_, _> = wanted.routes.iter().map(|(net, ..)| (net, ())).collect();
         let mut script = String::new();
         for (net, _, _) in &self.routes {
-            if !ranges.contains_key(net) {
+            if !ranges.contains_key(net) && !left_alone.contains(net) {
                 script.push_str(&format!("route del {net} {}\n", our_routes(&bridge.name)));
             }
         }
@@ -464,7 +475,12 @@ impl Existing {
 /// Takes away every route and the tunnel.
 pub(crate) fn remove(tools: &Tools, bridge: &Bridge) -> Result<()> {
     let device = tunnel_name(&bridge.name);
-    Existing::read(tools, bridge, None)?.remove_all_but(&Existing::default(), tools, bridge)?;
+    Existing::read(tools, bridge, None)?.remove_all_but(
+        &Existing::default(),
+        &[],
+        tools,
+        bridge,
+    )?;
     delete_tunnel(tools, &device)
 }
 

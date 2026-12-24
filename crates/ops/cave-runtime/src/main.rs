@@ -12,6 +12,7 @@ use axum::{
     routing::get,
 };
 use cave_auth::local_token::{self, LocalToken};
+use cave_auth::people::{self, People, PeopleError};
 use cave_auth::signing_key::{self, SigningKey};
 use cave_core::config::ServerConfig;
 use cave_core::temporary_folder::{self, TemporaryFolder};
@@ -38,12 +39,17 @@ mod cluster_tests;
 mod cluster_tls;
 mod etcd_files;
 mod front_door;
+mod metrics;
 mod portal;
 mod raft_apply;
 mod raft_command;
 mod raft_core;
 mod raft_driver;
 mod raft_transport;
+mod served;
+#[cfg(test)]
+mod served_tests;
+mod sign_in;
 mod stop;
 
 static PORTAL_HTML: &str = include_str!("portal_index.html");
@@ -110,6 +116,8 @@ enum Command {
 async fn main() -> anyhow::Result<()> {
     // First of all: this program is also the monitor of every container.
     cave_cri::monitor::run_if_requested();
+    // Before the first connection.
+    cave_core::tls::install();
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -133,7 +141,7 @@ async fn main() -> anyhow::Result<()> {
 
     let data_dir = cave_core::data_dir::find(cli.data_dir.as_deref());
     let (mut signing_key, origin) = signing_key::load(data_dir.as_deref())?;
-    let dev_mode = portal::auth::dev_mode_enabled();
+    let dev_mode = portal::auth::dev_mode()?;
     if dev_mode {
         // Everybody who asks gets a token then. It ends with this mode.
         signing_key = signing_key.for_dev_mode();
@@ -141,11 +149,17 @@ async fn main() -> anyhow::Result<()> {
     info!(from = %origin, dev_mode, "signing key");
     signing_key::install(signing_key.clone());
 
-    let settings = front_door::Settings::from_environment(signing_key.clone())?;
+    // Developer mode has two users of its own.
+    let people = match data_dir.as_deref().filter(|_| !dev_mode) {
+        Some(folder) => people_in(folder).await?,
+        None => None,
+    };
+    let settings = front_door::Settings::from_environment(signing_key.clone(), people)?;
     // Before the modules, because they need room there too.
     let files = temporary_files(&std::env::temp_dir())?;
     let data_folder = cli.data_dir.as_deref();
-    let app = modules(&signing_key, data_folder, files.path(), settings).await?;
+    let metrics = metrics::Parts::new();
+    let app = modules(data_folder, files.path(), settings, &metrics).await?;
     serve(cli, app, signing_key, data_dir, dev_mode, files).await
 }
 
@@ -161,12 +175,33 @@ fn temporary_files(parent: &std::path::Path) -> anyhow::Result<TemporaryFolder> 
         .with_context(|| format!("no folder for temporary files in {place} (TMPDIR names another)"))
 }
 
+/// The people who can sign in. The server does the rest of its work without them
+/// if the folder takes no file for them, or if there is one that it cannot
+/// trust or read: a volume can set the permissions of the files anew at every
+/// start. It makes nobody in their place.
+async fn people_in(folder: &std::path::Path) -> anyhow::Result<Option<People>> {
+    match People::open(folder).await {
+        Ok((people, made)) => {
+            if let Some(file) = made {
+                let file = file.display();
+                info!(%file, name = people::FIRST, "the first administrator, with the password in this file");
+            }
+            Ok(Some(people))
+        }
+        Err(error @ PeopleError::Kept(_)) => {
+            tracing::error!(%error, "nobody can sign in with a password until the next start");
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Every module the server has, behind the front door.
 async fn modules(
-    signing_key: &SigningKey,
     data_dir: Option<&std::path::Path>,
     temporary_files: &std::path::Path,
     front_door: front_door::Settings,
+    metrics: &metrics::Parts,
 ) -> anyhow::Result<Router> {
     // Phase 1 states
     let net_state = cave_net::new_state();
@@ -306,6 +341,8 @@ async fn modules(
         );
     }
 
+    *portal_state.served.write().await = served::states();
+
     let app = Router::new()
         // Portal UI
         .route("/", get(portal))
@@ -325,7 +362,7 @@ async fn modules(
         // can fetch the live blob without going through the compliance
         // dashboard's HTML view.
         .route("/api/parity", get(api_parity))
-        // cave-cache is a standalone RESP server — surface a small admin health here.
+        // cave-cache is a program of its own; this says that it does not run here.
         .route("/api/cache/health", get(api_cache_health))
         // controller-manager + cloud-controller-manager admin (in-tree library crates,
         // surfaced as inline endpoints — no separate axum router needed).
@@ -447,10 +484,6 @@ async fn modules(
         .merge(cave_gitops_config::router(gitops_state))
         .merge(cave_compliance::router(compliance_state))
         .merge(cave_cost_alloc::router(cost_alloc_state))
-        // SCIM 2.0 provisioning
-        .merge(cave_auth::okta::scim_router(std::sync::Arc::new(
-            cave_auth::TokenStore::new(signing_key.as_str().as_bytes()),
-        )))
         // New crates (this session)
         .merge(cave_oncall::router(oncall_state))
         .merge(cave_container_scan::router(container_scan_state))
@@ -471,16 +504,29 @@ async fn modules(
         ))
         // Portal-facing handlers: persona auth, upstream tracker, ADR browser, attribution
         .merge(portal::router())
+        // The people of the server
+        .merge(sign_in::router(front_door.sign_in())?)
+        .merge(metrics.page.router())
         // Custom 404 for unmatched routes — styled HTML page for browser
         // navigation (e.g. a stale `/portal/<gone>` bookmark), JSON for
         // `/api/*` clients. Wrapped by `api_no_cache_layer` below so the
         // error page is never cached either.
         .fallback(not_found);
     // Who may use what is in `front_door/table.rs`.
-    let app = front_door::before(app, front_door)
+    // A token for whoever asks. It is in no release.
+    #[cfg(feature = "developer-mode")]
+    let app = app.merge(cave_auth::auth_routes::for_developers());
+    let app = front_door::before(app, front_door, &metrics.http)
         // Middleware
         .layer(axum::middleware::from_fn(api_no_cache_layer))
-        .layer(TraceLayer::new_for_http())
+        // The path without the rest of the address, which can have a name or
+        // a token in it.
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
+                let (method, path) = (request.method(), request.uri().path());
+                tracing::debug_span!("request", %method, path, version = ?request.version())
+            }),
+        )
         .layer(CompressionLayer::new());
     Ok(app)
 }
@@ -643,8 +689,14 @@ fn for_others(dev_mode: bool) -> &'static str {
     }
 }
 
-async fn portal() -> impl IntoResponse {
-    Html(PORTAL_HTML)
+/// The front page, or the way to the sign-in: ADR-PORTAL-AUTH-001, section 2.
+async fn portal(
+    claims: Option<axum::Extension<cave_auth::jwt_middleware::JwtClaims>>,
+) -> axum::response::Response {
+    match claims {
+        Some(_) => Html(PORTAL_HTML).into_response(),
+        None => sign_in::portal::found(sign_in::portal::LOGIN),
+    }
 }
 
 /// Styled fallback page for unmatched non-API routes (custom 404).
@@ -683,35 +735,7 @@ async fn livez() -> &'static str {
 }
 
 async fn api_modules() -> axum::Json<serde_json::Value> {
-    let phase1 = [
-        "secrets",
-        "lint",
-        "docs",
-        "status",
-        "changelog",
-        "certs",
-        "portal",
-    ];
-    let modules = cave_upstream::TRACKED_PROJECTS
-        .iter()
-        .map(|p| {
-            let live = phase1.contains(&p.cave_module.trim_start_matches("cave-"));
-            serde_json::json!({
-                "id": p.cave_module.trim_start_matches("cave-"),
-                "crate": p.cave_module,
-                "upstream": p.name,
-                "github": p.github_repo,
-                "status": if live { "healthy" } else { "pending" },
-                "track_features": p.track_features,
-                "check_frequency": p.check_frequency,
-            })
-        })
-        .collect::<Vec<_>>();
-
-    axum::Json(serde_json::json!({
-        "total": modules.len(),
-        "modules": modules,
-    }))
+    axum::Json(served::list())
 }
 
 async fn api_controller_manager_health() -> axum::Json<serde_json::Value> {
@@ -832,40 +856,29 @@ async fn api_parity() -> axum::response::Response {
         .into_response()
 }
 
+/// The cache is a program of its own that speaks RESP. Nothing here starts it.
 async fn api_cache_health() -> axum::Json<serde_json::Value> {
-    // cave-cache runs out-of-process as a RESP3 server.
-    // This admin endpoint reports its in-tree presence and default port.
-    let cfg = cave_cache::Config::default();
     axum::Json(serde_json::json!({
-        "status": "healthy",
+        "status": "not running",
         "module": "cave-cache",
         "protocol": "RESP3 / RESP2",
-        "bind": cfg.bind,
-        "default_port": cfg.port,
-        "default_databases": cfg.databases,
     }))
 }
 
 async fn api_health() -> axum::Json<serde_json::Value> {
+    let mut modules = served::states();
+    let controllers = serde_json::json!({
+        "controller-manager":      { "status": "healthy", "endpoint": "/api/portal/controller-manager/health" },
+        "cloud-controller-manager":{ "status": "healthy", "endpoint": "/api/portal/cloud-controller-manager/health" },
+        "cache":   { "status": "not running", "endpoint": "/api/cache/health" },
+    });
+    modules.extend(controllers.as_object().cloned().unwrap_or_default());
     axum::Json(serde_json::json!({
         "runtime": {
             "status": "healthy",
             "version": env!("CARGO_PKG_VERSION"),
         },
-        "modules": {
-            "secrets": { "status": "healthy", "endpoint": "/api/secrets/health" },
-            "lint":    { "status": "healthy", "endpoint": "/api/lint/health" },
-            "docs":    { "status": "healthy", "endpoint": "/api/docs/health" },
-            "status":  { "status": "healthy", "endpoint": "/api/status/health" },
-            "changelog":{ "status": "healthy", "endpoint": "/api/changelog/health" },
-            "certs":   { "status": "healthy", "endpoint": "/api/certs/health" },
-            "portal":  { "status": "healthy", "endpoint": "/api/portal/health" },
-            "controller-manager":      { "status": "healthy", "endpoint": "/api/portal/controller-manager/health" },
-            "cloud-controller-manager":{ "status": "healthy", "endpoint": "/api/portal/cloud-controller-manager/health" },
-            "pg":      { "status": "healthy", "endpoint": "/api/pg/health" },
-            "docdb":   { "status": "healthy", "endpoint": "/api/docdb/health" },
-            "cache":   { "status": "healthy", "endpoint": "/api/cache/health" },
-        },
+        "modules": modules,
         "upstream_tracked": cave_upstream::TRACKED_PROJECTS.len(),
     }))
 }

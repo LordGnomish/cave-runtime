@@ -37,11 +37,16 @@ tokio.workspace = true
 uuid.workspace = true
 
 # Where the server listens unless it is told otherwise.
-cave-core = { path = "../../core/cave-core" }
+cave-core = { path = "../../core/cave-core", features = ["tls"] }
 
 # In-process dispatchers (eksik-sweep 2026-05-24):
 cave-bench = { path = "../../security/cave-bench" }
 cave-falco = { path = "../../security/cave-falco" }
+
+# To type a password that the terminal does not show. Already in the lock file
+# through cave-core.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.29", features = ["term"] }
 
 [dev-dependencies]
 proptest = "1"

@@ -15,6 +15,7 @@ async fn what_the_cluster_api_does_not_carry_out() {
         POST /api/cluster/clusters
         DELETE /api/cluster/clusters/shop
         POST /api/cluster/clusters/shop/upgrade
+        GET /api/cluster/clusters/shop/health
         POST /api/cluster/clusters/shop/nodepools
         DELETE /api/cluster/clusters/shop/nodepools/one
         POST /api/cluster/clusters/shop/nodepools/one/scale

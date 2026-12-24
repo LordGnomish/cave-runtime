@@ -63,6 +63,7 @@ page() {
   on_the_page "$line"
   line=${line//.\/target\/release\/cavectl/\"\$CAVECTL\"}
   line=${line//127.0.0.1:8080/127.0.0.1:$PORT}
+  line=${line//127.0.0.1-8080/127.0.0.1-$PORT}
   output=$("${CLEAN[@]}" CAVE_SERVER="http://127.0.0.1:$PORT" bash -c "$line" 2>&1) || code=$?
   [ "$code" -eq 0 ] || fail "it ended with $code: $output"
   for text in "$@"; do
@@ -95,7 +96,7 @@ page './target/release/cavectl --help' 'Usage: cavectl'
 page './target/release/cavectl etcd put /hello world'
 page './target/release/cavectl etcd get /hello' '/hello' 'world'
 # The page says that there is no module in it yet.
-page "curl -s --noproxy '*' http://127.0.0.1:8080/api/portal/parity | jq" '"modules"' '"total": 0'
+page 'echo "Authorization: Bearer $(cat ~/.cave/local-admin-127.0.0.1-8080.token)" | curl -s --noproxy '"'*'"' -H @- http://127.0.0.1:8080/api/portal/parity | jq' '"modules"' '"total": 0'
 # With the file that the page names, for another program than cavectl.
 TOKEN=local-admin-127.0.0.1-8080.token
 grep -qF "cat ~/.cave/$TOKEN" "$PAGE" || fail "docs/quickstart.md does not name $TOKEN"

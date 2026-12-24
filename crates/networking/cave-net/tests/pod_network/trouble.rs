@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 /// Puts a script in front of a program that the network runs. In the script
 /// `$real` is the program itself, and `$dir` a folder for its use.
-fn stand_in(node: &Node, program: &str, script: &str) -> PathBuf {
+pub(crate) fn stand_in(node: &Node, program: &str, script: &str) -> PathBuf {
     let dir = node.data_dir().join("front");
     std::fs::create_dir_all(&dir).unwrap();
     let path = std::env::var("PATH").unwrap();
