@@ -274,6 +274,11 @@ reason   = "Cookie / CSRF secret rotation — gap"
 [[missings]]
 upstream = "src/server/middleware/quota.go (Harbor)"
 reason   = "Per-request quota enforcement middleware — gap"
+
+[[missings]]
+upstream = "RepositoryViewSet.modify (Pulp)"
+reason   = "Repositories are not kept yet; the route answers 501"
+
 [module]
 name        = "cave-artifacts"
 description = "Consolidated artifact platform — Harbor + Pulp + Nexus parity"
@@ -392,16 +397,11 @@ local    = "src/pulp/reclaim.rs"
 [[functions]]
 upstream_name = "RepositoryViewSet.create"
 local_name    = "create_repository"
-file          = "src/pulp/routes.rs"
+file          = "src/pulp/repository.rs"
 
 [[functions]]
 upstream_name = "RepositoryViewSet.list"
 local_name    = "list_repositories"
-file          = "src/pulp/routes.rs"
-
-[[functions]]
-upstream_name = "RepositoryViewSet.modify"
-local_name    = "modify_repository"
 file          = "src/pulp/routes.rs"
 
 [[functions]]

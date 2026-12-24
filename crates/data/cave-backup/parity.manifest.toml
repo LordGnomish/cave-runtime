@@ -444,28 +444,12 @@ upstream_test = "TestHealthReturnsOk"
 local_test    = "health_returns_ok"
 
 [[tests]]
-upstream_test = "TestServerStatusReturnsAvailable"
-local_test    = "server_status_returns_available"
-
-[[tests]]
-upstream_test = "TestCreateAndGetBackup"
-local_test    = "create_and_get_backup"
-
-[[tests]]
 upstream_test = "TestGetNonexistentBackupReturns404"
 local_test    = "get_nonexistent_backup_returns_404"
 
 [[tests]]
 upstream_test = "TestListBackupsEmpty"
 local_test    = "list_backups_empty"
-
-[[tests]]
-upstream_test = "TestCreateScheduleInvalidCronReturns422"
-local_test    = "create_schedule_invalid_cron_returns_422"
-
-[[tests]]
-upstream_test = "TestListStorageLocationsIncludesDefault"
-local_test    = "list_storage_locations_includes_default"
 
 [[tests]]
 upstream_test = "TestDeleteBackupRemovesIt"

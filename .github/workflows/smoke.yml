@@ -5,7 +5,7 @@ name: Smoke
 #   2. scripts/raft_3node_smoke.sh   — three nodes, and one of them goes away.
 #
 # It builds with the current stable Rust, as the page does. The jobs in ci.yml
-# that are pinned to 1.85 say something else: what our own code may use.
+# with 1.95 say that the oldest supported Rust can build it too.
 
 on:
   push:
