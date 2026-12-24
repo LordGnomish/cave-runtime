@@ -58,7 +58,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Persistent state for CI runs — uploaded as artifact at the
           # end so consecutive runs converge. (For long-term continuity
-          # the LaunchAgent on btartan's machine is the source of truth;
+          # the LaunchAgent on the owner's computer is the source of truth;
           # CI is a redundancy net.)
           CAVE_UPSTREAM_STATE_PATH: ${{ runner.temp }}/upstream-state.json
           CAVE_QWEN_PUMP_QUEUE: ${{ runner.temp }}/pump-queue

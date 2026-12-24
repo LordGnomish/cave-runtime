@@ -8,6 +8,7 @@
     2. Edit the placeholders below:
        - $DATA_DIR    → your data dir (e.g. /Users/you/.cave)
        - $PORT        → portal port (e.g. 8080)
+       - $HOME        → your home folder, launchd does not read it
     3. mkdir -p ~/Library/Logs
     4. launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.cave.runtime.plist
 

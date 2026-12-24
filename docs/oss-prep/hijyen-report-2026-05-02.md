@@ -47,7 +47,7 @@ docs/local-llm/README.md:1
 
 ## 5. Email leakage
 
-Files containing `btartan@gmail.com`: **2**
+Files containing the owner's address: **2**
 
 All hits:
 ```
@@ -67,24 +67,24 @@ admin@tenant1.cave
 alice@acme.com
 alice@mycompany.com
 bob@techcorp.com
-btartan@gmail.com
+<the owner's address>
 contributors@caveplatform.dev
 debian-glibc@lists.debian.org
 dev@cave.local
 hello@ex.com
 johanna@acme.com
 john@acme.com
-password@billing-db-portability-test.postgres.database.azure.com
+<password>@billing-db-portability-test.postgres.database.azure.com
 platform-security@caveplatform.dev
-pwd@postgres.db
-pwd@postgres.default
+<password>@postgres.db
+<password>@postgres.default
 reflex-engine@cave.dev
 s3cr3t@db.example.com
 shopper@db.local
 ssh-ed25519-cert-v01@openssh.com
 test@email.com
 test@test.com
-timo.teras@iki.fi
+<a maintainer>@iki.fi
 u@t.com
 user3@other.org
 user@test.com
@@ -130,7 +130,7 @@ Breakdown:
 - .DS_Store files: 1
 - Build artefacts tracked: 0
 - Files with `/Users/<user>`: 10
-- Files with `btartan@gmail.com`: 2
+- Files with the owner's address: 2
 - Compliance files missing: 4
 
 Per ADR-148, none of these block the orphan-launch strategy on the *history* side, but **all of them must be fixed in the working tree** during the Faz 1 hygiene sprint (2026-05-14 → 2026-05-19) before the launch commit is taken.
