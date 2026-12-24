@@ -155,6 +155,36 @@ fn real_git_ignore_attribute_is_detected() {
     assert!(!r.is_pass());
 }
 
+/// What a compiler does not see needs no test before it.
+#[test]
+fn a_change_of_comments_is_no_code() {
+    let dir = init_repo();
+    let file = "crates/cave-foo/src/parser.rs";
+    let old = "/// Reads [`x`].\npub fn parse() -> &'static str { \"a // b\" }\n";
+    commit_file(dir.path(), file, old, "feat: what was there");
+    let passes = |name: &str, body: &str| {
+        git(dir.path(), &["checkout", "-q", "-b", name, "main"]);
+        commit_file(dir.path(), file, body, "a change");
+        let inspector = ShellGitInspector::new(dir.path());
+        analyze_tdd_compliance(&inspector, "main", name, true)
+            .unwrap()
+            .is_pass()
+    };
+    assert!(passes(
+        "comments",
+        "// Reads `x`.\npub fn parse() -> &'static str {\n    \"a // b\" // here\n}\n"
+    ));
+    for (name, from, to) in [
+        ("string", "a // b", "a // c"),
+        ("spaces", "a // b", "a  // b"),
+        ("name", "parse", "read"),
+        ("joined", "pub fn", "pubfn"),
+        ("taken-out", "pub fn", "// pub fn"),
+    ] {
+        assert!(!passes(name, &old.replace(from, to)), "{name}");
+    }
+}
+
 /// The list of a pull request asks for no new `#[ignore]`.
 #[test]
 fn an_ignored_test_that_was_there_is_not_new() {
