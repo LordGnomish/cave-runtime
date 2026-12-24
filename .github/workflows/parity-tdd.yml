@@ -14,6 +14,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  CAVE_JWT_SECRET: ci-test-secret
 
 jobs:
   tdd-gate:
@@ -40,18 +41,45 @@ jobs:
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "base resolved to $BASE"
 
+      - name: Install protoc
+        # etcd-client's build script (pulled in by cave-dns) compiles .proto
+        # files and needs the protobuf compiler on PATH, and since 0.21 the
+        # types that come with it.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+
+      - name: Tests of the crates that the pull request changes
+        # The gate below says what came of them, and is red when one failed.
+        id: tests
+        continue-on-error: true
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+        run: |
+          # On its own: inside of the loop a failure would mean that nothing changed.
+          changed=$(git diff --name-only "$BASE...HEAD")
+          crates=()
+          for folder in $(grep -oE '^crates/[^/]+/[^/]+/' <<< "$changed" | sort -u); do
+            [ -f "$folder/Cargo.toml" ] || continue
+            crates+=(-p "$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$folder/Cargo.toml" | head -1)")
+          done
+          echo "${crates[*]:-no crate}"
+          [ ${#crates[@]} -eq 0 ] || cargo test --locked --no-fail-fast "${crates[@]}"
+
       - name: Run cave-tdd-check (soft mode)
         # `--soft` keeps parity_ratio_delta out of the verdict so the gate
         # is driven by stub_count + TDD compliance + tests_pass. The
         # parity-index job below contributes its own signal.
+        env:
+          TESTS_PASS: ${{ steps.tests.outcome == 'success' }}
         run: |
           ./target/debug/cave-tdd-check \
             --base "${{ steps.base.outputs.base }}" \
             --branch HEAD \
-            --tests-pass=true \
+            --tests-pass="$TESTS_PASS" \
+            --check-stubs \
             --json \
-            --soft > tdd-report.json
+            --soft > tdd-report.json || code=$?
           cat tdd-report.json
+          exit "${code:-0}"
 
       - name: Upload TDD report
         if: always()
@@ -80,13 +108,16 @@ jobs:
       - name: Build cave-tdd-check
         run: cargo build -p cave-upstream-watchd --bin cave-tdd-check
 
-      - name: Composite gate (with tests_pass=true)
+      - name: Composite gate
+        # The job ends before this step when a test above fails, and does not
+        # begin when the gate is red.
         run: |
           BASE="origin/${GITHUB_BASE_REF:-main}"
           ./target/debug/cave-tdd-check \
             --base "$BASE" \
             --branch HEAD \
             --tests-pass=true \
+            --check-stubs \
             --soft
 
   pre-commit-smoke:
