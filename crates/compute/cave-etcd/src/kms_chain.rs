@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! KMS provider chain — the multi-provider transformation pipeline that
-//! Kubernetes' EncryptionConfiguration v1/v2 and etcd v3.6's
-//! `--experimental-encryption-provider-config` accept.
+//! Kubernetes' EncryptionConfiguration accepts.
 //!
 //! A `ProviderChain` holds an ordered list of [`ChainProvider`] entries:
 //!
@@ -17,8 +16,8 @@
 //! datastore: introduce a new provider at position 0, walk the data
 //! lazily on next-write.
 //!
-//! Mirrors etcd v3.6.10 (`server/storage/datadir/encryption.go`) +
-//! Kubernetes EncryptionConfiguration v2 (KEP-3299 §6).
+//! Mirrors Kubernetes EncryptionConfiguration v2 (KEP-3299 §6). etcd itself does
+//! not encrypt what it stores.
 
 use crate::kms::{new_dek, no_random, InMemoryKmsProvider, KmsError, KmsProvider};
 use crate::seal;
@@ -116,7 +115,7 @@ pub enum ProviderKind {
     /// Plaintext passthrough — used to migrate existing data into an
     /// encrypted store without rewriting it.
     Identity,
-    /// The slot of the `aescbc` provider of etcd v3.6: a key from the
+    /// The slot of the `aescbc` provider of etcd: a key from the
     /// configuration. Values are sealed with AES-256-GCM here.
     AesCbc,
     /// KMSv2 envelope — wraps the upstream KmsProvider.

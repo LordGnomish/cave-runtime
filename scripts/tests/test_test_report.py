@@ -65,6 +65,20 @@ class Report(unittest.TestCase):
         self.assertIn("over_ipv6: this kernel has no IPv6", result.stdout)
         self.assertIn("impl pending: 1", result.stdout)
 
+    def test_only_what_is_named_may_be_left_out(self):
+        may = ("--may-be-left-out", "over_ipv6")
+        result = self.report(AS_USER, options=may)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("a_container_runs: it needs root\n", result.stdout)
+        result = self.report(AS_USER, options=(*may, "--may-be-left-out", "a_container_runs"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("2 left out", result.stdout)
+
+    def test_the_job_names_what_may_be_left_out(self):
+        workflow = (SCRIPT.parents[1] / ".github/workflows/tests.yml").read_text()
+        of_others = next(line for line in workflow.replace("\\\n", " ").splitlines() if "test_report.py" in line and "others.log" in line)
+        self.assertIn("--may-be-left-out", of_others)
+
     def test_a_failure_has_its_name_and_its_program(self):
         result = self.report(FAILED)
         self.assertEqual(result.returncode, 1)

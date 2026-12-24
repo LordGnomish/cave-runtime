@@ -896,7 +896,7 @@ pub fn default_registry() -> Vec<Upstream> {
 pub const CURATED_PINS: &[(&str, &str)] = &[
     ("kubernetes/kubernetes", "v1.36.0"),
     ("containerd/containerd", "v2.2.3"),
-    ("etcd-io/etcd", "v3.6.10"),
+    ("etcd-io/etcd", "v3.7.5"),
     ("clastix/kamaji", "v1.0.0"),
     ("kubevirt/kubevirt", "v1.8.2"),
     ("cilium/cilium", "v1.19.3"),

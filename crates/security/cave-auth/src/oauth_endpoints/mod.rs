@@ -607,10 +607,7 @@ impl OAuthEndpointsState {
         password: &str,
     ) -> Result<Option<KeycloakUser>, Response> {
         let user = self.users.sign_in(realm, username, password).await;
-        user.map_err(|error| {
-            tracing::warn!(%error, "a sign-in was not checked");
-            come_again()
-        })
+        user.map_err(|_| come_again())
     }
 }
 

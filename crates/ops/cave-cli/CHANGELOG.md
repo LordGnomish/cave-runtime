@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `cavectl get`, `describe`, `apply` and `delete` know leases, endpoint slices,
+  disruption budgets, controller revisions, replication controllers, CSI nodes
+  and the events of `events.k8s.io`.
 - `cavectl kubelet` has no `assign`, `start`, `stop` and `remove` any more. A
   kubelet takes its pods from the apiserver, and the server answers these calls
   with 501.

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+use super::login::{SignedIn, may_give};
 use crate::VaultState;
+use crate::api::middleware::lies_in;
 use crate::error::{VaultError, VaultResult};
 use crate::response::VaultResponse;
-use crate::token::CreateTokenParams;
+use crate::token::Origin;
 use axum::{
     Router,
     extract::{Json, Path, State},
@@ -78,15 +80,20 @@ pub struct ApproleStore {
     pub secret_id_by_id: HashMap<String, (String, String)>, // secret_id -> (role_name, accessor)
 }
 
+/// What a client writes. A name that is not here is refused: the role would be
+/// wider than the client thinks.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateRoleRequest {
     pub bind_secret_id: Option<bool>,
     pub secret_id_ttl: Option<String>,
     pub secret_id_num_uses: Option<i64>,
     pub token_ttl: Option<String>,
     pub token_max_ttl: Option<String>,
+    #[serde(alias = "policies")]
     pub token_policies: Option<Vec<String>>,
     pub token_bound_cidrs: Option<Vec<String>>,
+    #[serde(alias = "token_period")]
     pub period: Option<String>,
 }
 
@@ -98,13 +105,11 @@ pub async fn create_role(
 ) -> Result<VaultResponse, VaultError> {
     let _token = extract_token(&headers)?;
     let mut store = state.approle_store.write().await;
-    let role = store
-        .roles
-        .entry(role_name.clone())
-        .or_insert_with(|| ApproleRole {
-            role_name: role_name.clone(),
-            ..Default::default()
-        });
+    let known = store.roles.get(&role_name).cloned();
+    let mut role = known.unwrap_or_else(|| ApproleRole {
+        role_name: role_name.clone(),
+        ..Default::default()
+    });
     if let Some(b) = body.bind_secret_id {
         role.bind_secret_id = b;
     }
@@ -129,6 +134,8 @@ pub async fn create_role(
     if let Some(period) = body.period.as_deref() {
         role.period = crate::token::parse_duration(period);
     }
+    may_give(&state, &headers, &role.token_policies).await?;
+    store.roles.insert(role_name, role);
     Ok(VaultResponse::new())
 }
 
@@ -155,6 +162,9 @@ pub async fn delete_role(
     let mut store = state.approle_store.write().await;
     store.roles.remove(&role_name);
     store.secret_ids.remove(&role_name);
+    store
+        .secret_id_by_id
+        .retain(|_, (role, _)| *role != role_name);
     Ok(VaultResponse::new())
 }
 
@@ -199,6 +209,8 @@ pub async fn update_role_id(
         .roles
         .get_mut(&role_name)
         .ok_or_else(|| VaultError::RoleNotFound(role_name))?;
+    // A role can do without a secret id. Then this is all that a login needs.
+    may_give(&state, &headers, &role.token_policies).await?;
     role.role_id = body.role_id;
     Ok(VaultResponse::new())
 }
@@ -232,28 +244,39 @@ pub async fn generate_secret_id(
     let secret_id = hex::encode(&sid_bytes);
     let accessor = Uuid::new_v4().to_string();
 
-    let ttl_secs = body
-        .ttl
-        .as_deref()
-        .map(crate::token::parse_duration)
-        .filter(|&t| t > 0)
-        .unwrap_or(role.secret_id_ttl);
-
-    let num_uses = body.num_uses.unwrap_or(role.secret_id_num_uses);
+    let ttl = body.ttl.as_deref().map(crate::token::parse_duration);
+    let ttl_secs = within("ttl", ttl, "secret_id_ttl", role.secret_id_ttl)?;
+    let num_uses = within(
+        "num_uses",
+        body.num_uses,
+        "secret_id_num_uses",
+        role.secret_id_num_uses,
+    )?;
+    let cidr_list = body.cidr_list.unwrap_or_default();
+    for range in &cidr_list {
+        let wider = role.token_bound_cidrs.iter();
+        let mut inside = wider.map(|wider| lies_in(range, wider) == Some(true));
+        let is_range = lies_in(range, range) == Some(true);
+        if !is_range || !(role.token_bound_cidrs.is_empty() || inside.any(|inside| inside)) {
+            return Err(VaultError::InvalidRequest(format!(
+                "`{range}` in cidr_list is not a part of the token_bound_cidrs of the role"
+            )));
+        }
+    }
 
     let entry = SecretIdEntry {
         secret_id: secret_id.clone(),
         accessor: accessor.clone(),
         created_at: Utc::now(),
         expires_at: if ttl_secs > 0 {
-            Some(Utc::now() + Duration::seconds(ttl_secs))
+            Utc::now().checked_add_signed(Duration::seconds(ttl_secs))
         } else {
             None
         },
         num_uses,
         uses_remaining: num_uses,
         metadata: body.metadata.unwrap_or_default(),
-        cidr_list: body.cidr_list.unwrap_or_default(),
+        cidr_list,
     };
 
     store
@@ -271,6 +294,26 @@ pub async fn generate_secret_id(
         "secret_id_ttl": ttl_secs,
         "secret_id_num_uses": num_uses,
     })))
+}
+
+/// What was asked for a secret id, or what its role has. 0 is no limit, and
+/// what is asked for is no more than what the role has.
+fn within(name: &str, asked: Option<i64>, of_role: &str, limit: i64) -> VaultResult<i64> {
+    let Some(asked) = asked else {
+        return Ok(limit);
+    };
+    if asked < 0 || (limit > 0 && (asked == 0 || asked > limit)) {
+        return Err(VaultError::InvalidRequest(format!(
+            "{name} is not within the {of_role} of the role ({limit})"
+        )));
+    }
+    Ok(asked)
+}
+
+impl SecretIdEntry {
+    fn is_expired(&self) -> bool {
+        self.expires_at.is_some_and(|end| Utc::now() > end)
+    }
 }
 
 pub async fn lookup_secret_id(
@@ -299,6 +342,7 @@ pub async fn lookup_secret_id(
         .secret_ids
         .get(&rn)
         .and_then(|m| m.get(&accessor))
+        .filter(|entry| !entry.is_expired())
         .ok_or(VaultError::NotFound("secret id not found".into()))?;
     let mut shown = serde_json::to_value(entry).unwrap_or_default();
     if let Some(shown) = shown.as_object_mut() {
@@ -321,9 +365,11 @@ pub async fn destroy_secret_id(
         .to_string();
 
     let mut store = state.approle_store.write().await;
-    if let Some((rn, accessor)) = store.secret_id_by_id.remove(&secret_id) {
-        if rn == role_name {
-            store.secret_ids.entry(rn).or_default().remove(&accessor);
+    let known = store.secret_id_by_id.get(&secret_id).cloned();
+    if let Some((_, accessor)) = known.filter(|(role, _)| *role == role_name) {
+        store.secret_id_by_id.remove(&secret_id);
+        if let Some(of_role) = store.secret_ids.get_mut(&role_name) {
+            of_role.remove(&accessor);
         }
     }
     Ok(VaultResponse::new())
@@ -372,10 +418,8 @@ pub async fn login(
             .and_then(|m| m.get_mut(&accessor))
             .ok_or_else(|| VaultError::Auth("invalid secret_id".into()))?;
 
-        if let Some(exp) = entry.expires_at {
-            if Utc::now() > exp {
-                return Err(VaultError::Auth("secret_id expired".into()));
-            }
+        if entry.is_expired() {
+            return Err(VaultError::Auth("secret_id expired".into()));
         }
         if entry.num_uses > 0 {
             if entry.uses_remaining <= 0 {
@@ -390,22 +434,16 @@ pub async fn login(
 
     drop(store);
 
-    let params = CreateTokenParams {
-        policies: Some(role.token_policies.clone()),
-        ttl: Some(format!("{}s", role.token_ttl)),
-        renewable: Some(true),
-        no_parent: Some(true),
-        bound_cidrs: Some(bound_cidrs),
-        metadata: Some({
-            let mut m = HashMap::new();
-            m.insert("role_name".to_string(), role.role_name.clone());
-            m
-        }),
-        ..Default::default()
+    let signed_in = SignedIn {
+        policies: role.token_policies,
+        ttl: role.token_ttl,
+        max_ttl: role.token_max_ttl,
+        period: role.period,
+        bound_cidrs,
+        metadata: vec![("role_name", role.role_name.clone())],
+        ..SignedIn::by(Origin::Approle(role.role_name))
     };
-    let mut ts = state.token_store.write().await;
-    let token = ts.create(&params, None)?;
-    Ok(VaultResponse::new().with_auth(token.to_auth_info()))
+    signed_in.answer(&state).await
 }
 
 pub fn router(state: Arc<VaultState>) -> Router {

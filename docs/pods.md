@@ -123,7 +123,7 @@ export CAVE_TEST_ETCD=~/test-programs/etcd
 sudo -E cargo test -p cave-kubelet --test node_real
 ```
 
-What is missing is named in one line that begins with `LEFT OUT`. They were run
-with Kubernetes 1.36.0, etcd 3.6.5 and `runc` 1.5.3 on a computer with cgroups of
-version 1. With version 2 only the cgroups of the pods themselves were tried,
-because that computer has no controllers there.
+What is missing is named in one line that begins with `LEFT OUT`. The job "Real
+containers and networks" runs them with Kubernetes 1.38.0, etcd 3.7.5 and `runc`
+1.5.3 on Ubuntu 26.04, which has cgroups of version 2. They were also run on a
+computer with cgroups of version 1.

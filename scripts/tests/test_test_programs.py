@@ -31,7 +31,7 @@ class Programs(unittest.TestCase):
         (folder / "bin").mkdir(exist_ok=True)
         (folder / "answer").write_bytes(content)
         curl = folder / "bin" / "curl"
-        curl.write_text(f'#!/bin/sh\nfor to; do :; done\necho x >>"{folder}/asked"\ncat "{folder}/answer" >"$to"\n')
+        curl.write_text(f'#!/bin/sh\nfor to; do :; done\necho "$*" >>"{folder}/asked"\ncat "{folder}/answer" >"$to"\n')
         curl.chmod(0o755)
         env = {**os.environ, "PATH": f"{folder / 'bin'}:{os.environ['PATH']}"}
         return subprocess.run([SCRIPT, folder / "out"], env=env, capture_output=True, text=True)
@@ -51,11 +51,25 @@ class Programs(unittest.TestCase):
             self.assertEqual(len(names), 6)
             for name in names:
                 (out / name).write_text("#!/bin/sh\n")
+                (out / name).chmod(0o755)
             result = self.run_with(b"", folder)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse((Path(folder) / "asked").exists())
             for name in ("kube-apiserver", "kube-scheduler", "kube-controller-manager", "etcd"):
                 self.assertTrue((out / name).exists(), name)
+
+    def test_a_file_that_is_not_finished_is_fetched_again(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "out"
+            out.mkdir()
+            first = re.search(r"^fetch (\S+)", SCRIPT.read_text(), re.M)[1]
+            (out / first).write_text("half")
+            result = self.run_with(b"something else", folder)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            # A file is made beside its place, so that it comes there whole.
+            *_, address, _, to = (Path(folder) / "asked").read_text().split()
+            self.assertEqual(Path(to).parents[1], out)
+            self.assertIn(first.rpartition("-")[0], address)
 
 
 if __name__ == "__main__":
