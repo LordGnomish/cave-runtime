@@ -24,6 +24,7 @@ pub mod patch;
 pub mod prepare;
 pub mod protobuf;
 pub mod quantity;
+pub(crate) mod queue;
 pub mod refusal;
 pub mod schema;
 pub mod serve;

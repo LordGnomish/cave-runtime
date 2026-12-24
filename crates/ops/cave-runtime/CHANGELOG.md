@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Thousands of changes at once in the apiserver of a cluster, the deletion of a
+  large namespace for example, are all on the disk: if the log falls behind, a
+  snapshot is written at once.
 - On the ports of a cluster an update or an apply that makes an object takes the
   right to create it, and roles and bindings can be written in YAML and
   protobuf.
