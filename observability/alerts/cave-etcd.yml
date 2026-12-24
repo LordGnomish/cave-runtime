@@ -1,0 +1,106 @@
+# Written by observability/generate.py. What to do is in
+# docs/runbook/11-numbers-and-alerts.md.
+groups:
+  - name: cave-etcd
+    rules:
+      - alert: CaveNoLeader
+        expr: |-
+          etcd_server_has_leader{job="cave-runtime"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} has no leader"
+          description: "No key of etcd can be changed there."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavenoleader
+      - alert: CaveNoMajority
+        expr: |-
+          (sum by (job, instance) (etcd_network_active_peers{job="cave-runtime"}) + 1)
+            <= (count by (job, instance) (etcd_network_active_peers{job="cave-runtime"}) + 1) / 2
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} hears less than half of the cluster"
+          description: "Nodes that are there, itself included: {{ $value }}. No change of etcd is carried out."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavenomajority
+      - alert: CaveLeaderChanges
+        expr: |-
+          increase(etcd_server_leader_changes_seen_total{job="cave-runtime"}[15m]) >= 4
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The leader changes again and again"
+          description: "{{ $labels.instance }} has seen {{ $value }} changes within 15 minutes."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#caveleaderchanges
+      - alert: CaveNodeGone
+        expr: |-
+          etcd_network_active_peers{job="cave-runtime"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} does not hear node {{ $labels.Remote }}"
+          description: "With more than half of the nodes gone there is no leader any more."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavenodegone
+      - alert: CaveProposalsFail
+        expr: |-
+          increase(etcd_server_proposals_failed_total{job="cave-runtime"}[15m]) > 5
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} cannot carry out changes"
+          description: "{{ $value }} have failed within 15 minutes."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#caveproposalsfail
+      - alert: CaveStoreNotWritten
+        expr: |-
+          increase(cave_store_write_failures_total{job="cave-runtime"}[10m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} cannot write what changes in {{ $labels.store }}"
+          description: "It has it in memory, and in the next snapshot if that can be written."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavestorenotwritten
+      - alert: CaveDiskSlow
+        expr: |-
+          histogram_quantile(0.99, sum by (instance, le) (rate(etcd_disk_wal_fsync_duration_seconds_bucket{job="cave-runtime"}[5m]))) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The disk of {{ $labels.instance }} is slow"
+          description: "One change of 100 takes {{ $value }} s or longer until it is on the disk."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavediskslow
+      - alert: CaveDiskAlmostFull
+        expr: |-
+          cave_data_folder_free_bytes{job="cave-runtime"} / cave_data_folder_size_bytes{job="cave-runtime"} < 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The disk of {{ $labels.instance }} is almost full"
+          description: "{{ $value | humanizePercentage }} of it is free."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavediskalmostfull
+      - alert: CaveSnapshotOld
+        expr: |-
+          time() - cave_store_file_modified_timestamp_seconds{job="cave-runtime",file=~".+/snapshot.+"} > 600
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} writes no snapshots"
+          description: "{{ $labels.file }} is {{ $value | humanizeDuration }} old."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavesnapshotold
+      - alert: CaveCertificateEnds
+        expr: |-
+          cave_certificate_expiration_timestamp_seconds{job="cave-runtime"} - time() < 21 * 24 * 3600
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The certificate {{ $labels.certificate }} of {{ $labels.instance }} ends soon"
+          description: "It ends in {{ $value | humanizeDuration }}."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavecertificateends

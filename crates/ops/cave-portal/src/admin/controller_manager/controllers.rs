@@ -57,6 +57,7 @@ pub fn list_controllers(
     ctx: &RequestCtx,
 ) -> Result<Vec<ControllerRow>, ControllerManagerViewError> {
     let leases = super::leader_election::list_leases(state, ctx)?;
+    only_in_examples!(state);
     Ok(ALL_CONTROLLERS
         .iter()
         .map(|name| {

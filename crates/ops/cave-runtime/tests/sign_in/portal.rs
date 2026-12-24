@@ -98,7 +98,7 @@ fn a_code_is_for_the_browser_that_has_begun() {
     assert_eq!(other.get(&back).0, 400);
     other.sign_in_form("/");
     assert_eq!(other.get(&back).0, 400);
-    assert!(!other.cookies.contains_key("cave_session"));
+    assert!(!other.cookies.contains_key("__Host-cave_session"));
 
     let with_state = |state: &str| {
         let was = parameter(&back, "state");
@@ -110,10 +110,10 @@ fn a_code_is_for_the_browser_that_has_begun() {
         ..Browser::new(&server)
     };
     assert_eq!(browser.get(&back).0, 302);
-    assert!(browser.cookies.contains_key("cave_session"));
+    assert!(browser.cookies.contains_key("__Host-cave_session"));
     // It is good once.
     assert_eq!(again.get(&back).0, 400);
-    assert!(!again.cookies.contains_key("cave_session"));
+    assert!(!again.cookies.contains_key("__Host-cave_session"));
 }
 
 /// The realm leads back to the address where the browser is.
@@ -144,7 +144,7 @@ fn a_sign_in_in_one_tab_leaves_the_others_alone() {
     }
     let begun = |browser: &Browser| {
         let all = browser.cookies.iter();
-        let all = all.filter(|(name, _)| name.starts_with("cave_sign_in_"));
+        let all = all.filter(|(name, _)| name.starts_with("__Host-cave_sign_in_"));
         all.map(|(name, value)| name.len() + value.len()).sum()
     };
     assert_eq!(begun(&browser), 0);
@@ -163,7 +163,7 @@ fn the_cookie_is_encrypted_and_for_this_site_only() {
     let (_home, server, password) = first_start();
     let mut browser = Browser::new(&server);
     let (_, answer) = browser.sign_in("/", "admin", &password);
-    let line = cookie_line(&answer, "cave_session");
+    let line = cookie_line(&answer, "__Host-cave_session");
     for part in ["; Path=/", "; HttpOnly", "; Secure", "; SameSite=Strict"] {
         assert!(line.contains(part), "{line}");
     }
@@ -171,7 +171,7 @@ fn the_cookie_is_encrypted_and_for_this_site_only() {
     let seconds: u32 = seconds.split(';').next().unwrap().parse().unwrap();
     assert!((1..=24 * 60 * 60).contains(&seconds), "{line}");
     // Nothing in it can be read.
-    let value = browser.cookies["cave_session"].clone();
+    let value = browser.cookies["__Host-cave_session"].clone();
     let bytes = URL_SAFE_NO_PAD.decode(&value).unwrap();
     let text = String::from_utf8_lossy(&bytes);
     assert!(!value.contains('.') && !text.contains("admin") && !text.contains("eyJ"));
@@ -181,7 +181,7 @@ fn the_cookie_is_encrypted_and_for_this_site_only() {
         let mut changed = value.clone().into_bytes();
         changed[at] = if changed[at] == b'A' { b'B' } else { b'A' };
         let changed = String::from_utf8(changed).unwrap();
-        let cookie = format!("Cookie: cave_session={changed}\r\n");
+        let cookie = format!("Cookie: __Host-cave_session={changed}\r\n");
         assert_eq!(status(&server, TO_READ, &cookie), 401, "{at}");
     }
     // It is no token either.
@@ -195,7 +195,7 @@ fn a_change_from_a_browser_has_the_token_of_the_page() {
     let (_home, server, password) = first_start();
     let mut browser = Browser::new(&server);
     browser.sign_in("/", "admin", &password);
-    let token = browser.cookies["cave_csrf"].clone();
+    let token = browser.cookies["__Host-cave_csrf"].clone();
     let all = browser.headers();
     let without = all.replace(&format!("X-CSRF-Token: {token}\r\n"), "");
     let path = "/api/auth/users";
@@ -216,7 +216,7 @@ fn a_change_from_a_browser_has_the_token_of_the_page() {
     let both = all.replace(&token, &own);
     assert_eq!(send(&both, &person("ada")).0, 403);
     // The one in the cookie has to be there, too.
-    let alone = all.replace(&format!("cave_csrf={token}"), "x=1");
+    let alone = all.replace(&format!("__Host-cave_csrf={token}"), "x=1");
     assert_eq!(send(&alone, &person("ada")).0, 403);
     assert_eq!(send(&all, &person("ada")).0, 201);
     // To read needs none.
@@ -296,14 +296,14 @@ fn whoever_signs_out_has_no_cookie_and_no_session() {
     browser.sign_in("/", "admin", &password);
     let headers = browser.headers();
     // It is a change like any other one.
-    let token = browser.cookies["cave_csrf"].clone();
+    let token = browser.cookies["__Host-cave_csrf"].clone();
     let without = headers.replace(&format!("X-CSRF-Token: {token}\r\n"), "");
     assert_eq!(server.ask("POST", "/auth/logout", &without, "").0, 403);
     assert_eq!(server.ask("GET", "/auth/logout", &headers, "").0, 405);
     assert_eq!(status(&server, TO_READ, &headers), 200);
     let (status, answer) = server.ask("POST", "/auth/logout", &headers, "");
     assert_eq!(status, 302, "{answer}");
-    for name in ["cave_session", "cave_csrf"] {
+    for name in ["__Host-cave_session", "__Host-cave_csrf"] {
         assert!(cookie_line(&answer, name).contains("Max-Age=0"));
     }
     assert_eq!(crate::status(&server, TO_READ, &headers), 401);
@@ -334,9 +334,12 @@ fn where_a_browser_keeps_no_cookie_the_page_says_so() {
         let (status, answer) = begin(&host);
         assert_eq!(status, 302, "{host}: {answer}");
         let to = header(&answer, "location").unwrap();
-        let name = format!("cave_sign_in_{}", parameter(to, "state"));
+        let name = format!("__Host-cave_sign_in_{}", parameter(to, "state"));
         let line = cookie_line(&answer, &name);
-        assert!(line.contains("; Secure"), "{line}");
+        assert!(
+            line.contains("; Secure") && line.contains("; Path=/;"),
+            "{line}"
+        );
         let scheme = if host.starts_with("portal") {
             "https"
         } else {
@@ -382,8 +385,8 @@ fn the_realm_says_what_it_has() {
     assert!(keys["keys"][0]["d"].is_null());
 
     let callback = format!("{here}/auth/callback");
-    let code = || {
-        let query = form(&[
+    let address = |method: &str, leave_out: &str| {
+        let mut query = vec![
             ("client_id", "portal"),
             ("redirect_uri", &callback),
             ("response_type", "code"),
@@ -391,16 +394,21 @@ fn the_realm_says_what_it_has() {
             ("state", "s"),
             ("nonce", "n"),
             ("code_challenge", CHALLENGE),
-            ("code_challenge_method", "S256"),
-        ]);
+            ("code_challenge_method", method),
+        ];
+        query.retain(|(name, _)| *name != leave_out);
+        format!("{REALM}/auth?{}", form(&query))
+    };
+    let code_without = |leave_out: &str| {
         let form = SignInForm {
-            address: format!("{REALM}/auth?{query}"),
+            address: address("S256", leave_out),
             more: String::new(),
         };
         let (status, answer) = form.send(&server, "admin", &password, None);
         assert_eq!(status, 303, "{answer}");
         parameter(location(&answer), "code").to_owned()
     };
+    let code = || code_without("");
     let redeem = |code: &str, verifier: &str| {
         let fields = form(&[
             ("grant_type", "authorization_code"),
@@ -436,11 +444,30 @@ fn the_realm_says_what_it_has() {
         (&here.into(), &"portal".into())
     );
     assert_eq!(
-        (&claims["nonce"], &claims["name"]),
+        (&claims["nonce"], &claims["preferred_username"]),
         (&"n".into(), &"admin".into())
     );
+    let signed_in = claims["auth_time"].as_i64().unwrap();
+    assert!((0..=20).contains(&(claims["iat"].as_i64().unwrap() - signed_in)));
+    // Nobody has asked for one here, nor sent a nonce there.
+    let without = |leave_out: &str| {
+        let (status, answer) = redeem(&code_without(leave_out), VERIFIER);
+        assert_eq!(status, 200, "{answer}");
+        json(&answer)["id_token"].clone()
+    };
+    assert!(without("scope").is_null());
+    let id_token = without("nonce");
+    assert!(part(id_token.as_str().unwrap(), 1).get("nonce").is_none());
+    // The document names one method.
+    let (status, refused) = server.ask("GET", &address("plain", ""), "", "");
+    assert_eq!(status, 303, "{refused}");
+    assert!(location(&refused).contains("error=invalid_request"));
     // It says who somebody is, and opens nothing.
     assert_eq!(server.get(TO_READ, Some(id)).0, 401);
+    // The code of this one has come twice.
+    let ended = answer["access_token"].as_str().unwrap();
+    assert_eq!(server.get(TO_READ, Some(ended)).0, 401);
+    let answer = json(&redeem(&code(), VERIFIER).1);
     let token = answer["access_token"].as_str().unwrap();
     assert_eq!(server.get(TO_READ, Some(token)).0, 200);
 

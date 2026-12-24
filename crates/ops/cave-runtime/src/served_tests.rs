@@ -73,14 +73,14 @@ async fn the_cache_does_not_run_here() {
     assert_eq!(cache["status"], "not running");
     assert!(cache.get("default_port").is_none(), "{cache}");
     assert_eq!(
-        api_health().await.0["modules"]["cache"]["status"],
+        api_health(axum::extract::State(Default::default())).await.0["modules"]["cache"]["status"],
         "not running"
     );
 }
 
 #[tokio::test]
 async fn the_health_of_all_has_every_module() {
-    let told = api_health().await.0;
+    let told = api_health(axum::extract::State(Default::default())).await.0;
     for (name, path) in MODULES {
         let module = &told["modules"][name.trim_start_matches("cave-")];
         assert_eq!(module["status"], "served", "{name}");

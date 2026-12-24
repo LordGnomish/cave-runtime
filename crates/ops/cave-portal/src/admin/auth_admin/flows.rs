@@ -5,9 +5,10 @@
 //! Calls A5's `admin_flows` endpoints. Visual port of
 //! `js/apps/admin-ui/src/authentication/AuthenticationSection.tsx`.
 
-use super::{AuthAdminError, render_admin_nav, require_platform};
+use super::{AuthAdminError, not_connected, render_admin_nav, require_platform};
 use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_full};
+use crate::admin::state::AdminState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlowDef {
@@ -168,8 +169,12 @@ fn render_flow(flow: &FlowDef) -> String {
     )
 }
 
-pub fn render(ctx: &RequestCtx) -> Result<String, AuthAdminError> {
+pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AuthAdminError> {
     require_platform(ctx)?;
+    only_in_examples!(
+        state,
+        not_connected(ctx, "/admin/auth/flows", "The steps of signing in")
+    );
     let flows = builtin_flows();
     let flows_html: String = flows.iter().map(render_flow).collect();
     let body = format!(
@@ -220,13 +225,13 @@ mod tests {
     #[test]
     fn render_blocks_tenant_admin() {
         let ctx = RequestCtx::developer_as("acme", &[], Persona::TenantAdmin);
-        assert!(render(&ctx).is_err());
+        assert!(render(&AdminState::seeded(), &ctx).is_err());
     }
 
     #[test]
     fn render_emits_create_flow_button_and_duplicate_link() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("Create flow"));
         assert!(html.contains("duplicate"));
     }
@@ -234,7 +239,7 @@ mod tests {
     #[test]
     fn render_lists_each_execution_with_requirement_label() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("REQUIRED"));
         assert!(html.contains("ALTERNATIVE"));
         assert!(html.contains("WebAuthn Authenticator"));

@@ -23,6 +23,7 @@ pub fn list_instances(
     ctx: &RequestCtx,
 ) -> Result<Vec<InstanceMetaRow>, CloudControllerViewError> {
     let nodes = super::node_controller::list_nodes(state, ctx)?;
+    only_in_examples!(state);
     Ok(nodes
         .into_iter()
         .map(|n| InstanceMetaRow {

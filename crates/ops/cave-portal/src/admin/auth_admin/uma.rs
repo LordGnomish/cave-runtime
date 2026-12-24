@@ -5,9 +5,10 @@
 //! cave-auth surfaces. Visual port of
 //! `js/apps/admin-ui/src/clients/authorization/AuthorizationSection.tsx`.
 
-use super::{AuthAdminError, render_admin_nav, require_platform};
+use super::{AuthAdminError, not_connected, render_admin_nav, require_platform};
 use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_full, table_html};
+use crate::admin::state::AdminState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UmaResource {
@@ -122,8 +123,16 @@ pub fn seeded_policies() -> Vec<UmaPolicy> {
     ]
 }
 
-pub fn render(ctx: &RequestCtx) -> Result<String, AuthAdminError> {
+pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AuthAdminError> {
     require_platform(ctx)?;
+    only_in_examples!(
+        state,
+        not_connected(
+            ctx,
+            "/admin/auth/uma",
+            "Protected resources and their policies"
+        )
+    );
     let resources = seeded_resources();
     let policies = seeded_policies();
     let res_rows: Vec<Vec<String>> = resources
@@ -235,13 +244,13 @@ mod tests {
     #[test]
     fn render_blocks_tenant_admin() {
         let ctx = RequestCtx::developer_as("acme", &[], Persona::TenantAdmin);
-        assert!(render(&ctx).is_err());
+        assert!(render(&AdminState::seeded(), &ctx).is_err());
     }
 
     #[test]
     fn render_emits_create_resource_and_policy_buttons() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("Create resource"));
         assert!(html.contains("Create policy"));
     }
@@ -249,7 +258,7 @@ mod tests {
     #[test]
     fn render_lists_resources_with_uris_and_scopes() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("/admin/*"));
         assert!(html.contains("Portal admin config"));
     }

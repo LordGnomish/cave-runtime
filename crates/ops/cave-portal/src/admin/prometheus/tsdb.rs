@@ -53,6 +53,16 @@ pub(super) fn render_section(
     state: &AdminState,
     ctx: &RequestCtx,
 ) -> Result<String, PrometheusViewError> {
+    only_in_examples!(state, {
+        ctx.authorise(Permission::PrometheusRead)?;
+        format!(
+            r#"<section id="prometheus-tsdb" class="mt-6">
+  <h2 class="text-lg font-semibold mb-2">TSDB Status</h2>
+  {}
+</section>"#,
+            crate::admin::render::not_connected("How much is kept, and where")
+        )
+    });
     let s = tsdb_status(state, ctx)?;
     Ok(format!(
         r#"<section id="prometheus-tsdb" class="mt-6">

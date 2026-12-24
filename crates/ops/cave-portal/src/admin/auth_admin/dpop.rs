@@ -6,9 +6,10 @@
 //! `js/apps/admin-ui/src/realm-settings/SecurityDefencesTab.tsx` →
 //! DPoP section.
 
-use super::{AuthAdminError, render_admin_nav, require_platform};
+use super::{AuthAdminError, not_connected, render_admin_nav, require_platform};
 use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_full};
+use crate::admin::state::AdminState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DpopConfig {
@@ -48,8 +49,12 @@ pub fn current_stats() -> DpopStats {
     }
 }
 
-pub fn render(ctx: &RequestCtx) -> Result<String, AuthAdminError> {
+pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AuthAdminError> {
     require_platform(ctx)?;
+    only_in_examples!(
+        state,
+        not_connected(ctx, "/admin/auth/dpop", "The settings and figures of DPoP")
+    );
     let cfg = DpopConfig::defaults();
     let stats = current_stats();
     let body = format!(
@@ -137,13 +142,13 @@ mod tests {
     #[test]
     fn render_blocks_tenant_admin() {
         let ctx = RequestCtx::developer_as("acme", &[], Persona::TenantAdmin);
-        assert!(render(&ctx).is_err());
+        assert!(render(&AdminState::seeded(), &ctx).is_err());
     }
 
     #[test]
     fn render_emits_dpop_config_form_and_stats() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains(r#"name="replayWindowSeconds""#));
         assert!(html.contains(r#"name="bindAccessTokens""#));
         assert!(html.contains("Proofs validated"));

@@ -22,6 +22,7 @@ pub fn list_nodes(
     ctx: &RequestCtx,
 ) -> Result<Vec<NodeControllerRow>, CloudControllerViewError> {
     ctx.authorise(Permission::CloudControllerRead)?;
+    only_in_examples!(state);
     let guard = state.scheduler_nodes.read().unwrap();
     let nodes = scope(&guard, &ctx.tenant, |r| &r.tenant);
     Ok(nodes

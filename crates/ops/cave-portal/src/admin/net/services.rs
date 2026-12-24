@@ -22,6 +22,7 @@ pub fn list_services(
     ctx: &RequestCtx,
 ) -> Result<Vec<ServiceRow>, NetViewError> {
     let endpoints = super::nodes::list_endpoints(state, ctx)?;
+    only_in_examples!(state);
     // Group endpoints by namespace; one service per namespace.
     use std::collections::BTreeMap;
     let mut by_ns: BTreeMap<String, Vec<_>> = BTreeMap::new();

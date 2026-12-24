@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{OnceLock, RwLock};
 
-use crate::admin::runtime_client::{RuntimeError, SharedRuntime};
+use crate::admin::runtime_client::{Answer, RuntimeError, SharedRuntime};
 use crate::admin::types::TenantId;
 
 // ── etcd ──────────────────────────────────────────────────────────────────
@@ -271,7 +271,8 @@ pub struct KubeletPod {
     pub tenant: TenantId,
     pub node: String,
     pub pod_name: String,
-    pub status: &'static str, // "Running" | "Pending" | "Failed"
+    /// "Running", "Pending", "Succeeded", "Failed" or "Unknown".
+    pub status: &'static str,
     pub restart_count: u32,
 }
 
@@ -302,10 +303,16 @@ pub struct KamajiTcp {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetEndpoint {
     pub tenant: TenantId,
+    /// The number that Cilium gives, or [`NetEndpoint::NOBODY_KNOWS`].
     pub identity: u64,
     pub namespace: String,
     pub ip: String,
     pub ready: bool,
+}
+
+impl NetEndpoint {
+    /// The apiserver does not know the identities. They begin at 1.
+    pub const NOBODY_KNOWS: u64 = 0;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1085,6 +1092,10 @@ pub struct ActivityEntry {
 
 #[derive(Debug)]
 pub struct AdminState {
+    /// See [`AdminState::is_seeded`].
+    seeded: bool,
+    /// See [`AdminState::answer`].
+    answers: RwLock<BTreeMap<&'static str, Answer>>,
     /// Real-runtime data source set at startup (one-shot via
     /// `set_runtime_client`). When `None`, admin views read directly
     /// from the seeded `RwLock<Vec<T>>` fixtures below — the legacy
@@ -1217,7 +1228,7 @@ pub struct AdminState {
 
 impl Default for AdminState {
     fn default() -> Self {
-        Self::seeded()
+        Self::empty()
     }
 }
 
@@ -1234,6 +1245,28 @@ impl AdminState {
         self.runtime_client.get()
     }
 
+    /// What came of the last question to the apiserver for `what`. Nothing if
+    /// there is no cluster to ask.
+    pub fn answer(&self, what: &str) -> Option<Answer> {
+        self.answers.read().unwrap().get(what).copied()
+    }
+
+    /// Puts what the apiserver has given in the place of the rows of `tenant`,
+    /// which stay as they are if it has given nothing.
+    fn answered<T>(
+        &self,
+        what: &'static str,
+        rows: &RwLock<Vec<T>>,
+        tenant: &TenantId,
+        fresh: Result<Vec<T>, RuntimeError>,
+        tenant_of: fn(&T) -> &TenantId,
+    ) -> Result<(), RuntimeError> {
+        let answer = Answer::of(&fresh);
+        self.answers.write().unwrap().insert(what, answer);
+        replace_tenant_rows(rows, tenant, fresh?, tenant_of);
+        Ok(())
+    }
+
     /// If a real runtime is installed, fetch the live kubelet pods for
     /// the given tenant and overwrite `self.kubelet_pods` for that
     /// tenant in place. Returns `Ok(())` whether the materialiser fired
@@ -1242,27 +1275,25 @@ impl AdminState {
         let Some(rt) = self.runtime() else {
             return Ok(());
         };
-        let fresh = rt.list_kubelet_pods(tenant).await?;
-        replace_tenant_rows(&self.kubelet_pods, tenant, fresh, |r| &r.tenant);
-        Ok(())
+        let fresh = rt.list_kubelet_pods(tenant).await;
+        self.answered("pods", &self.kubelet_pods, tenant, fresh, |r| &r.tenant)
     }
 
     pub async fn materialise_scheduler_nodes(&self, tenant: &TenantId) -> Result<(), RuntimeError> {
         let Some(rt) = self.runtime() else {
             return Ok(());
         };
-        let fresh = rt.list_scheduler_nodes(tenant).await?;
-        replace_tenant_rows(&self.scheduler_nodes, tenant, fresh, |r| &r.tenant);
-        Ok(())
+        let fresh = rt.list_scheduler_nodes(tenant).await;
+        self.answered("nodes", &self.scheduler_nodes, tenant, fresh, |r| &r.tenant)
     }
 
     pub async fn materialise_net_endpoints(&self, tenant: &TenantId) -> Result<(), RuntimeError> {
         let Some(rt) = self.runtime() else {
             return Ok(());
         };
-        let fresh = rt.list_net_endpoints(tenant).await?;
-        replace_tenant_rows(&self.net_endpoints, tenant, fresh, |r| &r.tenant);
-        Ok(())
+        let fresh = rt.list_net_endpoints(tenant).await;
+        let rows = &self.net_endpoints;
+        self.answered("endpoints", rows, tenant, fresh, |r| &r.tenant)
     }
 
     pub async fn materialise_keda_scaled_objects(
@@ -1272,15 +1303,17 @@ impl AdminState {
         let Some(rt) = self.runtime() else {
             return Ok(());
         };
-        let fresh = rt.list_keda_scaled_objects(tenant).await?;
-        replace_tenant_rows(&self.keda_scaled_objects, tenant, fresh, |r| &r.tenant);
-        Ok(())
+        let fresh = rt.list_keda_scaled_objects(tenant).await;
+        let rows = &self.keda_scaled_objects;
+        self.answered("ScaledObjects", rows, tenant, fresh, |r| &r.tenant)
     }
 
     /// Empty state — used by integration tests that want to push their
     /// own fixtures.
     pub fn empty() -> Self {
         Self {
+            seeded: false,
+            answers: RwLock::default(),
             runtime_client: OnceLock::new(),
             etcd_kv: RwLock::new(Vec::new()),
             etcd_leases: RwLock::new(Vec::new()),
@@ -1400,10 +1433,20 @@ impl AdminState {
         }
     }
 
+    /// Whether these are the examples of the tests. A server never has them.
+    pub fn is_seeded(&self) -> bool {
+        // Always false without them, so that the compiler can leave them out.
+        cfg!(any(test, feature = "examples")) && self.seeded
+    }
+
     /// Seeded state — every collection has rows for `acme` *and* a foreign
     /// `evil` tenant so cross-tenant tests can verify the filter.
+    #[cfg(any(test, feature = "examples"))]
     pub fn seeded() -> Self {
-        let s = Self::empty();
+        let s = Self {
+            seeded: true,
+            ..Self::empty()
+        };
         let acme = TenantId::new("acme").expect("test fixture");
         let evil = TenantId::new("evil").expect("test fixture");
         s.etcd_kv.write().unwrap().extend([
@@ -3637,7 +3680,9 @@ pub fn replace_tenant_rows<T, F>(
 {
     let mut guard = lock.write().expect("admin-state lock poisoned");
     guard.retain(|r| tenant_of(r) != tenant);
-    guard.extend(fresh);
+    // Those of others come when somebody asks for them. Here they would be
+    // added once more each time.
+    guard.extend(fresh.into_iter().filter(|r| tenant_of(r) == tenant));
 }
 
 /// Tally helper used by tenant_dashboard.
@@ -3652,6 +3697,7 @@ pub fn tally_by_kind(rows: &[ActivityEntry], tenant: &TenantId) -> BTreeMap<&'st
 /// Seed rich KEDA fixtures (ScaledObject detail, ScaledJobs, TriggerAuth).
 /// Kept in a free function rather than inline in `seeded()` so the file
 /// stays scannable.
+#[cfg(any(test, feature = "examples"))]
 fn seed_keda_rich(s: &AdminState, acme: &TenantId, evil: &TenantId) {
     use crate::admin::keda::types::*;
     s.keda_scaled_object_details

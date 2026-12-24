@@ -21,6 +21,7 @@ pub mod grant;
 pub mod policy;
 pub mod subject_token;
 
+pub use actor_token::{ActorClaim, MayAct};
 pub use grant::{
     ExchangeError, ExchangeRequest, ExchangeResponse, KeyBinding, SubjectTokenVerifier,
     TokenExchanger, VerifiedToken,

@@ -4,8 +4,9 @@
 //! every key, also if the process was killed.
 //!
 //! * `etcd/snapshot.bin` has what there is at one moment: every key with its
-//!   revisions, and the users and roles ([`cave_etcd::snap_db`]). It is written
-//!   at every start, every minute and at the end.
+//!   revisions, the leases, and the users and roles ([`cave_etcd::snap_db`]). It
+//!   is written at every start, every minute, at the end, and before the answer to
+//!   a change of the users and roles, which are not in the log.
 //! * `etcd/wal.log` is the log. It has a record of every change of a key, over
 //!   all runs of the program, and is only ever written at its end. Whoever asks
 //!   for a change has the answer when the record is on the disk ([`keeping`]).
@@ -30,25 +31,40 @@
 //! Record framing (little-endian):
 //! ```text
 //! u32 record_len    (covers everything after this field)
-//! u8  op_type       (0 = Put, 1 = Delete, 2 = Mark, 3 = Changes)
-//! u64 revision      (of the change; of the store, for a mark)
+//! u8  kind
+//! u64 revision      (of the change; of the store, for a mark or a lease)
 //! u32 key_len
 //! u32 value_len
 //! key bytes (len = key_len)
 //! value bytes (len = value_len)
-//! u8  1             (not in what a program from before there were marks has
-//!                    written; it does not mind it when it reads the log)
+//! i64 lease         (only in kind 8)
+//! u32 checksum      (CRC-32 of everything from the kind to here)
+//! u8  1             (what was cut off can have zeros at its end)
 //! ```
 //!
+//! | Kind | What it is |
+//! |---|---|
+//! | 4 | Put |
+//! | 5 | Delete |
+//! | 6 | Mark: no key and no value |
+//! | 7 | Changes: more than one of one request |
+//! | 8 | Put of a key that has a lease |
+//! | 9 | Lease: the key is its ID, the value its TTL, eight bytes each |
+//! | 10 | End of a lease: the key is its ID |
+//! | 0 to 3 | the same as 4 to 7, from a program from before there were checksums: only the 1 is behind the value, and one from before there were marks has not written that either |
+//!
 //! What one request has changed is one revision and one record, so a write that is
-//! cut off leaves all of it or nothing. If that is more than one change, the
-//! record is one of Changes: it has no key, and its value is one change after
-//! another, each of them the op_type (0 or 1), the two lengths, the key and the
-//! value. A program that does not know this kind passes it over.
+//! cut off leaves all of it or nothing. The value of Changes is one change after
+//! another, each of them its kind less four, the two lengths, the key and the
+//! value, and the lease behind that in a put of a key that has one.
+//!
+//! A lease that comes or goes has no revision of its own. So all of them behind the
+//! mark are repeated, and the order says what is last.
 
 use crate::cluster_access::{grpc_error, is_grpc};
 use crate::cluster_files::{self, Begins, Records};
 use crate::cluster_runtime::persist_etcd_snapshot;
+use crate::metrics::disk::Log;
 use anyhow::{Context, Result, anyhow, bail};
 use axum::Router;
 use axum::extract::{Request, State};
@@ -78,6 +94,13 @@ const PUT: u8 = 0;
 const DELETE: u8 = 1;
 const MARK: u8 = 2;
 const CHANGES: u8 = 3;
+/// In the log and among the changes; in a [`Record`] it is a put with a lease.
+const PUT_WITH_LEASE: u8 = 4;
+const LEASE: u8 = 5;
+const END_OF_LEASE: u8 = 6;
+
+/// A record with a checksum has this much more as its kind.
+const WITH_CHECKSUM: u8 = 4;
 
 // ── The files ────────────────────────────────────────────────────────────────
 
@@ -120,47 +143,59 @@ struct Record<'a> {
     older: bool,
     /// The same request has changed what the record in front of it is about.
     continues: bool,
+    /// What a key that is put is attached to.
+    lease: Option<i64>,
 }
 
 impl Record<'_> {
     fn encode(&self) -> Vec<u8> {
-        let length = 1 + 8 + 4 + 4 + self.key.len() + self.value.len() + 1;
+        let lease = self.lease.map(i64::to_le_bytes);
+        let lease = lease.as_ref().map_or(&[][..], |lease| lease);
+        let length = 1 + 8 + 4 + 4 + self.key.len() + self.value.len() + lease.len() + 4 + 1;
+        let op = if self.lease.is_some() {
+            PUT_WITH_LEASE
+        } else {
+            self.op
+        };
         let mut out = Vec::with_capacity(4 + length);
         out.extend_from_slice(&(length as u32).to_le_bytes());
-        out.push(self.op);
+        out.push(op + WITH_CHECKSUM);
         out.extend_from_slice(&self.revision.to_le_bytes());
         out.extend_from_slice(&(self.key.len() as u32).to_le_bytes());
         out.extend_from_slice(&(self.value.len() as u32).to_le_bytes());
         out.extend_from_slice(self.key);
         out.extend_from_slice(self.value);
+        out.extend_from_slice(lease);
+        out.extend_from_slice(&crc32fast::hash(&out[4..]).to_le_bytes());
         out.push(1);
         out
     }
 }
 
-fn parts_of(event: &WatchEvent) -> (u8, &[u8], &[u8]) {
-    let op = match event.event_type {
-        EventType::Put => PUT,
-        EventType::Delete => DELETE,
+fn parts_of(event: &WatchEvent) -> (u8, &[u8], &[u8], Option<i64>) {
+    let (op, lease) = match event.event_type {
+        EventType::Put => (PUT, event.kv.lease),
+        EventType::Delete => (DELETE, None),
     };
-    (op, &event.kv.key, &event.kv.value)
+    (op, &event.kv.key, &event.kv.value, lease)
 }
 
 /// The record of a revision, with everything that has changed in it.
 fn record_of(changes: &[WatchEvent]) -> Vec<u8> {
     let revision = changes.first().map_or(0, |event| event.kv.mod_revision);
     let mut all = Vec::new();
-    let (op, key, value) = match changes {
+    let (op, key, value, lease) = match changes {
         [one] => parts_of(one),
         _ => {
-            for (op, key, value) in changes.iter().map(parts_of) {
-                all.push(op);
+            for (op, key, value, lease) in changes.iter().map(parts_of) {
+                all.push(if lease.is_some() { PUT_WITH_LEASE } else { op });
                 all.extend_from_slice(&(key.len() as u32).to_le_bytes());
                 all.extend_from_slice(&(value.len() as u32).to_le_bytes());
                 all.extend_from_slice(key);
                 all.extend_from_slice(value);
+                all.extend(lease.into_iter().flat_map(i64::to_le_bytes));
             }
-            (CHANGES, &[][..], &all[..])
+            (CHANGES, &[][..], &all[..], None)
         }
     };
     Record {
@@ -170,6 +205,22 @@ fn record_of(changes: &[WatchEvent]) -> Vec<u8> {
         value,
         older: false,
         continues: false,
+        lease,
+    }
+    .encode()
+}
+
+/// A record that a lease is there, with its TTL, or that it is not any more.
+fn record_of_lease(id: i64, ttl: Option<i64>, revision: u64) -> Vec<u8> {
+    let ttl = ttl.map(i64::to_le_bytes);
+    Record {
+        op: if ttl.is_some() { LEASE } else { END_OF_LEASE },
+        revision,
+        key: &id.to_le_bytes(),
+        value: ttl.as_ref().map_or(&[], |ttl| ttl),
+        older: false,
+        continues: false,
+        lease: None,
     }
     .encode()
 }
@@ -182,8 +233,20 @@ fn mark(revision: u64) -> Vec<u8> {
         value: b"",
         older: false,
         continues: false,
+        lease: None,
     }
     .encode()
+}
+
+/// What a kind of record is about, and whether it has a checksum.
+fn op_of(kind: u8) -> Option<(u8, bool)> {
+    match kind {
+        PUT..=CHANGES => Some((kind, false)),
+        _ => {
+            let op = kind.checked_sub(WITH_CHECKSUM)?;
+            (op <= END_OF_LEASE).then_some((op, true))
+        }
+    }
 }
 
 /// The record that begins with these bytes and its length, the four bytes of that
@@ -192,19 +255,41 @@ fn mark(revision: u64) -> Vec<u8> {
 fn header(bytes: &[u8]) -> Option<(usize, bool)> {
     let number = |bytes: &[u8; 4]| u32::from_le_bytes(*bytes) as usize;
     let (length, bytes) = bytes.split_first_chunk()?;
-    let (op, bytes) = bytes.split_first()?;
+    let (kind, bytes) = bytes.split_first()?;
     let (_revision, bytes) = bytes.split_first_chunk::<8>()?;
     let (key_len, bytes) = bytes.split_first_chunk()?;
     let (value_len, _) = bytes.split_first_chunk()?;
-    let (length, parts) = (number(length), 17 + number(key_len) + number(value_len));
-    let older = length == parts;
-    let fits = match *op {
-        PUT | DELETE => older || length == parts + 1,
-        MARK => length == 18 && parts == 17,
-        CHANGES => number(key_len) == 0 && length == parts + 1,
-        _ => false,
+    let (length, key_len, value_len) = (number(length), number(key_len), number(value_len));
+    let (op, has_checksum) = op_of(*kind)?;
+    let parts = 17 + key_len + value_len;
+    let older = length == parts && matches!(op, PUT | DELETE) && !has_checksum;
+    let behind = match (has_checksum, op) {
+        (false, _) => 1,
+        (true, PUT_WITH_LEASE) => 8 + 4 + 1,
+        (true, _) => 4 + 1,
     };
-    fits.then_some((4 + length, older))
+    let fits = match op {
+        MARK => (key_len, value_len) == (0, 0),
+        CHANGES => key_len == 0,
+        LEASE => (key_len, value_len) == (8, 8),
+        END_OF_LEASE => (key_len, value_len) == (8, 0),
+        _ => true,
+    };
+    (older || fits && length == parts + behind).then_some((4 + length, older))
+}
+
+/// Whether the end of a record, which is given without its length, says that all
+/// of it is there.
+fn is_complete(record: &[u8]) -> bool {
+    let Some((&1, record)) = record.split_last() else {
+        return false;
+    };
+    match record.first().and_then(|kind| op_of(*kind)) {
+        Some((_, true)) => record.split_last_chunk().is_some_and(|(summed, checksum)| {
+            crc32fast::hash(summed) == u32::from_le_bytes(*checksum)
+        }),
+        _ => true,
+    }
 }
 
 /// What begins with these bytes. A value can have any bytes, those of records
@@ -218,7 +303,7 @@ fn what_is(bytes: &[u8]) -> Begins {
     let next = |behind: &[u8]| header(behind).is_some() || behind.iter().all(|byte| *byte == 0);
     let ends_there = bytes.get(length..).is_none_or(next);
     let is_whole = bytes.get(..length).is_some_and(|record| match older {
-        false => record.ends_with(&[1]),
+        false => is_complete(&record[4..]),
         // One that was cut off takes what it lacks from the next one, which
         // begins inside it then.
         true => ends_there || !(1..length).any(|at| header(&bytes[at..]).is_some()),
@@ -242,19 +327,28 @@ fn key_and_value(bytes: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
     Some((key, value, end))
 }
 
+fn number_in(bytes: &[u8]) -> Option<i64> {
+    bytes.try_into().ok().map(i64::from_le_bytes)
+}
+
 /// The record in `body`, which is what stands behind its length. `None` if the
 /// lengths in it do not fit.
 fn record_in(body: &[u8]) -> Option<Record<'_>> {
-    let (op, body) = body.split_first()?;
+    let (kind, body) = body.split_first()?;
     let (revision, body) = body.split_first_chunk()?;
     let (key, value, end) = key_and_value(body)?;
+    let (op, lease) = match op_of(*kind)?.0 {
+        PUT_WITH_LEASE => (PUT, Some(i64::from_le_bytes(*end.first_chunk()?))),
+        op => (op, None),
+    };
     Some(Record {
-        op: *op,
+        op,
         revision: u64::from_le_bytes(*revision),
         key,
         value,
         older: end.is_empty(),
         continues: false,
+        lease,
     })
 }
 
@@ -264,14 +358,21 @@ fn changes_in<'a>(record: &Record<'a>) -> Option<Vec<Record<'a>>> {
     let mut changes = Vec::new();
     let mut rest = record.value;
     while let Some((op, behind)) = rest.split_first() {
-        let (key, value, end) = key_and_value(behind)?;
-        if !matches!(*op, PUT | DELETE) {
-            return None;
-        }
+        let (key, value, mut end) = key_and_value(behind)?;
+        let (op, lease) = match *op {
+            PUT | DELETE => (*op, None),
+            PUT_WITH_LEASE => {
+                let (lease, behind) = end.split_first_chunk()?;
+                end = behind;
+                (PUT, Some(i64::from_le_bytes(*lease)))
+            }
+            _ => return None,
+        };
         changes.push(Record {
-            op: *op,
+            op,
             key,
             value,
+            lease,
             continues: !changes.is_empty(),
             ..*record
         });
@@ -344,7 +445,15 @@ fn by_key(store: &KvStore) -> gaps::Saved {
     keys.map(|kv| (kv.key.clone(), kv)).collect()
 }
 
-/// A record that puts a key where it is.
+/// Records of every lease there is. They go in front of the keys.
+fn records_of_leases(store: &KvStore) -> Vec<u8> {
+    let revision = store.current_revision();
+    let leases = store.leases_and_ttls().into_iter();
+    let records = leases.flat_map(|(id, ttl)| record_of_lease(id, Some(ttl), revision));
+    records.collect()
+}
+
+/// A record that puts a key where it is, with its lease.
 fn record_of_key(kv: &KeyValue) -> Vec<u8> {
     Record {
         op: PUT,
@@ -353,6 +462,7 @@ fn record_of_key(kv: &KeyValue) -> Vec<u8> {
         value: &kv.value,
         older: false,
         continues: false,
+        lease: kv.lease,
     }
     .encode()
 }
@@ -399,9 +509,14 @@ pub async fn restore(data_dir: &Path) -> Result<(Arc<KvStore>, Found)> {
             "the log of etcd has something in it that is no whole record: a change may be missing"
         );
     }
-    let mut before = None;
+    let (mut before, mut leases_from) = (None, 0);
     let repeated = match (its_mark, saved) {
         (Some(mark), Some(saved)) => {
+            // The mark can be about a snapshot that was not written, and the one that
+            // was can be newer than its own mark, which is in front then. What has
+            // come and gone without a revision is taken from there on.
+            let is_older = |r: &Record| r.op == MARK && r.revision < all[mark].revision;
+            leases_from = all[..mark].iter().rposition(is_older).unwrap_or(0);
             let behind = all[mark..].iter();
             repeat(&store, behind.filter(|r| r.revision > saved), |r| {
                 r.revision
@@ -419,6 +534,14 @@ pub async fn restore(data_dir: &Path) -> Result<(Arc<KvStore>, Found)> {
             repeated
         }
     };
+    for record in &all[leases_from..] {
+        match (record.op, number_in(record.key), number_in(record.value)) {
+            (LEASE, Some(id), Some(ttl)) => store.restore_lease(id, ttl),
+            (END_OF_LEASE, Some(id), _) => store.restore_end_of_lease(id),
+            _ => {}
+        }
+    }
+    store.forget_unknown_leases();
     if repeated > 0 {
         info!(repeated, bytes = bytes.len(), "cave-etcd log repeated");
     }
@@ -440,7 +563,12 @@ fn repeat<'a>(
     let mut repeated = 0;
     for record in records {
         match record.op {
-            PUT => store.restore_put(record.key, record.value, revision(record)),
+            PUT => {
+                store.restore_put(record.key, record.value, revision(record));
+                if let Some(lease) = record.lease {
+                    store.restore_attachment(record.key, lease);
+                }
+            }
             DELETE => store.restore_deletion(record.key, revision(record)),
             _ => continue,
         }
@@ -458,7 +586,9 @@ fn add_what_it_lacks(
     revision: u64,
     log: &[Record],
 ) -> Before {
-    let known = gaps::known_to_the_snapshot(kvs, revision, log);
+    let of_keys = log.iter().filter(|r| matches!(r.op, PUT | DELETE | MARK));
+    let of_keys: Vec<Record> = of_keys.copied().collect();
+    let known = gaps::known_to_the_snapshot(kvs, revision, &of_keys);
     let repeated = by_key(store);
     let (mut lacking, mut newer) = (Vec::new(), 0);
     for (key, value) in &known {
@@ -469,9 +599,9 @@ fn add_what_it_lacks(
             Some(value) if is == Some(value) => record_of_key(&repeated[*key]),
             value => {
                 newer += 1;
-                let (op, value) = match value {
-                    Some(value) => (PUT, *value),
-                    None => (DELETE, &b""[..]),
+                let (op, value, lease) = match value {
+                    Some(value) => (PUT, *value, kvs.get(*key).and_then(|kv| kv.lease)),
+                    None => (DELETE, &b""[..], None),
                 };
                 let change = Record {
                     op,
@@ -480,6 +610,7 @@ fn add_what_it_lacks(
                     value,
                     older: false,
                     continues: false,
+                    lease,
                 };
                 repeat(store, [change].iter(), |change| change.revision);
                 change.encode()
@@ -516,7 +647,12 @@ struct Ask {
 impl EtcdLog {
     /// Keeps what changes in `store` from now on. Whoever calls this has the
     /// ports of the cluster, so no other program writes these files.
-    pub async fn open(data_dir: &Path, store: Arc<KvStore>, found: Found) -> Result<Self> {
+    pub async fn open(
+        data_dir: &Path,
+        store: Arc<KvStore>,
+        found: Found,
+        numbers: Log,
+    ) -> Result<Self> {
         let files = Files::of(data_dir);
         let log = files.log();
         let failed = || format!("open {}", log.display());
@@ -541,6 +677,7 @@ impl EtcdLog {
             cluster_files::cut(&log, &file, whole).await?;
         }
         let (asks, asked) = mpsc::unbounded_channel();
+        store.has_a_log();
         let mut writer = Writer {
             data_dir: data_dir.to_owned(),
             events: store.subscribe(),
@@ -549,15 +686,19 @@ impl EtcdLog {
             length: whole,
             revision: store.current_revision(),
             gap: false,
+            numbers,
             lacks_keys: false,
             waits: false,
+            auth: None,
             store,
         };
         if let Some(before) = before {
             before.keep(&files.snapshot()).await?;
-            writer.append(&before.lacking).await.with_context(failed)?;
+            let records = [records_of_leases(&writer.store), before.lacking].concat();
+            writer.append(&records).await.with_context(failed)?;
         }
         writer.snapshot().await?;
+        writer.store.is_kept_up_to(writer.revision);
         tokio::spawn(writer.run());
         Ok(Self { asks })
     }
@@ -606,6 +747,15 @@ impl Before {
     }
 }
 
+/// What has changed, for the log.
+struct Gathered {
+    records: Vec<u8>,
+    /// They go up to this one.
+    revision: u64,
+    /// The leases that are among them.
+    leases: Vec<i64>,
+}
+
 struct Writer {
     data_dir: PathBuf,
     store: Arc<KvStore>,
@@ -619,11 +769,15 @@ struct Writer {
     revision: u64,
     /// The log could not take what came after that revision.
     gap: bool,
+    numbers: Log,
     /// The log lacks keys that have not changed since. It gets all there are.
     lacks_keys: bool,
     /// It does not get what was deleted among them. The next snapshot that is
     /// written says so.
     waits: bool,
+    /// The [`KvStore::auth_state`] of the last snapshot. Users and roles are not
+    /// in the log, so a change of them asks for a snapshot at once.
+    auth: Option<u64>,
 }
 
 impl Writer {
@@ -647,26 +801,42 @@ impl Writer {
             while let Ok(ask) = self.asked.try_recv() {
                 asks.push(ask);
             }
-            let (records, revision) = self.gather(first);
+            let Gathered {
+                records,
+                revision,
+                leases,
+            } = self.gather(first);
             let mut written = self.append(&records).await;
             if written.is_ok() {
                 (self.revision, self.gap) = (revision, false);
+            } else {
+                self.store.put_back_lease_changes(leases);
             }
             if self.lacks_keys {
                 self.waits = true;
                 let keys = everything(&self.store);
-                let keys: Vec<u8> = keys.iter().flat_map(record_of_key).collect();
-                let all = self.append(&keys).await;
+                let mut records = records_of_leases(&self.store);
+                records.extend(keys.iter().flat_map(record_of_key));
+                let all = self.append(&records).await;
                 self.lacks_keys = all.is_err();
                 written = written.and(all);
             }
+            // Those who watch hear of it now, and of what the log lacks when there is
+            // a snapshot that has it.
+            if !self.gap && !self.waits {
+                self.store.is_kept_up_to(revision);
+            }
             // A snapshot has what the log could not take.
+            snapshot |= self.auth != Some(self.store.auth_state());
             snapshot |= self.gap || self.waits || asks.iter().any(|ask| ask.snapshot);
             let done = match snapshot {
                 true => self.snapshot().await,
                 false => written.map_err(anyhow::Error::from),
             };
             let done = done.map_err(|e| format!("{e:#}"));
+            if done.is_ok() {
+                self.store.is_kept_up_to(revision);
+            }
             if let Err(error) = &done {
                 warn!(error, "what has changed in etcd is not on the disk");
             }
@@ -677,8 +847,8 @@ impl Writer {
     }
 
     /// Records of everything that has changed so far, `first` before the others,
-    /// and the revision they go up to.
-    fn gather(&mut self, first: Option<WatchEvent>) -> (Vec<u8>, u64) {
+    /// the revision they go up to, and the leases that are among them.
+    fn gather(&mut self, first: Option<WatchEvent>) -> Gathered {
         let mut events: Vec<WatchEvent> = first.into_iter().collect();
         // Nobody is in the middle of telling what a revision has changed.
         let nobody_else = self.store.writer();
@@ -702,16 +872,30 @@ impl Writer {
             });
         }
         let revision = self.store.current_revision();
+        let leases = self.store.take_lease_changes();
         drop(nobody_else);
         let last = events.last().map_or(self.revision, |e| e.kv.mod_revision);
         let revisions = events.chunk_by(|a, b| a.kv.mod_revision == b.kv.mod_revision);
-        let mut records: Vec<u8> = revisions.flat_map(record_of).collect();
+        // A lease comes before the keys that are attached to it, and goes after
+        // them: wherever a write is cut off, no key is without its lease.
+        let (come, gone): (Vec<_>, Vec<_>) = leases.iter().partition(|(_, ttl)| ttl.is_some());
+        let of_leases = |leases: Vec<(i64, Option<i64>)>| {
+            let records = leases.into_iter();
+            records.flat_map(|(id, ttl)| record_of_lease(id, ttl, revision))
+        };
+        let mut records: Vec<u8> = of_leases(come).collect();
+        records.extend(revisions.flat_map(record_of));
         // What is not among the events has a revision, too, and nobody else gets
         // that one after a restart.
         if last < revision {
             records.extend(mark(revision));
         }
-        (records, revision)
+        records.extend(of_leases(gone));
+        Gathered {
+            records,
+            revision,
+            leases: leases.into_iter().map(|(id, _)| id).collect(),
+        }
     }
 
     /// What has changed from a revision on; `None` if some of it is compacted.
@@ -748,13 +932,22 @@ impl Writer {
             } else if length > self.length {
                 self.file.set_len(self.length).await?;
             }
+            let begun = Instant::now();
             self.file.write_all(records).await?;
             self.file.flush().await?;
-            self.file.sync_data().await
+            let written = Instant::now();
+            self.numbers.write.observe((written - begun).as_secs_f64());
+            self.file.sync_data().await?;
+            self.numbers.sync.observe(written.elapsed().as_secs_f64());
+            io::Result::Ok(())
         };
         match written.await {
-            Ok(()) => self.length += records.len() as u64,
+            Ok(()) => {
+                self.length += records.len() as u64;
+                self.numbers.bytes.inc_by(records.len() as i64);
+            }
             Err(e) => {
+                self.numbers.failures.inc();
                 self.gap = true;
                 let _ = self.file.set_len(self.length).await;
                 return Err(e);
@@ -767,8 +960,10 @@ impl Writer {
     async fn snapshot(&mut self) -> Result<()> {
         let mark = mark(self.store.current_revision());
         self.append(&mark).await?;
+        let auth = self.store.auth_state();
         persist_etcd_snapshot(&self.data_dir, &self.store).await?;
-        self.waits = false;
+        (self.waits, self.auth) = (false, Some(auth));
+        self.store.auth_is_kept(auth);
         Ok(())
     }
 }
@@ -780,19 +975,36 @@ pub fn keeping(routes: Router, store: Arc<KvStore>, log: EtcdLog) -> Router {
     routes.layer(from_fn_with_state((store, log), until_it_is_kept))
 }
 
+/// They are answered with success if it is so already, and that can be from a
+/// request before that did not get to the disk.
+const SAY_THAT_IT_IS_SO: [&str; 6] = [
+    "/etcdserverpb.Auth/AuthEnable",
+    "/etcdserverpb.Auth/AuthDisable",
+    "/etcdserverpb.Auth/UserGrantRole",
+    "/api/etcd/v3/auth/enable",
+    "/api/etcd/v3/auth/disable",
+    "/api/etcd/v3/auth/user/grant",
+];
+
 async fn until_it_is_kept(
     State((store, log)): State<(Arc<KvStore>, EtcdLog)>,
     request: Request,
     next: Next,
 ) -> Response {
-    let before = store.current_revision();
+    let before = store.state();
     let is_grpc = is_grpc(&request);
+    let says_so = SAY_THAT_IT_IS_SO.contains(&request.uri().path());
     let response = next.run(request).await;
-    if store.current_revision() == before {
+    // Also for one that has changed nothing: it can tell of a change that
+    // somebody else has made at this moment.
+    if store.is_kept() {
         return response;
     }
+    let says_so = says_so && response.status().is_success();
+    let has_changed = says_so || store.state() != before;
     match log.is_kept().await {
         Ok(()) => response,
+        Err(_) if !has_changed => response,
         Err(e) => {
             let message = format!("this has changed, but it is not on the disk: {e:#}");
             if is_grpc {
@@ -820,6 +1032,7 @@ mod tests {
             value: value.as_bytes(),
             older: false,
             continues: false,
+            lease: None,
         }
     }
 
@@ -849,18 +1062,21 @@ mod tests {
         use tower::ServiceExt;
         let store = Arc::new(KvStore::new());
         let change = |State(store): State<Arc<KvStore>>| async move {
-            store.continue_after(store.current_revision() + 1);
+            store.put(&put_request("k", "x"));
         };
         let routes = Router::new().route("/", post(change));
+        let routes = routes.route("/look", post(|| async {}));
         // Nobody writes this log.
+        store.has_a_log();
         let (asks, _) = mpsc::unbounded_channel();
         let routes = keeping(routes.with_state(store.clone()), store, EtcdLog { asks });
-        let ask = |kind: &str| {
-            let request = Request::post("/").header("content-type", kind);
+        let ask_at = |path: &str, kind: &str| {
+            let request = Request::post(path).header("content-type", kind);
             routes
                 .clone()
                 .oneshot(request.body(axum::body::Body::empty()).unwrap())
         };
+        let ask = |kind| ask_at("/", kind);
         let answer = ask("application/json").await.unwrap();
         assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let answer = ask("application/grpc").await.unwrap();
@@ -869,6 +1085,9 @@ mod tests {
         assert_eq!(header("content-type"), "application/grpc");
         assert_eq!(header("grpc-status"), "13");
         assert!(header("grpc-message").contains("is not on the disk"));
+        // Whoever only looks has an answer all the same.
+        let answer = ask_at("/look", "application/json").await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
     }
 
     #[test]
@@ -1060,7 +1279,7 @@ mod tests {
         let folder = tempfile::TempDir::new().unwrap();
         let log = Files::of(folder.path()).log();
         let (store, found) = restore(folder.path()).await.unwrap();
-        let first = EtcdLog::open(folder.path(), store.clone(), found).await;
+        let first = EtcdLog::open(folder.path(), store.clone(), found, Log::default()).await;
         let first = first.unwrap();
         let (second, found) = restore(folder.path()).await.unwrap();
         store.put(&cave_etcd::models::PutRequest {
@@ -1071,13 +1290,15 @@ mod tests {
         });
         first.is_kept().await.unwrap();
         let written = std::fs::read(&log).unwrap();
-        let error = EtcdLog::open(folder.path(), second, found).await;
+        let error = EtcdLog::open(folder.path(), second, found, Log::default()).await;
         let error = format!("{:#}", error.unwrap_err());
         assert!(error.contains("start this one again"), "{error}");
         assert_eq!(std::fs::read(&log).unwrap(), written);
         let (third, found) = restore(folder.path()).await.unwrap();
         assert_eq!(third.current_revision(), store.current_revision());
-        EtcdLog::open(folder.path(), third, found).await.unwrap();
+        EtcdLog::open(folder.path(), third, found, Log::default())
+            .await
+            .unwrap();
     }
 
     // ── Whole revisions ──────────────────────────────────────────────────
@@ -1119,7 +1340,7 @@ mod tests {
         async fn of(prepare: impl FnOnce(&KvStore), last: impl FnOnce(&KvStore)) -> Self {
             let folder = tempfile::TempDir::new().unwrap();
             let (store, found) = restore(folder.path()).await.unwrap();
-            let log = EtcdLog::open(folder.path(), store.clone(), found);
+            let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default());
             let log = log.await.unwrap();
             let file = Files::of(folder.path()).log();
             prepare(&store);
@@ -1274,7 +1495,7 @@ mod tests {
     async fn what_only_a_snapshot_can_have_waits_for_one() {
         let folder = tempfile::TempDir::new().unwrap();
         let (store, found) = restore(folder.path()).await.unwrap();
-        let log = EtcdLog::open(folder.path(), store.clone(), found);
+        let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default());
         let log = log.await.unwrap();
         // The draft of a snapshot has this name.
         let in_its_way = Files::of(folder.path()).folder.join("snapshot.bin.tmp");
@@ -1286,9 +1507,402 @@ mod tests {
         assert!(log.is_kept().await.is_err());
         store.put(&put_request("later", "x"));
         assert!(log.is_kept().await.is_err());
+        // Nor does anybody who watches hear of them.
+        assert_eq!(store.kept_revision(), 1);
+        std::fs::remove_dir(&in_its_way).unwrap();
+        log.is_kept().await.unwrap();
+        assert_eq!(store.kept_revision(), store.current_revision());
+        let (again, _) = restore(folder.path()).await.unwrap();
+        assert!(state_of(&again) == state_of(&store));
+    }
+
+    // ── Leases ───────────────────────────────────────────────────────────
+
+    /// What a start finds: the leases with their TTL, and the keys of each.
+    async fn leases_in(snapshot: Option<Vec<u8>>, log: Vec<u8>) -> Vec<(i64, i64, Vec<String>)> {
+        let folder = tempfile::TempDir::new().unwrap();
+        let files = Files::of(folder.path());
+        std::fs::create_dir(&files.folder).unwrap();
+        if let Some(snapshot) = snapshot {
+            std::fs::write(files.snapshot(), snapshot).unwrap();
+        }
+        std::fs::write(files.log(), log).unwrap();
+        let (store, _) = restore(folder.path()).await.unwrap();
+        let mut leases = store.leases_and_ttls();
+        leases.sort();
+        let kvs = everything(&store);
+        let known = |kv: &KeyValue| kv.lease.is_none_or(|id| leases.iter().any(|l| l.0 == id));
+        assert!(kvs.iter().all(known));
+        let keys = |id| {
+            let keys = kvs.iter().filter(move |kv| kv.lease == Some(id));
+            keys.map(KeyValue::key_str).collect()
+        };
+        let leases = leases.iter().map(|(id, ttl)| (*id, *ttl, keys(*id)));
+        leases.collect()
+    }
+
+    fn event(revision: u64, key: &str, lease: Option<i64>) -> WatchEvent {
+        WatchEvent {
+            event_type: EventType::Put,
+            kv: KeyValue {
+                key: key.into(),
+                value: "x".into(),
+                create_revision: revision,
+                mod_revision: revision,
+                version: 1,
+                lease,
+            },
+            prev_kv: None,
+        }
+    }
+
+    fn keys(keys: &[&str]) -> Vec<String> {
+        keys.iter().map(|key| key.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn leases_are_in_the_log() {
+        let lease = |id, ttl| record_of_lease(id, ttl, 1);
+        let log = [
+            mark(1),
+            lease(7, Some(60)),
+            lease(8, Some(90)),
+            record_of(&[event(2, "a", Some(7))]),
+            record_of(&[event(3, "b", Some(8))]),
+            record_of(&[
+                event(4, "c", Some(7)),
+                event(4, "d", None),
+                event(4, "e", Some(7)),
+            ]),
+            record_of(&[event(5, "c", None)]),
+            lease(8, None),
+        ]
+        .concat();
+        let expected = vec![(7, 60, keys(&["a", "e"]))];
+        assert_eq!(leases_in(None, log.clone()).await, expected);
+        // The mark is about a snapshot, but the leases have no revision.
+        let empty = save_from_store(&KvStore::new(), 0);
+        assert_eq!(leases_in(Some(empty), log).await, expected);
+    }
+
+    #[tokio::test]
+    async fn no_key_is_there_without_its_lease() {
+        let first = [mark(1), record_of_lease(7, Some(60), 1)].concat();
+        let one = record_of(&[event(2, "a", Some(7))]);
+        let two = record_of(&[event(2, "a", Some(7)), event(2, "b", Some(7))]);
+        for (put, expected) in [(one, keys(&["a"])), (two, keys(&["a", "b"]))] {
+            let log = [&first[..], &put].concat();
+            for length in first.len()..log.len() {
+                let log = log[..length].to_vec();
+                assert_eq!(records_in(&log).0.len(), 2, "{length}");
+                assert_eq!(leases_in(None, log).await, [(7, 60, Vec::new())]);
+            }
+            assert_eq!(leases_in(None, log).await, [(7, 60, expected)]);
+        }
+    }
+
+    #[tokio::test]
+    async fn leases_are_in_the_snapshot() {
+        let store = KvStore::new();
+        store.restore_lease(7, 60);
+        store.restore_put(b"a", b"x", 2);
+        store.restore_attachment(b"a", 7);
+        store.restore_put(b"b", b"x", 3);
+        let snapshot = save_from_store(&store, 0);
+        let expected = vec![(7, 60, keys(&["a"]))];
+        assert_eq!(leases_in(Some(snapshot.clone()), mark(3)).await, expected);
+        // The second mark is about a snapshot that was not written.
+        let log = [mark(3), record_of_lease(8, Some(90), 3), mark(3)].concat();
+        let both = [expected[0].clone(), (8, 90, Vec::new())];
+        assert_eq!(leases_in(Some(snapshot.clone()), log).await, both);
+        // It ended behind the snapshot, and nothing else has changed.
+        let log = [mark(3), record_of_lease(7, None, 3)].concat();
+        assert_eq!(leases_in(Some(snapshot), log).await, []);
+    }
+
+    /// Nothing is kept, and nothing is forgotten: it is written when there is
+    /// room again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_disk_that_is_full_keeps_nothing() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(KvStore::new());
+        store.has_a_log();
+        let (asks, asked) = mpsc::unbounded_channel();
+        let file = OpenOptions::new().append(true).open("/dev/full").await;
+        let writer = Writer {
+            data_dir: folder.path().to_owned(),
+            events: store.subscribe(),
+            asked,
+            file: file.unwrap(),
+            length: 0,
+            revision: store.current_revision(),
+            gap: false,
+            lacks_keys: false,
+            waits: false,
+            auth: Some(store.auth_state()),
+            store: store.clone(),
+        };
+        tokio::spawn(writer.run());
+        let log = EtcdLog { asks };
+        assert!(log.is_kept().await.is_ok(), "nothing has changed");
+        let lease = cave_etcd::models::LeaseGrantRequest {
+            ttl: 60,
+            id: Some(7),
+        };
+        store.writer().lease_grant(&lease).unwrap();
+        for _ in 0..2 {
+            assert!(log.is_kept().await.is_err());
+            assert!(!store.is_kept());
+        }
+        assert_eq!(store.take_lease_changes(), [(7, Some(60))]);
+    }
+
+    // ── What a record says about itself ──────────────────────────────────
+
+    /// The power can go while a write is on its way: some of its bytes are zeros
+    /// then, at the end or in the middle, and the lengths are right.
+    #[tokio::test]
+    async fn a_record_with_zeros_in_it_is_no_record() {
+        let first = [mark(1), record_of_lease(7, Some(60), 1)].concat();
+        let one = record_of(&[event(2, "key", Some(7))]);
+        let two = record_of(&[event(2, "key", Some(7)), event(2, "other", None)]);
+        let lease = record_of_lease(8, Some(90), 1);
+        for last in [one, two, lease, put(2, "key", "value").encode()] {
+            let whole = [&first[..], &last].concat();
+            for begin in first.len()..whole.len() {
+                for end in begin + 1..=whole.len() {
+                    let mut log = whole.clone();
+                    log[begin..end].fill(0);
+                    if log == whole {
+                        continue;
+                    }
+                    let left = leases_in(None, log.clone()).await;
+                    assert_eq!(left, [(7, 60, Vec::new())], "{begin}..{end}");
+                    let keys = found(None, log).await;
+                    assert_eq!(keys.len(), 1, "{begin}..{end}: {keys:?}");
+                }
+            }
+        }
+    }
+
+    /// Whether a write was cut off is seen at the last byte.
+    #[test]
+    fn the_last_byte_of_every_record_is_one() {
+        let of_a_key = record_of(&[event(2, "key", Some(7))]);
+        for record in [of_a_key, mark(1), record_of_lease(7, None, 1)] {
+            assert_eq!(record.last(), Some(&1));
+        }
+    }
+
+    /// The records of a program from before there were checksums, as it writes
+    /// them.
+    fn without_checksums(records: &[Record]) -> Vec<u8> {
+        let mut log = Vec::new();
+        for record in records {
+            let mut one = older(&[*record]);
+            one.push(1);
+            let length = one.len() as u32 - 4;
+            one[..4].copy_from_slice(&length.to_le_bytes());
+            log.extend(one);
+        }
+        log
+    }
+
+    #[tokio::test]
+    async fn records_without_a_checksum_are_read() {
+        let change = |op: u8, key: &[u8]| {
+            let lengths = [(key.len() as u32).to_le_bytes(), 1u32.to_le_bytes()].concat();
+            [&[op], &lengths[..], key, b"x"].concat()
+        };
+        let changes = [change(PUT, b"b"), change(PUT, b"c")].concat();
+        let changes = String::from_utf8(changes).unwrap();
+        let old = without_checksums(&[
+            mark_at(1),
+            put(2, "a", "v2"),
+            record(CHANGES, 3, "", &changes),
+            record(DELETE, 4, "a", ""),
+        ]);
+        let expected = ["b=x at 3", "c=x at 3", "d=v5 at 5", "then 6"];
+        let log = [old, put(5, "d", "v5").encode()].concat();
+        assert_eq!(found(Some(&[mark_at(1)]), log).await, expected);
+    }
+
+    /// The number of its kind says how a record ends.
+    #[test]
+    fn every_record_has_a_checksum() {
+        let changes = record_of(&[event(2, "a", Some(7)), event(2, "b", None)]);
+        let records = [
+            (4, put(2, "a", "x").encode()),
+            (5, record(DELETE, 2, "a", "").encode()),
+            (6, mark(1)),
+            (7, changes),
+            (8, record_of(&[event(2, "a", Some(7))])),
+            (9, record_of_lease(7, Some(60), 1)),
+            (10, record_of_lease(7, None, 1)),
+        ];
+        for (kind, record) in records {
+            assert_eq!(record[4], kind);
+            assert!(is_complete(&record[4..]), "{kind}");
+            for at in 4..record.len() {
+                let mut other = record.clone();
+                other[at] ^= 1;
+                assert_eq!(records_in(&other).0, [], "{kind}, byte {at}");
+            }
+        }
+    }
+
+    /// The last record is cut off if its bytes are not what was written, and is
+    /// kept in a file of its own.
+    #[tokio::test]
+    async fn a_record_that_does_not_fit_its_checksum_is_cut_off() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let files = Files::of(folder.path());
+        std::fs::create_dir(&files.folder).unwrap();
+        let first = log(&[mark_at(1), put(2, "a", "v2")]);
+        let mut last = put(3, "b", "a longer value").encode();
+        last[30..34].fill(0);
+        std::fs::write(files.log(), [&first[..], &last].concat()).unwrap();
+        let (store, found) = restore(folder.path()).await.unwrap();
+        let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default());
+        let _log = log.await.unwrap();
+        let written = std::fs::read(files.log()).unwrap();
+        // Without a snapshot the revisions are new ones.
+        assert_eq!(written, [first, mark(store.current_revision())].concat());
+        let cut = std::fs::read(files.folder.join("wal.log.cut-1")).unwrap();
+        assert_eq!(cut, last);
+    }
+
+    /// More had changed when the first snapshot was made than its mark says, and
+    /// the second one was not written.
+    #[tokio::test]
+    async fn a_lease_behind_a_snapshot_that_is_newer_than_its_mark_is_there() {
+        let store = KvStore::new();
+        store.restore_put(b"a", b"x", 6);
+        let snapshot = save_from_store(&store, 0);
+        let log = [
+            mark(5),
+            record_of(&[event(6, "a", None)]),
+            record_of_lease(8, Some(90), 6),
+            mark(6),
+            record_of(&[event(7, "b", Some(8))]),
+        ];
+        let expected = [(8, 90, keys(&["b"]))];
+        assert_eq!(leases_in(Some(snapshot), log.concat()).await, expected);
+    }
+
+    /// A lease that ended and was granted again with its number.
+    #[tokio::test]
+    async fn a_lease_that_comes_again_keeps_its_keys() {
+        let log = [
+            mark(1),
+            record_of_lease(7, Some(60), 1),
+            record_of_lease(7, None, 1),
+            record_of_lease(7, Some(90), 1),
+            record_of(&[event(2, "a", Some(7))]),
+        ];
+        assert_eq!(leases_in(None, log.concat()).await, [(7, 90, keys(&["a"]))]);
+    }
+
+    /// The log gets every key there is when somebody has emptied it, and the
+    /// leases with them: it has everything without a snapshot, too.
+    #[tokio::test]
+    async fn a_log_that_was_emptied_gets_the_leases_too() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let files = Files::of(folder.path());
+        let (store, found) = restore(folder.path()).await.unwrap();
+        let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default());
+        let log = log.await.unwrap();
+        let lease = cave_etcd::models::LeaseGrantRequest {
+            ttl: 60,
+            id: Some(7),
+        };
+        store.writer().lease_grant(&lease).unwrap();
+        let mut request = put_request("leased", "x");
+        request.lease = Some(7);
+        store.put(&request);
+        log.is_kept().await.unwrap();
+        std::fs::write(files.log(), b"").unwrap();
+        store.put(&put_request("other", "x"));
+        log.is_kept().await.unwrap();
+        let written = std::fs::read(files.log()).unwrap();
+        assert_eq!(leases_in(None, written).await, [(7, 60, keys(&["leased"]))]);
+    }
+
+    /// Somebody has taken the log away, and later the snapshot is gone: the new
+    /// log has what the snapshot had.
+    #[tokio::test]
+    async fn a_new_log_gets_the_leases_of_the_snapshot() {
+        let store = KvStore::new();
+        store.restore_lease(7, 60);
+        store.restore_put(b"a", b"x", 2);
+        store.restore_attachment(b"a", 7);
+        let folder = tempfile::TempDir::new().unwrap();
+        let files = Files::of(folder.path());
+        std::fs::create_dir(&files.folder).unwrap();
+        std::fs::write(files.snapshot(), save_from_store(&store, 0)).unwrap();
+        let (store, found) = restore(folder.path()).await.unwrap();
+        let _log = EtcdLog::open(folder.path(), store, found, Log::default())
+            .await
+            .unwrap();
+        let written = std::fs::read(files.log()).unwrap();
+        assert_eq!(leases_in(None, written).await, [(7, 60, keys(&["a"]))]);
+    }
+
+    /// They are in the snapshot alone, so an answer waits for one.
+    #[tokio::test]
+    async fn users_wait_for_a_snapshot() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let (store, found) = restore(folder.path()).await.unwrap();
+        let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default());
+        let log = log.await.unwrap();
+        let in_its_way = Files::of(folder.path()).folder.join("snapshot.bin.tmp");
+        std::fs::create_dir(&in_its_way).unwrap();
+        let ann = cave_etcd::models::AuthUserAddRequest {
+            name: "ann".into(),
+            password: "ann's".into(),
+        };
+        store.user_add(&ann).unwrap();
+        for _ in 0..2 {
+            assert!(log.is_kept().await.is_err());
+        }
         std::fs::remove_dir(&in_its_way).unwrap();
         log.is_kept().await.unwrap();
         let (again, _) = restore(folder.path()).await.unwrap();
-        assert!(state_of(&again) == state_of(&store));
+        assert_eq!(again.auth_snapshot().unwrap().users.len(), 1);
+    }
+
+    /// Whoever asks again after a 500 is told the same, until it is on the disk.
+    #[tokio::test]
+    async fn a_change_of_users_that_is_asked_for_again_is_not_kept_either() {
+        use tower::ServiceExt;
+        let folder = tempfile::TempDir::new().unwrap();
+        let (store, found) = restore(folder.path()).await.unwrap();
+        let root = |name: &str| cave_etcd::models::AuthUserAddRequest {
+            name: name.into(),
+            password: "a password".into(),
+        };
+        store.user_add(&root("root")).unwrap();
+        let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default());
+        let log = log.await.unwrap();
+        let routes = cave_etcd::routes::create_router(store.clone());
+        let routes = keeping(routes, store.clone(), log);
+        let ask = async |path: &str, body: serde_json::Value| {
+            let request = Request::post(format!("/api/etcd/v3/auth/{path}"))
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()));
+            let answer = routes.clone().oneshot(request.unwrap()).await;
+            answer.unwrap().status().as_u16()
+        };
+        let in_its_way = Files::of(folder.path()).folder.join("snapshot.bin.tmp");
+        std::fs::create_dir(&in_its_way).unwrap();
+        let grant = serde_json::json!({"user": "root", "role": "root"});
+        for _ in 0..2 {
+            assert_eq!(ask("user/grant", grant.clone()).await, 500);
+        }
+        std::fs::remove_dir(&in_its_way).unwrap();
+        assert_eq!(ask("user/grant", grant).await, 200);
+        let (again, _) = restore(folder.path()).await.unwrap();
+        assert_eq!(again.auth_snapshot().unwrap().users[0].roles, ["root"]);
     }
 }

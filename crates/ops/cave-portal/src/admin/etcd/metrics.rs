@@ -50,6 +50,16 @@ pub(super) fn render_section(
     state: &AdminState,
     ctx: &RequestCtx,
 ) -> Result<String, EtcdViewError> {
+    only_in_examples!(state, {
+        ctx.authorise(Permission::EtcdRead)?;
+        format!(
+            r#"<section id="etcd-metrics" class="mt-6">
+  <h2 class="text-lg font-semibold mb-2">Metrics</h2>
+  {}
+</section>"#,
+            crate::admin::render::not_connected("The figures of etcd")
+        )
+    });
     let m = metrics_snapshot(state, ctx)?;
     Ok(format!(
         r#"<section id="etcd-metrics" class="mt-6">

@@ -2199,6 +2199,7 @@ dependencies = [
  "cave-core",
  "cave-db",
  "cave-kernel",
+ "cave-portal",
  "cave-upstream",
  "cave-upstream-watchd",
  "chrono",
@@ -2379,6 +2380,7 @@ dependencies = [
  "cave-infra",
  "cave-kamaji",
  "cave-kernel",
+ "cave-kube-proxy",
  "cave-kubelet",
  "cave-lint",
  "cave-llm-gateway",
@@ -2417,13 +2419,20 @@ dependencies = [
  "cave-workflows",
  "chrono",
  "clap",
+ "crc32fast",
  "dashmap",
  "etcd-client",
+ "flate2",
  "form_urlencoded",
  "futures",
+ "hex",
+ "http",
  "http-body-util",
  "hyper-util",
+ "ipnet",
  "jsonwebtoken",
+ "k8s-openapi",
+ "kube",
  "nix",
  "prometheus-client",
  "pulldown-cmark",
@@ -2435,12 +2444,15 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.10.9",
  "socket2",
+ "tar",
  "tempfile",
  "thiserror 1.0.69",
  "time",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tonic",
  "tower",
  "tower-http 0.7.1",
@@ -5705,9 +5717,9 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nix"
-version = "0.29.0"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71e2746dc3a24dd78b3cfcb7be93368c6de9963d30f43a6a73998a9cf4b17b46"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
  "bitflags 2.13.2",
  "cfg-if",
