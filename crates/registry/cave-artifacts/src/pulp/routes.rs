@@ -4,23 +4,15 @@
 //! HTTP API routes for cave-artifacts — Pulp v3 REST API.
 
 use crate::pulp::{
-    ArtifactsState,
-    distribution::validate_distribution,
-    models::*,
-    rbac::builtin_roles,
-    repair::{RepairOptions, enqueue_repair},
-    repository::{create_repository, enqueue_sync, versions_to_prune},
-    signing::SigningService,
-    tasks::TaskState,
-    upload::{FinalizeUploadRequest, Upload, UploadRegistry, parse_content_range},
+    ArtifactsState, models::*, rbac::builtin_roles, signing::SigningService, upload::Upload,
 };
+use axum::response::{IntoResponse, Response};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
-    routing::{delete, get, post, put},
+    http::StatusCode,
+    routing::{get, post},
 };
-use chrono::Utc;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -142,6 +134,12 @@ pub fn create_router(state: Arc<ArtifactsState>) -> Router {
         .with_state(state)
 }
 
+/// 501, with the sentence where the clients of Pulp look for one.
+fn refuse(sentence: &str) -> Response {
+    let body = serde_json::json!({ "detail": sentence });
+    (StatusCode::NOT_IMPLEMENTED, Json(body)).into_response()
+}
+
 // ─── Status ──────────────────────────────────────────────────────────────────
 
 async fn status() -> Json<serde_json::Value> {
@@ -177,26 +175,8 @@ async fn list_repositories(
     Json(PaginatedResponse::of(vec![]))
 }
 
-#[derive(serde::Deserialize)]
-struct CreateRepoRequest {
-    name: String,
-    content_type: ContentType,
-    description: Option<String>,
-    retain_repo_versions: Option<u32>,
-    remote: Option<String>,
-}
-
-async fn create_repo(
-    State(_state): State<Arc<ArtifactsState>>,
-    Json(req): Json<CreateRepoRequest>,
-) -> (StatusCode, Json<Repository>) {
-    let mut repo = create_repository(&req.name, req.content_type);
-    repo.description = req.description;
-    if let Some(r) = req.retain_repo_versions {
-        repo.retain_repo_versions = Some(r);
-    }
-    repo.remote = req.remote;
-    (StatusCode::CREATED, Json(repo))
+async fn create_repo() -> Response {
+    refuse("Repositories are not kept yet.")
 }
 
 async fn get_repo(
@@ -211,61 +191,20 @@ async fn get_repo(
     ))
 }
 
-async fn update_repo(
-    State(_state): State<Arc<ArtifactsState>>,
-    Path(_pulp_id): Path<Uuid>,
-    Json(_req): Json<serde_json::Value>,
-) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "updated" }))
+async fn update_repo() -> Response {
+    refuse("Repositories are not kept yet.")
 }
 
-async fn delete_repo(
-    State(state): State<Arc<ArtifactsState>>,
-    Path(pulp_id): Path<Uuid>,
-) -> Json<serde_json::Value> {
-    let task = state.task_queue.enqueue("pulp.tasks.repository.delete");
-    Json(serde_json::json!({ "task": task.pulp_href }))
+async fn delete_repo() -> Response {
+    refuse("Repositories are not kept yet.")
 }
 
-#[derive(serde::Deserialize)]
-struct SyncRequest {
-    remote: Option<String>,
-    #[serde(default)]
-    mirror: bool,
-    optimize: Option<bool>,
+async fn sync_repo() -> Response {
+    refuse("Nothing is fetched from a remote yet.")
 }
 
-async fn sync_repo(
-    State(state): State<Arc<ArtifactsState>>,
-    Path(_pulp_id): Path<Uuid>,
-    Json(req): Json<SyncRequest>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let task = state.task_queue.enqueue("pulp.tasks.synchronize");
-    (
-        StatusCode::ACCEPTED,
-        Json(serde_json::json!({ "task": task.pulp_href })),
-    )
-}
-
-#[derive(serde::Deserialize)]
-struct ModifyRepoRequest {
-    #[serde(default)]
-    add_content_units: Vec<String>,
-    #[serde(default)]
-    remove_content_units: Vec<String>,
-    base_version: Option<String>,
-}
-
-async fn modify_repo(
-    State(state): State<Arc<ArtifactsState>>,
-    Path(_pulp_id): Path<Uuid>,
-    Json(_req): Json<ModifyRepoRequest>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let task = state.task_queue.enqueue("pulp.tasks.repository.modify");
-    (
-        StatusCode::ACCEPTED,
-        Json(serde_json::json!({ "task": task.pulp_href })),
-    )
+async fn modify_repo() -> Response {
+    refuse("Repositories are not kept yet.")
 }
 
 // ─── Repository versions ──────────────────────────────────────────────────────
@@ -279,7 +218,7 @@ async fn list_versions(
 
 async fn get_version(
     State(_state): State<Arc<ArtifactsState>>,
-    Path((_pulp_id, number)): Path<(Uuid, u64)>,
+    Path((_pulp_id, _number)): Path<(Uuid, u64)>,
 ) -> Result<Json<RepositoryVersion>, (StatusCode, Json<serde_json::Value>)> {
     Err((
         StatusCode::NOT_FOUND,
@@ -287,29 +226,12 @@ async fn get_version(
     ))
 }
 
-async fn delete_version(
-    State(state): State<Arc<ArtifactsState>>,
-    Path((_pulp_id, _number)): Path<(Uuid, u64)>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let task = state
-        .task_queue
-        .enqueue("pulp.tasks.repository_version.delete");
-    (
-        StatusCode::ACCEPTED,
-        Json(serde_json::json!({ "task": task.pulp_href })),
-    )
+async fn delete_version() -> Response {
+    refuse("Repositories are not kept yet.")
 }
 
-async fn repair_version(
-    State(state): State<Arc<ArtifactsState>>,
-    Path((_pulp_id, number)): Path<(Uuid, u64)>,
-    Json(opts): Json<serde_json::Value>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let task = state.task_queue.enqueue("pulp.tasks.repair");
-    (
-        StatusCode::ACCEPTED,
-        Json(serde_json::json!({ "task": task.pulp_href })),
-    )
+async fn repair_version() -> Response {
+    refuse("Nothing is repaired yet.")
 }
 
 // ─── Remotes ─────────────────────────────────────────────────────────────────
@@ -320,22 +242,13 @@ async fn list_remotes(
     Json(PaginatedResponse::of(vec![]))
 }
 
-async fn create_remote(
-    State(_state): State<Arc<ArtifactsState>>,
-    Json(req): Json<serde_json::Value>,
-) -> (StatusCode, Json<Remote>) {
-    let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("remote");
-    let url = req
-        .get("url")
-        .and_then(|v| v.as_str())
-        .unwrap_or("https://example.com");
-    let remote = Remote::new(name, url, ContentType::File);
-    (StatusCode::CREATED, Json(remote))
+async fn create_remote() -> Response {
+    refuse("Remotes are not kept yet.")
 }
 
 async fn get_remote(
     State(_state): State<Arc<ArtifactsState>>,
-    Path(pulp_id): Path<Uuid>,
+    Path(_pulp_id): Path<Uuid>,
 ) -> Result<Json<Remote>, (StatusCode, Json<serde_json::Value>)> {
     Err((
         StatusCode::NOT_FOUND,
@@ -343,23 +256,12 @@ async fn get_remote(
     ))
 }
 
-async fn update_remote(
-    State(_state): State<Arc<ArtifactsState>>,
-    Path(_pulp_id): Path<Uuid>,
-    Json(_req): Json<serde_json::Value>,
-) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "updated" }))
+async fn update_remote() -> Response {
+    refuse("Remotes are not kept yet.")
 }
 
-async fn delete_remote(
-    State(state): State<Arc<ArtifactsState>>,
-    Path(_pulp_id): Path<Uuid>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let task = state.task_queue.enqueue("pulp.tasks.remote.delete");
-    (
-        StatusCode::ACCEPTED,
-        Json(serde_json::json!({ "task": task.pulp_href })),
-    )
+async fn delete_remote() -> Response {
+    refuse("Remotes are not kept yet.")
 }
 
 // ─── Publications ────────────────────────────────────────────────────────────
@@ -370,20 +272,13 @@ async fn list_publications(
     Json(PaginatedResponse::of(vec![]))
 }
 
-async fn create_publication(
-    State(state): State<Arc<ArtifactsState>>,
-    Json(req): Json<serde_json::Value>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let task = state.task_queue.enqueue("pulp.tasks.publish");
-    (
-        StatusCode::ACCEPTED,
-        Json(serde_json::json!({ "task": task.pulp_href })),
-    )
+async fn create_publication() -> Response {
+    refuse("Nothing is published yet.")
 }
 
 async fn get_publication(
     State(_state): State<Arc<ArtifactsState>>,
-    Path(pulp_id): Path<Uuid>,
+    Path(_pulp_id): Path<Uuid>,
 ) -> Result<Json<Publication>, (StatusCode, Json<serde_json::Value>)> {
     Err((
         StatusCode::NOT_FOUND,
@@ -399,22 +294,13 @@ async fn list_distributions(
     Json(PaginatedResponse::of(vec![]))
 }
 
-async fn create_distribution(
-    State(_state): State<Arc<ArtifactsState>>,
-    Json(req): Json<serde_json::Value>,
-) -> (StatusCode, Json<Distribution>) {
-    let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("dist");
-    let base_path = req
-        .get("base_path")
-        .and_then(|v| v.as_str())
-        .unwrap_or("content");
-    let dist = Distribution::new(name, base_path, ContentType::File);
-    (StatusCode::CREATED, Json(dist))
+async fn create_distribution() -> Response {
+    refuse("Distributions are not kept yet.")
 }
 
 async fn get_distribution(
     State(_state): State<Arc<ArtifactsState>>,
-    Path(pulp_id): Path<Uuid>,
+    Path(_pulp_id): Path<Uuid>,
 ) -> Result<Json<Distribution>, (StatusCode, Json<serde_json::Value>)> {
     Err((
         StatusCode::NOT_FOUND,
@@ -422,19 +308,12 @@ async fn get_distribution(
     ))
 }
 
-async fn update_distribution(
-    State(_state): State<Arc<ArtifactsState>>,
-    Path(_pulp_id): Path<Uuid>,
-    Json(_req): Json<serde_json::Value>,
-) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "updated" }))
+async fn update_distribution() -> Response {
+    refuse("Distributions are not kept yet.")
 }
 
-async fn delete_distribution(
-    State(_state): State<Arc<ArtifactsState>>,
-    Path(_pulp_id): Path<Uuid>,
-) -> StatusCode {
-    StatusCode::NO_CONTENT
+async fn delete_distribution() -> Response {
+    refuse("Distributions are not kept yet.")
 }
 
 // ─── Content guards ───────────────────────────────────────────────────────────
@@ -445,11 +324,8 @@ async fn list_content_guards(
     Json(PaginatedResponse::of(vec![]))
 }
 
-async fn create_content_guard(
-    State(_state): State<Arc<ArtifactsState>>,
-    Json(req): Json<ContentGuard>,
-) -> (StatusCode, Json<ContentGuard>) {
-    (StatusCode::CREATED, Json(req))
+async fn create_content_guard() -> Response {
+    refuse("Content guards are not there yet.")
 }
 
 // ─── Content ─────────────────────────────────────────────────────────────────
@@ -466,19 +342,13 @@ async fn list_artifacts(
     Json(PaginatedResponse::of(vec![]))
 }
 
-async fn create_artifact(
-    State(_state): State<Arc<ArtifactsState>>,
-    Json(_req): Json<serde_json::Value>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    (
-        StatusCode::CREATED,
-        Json(serde_json::json!({ "detail": "Artifact created" })),
-    )
+async fn create_artifact() -> Response {
+    refuse("Artifacts are not kept yet.")
 }
 
 async fn get_artifact(
     State(_state): State<Arc<ArtifactsState>>,
-    Path(pulp_id): Path<Uuid>,
+    Path(_pulp_id): Path<Uuid>,
 ) -> Result<Json<Artifact>, (StatusCode, Json<serde_json::Value>)> {
     Err((
         StatusCode::NOT_FOUND,
@@ -492,22 +362,13 @@ async fn list_uploads(State(_state): State<Arc<ArtifactsState>>) -> Json<serde_j
     Json(serde_json::json!({ "count": 0, "results": [] }))
 }
 
-#[derive(serde::Deserialize)]
-struct CreateUploadRequest {
-    size: u64,
-}
-
-async fn create_upload(
-    State(_state): State<Arc<ArtifactsState>>,
-    Json(req): Json<CreateUploadRequest>,
-) -> (StatusCode, Json<Upload>) {
-    let upload = Upload::new(req.size);
-    (StatusCode::CREATED, Json(upload))
+async fn create_upload() -> Response {
+    refuse("Uploads are not kept yet.")
 }
 
 async fn get_upload(
     State(_state): State<Arc<ArtifactsState>>,
-    Path(pulp_id): Path<Uuid>,
+    Path(_pulp_id): Path<Uuid>,
 ) -> Result<Json<Upload>, (StatusCode, Json<serde_json::Value>)> {
     Err((
         StatusCode::NOT_FOUND,
@@ -515,25 +376,12 @@ async fn get_upload(
     ))
 }
 
-async fn abort_upload(
-    State(_state): State<Arc<ArtifactsState>>,
-    Path(_pulp_id): Path<Uuid>,
-) -> StatusCode {
-    StatusCode::NO_CONTENT
+async fn abort_upload() -> Response {
+    refuse("Uploads are not kept yet.")
 }
 
-async fn commit_upload(
-    State(_state): State<Arc<ArtifactsState>>,
-    Path(pulp_id): Path<Uuid>,
-    Json(req): Json<FinalizeUploadRequest>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    (
-        StatusCode::ACCEPTED,
-        Json(serde_json::json!({
-            "artifact": format!("/pulp/api/v3/artifacts/{}/", Uuid::new_v4()),
-            "sha256": req.sha256
-        })),
-    )
+async fn commit_upload() -> Response {
+    refuse("Uploads are not kept yet.")
 }
 
 // ─── Tasks ───────────────────────────────────────────────────────────────────
@@ -561,12 +409,15 @@ async fn get_task(
 async fn cancel_task(
     State(state): State<Arc<ArtifactsState>>,
     Path(pulp_id): Path<Uuid>,
-) -> Json<serde_json::Value> {
+) -> Response {
     if state.task_queue.cancel(&pulp_id) {
-        Json(serde_json::json!({ "status": "canceled" }))
-    } else {
-        Json(serde_json::json!({ "status": "task already terminal or not found" }))
+        return Json(serde_json::json!({ "status": "canceled" })).into_response();
     }
+    let (status, detail) = match state.task_queue.get(&pulp_id) {
+        Some(_) => (StatusCode::CONFLICT, "The task has already ended."),
+        None => (StatusCode::NOT_FOUND, "Not found"),
+    };
+    (status, Json(serde_json::json!({ "detail": detail }))).into_response()
 }
 
 async fn list_task_groups(State(_state): State<Arc<ArtifactsState>>) -> Json<serde_json::Value> {
@@ -581,11 +432,8 @@ async fn list_signing_services(
     Json(PaginatedResponse::of(vec![]))
 }
 
-async fn create_signing_service(
-    State(_state): State<Arc<ArtifactsState>>,
-    Json(svc): Json<SigningService>,
-) -> (StatusCode, Json<SigningService>) {
-    (StatusCode::CREATED, Json(svc))
+async fn create_signing_service() -> Response {
+    refuse("Signing services are not there yet.")
 }
 
 // ─── RBAC roles ──────────────────────────────────────────────────────────────
@@ -605,16 +453,13 @@ async fn list_roles(State(_state): State<Arc<ArtifactsState>>) -> Json<serde_jso
     Json(serde_json::json!({ "count": roles.len(), "results": roles }))
 }
 
-async fn create_role(
-    State(_state): State<Arc<ArtifactsState>>,
-    Json(role): Json<crate::pulp::models::Role>,
-) -> (StatusCode, Json<crate::pulp::models::Role>) {
-    (StatusCode::CREATED, Json(role))
+async fn create_role() -> Response {
+    refuse("Roles of your own are not there yet.")
 }
 
 async fn get_role(
     State(_state): State<Arc<ArtifactsState>>,
-    Path(pulp_id): Path<Uuid>,
+    Path(_pulp_id): Path<Uuid>,
 ) -> Result<Json<crate::pulp::models::Role>, (StatusCode, Json<serde_json::Value>)> {
     Err((
         StatusCode::NOT_FOUND,
@@ -628,67 +473,28 @@ async fn list_exporters(State(_state): State<Arc<ArtifactsState>>) -> Json<serde
     Json(serde_json::json!({ "count": 0, "results": [] }))
 }
 
-async fn create_exporter(
-    State(_state): State<Arc<ArtifactsState>>,
-    Json(_req): Json<serde_json::Value>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    (
-        StatusCode::CREATED,
-        Json(
-            serde_json::json!({ "pulp_href": format!("/pulp/api/v3/exporters/core/pulp/{}/", Uuid::new_v4()) }),
-        ),
-    )
+async fn create_exporter() -> Response {
+    refuse("Nothing is exported yet.")
 }
 
-async fn create_export(
-    State(state): State<Arc<ArtifactsState>>,
-    Path(_exporter_id): Path<Uuid>,
-    Json(_req): Json<serde_json::Value>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let task = state.task_queue.enqueue("pulp.tasks.export");
-    (
-        StatusCode::ACCEPTED,
-        Json(serde_json::json!({ "task": task.pulp_href })),
-    )
+async fn create_export() -> Response {
+    refuse("Nothing is exported yet.")
 }
 
 async fn list_importers(State(_state): State<Arc<ArtifactsState>>) -> Json<serde_json::Value> {
     Json(serde_json::json!({ "count": 0, "results": [] }))
 }
 
-async fn create_importer(
-    State(_state): State<Arc<ArtifactsState>>,
-    Json(_req): Json<serde_json::Value>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    (
-        StatusCode::CREATED,
-        Json(
-            serde_json::json!({ "pulp_href": format!("/pulp/api/v3/importers/core/pulp/{}/", Uuid::new_v4()) }),
-        ),
-    )
+async fn create_importer() -> Response {
+    refuse("Nothing is imported yet.")
 }
 
-async fn create_import(
-    State(state): State<Arc<ArtifactsState>>,
-    Path(_importer_id): Path<Uuid>,
-    Json(_req): Json<serde_json::Value>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let task = state.task_queue.enqueue("pulp.tasks.import");
-    (
-        StatusCode::ACCEPTED,
-        Json(serde_json::json!({ "task": task.pulp_href })),
-    )
+async fn create_import() -> Response {
+    refuse("Nothing is imported yet.")
 }
 
 // ─── Global repair ────────────────────────────────────────────────────────────
 
-async fn global_repair(
-    State(state): State<Arc<ArtifactsState>>,
-    Json(_req): Json<serde_json::Value>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let task = state.task_queue.enqueue("pulp.tasks.repair");
-    (
-        StatusCode::ACCEPTED,
-        Json(serde_json::json!({ "task": task.pulp_href })),
-    )
+async fn global_repair() -> Response {
+    refuse("Nothing is repaired yet.")
 }

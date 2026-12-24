@@ -4,8 +4,8 @@
 #
 # scripts/image_smoke.sh tries it, and .github/workflows/image.yml does both.
 #
-# The Rust here is a current stable one, which the crates in Cargo.lock need.
-# `rust-version` in Cargo.toml is another thing: what our own code may use.
+# The Rust here is a current stable one. `rust-version` in Cargo.toml is the
+# oldest that is supported.
 
 FROM rust:1.100-alpine AS base
 # protoc for etcd-client; the rest for OpenSSL, which is linked into the program.

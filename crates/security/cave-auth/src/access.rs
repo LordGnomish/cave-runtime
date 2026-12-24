@@ -132,12 +132,15 @@ const NO_TENANTS: [&str; 3] = ["anonymous", "default", "fake"];
 /// The tenant in the token. An empty name, one with blanks around it or a
 /// character that cannot be in a header, and a reserved one are none.
 fn tenant_of(claims: &JwtClaims) -> Option<&str> {
-    claims.tenant_id.as_deref().filter(|name| {
-        !name.is_empty()
-            && name.trim() == *name
-            && !name.chars().any(char::is_control)
-            && !NO_TENANTS.contains(name)
-    })
+    claims.tenant_id.as_deref().filter(|name| is_tenant(name))
+}
+
+/// Whether a tenant can have this name.
+pub fn is_tenant(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && !name.chars().any(char::is_control)
+        && !NO_TENANTS.contains(&name)
 }
 
 /// The tenant that somebody is bound to: whoever reads in the whole platform

@@ -75,6 +75,7 @@ use axum::{
 };
 use cave_auth::access::Access;
 use cave_auth::jwt_middleware::JwtClaims;
+use cave_core::not_there::not_there;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -624,12 +625,8 @@ async fn get_folder_permissions(
     Json(json!([])).into_response()
 }
 
-async fn set_folder_permissions(
-    State(state): State<AppState>,
-    Path(uid): Path<String>,
-    Json(_): Json<serde_json::Value>,
-) -> Response {
-    Json(json!({"message":"Folder permissions updated"})).into_response()
+async fn set_folder_permissions() -> Response {
+    not_there("Permissions of folders are not there yet.")
 }
 
 // ─── DataSources ──────────────────────────────────────────────────────────────

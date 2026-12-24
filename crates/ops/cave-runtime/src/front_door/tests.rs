@@ -10,6 +10,7 @@ use axum::response::Response;
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use cave_artifacts::harbor::Writer;
 use cave_auth::access::Access::{self, Auditor, Reader, TenantReader};
 use cave_auth::cookies::Cookies;
 use cave_auth::jwt_middleware::JwtClaims;
@@ -292,10 +293,15 @@ fn cookie_of(key: &SigningKey, token: &str) -> String {
 }
 
 /// Says what it got.
-async fn echo(headers: HeaderMap, claims: Option<axum::Extension<JwtClaims>>) -> Json<Value> {
+async fn echo(
+    headers: HeaderMap,
+    claims: Option<axum::Extension<JwtClaims>>,
+    writer: Option<axum::Extension<Writer>>,
+) -> Json<Value> {
     let tenant = headers.get("x-scope-orgid").map(|v| v.to_str().unwrap());
     let who = claims.map(|axum::Extension(claims)| claims.sub);
-    Json(json!({ "tenant": tenant, "who": who }))
+    let writer = writer.map(|axum::Extension(Writer(writer))| writer);
+    Json(json!({ "tenant": tenant, "who": who, "writer": writer }))
 }
 
 fn door(key: &SigningKey, origins: &str) -> Router {
@@ -696,6 +702,23 @@ async fn token_for(app: &Router, answer: &Response, who: &str, more: &str) -> Re
     send(app, "GET", &uri, &[("authorization", &basic)]).await
 }
 
+/// The registry counts what each writer has under way.
+#[tokio::test]
+async fn the_registry_hears_who_writes() {
+    let key = key();
+    let app = door(&key, "");
+    let path = "/v2/a/b/blobs/uploads/";
+    let own = token(&key, "developer", None);
+    let asked = send(&app, "POST", path, &[]).await;
+    let given = token_for(&app, &asked, &format!("me:{own}"), "").await;
+    let given = json_of(given).await["token"].as_str().unwrap().to_owned();
+    for token in [own, given] {
+        let bearer = format!("Bearer {token}");
+        let answer = send(&app, "POST", path, &[("authorization", &bearer)]).await;
+        assert_eq!(json_of(answer).await["writer"], "somebody");
+    }
+}
+
 #[tokio::test]
 async fn the_registry_says_where_to_get_a_token_and_for_what() {
     let key = key();
@@ -930,6 +953,8 @@ async fn a_token_without_a_tenant_of_its_own_gets_no_logs() {
         for (method, path) in [("GET", "/loki/api/v1/tail"), ("POST", "/loki/api/v1/push")] {
             let answer = send(&app, method, path, &headers).await;
             assert_eq!(answer.status(), 403, "{tenant:?} {method} {path}");
+            let text = json_of(answer).await["error"].to_string();
+            assert!(text.contains("reserved"), "{tenant:?}: {text}");
         }
     }
 }

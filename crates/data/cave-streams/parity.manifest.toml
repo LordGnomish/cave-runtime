@@ -371,7 +371,7 @@ local_test    = "test_pulsar_producer_assigns_id"
 
 [[tests]]
 upstream_test = "ServerCnxTest.testSend"
-local_test    = "test_pulsar_send_returns_receipt"
+local_test    = "test_pulsar_send_has_no_receipt_without_a_store"
 
 [[tests]]
 upstream_test = "ServerCnxTest.testSubscribe"

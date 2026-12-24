@@ -271,7 +271,8 @@ async fn modules(
 
     // Data & Storage
     let pg_state = Arc::new(cave_rdbms_operator::PgState::default());
-    let store_state = cave_store::StoreState::in_memory();
+    let store_state = cave_store::StoreState::in_memory_with_files_in(temporary_files)
+        .context("the store does not start")?;
     let streams_state = Arc::new(cave_streams::StreamsState::default());
 
     // Observability
@@ -296,6 +297,7 @@ async fn modules(
     // Assets
     let artifacts_state = cave_artifacts::ArtifactsState::in_folder(temporary_files.to_owned());
     let artifacts_state = Arc::new(artifacts_state);
+    artifacts_state.end_idle_uploads();
 
     // Governance
     let tracker_state = Arc::new(cave_tracker::TrackerState::default());

@@ -8,7 +8,7 @@
 //! of a path (e.g. `/v2/{*name}/manifests/{ref}` is not legal).
 
 use axum::{
-    Router,
+    Extension, Router,
     body::Body,
     extract::{Path, Query, State},
     http::{Method, StatusCode, header},
@@ -18,11 +18,12 @@ use axum::{
 use std::{collections::HashMap, sync::Arc};
 
 use crate::harbor::{
-    RegistryState,
+    RegistryState, Writer,
     models::{
         Catalog, ERR_BLOB_UNKNOWN, ERR_BLOB_UPLOAD_INVALID, ERR_BLOB_UPLOAD_UNKNOWN,
         ERR_DIGEST_INVALID, ERR_MANIFEST_UNKNOWN, ERR_NAME_UNKNOWN, ERR_SIZE_INVALID,
-        ERR_UNSUPPORTED, ReferrersResponse, RegistryErrors, TagList, V2Op, classify_v2_path,
+        ERR_TOO_MANY_REQUESTS, ERR_UNSUPPORTED, ReferrersResponse, RegistryErrors, TagList, V2Op,
+        classify_v2_path,
     },
     storage::UploadError,
 };
@@ -122,6 +123,7 @@ async fn dispatch(
     Path(path): Path<String>,
     Query(query): Query<HashMap<String, String>>,
     State(state): State<Arc<RegistryState>>,
+    writer: Option<Extension<Writer>>,
     headers: axum::http::HeaderMap,
     body: Body,
 ) -> Response {
@@ -144,7 +146,8 @@ async fn dispatch(
         },
 
         V2Op::BlobUploadInitiate(name) if method == Method::POST => {
-            initiate_upload(state, &name, &query).await
+            let writer = writer.map_or_else(Writer::default, |Extension(writer)| writer);
+            initiate_upload(state, &name, &query, &writer).await
         }
 
         V2Op::BlobUploadSession(name, uuid) if !state.storage.is_upload_of(&uuid, &name).await => {
@@ -354,6 +357,7 @@ async fn initiate_upload(
     state: Arc<RegistryState>,
     name: &str,
     query: &HashMap<String, String>,
+    Writer(writer): &Writer,
 ) -> Response {
     // Cross-repo mount
     if let (Some(mount), Some(from)) = (query.get("mount"), query.get("from")) {
@@ -369,7 +373,10 @@ async fn initiate_upload(
         // Mount failed — fall through to normal upload
     }
 
-    let uuid = state.storage.start_upload(name).await;
+    let uuid = match state.storage.begin_upload(name, writer).await {
+        Ok(uuid) => uuid,
+        Err(error) => return upload_error(&error),
+    };
     Response::builder()
         .status(StatusCode::ACCEPTED)
         .header(
@@ -387,6 +394,7 @@ fn upload_error(error: &UploadError) -> Response {
     let (status, code) = match error {
         UploadError::Unknown => (StatusCode::NOT_FOUND, ERR_BLOB_UPLOAD_UNKNOWN),
         UploadError::TooLong(_) => (StatusCode::PAYLOAD_TOO_LARGE, ERR_SIZE_INVALID),
+        UploadError::TooMuch(_) => (StatusCode::TOO_MANY_REQUESTS, ERR_TOO_MANY_REQUESTS),
         UploadError::BrokenOff => (StatusCode::BAD_REQUEST, ERR_BLOB_UPLOAD_INVALID),
         UploadError::Digest => {
             let message = "digest mismatch — blob corrupted";
