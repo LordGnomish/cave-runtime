@@ -156,17 +156,12 @@ impl ProjectStore {
         Ok(())
     }
 
-    /// Bump the repo_count delta — wired into Docker V2 manifest PUT
-    /// when a manifest lands under a project's namespace.
-    pub fn adjust_repo_count(&self, name: &str, delta: i64) -> Result<(), ProjectError> {
+    /// How many repositories the project has, as the storage says.
+    pub fn set_repo_count(&self, name: &str, count: i64) {
         let mut g = self.inner.write().unwrap();
-        let p = g
-            .iter_mut()
-            .find(|p| p.name == name)
-            .ok_or_else(|| ProjectError::NotFound(name.to_string()))?;
-        p.repo_count = (p.repo_count + delta).max(0);
-        p.update_time = Utc::now();
-        Ok(())
+        if let Some(p) = g.iter_mut().find(|p| p.name == name) {
+            p.repo_count = count;
+        }
     }
 }
 

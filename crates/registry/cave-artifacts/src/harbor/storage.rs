@@ -10,7 +10,7 @@
 use crate::harbor::models::{Descriptor, ManifestEntry};
 use axum::body::Body;
 use bytes::Bytes;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures::{Stream, StreamExt, stream};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -226,6 +226,17 @@ impl RegistryStorage {
         let mut repos: Vec<String> = idx.repos.iter().cloned().collect();
         repos.sort();
         repos
+    }
+
+    /// How many manifests the repository has, and when the first and the last of
+    /// them came.
+    pub async fn manifests_of(&self, repo: &str) -> Option<(usize, DateTime<Utc>, DateTime<Utc>)> {
+        let idx = self.manifests.read().await;
+        let times = || {
+            let own = idx.by_digest.iter().filter(|((r, _), _)| r == repo);
+            own.map(|(_, manifest)| manifest.created_at)
+        };
+        Some((times().count(), times().min()?, times().max()?))
     }
 
     // ── Blobs ─────────────────────────────────────────────────────────────────

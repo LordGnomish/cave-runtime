@@ -49,7 +49,16 @@ async fn a_run_that_nobody_knows_has_no_logs_and_is_not_cancelled() {
 #[tokio::test]
 async fn a_jenkinsfile_is_converted_and_not_kept() {
     let router = cave_pipelines::router(Arc::new(cave_pipelines::State::default()));
-    let file = "pipeline { agent any\n stages { stage('Build') { steps { sh 'make' } } } }";
+    let file = "pipeline {
+        agent any
+        stages {
+            stage('Build') {
+                steps {
+                    sh 'make'
+                }
+            }
+        }
+    }";
     let body = serde_json::json!({ "content": file, "pipeline_name": "shop" });
     let (status, told) = send(&router, "POST", "/api/jenkins/import", body).await;
     assert_eq!(status, StatusCode::OK, "{told}");
@@ -60,4 +69,9 @@ async fn a_jenkinsfile_is_converted_and_not_kept() {
         Some(1),
         "{told}"
     );
+
+    // One in which no stage is found has nothing to give.
+    let body = serde_json::json!({ "content": "pipeline { agent any }" });
+    let (status, told) = send(&router, "POST", "/api/jenkins/import", body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{told}");
 }

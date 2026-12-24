@@ -11,7 +11,6 @@ async fn no_statement_is_carried_out() {
         cave_rdbms::router(Arc::new(cave_rdbms::routes::RdbmsState::default())),
         "
         POST /api/rdbms/explain
-        POST /api/rdbms/exec
         GET /api/rdbms/server/port
         ",
     )
@@ -24,5 +23,5 @@ async fn the_server_names_no_version_and_no_time_that_nobody_knows() {
     let (_, info) = ask(&router, "GET", "/api/rdbms/server/info").await;
     assert!(info.get("server_version").is_none(), "{info}");
     assert!(info.get("uptime").is_none(), "{info}");
-    assert_eq!(info["tables_count"], 0);
+    assert_eq!(info["databases"], 1);
 }

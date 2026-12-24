@@ -33,6 +33,7 @@ pub fn create_execution(
         id: Uuid::new_v4(),
         runbook_id: runbook.id,
         runbook_name: runbook.name.clone(),
+        steps: runbook.steps.clone(),
         status: ExecutionStatus::Running,
         triggered_by: triggered_by.to_string(),
         trigger_type,
@@ -48,6 +49,9 @@ pub fn create_execution(
 
 /// Why this step cannot run, if it cannot.
 pub fn not_there_yet(step: &Step) -> Option<String> {
+    if !matches!(step.condition.as_deref(), None | Some("true" | "false")) {
+        return Some("steps with a condition other than true and false are not there yet".into());
+    }
     match &step.step_type {
         StepType::ManualApproval { .. } | StepType::SetVariable { .. } => None,
         _ => Some(format!(
@@ -66,6 +70,7 @@ fn run_step(
     let now = Utc::now();
     let error = not_there_yet(step);
     let (status, output) = match &step.step_type {
+        _ if error.is_some() => (StepStatus::Failed, None),
         StepType::ManualApproval {
             message, approvers, ..
         } => (
@@ -104,8 +109,8 @@ fn run_step(
 
 /// Runs the steps that are still pending, one after the other, up to the next
 /// approval.
-pub fn run_execution(runbook: &Runbook, execution: &mut Execution) {
-    for step in &runbook.steps {
+pub fn run_execution(execution: &mut Execution) {
+    for step in execution.steps.clone() {
         let Some(at) = execution
             .step_results
             .iter()
@@ -113,13 +118,13 @@ pub fn run_execution(runbook: &Runbook, execution: &mut Execution) {
         else {
             continue;
         };
-        if !evaluate_condition(step.condition.as_deref(), &execution.variables) {
+        if step.condition.as_deref() == Some("false") {
             execution.step_results[at].status = StepStatus::Skipped;
             continue;
         }
 
         execution.current_step = Some(step.id.clone());
-        let result = run_step(step, &execution.parameters, &mut execution.variables);
+        let result = run_step(&step, &execution.parameters, &mut execution.variables);
         let status = result.status.clone();
         execution.step_results[at] = result;
 
@@ -153,15 +158,11 @@ fn resolve_template(template: &str, params: &HashMap<String, serde_json::Value>)
     result
 }
 
-fn evaluate_condition(
-    condition: Option<&str>,
-    _variables: &HashMap<String, serde_json::Value>,
-) -> bool {
-    condition.map_or(true, |c| c != "false")
-}
-
-/// Cancel an execution.
-pub fn cancel_execution(execution: &mut Execution) {
+/// Cancels an execution. `false` if it has ended already.
+pub fn cancel_execution(execution: &mut Execution) -> bool {
+    if execution.completed_at.is_some() {
+        return false;
+    }
     execution.status = ExecutionStatus::Cancelled;
     execution.completed_at = Some(Utc::now());
     for step in execution.step_results.iter_mut() {
@@ -169,6 +170,7 @@ pub fn cancel_execution(execution: &mut Execution) {
             step.status = StepStatus::Skipped;
         }
     }
+    true
 }
 
 #[cfg(test)]

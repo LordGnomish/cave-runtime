@@ -23,7 +23,7 @@ async fn alert_rules_keys_and_the_own_user_are_not_there() {
     all_say_not_there(
         cave_dashboard::router(Arc::new(cave_dashboard::DashboardState::default())),
         "
-        POST /api/ruler/grafana/api/v1/rules/one/group
+        PUT /api/ruler/grafana/api/v1/rules/one/group
         POST /api/auth/keys
         GET /api/user
         ",
