@@ -495,6 +495,16 @@ mod tests {
         load(&settings, attachments, &Compiled::default())
     }
 
+    /// A set can seem empty for a moment while rules are exchanged.
+    #[test]
+    fn packets_of_pods_are_known_by_comparisons() {
+        let text = load_with(&[], &[]);
+        for range in ["ip saddr 10.77.0.0/24", "ip6 saddr fd77::/64"] {
+            let line = format!("iifname != \"cave0\" iifname != \"lo\" {range} drop");
+            assert!(text.contains(&line), "{line} in {text}");
+        }
+    }
+
     #[test]
     fn names_and_hardware_addresses_come_from_the_address() {
         let both = attachment(&["10.77.0.2/24", "fd77::3/64"], Vec::new());
