@@ -18,9 +18,16 @@ pub struct Release {
 }
 
 pub const APISERVER: Release = Release {
-    name: "kube-apiserver-1.36.0",
-    url: "https://dl.k8s.io/v1.36.0/bin/linux/amd64/kube-apiserver",
-    digest: "8116b8f13d1c8bbbbba0599fff1a27959f2a13b6cbb18c4efad5f9777c0a839c",
+    name: "kube-apiserver-1.38.0",
+    url: "https://dl.k8s.io/v1.38.0/bin/linux/amd64/kube-apiserver",
+    digest: "de50ec2634148f2682dd83842f5c601a37cca5a4ba76553b830019d6a9a8ef68",
+    inside: None,
+};
+
+pub const KUBE_PROXY: Release = Release {
+    name: "kube-proxy-1.38.0",
+    url: "https://dl.k8s.io/v1.38.0/bin/linux/amd64/kube-proxy",
+    digest: "fe2fac298536e4d09af40f3f9af7d874ba152f23afe68ae477cbea9316e443d2",
     inside: None,
 };
 
@@ -32,9 +39,9 @@ pub const ETCD: Release = Release {
 };
 
 pub const COREDNS: Release = Release {
-    name: "coredns-1.14.3",
-    url: "https://github.com/coredns/coredns/releases/download/v1.14.3/coredns_1.14.3_linux_amd64.tgz",
-    digest: "8cbd093a8d3ec18d9d35c743c556c7e8edba71bb81fdfe4f323c25d67b1992bf",
+    name: "coredns-1.15.0",
+    url: "https://github.com/coredns/coredns/releases/download/v1.15.0/coredns_1.15.0_linux_amd64.tgz",
+    digest: "2495c5b8f3fab6d0a336c397f1227b75406d86e6ec7125744a29df9e936ab8cd",
     inside: Some("coredns"),
 };
 

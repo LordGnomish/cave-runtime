@@ -6,6 +6,8 @@
 
 #[path = "../../../networking/cave-dns/tests/cluster_support/mod.rs"]
 mod cluster_support;
+#[path = "service_rules/kube_proxy.rs"]
+mod kube_proxy;
 #[path = "service_rules/net.rs"]
 mod net;
 
