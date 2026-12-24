@@ -34,11 +34,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "advice for the user",
     ),
     (
-        "cave-cli/src/compat/vault.rs",
-        r#"`token` is "self""#,
-        "stands for the token that the command is called with",
-    ),
-    (
         "cave-upstream/src/bin/cave-upstream-watchd.rs",
         r#"`github_token` is "<redacted>""#,
         "what is printed instead of the token",
