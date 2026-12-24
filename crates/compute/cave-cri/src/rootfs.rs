@@ -6,6 +6,7 @@
 //! overlayfs understands, and a container gets a mount that shows them with
 //! a folder of its own on top.
 
+use crate::archive::LayerArchive;
 use crate::containment;
 use crate::content::digest::Digest;
 use crate::content::writer::Hasher;
@@ -181,7 +182,7 @@ pub(crate) fn unpack_layer(
     lower: &[PathBuf],
     diff_id: &Digest,
 ) -> CriResult<bool> {
-    let mut archive = tar::Archive::new(MeasuredReader {
+    let mut archive = LayerArchive::new(MeasuredReader {
         inner: open_layer(archive)?,
         hasher: Hasher::new(diff_id.algorithm()),
         read: 0,
@@ -346,15 +347,15 @@ impl<R: Read> Read for MeasuredReader<R> {
 /// changes `target_dir` while a layer is being extracted is not defended
 /// against.
 fn unpack_members<R: Read>(
-    archive: &mut tar::Archive<R>,
+    archive: &mut LayerArchive<R>,
     target_dir: &Path,
     lower: &[PathBuf],
     keep_owner: bool,
 ) -> CriResult<Unpacked> {
-    archive.set_preserve_permissions(true);
-    archive.set_preserve_ownerships(keep_owner);
+    archive.tar.set_preserve_permissions(true);
+    archive.tar.set_preserve_ownerships(keep_owner);
     // Not every attribute in an archive is one of the image: see `attributes`.
-    archive.set_unpack_xattrs(false);
+    archive.tar.set_unpack_xattrs(false);
 
     // Every containment check below compares resolved paths with this one.
     let layer_root = std::fs::create_dir_all(target_dir)
@@ -992,7 +993,7 @@ mod tests {
     /// The members of `archive` go to `target` the way they do for a
     /// container, only that the owner is whoever runs the test.
     fn extract_layer(archive: &Path, target: &Path) -> CriResult<Unpacked> {
-        let mut contents = tar::Archive::new(open_layer(archive)?);
+        let mut contents = LayerArchive::new(open_layer(archive)?);
         unpack_members(&mut contents, target, &[], false)
     }
 

@@ -43,13 +43,16 @@
 //! before, so the target of one is never used. As in the `tar` crate,
 //! a process that changes the target directory during an apply is not
 //! defended against.
+//!
+//! The headers before an entry have the limit of `crate::archive`.
 
+use crate::archive::LayerArchive;
 use crate::containment::{self, Refusal};
 use crate::diff::compression::{decompress_gzip, CompressionError};
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
-use tar::{Archive, Entry, EntryType};
+use tar::{Entry, EntryType};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApplyError {
@@ -90,13 +93,13 @@ pub fn apply_uncompressed_tar(
     let root = target_dir.canonicalize()?;
     let root = root.as_path();
     let mut stats = ApplyStats::default();
-    let mut archive = Archive::new(Cursor::new(tar_bytes));
+    let mut archive = LayerArchive::new(Cursor::new(tar_bytes));
     // Don't let tar set ownership — we're not root, and the OCI image
     // metadata bakes the intended uid/gid into the layer descriptors
     // anyway. Containerd's walking_differ behaves the same way for
     // unprivileged mode.
-    archive.set_preserve_permissions(true);
-    archive.set_preserve_mtime(true);
+    archive.tar.set_preserve_permissions(true);
+    archive.tar.set_preserve_mtime(true);
 
     for entry in archive.entries()? {
         let mut entry = entry?;
