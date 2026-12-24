@@ -680,6 +680,44 @@ async fn a_webhook_that_cannot_be_good_is_refused_before_its_body() {
     }
 }
 
+/// Each body can have 25 MB, so there is an end to how many are read at once.
+#[tokio::test]
+async fn webhooks_that_are_read_at_once_have_a_limit() {
+    use futures::StreamExt;
+    let app = door(&key(), "");
+    let ask = |body: Body| {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/deploy/webhook")
+            .header("host", HERE)
+            .header("x-hub-signature-256", WEBHOOK_SIGNATURE)
+            .body(body);
+        app.clone().oneshot(request.unwrap())
+    };
+    let (sent, waits) = tokio::sync::watch::channel(false);
+    let slow = || {
+        let mut waits = waits.clone();
+        let rest = async move {
+            waits.wait_for(|sent| *sent).await.unwrap();
+            Ok::<_, std::io::Error>(&WEBHOOK_BODY[1..])
+        };
+        let first = futures::stream::iter([Ok(&WEBHOOK_BODY[..1])]);
+        Body::from_stream(first.chain(futures::stream::once(rest)))
+    };
+    let mut open: Vec<_> = (0..64).map(|_| Box::pin(ask(slow()))).collect();
+    for one in &mut open {
+        assert!(futures::poll!(one).is_pending());
+    }
+    let one_more = ask(WEBHOOK_BODY.into()).await.unwrap();
+    assert_eq!(one_more.status(), 503);
+    assert!(!header(&one_more, "retry-after").is_empty());
+    sent.send(true).unwrap();
+    for one in open {
+        assert_eq!(one.await.unwrap().status(), 200);
+    }
+    assert_eq!(ask(WEBHOOK_BODY.into()).await.unwrap().status(), 200);
+}
+
 // ── The registry ────────────────────────────────────────────────────────────
 
 /// Does what `docker` does with the challenge of `answer`: goes to the realm
