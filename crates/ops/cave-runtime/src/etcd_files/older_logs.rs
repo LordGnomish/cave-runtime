@@ -429,13 +429,16 @@ async fn a_first_start_that_is_cut_off_begins_again() {
     }
 }
 
+/// The keys with their values and their revisions.
+type Numbered = BTreeMap<String, (String, u64)>;
+
 /// The older program as it was: what it does at a start, and what it writes.
 #[derive(Default)]
 struct OlderProgram {
     /// The revision and the keys of its last snapshot, with their revisions.
-    saved: Option<(u64, BTreeMap<String, (String, u64)>)>,
+    saved: Option<(u64, Numbered)>,
     log: Vec<(u8, u64, String, String)>,
-    keys: BTreeMap<String, (String, u64)>,
+    keys: Numbered,
     revision: u64,
     /// The last change of every key, whatever the program knows about it.
     changed: BTreeMap<String, Option<String>>,
