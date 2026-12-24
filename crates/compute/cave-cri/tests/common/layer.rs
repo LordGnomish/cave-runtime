@@ -13,11 +13,23 @@ pub fn sha256(data: &[u8]) -> String {
 }
 
 /// One layer as a tar archive that is not compressed.
-pub struct Layer(tar::Builder<Vec<u8>>);
+pub struct Layer {
+    archive: tar::Builder<Vec<u8>>,
+    /// The time of the entries that are added.
+    time: u64,
+}
 
 impl Layer {
     pub fn new() -> Self {
-        Self(tar::Builder::new(Vec::new()))
+        Self {
+            archive: tar::Builder::new(Vec::new()),
+            time: 1_700_000_000,
+        }
+    }
+
+    /// The entries that are added from now on have this time.
+    pub fn at(self, time: u64) -> Self {
+        Self { time, ..self }
     }
 
     /// Add an entry as it is given here: owner, mode, extended attributes.
@@ -41,14 +53,14 @@ impl Layer {
                 .iter()
                 .zip(xattrs)
                 .map(|(key, (_, v))| (key.as_str(), *v));
-            self.0.append_pax_extensions(pairs).unwrap();
+            self.archive.append_pax_extensions(pairs).unwrap();
         }
         let mut header = tar::Header::new_ustar();
         header.set_entry_type(kind);
         header.set_mode(mode);
         header.set_uid(owner.0);
         header.set_gid(owner.1);
-        header.set_mtime(1_700_000_000);
+        header.set_mtime(self.time);
         header.set_size(content.len() as u64);
         if matches!(kind, tar::EntryType::Char | tar::EntryType::Block) {
             // `link` is `major:minor` for a device.
@@ -58,7 +70,9 @@ impl Layer {
         } else if let Some(link) = link {
             header.set_link_name(link).unwrap();
         }
-        self.0.append_data(&mut header, name, content).unwrap();
+        self.archive
+            .append_data(&mut header, name, content)
+            .unwrap();
         self
     }
 
@@ -111,9 +125,10 @@ impl Layer {
     }
 
     /// An entry whose name and link name are in the archive as they are
-    /// given: `tar` leaves out a `/` at the start.
-    fn named(
-        mut self,
+    /// given: `tar` leaves out a `/` at the start. It can also be one that
+    /// `tar` makes by itself, such as a long name.
+    pub fn named(
+        self,
         name: &str,
         kind: tar::EntryType,
         mode: u32,
@@ -127,11 +142,10 @@ impl Layer {
         header.set_mode(mode);
         header.set_uid(0);
         header.set_gid(0);
-        header.set_mtime(1_700_000_000);
+        header.set_mtime(self.time);
         header.set_size(data.len() as u64);
         header.set_cksum();
-        self.0.append(&header, data).unwrap();
-        self
+        self.header(&header, data)
     }
 
     pub fn file_named(self, name: &str, content: &[u8]) -> Self {
@@ -146,9 +160,15 @@ impl Layer {
         self.named(name, tar::EntryType::Link, 0o644, b"", target)
     }
 
+    /// A header as it is, and what follows it.
+    pub fn header(mut self, header: &tar::Header, data: &[u8]) -> Self {
+        self.archive.append(header, data).unwrap();
+        self
+    }
+
     /// The archive.
     pub fn tar(self) -> Vec<u8> {
-        self.0.into_inner().unwrap()
+        self.archive.into_inner().unwrap()
     }
 }
 

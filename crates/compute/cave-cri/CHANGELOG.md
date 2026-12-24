@@ -7,6 +7,19 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Layers are unpacked within limits, and in a time that grows with their size.
+  - A long name, a long link name, the PAX records of an entry and the map of a
+    sparse file may have 1 MiB each, as with containerd. The error says which of
+    them is larger. `diff::apply_layer` has the same limit.
+  - An entry takes as long as it takes alone, whatever the layer deletes and
+    however many folders it has.
+  - The hard links of a layer may copy 64 GiB from the layers below.
+  - Other layers are unpacked beside a large one, three at once at most. A layer
+    that two images need is unpacked once, and the second image waits for it.
+  - A layer counts when its files are on the disk. Before, a power cut could
+    leave one with its name and with empty files.
+  - When a layer cannot be unpacked because the disk has no inodes left, the
+    error says so.
 - The test of commands in a container works with BusyBox 1.37, whose `readlink`
   takes one file.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
