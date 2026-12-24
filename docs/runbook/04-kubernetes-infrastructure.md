@@ -1141,6 +1141,10 @@ new version.** With the copy the older version can be started again as it was.
 cp -a /var/lib/cave /var/lib/cave.before-the-update
 ```
 
+If the control plane has several nodes, every one of them has a folder of its own:
+stop all of them, copy each folder, and start all of them with the new version.
+Nodes of v0.1 cannot be updated one after the other.
+
 Up to this version a restart could bring an older value of a key back, or a key
 that was deleted. The first start of the new version goes through the whole log of
 etcd once, in its order, and the last values are there again. The same happens if
@@ -1157,7 +1161,9 @@ The log of an older version is not always whole, and the first start looks at th
   the older version has a line `WAL subscriber lagged` then. What the snapshot has
   and the log lacks comes from the snapshot. For etcd the revisions say what is
   newer. For the apiserver nothing does if the log contradicts itself, and then an
-  object in a state that only the snapshot has stays that way.
+  object in a state that only the snapshot has stays that way, also one that was
+  deleted right before the older version ended. A line with `WARN` says how many
+  keys or objects are as in the snapshot.
 
 If anything is different afterwards from what the snapshot had, the snapshot stays
 beside the new one, and this line says how many keys it is about:
@@ -1170,7 +1176,8 @@ WARN the whole log of etcd was repeated over a snapshot, and some keys are diffe
 That is what one expects after an older version has lost changes at a restart: the
 log has them, and its snapshot does not. Look at the keys all the same, because a
 deletion that is missing in the log cannot always be recognised, and such a key is
-back. To see what the snapshot had, make another copy of the copy from before the
+back. After a `kill -9` of the older version the snapshot can also have an older
+value than the log, and nothing says so. To see what the snapshot had, make another copy of the copy from before the
 update, and start the older version with it on other ports; or compare the two:
 
 ```bash

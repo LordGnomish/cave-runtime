@@ -194,7 +194,7 @@ impl ClusterRuntime {
 
     /// Opens the TLS listeners of etcd and of the apiserver and starts what
     /// runs beside them. Returns where they are; nothing is open on an error.
-    pub async fn open_ports(self) -> Result<Ports> {
+    pub async fn open_ports(mut self) -> Result<Ports> {
         let tls =
             |name, without| cluster_tls::server(&self.data_dir, name, &self.authority, without);
         // etcd is like one with `--client-cert-auth`. At the apiserver a new
@@ -221,7 +221,8 @@ impl ClusterRuntime {
 
         // From here on every change of etcd is on the disk before its answer.
         // Whoever has the ports is the only one who writes these files.
-        let found = self.etcd_found.clone();
+        // It has the snapshot from before in it, which nobody needs any more.
+        let found = std::mem::take(&mut self.etcd_found);
         let etcd_log = EtcdLog::open(&self.data_dir, self.etcd_store.clone(), found).await?;
         let _ = self.etcd_log.set(etcd_log.clone());
         // The keys of a lease go when its time is over. One node of several
@@ -1024,17 +1025,20 @@ mod apiserver_persist {
             let bytes = tokio::fs::read(&wal_path)
                 .await
                 .with_context(|| format!("read {}", wal_path.display()))?;
-            let changes = changes_in(&bytes);
-            let replayed = repeat(&changes, &store);
+            let replayed = replay_into(&bytes, &store);
             if replayed > 0 {
                 info!(replayed, wal_bytes = bytes.len(), "apiserver WAL replayed");
             }
             if let Some((snapshot, saved)) = without_a_version {
+                let changes: Vec<WatchEvent> = read(&bytes).0.map(|(_, change)| change).collect();
                 let stays = known_to_the_snapshot(&saved, &changes);
-                info!(
-                    objects = stays.len(),
-                    "the log lacks what only the snapshot had"
-                );
+                if !stays.is_empty() {
+                    warn!(
+                        objects = stays.len(),
+                        "the log of the apiserver lacks changes; these objects are as in the \
+                         snapshot, also one that was deleted right before the end"
+                    );
+                }
                 for object in stays {
                     store.restore_object(object.clone());
                 }
@@ -1079,7 +1083,10 @@ mod apiserver_persist {
         let log = tokio::fs::read(&wal_path).await?;
         let whole = cluster_files::records(&log, whole_at).whole as u64;
         drop(log);
-        cluster_files::cut(&wal_path, &file, whole).await?;
+        if let Err(e) = cluster_files::cut(&wal_path, &file, whole).await {
+            // The disk can be full. What comes behind a part can be read, too.
+            warn!(error = %format!("{e:#}"), "the log of the apiserver goes on behind a part of a record");
+        }
         loop {
             // cave_kernel::eventbus::Subscription wraps tokio broadcast.
             match rx.recv().await {
@@ -1171,37 +1178,30 @@ mod apiserver_persist {
         Some((*op, resource))
     }
 
-    /// The changes in a log.
-    fn changes_in(log: &[u8]) -> Vec<WatchEvent> {
+    /// The changes in a log one by one, with the place where each of them begins,
+    /// and where the last bytes end that are in no whole record.
+    fn read(log: &[u8]) -> (impl Iterator<Item = (usize, WatchEvent)>, usize) {
         let found = cluster_files::records(log, whole_at);
-        if found.unread > 0 {
-            let before = found.unread;
-            warn!(
-                before,
-                "the log of the apiserver has something in it that is no whole record: a change \
-                 may be missing"
-            );
-        }
-        let mut changes = Vec::with_capacity(found.bodies.len());
-        for (at, record) in found.bodies {
+        let changes = found.bodies.into_iter().filter_map(|(at, record)| {
             let Some((op, resource)) = decode_record(record) else {
                 warn!(
                     at,
                     "the log of the apiserver has an object that cannot be read"
                 );
-                continue;
+                return None;
             };
             let event_type = match op {
                 OP_ADDED => WatchEventType::Added,
                 OP_MODIFIED => WatchEventType::Modified,
                 _ => WatchEventType::Deleted,
             };
-            changes.push(WatchEvent {
+            let change = WatchEvent {
                 event_type,
                 resource,
-            });
-        }
-        changes
+            };
+            Some((at, change))
+        });
+        (changes, found.unread)
     }
 
     // ── What the log of an older program lacks ────────────────────────────────
@@ -1276,10 +1276,24 @@ mod apiserver_persist {
 
     /// Repeats every change of a log that the snapshot in `store` does not have.
     /// Idempotent. Returns how many there are.
-    fn repeat(changes: &[WatchEvent], store: &ResourceStore) -> usize {
-        let changes = changes.iter();
-        let new = changes.filter(|change| store.restore_change((*change).clone()));
-        new.count()
+    fn replay_into(log: &[u8], store: &ResourceStore) -> usize {
+        let (changes, unread) = read(log);
+        let (mut applied, mut first) = (0, log.len());
+        for (at, change) in changes {
+            if store.restore_change(change) {
+                applied += 1;
+                first = first.min(at);
+            }
+        }
+        // It stays in the log. The next start does not need what is around it.
+        if unread > first {
+            warn!(
+                before = unread,
+                "the log of the apiserver has something in it that is no whole record: a change \
+                 may be missing"
+            );
+        }
+        applied
     }
 
     #[cfg(test)]
@@ -1294,10 +1308,6 @@ mod apiserver_persist {
                 metadata: ObjectMeta::new(name, ""),
                 status: cave_apiserver::resources::NamespaceStatus::default(),
             })
-        }
-
-        fn replay_into(log: &[u8], store: &ResourceStore) -> usize {
-            repeat(&changes_in(log), store)
         }
 
         #[test]
