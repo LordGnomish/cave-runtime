@@ -155,6 +155,35 @@ fn real_git_ignore_attribute_is_detected() {
     assert!(!r.is_pass());
 }
 
+/// The list of a pull request asks for no new `#[ignore]`.
+#[test]
+fn an_ignored_test_that_was_there_is_not_new() {
+    let dir = init_repo();
+    let file = "crates/cave-foo/tests/parser.rs";
+    let old = "#[test]\n#[ignore = \"later\"]\nfn old() {}\n";
+    commit_file(dir.path(), file, old, "test: what was there");
+    git(dir.path(), &["checkout", "-q", "-b", "feat/foo"]);
+    let refused = |body: &str| {
+        commit_file(dir.path(), file, body, "test: a change");
+        let inspector = ShellGitInspector::new(dir.path());
+        let r = analyze_tdd_compliance(&inspector, "main", "feat/foo", true).unwrap();
+        assert_eq!(r.is_pass(), r.no_skip_attribute);
+        !r.is_pass()
+    };
+    let moved =
+        "#[test]\nfn first() {}\n\n#[ignore = \"other words\"]\n#[test]\nasync fn old() {}\n";
+    assert!(!refused(moved));
+    // Another one instead of it, one more, and one of the same name elsewhere.
+    assert!(refused("#[test]\n#[ignore = \"later\"]\nfn other() {}\n"));
+    assert!(refused(&format!(
+        "{old}#[test]\n#[ignore]\nfn other() {{}}\n"
+    )));
+    assert!(refused(&format!(
+        "{old}mod m {{\n    #[test]\n    #[ignore]\n    fn old() {{}}\n}}\n"
+    )));
+    assert!(!refused("#[test]\nfn old() {}\n"));
+}
+
 #[test]
 fn real_git_renamed_test_file_classified_correctly() {
     let dir = init_repo();
