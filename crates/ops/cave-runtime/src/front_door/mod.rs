@@ -478,7 +478,8 @@ async fn webhook(settings: &Settings, request: Request, next: Next) -> Response 
         return refused(StatusCode::UNAUTHORIZED, wrong);
     }
     let (parts, body) = request.into_parts();
-    let held = match settings.webhooks.read(body).await {
+    let from = parts.extensions.get().copied().unwrap_or(Address(None));
+    let held = match settings.webhooks.read(from, body).await {
         Ok(held) => held,
         Err(NotRead::TooLong) => {
             return refused(StatusCode::PAYLOAD_TOO_LARGE, "the body is too long");

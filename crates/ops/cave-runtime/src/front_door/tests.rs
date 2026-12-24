@@ -6,6 +6,7 @@ use super::table::{GROUPS, ONE_BY_ONE, decided, who_may_use};
 use super::{Settings, before};
 use crate::metrics::Parts;
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::response::Response;
 use axum::routing::{any, get, post};
@@ -19,6 +20,7 @@ use cave_auth::signing_key::{SigningKey, in_folder};
 use chrono::Utc;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -687,12 +689,14 @@ async fn a_webhook_that_cannot_be_good_is_refused_before_its_body() {
 async fn webhooks_that_are_read_at_once_have_a_limit() {
     use futures::StreamExt;
     let app = door(&key(), "");
-    let ask = |body: Body| {
+    let ask = |address: u8, body: Body| {
+        let from = SocketAddr::from(([192, 0, 2, address], 1234));
         let request = Request::builder()
             .method("POST")
             .uri("/api/deploy/webhook")
             .header("host", HERE)
             .header("x-hub-signature-256", WEBHOOK_SIGNATURE)
+            .extension(ConnectInfo(from))
             .body(body);
         app.clone().oneshot(request.unwrap())
     };
@@ -706,18 +710,27 @@ async fn webhooks_that_are_read_at_once_have_a_limit() {
         let first = futures::stream::iter([Ok(&WEBHOOK_BODY[..1])]);
         Body::from_stream(first.chain(futures::stream::once(rest)))
     };
-    let mut open: Vec<_> = (0..64).map(|_| Box::pin(ask(slow()))).collect();
-    for one in &mut open {
-        assert!(futures::poll!(one).is_pending());
+    let mut open = Vec::new();
+    for address in 0..8 {
+        // Eight of one address, and others have a place still.
+        let good = ask(address, WEBHOOK_BODY.into()).await.unwrap();
+        assert_eq!(good.status(), 200);
+        for _ in 0..8 {
+            let mut one = Box::pin(ask(address, slow()));
+            assert!(futures::poll!(&mut one).is_pending());
+            open.push(one);
+        }
+        let one_more = ask(address, WEBHOOK_BODY.into()).await.unwrap();
+        assert_eq!(one_more.status(), 503);
+        assert!(!header(&one_more, "retry-after").is_empty());
     }
-    let one_more = ask(WEBHOOK_BODY.into()).await.unwrap();
-    assert_eq!(one_more.status(), 503);
-    assert!(!header(&one_more, "retry-after").is_empty());
+    // All 64 places are taken.
+    assert_eq!(ask(9, WEBHOOK_BODY.into()).await.unwrap().status(), 503);
     sent.send(true).unwrap();
     for one in open {
         assert_eq!(one.await.unwrap().status(), 200);
     }
-    assert_eq!(ask(WEBHOOK_BODY.into()).await.unwrap().status(), 200);
+    assert_eq!(ask(0, WEBHOOK_BODY.into()).await.unwrap().status(), 200);
 }
 
 // ── The registry ────────────────────────────────────────────────────────────
