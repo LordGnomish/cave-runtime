@@ -18,8 +18,10 @@ use cave_cri::diff::apply_layer;
 use cave_cri::layers::LayerStore;
 use cave_cri::models::ImageConfig;
 use layer::{gzip, image_of, Layer};
+use nix::sys::resource::{getrusage, UsageWho};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::time::Duration;
 use tar::EntryType;
 
 /// What a long name, a long link name, PAX records and the map of a sparse
@@ -222,4 +224,134 @@ fn the_map_of_a_sparse_file_may_have_a_mebibyte() {
     let why = scene.unpack(vec![layer]).unwrap_err();
     assert!(why.contains("the map of a sparse file"), "{why:.500}");
     assert!(why.contains("more than 1048576 bytes"), "{why:.500}");
+}
+
+/// The time that processors have worked for this thread. Unlike the time on
+/// the wall it says little about what else the computer does.
+fn worked() -> Duration {
+    let usage = getrusage(UsageWho::RUSAGE_THREAD).unwrap();
+    [usage.user_time(), usage.system_time()]
+        .map(|time| Duration::from_micros((time.tv_sec() * 1_000_000 + time.tv_usec()) as u64))
+        .iter()
+        .sum()
+}
+
+/// What it costs to unpack `layer` on top of `base`, and how it ended.
+fn cost(base: Layer, layer: Layer) -> (Duration, Result<PathBuf, String>) {
+    let scene = Scene::new();
+    let below = image_of(scene.dir.path(), vec![base], ImageConfig::default());
+    scene.store.prepare(&below).unwrap();
+    let mut image = image_of(scene.dir.path(), vec![layer], ImageConfig::default());
+    image.layers.insert(0, below.layers[0].clone());
+    let diff_id = below.config.diff_ids[0].clone();
+    image.config.diff_ids.insert(0, diff_id);
+    let before = worked();
+    let done = scene.store.prepare(&image);
+    let took = worked() - before;
+    let done = done.map(|layers| layers[1].folder.clone());
+    (took, done.map_err(|e| e.to_string()))
+}
+
+/// `n` entries of lower layers are deleted, in a tenth as many folders.
+fn deleted(layer: Layer, n: usize) -> Layer {
+    (0..n).fold(layer, |layer, i| {
+        layer.file(&format!("old{}/.wh.{i}", i / 10), b"")
+    })
+}
+
+/// `n` files that come twice.
+fn twice(layer: Layer, n: usize) -> Layer {
+    (0..2 * n).fold(layer, |layer, i| {
+        layer.file(&format!("file{}", i % n), b"x")
+    })
+}
+
+/// `n` hard links to a file that only the layer below has.
+fn links(layer: Layer, n: usize) -> Layer {
+    (0..n).fold(layer, |layer, i| {
+        layer.link_named(&format!("link{i}"), "base")
+    })
+}
+
+/// What a layer deletes is noted until all of it is unpacked. An entry that
+/// replaces another one, or is a link into a layer below, looks into these
+/// notes, and that does not take longer the more there are.
+#[test]
+fn an_entry_costs_the_same_whatever_is_noted() {
+    if !needs::root("an_entry_costs_the_same_whatever_is_noted") {
+        return;
+    }
+    let n = 5_000;
+    let base = || Layer::new().file("base", b"x");
+    let cost = |layer: Layer| {
+        let (took, done) = cost(base(), layer);
+        done.unwrap();
+        took
+    };
+    for (what, entries) in [
+        ("twice", twice as fn(Layer, usize) -> Layer),
+        ("links", links),
+    ] {
+        let alone = cost(deleted(Layer::new(), n)) + cost(entries(Layer::new(), n));
+        let together = cost(entries(deleted(Layer::new(), n), n));
+        assert!(
+            together < alone * 3,
+            "{what}: {alone:?} one after the other, {together:?} together"
+        );
+    }
+}
+
+/// A file as deep down as `folders` say, in a layer that lists no folder.
+fn deep(layer: Layer, folders: usize) -> Layer {
+    let name = format!("{}file", "a/".repeat(folders));
+    layer
+        .named("name", EntryType::GNULongName, 0o644, name.as_bytes(), "")
+        .file("short", b"x")
+}
+
+/// A folder that a layer does not list looks like the one in the layers
+/// below. For a whole path of them those are gone through once.
+#[test]
+fn folders_in_folders_are_looked_for_once() {
+    if !needs::root("folders_in_folders_are_looked_for_once") {
+        return;
+    }
+    let (new, done) = cost(Layer::new().file("other", b""), deep(Layer::new(), 700));
+    done.unwrap();
+    let (again, done) = cost(
+        deep(Layer::new(), 700),
+        deep(Layer::new(), 700).file("b", b""),
+    );
+    done.unwrap();
+    assert!(
+        again < new * 10,
+        "{new:?} without, {again:?} with the folders below"
+    );
+}
+
+/// A name can be longer than any path may be. That it is too long is said as
+/// soon as it is.
+#[test]
+fn a_name_that_is_no_path_costs_what_its_length_does() {
+    if !needs::root("a_name_that_is_no_path_costs_what_its_length_does") {
+        return;
+    }
+    let unpack = |folders: usize| {
+        let (took, done) = cost(Layer::new().file("other", b""), deep(Layer::new(), folders));
+        let why = done.unwrap_err();
+        assert!(why.contains("File name too long"), "{why:.500}");
+        took
+    };
+    let apply = |folders: usize| {
+        let archive = gzip(&deep(Layer::new(), folders).tar());
+        let dir = tempfile::tempdir().unwrap();
+        let before = worked();
+        let why = apply_layer(&archive, dir.path()).unwrap_err().to_string();
+        assert!(why.contains("File name too long"), "{why:.500}");
+        worked() - before
+    };
+    let folders = HEADER_BYTES / 2 - 4;
+    let (short, long, applied) = (unpack(4_000), unpack(folders), apply(folders));
+    assert!(long < short * 5, "{short:?} for 8 KiB, {long:?} for 1 MiB");
+    assert!(applied < short * 5, "{applied:?} for `diff::apply_layer`");
 }
