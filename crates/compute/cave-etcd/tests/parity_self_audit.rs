@@ -64,7 +64,7 @@ fn upstream_source_sha_is_present_and_matches_version() {
     );
     assert_eq!(
         sha.as_deref(),
-        Some(format!("v{}", cave_etcd::version::etcd()).as_str()),
+        Some("fa584c3d18508839a18415675572391aeacd0646"),
         "source_sha should match the pinned upstream version (got {:?})",
         sha
     );

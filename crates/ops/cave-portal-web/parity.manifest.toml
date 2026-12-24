@@ -8,6 +8,7 @@
 org     = "backstage"
 repo    = "backstage"
 version = "v1.50.4"
+source_sha = "61fbc82cb8dba0fa62e5ac8861e2dbbedb229f32"
 
 [module]
 name        = "cave-portal-web"
@@ -19,4 +20,3 @@ parent_module = "cave-portal"
 infra_only = true
 ratio       = 0.0        # honest: 0.0 means upstream parity NOT yet measured
 last_audit  = "2026-05-12"
-

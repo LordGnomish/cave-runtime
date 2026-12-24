@@ -17,7 +17,7 @@
 org        = "manticoresoftware"
 repo       = "manticoresearch"
 version    = "25.8.2"
-source_sha = "v25.8.2"
+source_sha = "295d1358c98d01442fd969541899f87f19e1158a"
 name       = "Manticore Search"
 license    = "GPL-2.0"
 language   = "C++"

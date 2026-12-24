@@ -153,13 +153,35 @@ fn at_least_four_surface_blocks() {
 }
 
 #[test]
-fn at_least_four_test_blocks() {
-    let m = manifest_text();
-    let n = m.matches("\n[[tests]]").count();
+fn every_entry_of_tests_names_a_test_that_is_here() {
+    fn sources(folder: PathBuf) -> String {
+        let mut text = String::new();
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                text += &sources(path);
+            } else if path.extension().is_some_and(|end| end == "rs") {
+                text += &fs::read_to_string(path).unwrap();
+            }
+        }
+        text
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let ours = sources(root.join("src")) + &sources(root.join("tests"));
+    let missing: Vec<String> = manifest_text()
+        .split("\n[[tests]]")
+        .skip(1)
+        .map(|entry| {
+            let line = entry.lines().find(|line| line.starts_with("local_test"));
+            line.and_then(|line| line.split('"').nth(1))
+                .unwrap_or("(no local_test)")
+                .to_string()
+        })
+        .filter(|name| !ours.contains(&format!("fn {name}(")))
+        .collect();
     assert!(
-        n >= 4,
-        "expected >= 4 [[tests]] blocks (upstream Cypress → local Rust mappings); got {}",
-        n
+        missing.is_empty(),
+        "the manifest names tests of ours that do not exist: {missing:?}"
     );
 }
 

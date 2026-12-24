@@ -14,7 +14,7 @@
 org        = "keycloak"
 repo       = "keycloak"
 version    = "v22.0.0"
-source_sha = "v22.0.0"
+source_sha = "b825ba97b489d715f7ca1984c19bd95afb355a38"
 name       = "Keycloak"
 license    = "Apache-2.0"
 language   = "Java"

@@ -22,7 +22,7 @@ name        = "Hermes Agent"
 license     = "MIT"
 language    = "Python"
 url         = "https://github.com/NousResearch/hermes-agent"
-source_sha  = "v2026.5.16"
+source_sha  = "a91a57fa5a13d516c38b07a141a9ce8a3daabeb0"
 
 [parity]
 parity_ratio_source = "manifest"

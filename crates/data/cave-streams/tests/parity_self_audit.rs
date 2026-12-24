@@ -69,24 +69,20 @@ fn assertion_1_workspace_license_is_agpl() {
     );
 }
 
-// ─── Assertion 2: source_sha is present and non-empty ────────────────────────
+// ─── Assertion 2: both upstreams are pinned to the commit of their version ───
 
 #[test]
-fn assertion_2_source_sha_present_and_non_empty() {
+fn assertion_2_source_sha_of_kafka_and_of_pulsar() {
     let m = manifest_text();
-    let sha = extract_after(&m, "\nsource_sha ").or_else(|| extract_after(&m, "\nsource_sha="));
-    assert!(
-        sha.is_some() && !sha.as_deref().unwrap().is_empty(),
-        "[parity] source_sha must be set and non-empty (got {:?})",
-        sha
-    );
-    // The unified crate has two upstreams — the value must reference both.
-    let raw = sha.unwrap();
-    assert!(
-        raw.contains("kafka") && raw.contains("pulsar"),
-        "cave-streams ports BOTH Kafka and Pulsar — source_sha must reference both upstreams (got {:?})",
-        raw
-    );
+    for (name, sha) in [
+        ("Kafka 4.2.0", "a18251bae0b825c69794a50dffd4c3100cf5ca5b"),
+        ("Pulsar v4.2.0", "de347884acbf2e982265e2a50034e0dd6d624213"),
+    ] {
+        assert!(
+            m.contains(&format!("source_sha = \"{sha}\"")),
+            "{name} has to be pinned to its commit {sha}"
+        );
+    }
 }
 
 // ─── Assertion 3: fill_ratio is positive and a valid fraction ────────────────

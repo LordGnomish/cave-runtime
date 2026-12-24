@@ -15,6 +15,7 @@
 org     = "distribution"
 repo    = "distribution"
 version = "v3.1.1"
+source_sha = "9a8d98b679740cd514aa7e7d84d23d442a5ef54c"
 name    = "CNCF Distribution (Docker Registry)"
 license = "Apache-2.0"
 language= "Go"
@@ -46,4 +47,3 @@ priority    = "high"
 infra_only = true
 ratio       = 0.0        # honest: 0.0 means upstream parity NOT yet measured
 last_audit  = "2026-05-12"
-

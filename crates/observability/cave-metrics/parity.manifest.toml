@@ -23,6 +23,7 @@
 org     = "prometheus"
 repo    = "prometheus"
 version = "v3.3.0"
+source_sha = "3c49e69330ceee9c587a1d994c78535695edff16"
 name    = "Prometheus"
 license = "Apache-2.0"
 language= "Go"
@@ -39,7 +40,6 @@ honest_ratio   = 0.9000          # (mapped 19 + skipped 8) / 30 — partial excl
 adr_justified_ratio = 1.0        # 9 skipped (vendor/SDK-specific scrape targets + alertmanager gossip-mesh + remaining bits scope_cut to obs-stack-ray-2) + 2 partials (discovery: static+file SD covered, K8s/Consul/AWS/GCE/Azure SDK plumbing deferred; remote_read: responder scaffolded, backend block-streaming deferred) all architecturally justified
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source = "manifest"
-source_sha     = "fc59d1f8e1e8d12fae67d2cc94f1d3e60d2c8b30"  # v3.3.0 tag sha (prometheus/prometheus)
 last_audit     = "2026-05-28"
 infra_only     = false
 
@@ -347,124 +347,12 @@ file          = "src/promql/lexer.rs"
 # ── Test mappings ────────────────────────────────────────────────────────────
 
 [[tests]]
-upstream_test = "promql/functions_test.go::TestRate"
-local_test    = "parity_rate_handles_counter_reset"
-
-[[tests]]
-upstream_test = "promql/functions_test.go::TestIRate"
-local_test    = "parity_irate_uses_only_last_two_samples"
-
-[[tests]]
-upstream_test = "promql/functions_test.go::TestIncrease"
-local_test    = "parity_increase_scales_with_range"
-
-[[tests]]
 upstream_test = "promql/functions_test.go::TestDeriv"
 local_test    = "parity_deriv_returns_slope_per_second"
 
 [[tests]]
-upstream_test = "promql/functions_test.go::TestPredictLinear"
-local_test    = "parity_predict_linear_extrapolates_future_value"
-
-[[tests]]
-upstream_test = "promql/functions_test.go::TestResets"
-local_test    = "parity_resets_counts_counter_resets"
-
-[[tests]]
-upstream_test = "promql/functions_test.go::TestChanges"
-local_test    = "parity_changes_counts_value_changes"
-
-[[tests]]
-upstream_test = "promql/functions_test.go::TestAvgOverTime"
-local_test    = "parity_avg_over_time_correct"
-
-[[tests]]
-upstream_test = "promql/functions_test.go::TestStddevOverTime"
-local_test    = "parity_stddev_over_time_correct"
-
-[[tests]]
-upstream_test = "promql/functions_test.go::TestQuantileOverTime"
-local_test    = "parity_quantile_over_time_p95"
-
-[[tests]]
-upstream_test = "tsdb/head_test.go::TestAppend"
-local_test    = "parity_tsdb_append_many_via_timeseries"
-
-[[tests]]
-upstream_test = "tsdb/head_test.go::TestSelect"
-local_test    = "parity_tsdb_head_series_samples_in_range_filters_correctly"
-
-[[tests]]
-upstream_test = "tsdb/head_test.go::TestLabelValues"
-local_test    = "parity_tsdb_label_values_filtered_by_matchers"
-
-[[tests]]
-upstream_test = "tsdb/head_test.go::TestSelectAt"
-local_test    = "parity_tsdb_select_at_returns_latest_in_lookback"
-
-[[tests]]
-upstream_test = "tsdb/head_test.go::TestSeriesFor"
-local_test    = "parity_tsdb_series_for_returns_distinct_label_sets"
-
-[[tests]]
-upstream_test = "tsdb/wal/wal_test.go::TestRecord"
-local_test    = "parity_wal_record_serializable"
-
-[[tests]]
-upstream_test = "tsdb/block_test.go::TestRoundtrip"
-local_test    = "parity_block_writer_reader_roundtrip"
-
-[[tests]]
-upstream_test = "rules/alerting_test.go::TestPendingFiring"
-local_test    = "parity_alert_rule_pending_then_firing_after_for_window"
-
-[[tests]]
-upstream_test = "rules/alerting_test.go::TestClear"
-local_test    = "parity_alert_rule_clears_active_when_expression_no_longer_matches"
-
-[[tests]]
-upstream_test = "rules/recording_test.go::TestRecord"
-local_test    = "parity_recording_rule_evaluates_and_writes_to_tsdb"
-
-[[tests]]
-upstream_test = "storage/remote/write_test.go::TestProtobufRoundtrip"
-local_test    = "parity_remote_write_protobuf_roundtrip"
-
-[[tests]]
-upstream_test = "alertmanager/silence/silence_test.go::TestStore"
-local_test    = "parity_silence_store_create_get_list"
-
-[[tests]]
-upstream_test = "alertmanager/silence/silence_test.go::TestExpire"
-local_test    = "parity_silence_expire_drops_to_expired_state"
-
-[[tests]]
-upstream_test = "alertmanager/silence/silence_test.go::TestMatch"
-local_test    = "parity_silence_matches_active_window_and_labels"
-
-[[tests]]
-upstream_test = "scrape/text_parse_test.go::TestExposition"
-local_test    = "parity_ingestion_exposition_handles_inf_nan"
-
-[[tests]]
-upstream_test = "scrape/influx_test.go::TestLineProtocol"
-local_test    = "parity_ingestion_influx_line_protocol_multi_tags"
-
-[[tests]]
-upstream_test = "scrape/graphite_test.go::TestDottedName"
-local_test    = "parity_ingestion_graphite_handles_dotted_metric_name"
-
-[[tests]]
-upstream_test = "scrape/statsd_test.go::TestSampleRate"
-local_test    = "parity_ingestion_statsd_parses_counter_with_sample_rate"
-
-[[tests]]
 upstream_test = "web/federate_test.go::TestFederation"
 local_test    = "parity_multitenant_federation_relabel_external_only_label"
-
-[[tests]]
-upstream_test = "web/federate_test.go::TestEnforceFilter"
-local_test    = "parity_multitenant_enforce_filter_idempotent"
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
 

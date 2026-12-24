@@ -1638,6 +1638,7 @@ mod tests {
             length: 0,
             revision: store.current_revision(),
             gap: false,
+            numbers: Log::default(),
             lacks_keys: false,
             waits: false,
             auth: Some(store.auth_state()),
