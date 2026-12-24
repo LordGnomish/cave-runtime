@@ -490,7 +490,30 @@ impl Drop for Server {
 /// Tells every client its address as the server sees it, then repeats what
 /// the client says.
 pub fn serve(ns: &Path, family: Family, port: u16) -> Server {
-    let listener = in_ns(ns, || TcpListener::bind((family.any(), port)).unwrap());
+    serve_on(in_ns(ns, || {
+        TcpListener::bind((family.any(), port)).unwrap()
+    }))
+}
+
+/// The same over SCTP, which looks like TCP from here.
+pub fn serve_sctp(ns: &Path, family: Family, port: u16) -> Server {
+    serve_on(in_ns(ns, || {
+        let socket = sctp(family.any()).unwrap();
+        rustix::net::bind(&socket, &SocketAddr::new(family.any(), port)).unwrap();
+        rustix::net::listen(&socket, 100).unwrap();
+        TcpListener::from(socket)
+    }))
+}
+
+fn sctp(address: IpAddr) -> rustix::io::Result<OwnedFd> {
+    socket_for(address, Some(rustix::net::ipproto::SCTP))
+}
+
+pub fn has_sctp() -> bool {
+    sctp(Family::V4.any()).is_ok()
+}
+
+fn serve_on(listener: TcpListener) -> Server {
     listener.set_nonblocking(true).unwrap();
     Server::start(move || match listener.accept() {
         Ok((mut stream, from)) => {
@@ -560,6 +583,17 @@ pub fn try_ask(ns: &Path, address: IpAddr, port: u16, patience: Duration) -> io:
     )
 }
 
+pub fn try_ask_sctp(
+    ns: &Path,
+    address: IpAddr,
+    port: u16,
+    patience: Duration,
+) -> io::Result<String> {
+    let to = SocketAddr::new(address, port);
+    let stream = in_ns(ns, || finish(sctp(address)?, &to, patience))?;
+    read_answer(stream, PATIENCE)
+}
+
 fn read_answer(stream: TcpStream, patience: Duration) -> io::Result<String> {
     stream.set_read_timeout(Some(patience))?;
     let mut line = String::new();
@@ -581,16 +615,27 @@ fn connect(
         return TcpStream::connect_timeout(&to, patience);
     };
     // The standard library cannot choose the address a connection comes from.
-    use rustix::event::{poll, PollFd, PollFlags, Timespec};
-    let family = if from.is_ipv4() {
+    let socket = socket_for(from, None)?;
+    rustix::net::bind(&socket, &SocketAddr::new(from, 0))?;
+    finish(socket, &to, patience)
+}
+
+fn socket_for(
+    address: IpAddr,
+    protocol: Option<rustix::net::Protocol>,
+) -> rustix::io::Result<OwnedFd> {
+    let family = if address.is_ipv4() {
         AddressFamily::INET
     } else {
         AddressFamily::INET6
     };
     let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
-    let socket: OwnedFd = rustix::net::socket_with(family, SocketType::STREAM, flags, None)?;
-    rustix::net::bind(&socket, &SocketAddr::new(from, 0))?;
-    match rustix::net::connect(&socket, &to) {
+    rustix::net::socket_with(family, SocketType::STREAM, flags, protocol)
+}
+
+fn finish(socket: OwnedFd, to: &SocketAddr, patience: Duration) -> io::Result<TcpStream> {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+    match rustix::net::connect(&socket, to) {
         Ok(()) | Err(rustix::io::Errno::INPROGRESS) => {}
         Err(e) => return Err(e.into()),
     }

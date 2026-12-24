@@ -1,5 +1,5 @@
 # parity.manifest.toml — cave-net
-# Upstream: cilium/cilium  https://github.com/cilium/cilium  pinned v1.19.3
+# Upstream: cilium/cilium  https://github.com/cilium/cilium  pinned v1.20.6
 #
 # This manifest enumerates every upstream Cilium top-level dir and pkg/<name>/
 # subpackage and classifies each as one of:
@@ -34,6 +34,10 @@
 #   They do not say that anything reaches the kernel: every file under
 #   src/cilium/ and src/ebpf_sim/ is a model in memory. See [kernel].
 
+# 2026-12-24 — from v1.19.3 to v1.20.6.
+#   What was compared and what differs is in PARITY_REPORT.md. The figures
+#   changed by the two directories that are new; both are [[unmapped]].
+
 [kernel]
 # What changes the network of a node. It is no port of Cilium and is not
 # part of any figure in this file.
@@ -44,11 +48,11 @@ mapped_reaching_kernel = 0     # of the [[mapped]] entries
 [upstream]
 org        = "cilium"
 repo       = "cilium"
-version    = "v1.19.3"
-source_sha = "v1.19.3"
+version    = "v1.20.6"
+source_sha = "377d3a6afa357478bf7cabc31ffd86cbc68dab3b"
 # inventory fetched via GitHub API (recursive=1)
 upstream_files_total           = 134  # non-vendor non-generated non-test .go
-upstream_pkg_dirs_total    = 118   # distinct pkg/<name>/ directories
+upstream_pkg_dirs_total    = 120   # distinct pkg/<name>/ directories
 upstream_bpf_c_h_files     = 302   # bpf/**/*.{c,h}
 name       = "Cilium"
 license    = "Apache-2.0"
@@ -78,9 +82,9 @@ todos_unimpl      = 0     # 0 todo!/unimplemented! (verified by rg)
 mapped_count   = 42
 partial_count  = 0
 skipped_count  = 92
-unmapped_count = 0
-total          = 134
-fill_ratio     = 1.0    # (mapped + partial + skipped) / total = 134/134 — bpf/ and pkg/bpf/ reclassified unmapped→skipped (wire-format-detail; cave-net uses the Rust ebpf_sim userspace substitute and will land aya-rs kernel port in the next ring per ADR-RUNTIME-PARITY-100-PCT-001 §5).
+unmapped_count = 2      # pkg/secretsync/ and pkg/subnet/, new in 1.20
+total          = 136
+fill_ratio     = 0.9853 # (mapped + partial + skipped) / total = 134/136 — bpf/ and pkg/bpf/ reclassified unmapped→skipped (wire-format-detail; cave-net uses the Rust ebpf_sim userspace substitute and will land aya-rs kernel port in the next ring per ADR-RUNTIME-PARITY-100-PCT-001 §5).
 honest_ratio   = 0.9851          # preserved at the pre-reclassification baseline for transparency
 adr_justified_ratio = 1.0      # 92 skipped (Cilium stdlib-analog micro-packages + sovereign-cloud/Linux-kernel scope cuts + 2 wire-format-detail BPF substitutions) all architecturally justified
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
@@ -89,6 +93,14 @@ parity_ratio_source = "manifest"
 # ─── Mapped ──────────────────────────────────────────────────────────────────
 last_audit  = "2026-05-28"
 infra_only  = false
+
+[[unmapped]]
+upstream_pkg = "pkg/secretsync/"
+gap          = "new in v1.20: names of the secrets that are copied for Envoy"
+
+[[unmapped]]
+upstream_pkg = "pkg/subnet/"
+gap          = "new in v1.20: the subnets of the routing mode `hybrid`"
 
 [[mapped]]
 upstream_pkg = "pkg/act/"

@@ -18,7 +18,7 @@ pub mod routes;
 
 /// Cilium-parity batch (numeric identity allocator, L7 policy,
 /// ClusterMesh, Hubble flow log + topology, L7 proxy redirect).
-/// Pinned to cilium/cilium v1.19.3.
+/// Pinned to cilium/cilium v1.20.6.
 pub mod cilium;
 
 /// 2026-05-14 eBPF userspace simulation. Closes the `behavioral_parity`

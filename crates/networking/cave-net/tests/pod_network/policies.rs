@@ -3,12 +3,14 @@
 //! Network policies on real connections.
 //!
 //! The cases of `upstream_cases` are ports of those with the same names in
-//! kubernetes/kubernetes v1.34.0 test/e2e/network/netpol/network_policy.go
+//! kubernetes/kubernetes v1.38.0 test/e2e/network/netpol/network_policy.go
 //! (Apache-2.0): three namespaces x, y, z with the pods a, b, c each, and a
 //! table of who reaches whom. As there, a pod that calls itself is not looked
-//! at.
+//! at. Upstream each case makes the pods it needs; here all nine are there.
 
-use crate::node::{self, ask, ask_udp, in_ns, node_tests, try_ask, Family, Node, Server};
+use crate::node::{
+    self, ask, ask_udp, in_ns, node_tests, try_ask, try_ask_sctp, Family, Node, Server,
+};
 use crate::{of, pod_with_port};
 use cave_net::pod_network::{
     ClusterState, Connection, NodeNetwork, Pod, PodRef, PolicySource, PortProtocol,
@@ -51,9 +53,10 @@ impl Cluster {
                 }
                 described.push(json!({
                     "namespace": ns, "name": name, "labels": {"pod": name}, "ips": ips,
-                    "ports": PORTS.map(|p| json!({
-                        "name": format!("serve-{p}-tcp"), "containerPort": p, "protocol": "TCP",
-                    })),
+                    "ports": PORTS.iter().flat_map(|p| ["TCP", "UDP", "SCTP"].map(|protocol| json!({
+                        "name": format!("serve-{p}-{}", protocol.to_lowercase()),
+                        "containerPort": p, "protocol": protocol,
+                    }))).collect::<Vec<_>>(),
                 }));
                 pods.push((format!("{ns}/{name}"), path, of(family, &ips)));
             }
@@ -95,6 +98,39 @@ impl Cluster {
     /// Tries every pair of pods and compares with what `expected` says; then
     /// compares with what `check` says without sending anything.
     async fn expect(&self, case: &str, port: u16, expected: impl Fn(&str, &str) -> bool) {
+        self.expect_over(PortProtocol::Tcp, case, port, expected)
+            .await;
+    }
+
+    /// The pods listen on both ports with this protocol, too.
+    fn serve(&mut self, protocol: PortProtocol) {
+        for (_, ns, _) in &self.pods {
+            for port in PORTS {
+                self._servers.push(match protocol {
+                    PortProtocol::Tcp => node::serve(ns, self.family, port),
+                    PortProtocol::Udp => node::serve_udp(ns, self.family, port, "yes"),
+                    PortProtocol::Sctp => node::serve_sctp(ns, self.family, port),
+                });
+            }
+        }
+    }
+
+    async fn expect_over(
+        &self,
+        protocol: PortProtocol,
+        case: &str,
+        port: u16,
+        expected: impl Fn(&str, &str) -> bool,
+    ) {
+        let reaches = |ns: &PathBuf, to: IpAddr| match protocol {
+            PortProtocol::Tcp => try_ask(ns, to, port, patience()).is_ok(),
+            PortProtocol::Sctp => try_ask_sctp(ns, to, port, patience()).is_ok(),
+            PortProtocol::Udp => {
+                let client = in_ns(ns, || node::udp_client(self.family));
+                ask_udp(&client, to, port).is_ok()
+            }
+        };
+        let reaches = &reaches;
         let mut pairs = Vec::new();
         for from in &self.pods {
             pairs.extend(
@@ -107,7 +143,7 @@ impl Cluster {
         let wrong: Vec<String> = std::thread::scope(|scope| {
             let tries: Vec<_> = pairs
                 .iter()
-                .map(|(from, to)| scope.spawn(|| try_ask(&from.1, to.2, port, patience()).is_ok()))
+                .map(|(from, to)| scope.spawn(move || reaches(&from.1, to.2)))
                 .collect();
             pairs
                 .iter()
@@ -122,14 +158,14 @@ impl Cluster {
         assert_eq!(
             wrong,
             Vec::<String>::new(),
-            "{case}, port {port}, {:?}",
+            "{case}, {protocol} port {port}, {:?}",
             self.family
         );
         for (from, to) in pairs {
             let connection = Connection {
                 from: pod_ref(&from.0),
                 to: pod_ref(&to.0),
-                protocol: PortProtocol::Tcp,
+                protocol,
                 port,
             };
             let verdict = self.net.check(connection).await.unwrap();
@@ -441,6 +477,264 @@ async fn upstream_cases_of_egress(node: &Node, family: Family) {
     c.expect("endPort", 80, |_, to| to != "x/a").await;
 }
 
+/// The rest of them, each with its name.
+async fn upstream_cases_of_ingress_by_name(node: &Node, family: Family) {
+    let mut c = Cluster::new(node, family).await;
+    let to_a =
+        |rule: Value| json!({"podSelector": {"matchLabels": {"pod": "a"}}, "ingress": [rule]});
+    let from = |peers: Value| to_a(json!({"from": peers}));
+    let not_x = json!({"matchExpressions": [{"key": NS, "operator": "NotIn", "values": ["x"]}]});
+
+    c.apply(vec![("all", from(json!([{"namespaceSelector": {}}])))])
+        .await;
+    c.expect("ingress traffic from pods in all namespaces", 80, |_, _| {
+        true
+    })
+    .await;
+
+    let in_y = json!({"matchExpressions": [{"key": NS, "operator": "In", "values": ["y"]}]});
+    c.apply(vec![("in-y", from(json!([{"namespaceSelector": in_y}])))])
+        .await;
+    c.expect("NamespaceSelector with MatchExpressions", 80, |from, to| {
+        to != "x/a" || from.starts_with("y/")
+    })
+    .await;
+
+    let b_or_c =
+        json!({"matchExpressions": [{"key": "pod", "operator": "In", "values": ["b", "c"]}]});
+    c.apply(vec![(
+        "multiple",
+        from(json!([{"namespaceSelector": not_x, "podSelector": b_or_c}])),
+    )])
+    .await;
+    c.expect(
+        "Multiple PodSelectors and NamespaceSelectors",
+        80,
+        |from, to| to != "x/a" || (!in_x(from) && !from.ends_with("/a")),
+    )
+    .await;
+
+    let labelled = |pod: &str| json!({"podSelector": {"matchLabels": {"pod": pod}}});
+    c.apply(vec![("any", from(json!([labelled("b"), labelled("c")])))])
+        .await;
+    c.expect("any PodSelectors", 80, |from, to| {
+        to != "x/a" || ["x/b", "x/c"].contains(&from)
+    })
+    .await;
+
+    let y = json!({"matchLabels": {NS: "y"}});
+    c.apply(vec![(
+        "y-a",
+        from(json!([{"namespaceSelector": y, "podSelector": {"matchLabels": {"pod": "a"}}}])),
+    )])
+    .await;
+    c.expect(
+        "only from a pod in a different namespace",
+        80,
+        |from, to| to != "x/a" || from == "y/a",
+    )
+    .await;
+
+    c.apply(vec![(
+        "named-y",
+        to_a(json!({"from": [{"namespaceSelector": y}],
+            "ports": [{"port": "serve-80-tcp", "protocol": "TCP"}]})),
+    )])
+    .await;
+    c.expect("from namespace on one named port", 80, |from, to| {
+        to != "x/a" || from.starts_with("y/")
+    })
+    .await;
+    c.expect("from namespace on one named port", 81, |_, to| to != "x/a")
+        .await;
+
+    let no_such = json!({"ports": [{"port": "no-such-port", "protocol": "TCP"}]});
+    c.apply(vec![("no-such", to_a(no_such))]).await;
+    c.expect(
+        "not all ports if it cannot limit to the requested port",
+        80,
+        |_, to| to != "x/a",
+    )
+    .await;
+
+    c.apply(vec![(
+        "own",
+        json!({"podSelector": {}, "ingress": [{"from": [{"podSelector": {}}]}]}),
+    )])
+    .await;
+    c.expect(
+        "deny ingress from pods on other namespaces",
+        80,
+        |from, to| !in_x(to) || in_x(from),
+    )
+    .await;
+
+    let only_80 = json!({"podSelector": {}, "ingress": [{"ports": [{"port": 80}]}]});
+    c.apply(vec![("80", only_80.clone())]).await;
+    c.expect("before the allow-all policy, ingress", 81, |_, to| {
+        !in_x(to)
+    })
+    .await;
+    let all = json!({"podSelector": {}, "ingress": [{}]});
+    c.apply(vec![("80", only_80), ("all", all)]).await;
+    c.expect("ingress allow-all policy taking precedence", 81, |_, _| {
+        true
+    })
+    .await;
+
+    let over =
+        |protocol: &str, port: u16| to_a(json!({"ports": [{"port": port, "protocol": protocol}]}));
+    c.apply(vec![
+        ("deny", json!({"podSelector": {}, "ingress": []})),
+        ("sctp", over("SCTP", 81)),
+    ])
+    .await;
+    c.expect("SCTP is not mistaken for TCP", 81, |_, to| !in_x(to))
+        .await;
+    c.apply(vec![("sctp", over("SCTP", 80))]).await;
+    c.expect("isolated by a policy allowing SCTP", 81, |_, to| {
+        to != "x/a"
+    })
+    .await;
+    c.apply(vec![("udp", over("UDP", 81))]).await;
+    c.expect("no TCP when only UDP is specified", 81, |_, to| to != "x/a")
+        .await;
+}
+
+async fn upstream_cases_of_egress_by_name(node: &Node, family: Family) {
+    let mut c = Cluster::new(node, family).await;
+    let egress = |who: Value, rules: Value| json!({"podSelector": who, "policyTypes": ["Egress"], "egress": rules});
+    let a = json!({"matchLabels": {"pod": "a"}});
+
+    c.apply(vec![("none", egress(json!({}), json!([])))]).await;
+    c.expect("deny egress from all pods in a namespace", 80, |from, _| {
+        !in_x(from)
+    })
+    .await;
+
+    let only_80 = egress(json!({}), json!([{"ports": [{"port": 80}]}]));
+    c.apply(vec![("80", only_80.clone())]).await;
+    c.expect("before the allow-all policy, egress", 81, |from, _| {
+        !in_x(from)
+    })
+    .await;
+    c.apply(vec![
+        ("80", only_80),
+        ("all", egress(json!({}), json!([{}]))),
+    ])
+    .await;
+    c.expect("egress allow-all policy taking precedence", 81, |_, _| true)
+        .await;
+
+    let allow = egress(a.clone(), json!([{}]));
+    c.apply(vec![("allow", allow.clone())]).await;
+    c.expect("egress allowed for the target", 80, |_, _| true)
+        .await;
+    let deny = json!({"podSelector": a, "ingress": []});
+    c.apply(vec![("allow", allow), ("deny", deny)]).await;
+    c.expect(
+        "ingress and egress controlled independently",
+        80,
+        |_, to| to != "x/a",
+    )
+    .await;
+
+    let not_y = json!({"matchExpressions": [{"key": NS, "operator": "NotIn", "values": ["y"]}]});
+    c.apply(vec![(
+        "not-y",
+        egress(a.clone(), json!([{"to": [{"namespaceSelector": not_y}]}])),
+    )])
+    .await;
+    c.expect(
+        "NamespaceSelector with MatchExpressions using default ns label",
+        80,
+        |from, to| from != "x/a" || !to.starts_with("y/"),
+    )
+    .await;
+
+    // The same policy, first with the address among the exceptions and then
+    // with nothing else.
+    let (wide, one) = match family {
+        Family::V4 => ("10.77.0.0/24", 32),
+        Family::V6 => ("fd77::/64", 128),
+    };
+    let b = format!("{}/{one}", c.ip("x/b"));
+    let to = |block: Value| egress(a.clone(), json!([{"to": [{"ipBlock": block}]}]));
+    c.apply(vec![("cidr", to(json!({"cidr": wide, "except": [b]})))])
+        .await;
+    c.expect("an IP in IPBlock.Except", 80, |from, to| {
+        from != "x/a" || to != "x/b"
+    })
+    .await;
+    c.apply(vec![("cidr", to(json!({"cidr": b})))]).await;
+    c.expect("the same IP in IPBlock.CIDR", 80, |from, to| {
+        from != "x/a" || to == "x/b"
+    })
+    .await;
+}
+
+/// `udp-network-policy` and `sctp-network-policy` upstream, and the case with
+/// any port of one protocol.
+async fn upstream_cases_of_other_protocols(node: &Node, family: Family) {
+    let mut c = Cluster::new(node, family).await;
+    for (protocol, other) in [
+        (PortProtocol::Udp, PortProtocol::Tcp),
+        (PortProtocol::Sctp, PortProtocol::Udp),
+    ] {
+        if protocol == PortProtocol::Sctp && !node::has_sctp() {
+            node::leave_out("policies::upstream_cases_of_other_protocols: SCTP was left out: this kernel does not have it");
+            continue;
+        }
+        c.serve(protocol);
+        let name = protocol.to_string().to_uppercase();
+        c.apply(vec![]).await;
+        c.expect_over(protocol, "no policy", 80, |_, _| true).await;
+
+        c.apply(vec![("deny", json!({"podSelector": {}, "ingress": []}))])
+            .await;
+        c.expect_over(protocol, "default-deny-ingress", 80, |_, to| !in_x(to))
+            .await;
+
+        let to_a =
+            |rule: Value| json!({"podSelector": {"matchLabels": {"pod": "a"}}, "ingress": [rule]});
+        let y = json!({"matchLabels": {NS: "y"}});
+        c.apply(vec![(
+            "81",
+            to_a(json!({"from": [{"namespaceSelector": y}],
+                "ports": [{"port": 81, "protocol": name}]})),
+        )])
+        .await;
+        c.expect_over(protocol, "Ports", 81, |from, to| {
+            to != "x/a" || from.starts_with("y/")
+        })
+        .await;
+        c.expect_over(protocol, "another port", 80, |_, to| to != "x/a")
+            .await;
+
+        c.apply(vec![(
+            "y-a",
+            to_a(json!({"from": [{"namespaceSelector": y, "podSelector": {"matchLabels": {"pod": "a"}}}]})),
+        )])
+        .await;
+        c.expect_over(
+            protocol,
+            "only from a pod in a different namespace",
+            80,
+            |from, to| to != "x/a" || from == "y/a",
+        )
+        .await;
+
+        c.apply(vec![("any", to_a(json!({"ports": [{"protocol": name}]})))])
+            .await;
+        c.expect_over(protocol, "any port on a specific protocol", 81, |_, _| true)
+            .await;
+        c.expect_over(other, "any port on another protocol", 80, |_, to| {
+            to != "x/a"
+        })
+        .await;
+    }
+}
+
 fn deny(ns: &str, name: &str) -> cave_net::pod_network::NetworkPolicy {
     policy(
         ns,
@@ -545,8 +839,11 @@ async fn a_block_with_many_exceptions(node: &Node, family: Family) {
 node_tests! { both families:
     a_block_with_many_exceptions,
     upstream_cases_of_ingress,
+    upstream_cases_of_ingress_by_name,
     upstream_cases_of_labels_that_change,
     upstream_cases_of_egress,
+    upstream_cases_of_egress_by_name,
+    upstream_cases_of_other_protocols,
     the_node_always_reaches_its_pods,
     a_mapped_port_and_the_outside_obey_policies,
     datagrams_obey_policies,

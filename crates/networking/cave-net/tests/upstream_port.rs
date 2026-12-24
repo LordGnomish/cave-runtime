@@ -3,7 +3,7 @@
 //! Line-by-line ports of upstream Cilium tests, cross-referenced
 //! from `parity.manifest.toml`'s `[[upstream_test]]` block.
 //!
-//! Upstream: cilium/cilium @ v1.19.3
+//! Upstream: cilium/cilium @ v1.19.3; not compared with a later version
 //!   * pkg/identity/cache/local_test.go
 //!   * pkg/identity/numericidentity_test.go
 //!   * pkg/endpoint/endpoint_test.go

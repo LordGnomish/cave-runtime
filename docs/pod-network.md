@@ -12,13 +12,14 @@ model in memory and changes nothing on the node.
 ## What a node needs
 
 - Linux 5.2 or later with bridges, veth pairs and nftables with NAT, both for
-  routed packets (`inet`) and for bridged frames (`bridge`). Tested on 6.8 and
-  6.18.
+  routed packets (`inet`) and for bridged frames (`bridge`). Tested on 6.8,
+  6.18 and 7.4.
 - The programs `ip` and `bridge` (package `iproute2`) and `nft` (package
   `nftables`). With CNI plugins only `ip` is needed, and what the plugins need.
-- Tested with `nft` 1.0.9. An earlier form of the rules was loaded with 0.9.8,
-  1.0.2, 1.0.6, 1.1.3 and 1.1.7 as well. `nft` 0.9.8 ends with a crash when a
-  policy names a port, so take a later one where there are policies.
+- Tested with `nft` 1.0.9 and 1.1.7, `conntrack` 1.4.8 and 1.4.9, and the CNI
+  plugins 1.10.0. An earlier form of the rules was loaded with `nft` 1.0.2,
+  1.0.6 and 1.1.3 as well. `nft` 0.9.8 ends with a crash when a policy names a
+  port, so take a later one where there are policies.
 - `conntrack` (package `conntrack`) makes the node forget the flows of a pod
   that goes, and lead the clients of a mapped UDP port to the pod that has it
   now. A node starts without the program, and pods come and go also when it

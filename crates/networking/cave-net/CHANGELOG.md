@@ -26,6 +26,12 @@ the runtime hits `v1.0`.
 - Trouble around the pod network: a disk without any room, a tunnel that cannot
   be made, a node with a new range, a second network on the node and a repair
   that fails are dealt with. Warnings are logged when they change.
+- The model of Cilium follows v1.20.6 in what others can see: metrics, reserved
+  identities, drop reasons and defaults. Many names and codes were wrong before.
+  `PARITY_REPORT.md` says what was compared and what was not.
+- Network policies pass every case of Kubernetes 1.38, over TCP, UDP and SCTP.
+  Tested with the CNI plugins 1.10.0, `nft` 1.1.7, `conntrack` 1.4.9 and Linux
+  7.4.
 - The routes say what is so: `GET /api/net/pods` lists the pods of that network
   (503 while it is not running), and nobody gets an address over HTTP any
   more. The model of policies looks at peers, ports, egress and every policy, and its addresses

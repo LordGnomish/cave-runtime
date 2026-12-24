@@ -53,7 +53,7 @@ first 12 chars from each crate's `parity.manifest.toml`.
 | `cave-rdbms-operator` | 1.0000 | 1.0000 | — | C | — | `—` | `1.24.0` |
 | `cave-sandbox` | 1.0000 | 0.7458 | 1.0000 | C | — | `—` | `d8751e5ab677` |
 | `cave-vault` | 1.0000 | 0.5625 | — | A | hashicorp/vault | `v1.15.0` | `4f6d47246a05` |
-| `cave-net` | 0.9851 | 0.9851 | 1.0000 | C | cilium/cilium | `v1.19.3` | `v1.19.3` |
+| `cave-net` | 0.9853 | 0.9851 | 1.0000 | C | cilium/cilium | `v1.20.6` | `v1.20.6` |
 | `cave-docdb` | 0.9808 | 0.9231 | 1.0000 | C | mongodb/mongo | `7.0.0` | `v2.0.0` |
 | `cave-lakehouse` | 0.9783 | 0.9348 | 1.0000 | C | — | `—` | `0.4.0` |
 | `cave-crossplane` | 0.9750 | 0.6750 | — | C | crossplane/crossplane | `v1.14.0` | `41c6f9c47291` |
