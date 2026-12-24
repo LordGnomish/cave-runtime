@@ -21,7 +21,7 @@
 //! the computer, what holds the state of the cluster, and what gives rights or
 //! has secrets in it is for the administrator.
 
-use crate::sign_in::portal;
+use crate::sign_in::{outside, portal};
 use axum::http::Method;
 use cave_auth::access::Access::{self, *};
 
@@ -88,6 +88,8 @@ pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
     ("GET", portal::LOGIN, Everybody),
     ("GET", portal::CALLBACK, Everybody),
     ("POST", portal::LOGOUT, Everybody),
+    ("GET", outside::BEGIN, Everybody),
+    ("GET", outside::CALLBACK, Everybody),
     ("GET", portal::ICON, Everybody),
     ("GET", "/healthz", Everybody),
     ("GET", "/readyz", Everybody),
@@ -136,6 +138,8 @@ pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
     // Their own password and sessions.
     ("GET", "/account/password", SignedIn),
     ("POST", "/account/password", SignedIn),
+    ("POST", outside::LINK, SignedIn),
+    ("POST", outside::UNLINK, SignedIn),
     ("GET", "/account/sessions", SignedIn),
     ("POST", "/account/sessions/{id}/revoke", SignedIn),
     ("POST", "/account/sessions/revoke-all", SignedIn),

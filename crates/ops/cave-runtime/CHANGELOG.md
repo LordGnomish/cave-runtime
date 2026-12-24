@@ -7,6 +7,10 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **People sign in with an account at a provider of OpenID Connect**, if
+  `CAVE_OIDC_ISSUER` and `CAVE_OIDC_CLIENT_ID` name one. They link it on
+  `/account/password`; an account that nobody has linked opens nothing. The
+  administrator sees who has one on `/admin/people`, and can take it away.
 - The ports of a cluster, 6443 and 2379, agree on keys with X25519 and ML-KEM-768
   together (`X25519MLKEM768`). A client that cannot gets a classical group, so
   nothing has to be changed. The nodes talk to each other the same way. What the

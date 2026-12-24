@@ -5,6 +5,8 @@ GET /account/applications | reads | TenantAdmin
 GET /account/password | reads | SignedIn
 POST /account/password | writes | SignedIn
 GET /account/profile | reads | TenantAdmin
+POST /account/provider/link | writes | SignedIn
+POST /account/provider/unlink | writes | SignedIn
 GET /account/sessions | reads | SignedIn
 POST /account/sessions/revoke-all | writes | SignedIn
 POST /account/sessions/{id}/revoke | writes | SignedIn
@@ -1972,6 +1974,8 @@ GET /attribution | reads | Reader
 GET /auth/callback | reads | Everybody
 GET /auth/login | reads | Everybody
 POST /auth/logout | writes | Everybody
+GET /auth/outside | reads | Everybody
+GET /auth/outside/callback | reads | Everybody
 POST /compatibility/subjects/{subject}/versions/{version} | reads | Reader
 GET /config | reads | Reader
 PUT /config | writes | Writer

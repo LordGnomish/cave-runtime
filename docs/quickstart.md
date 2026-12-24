@@ -182,6 +182,7 @@ Nothing has to be set. This is what a start looks at:
 | `CAVE_ALLOWED_ORIGINS` | | only the pages of the server itself, by IP address or `localhost` |
 | `CAVE_WEBHOOK_SECRET` | | a webhook needs a token |
 | `CAVE_TRUSTED_PROXIES` | | the address of a request is the one its connection is from |
+| `CAVE_OIDC_ISSUER`, `CAVE_OIDC_CLIENT_ID`, `CAVE_OIDC_CLIENT_SECRET`, `CAVE_OIDC_NAME` | | people sign in with a name and a password only, see below |
 | `CAVE_STORE_SECRET` | | a new key at every start, which only the server knows |
 | `CAVE_RUN_PODS` | `--run-pods` | this computer runs no pods |
 | `RUST_LOG` | | `warn,cave_runtime=info,tower_http=info` |
@@ -243,6 +244,21 @@ asks. Without that everybody is at the address of the proxy, and waits when one
 of them has typed wrong passwords. The proxy passes `Host` on as the browser has
 sent it, because the sign-in leads back to that address. Some do that only when
 they are told, nginx with `proxy_set_header Host $http_host;`.
+
+People can also sign in with an account at a provider of OpenID Connect, Keycloak
+for example. `CAVE_OIDC_ISSUER` is its address as it is in its own document,
+`https://id.example.com/realms/example`, and `CAVE_OIDC_CLIENT_ID` and
+`CAVE_OIDC_CLIENT_SECRET` are what the server has there; a client without a
+secret leaves that out. The pages call the provider `CAVE_OIDC_NAME`. At the
+provider, the client may lead back to `/auth/outside/callback` at the address of
+the portal. Its certificate has to be one that everybody trusts.
+
+Whoever wants to use it signs in with the password once and links the account on
+`/account/password`. An account that nobody has linked opens nothing, whatever
+its name or its mail address is, and the provider says nothing about roles: an
+administrator adds people and says what they may do, as before. Somebody whom the
+provider has disabled stays signed in until the session ends, for 24 hours at
+most; to end it at once, disable the person here.
 
 The server is a registry for images too. Sign in with the name and the password
 of a person: with the role `developer` to push, with `viewer` to pull. It lasts

@@ -252,7 +252,9 @@ fn page(
     };
     let (more, title, fields) = match asks {
         Asks::Password => {
-            let more = state.others.as_ref().map(|users| users.more(&hidden));
+            let of_request = optional(&raw.state);
+            let more = state.others.as_ref();
+            let more = more.map(|users| users.more(&hidden, &of_request));
             let fields = [
                 field("username", "Username", "text", "username"),
                 field("password", "Password", "password", "current-password"),

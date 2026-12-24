@@ -41,9 +41,10 @@ pub trait Users: Send + Sync {
     async fn check(&self, attempt: Attempt<'_>) -> Checked;
 
     /// More ways to sign in that the page shows above the form. `hidden` has
-    /// the fields that each form of the page needs.
-    fn more(&self, hidden: &str) -> String {
-        let _ = hidden;
+    /// the fields that each form of the page needs, and `state` is the one of the
+    /// request.
+    fn more(&self, hidden: &str, state: &str) -> String {
+        let _ = (hidden, state);
         String::new()
     }
 }

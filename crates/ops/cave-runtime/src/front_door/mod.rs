@@ -35,7 +35,7 @@ mod tests;
 pub use origin::{Allowed, host};
 
 use crate::metrics::http::{self, Requests};
-use crate::sign_in::{Address, SignIn, portal, session};
+use crate::sign_in::{Address, Outside, SignIn, portal, session};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, MatchedPath, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
@@ -86,7 +86,14 @@ impl Settings {
     /// The settings in the environment of the program.
     pub fn from_environment(key: SigningKey, people: Option<People>) -> anyhow::Result<Self> {
         let of = |name| std::env::var(name).unwrap_or_default();
-        let settings = Self::new(key, people, &of(ALLOWED_ORIGINS), of(WEBHOOK_SECRET))?;
+        let outside = Outside::from_environment()?;
+        let settings = Self::new(
+            key,
+            people,
+            &of(ALLOWED_ORIGINS),
+            of(WEBHOOK_SECRET),
+            outside,
+        )?;
         Ok(Self {
             proxies: Proxies::read(&of(TRUSTED_PROXIES))?,
             ..settings
@@ -98,10 +105,11 @@ impl Settings {
         people: Option<People>,
         origins: &str,
         webhook_secret: String,
+        outside: Option<Outside>,
     ) -> anyhow::Result<Self> {
         let origins = Allowed::read(origins)?;
         Ok(Self {
-            sign_in: Arc::new(SignIn::new(key, people, origins)),
+            sign_in: Arc::new(SignIn::new(key, people, origins, outside)),
             proxies: Proxies::default(),
             webhook_secret,
             webhooks: Bodies::default(),
@@ -110,7 +118,7 @@ impl Settings {
 
     #[cfg(test)]
     pub fn for_tests(key: SigningKey) -> Self {
-        Self::new(key, None, "", String::new()).expect("nothing in it can be wrong")
+        Self::new(key, None, "", String::new(), None).expect("nothing in it can be wrong")
     }
 
     /// How people sign in here.

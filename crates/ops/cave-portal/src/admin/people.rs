@@ -93,6 +93,13 @@ fn actions(person: &About) -> String {
             BUTTON,
         ),
         button("end", "Sign them out everywhere", SMALL),
+        match &person.account {
+            Some(account) => {
+                let label = format!("Take away their account at {}", escape(&account.issuer));
+                button("unlink", &label, SMALL)
+            }
+            None => String::new(),
+        },
         button(what, label, SMALL),
         button("remove", "Remove", DANGER),
     ];

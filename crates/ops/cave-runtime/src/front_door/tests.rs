@@ -41,7 +41,7 @@ fn key() -> SigningKey {
 }
 
 fn settings(key: &SigningKey, origins: &str) -> Settings {
-    Settings::new(key.clone(), None, origins, WEBHOOK_SECRET.into()).unwrap()
+    Settings::new(key.clone(), None, origins, WEBHOOK_SECRET.into(), None).unwrap()
 }
 
 async fn all_routes() -> BTreeSet<(String, String)> {
@@ -248,6 +248,8 @@ async fn nothing_else_is_open_without_a_session() {
         "POST /realms/{realm}/protocol/openid-connect/auth",
         "POST /realms/{realm}/protocol/openid-connect/token",
     ];
+    // The way to a provider elsewhere, and back.
+    let of_a_provider = ["GET /auth/outside", "GET /auth/outside/callback"];
     // A browser asks for it by itself, with every page.
     let of_browsers = ["GET /favicon.ico"];
     let of_the_registry = ["GET /service/token", "POST /service/token"];
@@ -263,6 +265,7 @@ async fn nothing_else_is_open_without_a_session() {
     let expected = [
         &section_5[..],
         &of_the_realm,
+        &of_a_provider,
         &of_browsers,
         &of_the_registry,
     ]
@@ -585,7 +588,7 @@ fn an_origin_that_is_none_ends_the_start() {
         "ftp://example.com",
         "https://a/b",
     ] {
-        let error = Settings::new(key(), None, wrong, String::new()).err();
+        let error = Settings::new(key(), None, wrong, String::new(), None).err();
         let error = error.expect(wrong).to_string();
         assert!(error.contains("CAVE_ALLOWED_ORIGINS"), "{error}");
     }
@@ -657,7 +660,7 @@ async fn a_webhook_that_cannot_be_good_is_refused_before_its_body() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     let key = key();
-    let without_secret = Settings::new(key.clone(), None, "", String::new()).unwrap();
+    let without_secret = Settings::new(key.clone(), None, "", String::new(), None).unwrap();
     let hook = Router::new().route("/api/deploy/webhook", post(echo));
     let without_secret = before(hook, without_secret, &Parts::new().http);
     let with_secret = door(&key, "");
