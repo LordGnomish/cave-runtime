@@ -35,7 +35,7 @@
 //! generic/registry/store.go::Update` and `pkg/storage/etcd3/store.go`.
 
 use crate::api::json::{at, fields_at, items, set, text};
-use crate::api::kinds::{by_kind, Kind};
+use crate::api::kinds::{by_kind, Kind, KINDS};
 use crate::api::{decode, defaults, schema};
 use crate::error::{ApiError, ApiResult};
 use crate::resources::Resource;
@@ -43,9 +43,10 @@ use cave_kernel::eventbus::{EventBus, Subscription};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::RangeInclusive;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use uuid::Uuid;
 
 type ResourceKey = (String, String, String); // (kind, namespace, name)
 
@@ -88,6 +89,8 @@ pub struct ResourceStore {
 /// What the lock of the store covers.
 struct State {
     resources: BTreeMap<ResourceKey, Resource>,
+    /// The objects that name an owner, by the uid they give for it.
+    owned: HashMap<Uuid, BTreeSet<ResourceKey>>,
     /// The highest version that was given or left out.
     highest_version: u64,
     /// The version of the last change that is in `resources`. This is the same
@@ -205,6 +208,7 @@ impl ResourceStore {
         Self {
             state: RwLock::new(State {
                 resources: BTreeMap::new(),
+                owned: HashMap::new(),
                 // As in an empty etcd, whose first write has revision 2.
                 highest_version: 1,
                 last_change: 1,
@@ -244,9 +248,9 @@ impl ResourceStore {
         let key = key_of(&resource);
         let before = state.resources.get(&key).map(Resource::to_object);
         if matches!(event_type, WatchEventType::Deleted) {
-            state.resources.remove(&key);
+            state.take(&key);
         } else {
-            state.resources.insert(key.clone(), resource.clone());
+            state.put(resource.clone());
         }
         if state.changes.len() == CHANGES_KEPT {
             if let Some(oldest) = state.changes.pop_front() {
@@ -491,7 +495,7 @@ impl ResourceStore {
         let marked = marked(&stored, kind, how, now);
         let waits = !items(&marked, &["metadata", "finalizers"]).is_empty()
             || grace_of(&marked) > 0
-            || kind.kind == "Namespace" && state.has_content(name)
+            || kind.kind == "Namespace" && (state.has_content(name) || waits_for_others(&marked))
             || how.propagation == Propagation::Foreground
                 && state.dependents(&stored).next().is_some();
         if how.dry_run {
@@ -662,48 +666,77 @@ impl ResourceStore {
     /// Deletes what belonged to a deleted object and to nobody else, and lets
     /// go what waited for it (the garbage collector of Kubernetes).
     fn collect(&self, state: &mut State, deleted: Arc<Value>, now: DateTime<Utc>) {
-        let uid = text(&deleted, &["metadata", "uid"]);
         let dependents: Vec<Arc<Value>> = state
             .dependents(&deleted)
             .map(Resource::to_object)
             .collect();
         for dependent in dependents {
-            let owners = items(&dependent, &["metadata", "ownerReferences"]);
-            let others: Vec<Value> = owners
-                .iter()
-                .filter(|owner| {
-                    text(owner, &["uid"]) != uid && state.has_uid(text(owner, &["uid"]))
-                })
-                .cloned()
-                .collect();
-            if others.is_empty() {
-                self.delete_marked(state, &dependent, Propagation::Background, now);
-            } else {
-                self.set_owners(state, &dependent, others);
-            }
+            self.see_to_owners(state, &dependent, now);
         }
         self.finish_waiting(state, vec![deleted]);
+    }
+
+    /// Takes the owners that are gone from an object, or deletes it if there is
+    /// no other one.
+    fn see_to_owners(&self, state: &mut State, object: &Value, now: DateTime<Utc>) {
+        match state.owners_left(object) {
+            None => self.delete_marked(state, object, Propagation::Background, now),
+            Some(left) if left.len() < items(object, &["metadata", "ownerReferences"]).len() => {
+                self.set_owners(state, object, left);
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Whether an object names an owner that is not there.
+    pub fn misses_an_owner(&self, object: &Value) -> bool {
+        let count = items(object, &["metadata", "ownerReferences"]).len();
+        count > 0
+            && self
+                .read()
+                .owners_left(object)
+                .is_none_or(|left| left.len() < count)
+    }
+
+    /// Does with an object what would have been done if its owner had gone
+    /// later: an owner can go while somebody creates an object for it.
+    pub fn collect_if_ownerless(&self, object: &Value, now: DateTime<Utc>) {
+        let Some(kind) = by_kind(text(object, &["kind"])) else {
+            return;
+        };
+        let place = |field: &str| text(object, &["metadata", field]);
+        let mut state = self.write();
+        let there = state
+            .resources
+            .get(&key(kind, place("namespace"), place("name")))
+            .map(Resource::to_object);
+        if let Some(there) = there {
+            if text(&there, &["metadata", "uid"]) == place("uid") {
+                self.see_to_owners(&mut state, &there, now);
+            }
+        }
     }
 
     /// Deletes the owners in the foreground and the namespaces that waited for
     /// nothing but the objects in `deleted`.
     fn finish_waiting(&self, state: &mut State, mut deleted: Vec<Arc<Value>>) {
         while let Some(object) = deleted.pop() {
-            let owners: Vec<&str> = items(&object, &["metadata", "ownerReferences"])
-                .iter()
-                .map(|owner| text(owner, &["uid"]))
-                .collect();
             let namespace = text(&object, &["metadata", "namespace"]);
-            let waiting: Vec<Arc<Value>> = state
-                .resources
-                .values()
+            let owners = items(&object, &["metadata", "ownerReferences"])
+                .iter()
+                .filter_map(|owner| match state.owner(owner, namespace) {
+                    Owner::There(owner) => Some(owner),
+                    _ => None,
+                });
+            let around = (
+                "Namespace".to_string(),
+                String::new(),
+                namespace.to_string(),
+            );
+            let waiting: Vec<Arc<Value>> = owners
+                .chain(state.resources.get(&around))
                 .filter(|one| one.metadata().deletion_timestamp.is_some())
                 .map(Resource::to_object)
-                .filter(|one| {
-                    owners.contains(&text(one, &["metadata", "uid"]))
-                        || text(one, &["kind"]) == "Namespace"
-                            && text(one, &["metadata", "name"]) == namespace
-                })
                 .collect();
             for one in waiting {
                 let mut one = Value::clone(&one);
@@ -860,7 +893,7 @@ impl ResourceStore {
                 if state.can_take_over(version) {
                     state.has_change(version);
                 }
-                state.resources.remove(&key_of(&change.resource));
+                state.take(&key_of(&change.resource));
             }
         }
         true
@@ -908,7 +941,68 @@ impl State {
             resource.metadata_mut().resource_version = self.next_version();
             self.forgotten = self.last_change;
         }
-        self.resources.insert(key_of(&resource), whole(resource));
+        self.put(whole(resource));
+    }
+
+    /// Puts an object in its place. All of them get here through this.
+    fn put(&mut self, resource: Resource) {
+        let key = key_of(&resource);
+        self.take(&key);
+        for owner in &resource.metadata().owner_references {
+            self.owned.entry(owner.uid).or_default().insert(key.clone());
+        }
+        self.resources.insert(key, resource);
+    }
+
+    fn take(&mut self, key: &ResourceKey) {
+        let Some(before) = self.resources.remove(key) else {
+            return;
+        };
+        for owner in &before.metadata().owner_references {
+            if let Some(owned) = self.owned.get_mut(&owner.uid) {
+                owned.remove(key);
+                if owned.is_empty() {
+                    self.owned.remove(&owner.uid);
+                }
+            }
+        }
+    }
+
+    /// The object that a reference names, for one in `namespace`.
+    fn owner(&self, reference: &Value, namespace: &str) -> Owner<'_> {
+        let version = text(reference, &["apiVersion"]);
+        let group = version.split_once('/').map_or("", |(group, _)| group);
+        let named = text(reference, &["kind"]);
+        let kind = KINDS.iter().find(|k| k.group == group && k.kind == named);
+        let Some(kind) = kind else {
+            return Owner::Unknown;
+        };
+        // Nothing of the whole cluster belongs to something in a namespace.
+        if kind.namespaced && namespace.is_empty() {
+            return Owner::Unknown;
+        }
+        let place = if kind.namespaced { namespace } else { "" };
+        let found = self
+            .resources
+            .get(&key(kind, place, text(reference, &["name"])));
+        let uid = text(reference, &["uid"]);
+        match found.filter(|found| found.metadata().uid.to_string() == uid) {
+            Some(found) => Owner::There(found),
+            None => Owner::Gone,
+        }
+    }
+
+    /// The references of an object to owners that are not gone, `None` if all
+    /// of them are.
+    fn owners_left(&self, object: &Value) -> Option<Vec<Value>> {
+        let namespace = text(object, &["metadata", "namespace"]);
+        let owners = items(object, &["metadata", "ownerReferences"]);
+        let left: Vec<Value> = owners
+            .iter()
+            .filter(|one| !matches!(self.owner(one, namespace), Owner::Gone))
+            .cloned()
+            .collect();
+        (!left.is_empty() || owners.is_empty()).then_some(left)
     }
 
     fn of_kind(&self, kind: &str, namespace: &str) -> impl Iterator<Item = &Resource> {
@@ -946,22 +1040,30 @@ impl State {
         self.content(namespace).next().is_some()
     }
 
-    /// The objects that name `owner` as an owner.
-    fn dependents(&self, owner: &Value) -> impl Iterator<Item = &Resource> {
-        let uid = text(owner, &["metadata", "uid"]).to_string();
-        self.resources.values().filter(move |resource| {
-            let owners = &resource.metadata().owner_references;
-            !owners.is_empty()
-                && items(&resource.to_object(), &["metadata", "ownerReferences"])
-                    .iter()
-                    .any(|owner| text(owner, &["uid"]) == uid && !uid.is_empty())
-        })
-    }
-
-    fn has_uid(&self, uid: &str) -> bool {
-        self.resources
-            .values()
-            .any(|resource| resource.metadata().uid.to_string() == uid)
+    /// The objects that name `owner` as an owner. The uid alone does not make
+    /// it one: the namespace, the kind and the name have to be right, too.
+    fn dependents<'a>(&'a self, owner: &'a Value) -> impl Iterator<Item = &'a Resource> {
+        let uid = text(owner, &["metadata", "uid"]);
+        let owned = uid.parse().ok().and_then(|uid: Uuid| self.owned.get(&uid));
+        owned
+            .into_iter()
+            .flatten()
+            .filter_map(|key| self.resources.get(key))
+            .filter(move |resource| {
+                let references = &resource.metadata().owner_references;
+                references.iter().any(|one| {
+                    let group = |version: &str| {
+                        let group = version.split_once('/').map(|(group, _)| group);
+                        group.unwrap_or_default().to_string()
+                    };
+                    let namespace = text(owner, &["metadata", "namespace"]);
+                    one.uid.to_string() == uid
+                        && one.name == text(owner, &["metadata", "name"])
+                        && one.kind == text(owner, &["kind"])
+                        && group(&one.api_version) == group(text(owner, &["apiVersion"]))
+                        && (namespace.is_empty() || namespace == resource.namespace())
+                })
+            })
     }
 
     /// The stored object with the kind, the namespace and the name of `sent`.
@@ -1038,6 +1140,13 @@ fn next_of(stored: &Resource, mut sent: Resource) -> Resource {
             .get("spec")
             .cloned()
             .unwrap_or_default();
+        if resource.kind() == "EndpointSlice" {
+            // It has no spec: everything counts, and of its metadata the labels.
+            let mut slice = Value::clone(&resource.to_object());
+            let labels = at(&slice, &["metadata", "labels"]).cloned();
+            set(&mut slice, &["metadata"], labels);
+            return slice;
+        }
         if resource.kind() == "Pod" {
             // The node of a pod is chosen for it, which is no change of what
             // is wanted.
@@ -1098,6 +1207,14 @@ fn same_but_version(a: &Value, b: &Value) -> bool {
     but_version(a) == but_version(b)
 }
 
+/// What a reference to an owner leads to.
+enum Owner<'a> {
+    There(&'a Resource),
+    Gone,
+    /// It is of a kind that is not here, so nobody can say.
+    Unknown,
+}
+
 // ── Deletion ──────────────────────────────────────────────────────────────────
 
 /// The finalizer of an object that goes after everything that belongs to it.
@@ -1106,7 +1223,7 @@ const FOREGROUND: &str = "foregroundDeletion";
 /// The namespaces that are always there.
 const PERMANENT_NAMESPACES: [&str; 3] = ["default", "kube-public", "kube-system"];
 
-fn check_preconditions(stored: &Value, how: &Deletion) -> ApiResult<()> {
+pub(crate) fn check_preconditions(stored: &Value, how: &Deletion) -> ApiResult<()> {
     let refuse = |what: &str, wanted: &str, found: &str, why: &str| {
         Err(ApiError::Conflict(format!(
             "the {what} in the precondition ({wanted}) does not match the {what} in record \
@@ -1188,13 +1305,21 @@ fn remove_finalizer(object: &mut Value, name: &str) {
     set(object, &["metadata", "finalizers"], finalizers);
 }
 
+/// Whether a namespace has a finalizer in its spec that somebody else takes
+/// away. The one of Kubernetes stands for the content, which the store sees to.
+fn waits_for_others(namespace: &Value) -> bool {
+    items(namespace, &["spec", "finalizers"])
+        .iter()
+        .any(|finalizer| finalizer != "kubernetes")
+}
+
 /// Whether an object is marked to be deleted and has nothing to wait for.
 fn is_finished(object: &Value, state: &State) -> bool {
     at(object, &["metadata", "deletionTimestamp"]).is_some()
         && items(object, &["metadata", "finalizers"]).is_empty()
         && grace_of(object) == 0
         && !(text(object, &["kind"]) == "Namespace"
-            && state.has_content(text(object, &["metadata", "name"])))
+            && (state.has_content(text(object, &["metadata", "name"])) || waits_for_others(object)))
 }
 
 impl Default for ResourceStore {

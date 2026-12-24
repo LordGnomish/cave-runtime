@@ -115,6 +115,11 @@ async fn whoever_is_not_active_has_no_token() {
         ),
         ("PUT", json!({"userName": "alice", "active": "False"})),
         ("PUT", json!({"userName": "alice", "Active": false})),
+        // Null is the same as not there (RFC 7643 section 2.5).
+        (
+            "PATCH",
+            patch(json!([{"op": "replace", "path": null, "value": {"active": false}}])),
+        ),
         // The whole name of the attribute (section 3.10).
         (
             "PATCH",
@@ -278,6 +283,15 @@ async fn a_request_that_cannot_be_read_is_an_error() {
             "invalidPath",
         ),
         ("PATCH", one(json!({"op": "remove"})), "noTarget"),
+        (
+            "PATCH",
+            one(json!({
+                "op": "remove",
+                "path": "urn:ietf:params:scim:schemas:core:2.0:User",
+                "value": {"active": true},
+            })),
+            "noTarget",
+        ),
         // Whoever has no value for it is neither active nor not.
         (
             "PATCH",
@@ -286,7 +300,6 @@ async fn a_request_that_cannot_be_read_is_an_error() {
         ),
         ("PUT", json!([]), "invalidSyntax"),
         ("PUT", json!({"active": false}), "invalidValue"),
-        ("PUT", json!({"userName": "alice"}), "invalidValue"),
         (
             "PUT",
             json!({"userName": "alice", "active": 0}),
@@ -340,6 +353,45 @@ async fn a_change_that_waits_holds_up_no_other_request() {
         assert!(change.await.expect("an answer").is_success(), "{method}");
         assert!(!provider.is_active().await && !provider.has_token().await);
     }
+}
+
+/// A PUT that does not say `active` leaves it as it is when the user is written,
+/// also if another request has changed it meanwhile.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_put_that_waits_leaves_active_as_it_is_then() {
+    use nix::fcntl::{Flock, FlockArg};
+
+    let home = tempfile::TempDir::new().expect("a folder");
+    let store = TokenStore::in_folder(home.path()).expect("a store");
+    let provider = Arc::new(Provider::new(store).await);
+    let active = |value: bool| patch(json!([{"op": "replace", "path": "active", "value": value}]));
+    assert_eq!(
+        provider.send("PATCH", active(false)).await.0,
+        StatusCode::OK
+    );
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(home.path().join("tokens.lock"))
+        .expect("the file of the lock");
+    let lock = Flock::lock(lock, FlockArg::LockExclusive).map_err(|(_, e)| e);
+    let lock = lock.expect("the lock");
+    let put = tokio::spawn({
+        let provider = provider.clone();
+        async move { provider.send("PUT", json!({"userName": "bob"})).await }
+    });
+    // Long enough for it to begin.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!put.is_finished());
+    assert_eq!(provider.send("PATCH", active(true)).await.0, StatusCode::OK);
+    drop(lock);
+    let (status, user) = put.await.expect("an answer");
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (&user["userName"], &user["active"]),
+        (&json!("bob"), &json!(true))
+    );
+    assert!(provider.is_active().await);
 }
 
 #[cfg(unix)]

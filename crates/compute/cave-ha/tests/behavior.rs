@@ -3,11 +3,10 @@
 //! Portable-coverage unit tests for cave-ha's Raft engine internals.
 //!
 //! cave-ha is a fresh-implementation Raft consensus engine mapped to upstream
-//! etcd (which vendors `go.etcd.io/raft`) at tag `v3.5.13`
-//! (<https://github.com/etcd-io/etcd/tree/v3.5.13>). These tests target the pure,
-//! deterministic public functions that etcd unit-tests directly in
-//! `raft/log_test.go`, `raft/storage_test.go`, `raft/raft_snap_test.go`,
-//! `raft/confchange/*`, and the quorum/read-only paths — the cave-side analogues
+//! etcd's `go.etcd.io/raft` (`parity.manifest.toml` has the version). These tests
+//! target the pure, deterministic public functions that it unit-tests directly in
+//! `log_test.go`, `storage_test.go`, `raft_snap_test.go`,
+//! `confchange/*`, and the quorum/read-only paths — the cave-side analogues
 //! of `TestSlice`, `TestTerm`, `TestAppend`, `TestCompaction`, `TestStableTo`,
 //! `TestLogRestore`, `TestSnapshotSucceed`/`TestSnapshotAbort`,
 //! `TestConfState_Equivalent`, `TestClusterValidateConfigurationChange`,

@@ -16,9 +16,9 @@
 //!     the key and a new leader emerges.  `proclaim` updates the leader
 //!     value without re-electing.
 //!
-//! Mirrors etcd v3.6.10
+//! Mirrors etcd
 //!   `client/v3/concurrency/mutex.go`,
-//!   `client/v3/concurrency/rwmutex.go`,
+//!   `client/v3/experimental/recipes/rwmutex.go`,
 //!   `client/v3/concurrency/election.go`.
 //!
 //! The implementation is in-memory and lease-aware — it composes with

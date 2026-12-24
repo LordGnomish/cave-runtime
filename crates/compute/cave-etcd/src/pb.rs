@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! The messages and services of etcd v3.6.10, made from `proto/`.
+//! The messages and services of etcd, made from `proto/`.
 
 #![allow(missing_docs, clippy::all)]
 

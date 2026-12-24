@@ -71,11 +71,20 @@ async fn a_range_can_be_limited_counted_and_sorted() {
     ] {
         let found = sorted(target, order, 0).await;
         assert_eq!(texts(&found.kvs), expected, "{target:?} {order:?}");
-        // The limit counts after the order.
+        // The limit counts after the order. If none is said, one key more than
+        // the limit is read and only those are sorted (`rangeLimit`).
         let first = sorted(target, order, 1).await;
-        assert_eq!(texts(&first.kvs), expected[..1], "{target:?} {order:?}");
+        let expected = if order == Unsaid {
+            &["b=0"]
+        } else {
+            &expected[..1]
+        };
+        assert_eq!(texts(&first.kvs), expected, "{target:?} {order:?}");
         assert!(first.more);
     }
+    // What is alike stays in the order of the keys, downwards too.
+    let alike = sorted(SortTarget::Version, Descend, 0).await;
+    assert_eq!(texts(&alike.kvs), ["a=9", "b=0", "c=2"]);
 
     // What the revisions leave out is still counted.
     let found = ask(|req| (req.min_mod_revision, req.max_create_revision) = (5, 2)).await;
@@ -90,6 +99,48 @@ async fn a_range_can_be_limited_counted_and_sorted() {
     );
     let found = ask(|req| req.min_create_revision = 4).await;
     assert_eq!(texts(&found.kvs), ["c=2"]);
+}
+
+/// `FastKeysOnly`: only a list in the order of the values looks at more than
+/// the names, and has the leases too.
+#[tokio::test]
+async fn the_names_of_keys_come_without_their_leases() {
+    let server = Server::new();
+    let lease = pb::LeaseGrantRequest { ttl: 600, id: 7 };
+    ok(server.lease().lease_grant(lease).await);
+    let attached = pb::PutRequest {
+        lease: 7,
+        ..put("a", "1")
+    };
+    ok(server.kv().put(attached).await);
+    server.put("b", "2").await;
+    for (target, lease) in [
+        (SortTarget::Key, 0),
+        (SortTarget::Mod, 0),
+        (SortTarget::Value, 7),
+    ] {
+        let names = pb::RangeRequest {
+            keys_only: true,
+            sort_target: target.into(),
+            sort_order: SortOrder::Ascend.into(),
+            ..all()
+        };
+        let in_a_transaction = pb::TxnRequest {
+            success: vec![op(Op::RequestRange(names.clone()))],
+            ..Default::default()
+        };
+        let mut done = ok(server.kv().txn(in_a_transaction).await);
+        let Some(Done::ResponseRange(done)) = done.responses.remove(0).response else {
+            panic!("a range is answered with a range");
+        };
+        for found in [server.range(names).await, done] {
+            let first = &found.kvs[0];
+            assert_eq!((first.value.len(), first.lease), (0, lease), "{target:?}");
+            assert_eq!((first.create_revision, first.version), (2, 1));
+            assert_eq!((found.kvs.len(), found.count), (2, 2));
+        }
+    }
+    assert_eq!(server.range(all()).await.kvs[0].lease, 7);
 }
 
 /// Kubernetes reads a long list in parts, all of the revision of the first.
@@ -310,6 +361,25 @@ async fn a_put_can_keep_the_value_or_the_lease() {
     assert!(server.get("a").await.is_some());
 }
 
+/// `txn.Put` and `checkPut` look at the lease first, and then at the key.
+#[tokio::test]
+async fn a_lease_that_is_missing_is_said_before_a_key() {
+    let server = Server::new();
+    let missing = pb::PutRequest {
+        ignore_value: true,
+        lease: 5,
+        ..put("nothing", "")
+    };
+    let text = "etcdserver: requested lease not found";
+    let answer = server.kv().put(missing.clone()).await;
+    refused(answer, Code::NotFound, text);
+    let within = pb::TxnRequest {
+        success: vec![op(Op::RequestPut(missing))],
+        ..Default::default()
+    };
+    refused(server.kv().txn(within).await, Code::NotFound, text);
+}
+
 #[tokio::test]
 async fn a_request_that_makes_no_sense_is_refused() {
     let server = Server::new();
@@ -404,6 +474,38 @@ async fn a_request_that_makes_no_sense_is_refused() {
     ok(server.kv().txn(req).await);
 }
 
+/// The end `\0` is no end for a delete, and for `checkIntervals` it is one like
+/// any other, before every key: a transaction may delete the keys from one on
+/// and put some of them.
+#[tokio::test]
+async fn the_last_keys_can_be_replaced_in_one_transaction() {
+    let server = Server::new();
+    for key in ["a", "b", "c"] {
+        server.put(key, "old").await;
+    }
+    let delete = pb::DeleteRangeRequest {
+        key: b"b".to_vec(),
+        range_end: vec![0],
+        ..Default::default()
+    };
+    let replace = pb::TxnRequest {
+        success: vec![
+            op(Op::RequestDeleteRange(delete)),
+            op(Op::RequestPut(put("c", "new"))),
+        ],
+        ..Default::default()
+    };
+    let done = ok(server.kv().txn(replace).await);
+    assert_eq!(revision(&done.header), 5);
+    let found = server.range(all()).await;
+    assert_eq!(texts(&found.kvs), ["a=old", "c=new"]);
+    let new = &found.kvs[1];
+    assert_eq!(
+        (new.create_revision, new.mod_revision, new.version),
+        (5, 5, 1)
+    );
+}
+
 /// Many operations in transactions within others, of which each has few.
 #[test]
 fn a_transaction_with_many_operations_is_looked_at_quickly() {
@@ -442,4 +544,91 @@ fn a_transaction_with_many_operations_is_looked_at_quickly() {
     let answer = answer.recv_timeout(std::time::Duration::from_secs(20));
     let answer = ok(answer.expect("it does not take long"));
     assert_eq!(revision(&answer.header), 2);
+}
+
+/// What a transaction may answer with has an end. It is far behind everything
+/// there is, once.
+#[tokio::test]
+async fn a_transaction_has_a_largest_answer() {
+    let server = Server::new();
+    server.put("large", vec![b'x'; 1024 * 1024]).await;
+    let read = |many: usize| pb::TxnRequest {
+        success: vec![op(Op::RequestRange(one("large"))); many],
+        ..Default::default()
+    };
+    let done = ok(server.kv().txn(read(60)).await);
+    assert_eq!(done.responses.len(), 60);
+    let too_large = "etcdserver: request is too large";
+    let answer = server.kv().txn(read(70)).await;
+    refused(answer, Code::InvalidArgument, too_large);
+
+    // What it writes itself counts, and nothing of it is written then.
+    let mut ops = vec![op(Op::RequestPut(put("new", vec![b'y'; 1024 * 1024])))];
+    ops.extend(vec![op(Op::RequestRange(one("new"))); 70]);
+    let write = pb::TxnRequest {
+        success: ops,
+        ..Default::default()
+    };
+    refused(
+        server.kv().txn(write).await,
+        Code::InvalidArgument,
+        too_large,
+    );
+    assert!(server.get("new").await.is_none());
+
+    // The names alone are small.
+    let names = pb::RangeRequest {
+        keys_only: true,
+        ..one("large")
+    };
+    let names = pb::TxnRequest {
+        success: vec![op(Op::RequestRange(names)); 128],
+        ..Default::default()
+    };
+    ok(server.kv().txn(names).await);
+
+    // Everything there is can always be read once.
+    for n in 0..80 {
+        server.put(format!("k{n}"), vec![b'x'; 1024 * 1024]).await;
+    }
+    let whole = pb::TxnRequest {
+        success: vec![op(Op::RequestRange(all()))],
+        ..Default::default()
+    };
+    let done = ok(server.kv().txn(whole).await);
+    let Some(Done::ResponseRange(whole)) = &done.responses[0].response else {
+        panic!("a range is answered with a range");
+    };
+    assert_eq!(whole.kvs.len(), 81);
+}
+
+/// Comparing is reading too.
+#[tokio::test]
+async fn a_transaction_compares_so_much_at_most() {
+    let server = Server::new();
+    for n in 0..100_000 {
+        server
+            .store
+            .writer()
+            .kv_put(&put(format!("k{n}"), ""))
+            .unwrap();
+    }
+    let there = pb::Compare {
+        range_end: vec![0],
+        result: compare::CompareResult::Greater.into(),
+        target: compare::CompareTarget::Version.into(),
+        key: vec![0],
+        target_union: Some(compare::TargetUnion::Version(0)),
+    };
+    let ask = |many: usize| pb::TxnRequest {
+        compare: vec![there.clone(); many],
+        ..Default::default()
+    };
+    assert!(ok(server.kv().txn(ask(5)).await).succeeded);
+    let answer = server.kv().txn(ask(128)).await;
+    refused(
+        answer,
+        Code::InvalidArgument,
+        "etcdserver: request is too large",
+    );
 }

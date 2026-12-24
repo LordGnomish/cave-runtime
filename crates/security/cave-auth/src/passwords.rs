@@ -31,6 +31,8 @@ use unicode_normalization::UnicodeNormalization as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::checks::OnceAMinute;
+
 /// The longest password, in octets as it arrives.
 pub const LONGEST: usize = 1024;
 
@@ -118,6 +120,8 @@ pub struct Passwords {
     places: Arc<Semaphore>,
     /// The ones that run, and those that wait.
     room: Arc<Semaphore>,
+    /// When it was last in the log that there is no room.
+    full: Arc<OnceAMinute>,
 }
 
 impl Default for Passwords {
@@ -134,6 +138,7 @@ impl Passwords {
             cost,
             places: Arc::new(Semaphore::new(places)),
             room: Arc::new(Semaphore::new(places * (1 + WAITING))),
+            full: Arc::default(),
         };
         passwords.function()?;
         Ok(passwords)
@@ -190,6 +195,14 @@ impl Passwords {
         let password = one_form(password);
         self.apart(move || this.compare(&realm, user, &password))
             .await?
+    }
+
+    /// Writes to the log why a sign-in was not checked. That too many come is
+    /// one line a minute.
+    pub(crate) fn write_to_log(&self, error: &PasswordError) {
+        if !matches!(error, PasswordError::Busy) || self.full.is_time() {
+            tracing::warn!(%error, "a sign-in was not checked");
+        }
     }
 
     pub async fn remove(&self, realm: &str, user: Uuid) -> Result<(), PasswordError> {
@@ -346,6 +359,8 @@ impl PasswordRecords for InMemory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keycloak::user::UserStore;
+    use crate::log_lines::Lines;
 
     /// The server has other work than passwords.
     #[test]
@@ -355,5 +370,43 @@ mod tests {
         assert_eq!(one.places.available_permits(), (all / 2).max(1));
         let other = one.with_records(Arc::new(InMemory::default()));
         assert!(Arc::ptr_eq(&one.places, &other.places));
+    }
+
+    struct Unreadable;
+
+    impl PasswordRecords for Unreadable {
+        fn get(&self, _: &str, _: Uuid) -> io::Result<Option<String>> {
+            Err(io::Error::other("the disk is away"))
+        }
+        fn put(&self, _: &str, _: Uuid, _: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn replace(&self, _: &str, _: Uuid, _: &str, _: &str) -> io::Result<bool> {
+            Ok(false)
+        }
+        fn remove(&self, _: &str, _: Uuid) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_log_says_why_a_sign_in_was_not_checked() {
+        let (lines, _guard) = Lines::here();
+        let passwords = Passwords::new(Arc::new(Unreadable), Cost::default()).expect("a cost");
+        let users = UserStore::with_passwords(passwords.clone());
+        for _ in 0..3 {
+            let answer = users.sign_in("r", "alice", "pw").await;
+            assert!(matches!(answer, Err(PasswordError::Records(_))));
+        }
+        assert_eq!(lines.with("the disk is away"), 3);
+
+        // Too many at once is one line a minute, whoever comes.
+        let all = passwords.room.available_permits() as u32;
+        let _all = passwords.room.clone().acquire_many_owned(all).await;
+        for _ in 0..20 {
+            let answer = users.clone().sign_in("r", "alice", "pw").await;
+            assert!(matches!(answer, Err(PasswordError::Busy)));
+        }
+        assert_eq!(lines.with("too many passwords"), 1);
     }
 }

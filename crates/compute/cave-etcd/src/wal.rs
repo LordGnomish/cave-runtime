@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Write-Ahead Log — durable append-only record stream.
 //!
-//! Mirrors etcd v3.6's `server/storage/wal/` package: every mutating
+//! Mirrors etcd's `server/storage/wal/` package: every mutating
 //! operation (Put / Delete / Txn / Compact / LeaseGrant / LeaseRevoke)
 //! is recorded here BEFORE it is applied to the MVCC store, so a crash
 //! between apply and snapshot can be recovered by replaying the WAL.

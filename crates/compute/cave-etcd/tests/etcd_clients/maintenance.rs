@@ -5,7 +5,7 @@
 use super::*;
 use cave_etcd::models::Member;
 
-/// The numbers are those of etcd 3.6.10 after the same requests.
+/// The numbers are those of etcd after the same requests.
 #[tokio::test]
 async fn the_hash_of_the_keys_is_the_one_of_etcd() {
     let server = Server::new();
@@ -32,17 +32,77 @@ async fn the_hash_of_the_keys_is_the_one_of_etcd() {
     refused(hash(7).await, Code::OutOfRange, future);
 }
 
+/// What a compaction has left of a key counts until the key is written again
+/// (`kvindex.Keep`). These numbers are those of etcd too.
+#[tokio::test]
+async fn what_was_written_again_is_not_in_the_hash() {
+    let server = Server::new();
+    server.put("a", "1").await;
+    server.put("b", "2").await;
+    server.put("a", "3").await;
+    ok(server.compact(4).await);
+    server.put("a", "4").await;
+    server.delete("b", "").await;
+    server.delete("a", "").await;
+    server.put("c", "5").await;
+    for (revision, expected) in [
+        (5, 4_172_218_597),
+        (6, 3_629_374_025),
+        // There is no key at all, and then everything counts.
+        (7, 3_034_030_581),
+        (8, 3_661_133_194),
+    ] {
+        let ask = pb::HashKvRequest { revision };
+        let found = ok(server.maintenance().hash_kv(ask).await);
+        assert_eq!(found.hash, expected, "{revision}");
+    }
+}
+
+/// A key that is deleted and put in one revision, which only a delete of all
+/// keys from one on allows, does not count as one that is there.
+#[tokio::test]
+async fn what_was_replaced_in_a_revision_is_in_its_hash() {
+    let server = Server::new();
+    server.put("a", "1").await;
+    server.put("b", "2").await;
+    ok(server.compact(3).await);
+    for (key, expected) in [("b", 1_824_816_574), ("a", 3_619_976_271)] {
+        let delete = pb::DeleteRangeRequest {
+            key: key.into(),
+            range_end: vec![0],
+            ..Default::default()
+        };
+        let replace = pb::TxnRequest {
+            success: vec![
+                op(Op::RequestDeleteRange(delete)),
+                op(Op::RequestPut(put(key, "3"))),
+            ],
+            ..Default::default()
+        };
+        ok(server.kv().txn(replace).await);
+        let ask = pb::HashKvRequest { revision: 0 };
+        let found = ok(server.maintenance().hash_kv(ask).await);
+        assert_eq!(found.hash, expected, "{key}");
+    }
+}
+
 #[tokio::test]
 async fn the_status_is_that_of_a_leader_of_one() {
     let server = Server::new();
     let empty = ok(server.maintenance().status(pb::StatusRequest {}).await);
+    // `etcdctl endpoint status` divides by it.
+    assert!(empty.db_size > 0 && empty.db_size_in_use > 0);
     server.put("a", vec![0; 5000]).await;
     let status = ok(server.maintenance().status(pb::StatusRequest {}).await);
     let own = status.header.unwrap().member_id;
     assert_eq!((status.leader, revision(&status.header)), (own, 2));
     // Kubernetes looks at the version to know what it can ask for.
-    assert!(status.version.starts_with("3.6."));
-    assert_eq!(status.storage_version, "3.6.0");
+    // It is the release in the manifest, which is the only place that names it.
+    let release = status.version.strip_suffix("-cave").unwrap();
+    let pin = format!("[upstream]\norg        = \"etcd-io\"\nrepo       = \"etcd\"\nversion    = \"v{release}\"\n");
+    assert!(include_str!("../../parity.manifest.toml").contains(&pin));
+    let (series, _) = release.rsplit_once('.').unwrap();
+    assert_eq!(status.storage_version, format!("{series}.0"));
     assert!(status.db_size >= empty.db_size + 5000);
     assert!(status.db_size_in_use > 0 && status.raft_index > 0);
     assert_eq!(status.errors, [""; 0]);
@@ -126,9 +186,10 @@ async fn a_snapshot_comes_with_its_checksum() {
     let stream = server.maintenance().snapshot(pb::SnapshotRequest {}).await;
     let mut stream = ok(stream);
     let mut parts = Vec::new();
+    let status = ok(server.maintenance().status(pb::StatusRequest {}).await);
     while let Some(part) = stream.message().await.unwrap() {
         assert!(part.blob.len() <= 32 * 1024);
-        assert_eq!(part.version, "3.6.0");
+        assert_eq!(part.version, status.storage_version);
         parts.push(part);
     }
     let sum = parts.pop().unwrap();
