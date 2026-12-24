@@ -14,6 +14,20 @@
 //! The router takes its own `Arc<AdminState>` so it can be merged into the
 //! main portal router without touching `PortalState`.
 
+/// Ends a function that makes rows up, unless the state has the examples of the
+/// tests, which a program without the feature `examples` cannot make. The second
+/// form gives what is answered instead of nothing.
+macro_rules! only_in_examples {
+    ($state:expr) => {
+        only_in_examples!($state, Default::default())
+    };
+    ($state:expr, $else:expr) => {
+        if !$state.is_seeded() {
+            return Ok($else);
+        }
+    };
+}
+
 pub mod runtime_client;
 pub mod types;
 
@@ -206,6 +220,9 @@ async fn mesh_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
+    if let Err(e) = state.materialise_net_endpoints(&ctx.tenant).await {
+        tracing::warn!(error = %e, "no endpoints from the apiserver; the page says so");
+    }
     mesh::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -391,17 +408,9 @@ async fn kamaji_handler(
 /// the mesh page with anchor IDs preserved (`#net-flows`,
 /// `#net-policies`, `#net-nodes`, `#net-identities`), so existing
 /// deep-links land on the right tab.
-async fn net_handler(
-    AxumState(state): AxumState<Arc<AdminState>>,
-    Session(ctx): Session,
-) -> axum::response::Response {
+async fn net_handler(Session(ctx): Session) -> axum::response::Response {
     use axum::response::{IntoResponse, Redirect};
     let tenant_id = ctx.tenant.as_str();
-    // Pre-warm the state cache so the redirected mesh page renders
-    // fresh net data on first paint.
-    if let Err(e) = state.materialise_net_endpoints(&ctx.tenant).await {
-        tracing::warn!(error = %e, "net materialise failed; mesh page will use cached rows");
-    }
     Redirect::permanent(&format!(
         "/admin/mesh?tenant_id={}#net-flows",
         urlencode_query(tenant_id),
@@ -1043,10 +1052,21 @@ async fn loki_handler(
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
     loki::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
+/// Nodes and pods as the cluster has them now. The page says so if the apiserver
+/// has given none.
+async fn ask_for_nodes_and_pods(state: &AdminState, tenant: &TenantId) {
+    let nodes = state.materialise_scheduler_nodes(tenant);
+    let (nodes, pods) = tokio::join!(nodes, state.materialise_kubelet_pods(tenant));
+    for e in [nodes.err(), pods.err()].into_iter().flatten() {
+        tracing::warn!(error = %e, "no nodes or no pods from the apiserver; the page says so");
+    }
+}
+
 async fn k8s_dashboard_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
+    ask_for_nodes_and_pods(&s, &ctx.tenant).await;
     k8s_dashboard::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -1105,6 +1125,7 @@ async fn k8s_dash_nodes_handler(
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
+    ask_for_nodes_and_pods(&s, &ctx.tenant).await;
     let section = kubelet::nodes::render_section(&s, &ctx).map_err(err_to_response)?;
     Ok(k8s_dash_section(&ctx, "nodes", section))
 }
@@ -1405,35 +1426,17 @@ async fn events_stream_handler(
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(15))))
 }
 
+/// Nothing carries these out yet, so nothing is noted as done either.
 async fn bulk_submit_handler(
-    AxumState(state): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
     axum::Json(req): axum::Json<bulk::BulkOpRequest>,
-) -> Result<axum::Json<bulk::BulkOpResult>, (StatusCode, Html<String>)> {
-    // No-op executor by default — submit endpoint is exposed for
-    // dashboards that build their own executor via the in-process
-    // shared state. For now we emulate the dry-run flow so the
-    // round trip is verifiable.
-    let exec = bulk::FixedExecutor::new();
-    let result = bulk::submit(&ctx, &req, &exec).map_err(err_to_response)?;
-    // Best-effort audit record so the activity feed sees the action.
-    state.audit_store.record(
-        ctx.persona.as_str(),
-        audit::AuditAction::Operate,
-        format!("bulk/{}", req.kind.as_str()),
-        if result.is_full_success() {
-            audit::AuditResult::Ok
-        } else {
-            audit::AuditResult::Error
-        },
-        format!(
-            "targets={} ok={} fail={}",
-            req.targets.len(),
-            result.ok_count,
-            result.fail_count
-        ),
-    );
-    Ok(axum::Json(result))
+) -> Result<axum::response::Response, (StatusCode, Html<String>)> {
+    for needed in [Permission::BulkOpsSubmit, req.kind.required_permission()] {
+        ctx.authorise(needed).map_err(err_to_response)?;
+    }
+    Ok(cave_core::not_there::not_there(
+        "Changes to several objects at once are not carried out yet.",
+    ))
 }
 
 // ── 2026-05-13 P1 scratch handlers ──────────────────────────────────
@@ -1632,144 +1635,164 @@ async fn contributions_leaderboard_handler(
 
 // ── 2026-05-15 Account console (A6) ─────────────────────────────────
 async fn account_profile_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    account::profile::render(&ctx)
+    account::profile::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn account_two_factor_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    account::two_factor::render(&ctx)
+    account::two_factor::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn account_applications_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    account::applications::render(&ctx)
+    account::applications::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 
 // ── 2026-05-15 Auth Admin console (A6) ──────────────────────────────
 async fn auth_admin_realms_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::realms::render(&ctx)
+    auth_admin::realms::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_clients_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::clients::render(&ctx)
+    auth_admin::clients::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_users_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::users::render(&ctx)
+    auth_admin::users::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_roles_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::roles::render(&ctx)
+    auth_admin::roles::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_groups_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::groups::render(&ctx)
+    auth_admin::groups::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_idp_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::idp::render(&ctx)
+    auth_admin::idp::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_flows_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::flows::render(&ctx)
+    auth_admin::flows::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_events_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::events::render(&ctx)
+    auth_admin::events::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_saml_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::saml::render(&ctx)
+    auth_admin::saml::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_webauthn_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::webauthn::render(&ctx)
+    auth_admin::webauthn::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_ldap_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::ldap::render(&ctx)
+    auth_admin::ldap::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_kerberos_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::kerberos::render(&ctx)
+    auth_admin::kerberos::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_uma_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::uma::render(&ctx)
+    auth_admin::uma::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_token_exchange_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::token_exchange::render(&ctx)
+    auth_admin::token_exchange::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_dpop_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::dpop::render(&ctx)
+    auth_admin::dpop::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_jwe_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::jwe::render(&ctx)
+    auth_admin::jwe::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
 async fn auth_admin_oauth_endpoints_handler(
+    AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    auth_admin::oauth_endpoints::render(&ctx)
+    auth_admin::oauth_endpoints::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }

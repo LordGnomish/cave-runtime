@@ -7,6 +7,7 @@ use super::compute::Amounts;
 use super::images::ImageLimits;
 use super::runtime::{LoopbackOnly, PodNetwork};
 use super::server::ServerConfig;
+use crate::agent::KubeletState;
 use cave_cri::models::LogConfig;
 use cave_cri::runtime::{ContainerEngine, EngineOptions};
 use std::collections::BTreeMap;
@@ -60,6 +61,8 @@ pub struct NodeConfig {
     pub sync_period: Duration,
     pub node_status_period: Duration,
     pub lease_seconds: i32,
+    /// Where the program shows what is known here (`/api/kubelet`).
+    pub shown: Option<Arc<KubeletState>>,
     /// The HTTPS port for logs and numbers; `None` for none.
     pub server: Option<ServerConfig>,
 }
@@ -96,6 +99,7 @@ impl NodeConfig {
             sync_period: Duration::from_secs(60),
             node_status_period: Duration::from_secs(10),
             lease_seconds: 40,
+            shown: None,
             server: None,
         }
     }

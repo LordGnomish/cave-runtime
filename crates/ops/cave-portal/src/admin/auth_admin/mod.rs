@@ -13,12 +13,9 @@
 //! All pages are **PlatformAdmin-only** — the gate runs at the top
 //! of every `render` function via `ctx.require_persona(Persona::PlatformAdmin)`.
 //!
-//! Wiring note: the live-data hooks for IdP / Flows / SAML / WebAuthn
-//! / LDAP / Kerberos / UMA / Token Exchange / DPoP / JWE / OAuth
-//! endpoints live in the corresponding cave-auth modules owned by
-//! sub-agents A1–A5. Until those endpoints land, the pages render
-//! against an in-memory mock fixture so the UI shape can be reviewed
-//! and screenshot-tested ahead of the backend integration.
+//! None of them is connected to cave-auth yet. In a server each page says what
+//! would stand there. What they are to look like is tested with examples
+//! ([`AdminState::seeded`](crate::admin::state::AdminState)).
 
 pub mod clients;
 pub mod dpop;
@@ -50,6 +47,18 @@ pub enum AuthAdminError {
 pub fn require_platform(ctx: &RequestCtx) -> Result<(), AuthAdminError> {
     ctx.require_persona(Persona::PlatformAdmin)?;
     Ok(())
+}
+
+/// The page of a tab whose settings and rows nobody has. It has no forms: no
+/// route takes them.
+pub fn not_connected(ctx: &RequestCtx, path: &str, what: &str) -> String {
+    let title = path.trim_start_matches("/admin/");
+    let body = render_admin_nav(path) + &crate::admin::render::not_connected(what);
+    let title = format!(
+        "{title} · {}",
+        crate::admin::render::escape(ctx.tenant.as_str())
+    );
+    crate::admin::render::page_shell_full(ctx, path, &title, &body)
 }
 
 /// Tabs in the Keycloak Admin Console left-hand nav, in display order.

@@ -13,6 +13,7 @@
 org        = "opencost"
 repo       = "opencost"
 version    = "v1.108.0"
+source_sha = "25d00642b17404d226dc00c867ccf6067a1b421b"
 name       = "OpenCost"
 license    = "Apache-2.0"
 language   = "Go"

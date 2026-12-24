@@ -12,7 +12,7 @@ name       = "TruffleHog"
 license    = "AGPL-3.0"
 language   = "Go"
 url        = "https://github.com/trufflesecurity/trufflehog"
-source_sha = "v3.63.7"
+source_sha = "1cc41e2c757017b55e447c015485e166486376c1"
 
 [parity]
 # Charter v2 8-gate close-out 2026-05-19 — cave-secrets is a narrow-MVP
@@ -230,66 +230,6 @@ local_name    = "scan_content"
 file          = "src/routes.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
-
-[[tests]]
-upstream_test = "TestAWS_FromData"
-local_test    = "test_aws_key_detection"
-
-[[tests]]
-upstream_test = "TestAWS_FromData_Found"
-local_test    = "test_scan_aws_key_detected"
-
-[[tests]]
-upstream_test = "TestGitHub_FromData_Found"
-local_test    = "test_scan_github_token"
-
-[[tests]]
-upstream_test = "TestPrivateKey_FromData"
-local_test    = "test_private_key_detection"
-
-[[tests]]
-upstream_test = "TestPrivateKey_FromData_Found"
-local_test    = "test_scan_private_key"
-
-[[tests]]
-upstream_test = "TestJWT_FromData_Found"
-local_test    = "test_scan_jwt_token"
-
-[[tests]]
-upstream_test = "TestEntropy"
-local_test    = "test_entropy"
-
-[[tests]]
-upstream_test = "TestEntropy_Low"
-local_test    = "test_entropy_low"
-
-[[tests]]
-upstream_test = "TestEntropy_High"
-local_test    = "test_entropy_high"
-
-[[tests]]
-upstream_test = "TestEntropy_Binary"
-local_test    = "test_entropy_binary_string"
-
-[[tests]]
-upstream_test = "TestEngine_ScanEmpty"
-local_test    = "test_scan_empty_content"
-
-[[tests]]
-upstream_test = "TestEngine_ScanClean"
-local_test    = "test_scan_clean_content"
-
-[[tests]]
-upstream_test = "TestEngine_MultipleFindings"
-local_test    = "test_scan_multiple_findings"
-
-[[tests]]
-upstream_test = "TestResult_LineNumber"
-local_test    = "test_finding_line_number"
-
-[[tests]]
-upstream_test = "TestEngine_BuiltinDetectorCount"
-local_test    = "test_builtin_detectors_count"
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
 

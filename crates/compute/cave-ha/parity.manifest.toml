@@ -11,7 +11,7 @@
 org     = "etcd-io"
 repo    = "etcd"
 version = "v3.7.5"
-source_sha = "v3.7.5"
+source_sha = "fa584c3d18508839a18415675572391aeacd0646"
 name    = "etcd"
 license = "Apache-2.0"
 language= "Go"

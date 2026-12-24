@@ -1137,6 +1137,12 @@ impl KvStore {
         self.auth.read().enabled
     }
 
+    /// A number that goes up with every change of users and roles, and when
+    /// signing in is turned on or off. The auth revision does not at each of them.
+    pub fn auth_state(&self) -> u64 {
+        *self.auth.changes.borrow()
+    }
+
     /// Changes whenever users or roles do.
     pub(crate) fn auth_changes(&self) -> watch::Receiver<u64> {
         self.auth.changes.subscribe()

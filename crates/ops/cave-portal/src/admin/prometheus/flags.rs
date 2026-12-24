@@ -22,6 +22,7 @@ pub fn list_flags(
     ctx: &RequestCtx,
 ) -> Result<Vec<FlagRow>, PrometheusViewError> {
     ctx.authorise(Permission::PrometheusRead)?;
+    only_in_examples!(state);
     // Pull retention out of the seeded targets so the value reflects
     // the live cave-metrics state.
     let targets = super::targets::list_targets(state, ctx)?;

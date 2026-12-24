@@ -6,7 +6,7 @@
 //! activity feed. Mirrors Backstage's `ExplorePage` shape.
 
 use crate::admin::permission::{Permission, RequestCtx};
-use crate::admin::render::{escape, page_shell_full, table};
+use crate::admin::render::{escape, not_connected, page_shell_full, table};
 use crate::admin::state::{ActivityEntry, AdminState, scope, tally_by_kind};
 use crate::admin::types::{Cite, TenantId};
 use std::collections::BTreeMap;
@@ -127,7 +127,10 @@ pub fn render(
     let body = format!(
         r#"<section><h2 class="text-lg font-semibold mb-2">Summary</h2>{s_tbl}</section>
 <section class="mt-6"><h2 class="text-lg font-semibold mb-2">Recent activity ({n})</h2>{a_tbl}</section>"#,
-        s_tbl = table(&["resource", "count"], &summary_rows),
+        s_tbl = match state.is_seeded() {
+            true => table(&["resource", "count"], &summary_rows),
+            false => not_connected("How many keys, users, policies, tables and secrets there are"),
+        },
         n = recent.len(),
         a_tbl = table(&["time", "kind", "summary"], &activity_rows),
     );

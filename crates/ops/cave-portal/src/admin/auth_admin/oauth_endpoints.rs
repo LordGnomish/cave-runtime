@@ -6,9 +6,10 @@
 //! `.well-known/openid-configuration` summary panel from
 //! `js/apps/admin-ui/src/realm-settings/GeneralTab.tsx`.
 
-use super::{AuthAdminError, render_admin_nav, require_platform};
+use super::{AuthAdminError, not_connected, render_admin_nav, require_platform};
 use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_full, table_html};
+use crate::admin::state::AdminState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OauthEndpoint {
@@ -101,8 +102,16 @@ pub fn endpoint_catalog() -> Vec<OauthEndpoint> {
     ]
 }
 
-pub fn render(ctx: &RequestCtx) -> Result<String, AuthAdminError> {
+pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AuthAdminError> {
     require_platform(ctx)?;
+    only_in_examples!(
+        state,
+        not_connected(
+            ctx,
+            "/admin/auth/oauth-endpoints",
+            "Which endpoints of OAuth are switched on"
+        )
+    );
     let eps = endpoint_catalog();
     let rows: Vec<Vec<String>> = eps
         .iter()
@@ -184,13 +193,13 @@ mod tests {
     #[test]
     fn render_blocks_tenant_admin() {
         let ctx = RequestCtx::developer_as("acme", &[], Persona::TenantAdmin);
-        assert!(render(&ctx).is_err());
+        assert!(render(&AdminState::seeded(), &ctx).is_err());
     }
 
     #[test]
     fn render_lists_endpoints_with_rfc_citations() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("RFC 9126"));
         assert!(html.contains("RFC 8628"));
         assert!(html.contains("RFC 7662"));

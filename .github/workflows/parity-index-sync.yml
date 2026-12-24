@@ -14,6 +14,7 @@ on:
     paths:
       - "crates/**/parity.manifest.toml"
       - "docs/parity/parity-index.json"
+      - "docs/PARITY_INDEX.md"
       - "scripts/build-parity-index.py"
       - ".github/workflows/parity-index-sync.yml"
   push:
@@ -21,6 +22,7 @@ on:
     paths:
       - "crates/**/parity.manifest.toml"
       - "docs/parity/parity-index.json"
+      - "docs/PARITY_INDEX.md"
       - "scripts/build-parity-index.py"
 
 permissions:
@@ -45,7 +47,7 @@ jobs:
         # All but the last commit of each crate, which a squash changes.
         run: |
           python3 scripts/build-parity-index.py --check || {
-            echo "Run python3 scripts/build-parity-index.py and commit docs/parity/parity-index.json," >&2
+            echo "Run python3 scripts/build-parity-index.py and commit docs/parity/parity-index.json and docs/PARITY_INDEX.md," >&2
             echo "or install the hook that does it: ./scripts/install-git-hooks.sh" >&2
             exit 1
           }

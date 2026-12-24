@@ -5,9 +5,10 @@
 //! port of `js/apps/admin-ui/src/realm-settings/RealmSettingsTabs.tsx`
 //! plus the list view from `js/apps/admin-ui/src/realm/RealmSection.tsx`.
 
-use super::{AuthAdminError, render_admin_nav, require_platform};
+use super::{AuthAdminError, not_connected, render_admin_nav, require_platform};
 use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_full, table_html};
+use crate::admin::state::AdminState;
 
 /// One realm row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,8 +44,12 @@ pub fn known_realms() -> Vec<RealmInfo> {
     ]
 }
 
-pub fn render(ctx: &RequestCtx) -> Result<String, AuthAdminError> {
+pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AuthAdminError> {
     require_platform(ctx)?;
+    only_in_examples!(
+        state,
+        not_connected(ctx, "/admin/auth/realms", "Realms and their settings")
+    );
     let realms = known_realms();
     let table_rows: Vec<Vec<String>> = realms
         .iter()
@@ -116,13 +121,13 @@ mod tests {
     #[test]
     fn render_blocks_tenant_admin() {
         let ctx = RequestCtx::developer_as("acme", &[], Persona::TenantAdmin);
-        assert!(render(&ctx).is_err());
+        assert!(render(&AdminState::seeded(), &ctx).is_err());
     }
 
     #[test]
     fn render_admits_platform_admin() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("Realm settings"));
         assert!(html.contains("master"));
         assert!(html.contains("Create realm"));
@@ -131,7 +136,7 @@ mod tests {
     #[test]
     fn render_includes_admin_nav() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("Clients"));
         assert!(html.contains("Identity providers"));
     }

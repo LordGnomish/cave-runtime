@@ -10,7 +10,8 @@
 org         = "postgres"
 repo        = "postgres"
 version     = "16.0"
-source_sha  = "REL_16_0"  # postgres v16.0 release tag (pinned for this audit)
+tag         = "REL_16_0"
+source_sha  = "c372fbbd8e911f2412b80a8c39d7079366565d67"
 name        = "PostgreSQL"
 license     = "PostgreSQL"
 language    = "C"

@@ -1,123 +1,139 @@
-# Upstream Attribution
+# The projects that the crates follow
 
-Cave Runtime is a from-scratch Rust reimplementation. The following upstream
-open-source projects are referenced as parity targets — Cave Runtime does NOT
-vendor or redistribute their source code. Each upstream is licensed under its
-own terms in its own repository.
+Which project a crate follows, and in which version. Written by
+`scripts/attribution.py` from the `parity.manifest.toml` of the crates and
+`packaging/upstreams.toml`; a change here is lost. [NOTICE](../NOTICE) has the
+projects by licence and names the files that are not ours.
 
-This file is generated from `crates/*/parity.manifest.toml`. Re-run
-`scripts/gen-upstream-attribution.sh` to refresh.
-
-| Cave crate | Upstream | Version | Upstream repo |
+| Crate | Project | Version | Licence |
 |---|---|---|---|
-| `cave-acme` | smallstep/certificates | v0.30.2 | [https://github.com/smallstep/certificates](https://github.com/smallstep/certificates) |
-| `cave-admission` | kubernetes/kubernetes | v1.28.0 | [https://github.com/kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) |
-| `cave-ai-obs` | langfuse/langfuse | v2.0.0 | [https://github.com/langfuse/langfuse](https://github.com/langfuse/langfuse) |
-| `cave-alerts` | prometheus/alertmanager | v0.26.0 | [https://github.com/prometheus/alertmanager](https://github.com/prometheus/alertmanager) |
-| `cave-apiserver` | kubernetes/kubernetes | v1.36.0 | [https://github.com/kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) |
-| `cave-artifacts` | pulp/pulpcore | 3.49.0 | [https://github.com/pulp/pulpcore](https://github.com/pulp/pulpcore) |
-| `cave-auth` | keycloak/keycloak | v22.0.0 | [https://github.com/keycloak/keycloak](https://github.com/keycloak/keycloak) |
-| `cave-backup` | vmware-tanzu/velero | main | [https://github.com/vmware-tanzu/velero](https://github.com/vmware-tanzu/velero) |
-| `cave-cache` | valkey-io/valkey | 8.0.0 | [https://github.com/valkey-io/valkey](https://github.com/valkey-io/valkey) |
-| `cave-cdc` | debezium/debezium-server | v3.5.0.Final | [https://github.com/debezium/debezium-server](https://github.com/debezium/debezium-server) |
-| `cave-certs` | cert-manager/cert-manager | v1.13.0 | [https://github.com/cert-manager/cert-manager](https://github.com/cert-manager/cert-manager) |
-| `cave-changelog` | twisted/towncrier | 25.8.0 | [https://github.com/twisted/towncrier](https://github.com/twisted/towncrier) |
-| `cave-chaos` | chaos-mesh/chaos-mesh | v2.6.0 | [https://github.com/chaos-mesh/chaos-mesh](https://github.com/chaos-mesh/chaos-mesh) |
-| `cave-chat` | danny-avila/LibreChat | v0.7.0 | [https://github.com/danny-avila/LibreChat](https://github.com/danny-avila/LibreChat) |
-| `cave-cli` | LordGnomish/cave-runtime | v0.1.0 | [https://github.com/LordGnomish/cave-runtime](https://github.com/LordGnomish/cave-runtime) |
-| `cave-cloud-controller-manager` | kubernetes/kubernetes | v1.36.0 | [https://github.com/kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) |
-| `cave-cluster` | kubernetes-sigs/cluster-api | v1.6.0 | [https://github.com/kubernetes-sigs/cluster-api](https://github.com/kubernetes-sigs/cluster-api) |
-| `cave-compliance` | open-policy-agent/gatekeeper | main | [https://github.com/open-policy-agent/gatekeeper](https://github.com/open-policy-agent/gatekeeper) |
-| `cave-container-scan` | aquasecurity/trivy | main | [https://github.com/aquasecurity/trivy](https://github.com/aquasecurity/trivy) |
-| `cave-controller-manager` | kubernetes/kubernetes | v1.36.0 | [https://github.com/kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) |
-| `cave-core` | LordGnomish/cave-runtime | v0.1.0 | [https://github.com/LordGnomish/cave-runtime](https://github.com/LordGnomish/cave-runtime) |
-| `cave-cost-alloc` | opencost/opencost | v1.108.0 | [https://github.com/opencost/opencost](https://github.com/opencost/opencost) |
-| `cave-cost` | opencost/opencost | v1.108.0 | [https://github.com/opencost/opencost](https://github.com/opencost/opencost) |
-| `cave-cri` | containerd/containerd | v2.2.3 | [https://github.com/containerd/containerd](https://github.com/containerd/containerd) |
-| `cave-crm` | twentyhq/twenty | v2.6.0 | [https://github.com/twentyhq/twenty](https://github.com/twentyhq/twenty) |
-| `cave-crossplane` | crossplane/crossplane | main | [https://github.com/crossplane/crossplane](https://github.com/crossplane/crossplane) |
-| `cave-dashboard` | grafana/grafana | v11.5.0 | [https://github.com/grafana/grafana](https://github.com/grafana/grafana) |
-| `cave-dast` | zaproxy/zaproxy | v2.14.0 | [https://github.com/zaproxy/zaproxy](https://github.com/zaproxy/zaproxy) |
-| `cave-datafusion` | apache/datafusion | 53.1.0 | [https://github.com/apache/datafusion](https://github.com/apache/datafusion) |
-| `cave-db` | LordGnomish/cave-runtime | v0.1.0 | [https://github.com/LordGnomish/cave-runtime](https://github.com/LordGnomish/cave-runtime) |
-| `cave-deploy` | argoproj/argo-cd | v2.9.0 | [https://github.com/argoproj/argo-cd](https://github.com/argoproj/argo-cd) |
-| `cave-desktop` | zed-industries/zed | main | [https://github.com/zed-industries/zed](https://github.com/zed-industries/zed) |
-| `cave-devlake` | apache/incubator-devlake | v0.19.0 | [https://github.com/apache/incubator-devlake](https://github.com/apache/incubator-devlake) |
-| `cave-dns` | coredns/coredns | v1.11.0 | [https://github.com/coredns/coredns](https://github.com/coredns/coredns) |
-| `cave-docdb` | FerretDB/FerretDB | v2.0.0 | [https://github.com/FerretDB/FerretDB](https://github.com/FerretDB/FerretDB) |
-| `cave-docs-site` | LordGnomish/cave-runtime | v0.1.0 | [https://github.com/LordGnomish/cave-runtime](https://github.com/LordGnomish/cave-runtime) |
-| `cave-docs` | backstage/backstage | v1.20.0 | [https://github.com/backstage/backstage](https://github.com/backstage/backstage) |
-| `cave-erp` | frappe/erpnext | v16.16.0 | [https://github.com/frappe/erpnext](https://github.com/frappe/erpnext) |
-| `cave-etcd` | etcd-io/etcd | v3.7.5 | [https://github.com/etcd-io/etcd](https://github.com/etcd-io/etcd) |
-| `cave-flags` | Unleash/unleash | v5.0.0 | [https://github.com/Unleash/unleash](https://github.com/Unleash/unleash) |
-| `cave-forensics` | cilium/tetragon | v1.2.0 | [https://github.com/cilium/tetragon](https://github.com/cilium/tetragon) |
-| `cave-gateway` | Kong/kong | v3.5.0 | [https://github.com/Kong/kong](https://github.com/Kong/kong) |
-| `cave-gitleaks` | gitleaks/gitleaks | v8.29.1 | [https://github.com/gitleaks/gitleaks](https://github.com/gitleaks/gitleaks) |
-| `cave-gitops-config` | argoproj/argo-cd | main | [https://github.com/argoproj/argo-cd](https://github.com/argoproj/argo-cd) |
-| `cave-ha` | etcd-io/etcd | v3.7.5 | [https://github.com/etcd-io/etcd](https://github.com/etcd-io/etcd) |
-| `cave-hermes` | NousResearch/hermes-agent | v2026.5.16 | [https://github.com/NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) |
-| `cave-iceberg` | apache/iceberg-rust | v0.9.1 | [https://github.com/apache/iceberg-rust](https://github.com/apache/iceberg-rust) |
-| `cave-incidents` | grafana/oncall | v1.4.0 | [https://github.com/grafana/oncall](https://github.com/grafana/oncall) |
-| `cave-infra` | hashicorp/terraform | v1.6.0 | [https://github.com/hashicorp/terraform](https://github.com/hashicorp/terraform) |
-| `cave-kamaji` | clastix/kamaji | v1.0.0 | [https://github.com/clastix/kamaji](https://github.com/clastix/kamaji) |
-| `cave-karpenter` | kubernetes-sigs/karpenter | v1.4.0 | [https://github.com/kubernetes-sigs/karpenter](https://github.com/kubernetes-sigs/karpenter) |
-| `cave-keda` | kedacore/keda | v2.16.1 | [https://github.com/kedacore/keda](https://github.com/kedacore/keda) |
-| `cave-kernel` | LordGnomish/cave-runtime | v0.1.0 | [https://github.com/LordGnomish/cave-runtime](https://github.com/LordGnomish/cave-runtime) |
-| `cave-knative` | knative/serving | knative-v1.22.0 | [https://github.com/knative/serving](https://github.com/knative/serving) |
-| `cave-kube-proxy` | kubernetes/kubernetes | v1.36.0 | [https://github.com/kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) |
-| `cave-kubelet` | kubernetes/kubernetes | v1.36.0 | [https://github.com/kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) |
-| `cave-kubevirt` | kubevirt/kubevirt | v1.8.2 | [https://github.com/kubevirt/kubevirt](https://github.com/kubevirt/kubevirt) |
-| `cave-ledger` | LordGnomish/cave-runtime | v0.1.0 | [https://github.com/LordGnomish/cave-runtime](https://github.com/LordGnomish/cave-runtime) |
-| `cave-lint` | SonarSource/sonarqube | v10.3.0 | [https://github.com/SonarSource/sonarqube](https://github.com/SonarSource/sonarqube) |
-| `cave-llm-gateway` | BerriAI/litellm | v1.0.0 | [https://github.com/BerriAI/litellm](https://github.com/BerriAI/litellm) |
-| `cave-local-llm` | ollama/ollama | v0.3.0 | [https://github.com/ollama/ollama](https://github.com/ollama/ollama) |
-| `cave-logs` | grafana/loki | v3.4.0 | [https://github.com/grafana/loki](https://github.com/grafana/loki) |
-| `cave-mesh` | istio/istio | 1.30.0 | [https://github.com/istio/istio](https://github.com/istio/istio) |
-| `cave-metrics` | prometheus/prometheus | v3.3.0 | [https://github.com/prometheus/prometheus](https://github.com/prometheus/prometheus) |
-| `cave-net` | cilium/cilium | v1.19.3 | [https://github.com/cilium/cilium](https://github.com/cilium/cilium) |
-| `cave-oncall` | grafana/oncall | v1.10.0 | [https://github.com/grafana/oncall](https://github.com/grafana/oncall) |
-| `cave-pam` | gravitational/teleport | v14.0.0 | [https://github.com/gravitational/teleport](https://github.com/gravitational/teleport) |
-| `cave-permission` | casbin/casbin | v3.10.0 | [https://github.com/casbin/casbin](https://github.com/casbin/casbin) |
-| `cave-pii` | microsoft/presidio | v2.2.0 | [https://github.com/microsoft/presidio](https://github.com/microsoft/presidio) |
-| `cave-pipelines` | tektoncd/pipeline | v0.55.0 | [https://github.com/tektoncd/pipeline](https://github.com/tektoncd/pipeline) |
-| `cave-pki` | smallstep/certificates | v0.30.2 | [https://github.com/smallstep/certificates](https://github.com/smallstep/certificates) |
-| `cave-policy` | open-policy-agent/opa | v0.58.0 | [https://github.com/open-policy-agent/opa](https://github.com/open-policy-agent/opa) |
-| `cave-portal-api` | backstage/backstage | v1.50.4 | [https://github.com/backstage/backstage](https://github.com/backstage/backstage) |
-| `cave-portal-web` | backstage/backstage | v1.50.4 | [https://github.com/backstage/backstage](https://github.com/backstage/backstage) |
-| `cave-portal` | backstage/backstage | v1.50.3 | [https://github.com/backstage/backstage](https://github.com/backstage/backstage) |
-| `cave-profiler` | grafana/pyroscope | v1.3.0 | [https://github.com/grafana/pyroscope](https://github.com/grafana/pyroscope) |
-| `cave-rdbms` | postgres/postgres | 16.0 | [https://github.com/postgres/postgres](https://github.com/postgres/postgres) |
-| `cave-registry` | distribution/distribution | v3.1.1 | [https://github.com/distribution/distribution](https://github.com/distribution/distribution) |
-| `cave-rollouts` | argoproj/argo-rollouts | v1.6.0 | [https://github.com/argoproj/argo-rollouts](https://github.com/argoproj/argo-rollouts) |
-| `cave-runbook` | LordGnomish/cave-runtime | v0.1.0 | [https://github.com/LordGnomish/cave-runtime](https://github.com/LordGnomish/cave-runtime) |
-| `cave-runtime` | LordGnomish/cave-runtime | v0.1.0 | [https://github.com/LordGnomish/cave-runtime](https://github.com/LordGnomish/cave-runtime) |
-| `cave-sbom` | DependencyTrack/dependency-track | v4.11.6 | [https://github.com/DependencyTrack/dependency-track](https://github.com/DependencyTrack/dependency-track) |
-| `cave-scaffold` | backstage/backstage | v1.20.0 | [https://github.com/backstage/backstage](https://github.com/backstage/backstage) |
-| `cave-scan` | SonarSource/sonarqube | v10.4.1 | [https://github.com/SonarSource/sonarqube](https://github.com/SonarSource/sonarqube) |
-| `cave-scheduler` | kubernetes/kubernetes | v1.36.0 | [https://github.com/kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) |
-| `cave-search` | manticoresoftware/manticoresearch | 25.8.2 | [https://github.com/manticoresoftware/manticoresearch](https://github.com/manticoresoftware/manticoresearch) |
-| `cave-secrets` | trufflesecurity/trufflehog | v3.63.7 | [https://github.com/trufflesecurity/trufflehog](https://github.com/trufflesecurity/trufflehog) |
-| `cave-security` | falcosecurity/falco | v0.36.0 | [https://github.com/falcosecurity/falco](https://github.com/falcosecurity/falco) |
-| `cave-sign` | sigstore/sigstore | v1.8.0 | [https://github.com/sigstore/sigstore](https://github.com/sigstore/sigstore) |
-| `cave-slo` | nobl9/nobl9-go | v0.126.1 | [https://github.com/nobl9/nobl9-go](https://github.com/nobl9/nobl9-go) |
-| `cave-status` | louislam/uptime-kuma | v1.23.0 | [https://github.com/louislam/uptime-kuma](https://github.com/louislam/uptime-kuma) |
-| `cave-store` | minio/minio | RELEASE.2024-01-01 | [https://github.com/minio/minio](https://github.com/minio/minio) |
-| `cave-streams` | apache/kafka | 4.2.0 | [https://github.com/apache/kafka](https://github.com/apache/kafka) |
-| `cave-techdocs` | backstage/backstage | v1.50.4 | [https://github.com/backstage/backstage](https://github.com/backstage/backstage) |
-| `cave-trace` | jaegertracing/jaeger | v1.52.0 | [https://github.com/jaegertracing/jaeger](https://github.com/jaegertracing/jaeger) |
-| `cave-tracing` | jaegertracing/jaeger | v2.17.0 | [https://github.com/jaegertracing/jaeger](https://github.com/jaegertracing/jaeger) |
-| `cave-tracker` | makeplane/plane | v1.3.0 | [https://github.com/makeplane/plane](https://github.com/makeplane/plane) |
-| `cave-upstream` | LordGnomish/cave-runtime | v0.1.0 | [https://github.com/LordGnomish/cave-runtime](https://github.com/LordGnomish/cave-runtime) |
-| `cave-uptime` | louislam/uptime-kuma | v1.23.0 | [https://github.com/louislam/uptime-kuma](https://github.com/louislam/uptime-kuma) |
-| `cave-vault` | openbao/openbao | v2.5.3 | [https://github.com/openbao/openbao](https://github.com/openbao/openbao) |
-| `cave-vulns` | DefectDojo/django-DefectDojo | v2.58.2 | [https://github.com/DefectDojo/django-DefectDojo](https://github.com/DefectDojo/django-DefectDojo) |
-| `cave-workflows` | n8n-io/n8n | v1.0.0 | [https://github.com/n8n-io/n8n](https://github.com/n8n-io/n8n) |
+| `cave-acme` | [smallstep/certificates](https://github.com/smallstep/certificates) | v0.30.2 | Apache-2.0 |
+| `cave-admission` | [kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) | v1.36.0 | Apache-2.0 |
+| `cave-ai-obs` | [langfuse/langfuse](https://github.com/langfuse/langfuse) | v3.75.1 | MIT |
+| `cave-alerts` | [prometheus/alertmanager](https://github.com/prometheus/alertmanager) | v0.26.0 | Apache-2.0 |
+| `cave-apiserver` | [kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) | v1.36.0 | Apache-2.0 |
+| `cave-apiserver` | [kubernetes-sigs/structured-merge-diff](https://github.com/kubernetes-sigs/structured-merge-diff) | v6.3.0 | Apache-2.0 |
+| `cave-artifacts` | [pulp/pulpcore](https://github.com/pulp/pulpcore) | 3.49.0 | GPL-2.0-or-later |
+| `cave-artifacts` | [goharbor/harbor](https://github.com/goharbor/harbor) | v2.10.0 | Apache-2.0 |
+| `cave-artifacts` | [sonatype/nexus-public](https://github.com/sonatype/nexus-public) | release-3.69.0-02 | EPL-1.0 |
+| `cave-auth` | [keycloak/keycloak](https://github.com/keycloak/keycloak) | v22.0.0 | Apache-2.0 |
+| `cave-backup` | [vmware-tanzu/velero](https://github.com/vmware-tanzu/velero) | main | Apache-2.0 |
+| `cave-bench` | [aquasecurity/kube-bench](https://github.com/aquasecurity/kube-bench) | v0.15.5 | Apache-2.0 |
+| `cave-bench` | [kubescape/kubescape](https://github.com/kubescape/kubescape) | v4.0.8 | Apache-2.0 |
+| `cave-cache` | [valkey-io/valkey](https://github.com/valkey-io/valkey) | 8.0.0 | BSD-3-Clause |
+| `cave-cache` | [redis/redis](https://github.com/redis/redis) | 7.2.0 | BSD-3-Clause |
+| `cave-cdc` | [debezium/debezium-server](https://github.com/debezium/debezium-server) | v3.5.0.Final | Apache-2.0 |
+| `cave-certs` | [cert-manager/cert-manager](https://github.com/cert-manager/cert-manager) | v1.17.2 | Apache-2.0 |
+| `cave-changelog` | [twisted/towncrier](https://github.com/twisted/towncrier) | 25.8.0 | MIT |
+| `cave-chaos` | [chaos-mesh/chaos-mesh](https://github.com/chaos-mesh/chaos-mesh) | v2.7.0 | Apache-2.0 |
+| `cave-chat` | [danny-avila/LibreChat](https://github.com/danny-avila/LibreChat) | v0.7.6 | MIT |
+| `cave-cilium` | [cilium/cilium](https://github.com/cilium/cilium) | v1.19.4 | Apache-2.0 |
+| `cave-cloud-controller-manager` | [kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) | v1.36.0 | Apache-2.0 |
+| `cave-cluster` | [kubernetes-sigs/cluster-api](https://github.com/kubernetes-sigs/cluster-api) | v1.6.0 | Apache-2.0 |
+| `cave-compliance` | [open-policy-agent/gatekeeper](https://github.com/open-policy-agent/gatekeeper) | v3.17.1 | Apache-2.0 |
+| `cave-container-scan` | [aquasecurity/trivy](https://github.com/aquasecurity/trivy) | v0.70.0 | Apache-2.0 |
+| `cave-controller-manager` | [kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) | v1.36.0 | Apache-2.0 |
+| `cave-cost` | [opencost/opencost](https://github.com/opencost/opencost) | v1.108.0 | Apache-2.0 |
+| `cave-cost-alloc` | [opencost/opencost](https://github.com/opencost/opencost) | v1.108.0 | Apache-2.0 |
+| `cave-cri` | [containerd/containerd](https://github.com/containerd/containerd) | v2.2.3 | Apache-2.0 |
+| `cave-cri` | [opencontainers/runc](https://github.com/opencontainers/runc) | v1.4.2 | Apache-2.0 |
+| `cave-crm` | [twentyhq/twenty](https://github.com/twentyhq/twenty) | v2.6.0 | AGPL-3.0 |
+| `cave-crossplane` | [crossplane/crossplane](https://github.com/crossplane/crossplane) | v2.3.1 | Apache-2.0 |
+| `cave-dashboard` | [grafana/grafana](https://github.com/grafana/grafana) | v11.5.0 | AGPL-3.0 |
+| `cave-dast` | [zaproxy/zaproxy](https://github.com/zaproxy/zaproxy) | v2.14.0 | Apache-2.0 |
+| `cave-datafusion` | [apache/datafusion](https://github.com/apache/datafusion) | 53.1.0 | Apache-2.0 |
+| `cave-deploy` | [argoproj/argo-cd](https://github.com/argoproj/argo-cd) | v3.4.2 | Apache-2.0 |
+| `cave-desktop` | [zed-industries/zed](https://github.com/zed-industries/zed) | main | GPL-3.0 |
+| `cave-devlake` | [apache/incubator-devlake](https://github.com/apache/incubator-devlake) | v0.21.1 | Apache-2.0 |
+| `cave-dns` | [coredns/coredns](https://github.com/coredns/coredns) | v1.14.3 | Apache-2.0 |
+| `cave-dns` | [miekg/dns](https://github.com/miekg/dns) | v1.1.66 | BSD-3-Clause |
+| `cave-docdb` | [FerretDB/FerretDB](https://github.com/FerretDB/FerretDB) | v2.0.0 | Apache-2.0 |
+| `cave-docs` | [backstage/backstage](https://github.com/backstage/backstage) | v1.20.0 | Apache-2.0 |
+| `cave-erp` | [frappe/erpnext](https://github.com/frappe/erpnext) | v16.16.0 | GPL-3.0 |
+| `cave-etcd` | [etcd-io/etcd](https://github.com/etcd-io/etcd) | v3.7.5 | Apache-2.0 |
+| `cave-falco` | [falcosecurity/falco](https://github.com/falcosecurity/falco) | 0.43.1 | Apache-2.0 |
+| `cave-falco` | [falcosecurity/plugins](https://github.com/falcosecurity/plugins) | k8saudit-0.7.0 | Apache-2.0 |
+| `cave-flags` | [Unleash/unleash](https://github.com/Unleash/unleash) | v5.0.0 | Apache-2.0 |
+| `cave-forensics` | [cilium/tetragon](https://github.com/cilium/tetragon) | v1.7.0 | Apache-2.0 |
+| `cave-gateway` | [Kong/kong](https://github.com/Kong/kong) | 3.9.1 | Apache-2.0 |
+| `cave-gateway` | [gravitee-io/gravitee-api-management](https://github.com/gravitee-io/gravitee-api-management) | 4.11.7 | Apache-2.0 |
+| `cave-gitleaks` | [gitleaks/gitleaks](https://github.com/gitleaks/gitleaks) | v8.29.1 | MIT |
+| `cave-gitops-config` | [argoproj/argo-cd](https://github.com/argoproj/argo-cd) | v3.4.2 | Apache-2.0 |
+| `cave-ha` | [etcd-io/etcd](https://github.com/etcd-io/etcd) | v3.7.5 | Apache-2.0 |
+| `cave-hermes` | [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) | v2026.5.16 | MIT |
+| `cave-iceberg` | [apache/iceberg-rust](https://github.com/apache/iceberg-rust) | v0.9.1 | Apache-2.0 |
+| `cave-identity` | [spiffe/spire](https://github.com/spiffe/spire) | v1.15.0 | Apache-2.0 |
+| `cave-incidents` | [grafana/oncall](https://github.com/grafana/oncall) | v1.10.0 | AGPL-3.0 |
+| `cave-infra` | [hashicorp/terraform](https://github.com/hashicorp/terraform) | v1.12.1 | BUSL-1.1 |
+| `cave-kamaji` | [clastix/kamaji](https://github.com/clastix/kamaji) | v1.0.0 | Apache-2.0 |
+| `cave-karpenter` | [kubernetes-sigs/karpenter](https://github.com/kubernetes-sigs/karpenter) | v1.4.0 | Apache-2.0 |
+| `cave-keda` | [kedacore/keda](https://github.com/kedacore/keda) | v2.16.1 | Apache-2.0 |
+| `cave-knative` | [knative/serving](https://github.com/knative/serving) | knative-v1.22.0 | Apache-2.0 |
+| `cave-kube-proxy` | [kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) | v1.36.0 | Apache-2.0 |
+| `cave-kubelet` | [kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) | v1.36.0 | Apache-2.0 |
+| `cave-kubevirt` | [kubevirt/kubevirt](https://github.com/kubevirt/kubevirt) | v1.8.2 | Apache-2.0 |
+| `cave-lakehouse` | [apache/iceberg-rust](https://github.com/apache/iceberg-rust) | 0.4.0 | Apache-2.0 |
+| `cave-lakehouse` | [apache/datafusion](https://github.com/apache/datafusion) | 44.0.0 | Apache-2.0 |
+| `cave-lakehouse` | [delta-io/delta-rs](https://github.com/delta-io/delta-rs) | 0.18.0 | Apache-2.0 |
+| `cave-lakehouse` | [apache/hudi-rs](https://github.com/apache/hudi-rs) | 0.2.0 | Apache-2.0 |
+| `cave-lakehouse` | [apache/arrow-rs](https://github.com/apache/arrow-rs) | 53.0.0 | Apache-2.0 |
+| `cave-lakehouse` | [minio/minio](https://github.com/minio/minio) | RELEASE.2026-04-22 | AGPL-3.0 |
+| `cave-lint` | [SonarSource/sonarqube](https://github.com/SonarSource/sonarqube) | v10.3.0 | LGPL-3.0 |
+| `cave-llm-gateway` | [BerriAI/litellm](https://github.com/BerriAI/litellm) | v1.85.1 | MIT |
+| `cave-local-llm` | [ollama/ollama](https://github.com/ollama/ollama) | v0.3.0 | MIT |
+| `cave-logs` | [grafana/loki](https://github.com/grafana/loki) | v3.4.0 | AGPL-3.0 |
+| `cave-mesh` | [istio/istio](https://github.com/istio/istio) | 1.30.0 | Apache-2.0 |
+| `cave-metrics` | [prometheus/prometheus](https://github.com/prometheus/prometheus) | v3.3.0 | Apache-2.0 |
+| `cave-net` | [cilium/cilium](https://github.com/cilium/cilium) | v1.19.3 | Apache-2.0 |
+| `cave-oncall` | [grafana/oncall](https://github.com/grafana/oncall) | v1.10.0 | AGPL-3.0 |
+| `cave-pam` | [gravitational/teleport](https://github.com/gravitational/teleport) | v17.0.4 | AGPL-3.0 |
+| `cave-permission` | [casbin/casbin](https://github.com/casbin/casbin) | v3.10.0 | Apache-2.0 |
+| `cave-pii` | [microsoft/presidio](https://github.com/microsoft/presidio) | v2.2.0 | MIT |
+| `cave-pipelines` | [tektoncd/pipeline](https://github.com/tektoncd/pipeline) | v0.55.0 | Apache-2.0 |
+| `cave-pki` | [smallstep/certificates](https://github.com/smallstep/certificates) | v0.30.2 | Apache-2.0 |
+| `cave-policy` | [open-policy-agent/opa](https://github.com/open-policy-agent/opa) | v1.16.2 | Apache-2.0 |
+| `cave-policy` | [open-policy-agent/gatekeeper](https://github.com/open-policy-agent/gatekeeper) | v3.22.2 | Apache-2.0 |
+| `cave-policy` | [kyverno/kyverno](https://github.com/kyverno/kyverno) | v1.18.1 | Apache-2.0 |
+| `cave-portal` | [backstage/backstage](https://github.com/backstage/backstage) | v1.50.3 | Apache-2.0 |
+| `cave-portal-api` | [backstage/backstage](https://github.com/backstage/backstage) | v1.50.4 | Apache-2.0 |
+| `cave-portal-web` | [backstage/backstage](https://github.com/backstage/backstage) | v1.50.4 | Apache-2.0 |
+| `cave-profiler` | [grafana/pyroscope](https://github.com/grafana/pyroscope) | v1.3.0 | AGPL-3.0 |
+| `cave-rdbms` | [postgres/postgres](https://github.com/postgres/postgres) | 16.0 | PostgreSQL |
+| `cave-rdbms-operator` | [cloudnative-pg/cloudnative-pg](https://github.com/cloudnative-pg/cloudnative-pg) | 1.24.0 | Apache-2.0 |
+| `cave-rdbms-operator` | [pgbouncer/pgbouncer](https://github.com/pgbouncer/pgbouncer) | 1.21.0 | ISC |
+| `cave-registry` | [distribution/distribution](https://github.com/distribution/distribution) | v3.1.1 | Apache-2.0 |
+| `cave-rollouts` | [argoproj/argo-rollouts](https://github.com/argoproj/argo-rollouts) | v1.9.0 | Apache-2.0 |
+| `cave-sandbox` | [google/gvisor](https://github.com/google/gvisor) | release-20260520.0 | Apache-2.0 |
+| `cave-sandbox` | [kata-containers/kata-containers](https://github.com/kata-containers/kata-containers) | 3.31.0 | Apache-2.0 |
+| `cave-sandbox` | [firecracker-microvm/firecracker](https://github.com/firecracker-microvm/firecracker) | v1.15.1 | Apache-2.0 |
+| `cave-sbom` | [DependencyTrack/dependency-track](https://github.com/DependencyTrack/dependency-track) | v4.11.6 | Apache-2.0 |
+| `cave-scaffold` | [backstage/backstage](https://github.com/backstage/backstage) | v1.20.0 | Apache-2.0 |
+| `cave-scan` | [SonarSource/sonarqube](https://github.com/SonarSource/sonarqube) | v10.4.1 | LGPL-3.0 |
+| `cave-scan` | [aquasecurity/trivy](https://github.com/aquasecurity/trivy) | v0.70.0 | Apache-2.0 |
+| `cave-scan-db` | [aquasecurity/trivy-db](https://github.com/aquasecurity/trivy-db) | v0.0.0-20260218021500-2034dd8a | Apache-2.0 |
+| `cave-scheduler` | [kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) | v1.36.0 | Apache-2.0 |
+| `cave-search` | [manticoresoftware/manticoresearch](https://github.com/manticoresoftware/manticoresearch) | 25.8.2 | GPL-2.0 |
+| `cave-secrets` | [trufflesecurity/trufflehog](https://github.com/trufflesecurity/trufflehog) | v3.63.7 | AGPL-3.0 |
+| `cave-security` | [falcosecurity/falco](https://github.com/falcosecurity/falco) | v0.36.0 | Apache-2.0 |
+| `cave-security` | [aquasecurity/trivy](https://github.com/aquasecurity/trivy) | v0.48.0 | Apache-2.0 |
+| `cave-sign` | [sigstore/cosign](https://github.com/sigstore/cosign) | v3.0.6 | Apache-2.0 |
+| `cave-sign` | [sigstore/sigstore](https://github.com/sigstore/sigstore) | v1.10.6 | Apache-2.0 |
+| `cave-slo` | [nobl9/nobl9-go](https://github.com/nobl9/nobl9-go) | v0.126.1 | MPL-2.0 |
+| `cave-status` | [louislam/uptime-kuma](https://github.com/louislam/uptime-kuma) | v1.23.0 | MIT |
+| `cave-store` | [minio/minio](https://github.com/minio/minio) | RELEASE.2025-04-22T22-12-26Z | AGPL-3.0 |
+| `cave-streams` | [apache/kafka](https://github.com/apache/kafka) | 4.2.0 | Apache-2.0 |
+| `cave-streams` | [apache/pulsar](https://github.com/apache/pulsar) | v4.2.0 | Apache-2.0 |
+| `cave-techdocs` | [backstage/backstage](https://github.com/backstage/backstage) | v1.50.4 | Apache-2.0 |
+| `cave-trace` | [jaegertracing/jaeger](https://github.com/jaegertracing/jaeger) | v1.52.0 | Apache-2.0 |
+| `cave-tracing` | [jaegertracing/jaeger](https://github.com/jaegertracing/jaeger) | v2.17.0 | Apache-2.0 |
+| `cave-tracker` | [makeplane/plane](https://github.com/makeplane/plane) | v1.3.0 | AGPL-3.0 |
+| `cave-uptime` | [louislam/uptime-kuma](https://github.com/louislam/uptime-kuma) | v1.23.13 | MIT |
+| `cave-vault` | [openbao/openbao](https://github.com/openbao/openbao) | v2.5.4 | MPL-2.0 |
+| `cave-vault` | [external-secrets/external-secrets](https://github.com/external-secrets/external-secrets) | v2.5.0 | Apache-2.0 |
+| `cave-vault` | [bitnami-labs/sealed-secrets](https://github.com/bitnami-labs/sealed-secrets) | v0.37.0 | Apache-2.0 |
+| `cave-vulns` | [DefectDojo/django-DefectDojo](https://github.com/DefectDojo/django-DefectDojo) | v2.58.2 | BSD-3-Clause |
+| `cave-vulns` | [DependencyTrack/dependency-track](https://github.com/DependencyTrack/dependency-track) | v4.11.0 | Apache-2.0 |
+| `cave-workflows` | [argoproj/argo-workflows](https://github.com/argoproj/argo-workflows) | v4.0.5 | Apache-2.0 |
 
-Total: 102 crates with declared upstream parity targets.
-
-## Licenses
-
-All upstream projects listed above are licensed under permissive open-source
-licenses (Apache-2.0, MIT, BSD-style). Refer to each upstream repository's
-`LICENSE` file for the authoritative text. No upstream source code is
-redistributed by this project; only the parity-target reference is recorded.
+99 projects, 101 crates. These 13 crates name no other project:
+`cave-cli`, `cave-core`, `cave-db`, `cave-docs-site`, `cave-ebpf-common`, `cave-kernel`, `cave-ledger`, `cave-llm-tracker`, `cave-runbook`, `cave-runtime`, `cave-runtime-tracker`, `cave-upstream`, `cave-upstream-watchd`.

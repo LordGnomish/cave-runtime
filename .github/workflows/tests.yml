@@ -137,7 +137,7 @@ jobs:
         run: |
           trial=scripts/trial/one_node.sh
           if [ -x "$trial" ]; then
-            sudo env CI=true "$trial"
+            sudo env CI=true CAVE_TEST_KUBECTL="$HOME/test-programs/kubectl" "$trial"
           else
             echo "LEFT OUT one_node: $trial is not there" | tee -a "$GITHUB_STEP_SUMMARY"
           fi

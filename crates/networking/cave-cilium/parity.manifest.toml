@@ -24,7 +24,7 @@
 org        = "cilium"
 repo       = "cilium"
 version    = "v1.19.4"
-source_sha = "v1.19.4"
+source_sha = "95e477fdcfd35d438b135f4d981ee20ce3016ac3"
 
 [parity]
 parity_ratio_source = "manifest"
@@ -188,4 +188,3 @@ note = "Egress gateway SNAT policy — not yet ported."
 [[unmapped]]
 pkg  = "pkg/bgpv1"
 note = "BGP control plane (GoBGP) — not yet ported."
-

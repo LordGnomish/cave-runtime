@@ -4,9 +4,9 @@ Charter v2 honest close · 2026-05-28
 
 ## Upstream
 
-HashiCorp Terraform v1.12.1 (BSL-1.1)
+HashiCorp Terraform v1.12.1 (BUSL-1.1)
 Source: https://github.com/hashicorp/terraform
-SHA: `1af16f86d5c9a3ecac25cfe30d0a7c10b95cfb5e`
+SHA: `33aa0f719b08aa42217777a43df597eefabc4448`
 
 ## 8-gate result: 8/8 PASS
 

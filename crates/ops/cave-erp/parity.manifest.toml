@@ -18,7 +18,7 @@
 org        = "frappe"
 repo       = "erpnext"
 version    = "v16.16.0"
-source_sha = "6d35b33fcb1e8f8f36c9f9b8be6a8c3e0c9e5c3d"  # frappe/erpnext @ v16.16.0
+source_sha = "4d5c665e222f299e8b3efc428d96256d678b21af"
 name       = "ERPNext"
 license    = "GPL-3.0"
 language   = "Python"

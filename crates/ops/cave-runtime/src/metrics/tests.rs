@@ -3,11 +3,15 @@
 
 use super::process::linux::{Stat, limit};
 use super::*;
-use crate::front_door::{self, Settings};
+use crate::cluster::init;
+use crate::cluster_runtime::ClusterRuntime;
+use crate::front_door::{self, Allowed, Settings};
+use crate::sign_in::SignIn;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::routing::post;
 use cave_auth::jwt_middleware::JwtClaims;
+use cave_auth::people::People;
 use cave_auth::signing_key::{SigningKey, in_folder};
 use cave_metrics::promql::ast::Expr;
 use cave_metrics::promql::parse;
@@ -27,6 +31,10 @@ struct Server {
 
 impl Server {
     fn new() -> Self {
+        Self::with(None)
+    }
+
+    fn with(people: Option<People>) -> Self {
         let folder = TempDir::new().unwrap();
         let key = in_folder(folder.path()).unwrap().0;
         let parts = Parts::new();
@@ -40,6 +48,10 @@ impl Server {
             .route("/api/tracker/slow", get(std::future::pending::<()>))
             .route("/api/tracker/broken", get(broken))
             .merge(parts.page.router());
+        let mut of_people = Registry::default();
+        let sign_in = SignIn::new(key.clone(), people, Allowed::default());
+        sign_in.register(&mut of_people);
+        parts.page.add(Arc::new(of_people));
         let settings = Settings::for_tests(key.clone());
         let app = front_door::before(modules, settings, &parts.http);
         Self { key, app }
@@ -86,8 +98,15 @@ impl Server {
     }
 }
 
+/// The numbers of one part.
+pub fn text(part: &Registry) -> String {
+    let mut text = String::new();
+    prometheus_text::encode(&mut text, part).unwrap();
+    text
+}
+
 /// The value of the series with this name and these labels.
-fn value(numbers: &str, series: &str) -> Option<f64> {
+pub fn value(numbers: &str, series: &str) -> Option<f64> {
     let line = numbers.lines().find_map(|line| line.strip_prefix(series))?;
     line.strip_prefix(' ')?.parse().ok()
 }
@@ -344,9 +363,17 @@ fn names(numbers: &str) -> BTreeSet<String> {
 ///   says what has come in its place.
 #[tokio::test]
 async fn every_name_is_in_the_list() {
-    let server = Server::new();
+    let folder = TempDir::new().unwrap();
+    let (people, _) = People::open(folder.path()).await.unwrap();
+    let server = Server::with(Some(people));
     server.ask("GET", "/healthz", "").await;
-    let (_, numbers) = server.numbers(None).await;
+    let (_, mut numbers) = server.numbers(None).await;
+    // A node of two, which has all that a node which is alone has, and more.
+    let folder = TempDir::new().unwrap();
+    let peers = "2:127.0.0.1:1";
+    init(folder.path(), "c", "127.0.0.1:0", "multi", peers, 1, false).unwrap();
+    let cluster = ClusterRuntime::load(Some(folder.path())).await;
+    numbers += &text(&cluster.unwrap().unwrap().numbers.part);
     let is = names(&numbers);
     let file = observability(LIST);
     if std::env::var_os("CAVE_WRITE_METRICS").is_some() {

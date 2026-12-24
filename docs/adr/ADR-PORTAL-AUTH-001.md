@@ -25,11 +25,11 @@ are:
   (`crates/ops/cave-runtime/src/front_door/table.rs`). It changes with a new
   version, and not while the server runs. The roles are those of
   `cave_auth::access`, `platform_admin` for example, and not `system:*`.
-- Section 4, audit: the log of the program has what somebody with a session or a
-  token changes, what their roles do not allow, and wrong tries to sign in. It has
-  no line for a sign-in that was right, for the image registry, for a request that
-  is signed for the store, for a webhook, for one without a session, or for what
-  only reads. The lines do not go to cave-metrics or cave-trace.
+- Section 4, audit: the log of the program has a line for every change, for every
+  answer 401 or 403, and for every sign-in, right or wrong. It has none for what
+  only reads. The name is missing where the server does not know it: with a
+  signature only, or without a session. What the front door refuses has the
+  reason. The lines do not go to cave-metrics or cave-trace.
 - Section 5: the endpoints of the realm that the discovery document names, and
   `/service/token` of the image registry, answer without a session as well. They
   look themselves at who asks, and so do a webhook with a signature and a request

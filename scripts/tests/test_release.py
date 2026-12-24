@@ -84,7 +84,9 @@ class Packing(unittest.TestCase):
         name = f"cave-runtime-v1.2.3-{self.TARGET}"
         with tarfile.open(self.out / f"{name}.tar.gz") as archive:
             files = {m.name: m for m in archive.getmembers() if m.isfile()}
-        expected = BUILT + ["README.md", "LICENSE", "NOTICE"]
+        texts = [f"LICENSES/{path.name}" for path in (REPO / "LICENSES").iterdir()]
+        self.assertIn("LICENSES/Apache-2.0.txt", texts)
+        expected = BUILT + ["README.md", "LICENSE", "NOTICE"] + texts
         self.assertEqual(sorted(files), sorted(f"{name}/{file}" for file in expected))
         for program in PROGRAMS:
             self.assertTrue(files[f"{name}/{program}"].mode & 0o111, program)
@@ -331,6 +333,13 @@ class Workflows(unittest.TestCase):
         self.assertNotRegex(text, r"\bref: ")
         self.assertIn('test "$GITHUB_REF_TYPE" = tag', text)
 
+    def test_the_image_has_the_licences(self):
+        text = (REPO / "Dockerfile").read_text()
+        folder = "/usr/share/licenses/cave-runtime/"
+        self.assertIn(f"\nCOPY LICENSE NOTICE {folder}\n", text)
+        self.assertIn(f"\nCOPY LICENSES {folder}LICENSES/\n", text)
+        self.assertIn(folder.rstrip("/"), " ".join((REPO / "NOTICE").read_text().split()))
+
     def test_the_image_names_the_port_that_the_server_has(self):
         self.assertEqual(re.findall(r"^EXPOSE (.*)", (REPO / "Dockerfile").read_text(), re.M), ["8080"])
 
@@ -364,8 +373,9 @@ class Workflows(unittest.TestCase):
 
     def test_every_program_with_tests_that_need_more_is_in_the_list(self):
         """Those for root, and those with the programs of Kubernetes. cave-cri is
-        run whole; the others are a list in tests.yml."""
-        listed = set(re.findall(r"--test (\w+)", (WORKFLOWS / "tests.yml").read_text()))
+        run whole; the others are a list in tests.yml, or in a trial it starts."""
+        lists = [WORKFLOWS / "tests.yml", *(REPO / "scripts" / "trial").glob("*.sh")]
+        listed = {name for path in lists for name in re.findall(r"--test (\w+)", path.read_text())}
         found = set()
         for path in REPO.glob("crates/*/*/tests/**/*.rs"):
             crate, program = path.relative_to(REPO).parts[2], path.relative_to(REPO).parts[4]

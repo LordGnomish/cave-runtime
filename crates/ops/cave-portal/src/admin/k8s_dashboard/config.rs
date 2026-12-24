@@ -24,6 +24,7 @@ pub fn list_config(
     ctx: &RequestCtx,
 ) -> Result<Vec<ConfigEntryRow>, K8sDashboardViewError> {
     let services = super::services::list_services(state, ctx)?;
+    only_in_examples!(state);
     let mut out = Vec::new();
     // One ConfigMap + one Secret per service (mirrors typical deploy shape).
     for s in &services {
