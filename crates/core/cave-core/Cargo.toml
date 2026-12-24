@@ -17,11 +17,15 @@ crc32fast = "1"
 # New keys (src/secret_key.rs).
 hex = { workspace = true }
 rand = { workspace = true }
+# With no provider but the one of src/tls.rs.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
 # The answer of a route whose feature is not there yet (src/not_there.rs).
 axum = { workspace = true, optional = true }
 tower = { workspace = true, optional = true, features = ["util"] }
 
 [features]
+# The cryptography of TLS (src/tls.rs), for crates that have connections.
+tls = ["dep:rustls"]
 http = ["dep:axum"]
 # Asks a router for such answers. For tests only.
 http-testing = ["http", "dep:tower"]

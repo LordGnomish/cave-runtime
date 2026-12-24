@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The provider of cryptography for TLS is the one of `cave_core::tls`, with the
+  same groups; a client offers `X25519` before `secp384r1` now.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 - `CpuManager` gives a released CPU back to the NUMA node it belongs to.

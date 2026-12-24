@@ -123,7 +123,9 @@ fn load_tls_config(cert_path: &str, key_path: &str) -> DnsResult<ServerConfig> {
         .next()
         .ok_or_else(|| DnsError::Tls("no private key found".into()))?;
 
-    let config = ServerConfig::builder()
+    let config = ServerConfig::builder_with_provider(cave_core::tls::provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| DnsError::Tls(e.to_string()))?
         .with_no_client_auth()
         .with_single_cert(
             certs_der
@@ -135,4 +137,64 @@ fn load_tls_config(cert_path: &str, key_path: &str) -> DnsResult<ServerConfig> {
         .map_err(|e| DnsError::Tls(e.to_string()))?;
 
     Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls::NamedGroup;
+    use rustls::crypto::SupportedKxGroup;
+    use rustls::crypto::aws_lc_rs::{self, kx_group};
+
+    /// The group that a client with `groups` agrees on with `server`.
+    fn agreed(
+        server: ServerConfig,
+        authority: &rustls::pki_types::CertificateDer<'static>,
+        groups: &[&'static dyn SupportedKxGroup],
+    ) -> NamedGroup {
+        let provider = rustls::crypto::CryptoProvider {
+            kx_groups: groups.to_vec(),
+            ..aws_lc_rs::default_provider()
+        };
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(authority.clone()).unwrap();
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let name = "example.com".try_into().unwrap();
+        let mut client = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut server = rustls::ServerConnection::new(Arc::new(server)).unwrap();
+        while client.is_handshaking() || server.is_handshaking() {
+            let mut wire = Vec::new();
+            client.write_tls(&mut wire).unwrap();
+            server.read_tls(&mut &wire[..]).unwrap();
+            server.process_new_packets().unwrap();
+            wire.clear();
+            server.write_tls(&mut wire).unwrap();
+            client.read_tls(&mut &wire[..]).unwrap();
+            client.process_new_packets().unwrap();
+        }
+        client.negotiated_key_exchange_group().unwrap().name()
+    }
+
+    #[test]
+    fn a_client_gets_the_hybrid_group_if_it_can() {
+        let made = rcgen::generate_simple_self_signed(["example.com".into()]).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: String| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let certificate = file("dns.crt", made.cert.pem());
+        let key = file("dns.key", made.key_pair.serialize_pem());
+        let config = || load_tls_config(&certificate, &key).unwrap();
+        let ca = made.cert.der();
+        let hybrid = [kx_group::X25519MLKEM768, kx_group::X25519];
+        assert_eq!(agreed(config(), ca, &hybrid), NamedGroup::X25519MLKEM768);
+        let classical = agreed(config(), ca, &[kx_group::X25519]);
+        assert_eq!(classical, NamedGroup::X25519);
+    }
 }

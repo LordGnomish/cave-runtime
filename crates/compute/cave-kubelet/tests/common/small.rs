@@ -79,9 +79,7 @@ impl Small {
     }
 
     pub fn client(&self) -> kube::Client {
-        rustls::crypto::aws_lc_rs::default_provider()
-            .install_default()
-            .ok();
+        cave_core::tls::install();
         let mut config = kube::Config::new(self.url.parse().unwrap());
         config.proxy_url = None;
         kube::Client::try_from(config).unwrap()
