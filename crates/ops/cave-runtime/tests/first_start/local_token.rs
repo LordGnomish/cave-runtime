@@ -297,7 +297,7 @@ fn no_secret_in_what_the_program_writes() {
     let mut browser = Browser::new(&server);
     let form = browser.sign_in_form("/");
     let (_, answer) = form.send(&server, "admin", &made, Some(chosen));
-    browser.get(&location(&answer).to_owned());
+    browser.get(location(&answer));
     let headers = browser.headers();
     let cookies = browser.cookies;
     assert_eq!(server.ask("GET", NEEDS_A_TOKEN, &headers, "").0, 200);

@@ -3,9 +3,9 @@
 //! The session of a browser: two cookies.
 //!
 //! - [`SESSION`] has the token of the session, encrypted. No script reads it.
-//! - [`PAGE_TOKEN`] has the token that a page of the server sends with every
-//!   change, in the header [`PAGE_TOKEN_HEADER`] or in the field
-//!   [`PAGE_TOKEN_FIELD`] of a form. A page of another site cannot read it.
+//! - [`CSRF`] has the token that a page of the server sends with every
+//!   change, in the header [`CSRF_HEADER`] or in the field
+//!   [`CSRF_FIELD`] of a form. A page of another site cannot read it.
 //!   It belongs to one session: another one's does not count.
 //!
 //! Both are for `https` and for pages of the same site only. They are good for
@@ -25,9 +25,9 @@ use serde_json::json;
 use std::time::Duration;
 
 pub const SESSION: &str = "cave_session";
-pub const PAGE_TOKEN: &str = "cave_csrf";
-pub const PAGE_TOKEN_HEADER: &str = "x-csrf-token";
-pub const PAGE_TOKEN_FIELD: &str = "csrf_token";
+pub const CSRF: &str = "cave_csrf";
+pub const CSRF_HEADER: &str = "x-csrf-token";
+pub const CSRF_FIELD: &str = "csrf_token";
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 /// `docs/adr/ADR-PORTAL-AUTH-001.md` allows 24 hours. Nobody is signed in for
@@ -89,7 +89,7 @@ fn cookies(session: &str, page_token: &str, seconds: i64) -> [String; 2] {
     let rest = format!("Path=/; Secure; SameSite=Strict; Max-Age={seconds}");
     [
         format!("{SESSION}={session}; HttpOnly; {rest}"),
-        format!("{PAGE_TOKEN}={page_token}; {rest}"),
+        format!("{CSRF}={page_token}; {rest}"),
     ]
 }
 
@@ -157,14 +157,14 @@ pub async fn from_own_page(
     request: Request,
 ) -> Result<Request, Response> {
     let headers = request.headers();
-    let kept = cookie(headers, PAGE_TOKEN).unwrap_or_default().to_owned();
+    let kept = cookie(headers, CSRF).unwrap_or_default().to_owned();
     let is_right = |sent: &str| sent == kept && keys.is_page_token(key, sent);
     let no = || {
         let error = "a change from a browser needs the token of the page: the value of the cookie \
                      cave_csrf in the header X-CSRF-Token, or in the field csrf_token of the form";
         Err(refused(StatusCode::FORBIDDEN, error))
     };
-    if let Some(sent) = headers.get(PAGE_TOKEN_HEADER) {
+    if let Some(sent) = headers.get(CSRF_HEADER) {
         return match sent.to_str().is_ok_and(is_right) {
             true => Ok(request),
             false => no(),
@@ -185,7 +185,7 @@ pub async fn from_own_page(
         ));
     };
     let mut fields = form_urlencoded::parse(&body);
-    let field = fields.find(|(name, _)| name == PAGE_TOKEN_FIELD);
+    let field = fields.find(|(name, _)| name == CSRF_FIELD);
     match field.is_some_and(|(_, sent)| is_right(&sent)) {
         true => Ok(Request::from_parts(parts, Body::from(body))),
         false => no(),
@@ -242,7 +242,7 @@ fn put_into(html: &str, token: &str) -> String {
         }
         done += tag;
         if tag.to_ascii_lowercase().contains(r#"method="post""#) {
-            done += &format!(r#"<input type="hidden" name="{PAGE_TOKEN_FIELD}" value="{token}">"#);
+            done += &format!(r#"<input type="hidden" name="{CSRF_FIELD}" value="{token}">"#);
         }
     }
     done + rest

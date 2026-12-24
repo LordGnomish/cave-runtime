@@ -68,7 +68,7 @@ fn whoever_begins_with_the_sign_in_gets_to_their_own_page() {
             more: String::new(),
         };
         let (_, answer) = form.send(&server, name, password, None);
-        let (_, answer) = browser.get(&location(&answer).to_owned());
+        let (_, answer) = browser.get(location(&answer));
         header(&answer, "location").unwrap().to_owned()
     };
     assert_eq!(begin("/auth/login", "ada", PASSWORD), "/t/acme/dashboard");

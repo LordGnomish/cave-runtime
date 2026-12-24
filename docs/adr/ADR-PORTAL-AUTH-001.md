@@ -3,6 +3,7 @@
 **Status:** Accepted
 **Note of 2026-12-24, about what is built:** the portal signs in as section 2
 says. These parts are not there yet, and the rules below stand as they are:
+
 - Section 3, hybrid signatures: ID tokens are signed with Ed25519, and the token
   of a session with HS256. A browser never sees either: the portal redeems the
   code inside the program, and the cookie is encrypted. ML-DSA waits for clients
