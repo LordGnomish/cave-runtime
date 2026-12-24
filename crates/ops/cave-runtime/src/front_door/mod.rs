@@ -32,8 +32,8 @@ use axum::extract::{MatchedPath, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Redirect, Response};
-use cave_auth::access::{Access, bound_to};
-use cave_auth::jwt_middleware::{read_token, token_of};
+use cave_auth::access::{Access, bound_to, is_tenant};
+use cave_auth::jwt_middleware::{JwtClaims, read_token, token_of};
 use cave_auth::signing_key::SigningKey;
 use cave_auth::webhook_signature;
 use cave_store::s3::Admitted;
@@ -146,13 +146,13 @@ async fn let_in(
     if !access.is_for(claims.as_ref()) {
         return match claims {
             None => sign_in(&request, wrong),
-            Some(_) => not_enough(access),
+            Some(claims) => not_enough(access, &claims),
         };
     }
     if let Some(claims) = claims {
         if let Some(tenant) = bound_to(&claims) {
             let Ok(tenant) = HeaderValue::from_str(tenant) else {
-                return not_enough(access);
+                return no_tenant();
             };
             request.headers_mut().insert(TENANT, tenant);
         }
@@ -187,8 +187,29 @@ fn sign_in(request: &Request, wrong_token: bool) -> Response {
     refuse(StatusCode::UNAUTHORIZED, challenge, error)
 }
 
+/// Whether `access` would be for somebody with these roles in a tenant.
+fn could_be(access: Access, claims: &JwtClaims) -> bool {
+    let mut claims = claims.clone();
+    claims.tenant_id = Some("a-tenant".into());
+    access.is_for(Some(&claims))
+}
+
+/// The answer to somebody whose tenant has a name that no tenant can have.
+fn no_tenant() -> Response {
+    let challenge = r#"Bearer realm="cave-runtime", error="insufficient_scope""#;
+    let error = "the tenant in the token has no name that counts: `anonymous`, `default` and \
+                 `fake` are reserved, and the others are visible characters of ASCII with no \
+                 blanks around them";
+    refuse(StatusCode::FORBIDDEN, challenge, error)
+}
+
 /// The answer to somebody whose roles are not enough.
-fn not_enough(access: Access) -> Response {
+fn not_enough(access: Access, claims: &JwtClaims) -> Response {
+    let name = claims.tenant_id.as_deref();
+    // With another name it could be enough.
+    if name.is_some_and(|name| !is_tenant(name)) && could_be(access, claims) {
+        return no_tenant();
+    }
     let needs = match access {
         Access::PlatformAdmin => "this needs the role platform_admin",
         Access::TenantAdmin => {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+use super::login::may_give;
 use crate::VaultState;
 use crate::error::{VaultError, VaultResult};
 use crate::response::VaultResponse;
@@ -96,12 +97,14 @@ pub async fn create_group(
     Json(body): Json<GroupRequest>,
 ) -> Result<VaultResponse, VaultError> {
     let _token = extract_token(&headers)?;
+    let policies = body.policies.unwrap_or_default();
+    may_give(&state, &headers, &policies).await?;
     let mut store = state.ldap_store.write().await;
     store.groups.insert(
         group_name.clone(),
         LdapGroup {
             name: group_name,
-            policies: body.policies.unwrap_or_default(),
+            policies,
         },
     );
     Ok(VaultResponse::new())
@@ -155,12 +158,14 @@ pub async fn create_user_policy(
     Json(body): Json<UserPolicyRequest>,
 ) -> Result<VaultResponse, VaultError> {
     let _token = extract_token(&headers)?;
+    let policies = body.policies.unwrap_or_default();
+    may_give(&state, &headers, &policies).await?;
     let mut store = state.ldap_store.write().await;
     store.users.insert(
         username.clone(),
         LdapUser {
             username: username,
-            policies: body.policies.unwrap_or_default(),
+            policies,
             groups: body.groups.unwrap_or_default(),
         },
     );

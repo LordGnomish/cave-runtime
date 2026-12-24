@@ -1,6 +1,6 @@
 # cave-scheduler
 
-Gives every pod a node, as kube-scheduler 1.36 does with its default profile.
+Gives every pod a node, as kube-scheduler 1.38 does with its default profile.
 
 ## The scheduler that runs
 
@@ -40,7 +40,7 @@ connection to an apiserver. Nothing in `run` uses them.
 
 `cargo test -p cave-scheduler` needs nothing but the workspace. With
 `CAVE_K8S_BIN=<directory>` the tests in `compare_with_kubernetes` also give the
-same nodes and pods to kube-scheduler 1.36 and compare the answers; programs
+same nodes and pods to kube-scheduler 1.38 and compare the answers; programs
 that are missing in the directory are fetched and checked.
 
 ## License

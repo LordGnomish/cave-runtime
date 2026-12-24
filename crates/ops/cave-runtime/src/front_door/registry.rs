@@ -22,6 +22,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
 use axum::{Form, Router};
+use cave_artifacts::harbor::Writer;
 use cave_artifacts::harbor::models::{V2Op, classify_v2_path};
 use cave_auth::jwt_middleware::{JwtClaims, basic_password, read_token, token_of};
 use cave_auth::registry_token::{self, LIFETIME, SERVICE, Scope};
@@ -55,9 +56,15 @@ pub async fn enter(settings: &Settings, request: Request, next: Next) -> Respons
         None => "",
         Some(token) => match allows(settings, token, &wanted) {
             Ok(claims) => {
-                if let Some(claims) = claims {
-                    request.extensions_mut().insert(claims);
-                }
+                let writer = match claims {
+                    Some(claims) => {
+                        let writer = claims.sub.clone();
+                        request.extensions_mut().insert(claims);
+                        writer
+                    }
+                    None => registry_token::subject(&settings.key, token).unwrap_or_default(),
+                };
+                request.extensions_mut().insert(Writer(writer));
                 return next.run(request).await;
             }
             Err(wrong) => wrong,

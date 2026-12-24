@@ -196,6 +196,38 @@ async fn test_partition_recovery() {
     );
 }
 
+/// A node that was cut off longer than the window of messages has what was
+/// written meanwhile soon after it is back.
+#[tokio::test]
+async fn a_node_that_was_cut_off_catches_up() {
+    let (handles, network) = spawn_cluster(3, true, true).await;
+    let leader = wait_for_leader(&handles, Duration::from_secs(5))
+        .await
+        .expect("leader elected");
+    let cut_off = handles.iter().find(|h| h.node_id != leader).unwrap();
+    for h in &handles {
+        if h.node_id != cut_off.node_id {
+            network.partition(cut_off.node_id, h.node_id, true);
+        }
+    }
+    let leader = handles.iter().find(|h| h.node_id == leader).unwrap();
+    leader.propose(b"meanwhile".to_vec()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let committed = leader.status().await.unwrap().commit_index;
+    assert!(cut_off.status().await.unwrap().commit_index < committed);
+
+    for h in &handles {
+        if h.node_id != cut_off.node_id {
+            network.heal(cut_off.node_id, h.node_id);
+        }
+    }
+    let begin = tokio::time::Instant::now();
+    while cut_off.status().await.unwrap().commit_index < committed {
+        assert!(begin.elapsed() < Duration::from_secs(10), "it stays behind");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Proposals during partition: only the majority side can commit.
 ///
 /// Flaky under parallel test scheduling — passes deterministically with

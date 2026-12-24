@@ -2657,6 +2657,7 @@ dependencies = [
  "futures",
  "hex",
  "hmac 0.12.1",
+ "http-body-util",
  "proptest",
  "ring",
  "serde",
@@ -2830,6 +2831,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "cave-auth",
  "chrono",
  "hex",
  "jsonwebtoken",
@@ -2849,6 +2851,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 

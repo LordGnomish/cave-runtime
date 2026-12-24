@@ -85,8 +85,13 @@ async fn a_tenant_sees_what_it_has_sent() {
         format!("/api/traces/{TRACE}"),
         format!("/tempo/api/traces/{TRACE}"),
     ] {
-        let (status, _) = traces.ask("initech", "GET", &path, Value::Null).await;
-        assert_eq!(status, 404, "{path}");
+        // The answer says where it has looked.
+        for (tenant, named) in [("initech", "`initech`"), ("", "`default`")] {
+            let (status, answer) = traces.ask(tenant, "GET", &path, Value::Null).await;
+            assert_eq!(status, 404, "{path}");
+            assert!(answer.contains(named), "{path}: {answer}");
+            assert!(answer.contains("X-Scope-OrgID"), "{path}: {answer}");
+        }
     }
     let path = format!("/api/traces?service={of_acme}");
     let (_, answer) = traces.ask("initech", "GET", &path, Value::Null).await;

@@ -147,7 +147,7 @@ async fn main() -> anyhow::Result<()> {
     let files = temporary_files(&std::env::temp_dir())?;
     let data_folder = cli.data_dir.as_deref();
     let metrics = metrics::Parts::new();
-    let app = modules(&signing_key, data_folder, files.path(), settings, &metrics).await;
+    let app = modules(&signing_key, data_folder, files.path(), settings, &metrics).await?;
     serve(cli, app, signing_key, data_dir, dev_mode, files).await
 }
 
@@ -170,7 +170,7 @@ async fn modules(
     temporary_files: &std::path::Path,
     front_door: front_door::Settings,
     metrics: &metrics::Parts,
-) -> Router {
+) -> anyhow::Result<Router> {
     // Phase 1 states
     let net_state = cave_net::new_state();
     let kubelet_state = cave_kubelet::new_state();
@@ -247,7 +247,8 @@ async fn modules(
 
     // Data & Storage
     let pg_state = Arc::new(cave_rdbms_operator::PgState::default());
-    let store_state = cave_store::StoreState::in_memory();
+    let store_state = cave_store::StoreState::in_memory_with_files_in(temporary_files)
+        .context("the store does not start")?;
     let streams_state = Arc::new(cave_streams::StreamsState::default());
 
     // Observability
@@ -272,6 +273,7 @@ async fn modules(
     // Assets
     let artifacts_state = cave_artifacts::ArtifactsState::in_folder(temporary_files.to_owned());
     let artifacts_state = Arc::new(artifacts_state);
+    artifacts_state.end_idle_uploads();
 
     // Governance
     let tracker_state = Arc::new(cave_tracker::TrackerState::default());
@@ -479,11 +481,12 @@ async fn modules(
         // error page is never cached either.
         .fallback(not_found);
     // Who may use what is in `front_door/table.rs`.
-    front_door::before(app, front_door, &metrics.http)
+    let app = front_door::before(app, front_door, &metrics.http)
         // Middleware
         .layer(axum::middleware::from_fn(api_no_cache_layer))
         .layer(TraceLayer::new_for_http())
-        .layer(CompressionLayer::new())
+        .layer(CompressionLayer::new());
+    Ok(app)
 }
 
 /// Listens, answers, and ends when somebody says so.
