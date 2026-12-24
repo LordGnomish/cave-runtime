@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import re
@@ -94,9 +95,10 @@ def pins_of(manifest):
             sha = manifest.get("parity", {}).get("source_sha")
         version = str(table.get("version", ""))
         pin = Pin(repo, version, sha if isinstance(sha, str) else None, table.get("tag"))
-        if (repo, version) not in found or pin.sha:
-            found[repo, version] = pin
-    return list(found.values())
+        found.setdefault((repo, version), {})[pin.sha] = pin
+    # One without a commit says nothing beside one that has it. Two commits are two
+    # pins, and one of them is wrong.
+    return [pin for same in found.values() for sha, pin in same.items() if sha or len(same) == 1]
 
 
 @dataclass(frozen=True)
@@ -265,8 +267,8 @@ class Sources:
 
 
 def get(url, api=False):
-    """An open answer. It is asked again before that is an error; a 404 is
-    an answer, None."""
+    """An open answer, or what the JSON of the API says. It is asked again before
+    that is an error, also when the JSON breaks off; a 404 is an answer, None."""
     request = urllib.request.Request(url, headers={"User-Agent": "upstream-check"})
     if api:
         request.add_header("Accept", "application/vnd.github+json")
@@ -274,12 +276,16 @@ def get(url, api=False):
             request.add_header("Authorization", f"Bearer {token}")
     for wait in WAITS:
         try:
-            return urllib.request.urlopen(request, timeout=60)
+            answer = urllib.request.urlopen(request, timeout=60)
+            if not api:
+                return answer
+            with answer:
+                return json.load(answer)
         except urllib.error.HTTPError as error:
             if error.code in (404, 422):
                 return None
             why = f"{error.code} from {url}"
-        except (urllib.error.URLError, OSError) as error:
+        except (http.client.HTTPException, OSError, ValueError) as error:
             why = f"{error} from {url}"
         if wait is None:
             raise NotAsked(why)
@@ -327,7 +333,7 @@ class Upstreams:
             return name, tags[name]
         if go := re.fullmatch(r"v0\.0\.0-\d{14}-([0-9a-f]{7,40})", pin.version):
             if answer := get(f"{API}/repos/{pin.repo}/commits/{go[1]}", api=True):
-                return None, json.load(answer)["sha"]
+                return None, answer["sha"]
         numbers = "".join(re.findall(r"\d+", pin.version))
         near = [tag for tag in tags if numbers and "".join(re.findall(r"\d+", tag)) == numbers]
         hint = f"; near are {', '.join(f'`{tag}`' for tag in near[:3])}" if near else ""
@@ -337,10 +343,9 @@ class Upstreams:
 def may_be_opened(repo, tag):
     """None when the licence at that version is a free one, or why not. Only the
     text of the licence is looked at for this."""
-    answer = get(f"{API}/repos/{repo}/license?ref={tag}", api=True)
-    if not answer:
+    said = get(f"{API}/repos/{repo}/license?ref={tag}", api=True)
+    if said is None:
         return "no licence is found"
-    said = json.load(answer)
     name = (said.get("license") or {}).get("spdx_id") or "none"
     if FREE.fullmatch(name):
         return None
@@ -367,7 +372,7 @@ def sources(repo, commit, wanted):
                     if PurePosixPath(path).suffix in READ and member.size < 5_000_000:
                         found.add(path, tar.extractfile(member).read().decode(errors="replace"), wanted)
             return found
-        except (tarfile.TarError, EOFError, OSError) as error:
+        except (tarfile.TarError, http.client.HTTPException, EOFError, OSError) as error:
             if wait is None:
                 raise NotAsked(f"the archive of {repo} does not come whole ({error})")
             time.sleep(wait)
