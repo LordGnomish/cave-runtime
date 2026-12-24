@@ -48,11 +48,11 @@ GIT = os.environ.get("UPSTREAM_GIT", "https://github.com")
 ARCHIVES = os.environ.get("UPSTREAM_ARCHIVES", "https://codeload.github.com")
 OWN = "lordgnomish/cave-runtime"
 # The seconds between two tries; after the last one there is no answer.
-WAITS = [*(float(n) for n in os.environ.get("UPSTREAM_WAITS", "2 10").split()), None]
+WAITS = [*(float(n) for n in os.environ.get("UPSTREAM_WAITS", "2 10 40").split()), None]
 
 # Free licences by their SPDX names. The sources of a project under another one,
 # such as BUSL, SSPL or that of a company, are not opened.
-FREE = re.compile(r"(Apache-2\.0|MIT|MIT-0|ISC|0BSD|BSD-[23]-Clause|MPL-2\.0|PostgreSQL|EPL-2\.0|(A|L)?GPL-[23]\.[01](-only|-or-later)?)")
+FREE = re.compile(r"(Apache-2\.0|MIT|MIT-0|ISC|0BSD|BSD-[23]-Clause|MPL-2\.0|PostgreSQL|(A|L)?GPL-[23]\.[01](-only|-or-later)?)")
 # GitHub says NOASSERTION when a text has more than one licence in it.
 FREE_TEXT = re.compile(
     r"Apache License|Permission is hereby granted, free of charge|Mozilla Public License"
@@ -128,14 +128,14 @@ class Test:
 
 
 SCRIPT = re.compile(r"\b(?:it|test)(?:\.\w+)*(?:\([^()\n]*\))?\s*\(\s*([\"'`])(.+?)\1")
-ANNOTATED = r"@(?:Test|ParameterizedTest|RepeatedTest)\b(?:\([^)]*\))?(?:\s*@\w+(?:\([^)]*\))?)*\s*"
+ANNOTATED = r"@(?:\w*Test|TestFactory|TestTemplate)\b(?:\([^)]*\))?(?:\s*@\w+(?:\([^)]*\))?)*\s*"
 JAVA = re.compile(ANNOTATED + r"(?:(?:public|protected|private|final|static|synchronized)\s+)*[\w<>\[\].?, ]+?\s+(\w+)\s*\(")
-JUNIT_3 = re.compile(r"^\s*public\s+(?:final\s+)?void\s+(test\w*)\s*\(", re.M)
+JUNIT_3 = re.compile(r"^[ \t]*public\s+(?:final\s+)?void\s+(test\w*)\s*\(", re.M)
 KOTLIN = re.compile(ANNOTATED + r"(?:\w+\s+)*?(?:fun|def)\s+(?:`([^`]+)`|(\w+))")
 RUST = re.compile(r"#\[(?:\w+::)*test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*|//[^\n]*\n\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)")
-TCL = re.compile(r"^\s*test\s+(?:\{([^\n]+?)\}|\"([^\"\n]+)\")", re.M)
-CPP = re.compile(r"^\s*(?:TEST|TEST_F|TEST_P|TYPED_TEST)\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)", re.M)
-CPP_CASE = re.compile(r"^\s*(?:TEST_CASE|SCENARIO)\s*\(\s*\"([^\"]+)\"", re.M)
+TCL = re.compile(r"^[ \t]*test\s+(?:\{([^\n]+?)\}|\"([^\"\n]+)\")", re.M)
+CPP = re.compile(r"^[ \t]*(?:TEST|TEST_F|TEST_P|TYPED_TEST)\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)", re.M)
+CPP_CASE = re.compile(r"^[ \t]*(?:TEST_CASE|SCENARIO)\s*\(\s*\"([^\"]+)\"", re.M)
 GO = re.compile(r"^func\s+(?:\(\s*\w*\s*\*?(\w+)[^)]*\)\s*)?((?:Test|Fuzz|Benchmark|Example)(?![a-z])\w*)\s*\(", re.M)
 
 
@@ -197,8 +197,9 @@ class Sources:
             self.tests[test.name].append((path, test.group))
             if test.group:
                 self.groups.add(test.group)
-        if found:
+        if re.search(r"test|spec", path, re.I):
             self.groups.add(PurePosixPath(path).name.split(".")[0])
+        if found:
             if wanted & {test.name for test in found}:
                 strings = re.findall(r"\"((?:[^\"\\\n]|\\.)*)\"|`([^`]*)`", text)
                 self.texts[path] = {as_case(a or b) for a, b in strings}
@@ -211,6 +212,8 @@ class Sources:
         path = path.removeprefix(f"{ours}:")
         if not name:
             return "no name"
+        if not self.tests:
+            return f"no test is found in the sources of {self.repo}"
         if self.tests.get(name) and not path:
             return None
         if "::" in name:
@@ -225,6 +228,10 @@ class Sources:
                 return None
             if name in self.groups:
                 return None
+
+            # `Class.method`, as Java has it.
+            if name not in self.tests and (found := re.fullmatch(r"([A-Z]\w*)\.(\w+)", name)):
+                group, name = found.groups()
 
         # `a/b` is the case b of the test a, or the test b of the class a.
         places, case = self.tests.get(name, []), None
@@ -254,7 +261,7 @@ class Sources:
 
 
 def get(url, api=False):
-    """An open answer. It is asked three times before that is an error; a 404 is
+    """An open answer. It is asked again before that is an error; a 404 is
     an answer, None."""
     request = urllib.request.Request(url, headers={"User-Agent": "upstream-check"})
     if api:
@@ -409,7 +416,10 @@ def check_tests(manifests, upstreams):
                 return f"not opened: {found}"
             if why := may_be_opened(pin.repo, found[0] or found[1]):
                 return f"not opened: {pin.repo}, {why}"
-            return sources(pin.repo, found[1], wanted[key])
+            got = sources(pin.repo, found[1], wanted[key])
+            count = sum(map(len, got.tests.values()))
+            print(f"{pin.repo} {pin.version}: {len(got.files)} files, {count} tests", file=sys.stderr)
+            return got
         except NotAsked as error:
             return error
 
@@ -469,16 +479,16 @@ def main():
         options.json.write_text(json.dumps(said, indent=1) + "\n")
     wrong = [r for r in rows if r.wrong]
     new = [r for r in wrong if not r.old and not r.unknown]
-    unknown = [r for r in wrong if r.unknown and not r.old]
+    unknown = [r for r in wrong if r.unknown]
     noun = {"pins": "pins", "tests": "names of tests"}[options.what]
     print(f"**{len(wrong)} of {len(rows)} {noun} are not right; {len(new)} count, {len(unknown)} could not be asked**\n")
     if wrong:
         print("| Crate | Upstream | Said | Found | |\n|---|---|---|---|---|")
         cell = lambda text: text.replace("|", "\\|").replace("\n", " ")
         for r in sorted(wrong, key=lambda r: (r.old, r.crate)):
-            note = "said before" if r.old else "**not asked**" if r.unknown else "**wrong**"
+            note = "not asked" if r.old and r.unknown else "said before" if r.old else "**not asked**" if r.unknown else "**wrong**"
             print(f"| {r.crate} | {cell(r.where)} | {cell(r.name) or '(empty)'} | {cell(r.wrong)} | {note} |")
-    return 1 if new else 2 if unknown else 0
+    return 1 if new else 2 if any(not r.old for r in unknown) else 0
 
 
 if __name__ == "__main__":
