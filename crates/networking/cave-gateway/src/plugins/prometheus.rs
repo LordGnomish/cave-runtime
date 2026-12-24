@@ -35,7 +35,7 @@ impl GatewayMetrics {
 
         let http_requests_total = Family::<RequestLabels, Counter>::default();
         registry.register(
-            "kong_http_requests_total",
+            "kong_http_requests",
             "Total HTTP requests",
             http_requests_total.clone(),
         );

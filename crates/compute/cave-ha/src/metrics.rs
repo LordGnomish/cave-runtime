@@ -92,7 +92,7 @@ impl Metrics {
             m.leader_id.clone(),
         );
         registry.register(
-            "raft_proposals_total",
+            "raft_proposals",
             "Total proposals received",
             m.proposals_total.clone(),
         );

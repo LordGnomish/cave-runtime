@@ -78,6 +78,7 @@ Accepted by the autopilot; see [ADR lifecycle](#adr-lifecycle).
 | ADR | Title |
 | --- | --- |
 | [ADR-RUNTIME-AUTH-INTERFACE-001](ADR-RUNTIME-AUTH-INTERFACE-001.md) | What the rest of the program uses of cave-auth |
+| [ADR-RUNTIME-METRICS-001](ADR-RUNTIME-METRICS-001.md) | One address for the numbers of the program |
 
 ## ADR numbering policy
 

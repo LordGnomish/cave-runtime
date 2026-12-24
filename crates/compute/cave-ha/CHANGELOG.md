@@ -7,6 +7,7 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `raft_proposals_total` has its name: it was exported with `_total` twice.
 - Follows etcd 3.7.5 and its raft 3.7.0. `README.md` says what of it is missing.
 - `RaftHandle::read_index` answers in a cluster of any size, once a majority has
   confirmed the leader after the request; one that was asked before the leader

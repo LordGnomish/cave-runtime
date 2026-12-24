@@ -37,7 +37,7 @@ impl AttributionMetrics {
     pub fn new(registry: &mut Registry) -> Self {
         let commits_total = Family::<AttributionLabels, Counter>::default();
         registry.register(
-            "cave_portal_attribution_commits_total",
+            "cave_portal_attribution_commits",
             "Number of commits attributed to each author category",
             commits_total.clone(),
         );

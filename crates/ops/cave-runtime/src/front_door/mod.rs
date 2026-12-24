@@ -11,6 +11,8 @@
 //! A request to the store (`/s3`) can be signed for the store instead of having
 //! a token; the store then looks at the signature.
 //!
+//! Everything is counted, also what is refused ([`crate::metrics::http`]).
+//!
 //! What a handler gets has the `JwtClaims` of whoever asks in its
 //! extensions, if there is anybody.
 
@@ -23,6 +25,7 @@ mod routes;
 #[cfg(test)]
 mod tests;
 
+use crate::metrics::http::{self, Requests};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{MatchedPath, Request, State};
@@ -71,18 +74,28 @@ impl Settings {
             webhook_secret,
         })
     }
+
+    #[cfg(test)]
+    pub fn for_tests(key: SigningKey) -> Self {
+        Self::new(key, "", String::new()).unwrap()
+    }
 }
 
 /// Puts the front door before `modules`.
-pub fn before(modules: Router, settings: Settings) -> Router {
+pub fn before(modules: Router, settings: Settings, requests: &Requests) -> Router {
     let settings = Arc::new(settings);
     let cors = settings.origins.cors();
     modules
         .merge(registry::router(settings.clone()))
+        .layer(middleware::from_fn(http::reached))
         .layer(middleware::from_fn_with_state(settings.clone(), who))
         .layer(cors)
         .layer(middleware::from_fn_with_state(settings, origin::look))
         .layer(middleware::map_response(origin::headers))
+        .layer(middleware::from_fn_with_state(
+            requests.clone(),
+            http::measure,
+        ))
 }
 
 /// Lets a request through if whoever sends it may use the route.

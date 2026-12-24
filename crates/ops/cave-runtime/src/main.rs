@@ -38,6 +38,7 @@ mod cluster_tests;
 mod cluster_tls;
 mod etcd_files;
 mod front_door;
+mod metrics;
 mod portal;
 mod raft_apply;
 mod raft_command;
@@ -145,7 +146,8 @@ async fn main() -> anyhow::Result<()> {
     // Before the modules, because they need room there too.
     let files = temporary_files(&std::env::temp_dir())?;
     let data_folder = cli.data_dir.as_deref();
-    let app = modules(&signing_key, data_folder, files.path(), settings).await;
+    let metrics = metrics::Parts::new();
+    let app = modules(&signing_key, data_folder, files.path(), settings, &metrics).await;
     serve(cli, app, signing_key, data_dir, dev_mode, files).await
 }
 
@@ -167,6 +169,7 @@ async fn modules(
     data_dir: Option<&std::path::Path>,
     temporary_files: &std::path::Path,
     front_door: front_door::Settings,
+    metrics: &metrics::Parts,
 ) -> Router {
     // Phase 1 states
     let net_state = cave_net::new_state();
@@ -469,13 +472,14 @@ async fn modules(
         ))
         // Portal-facing handlers: persona auth, upstream tracker, ADR browser, attribution
         .merge(portal::router())
+        .merge(metrics.page.router())
         // Custom 404 for unmatched routes — styled HTML page for browser
         // navigation (e.g. a stale `/portal/<gone>` bookmark), JSON for
         // `/api/*` clients. Wrapped by `api_no_cache_layer` below so the
         // error page is never cached either.
         .fallback(not_found);
     // Who may use what is in `front_door/table.rs`.
-    front_door::before(app, front_door)
+    front_door::before(app, front_door, &metrics.http)
         // Middleware
         .layer(axum::middleware::from_fn(api_no_cache_layer))
         .layer(TraceLayer::new_for_http())

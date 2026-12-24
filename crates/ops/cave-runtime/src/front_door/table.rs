@@ -179,6 +179,8 @@ pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
     ("GET", "/api/etcd/parity", Reader),
     ("GET", "/api/etcd/status", Reader),
     ("GET", "/api/cri/parity", Reader),
+    // What everybody together does here is not for everybody.
+    ("GET", crate::metrics::PATH, PlatformAdmin),
     // ── Reads the files of the computer ──
     ("POST", "/api/container-scan/fs", PlatformAdmin),
     ("POST", "/api/container-scan/iac", PlatformAdmin),

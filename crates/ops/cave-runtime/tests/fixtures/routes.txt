@@ -1984,6 +1984,7 @@ GET /loki/api/v1/query_range | reads | TenantReader
 GET /loki/api/v1/series | reads | TenantReader
 GET /loki/api/v1/tail | reads | TenantReader
 POST /mcp | runs | PlatformAdmin
+GET /metrics | reads | PlatformAdmin
 POST /oc/v1/traces | writes | TenantWriter
 GET /openapi/v3 | reads | Reader
 GET /openapi/v3/api/v1 | reads | Reader

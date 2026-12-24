@@ -137,7 +137,7 @@ impl CrossplaneMetrics {
             functions.clone(),
         );
         registry.register(
-            "cave_crossplane_reconcile_failures_total",
+            "cave_crossplane_reconcile_failures",
             "Reconcile failures",
             reconcile_failures.clone(),
         );
