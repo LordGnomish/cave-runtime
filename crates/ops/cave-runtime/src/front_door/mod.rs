@@ -158,7 +158,9 @@ async fn who(State(settings): State<Arc<Settings>>, mut request: Request, next: 
     line.by = browser
         .as_ref()
         .map(|browser| browser.who.claims.sub.clone());
-    let mut response = match checked(&settings, route.as_ref(), browser.as_ref(), request).await {
+    let shown = is_a_page && is_for_a_person(&request);
+    let checked = checked(&settings, route.as_ref(), browser.as_ref(), request, shown).await;
+    let mut response = match checked {
         Ok(request) => {
             let token = browser.as_ref().map(|browser| browser.token.clone());
             let_in(
@@ -270,12 +272,14 @@ impl Browser {
     }
 }
 
-/// Lets a change of a browser through that has the token of the page.
+/// Lets a change of a browser through that has the token of the page. `shown`
+/// says that somebody sees the answer.
 async fn checked(
     settings: &Settings,
     route: Option<&MatchedPath>,
     browser: Option<&Browser>,
     request: Request,
+    shown: bool,
 ) -> Result<Request, Response> {
     let Some(browser) = browser else {
         return Ok(request);
@@ -291,7 +295,11 @@ async fn checked(
     if only_reads || !uses_it {
         return Ok(request);
     }
-    session::from_own_page(&settings.sign_in.cookies, &browser.key, request).await
+    let shown = shown.then(|| session::Shown {
+        by: browser.who.claims.sub.clone(),
+        page: page_of_form(&request),
+    });
+    session::from_own_page(&settings.sign_in.cookies, &browser.key, request, shown).await
 }
 
 async fn let_in(

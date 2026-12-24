@@ -234,7 +234,7 @@ pub fn found(to: &str) -> Response {
 
 /// Whether `page` is one of this server that somebody can go to. A browser
 /// takes `/\` and `//` for the beginning of another host.
-fn is_a_page_here(page: &str) -> bool {
+pub fn is_a_page_here(page: &str) -> bool {
     let is_plain = |b: u8| b.is_ascii_graphic() && b != b'\\';
     let is_part_of = |path: &str| page.starts_with(path);
     page.starts_with('/')

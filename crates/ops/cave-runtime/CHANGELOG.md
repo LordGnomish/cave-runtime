@@ -63,6 +63,8 @@ the runtime hits `v1.0`.
 - A webhook without a secret is refused at once. At most 64 webhooks are read at
   the same time, with 100 MiB together, and at most 8 with 50 MiB for one
   address; each has ten seconds. For more the answer is 503 with `Retry-After`.
+- A form of a page that is older than the session, after a sign-in in another
+  tab, is there once more to be sent. One with a password leads back to its page.
 - A page of the portal has its window to itself
   (`Cross-Origin-Opener-Policy: same-origin`).
 - The token endpoint of the realm leaves `scope` out when none was asked for.

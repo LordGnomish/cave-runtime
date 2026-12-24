@@ -32,7 +32,12 @@ const SESSIONS: &str = "/account/sessions";
 pub fn router() -> Router<Arc<SignIn>> {
     Router::new()
         .route(PEOPLE, get(show_people).post(add))
-        .route("/admin/people/{name}/{what}", post(change))
+        // What is wrong with a change is on a page of this address: whoever comes
+        // back to it, with a reload or after a sign-in, gets the list.
+        .route(
+            "/admin/people/{name}/{what}",
+            post(change).get(async || Redirect::to(PEOPLE)),
+        )
         .route(CHANGE_IT, get(show_password).post(change_password))
         .route(SESSIONS, get(show_sessions))
         .route("/account/sessions/{id}/revoke", post(end))

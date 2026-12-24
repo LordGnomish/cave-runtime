@@ -140,6 +140,7 @@ GET /admin/oncall | reads | TenantAdmin
 GET /admin/pam | reads | TenantAdmin
 GET /admin/people | reads | PlatformAdmin
 POST /admin/people | writes | PlatformAdmin
+GET /admin/people/{name}/{what} | reads | PlatformAdmin
 POST /admin/people/{name}/{what} | writes | PlatformAdmin
 GET /admin/pg | reads | TenantAdmin
 GET /admin/pipelines | reads | TenantAdmin
