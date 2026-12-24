@@ -118,11 +118,11 @@ class Upstream:
 
     def versions(self, pin):
         found = {tag: v for tag in [*self.days, *self.commits] if (v := version(tag, pin, self.repo))}
-        # When the old form goes on beside the one with a name in front, that is
+        # When the newest one has the old form, those with a name in front are
         # something else, such as a chart.
-        old = [self.days[tag] for tag, (_, same) in found.items() if same and tag in self.days]
-        new = [self.days[tag] for tag, (_, same) in found.items() if not same and tag in self.days]
-        beside = old and new and max(old) > min(new)
+        newest = lambda form: max((n, tag) for tag, (n, same) in found.items() if same is form)[1]
+        forms = {same for _, same in found.values()}
+        beside = len(forms) == 2 and self.day(newest(True)) > self.day(newest(False))
         return sorted((numbers, tag) for tag, (numbers, same) in found.items() if same or not beside)
 
     def day(self, tag):
@@ -146,15 +146,15 @@ class Row:
         if upstream.why:
             return f"not asked: {upstream.why}"
         ours = split(self.pin)
-        if not ours:
-            found = next(reversed(upstream.versions("0")), None)
-            self.newest = found[1] if found else ""
-            return "no version is pinned"
-        versions = upstream.versions(self.pin)
-        if not versions:
-            return "not compared: no release or tag has the form of the pin"
-        numbers, self.newest = versions[-1]
         try:
+            if not ours:
+                found = next(reversed(upstream.versions("0")), None)
+                self.newest = found[1] if found else ""
+                return "no version is pinned"
+            versions = upstream.versions(self.pin)
+            if not versions:
+                return "not compared: no release or tag has the form of the pin"
+            numbers, self.newest = versions[-1]
             self.day = upstream.day(self.newest)
             if numbers < ours[1] and ours[1][: len(numbers)] != numbers:
                 return "ours is newer than every release"
