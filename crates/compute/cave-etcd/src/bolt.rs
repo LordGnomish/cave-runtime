@@ -6,12 +6,13 @@
 //! `etcdctl snapshot save` keeps what the server sends, and `etcdutl snapshot
 //! restore` makes a member of etcd out of it. The format of the file is that of
 //! bbolt v1.4 (`internal/common/{meta,page,bucket}.go`, MIT), version 2, and
-//! what is in it is in `server/storage/schema` of etcd v3.6.10 (Apache-2.0).
+//! what is in it is in `server/storage/schema` of etcd (Apache-2.0).
 //! The file is written in one go and never changed, so there are no free pages.
 
 use crate::kv;
 use crate::pb::authpb;
 use crate::store::KvStore;
+use crate::version;
 use prost::Message;
 use std::collections::BTreeMap;
 
@@ -217,8 +218,8 @@ pub(crate) fn buckets(store: &KvStore) -> BTreeMap<&'static str, Bucket> {
     let header = store.header();
     put("meta", b"consistent_index", revision.to_be_bytes().into());
     put("meta", b"term", header.raft_term.to_be_bytes().into());
-    put("meta", b"storageVersion", b"3.6.0".into());
-    put("cluster", b"clusterVersion", b"3.6.0".into());
+    put("meta", b"storageVersion", version::storage().into());
+    put("cluster", b"clusterVersion", version::storage().into());
     if compacted > 0 {
         let compacted = kv::revision_key((compacted, 0), false);
         put("meta", b"scheduledCompactRev", compacted.clone());
@@ -388,6 +389,9 @@ mod tests {
         let meta = |name: &str| found["meta"][name.as_bytes()].clone();
         assert_eq!(meta("finishedCompactRev"), keys[1]);
         assert_eq!(meta("consistent_index"), 5_u64.to_be_bytes());
+        let version = store.version().etcdcluster.into_bytes();
+        assert_eq!(meta("storageVersion"), version);
+        assert_eq!(found["cluster"][&b"clusterVersion"[..]], version);
         assert_eq!(found["auth"][&b"authEnabled"[..]], [0]);
         assert_eq!(found["members"].len(), 1);
     }

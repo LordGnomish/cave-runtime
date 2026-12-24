@@ -3,7 +3,7 @@
 //! Lock-manager — deeper-cut distributed-lock primitives layered on
 //! [`crate::concurrency::DistMutex`] / [`crate::concurrency::DistElection`].
 //!
-//! Adds the bits the v3.6 clientv3/recipes package ships beyond the bare
+//! Adds the bits the clientv3/recipes package ships beyond the bare
 //! Mutex/Election:
 //!
 //!   * **header capture** — every successful lock returns the
@@ -17,11 +17,11 @@
 //!   * **observer channels** — `LeaderObserver` sees a sequence of
 //!     `(epoch, lease, value)` snapshots.
 //!
-//! Mirrors etcd v3.6.10
+//! Mirrors etcd
 //!   `client/v3/concurrency/mutex.go#Header`,
 //!   `client/v3/concurrency/election.go#Observe`,
 //!   `client/v3/concurrency/election.go#Resign` (epoch transition),
-//!   `client/v3/recipes/double_barrier.go` (deadline / N-way semantics).
+//!   `client/v3/experimental/recipes/double_barrier.go` (deadline / N-way semantics).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -29,6 +29,7 @@ kube = { workspace = true }
 k8s-openapi = { workspace = true }
 futures = { workspace = true }
 tracing = { workspace = true }
+http = "1"
 rand = { workspace = true }
 # The time zones of CronJobs, also on a machine that has no zoneinfo. The
 # crate itself is there already as a dependency of k8s-openapi.
@@ -38,6 +39,8 @@ jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 proptest = "1"
 # The server in tests/common of cave-scheduler, which the tests here share.
 axum = { workspace = true }
+# The apiserver of this workspace, which `tests/on_cave_apiserver.rs` runs.
+cave-apiserver = { path = "../cave-apiserver" }
 uuid = { workspace = true }
 # A process that has two TLS providers wants one named before its first client.
 rustls = { version = "0.23", default-features = false, features = ["ring"] }

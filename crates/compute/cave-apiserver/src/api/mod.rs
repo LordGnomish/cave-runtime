@@ -12,6 +12,7 @@ mod base64;
 pub mod decode;
 pub mod defaults;
 pub mod discovery;
+pub mod events;
 pub mod field_set;
 pub mod json;
 pub mod kinds;
