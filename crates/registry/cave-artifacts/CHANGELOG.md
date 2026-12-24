@@ -7,6 +7,12 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- One writer has up to 1000 uploads and 50 GiB under way in the registry; for
+  more the answer is 429 with `TOOMANYREQUESTS`. A server that has asked who it
+  is says so with `harbor::Writer`.
+- An upload that had no new part for an hour ends, with its file, and so does a
+  request whose body has stood still for five minutes.
+  `ArtifactsState::end_idle_uploads` looks after it.
 - `integrations::auth::HarborAuthBridge::may_for_context` keeps to what is on
   a limited personal token, also where the bindings of its owner decide.
 - The registry writes a layer to a file while it comes in, and sends it from
