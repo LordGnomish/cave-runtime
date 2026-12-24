@@ -288,8 +288,8 @@ fn token(key: &SigningKey, role: &str, tenant: Option<&str>) -> String {
 /// The cookie of a browser that is signed in with `token`.
 fn cookie_of(key: &SigningKey, token: &str) -> String {
     let now = Utc::now().timestamp();
-    let sealed = Cookies::new(key).seal("cave_session", token, now);
-    format!("cave_session={sealed}")
+    let sealed = Cookies::new(key).seal("__Host-cave_session", token, now);
+    format!("__Host-cave_session={sealed}")
 }
 
 /// Says what it got.
@@ -400,7 +400,7 @@ async fn a_token_comes_in_a_header_a_password_or_a_cookie() {
         assert_eq!(json_of(answer).await["who"], "somebody", "{name}");
     }
     // A cookie with a token that is not encrypted is none.
-    let bare = format!("cave_session={token}");
+    let bare = format!("__Host-cave_session={token}");
     let answer = send(&app, "GET", "/api/tracker/issues", &[("cookie", &bare)]).await;
     assert_eq!(answer.status(), 401);
     let wrong = [("authorization", "Bearer something")];

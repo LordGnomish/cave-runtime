@@ -295,6 +295,22 @@ mod tests {
         assert!(html.contains("/admin/keda"));
     }
 
+    /// A browser reads what is in a script element as it stands: HTML's way of
+    /// writing a quotation mark means nothing there.
+    #[test]
+    fn the_script_can_read_the_commands() {
+        let label = r#"</script><b>"Ä" & more"#;
+        let html = command_palette_modal(&[CommandItem::nav(label, "/a?b=1&c=2")]);
+        let (_, data) = html.split_once(r#"id="cave-cmdk-data""#).unwrap();
+        let (_, data) = data.split_once('>').unwrap();
+        let (data, _) = data.split_once("</script>").unwrap();
+        let data: serde_json::Value = serde_json::from_str(data).expect("JSON");
+        assert_eq!(data[0]["label"], label);
+        assert_eq!(data[0]["href"], "/a?b=1&c=2");
+        // What it sends has the token of the page.
+        assert!(html.contains("csrf_token") && html.contains("__Host-cave_csrf"));
+    }
+
     #[test]
     fn modal_keyboard_shortcut_targets_metaKey_or_ctrlKey() {
         let html = command_palette_modal(&[]);
