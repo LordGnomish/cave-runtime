@@ -16,7 +16,7 @@ Cloud quota endişesi olmadan, yerel LLM ile `cave-runtime` parity gap'lerini ka
 
 - macOS M2 Max 64 GB RAM (Linux 6.1+ desteklenir)
 - [Ollama](https://ollama.com) >= 0.3.0
-- Rust 1.85+
+- Rust 1.95+
 
 ```bash
 # Ollama kurulum (macOS)

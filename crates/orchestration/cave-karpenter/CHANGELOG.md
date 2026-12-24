@@ -9,6 +9,7 @@ the runtime hits `v1.0`.
 
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
+- A pool has to satisfy every requirement it has on a key, not only the first.
 
 ## [0.1.0] — 2026-05-22
 

@@ -375,7 +375,7 @@ fn persona_from_roles_picks_first_known_match() {
     );
     assert_eq!(
         Persona::from_roles(&["tenant_admin", "platform_admin"]),
-        Persona::TenantAdmin
+        Persona::PlatformAdmin
     );
     let empty: &[&str] = &[];
     assert_eq!(Persona::from_roles(empty), Persona::Anonymous);

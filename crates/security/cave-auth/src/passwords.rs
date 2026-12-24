@@ -40,6 +40,13 @@ pub const LONGEST: usize = 1024;
 /// come again, and does not wait longer than a connection lasts.
 pub const WAITING: usize = 16;
 
+/// How many checks run at once: one for every second processor. The server has
+/// other work, too.
+pub fn at_once() -> usize {
+    let processors = std::thread::available_parallelism().map_or(1, usize::from);
+    (processors / 2).max(1)
+}
+
 /// What one check costs, for this server and for whoever tries passwords.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cost {
@@ -109,8 +116,7 @@ pub enum PasswordError {
 pub struct Passwords {
     records: Arc<dyn PasswordRecords>,
     cost: Cost,
-    /// One place for each processor. More at once would take memory and be no
-    /// faster.
+    /// See [`at_once`].
     places: Arc<Semaphore>,
     /// The ones that run, and those that wait.
     room: Arc<Semaphore>,
@@ -126,7 +132,7 @@ impl Default for Passwords {
 
 impl Passwords {
     pub fn new(records: Arc<dyn PasswordRecords>, cost: Cost) -> Result<Self, PasswordError> {
-        let places = std::thread::available_parallelism().map_or(1, usize::from);
+        let places = at_once();
         let passwords = Self {
             records,
             cost,
@@ -136,6 +142,14 @@ impl Passwords {
         };
         passwords.function()?;
         Ok(passwords)
+    }
+
+    /// The same for other records. Both together have the places of one.
+    pub fn with_records(&self, records: Arc<dyn PasswordRecords>) -> Self {
+        Self {
+            records,
+            ..self.clone()
+        }
     }
 
     /// Records that end with the process.
@@ -289,8 +303,9 @@ impl Passwords {
     }
 }
 
-/// `password` in the one form that is hashed.
-fn one_form(password: &str) -> Zeroizing<String> {
+/// `password` in the one form that is hashed. Whoever counts its characters, or
+/// compares it with another one, does it in this form.
+pub(crate) fn one_form(password: &str) -> Zeroizing<String> {
     // The blanks of Unicode, category Zs.
     let blank = |c: char| match c {
         '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => {
@@ -346,6 +361,16 @@ mod tests {
     use super::*;
     use crate::keycloak::user::UserStore;
     use crate::log_lines::Lines;
+
+    /// The server has other work than passwords.
+    #[test]
+    fn half_of_the_processors_is_for_passwords() {
+        let all = std::thread::available_parallelism().map_or(1, usize::from);
+        let one = Passwords::in_memory();
+        assert_eq!(one.places.available_permits(), (all / 2).max(1));
+        let other = one.with_records(Arc::new(InMemory::default()));
+        assert!(Arc::ptr_eq(&one.places, &other.places));
+    }
 
     struct Unreadable;
 

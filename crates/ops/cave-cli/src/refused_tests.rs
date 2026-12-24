@@ -17,7 +17,7 @@ const LOCAL: &[&str] = &["bench", "falco", "local-llm", "parity init"];
 /// A value the verb takes for an argument it cannot do without.
 fn value_for(arg: &Arg) -> String {
     match arg.get_id().as_str() {
-        "file" => concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").into(),
+        "file" | "password_file" => concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").into(),
         "filename" => concat!(env!("CARGO_MANIFEST_DIR"), "/tests/manifests/one.yaml").into(),
         "json" => "{}".into(),
         "resource" => "pods".into(),
@@ -42,11 +42,12 @@ fn command_lines(command: &Command, path: &[String], lines: &mut Vec<Vec<String>
     }
     let mut line = path.to_vec();
     for arg in command.get_arguments() {
-        // `--content` is one of two, and the verb wants either. So is what
-        // `delete` calls the object: its name, or a file.
+        // `--content` is one of two, and the verb wants either. So is a password
+        // from a file, which can be typed instead, and what `delete` calls the
+        // object: its name, or a file.
         let id = arg.get_id().as_str();
-        let one_of_two =
-            id == "content" || matches!(id, "resource" | "name") && takes_a_manifest(command);
+        let one_of_two = matches!(id, "content" | "password_file")
+            || matches!(id, "resource" | "name") && takes_a_manifest(command);
         if !arg.is_required_set() && !one_of_two {
             continue;
         }

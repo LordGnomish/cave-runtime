@@ -64,6 +64,7 @@ pub fn page_shell(title: &str, body: &str) -> String {
         extra_commands: Vec::new(),
         cluster_info: "cave-runtime",
         hide_sidebar: false,
+        who: None,
         body,
     })
 }
@@ -107,7 +108,30 @@ pub fn page_shell_full(
         extra_commands: Vec::new(),
         cluster_info: "cave-runtime",
         hide_sidebar: false,
+        who: None,
         body,
+    })
+}
+
+/// The same for a page about whoever is signed in: with their name in the top
+/// bar, and with the sidebar only for those who may use what is in it.
+pub fn page_shell_of(
+    ctx: &crate::admin::permission::RequestCtx,
+    current_path: &str,
+    title: &str,
+    body: &str,
+) -> String {
+    use crate::admin::layout::shell::{ShellOptions, shell_v2};
+    use crate::admin::permission::Persona;
+    shell_v2(ShellOptions {
+        title,
+        persona: ctx.persona,
+        tenant_id: ctx.tenant.as_str(),
+        current_path,
+        hide_sidebar: ctx.persona == Persona::Anonymous,
+        who: Some(&ctx.principal),
+        body,
+        ..ShellOptions::default()
     })
 }
 

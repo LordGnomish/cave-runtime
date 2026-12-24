@@ -11,23 +11,25 @@
 //! and has no meaning when it is empty is left out, and one that is always
 //! written is there.
 
-use super::json::{join, Fields};
+use super::json::Fields;
+use super::names::{self, joined, shortened, Step};
 use super::quantity::Quantity;
 use super::schema::{Node, Type};
 use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 
 /// Checks `value` and returns it with the fields the type has. The names of
-/// the others are added to `unknown`.
+/// the others are added to `unknown`, or of some of them if there are many.
 ///
 /// The error is the one of the Go decoder.
 pub fn decode(value: Value, node: &Node, unknown: &mut Vec<String>) -> Result<Value, String> {
     let mut walk = Walk {
         unknown,
+        steps: Vec::new(),
         field: Vec::new(),
         inside: node.go_type(),
     };
-    walk.value(value, node, "")
+    walk.value(value, node)
 }
 
 /// Reads what is a number or a boolean in YAML 1.1, which manifests are
@@ -92,6 +94,8 @@ fn has_more_levels(value: &Value, most: usize) -> bool {
 
 struct Walk<'a> {
     unknown: &'a mut Vec<String>,
+    /// The steps to the value.
+    steps: Vec<Step>,
     /// The names of the fields around the value, for errors.
     field: Vec<String>,
     /// The Go type of the object the value is in.
@@ -124,19 +128,21 @@ impl Walk<'_> {
         )
     }
 
-    fn value(&mut self, value: Value, node: &Node, path: &str) -> Result<Value, String> {
+    fn value(&mut self, value: Value, node: &Node) -> Result<Value, String> {
         if value.is_null() {
             return Ok(value);
         }
         match (node.kind, value) {
-            (Type::Object, Value::Object(fields)) => self.object(fields, node, path),
+            (Type::Object, Value::Object(fields)) => self.object(fields, node),
             (Type::Map, Value::Object(entries)) => {
                 let Some(elem) = &node.elem else {
                     return Ok(Value::Object(entries));
                 };
                 let mut out = Map::new();
                 for (key, value) in entries {
-                    let value = self.value(value, elem, &join(path, &key))?;
+                    self.steps.push(Step::Field(key.clone()));
+                    let value = self.value(value, elem)?;
+                    self.steps.pop();
                     // Go reads a null as the zero value of the element.
                     let value = if value.is_null() { zero(elem) } else { value };
                     out.insert(key, value);
@@ -149,14 +155,17 @@ impl Walk<'_> {
                 };
                 let mut out = Vec::with_capacity(items.len());
                 for (index, value) in items.into_iter().enumerate() {
-                    let value = self.value(value, elem, &format!("{path}[{index}]"))?;
+                    self.steps.push(Step::Index(index));
+                    let value = self.value(value, elem)?;
+                    self.steps.pop();
                     out.push(if value.is_null() { zero(elem) } else { value });
                 }
                 Ok(Value::Array(out))
             }
-            (Type::Any, value) if has_more_levels(&value, MOST_LEVELS) => {
-                Err(format!("{path}: a value has at most {MOST_LEVELS} levels"))
-            }
+            (Type::Any, value) if has_more_levels(&value, MOST_LEVELS) => Err(format!(
+                "{}: a value has at most {MOST_LEVELS} levels",
+                shortened(joined(&self.steps))
+            )),
             (Type::Any, value)
             | (Type::String, value @ Value::String(_))
             | (Type::Bool, value @ Value::Bool(_))
@@ -183,19 +192,21 @@ impl Walk<'_> {
         }
     }
 
-    fn object(&mut self, fields: Fields, node: &Node, path: &str) -> Result<Value, String> {
+    fn object(&mut self, fields: Fields, node: &Node) -> Result<Value, String> {
         let known = node.fields();
         let around = std::mem::replace(&mut self.inside, node.go_type());
         let mut out = Map::new();
         for (name, value) in fields {
-            let path = join(path, &name);
+            self.steps.push(Step::Field(name.clone()));
             let Some(node) = known.get(&name) else {
-                self.unknown.push(path);
+                names::add(self.unknown, || joined(&self.steps));
+                self.steps.pop();
                 continue;
             };
             self.field.push(name.clone());
-            let value = self.value(value, node, &path)?;
+            let value = self.value(value, node)?;
             self.field.pop();
+            self.steps.pop();
             out.insert(name, value);
         }
         self.inside = around;

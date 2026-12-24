@@ -7,6 +7,51 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The authorization endpoint has a real page, `sign_in.html`, without a script.
+  `OAuthEndpointsState::with_users` gives a realm other users than those of
+  `UserStore`; one of them can have to change the password first. A redirect
+  address at `127.0.0.1`, `[::1]` or `localhost` can have any port (RFC 8252,
+  section 7.3), as in Keycloak.
+- `oauth_endpoints::id_token` signs ID tokens with Ed25519, and has the key set
+  and the discovery document of a realm.
+- `cookies` encrypts what a browser keeps, and makes the token of a page.
+- `people::People::go_on` moves the end of a session that is in use.
+- `auth_routes::router` has `/api/auth/me` only. `/api/auth/token` is in
+  `auth_routes::for_developers`.
+- `jwt_middleware::token_of` reads the header `Authorization` and no cookie.
+- `passwords` uses half of the processors at most, and
+  `Passwords::with_records` shares them with other records. `Passwords::check`
+  takes the place of `is_right`, and `UserStore::sign_in` that of
+  `verify_password`: those two said that a password is wrong when too many
+  waited for the check.
+- What is kept in a file of the data folder waits ten seconds at most for others
+  who change it, and a start removes the drafts that an ended process has left.
+- `pace` makes later tries of a password wait longer, by the address and for
+  everybody together, up to some seconds, and locks nobody out.
+- `people` keeps the people who use the server in the data folder: name, address
+  for mail, roles, tenant, the record of the password, disabled or not. The
+  first start makes an administrator. `people::Gate` reads tokens and knows
+  which sessions go on; the end of a session holds after a restart. `nix`,
+  which was in the lock file, is a dependency of this crate now, for the lock
+  on that file.
+- `registry_token::issue` and `issue_refresh` take a `Somebody`, who is a person
+  with a session or a program, and `allows` asks whether that goes on.
+- `registry_token`: a token and a refresh token end with what somebody has
+  signed in with, also when they are renewed.
+- `webhook_signature::can_be_good` says by the headers alone that a request is
+  not good.
+- `token_exchange` follows Keycloak 26.8.4. A new token ends with the subject
+  token at the latest. An access token is exchanged by a client in its `aud`, or
+  by the one it was issued to; one that is bound to a key by that one alone,
+  with a proof, and the new token is bound to the same key. A proof with a token
+  that is bound to nothing binds the new one. A subject token is
+  an access token or an assertion, and has neither `act` nor `may_act`. An ID
+  token is for the client that asks, and a JWT cannot be asked for. A
+  `SubjectTokenVerifier` says all this in `VerifiedToken`, the caller names the
+  key in `ExchangeRequest::proven_key`, and `ExchangeError::answer` has the
+  status and the code of the answer.
+- `tests/keycloak` has scripts that write down what a real Keycloak answers, and
+  `tests/keycloak_answers.rs` compares it with this crate.
 - `access::is_tenant` says whether a tenant can have a name, and
   `registry_token::subject` whose token of the registry it is.
 - `access`: an empty `tenant_id`, one with blanks around it, and the reserved

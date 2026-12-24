@@ -166,7 +166,7 @@ Sovereign-by-default. *insanlığa hizmet* — service to humanity.
       PR checklist, Conventional Commits, DCO sign-off.
 - [ ] `CODE_OF_CONDUCT.md` — Contributor Covenant v2.1, TR+EN headings.
 - [ ] `SECURITY.md` — disclosure, supported versions, 3-day ACK / 30-day fix SLA.
-- [ ] `.github/workflows/ci.yml` — fmt + check (1.85 + stable) + clippy + test + parity_self_audit + doc.
+- [ ] `.github/workflows/ci.yml` — fmt + check (1.95 + stable) + clippy + test + parity_self_audit + doc.
 - [ ] `.github/workflows/parity-audit.yml` — daily regen + stale detection.
 - [ ] `.github/ISSUE_TEMPLATE/{bug_report,feature_request,parity_gap}.md` + `config.yml`.
 - [ ] `.github/PULL_REQUEST_TEMPLATE.md` — 8-gate checklist.

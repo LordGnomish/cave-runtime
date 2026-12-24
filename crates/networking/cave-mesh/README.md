@@ -37,7 +37,7 @@ Integration tests cover traffic policies, mTLS handshakes, xDS response correctn
 
 ## License
 
-Apache-2.0 (matches Istio).
+AGPL-3.0-or-later (matches workspace policy).
 
 ## See also
 

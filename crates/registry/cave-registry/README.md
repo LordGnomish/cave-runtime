@@ -38,10 +38,9 @@ Comprehensive unit tests cover all public API endpoints and edge cases in manife
 
 ## License
 
-Apache-2.0
+AGPL-3.0-or-later
 
 ## See also
 
 - [../cave-artifacts](../cave-artifacts)
-- [../cave-runtime](../cave-runtime)
-- [../cave-config](../cave-config)
+- [cave-runtime](../../ops/cave-runtime)

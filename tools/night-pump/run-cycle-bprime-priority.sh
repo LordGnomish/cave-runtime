@@ -625,7 +625,7 @@ REQUIRED SECTIONS (8 headers total: 1 # + 7 ##):
 ## Surface ported  (5-10 bullets describing major capabilities)
 ## Public API  (3-6 bullets pointing at top-level pub fn/structs)
 ## Tests  (1-2 sentences about test coverage)
-## License  (Apache-2.0)
+## License  (AGPL-3.0-or-later)
 ## See also  (2-3 adjacent crates with ../crate-X links)
 
 Begin output now.

@@ -41,7 +41,7 @@ the authoritative descriptions of what is in scope.
 
 ## License
 
-Apache-2.0 (matches workspace policy).
+AGPL-3.0-or-later (matches workspace policy).
 
 ## See also
 

@@ -83,7 +83,7 @@ a{color:#93c5fd;text-decoration:none}a:hover{text-decoration:underline}
 </div>
 
 <script>
-const api = (p, o={}) => fetch(p, {headers:{'content-type':'application/json'}, ...o}).then(r=>r.ok?r.json():Promise.reject(r.status));
+const api = (p, o={}) => fetch(p, {headers:{'content-type':'application/json','x-csrf-token':(document.cookie.match(/(?:^|; )cave_csrf=([^;]*)/)||[])[1]||''}, ...o}).then(r=>r.ok?r.json():Promise.reject(r.status));
 const el  = id => document.getElementById(id);
 const esc = s => (s??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -229,7 +229,7 @@ function showCreateProject(){
     <div class="row"><label>Key *</label><input id="np-key" style="width:120px" placeholder="CAVE" maxlength="10"></div>
     <div class="row"><label>Name *</label><input id="np-name" style="flex:1" placeholder="CAVE Platform"></div>
     <div class="row"><label>Type</label><select id="np-type"><option value="scrum">Scrum</option><option value="kanban">Kanban</option><option value="business">Business</option></select></div>
-    <div class="row"><label>Lead *</label><input id="np-lead" style="flex:1" placeholder="btartan"></div>
+    <div class="row"><label>Lead *</label><input id="np-lead" style="flex:1" placeholder="Name"></div>
     <div class="row"><label>Description</label><input id="np-desc" style="flex:1" placeholder="Optional"></div>
     <div style="text-align:right;margin-top:14px"><button class="primary" id="np-submit">Create Project</button></div>`;
   el('modal').classList.add('open');

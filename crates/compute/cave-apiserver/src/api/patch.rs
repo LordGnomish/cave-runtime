@@ -2,17 +2,69 @@
 // Copyright 2026 Cave Runtime contributors
 //! JSON patch (RFC 6902) and merge patch (RFC 7386).
 
+use super::names::size;
 use serde_json::Value;
 
 /// The most operations a JSON patch may have, as in Kubernetes
 /// (`endpoints/handlers/patch.go`, `maxJSONPatchOperations`).
 pub const MOST_OPERATIONS: usize = 10_000;
 
+/// The levels an object can have after a JSON patch, as many as a body.
+const MOST_LEVELS: usize = 128;
+
+/// The size of all values that a JSON patch copies and moves, as JSON
+/// (`JSONPatchMaxCopyBytes`).
+const MOST_COPIED: usize = 3 * 1024 * 1024;
+
+/// How many elements of lists make room for others while a JSON patch is
+/// applied.
+const MOST_MOVED: usize = 16 * 1024 * 1024;
+
+/// What is left of the limits of a JSON patch.
+struct Left {
+    copied: usize,
+    moved: usize,
+}
+
+impl Left {
+    fn copy(&mut self, value: &Value) -> Result<(), String> {
+        let left = self.copied.checked_sub(size(value));
+        self.copied = left.ok_or("the patch copies too much")?;
+        Ok(())
+    }
+
+    fn make_room(&mut self, elements: usize) -> Result<(), String> {
+        let left = self.moved.checked_sub(elements);
+        self.moved = left.ok_or("the patch has too much to do")?;
+        Ok(())
+    }
+}
+
+/// Refuses a value that would have too many levels at `path`.
+fn check_levels(path: &[String], value: &Value) -> Result<(), String> {
+    fn fits(value: &Value, most: usize) -> bool {
+        let below = |value: &Value| most > 0 && fits(value, most - 1);
+        match value {
+            Value::Array(items) => most > 0 && items.iter().all(below),
+            Value::Object(fields) => most > 0 && fields.values().all(below),
+            _ => true,
+        }
+    }
+    match MOST_LEVELS.checked_sub(path.len()) {
+        Some(most) if fits(value, most) => Ok(()),
+        _ => Err("the patch nests too deep".into()),
+    }
+}
+
 /// Applies a JSON patch. The error says what is wrong with an operation.
 pub fn json_patch(target: &mut Value, patch: &Value) -> Result<(), String> {
     let operations = patch
         .as_array()
         .ok_or("a JSON patch is a list of operations")?;
+    let mut left = Left {
+        copied: MOST_COPIED,
+        moved: MOST_MOVED,
+    };
     for operation in operations {
         let member = |name: &str| {
             operation
@@ -24,22 +76,29 @@ pub fn json_patch(target: &mut Value, patch: &Value) -> Result<(), String> {
         };
         let path = pointer("path")?;
         match member("op")?.as_str().unwrap_or_default() {
-            "add" => add(target, &path, member("value")?.clone())?,
+            "add" => add(target, &path, member("value")?.clone(), &mut left)?,
             "remove" => {
-                take(target, &path)?;
+                take(target, &path, &mut left)?;
             }
-            "replace" => *find(target, &path)? = member("value")?.clone(),
+            "replace" => {
+                let value = member("value")?;
+                check_levels(&path, value)?;
+                *find(target, &path)? = value.clone();
+            }
             "move" => {
                 let from = pointer("from")?;
                 if path.len() > from.len() && path.starts_with(&from) {
                     return Err("a value cannot be moved into itself".into());
                 }
-                let value = take(target, &from)?;
-                add(target, &path, value)?;
+                let value = take(target, &from, &mut left)?;
+                left.copy(&value)?;
+                add(target, &path, value, &mut left)?;
             }
             "copy" => {
-                let value = find(target, &pointer("from")?)?.clone();
-                add(target, &path, value)?;
+                let value = find(target, &pointer("from")?)?;
+                left.copy(value)?;
+                let value = value.clone();
+                add(target, &path, value, &mut left)?;
             }
             "test" => {
                 // What is not there is null for a test, as in the library
@@ -111,7 +170,8 @@ fn find<'a>(target: &'a mut Value, path: &[String]) -> Result<&'a mut Value, Str
     })
 }
 
-fn add(target: &mut Value, path: &[String], value: Value) -> Result<(), String> {
+fn add(target: &mut Value, path: &[String], value: Value, left: &mut Left) -> Result<(), String> {
+    check_levels(path, &value)?;
     let Some((last, path)) = path.split_last() else {
         *target = value;
         return Ok(());
@@ -123,6 +183,7 @@ fn add(target: &mut Value, path: &[String], value: Value) -> Result<(), String> 
         Value::Array(items) if last == "-" => items.push(value),
         Value::Array(items) => {
             let index = index(last, items.len() + 1)?;
+            left.make_room(items.len() - index)?;
             items.insert(index, value);
         }
         _ => return Err(missing(last)),
@@ -130,7 +191,7 @@ fn add(target: &mut Value, path: &[String], value: Value) -> Result<(), String> 
     Ok(())
 }
 
-fn take(target: &mut Value, path: &[String]) -> Result<Value, String> {
+fn take(target: &mut Value, path: &[String], left: &mut Left) -> Result<Value, String> {
     let Some((last, path)) = path.split_last() else {
         return Ok(target.take());
     };
@@ -138,6 +199,7 @@ fn take(target: &mut Value, path: &[String]) -> Result<Value, String> {
         Value::Object(fields) => fields.remove(last).ok_or_else(|| missing(last)),
         Value::Array(items) => {
             let index = index(last, items.len())?;
+            left.make_room(items.len() - index)?;
             Ok(items.remove(index))
         }
         _ => Err(missing(last)),

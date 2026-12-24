@@ -25,7 +25,7 @@ license = "AGPL-3.0-or-later"
 authors = ["Cave Runtime Contributors"]
 homepage = "https://github.com/LordGnomish/cave-runtime"
 repository = "https://github.com/LordGnomish/cave-runtime"
-rust-version = "1.85"
+rust-version = "1.95"
 
 [workspace.dependencies]
 # Async runtime

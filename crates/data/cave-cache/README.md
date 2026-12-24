@@ -38,10 +38,10 @@ Comprehensive test suites cover protocol parsing, data structure integrity, and 
 
 ## License
 
-Apache-2.0
+AGPL-3.0-or-later
 
 ## See also
 
-- [../cave-runtime](../cave-runtime)
-- [../cave-net](../cave-net)
+- [cave-runtime](../../ops/cave-runtime)
+- [cave-net](../../networking/cave-net)
 - [../cave-store](../cave-store)

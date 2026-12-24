@@ -35,7 +35,7 @@ The crate includes comprehensive unit tests covering all authentication flows an
 
 ## License
 
-Apache-2.0
+AGPL-3.0-or-later
 
 ## See also
 

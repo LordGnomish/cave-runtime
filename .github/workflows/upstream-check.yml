@@ -1,0 +1,77 @@
+name: Upstream check
+
+# What the manifests say of their upstreams, asked there: that a pinned commit is
+# the one of its version, and that a test that a crate is said to pass is one of
+# the upstream. See the header of scripts/upstream_check.py.
+#
+# A pull request is red for what it brings. What its base says already is listed,
+# and makes only the weekly run red.
+
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "crates/**/parity.manifest.toml"
+      - "scripts/upstream_check.py"
+      - ".github/workflows/upstream-check.yml"
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    # Named, it stops when a command before `| tee` fails.
+    shell: bash
+
+env:
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  pins:
+    name: Every pin is the commit of its version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Ask for every pin
+        run: |
+          since=()
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then since=(--since HEAD^1); fi
+          python3 scripts/upstream_check.py pins "${since[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  tests:
+    name: Every test that is named is one of the upstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Ask for the names of tests
+        # All of them when the script is another one, otherwise those of the
+        # manifests that the pull request changes.
+        run: |
+          since=()
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            since=(--since HEAD^1 --changed)
+            if ! git diff --quiet HEAD^1 -- scripts/upstream_check.py .github/workflows/upstream-check.yml; then
+              since=(--since HEAD^1)
+            fi
+          fi
+          python3 scripts/upstream_check.py tests "${since[@]}" --json names.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: names-of-tests
+          path: names.json
+          if-no-files-found: ignore
+          retention-days: 30

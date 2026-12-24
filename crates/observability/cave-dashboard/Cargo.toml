@@ -18,7 +18,11 @@ thiserror   = { workspace = true }
 reqwest     = { workspace = true }
 regex       = { workspace = true }
 
+# Who asks, as the server has read it from the token.
+cave-auth   = { path = "../../security/cave-auth" }
+
 [dev-dependencies]
-tokio = { workspace = true }
 cave-core = { path = "../../core/cave-core", features = ["http-testing"] }
 proptest = "1"
+tokio = { workspace = true, features = ["full"] }
+tower = { workspace = true, features = ["util"] }

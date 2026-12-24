@@ -76,9 +76,18 @@ address. Every request goes through the front door
   `CAVE_ALLOWED_ORIGINS`) and sets the headers for the browser.
 - `registry.rs` has the token challenge of the image registry.
 
-Everybody may use `GET /`, `/login`, `/health`, `/ready`, `/healthz`,
-`/readyz`, `/livez`, the parity figures and what the sign-in needs. The roles
-and what each may do are in `cave_auth::access`.
+Without a session or a token there are the rows of section 5 of
+`docs/adr/ADR-PORTAL-AUTH-001.md`: `/`, which leads to the sign-in, `/auth/login`,
+`/auth/callback`, `/auth/logout`, `/healthz`, `/readyz` and
+`/.well-known/openid-configuration`. The endpoints of the realm that the last one
+names, and `/service/token` of the image registry, look themselves at who asks.
+The roles and what each may do are in `cave_auth::access`.
+
+`src/sign_in/portal.rs` is the sign-in of the portal: OpenID Connect with an
+authorization code and PKCE, at the realm `cave-runtime` in the same program,
+whose users are the people in the data folder. `src/sign_in/session.rs` has the
+two cookies: the session, encrypted with ChaCha20-Poly1305 under a key that is
+another one every week, and the token that a page sends with every change.
 
 JWT tokens use HS256. Claims include `sub`, `email`, `roles`, `exp`, and for the
 roles in a tenant `tenant_id`. One key
@@ -104,7 +113,8 @@ Who gets a token:
   and renewed when half of that is over, and the server takes the file away
   when it ends by SIGINT or SIGTERM. `cavectl` sends it to that address and
   that port only.
-- With `CAVE_DEV_MODE=true`, which is off by default, everyone:
+- With `CAVE_DEV_MODE=true`, in a program that is built with the feature
+  `developer-mode`, everyone:
   `POST /api/auth/token` signs a token for any name and any role without a
   password, and the sign-in page takes the two users that are shown on it.
   In this mode the key is another one, made from the one above, so that what

@@ -37,10 +37,9 @@ Comprehensive unit and integration tests cover sampling logic, batching delays, 
 
 ## License
 
-Apache-2.0
+AGPL-3.0-or-later
 
 ## See also
 
-- [../cave-runtime](../cave-runtime)
-- [../cave-config](../cave-config)
+- [cave-runtime](../../ops/cave-runtime)
 - [../cave-metrics](../cave-metrics)

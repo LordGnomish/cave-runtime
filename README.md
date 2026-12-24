@@ -1,7 +1,7 @@
 # Cave Runtime
 
 [![License: AGPL v3+](https://img.shields.io/badge/License-AGPL_v3+-blue.svg)](LICENSE)
-[![Rust: 1.85+](https://img.shields.io/badge/Rust-1.85+-orange.svg)](https://www.rust-lang.org/)
+[![Rust: 1.95+](https://img.shields.io/badge/Rust-1.95+-orange.svg)](https://www.rust-lang.org/)
 [![Charter: v2 8-gate](https://img.shields.io/badge/Charter-v2_8--gate-green.svg)](#charter-v2-8-gates-per-crate)
 [![Honest fill-ratio](https://img.shields.io/badge/parity-honest_measured-brightgreen.svg)](docs/parity/parity-index.json)
 
@@ -147,7 +147,7 @@ The server listens for this computer only and needs no setting: it makes its
 signing key at the first start, and `cavectl` on the same computer finds a
 token by itself.
 
-Prerequisites: Rust 1.89+, protoc, Docker (for integration tests),
+Prerequisites: Rust 1.95+, protoc, Docker (for integration tests),
 Ollama (optional, for `cave-hermes` / local-LLM workflows).
 
 Without building it: the next release has both programs for Linux and macOS,

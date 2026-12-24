@@ -251,6 +251,11 @@ impl ApiClient {
         }
     }
 
+    /// The address of the server, without what is secret in it.
+    pub fn server(&self) -> &str {
+        &self.base_url
+    }
+
     /// Takes the token that `cave-runtime` keeps in `data_dir` for whoever is
     /// at the same computer, if nothing else was given. It is for one address
     /// and one port: what is at another one can be somebody else's.
@@ -424,6 +429,14 @@ impl ApiClient {
         self.finish(resp).await
     }
 
+    /// Gets an answer and returns it instead of printing it.
+    pub async fn fetch(&self, path: &str) -> Result<Value> {
+        let url = format!("{}{path}", self.base_url);
+        let sent = self.request(Method::GET, &url).send().await;
+        let resp = sent.with_context(|| format!("Failed to connect to {}", shown(&url)))?;
+        serde_json::from_str(&self.accepted(resp).await?).context("The answer is not JSON")
+    }
+
     pub async fn post(&self, path: &str, body: Value) -> Result<()> {
         let resp = self
             .send_with_leader_redirect(Method::POST, path, Some(body), None::<Vec<u8>>)
@@ -437,6 +450,15 @@ impl ApiClient {
             .send_with_leader_redirect(Method::POST, path, Some(body), None::<Vec<u8>>)
             .await?;
         serde_json::from_str(&self.accepted(resp).await?).context("The answer is not JSON")
+    }
+
+    /// Posts `body`, which has a password in it, to the server that was named
+    /// and to no other one, also if that says that another one leads.
+    pub async fn post_secret(&self, path: &str, body: Value) -> Result<()> {
+        let url = format!("{}{path}", self.base_url);
+        let sent = self.request(Method::POST, &url).json(&body).send().await;
+        let resp = sent.with_context(|| format!("Failed to connect to {}", shown(&url)))?;
+        self.finish(resp).await
     }
 
     /// Prints an answer, or `table` where the output is a table.

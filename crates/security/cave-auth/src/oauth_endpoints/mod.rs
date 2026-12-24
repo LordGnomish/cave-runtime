@@ -25,9 +25,11 @@ pub mod authz_request;
 pub mod ciba;
 pub(crate) mod client_auth;
 pub mod device_code;
+pub mod id_token;
 pub mod par;
 pub mod pkce;
 pub mod revoke;
+pub mod users;
 
 #[cfg(test)]
 pub mod tests;
@@ -39,6 +41,9 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
+
+use crate::somebody::Holder;
+use users::Users;
 
 use crate::keycloak::{
     client::ClientStore,
@@ -62,6 +67,8 @@ pub struct AuthorizationCode {
     pub nonce: Option<String>,
     pub code_challenge: Option<String>,
     pub code_challenge_method: Option<pkce::PkceMethod>,
+    /// Whose it is, if the realm has [`Users`] of its own that say it.
+    pub holder: Option<Holder>,
     pub exp_unix: i64,
 }
 
@@ -573,6 +580,8 @@ pub struct OAuthEndpointsState {
     pub devices: DeviceCodeStore,
     pub ciba: CibaStore,
     pub revocations: RevocationStore,
+    /// Who signs in, in the place of `users`.
+    pub(crate) others: Option<Arc<dyn Users>>,
 }
 
 impl OAuthEndpointsState {
@@ -586,7 +595,15 @@ impl OAuthEndpointsState {
             devices: DeviceCodeStore::new(),
             ciba: CibaStore::new(),
             revocations: RevocationStore::new(),
+            others: None,
         }
+    }
+
+    /// The people who sign in are those that `users` knows, and not the ones in
+    /// the store of the users.
+    pub fn with_users(mut self, users: Arc<dyn Users>) -> Self {
+        self.others = Some(users);
+        self
     }
 }
 

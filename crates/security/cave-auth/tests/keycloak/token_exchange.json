@@ -1,0 +1,628 @@
+{
+  "keycloak": "26.8.4",
+  "cases": [
+    {
+      "name": "an access token",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "Bearer",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": false,
+        "bound": false,
+        "act": false
+      }
+    },
+    {
+      "name": "the token of the client itself",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "own",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "Bearer",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": true,
+        "bound": false,
+        "act": false
+      }
+    },
+    {
+      "name": "a token that ends before the new one would",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "short",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "Bearer",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": true,
+        "bound": false,
+        "act": false
+      }
+    },
+    {
+      "name": "a token for another client",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "elsewhere",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 403,
+      "answer": {
+        "error": "access_denied"
+      }
+    },
+    {
+      "name": "a token that nobody has signed",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "garbage",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "a token about who may act",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "another grant",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:example:other",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "unsupported_grant_type"
+      }
+    },
+    {
+      "name": "without a subject token",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "without its type",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "an ID token asked for",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "requested_token_type": "urn:ietf:params:oauth:token-type:id_token"
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "N_A",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:id_token",
+        "aud": [
+          "req"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": false,
+        "bound": false,
+        "act": false
+      }
+    },
+    {
+      "name": "an access token asked for",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "requested_token_type": "urn:ietf:params:oauth:token-type:access_token"
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "Bearer",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": false,
+        "bound": false,
+        "act": false
+      }
+    },
+    {
+      "name": "a refresh token asked for",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "requested_token_type": "urn:ietf:params:oauth:token-type:refresh_token"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "a JWT asked for",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "requested_token_type": "urn:ietf:params:oauth:token-type:jwt"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "SAML 1.1 asked for",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "requested_token_type": "urn:ietf:params:oauth:token-type:saml1"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "a type nobody knows asked for",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "requested_token_type": "urn:ietf:params:oauth:token-type:other"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "an ID token as the subject",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:id_token",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "a JWT as the subject",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "a refresh token as the subject",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:refresh_token",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "a type nobody knows as the subject",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "other",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "two audiences",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target",
+          "target2"
+        ]
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "Bearer",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target",
+          "target2"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": false,
+        "bound": false,
+        "act": false
+      }
+    },
+    {
+      "name": "an audience that is not allowed",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "off"
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "one of two that is not allowed",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target",
+          "off"
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "an audience that nobody knows",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "nobody"
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_client"
+      }
+    },
+    {
+      "name": "no audience",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token"
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "Bearer",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "account",
+          "target",
+          "target2"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": false,
+        "bound": false,
+        "act": false
+      }
+    },
+    {
+      "name": "a client that may not exchange",
+      "client": "off",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "an actor",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "own",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:access_token"
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "Bearer",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": false,
+        "bound": false,
+        "act": false
+      }
+    },
+    {
+      "name": "an actor without its type",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "own"
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "Bearer",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": false,
+        "bound": false,
+        "act": false
+      }
+    },
+    {
+      "name": "a bound token of another client",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "bound",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "a bound token of another client with a proof",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "bound",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "proof": true
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "a bound token without a proof",
+      "client": "bound",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "bound",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ]
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "a bound token with a proof",
+      "client": "bound",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "bound",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "proof": true
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "DPoP",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target"
+        ],
+        "azp": "bound",
+        "same_subject": true,
+        "ends_with_the_subject_token": true,
+        "bound": true,
+        "act": false
+      }
+    },
+    {
+      "name": "a token that is bound to nothing, with a proof",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "proof": true
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "DPoP",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": false,
+        "bound": true,
+        "act": false
+      }
+    }
+  ]
+}

@@ -20,6 +20,7 @@ pub mod get;
 pub mod logs;
 pub mod secrets;
 pub mod topology;
+pub mod user;
 
 pub mod request;
 

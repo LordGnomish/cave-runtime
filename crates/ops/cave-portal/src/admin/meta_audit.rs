@@ -285,6 +285,7 @@ fn compute_a11y_score() -> u8 {
         extra_commands: Vec::new(),
         cluster_info: "audit",
         hide_sidebar: false,
+        who: None,
         body: "<p>audit body</p>",
     });
     let issues = a11y::audit(&html);

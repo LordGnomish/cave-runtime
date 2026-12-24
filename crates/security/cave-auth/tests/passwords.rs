@@ -438,8 +438,7 @@ async fn not_everybody_can_wait() {
     use cave_auth::oauth_endpoints::{OAuthEndpointsState, oauth_endpoints_router};
     use tower::ServiceExt;
 
-    let places = std::thread::available_parallelism().map_or(1, usize::from);
-    let most = places * (1 + cave_auth::passwords::WAITING);
+    let most = cave_auth::passwords::at_once() * (1 + cave_auth::passwords::WAITING);
     let (passwords, shown) = passwords(CHEAP);
     let users = UserStore::with_passwords(passwords.clone());
     let alice = serde_json::from_value(json!({"username": "alice", "password": "pw"}));

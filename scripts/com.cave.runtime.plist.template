@@ -48,15 +48,6 @@
         <string>$PORT</string>
     </array>
 
-    <!-- Environment: with CAVE_DEV_MODE the portal's sign-in page takes the two
-         users it shows, and everyone who can reach the daemon can have a token
-         with any role from it. Only for a daemon that nobody else reaches. -->
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>CAVE_DEV_MODE</key>
-        <string>true</string>
-    </dict>
-
     <!-- Start at login, restart on crash. -->
     <key>RunAtLoad</key>
     <true/>

@@ -479,6 +479,7 @@ mod tests {
             extra_commands: Vec::new(),
             cluster_info: "1 node",
             hide_sidebar: false,
+            who: None,
             body: "<p>body</p>",
         });
         let issues = audit(&html);
@@ -510,6 +511,7 @@ mod tests {
             extra_commands: Vec::new(),
             cluster_info: "1 node",
             hide_sidebar: false,
+            who: None,
             body: "<p>body</p>",
         });
         let issues = audit(&html);

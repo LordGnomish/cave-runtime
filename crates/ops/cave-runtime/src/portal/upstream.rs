@@ -137,7 +137,7 @@ pub fn is_platform_admin(
 pub fn persona_denied_response(path: &str, required: &str) -> Response {
     let body = format!(
         "<html><body><h1>403 Forbidden</h1><p>{path} requires persona <code>{required}</code>. \
-         <a href=\"/login\">Sign in</a> with a platform_admin account.</p></body></html>"
+         <a href=\"/auth/login\">Sign in</a> with a platform_admin account.</p></body></html>"
     );
     (StatusCode::FORBIDDEN, Html(body)).into_response()
 }

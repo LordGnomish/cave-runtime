@@ -173,14 +173,20 @@ impl Server {
     /// The status and the whole answer to a request. `headers` are lines with
     /// their ends, and `path` goes out as it stands here.
     pub fn ask(&self, method: &str, path: &str, headers: &str, body: &str) -> (u16, String) {
+        let host = format!("Host: localhost:{}\r\n", self.address.port());
+        self.ask_as(method, path, &(host + headers), body)
+    }
+
+    /// The same, with `Host` in `headers`.
+    pub fn ask_as(&self, method: &str, path: &str, headers: &str, body: &str) -> (u16, String) {
         let port = self.address.port();
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         stream.set_read_timeout(Some(PATIENCE)).unwrap();
         let length = body.len();
         write!(
             stream,
-            "{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\
-             Content-Length: {length}\r\n{headers}\r\n{body}"
+            "{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {length}\r\n\
+             {headers}\r\n{body}"
         )
         .unwrap();
         let mut answer = String::new();

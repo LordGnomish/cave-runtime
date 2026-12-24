@@ -115,7 +115,7 @@ if [ ! -f "$PLIST_PATH" ]; then
     echo "   Run:"
     echo "     mkdir -p \"$HOME/Library/LaunchAgents\""
     echo "     cp scripts/com.cave.runtime.plist.template \"$PLIST_PATH\""
-    echo "     # then edit DATA_DIR / PORT inside that file"
+    echo "     # then edit \$DATA_DIR / \$PORT / \$HOME inside that file"
     echo "     launchctl bootstrap gui/\$(id -u) \"$PLIST_PATH\""
     echo
     echo "✅ binary installed; daemon-restart step skipped (no plist)."

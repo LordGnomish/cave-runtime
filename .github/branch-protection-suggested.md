@@ -30,7 +30,7 @@ these checks to pass (names exactly as they appear in the workflow
 From `ci.yml`:
 
 - `Format`
-- `Check (1.85)`
+- `Check (1.95)`
 - `Check (stable)`
 - `Clippy`
 - `Test`
@@ -88,7 +88,7 @@ gh api -X PUT \
   repos/LordGnomish/cave-runtime/branches/main/protection \
   -f required_status_checks.strict=true \
   -F required_status_checks.contexts[]="Format" \
-  -F required_status_checks.contexts[]="Check (1.85)" \
+  -F required_status_checks.contexts[]="Check (1.95)" \
   ...
 ```
 

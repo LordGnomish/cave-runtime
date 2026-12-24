@@ -32,6 +32,11 @@ impl SubjectTokenVerifier for Provider {
         Ok(VerifiedToken {
             subject: response.subject.name_id,
             issuer: Some(IDP.into()),
+            expires_at: response.not_on_or_after,
+            issued_to: None,
+            audience: vec![],
+            bound_to: None,
+            says_who_acts: false,
         })
     }
 }
@@ -52,6 +57,7 @@ fn exchanged(xml: &str) -> (String, String) {
         audience: vec!["api".into()],
         resource: vec![],
         scope: vec![],
+        proven_key: None,
     };
     let claims = TokenExchanger::new("https://sp.example.com", 300)
         .with_verifier(Arc::new(Provider))

@@ -219,6 +219,7 @@ const SECTIONS: &[NavSection] = &[
     NavSection {
         label: "Identity",
         items: &[
+            item("People", "/admin/people", "🧑", PLATFORM_ONLY),
             item("Keycloak", "/admin/auth", "🪪", PLATFORM_ONLY),
             item("OpenBao", "/admin/secrets", "🗝", PLATFORM_ONLY),
             item("Sessions", "/admin/auth-sessions", "👥", PLATFORM_ONLY),

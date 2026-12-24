@@ -4,7 +4,8 @@
 //!
 //! Provides:
 //! - `/api/auth/me` — get current user's claims
-//! - `/api/auth/token` — dev-only endpoint to create test JWTs
+//! - `/api/auth/token` — endpoint to create test JWTs, for a program in
+//!   developer mode ([`for_developers`])
 
 use crate::jwt_middleware::JwtClaims;
 use crate::signing_key;
@@ -94,9 +95,12 @@ pub async fn create_token(
     ))
 }
 
-/// Mount auth routes — `/api/auth/me` and `/api/auth/token` (dev)
+/// `/api/auth/me`
 pub fn router() -> Router {
-    Router::new()
-        .route("/api/auth/me", get(get_me))
-        .route("/api/auth/token", post(create_token))
+    Router::new().route("/api/auth/me", get(get_me))
+}
+
+/// `/api/auth/token`, which no program should have that others can reach.
+pub fn for_developers() -> Router {
+    Router::new().route("/api/auth/token", post(create_token))
 }

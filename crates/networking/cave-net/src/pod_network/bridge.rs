@@ -477,7 +477,7 @@ impl Bridge {
         attachment: &Attachment,
     ) -> Result<()> {
         let ports: Vec<_> = udp_ports(attachment).collect();
-        if ports.is_empty() || !tools.has_conntrack() {
+        if ports.is_empty() {
             return Ok(());
         }
         let own = addresses(&tools.ask_ip(&["address", "show"])?);
@@ -500,34 +500,21 @@ impl Bridge {
                     &number,
                     "--reply-src",
                     &address,
-                ])?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Whatever goes on of a pod that is gone does not concern the next one
-    /// with its address.
-    pub(crate) fn forget_flows_of_pod(&self, tools: &Tools, attachment: &Attachment) -> Result<()> {
-        for ip in attachment.pod_ips() {
-            let (family, ip) = (conntrack_family(ip), ip.to_string());
-            for side in ["--orig-src", "--reply-src"] {
-                tools.forget_flows(&["-f", family, side, &ip])?;
+                ]);
             }
         }
         Ok(())
     }
 
     /// Datagrams to the mapped ports of a pod are led anew.
-    pub(crate) fn forget_flows_to_pod(&self, tools: &Tools, attachment: &Attachment) -> Result<()> {
+    pub(crate) fn forget_flows_to_pod(&self, tools: &Tools, attachment: &Attachment) {
         if udp_ports(attachment).next().is_none() {
-            return Ok(());
+            return;
         }
         for ip in attachment.pod_ips() {
             let (family, ip) = (conntrack_family(ip), ip.to_string());
-            tools.forget_flows(&["-p", "udp", "-f", family, "--reply-src", &ip])?;
+            tools.forget_flows(&["-p", "udp", "-f", family, "--reply-src", &ip]);
         }
-        Ok(())
     }
 
     /// Takes away the bridge and the rules, whichever of them is there.
@@ -602,6 +589,17 @@ pub(crate) fn kernel_has_ipv6() -> bool {
 fn udp_ports(attachment: &Attachment) -> impl Iterator<Item = &super::types::PortMapping> {
     let ports = attachment.pod.ports.iter();
     ports.filter(|p| p.protocol == PortProtocol::Udp)
+}
+
+/// Whatever goes on of a pod that is gone does not concern the next one with
+/// its address.
+pub(crate) fn forget_flows_of(tools: &Tools, ips: &[IpAddr]) {
+    for ip in ips {
+        let (family, ip) = (conntrack_family(*ip), ip.to_string());
+        for side in ["--orig-src", "--reply-src"] {
+            tools.forget_flows(&["-f", family, side, &ip]);
+        }
+    }
 }
 
 fn conntrack_family(ip: IpAddr) -> &'static str {

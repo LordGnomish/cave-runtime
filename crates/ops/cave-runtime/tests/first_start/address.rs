@@ -79,7 +79,11 @@ fn an_address_is_given_with_bind_or_in_the_environment() {
 /// more to know.
 #[test]
 fn an_address_for_others_is_pointed_out_in_the_log() {
-    for dev_mode in [false, true] {
+    let modes: &[bool] = match cfg!(feature = "developer-mode") {
+        true => &[false, true],
+        false => &[false],
+    };
+    for &dev_mode in modes {
         let home = TempDir::new().unwrap();
         let mut command = program(home.path());
         command.args(["--bind", "0.0.0.0"]);

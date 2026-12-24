@@ -38,10 +38,8 @@ Unit tests cover serialization, deserialization, and validation logic for all pu
 
 ## License
 
-Apache-2.0
+AGPL-3.0-or-later
 
 ## See also
 
 - [cave-runtime](../cave-runtime)
-- [cave-portal-core](../cave-portal-core)
-- [cave-telemetry](../cave-telemetry)
