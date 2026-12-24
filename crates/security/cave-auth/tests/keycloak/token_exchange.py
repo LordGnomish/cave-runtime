@@ -3,6 +3,8 @@
 # Copyright 2026 Cave Runtime contributors
 """The standard token exchange of a Keycloak, see `server.py`.
 
+Start it with `--features=token-exchange-delegation,parameterized-scopes`:
+without them it passes over an actor.
 Needs the package `cryptography`, for the proofs of DPoP.
 """
 
@@ -41,6 +43,10 @@ def kind(name):
     return {"requested_token_type": TYPE + name}
 
 
+def actor(name, type="access_token"):
+    return {"actor_token": name, "actor_token_type": TYPE + type}
+
+
 # The name of a case, whose token comes to which client, and what else the
 # request says. `None` leaves a parameter out.
 CASES = [
@@ -74,13 +80,29 @@ CASES = [
     ("an audience that nobody knows", "front", "req", {"audience": ["nobody"]}),
     ("no audience", "front", "req", {"audience": None}),
     ("a client that may not exchange", "front", "off", {}),
-    (
-        "an actor",
-        "front",
-        "req",
-        {"actor_token": "own", "actor_token_type": TYPE + "access_token"},
-    ),
-    ("an actor without its type", "front", "req", {"actor_token": "own"}),
+    ("an actor that the token names", "acting", "req", actor("bob")),
+    ("an actor that signed in at the client", "acting", "req", actor("bob at req")),
+    ("an actor of another client", "acting", "req", actor("bob elsewhere")),
+    ("an actor and a token that names nobody", "front", "req", actor("bob")),
+    ("an actor and a token that names somebody else", "acting else", "req", actor("bob")),
+    ("an actor at the client that the token names", "acting at req", "req", actor("bob at req")),
+    ("an actor at another client than that", "acting at req", "req", actor("bob")),
+    ("an actor of another issuer", "acting there", "req", actor("bob")),
+    ("somebody who acts for themselves", "acting self", "req", actor("own")),
+    ("an actor that nobody has signed", "acting", "req", actor("garbage")),
+    ("an actor without its type", "acting", "req", {"actor_token": "bob"}),
+    ("an ID token as the actor", "acting", "req", actor("bob", "id_token")),
+    ("a JWT as the actor", "acting", "req", actor("bob", "jwt")),
+    ("the type of an actor and no actor", "front", "req", {"actor_token_type": TYPE + "access_token"}),
+    ("an ID token asked for with an actor", "acting", "req", {**actor("bob"), **kind("id_token")}),
+    ("a bound actor without a proof", "acting", "bound", actor("bob bound")),
+    ("a bound actor with a proof", "acting", "bound", {**actor("bob bound"), "proof": True}),
+    ("a scope that the client has", "front", "req", {"scope": "email"}),
+    ("a scope that it does not have", "front", "req", {"scope": "other"}),
+    ("one of two that it does not have", "front", "req", {"scope": "email other"}),
+    ("a scope twice", "front", "req", {"scope": "email email"}),
+    ("the scope of OpenID Connect", "front", "req", {"scope": "openid"}),
+    ("an empty scope", "front", "req", {"scope": ""}),
     ("a bound token of another client", "bound", "req", {}),
     ("a bound token of another client with a proof", "bound", "req", {"proof": True}),
     ("a bound token without a proof", "bound", "bound", {}),
@@ -92,9 +114,8 @@ CASES = [
 def main():
     may = {"standard.token.exchange.enabled": "true"}
     targets = ["target", "target2"]
-    acting = {"claim.name": "may_act", "jsonType.label": "JSON"}
-    acting["claim.value"] = '{"sub": "somebody"}'
     with Realm("token-exchange") as realm:
+        ids = {"alice": realm.user_id("alice"), "bob": realm.add_user("bob")}
         for name in targets:
             realm.client(name)
         realm.client("req", targets, attributes=may)
@@ -103,19 +124,40 @@ def main():
         realm.client("off", ["req"], attributes=long)
         realm.client("front", ["req", "off"], attributes=long)
         realm.client("short", ["req"], attributes={"access.token.lifespan": "40"})
-        hardcoded = mapper("acting", "oidc-hardcoded-claim-mapper", acting)
-        realm.client("acting", ["req"], [hardcoded])
         dpop = {"dpop.bound.access.tokens": "true", **may}
         realm.client("bound", ["req", *targets], attributes=dpop)
+        for name, may_act in {
+            "acting": {"sub": ids["bob"]},
+            "acting else": {"sub": "somebody"},
+            "acting at req": {"sub": ids["bob"], "client_id": "req"},
+            "acting there": {"sub": ids["bob"], "iss": "https://there.example.com"},
+            "acting self": {"sub": ids["alice"]},
+        }.items():
+            claim = {"claim.name": "may_act", "jsonType.label": "JSON"}
+            claim["claim.value"] = json.dumps(may_act)
+            hardcoded = mapper("acting", "oidc-hardcoded-claim-mapper", claim)
+            realm.client(name.replace(" ", "-"), ["req", "bound"], [hardcoded])
 
         url = SERVER + realm.oidc + "/token"
-        of_client = {"own": "req", "elsewhere": "target"}
         tokens = {"garbage": "garbage"}
-        for name in ["front", "own", "short", "elsewhere", "acting", "bound"]:
-            headers = {"DPoP": proof(url)} if name == "bound" else None
-            answer = realm.sign_in(of_client.get(name, name), headers)
-            tokens[name] = answer["access_token"]
-
+        for name, client, user in [
+            ("front", "front", "alice"),
+            ("own", "req", "alice"),
+            ("short", "short", "alice"),
+            ("elsewhere", "target", "alice"),
+            ("bound", "bound", "alice"),
+            ("acting", "acting", "alice"),
+            ("acting else", "acting-else", "alice"),
+            ("acting at req", "acting-at-req", "alice"),
+            ("acting there", "acting-there", "alice"),
+            ("acting self", "acting-self", "alice"),
+            ("bob", "front", "bob"),
+            ("bob at req", "req", "bob"),
+            ("bob elsewhere", "target", "bob"),
+            ("bob bound", "bound", "bob"),
+        ]:
+            headers = {"DPoP": proof(url)} if client == "bound" else None
+            tokens[name] = realm.sign_in(client, headers, user)["access_token"]
         # So that a new token would end after the ones of 300 seconds.
         time.sleep(2)
         cases = []
@@ -139,6 +181,9 @@ def main():
             status, answer = call("POST", realm.oidc + "/token", sent, headers)
             if status == 200:
                 new, old = claims(answer["access_token"]), claims(tokens[subject])
+                act = new.get("act")
+                if act:
+                    act["sub"] = next(name for name, id in ids.items() if id == act["sub"])
                 audience = new["aud"] if isinstance(new["aud"], list) else [new["aud"]]
                 answer = {
                     "token_type": answer["token_type"],
@@ -148,7 +193,7 @@ def main():
                     "same_subject": new["sub"] == old["sub"],
                     "ends_with_the_subject_token": new["exp"] == old["exp"],
                     "bound": "cnf" in new,
-                    "act": "act" in new,
+                    "act": act,
                 }
             else:
                 answer = {"error": answer["error"]}
