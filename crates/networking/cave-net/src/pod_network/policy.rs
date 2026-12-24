@@ -350,7 +350,13 @@ impl Compiled {
             .iter()
             .map(|p| ((p.namespace.as_str(), p.name.as_str()), &p.labels))
             .collect();
+        // The other policies are the business of other nodes.
+        let here: BTreeSet<&str> = local.iter().map(|p| p.namespace.as_str()).collect();
+        let is_here = |p: &NetworkPolicy| here.contains(p.metadata.namespace.as_str());
         for (n, policy) in state.policies.iter().enumerate() {
+            if !is_here(policy) {
+                continue;
+            }
             for direction in [Direction::Ingress, Direction::Egress] {
                 if policy.spec.is_about(direction) {
                     let rules = compiled.rules_of(state, policy, direction);
@@ -393,7 +399,7 @@ impl Compiled {
         let mut in_order: Vec<_> = groups.into_iter().map(|(key, n)| (n, key)).collect();
         in_order.sort();
         compiled.groups = in_order.into_iter().map(|(_, key)| key).collect();
-        for policy in &state.policies {
+        for policy in state.policies.iter().filter(|p| is_here(p)) {
             if let Err(e) = policy.spec.pod_selector.matches(&BTreeMap::new()) {
                 compiled.problem(policy, &e);
             }

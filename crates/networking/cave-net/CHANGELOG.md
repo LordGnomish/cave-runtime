@@ -23,6 +23,9 @@ the runtime hits `v1.0`.
 - The UDP port of the tunnel is for the nodes, an `ipBlock` is written as the
   ranges that its exceptions leave, and the flows of a pod that goes are
   forgotten on every node. A `conntrack` that fails keeps no pod from going.
+- Trouble around the pod network: a disk without any room, a tunnel that cannot
+  be made, a node with a new range, a second network on the node and a repair
+  that fails are dealt with. Warnings are logged when they change.
 - The routes say what is so: `GET /api/net/pods` lists the pods of that network
   (503 while it is not running), and nobody gets an address over HTTP any
   more. The model of policies looks at peers, ports, egress and every policy, and its addresses

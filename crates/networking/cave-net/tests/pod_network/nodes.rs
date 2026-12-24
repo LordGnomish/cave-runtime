@@ -712,17 +712,71 @@ async fn a_node_that_cannot_be_used_is_named_and_the_others_work(node: &Node) {
         more("same", "10.77.1.0/25"),
         more("twice", "10.77.2.0/24"),
         more("led", "10.77.9.0/24"),
+        more("piece", "172.16.1.128/25"),
+        more("around", "172.16.0.0/16"),
     ];
     let problems = site.nodes[0].know(&nodes);
-    for (problem, name) in problems.iter().zip(["same", "twice", "led"]) {
+    for (problem, name) in problems
+        .iter()
+        .zip(["same", "twice", "led", "piece", "around"])
+    {
         assert!(problem.contains(name), "{problems:?}");
     }
-    assert_eq!(problems.len(), 3, "{problems:?}");
+    assert_eq!(problems.len(), 5, "{problems:?}");
     assert!(site.nodes[0]
         .ip("route show 10.77.9.0/24")
         .contains("172.16.1.254"));
     let _server = node::serve(&site.pods[1].ns, Family::V4, 80);
     ask(&site.pods[0].ns, site.ip(1, Family::V4), 80).unwrap();
+}
+
+/// Somebody else has an interface with the name of the tunnel.
+async fn without_a_tunnel_the_near_nodes_are_reached(node: &Node) {
+    let mut site = Site::new(node, "never");
+    let one = &mut site.nodes[0];
+    one.ip("link add name cave0x type bridge");
+    one.ip("link set dev cave0x alias mine");
+    one.open("when needed", &["p1"]);
+    let all: Vec<NodeInfo> = site.nodes.iter().map(Agent::info).collect();
+    let problems = site.nodes[0].know(&all);
+    let is_far = |p: &String| p.contains("node3") && p.contains("cave0x");
+    assert_eq!(problems.len(), ranges(3).len(), "{problems:?}");
+    assert!(problems.iter().all(is_far), "{problems:?}");
+    let _server = node::serve(&site.pods[1].ns, Family::V4, 80);
+    ask(&site.pods[0].ns, site.ip(1, Family::V4), 80).unwrap();
+}
+
+/// The far node begins again with the range of a node that is gone.
+async fn a_node_gets_another_range(node: &Node) {
+    let mut site = Site::new(node, "when needed");
+    site.all_reach_each_other(Family::V4);
+    let far = &mut site.nodes[2];
+    far.tell(&Order::Detach { id: "p3".into() });
+    far.tell(&Order::Open {
+        data_dir: far.data_dir.clone(),
+        number: 9,
+        tunnel: "when needed".into(),
+        running: Vec::new(),
+    });
+    site.pods[2] = site.nodes[2].attach(node, &pod("again"));
+    let mut all: Vec<NodeInfo> = site.nodes.iter().map(Agent::info).collect();
+    all[2].pod_cidrs = ranges(9);
+    for agent in &mut site.nodes {
+        assert_eq!(agent.know(&all), Vec::<String>::new());
+    }
+    site.all_reach_each_other(Family::V4);
+}
+
+/// Through the tunnel comes what pods of known nodes send, nothing else.
+async fn other_addresses_do_not_come_through_the_tunnel(node: &Node) {
+    let site = Site::new(node, "always");
+    site.all_reach_each_other(Family::V4);
+    let _server = node::serve(&site.pods[0].ns, Family::V4, 80);
+    site.nodes[2].ip("addr add 198.51.100.7/32 dev lo");
+    let sniffer = Sniffer::new(&site.pods[0].ns);
+    let from = Some("198.51.100.7".parse().unwrap());
+    assert!(node::ask_from(&site.nodes[2].ns, from, site.ip(0, Family::V4), 80).is_err());
+    assert_eq!(sniffer.frames_with_port(80), 0, "nothing of it arrives");
 }
 
 async fn nothing_is_left_of_the_way_to_other_nodes(node: &Node) {
@@ -897,5 +951,8 @@ node_tests! { once:
     nodes_come_and_go,
     the_way_to_other_nodes_survives_a_restart_and_a_repair,
     a_node_that_cannot_be_used_is_named_and_the_others_work,
+    without_a_tunnel_the_near_nodes_are_reached,
+    a_node_gets_another_range,
+    other_addresses_do_not_come_through_the_tunnel,
     nothing_is_left_of_the_way_to_other_nodes,
 }

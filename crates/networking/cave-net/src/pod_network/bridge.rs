@@ -25,11 +25,14 @@ use ipnet::IpNet;
 use serde_json::Value;
 use std::net::IpAddr;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// The mark on the bridge that says it is ours.
 pub(crate) const ALIAS: &str = "cave-net";
 /// Without a way out of the node there is nothing to take the MTU from.
 const USUAL_MTU: u32 = 1500;
+/// How long a pod waits for its interface to come up.
+const UP_WITHIN: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone)]
 pub(crate) struct Bridge {
@@ -93,6 +96,11 @@ impl Bridge {
         format!("{ALIAS}-{}", self.owner)
     }
 
+    /// The first version left the number out.
+    fn is_our_mark(&self, mark: &str) -> bool {
+        mark == self.mark() || mark == ALIAS
+    }
+
     /// An error when there is a bridge of this name that belongs to somebody
     /// else. To be asked before anything is taken away.
     pub(crate) fn check_owner(&self, tools: &Tools) -> Result<()> {
@@ -118,8 +126,7 @@ impl Bridge {
             return foreign("it is not a bridge".into());
         }
         let mark = text(link, "ifalias");
-        // The first version left the number out.
-        if mark == self.mark() || mark == ALIAS {
+        if self.is_our_mark(mark) {
             return Ok(());
         }
         if mark.starts_with(ALIAS) {
@@ -196,13 +203,11 @@ impl Bridge {
         for route in &routes {
             let destination = text(route, "dst");
             let device = text(route, "dev");
-            // Some routes only say that there is nothing, and routes to other
-            // nodes are ours, and brought up to date later.
-            let leads_nowhere = matches!(
-                text(route, "type"),
-                "unreachable" | "blackhole" | "prohibit" | "throw"
-            );
-            if device == self.name || leads_nowhere || nodes::is_ours(route) {
+            // Routes to other nodes are ours, and brought up to date later.
+            if device == self.name
+                || nodes::leads_nowhere(route)
+                || nodes::is_ours(route, &self.name)
+            {
                 continue;
             }
             let net = destination.parse::<IpNet>().ok().or_else(|| {
@@ -431,7 +436,28 @@ impl Bridge {
             }
             tools.ip(&script)
         })?;
-        tools.ip(&format!("link set dev {port} up\n"))
+        tools.ip(&format!("link set dev {port} up\n"))?;
+        self.wait_for(tools, &port)
+    }
+
+    /// The kernel works off the news that an interface is up in a queue for
+    /// the whole machine, some of it once a second only. Until then nothing
+    /// goes through the interface, and the pod would not be ready.
+    fn wait_for(&self, tools: &Tools, port: &str) -> Result<()> {
+        let start = Instant::now();
+        while start.elapsed() < UP_WITHIN {
+            let links = tools.ask_ip(&["link", "show"])?;
+            let is_up = |name: &str| {
+                let link = links.iter().find(|l| text(l, "ifname") == name);
+                link.is_some_and(|l| text(l, "operstate") == "UP")
+            };
+            if is_up(port) && is_up(&self.name) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        tracing::warn!(interface = %port, "the interface of a pod did not come up in time");
+        Ok(())
     }
 
     pub(crate) fn unwire(&self, tools: &Tools, attachment: &Attachment) -> Result<()> {
@@ -525,7 +551,8 @@ impl Bridge {
             tools.nft(&rules::unload(&self.name, &there))?;
         }
         let links = tools.ask_ip(&["link", "show"])?;
-        let ours = |l: &Value| text(l, "ifname") == self.name && text(l, "ifalias") == self.mark();
+        let ours =
+            |l: &Value| text(l, "ifname") == self.name && self.is_our_mark(text(l, "ifalias"));
         if links.iter().any(ours) {
             tools.ip(&format!("link del dev {}\n", self.name))?;
         }
