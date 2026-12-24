@@ -51,6 +51,9 @@ pub enum Refused {
     /// There are no people here: there is no data folder, or it is developer
     /// mode.
     Nobody,
+    /// The password is the one that the server has made for the first
+    /// administrator.
+    ChangeIt,
     TooMany,
     /// The reason is in the log.
     Failed,
@@ -264,7 +267,7 @@ impl Refused {
     pub fn status(&self) -> StatusCode {
         match self {
             Self::Wrong => StatusCode::UNAUTHORIZED,
-            Self::Nobody => StatusCode::FORBIDDEN,
+            Self::Nobody | Self::ChangeIt => StatusCode::FORBIDDEN,
             Self::TooMany => StatusCode::TOO_MANY_REQUESTS,
             Self::Failed => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -278,6 +281,9 @@ impl Refused {
                  CAVE_DATA_DIR), and the log says why it does not"
                     .into()
             }
+            Self::ChangeIt => "This password is the one that the server has made. Sign in to the \
+                               portal, which asks for another one"
+                .into(),
             Self::TooMany => TooMany.to_string(),
             Self::Failed => "The server cannot look who it is; the reason is in its log".into(),
         }

@@ -268,6 +268,9 @@ async fn somebody(
         Err(Refused::Nobody) => return Err(Refused::Wrong),
         checked => checked?,
     };
+    if signed_in.has_first_password {
+        return Err(Refused::ChangeIt);
+    }
     Ok(match stays {
         true => {
             let session = server.begin(&signed_in, Kind::Registry, SIGNED_IN, from);
@@ -294,6 +297,7 @@ fn answer(
                      server that counts"
                         .to_owned(),
                 ),
+                Refused::ChangeIt => ("DENIED", refused.text()),
                 Refused::TooMany => ("TOOMANYREQUESTS", refused.text()),
                 Refused::Failed => ("UNKNOWN", refused.text()),
             };
