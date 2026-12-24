@@ -1096,9 +1096,12 @@ async fn a_cron_job_starts_jobs_and_keeps_to_its_policy() {
     for p in r.open("tick") {
         r.end(&p, 0);
     }
+    // When a minute has just begun, the next job is there already.
     eventually("the job is done and noted", || async {
         let s = r.get("cronjobs", "tick")["status"].clone();
-        s["active"].as_array().is_none_or(|a| a.is_empty()) && s["lastSuccessfulTime"].is_string()
+        let is_it = |a: &Value| a["name"] == name;
+        !s["active"].as_array().is_some_and(|a| a.iter().any(is_it))
+            && s["lastSuccessfulTime"].is_string()
     })
     .await;
 }

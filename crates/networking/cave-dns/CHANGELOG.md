@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- DNS over TLS agrees on keys with `X25519MLKEM768` if the client can. The
+  provider of cryptography is the one of `cave_core::tls`.
 - `cave_dns::cluster`: a DNS server for the names of services (Kubernetes
   DNS-Based Service Discovery 1.1.0). `run(client, config, stop)` watches
   namespaces, services and EndpointSlices, answers over UDP and TCP, and asks

@@ -7,6 +7,7 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `cavectl` offers `X25519MLKEM768` first for the key exchange of TLS.
 - `cavectl user list|add|passwd|roles|disable|enable|sign-out|remove` is for the
   people who can sign in to the server. `passwd NAME --own` changes one's own
   password, with the present one. A password is typed at the terminal without

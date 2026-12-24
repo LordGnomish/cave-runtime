@@ -5,7 +5,7 @@
 //! with both `ring` and `aws-lc-rs`, so rustls cannot choose one by itself;
 //! nothing in this crate installs one. The choice is per process and cannot
 //! be undone, hence a test binary of its own with this single case
-//! (`pin_kubernetes.rs` installs `ring` and pins everything else).
+//! (`pin_kubernetes.rs` installs one and pins everything else).
 
 use std::net::TcpListener;
 use std::panic::{AssertUnwindSafe, catch_unwind};

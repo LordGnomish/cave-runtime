@@ -41,10 +41,15 @@ struct Trouble {
 const LEFT_ALONE: Duration = Duration::from_secs(60);
 
 impl Tools {
-    pub(crate) fn find(data_dir: &Path, timeout: Duration) -> Result<Self> {
-        let scripts = data_dir.join("scripts");
-        std::fs::create_dir_all(&scripts)
-            .map_err(NetworkError::io(format!("create {}", scripts.display())))?;
+    /// `owner` tells the data folder from others. The scripts are kept in
+    /// memory, so that rules can be loaded when the disk has no room.
+    pub(crate) fn find(data_dir: &Path, owner: &str, timeout: Duration) -> Result<Self> {
+        let mut scripts = Path::new("/run/cave-net").join(owner);
+        if std::fs::create_dir_all(&scripts).is_err() {
+            scripts = data_dir.join("scripts");
+            std::fs::create_dir_all(&scripts)
+                .map_err(NetworkError::io(format!("create {}", scripts.display())))?;
+        }
         let tools = Self {
             ip: find("ip", "iproute2")?,
             bridge: find("bridge", "iproute2").ok(),

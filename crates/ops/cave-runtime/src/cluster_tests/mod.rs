@@ -8,6 +8,7 @@
 mod defaults;
 mod etcd_clients;
 mod files;
+mod key_exchange;
 mod nodes;
 mod peers;
 mod restarts;
