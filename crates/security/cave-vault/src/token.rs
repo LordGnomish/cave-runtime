@@ -137,7 +137,14 @@ pub struct CreateTokenParams {
     pub token_type: Option<String>,
     pub entity_alias: Option<String>,
     pub bound_cidrs: Option<Vec<String>>,
+    /// The longest time in seconds that a role has for its tokens. A token
+    /// with a period is not bound to it. A client asks for `explicit_max_ttl`.
+    #[serde(skip)]
+    pub max_ttl: i64,
 }
+
+/// The longest time of a token, as in OpenBao: 32 days.
+pub const LONGEST_TTL: i64 = 32 * 24 * 3600;
 
 /// Parses a duration string into seconds.
 ///
@@ -159,9 +166,9 @@ pub fn parse_duration(s: &str) -> i64 {
     let num: i64 = num_str.parse().unwrap_or(0);
     match unit {
         "s" => num,
-        "m" => num * 60,
-        "h" => num * 3600,
-        "d" => num * 86400,
+        "m" => num.saturating_mul(60),
+        "h" => num.saturating_mul(3600),
+        "d" => num.saturating_mul(86400),
         _ => 0,
     }
 }
@@ -174,6 +181,17 @@ pub struct TokenStore {
     tokens: HashMap<String, VaultToken>,
     accessors: HashMap<String, String>,
     children: HashMap<String, Vec<String>>,
+    /// Which login has made a token, by its ID.
+    logins: HashMap<String, Origin>,
+}
+
+/// The user or the role that a token is from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Approle(String),
+    Jwt(String),
+    Kubernetes(String),
+    Userpass(String),
 }
 
 /// Default implementation for TokenStore.
@@ -186,6 +204,7 @@ impl Default for TokenStore {
             tokens: HashMap::new(),
             accessors: HashMap::new(),
             children: HashMap::new(),
+            logins: HashMap::new(),
         }
     }
 }
@@ -247,6 +266,9 @@ impl TokenStore {
                 )));
             }
         }
+        if parent.is_some_and(|parent| self.lookup(&parent.id).is_none()) {
+            return Err(VaultError::BadToken);
+        }
         let accessor = Self::gen_accessor()?;
 
         let mut policies = params.policies.clone().unwrap_or_default();
@@ -260,26 +282,27 @@ impl TokenStore {
             }
         }
 
-        let ttl_secs = params
-            .ttl
-            .as_deref()
-            .map(parse_duration)
-            .filter(|&t| t > 0)
-            .unwrap_or(3600);
-
-        let max_ttl_secs = params
-            .explicit_max_ttl
-            .as_deref()
-            .map(parse_duration)
-            .filter(|&t| t > 0)
-            .unwrap_or_else(|| ttl_secs * 8);
+        let positive = |time: &Option<String>| {
+            let time = time.as_deref().map(parse_duration);
+            time.filter(|&time| time > 0)
+        };
+        let ttl_secs = positive(&params.ttl).unwrap_or(3600);
+        let explicit_max_ttl = positive(&params.explicit_max_ttl).map(|t| t.min(LONGEST_TTL));
+        let of_role = Some(params.max_ttl).filter(|&time| time > 0);
+        let max_ttl_secs = [explicit_max_ttl, of_role]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(LONGEST_TTL)
+            .min(LONGEST_TTL);
+        let ttl_secs = ttl_secs.min(max_ttl_secs);
+        let period = positive(&params.period).map(|time| time.min(LONGEST_TTL));
+        let first = period.map_or(ttl_secs, |period| {
+            period.min(explicit_max_ttl.unwrap_or(LONGEST_TTL))
+        });
 
         let now = Utc::now();
-        let expires_at = if ttl_secs > 0 {
-            Some(now + Duration::seconds(ttl_secs))
-        } else {
-            None
-        };
+        let expires_at = Some(now + Duration::seconds(first));
 
         let orphan = params.no_parent.unwrap_or(false) || parent.is_none();
         let parent_id = if !orphan {
@@ -312,12 +335,8 @@ impl TokenStore {
             parent: parent_id.clone(),
             entity_id: String::new(),
             is_root: false,
-            period: params
-                .period
-                .as_deref()
-                .map(parse_duration)
-                .filter(|&p| p > 0),
-            explicit_max_ttl: max_ttl_secs,
+            period,
+            explicit_max_ttl: explicit_max_ttl.unwrap_or(0),
             bound_cidrs: params.bound_cidrs.clone().unwrap_or_default(),
             role_name: params.role_name.clone(),
         };
@@ -369,9 +388,20 @@ impl TokenStore {
 
     /// Looks up a token by its ID.
     ///
-    /// Returns the token if found and not expired, otherwise None.
+    /// Returns the token if found and not ended, otherwise None. A token ends
+    /// with its parent.
     pub fn lookup(&self, id: &str) -> Option<&VaultToken> {
-        self.tokens.get(id).filter(|t| !t.is_expired())
+        let found = self.tokens.get(id)?;
+        let mut token = found;
+        loop {
+            if token.is_expired() {
+                return None;
+            }
+            match &token.parent {
+                Some(parent) => token = self.tokens.get(parent)?,
+                None => return Some(found),
+            }
+        }
     }
 
     /// Takes one use of a token for a request from the address `from`.
@@ -379,7 +409,8 @@ impl TokenStore {
     /// None if there is no such token, if it has expired or its uses are
     /// spent, or if it is bound to addresses and `from` is not one of them.
     pub fn use_token(&mut self, id: &str, from: Option<IpAddr>) -> Option<VaultToken> {
-        let token = self.tokens.get_mut(id).filter(|t| !t.is_expired())?;
+        self.lookup(id)?;
+        let token = self.tokens.get_mut(id)?;
         if !token.bound_cidrs.is_empty() {
             let from = from?;
             let is_bound = |range: &String| is_in(from, range) == Some(true);
@@ -401,64 +432,108 @@ impl TokenStore {
     /// Resolves the accessor to a token ID and returns the token
     /// if found and not expired, otherwise None.
     pub fn lookup_by_accessor(&self, accessor: &str) -> Option<&VaultToken> {
-        self.accessors
-            .get(accessor)
-            .and_then(|id| self.tokens.get(id))
-            .filter(|t| !t.is_expired())
+        self.accessors.get(accessor).and_then(|id| self.lookup(id))
     }
 
-    /// Renews a token by extending its expiration time.
-    ///
-    /// Adds the specified increment to the current expiration time,
-    /// respecting the max TTL limit. Returns the renewed token.
+    /// Renews a token: it has `increment_secs` from now on, or its period, or
+    /// without either the time it was made with. It does not get beyond its
+    /// `max_ttl`, or with a period beyond its `explicit_max_ttl`, counted from
+    /// when it was made.
     pub fn renew(&mut self, id: &str, increment_secs: i64) -> VaultResult<&VaultToken> {
-        let token = self
-            .tokens
-            .get_mut(id)
-            .filter(|token| !token.is_expired())
-            .ok_or(VaultError::TokenNotFound)?;
+        if self.lookup(id).is_none() {
+            return Err(VaultError::TokenNotFound);
+        }
+        let token = self.tokens.get_mut(id).ok_or(VaultError::TokenNotFound)?;
         if !token.renewable {
             return Err(VaultError::InvalidRequest("token is not renewable".into()));
         }
-        let increment = if token.max_ttl > 0 {
-            increment_secs.min(token.max_ttl)
-        } else {
-            increment_secs
+        let (wanted, longest) = match token.period {
+            Some(period) => (period, token.explicit_max_ttl),
+            None if increment_secs > 0 => (increment_secs, token.max_ttl),
+            None => (token.ttl, token.max_ttl),
         };
-        token.expires_at = Some(Utc::now() + Duration::seconds(increment));
-        token.ttl = increment;
-        Ok(self.tokens.get(id).unwrap())
+        let now = Utc::now();
+        let mut end = now + Duration::seconds(wanted.min(LONGEST_TTL));
+        if longest > 0 {
+            end = end.min(token.created_at + Duration::seconds(longest.min(LONGEST_TTL)));
+        }
+        if end <= now {
+            return Err(VaultError::InvalidRequest(
+                "the token has had its longest time".into(),
+            ));
+        }
+        token.expires_at = Some(end);
+        Ok(token)
     }
 
-    /// Revokes a token by ID.
+    pub(crate) fn set_origin(&mut self, id: &str, origin: Origin) {
+        self.logins.insert(id.to_owned(), origin);
+    }
+
+    pub(crate) fn origin(&self, id: &str) -> Option<&Origin> {
+        self.logins.get(id)
+    }
+
+    /// Gives a token the times in seconds that its user or role has now. 0 is
+    /// none, and leaves the longest time as it is.
+    pub(crate) fn set_times(&mut self, id: &str, ttl: i64, max_ttl: i64, period: i64) {
+        let Some(token) = self.tokens.get_mut(id) else {
+            return;
+        };
+        if ttl > 0 {
+            token.ttl = ttl.min(LONGEST_TTL);
+        }
+        if max_ttl > 0 {
+            token.max_ttl = max_ttl.min(LONGEST_TTL);
+        }
+        token.period = Some(period.min(LONGEST_TTL)).filter(|&period| period > 0);
+    }
+
+    /// Revokes a token by ID. Its children go on without a parent.
     ///
-    /// Removes the token and its accessor from the store.
     /// Returns true if the token was found and removed.
     pub fn revoke(&mut self, id: &str) -> bool {
-        if let Some(token) = self.tokens.remove(id) {
-            self.accessors.remove(&token.accessor);
-            true
-        } else {
-            false
+        for child in self.children.remove(id).unwrap_or_default() {
+            if let Some(child) = self.tokens.get_mut(&child) {
+                child.parent = None;
+                child.orphan = true;
+            }
         }
+        self.take_out(id)
+    }
+
+    fn take_out(&mut self, id: &str) -> bool {
+        let Some(token) = self.tokens.remove(id) else {
+            return false;
+        };
+        self.accessors.remove(&token.accessor);
+        self.logins.remove(id);
+        let siblings = token
+            .parent
+            .and_then(|parent| self.children.get_mut(&parent));
+        if let Some(siblings) = siblings {
+            siblings.retain(|sibling| sibling != id);
+        }
+        true
     }
 
     /// Revokes a token and all its descendants.
-    ///
-    /// Recursively revokes child tokens before revoking the specified token.
     pub fn revoke_tree(&mut self, id: &str) {
-        let children: Vec<String> = self.children.remove(id).unwrap_or_default();
-        for child in children {
-            self.revoke_tree(&child.clone());
+        let mut found = vec![id.to_owned()];
+        while let Some(id) = found.pop() {
+            found.extend(self.children.remove(&id).unwrap_or_default());
+            self.take_out(&id);
         }
-        self.revoke(id);
     }
 
     /// Lists all accessor strings in the store.
     ///
-    /// Returns a vector of accessor strings currently stored.
+    /// Returns the accessors of the tokens that have not ended.
     pub fn list_accessors(&self) -> Vec<String> {
-        self.accessors.keys().cloned().collect()
+        let all = self.accessors.iter();
+        all.filter(|(_, id)| self.lookup(id).is_some())
+            .map(|(accessor, _)| accessor.clone())
+            .collect()
     }
 
     /// Inserts a token directly into the store.
