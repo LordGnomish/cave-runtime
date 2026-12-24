@@ -2,19 +2,15 @@
 // Copyright 2026 Cave Runtime contributors
 //! HTTP API routes for cave-pipelines.
 
-use crate::{
-    PipelinesState,
-    engine::{Dag, validate_params},
-    models::*,
-    triggers::{CronTrigger, EventListener, WebhookEvent, passes_interceptors},
-};
+use crate::{PipelinesState, models::*};
+use axum::response::Response;
 use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::{delete, get, post, put},
+    routing::{get, post},
 };
-use chrono::Utc;
+use cave_core::not_there::not_there;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -78,30 +74,8 @@ async fn list_pipelines(State(_state): State<Arc<PipelinesState>>) -> Json<serde
     Json(serde_json::json!({ "pipelines": [], "total": 0 }))
 }
 
-async fn create_pipeline(
-    State(_state): State<Arc<PipelinesState>>,
-    Json(spec): Json<PipelineSpec>,
-) -> Result<(StatusCode, Json<Pipeline>), (StatusCode, Json<serde_json::Value>)> {
-    // Validate DAG
-    let dag = Dag::from_spec(&spec.tasks);
-    if let Err(e) = dag.execution_waves() {
-        return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        ));
-    }
-
-    let pipeline = Pipeline {
-        id: Uuid::new_v4(),
-        name: format!("pipeline-{}", Uuid::new_v4()),
-        namespace: None,
-        spec,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
-        labels: Default::default(),
-    };
-
-    Ok((StatusCode::CREATED, Json(pipeline)))
+async fn create_pipeline() -> Response {
+    not_there("Pipelines are not kept yet.")
 }
 
 async fn get_pipeline(
@@ -114,60 +88,18 @@ async fn get_pipeline(
     ))
 }
 
-async fn update_pipeline(
-    State(_state): State<Arc<PipelinesState>>,
-    Path(_id): Path<Uuid>,
-    Json(_spec): Json<PipelineSpec>,
-) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "updated" }))
+async fn update_pipeline() -> Response {
+    not_there("Pipelines are not kept yet.")
 }
 
-async fn delete_pipeline(
-    State(_state): State<Arc<PipelinesState>>,
-    Path(_id): Path<Uuid>,
-) -> StatusCode {
-    StatusCode::NO_CONTENT
+async fn delete_pipeline() -> Response {
+    not_there("Pipelines are not kept yet.")
 }
 
 // ─── PipelineRun ─────────────────────────────────────────────────────────────
 
-#[derive(serde::Deserialize)]
-struct StartRunRequest {
-    params: Option<Vec<Param>>,
-    workspaces: Option<Vec<WorkspaceAssignment>>,
-}
-
-async fn start_pipeline_run(
-    State(state): State<Arc<PipelinesState>>,
-    Path(pipeline_id): Path<Uuid>,
-    Json(req): Json<StartRunRequest>,
-) -> (StatusCode, Json<PipelineRun>) {
-    let run = PipelineRun {
-        id: Uuid::new_v4(),
-        name: format!("run-{}", Uuid::new_v4()),
-        namespace: None,
-        spec: PipelineRunSpec {
-            pipeline_ref: Some(PipelineRef {
-                name: pipeline_id.to_string(),
-            }),
-            pipeline_spec: None,
-            params: req.params.unwrap_or_default(),
-            workspaces: req.workspaces.unwrap_or_default(),
-            service_account: None,
-            timeout: None,
-        },
-        phase: RunPhase::Pending,
-        task_runs: vec![],
-        results: vec![],
-        start_time: Some(Utc::now()),
-        completion_time: None,
-        created_at: Utc::now(),
-        trigger_source: Some(TriggerSource::Manual {
-            user: "api".to_string(),
-        }),
-        labels: Default::default(),
-    };
-    (StatusCode::CREATED, Json(run))
+async fn start_pipeline_run() -> Response {
+    not_there("Pipelines are not run yet.")
 }
 
 async fn list_pipeline_runs(State(_state): State<Arc<PipelinesState>>) -> Json<serde_json::Value> {
@@ -187,13 +119,18 @@ async fn get_pipeline_run(
 async fn cancel_pipeline_run(
     State(state): State<Arc<PipelinesState>>,
     Path(run_id): Path<Uuid>,
-) -> Json<serde_json::Value> {
+) -> (StatusCode, Json<serde_json::Value>) {
     let runs = state.active_runs.read().await;
-    if let Some(handle) = runs.get(&run_id) {
-        let _ = handle.cancel_tx.try_send(());
-        Json(serde_json::json!({ "status": "cancellation requested" }))
-    } else {
-        Json(serde_json::json!({ "status": "run not found or already complete" }))
+    match runs.get(&run_id) {
+        Some(handle) => {
+            let _ = handle.cancel_tx.try_send(());
+            let body = serde_json::json!({ "status": "cancellation requested" });
+            (StatusCode::ACCEPTED, Json(body))
+        }
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("PipelineRun {} does not run", run_id) })),
+        ),
     }
 }
 
@@ -212,12 +149,11 @@ async fn get_task_run(
 async fn get_task_run_logs(
     State(_state): State<Arc<PipelinesState>>,
     Path(run_id): Path<Uuid>,
-) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "run_id": run_id,
-        "logs": [],
-        "streaming": false
-    }))
+) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({ "error": format!("TaskRun {} not found", run_id) })),
+    )
 }
 
 // ─── Task CRUD ────────────────────────────────────────────────────────────────
@@ -226,21 +162,8 @@ async fn list_tasks(State(_state): State<Arc<PipelinesState>>) -> Json<serde_jso
     Json(serde_json::json!({ "tasks": [], "total": 0 }))
 }
 
-async fn create_task(
-    State(_state): State<Arc<PipelinesState>>,
-    Json(spec): Json<TaskSpec>,
-) -> (StatusCode, Json<Task>) {
-    let task = Task {
-        id: Uuid::new_v4(),
-        name: format!("task-{}", Uuid::new_v4()),
-        namespace: None,
-        spec,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
-        labels: Default::default(),
-        annotations: Default::default(),
-    };
-    (StatusCode::CREATED, Json(task))
+async fn create_task() -> Response {
+    not_there("Tasks are not kept yet.")
 }
 
 async fn get_task(
@@ -293,27 +216,16 @@ async fn get_catalog_task(
 
 // ─── Triggers ────────────────────────────────────────────────────────────────
 
-async fn handle_webhook(
-    State(_state): State<Arc<PipelinesState>>,
-    Json(event): Json<WebhookEvent>,
-) -> Json<serde_json::Value> {
-    tracing::info!(event_type = %event.event_type, "Received webhook event");
-    Json(serde_json::json!({
-        "status": "received",
-        "event_type": event.event_type,
-        "runs_triggered": 0
-    }))
+async fn handle_webhook() -> Response {
+    not_there("Nothing starts a pipeline by itself yet.")
 }
 
 async fn list_cron_triggers(State(_state): State<Arc<PipelinesState>>) -> Json<serde_json::Value> {
     Json(serde_json::json!({ "triggers": [] }))
 }
 
-async fn create_cron_trigger(
-    State(_state): State<Arc<PipelinesState>>,
-    Json(trigger): Json<CronTrigger>,
-) -> (StatusCode, Json<CronTrigger>) {
-    (StatusCode::CREATED, Json(trigger))
+async fn create_cron_trigger() -> Response {
+    not_there("Nothing starts a pipeline by itself yet.")
 }
 
 async fn list_event_listeners(
@@ -322,11 +234,8 @@ async fn list_event_listeners(
     Json(serde_json::json!({ "listeners": [] }))
 }
 
-async fn create_event_listener(
-    State(_state): State<Arc<PipelinesState>>,
-    Json(listener): Json<EventListener>,
-) -> (StatusCode, Json<EventListener>) {
-    (StatusCode::CREATED, Json(listener))
+async fn create_event_listener() -> Response {
+    not_there("Nothing starts a pipeline by itself yet.")
 }
 
 // ─── Jenkins import ──────────────────────────────────────────────────────────
@@ -337,45 +246,34 @@ struct JenkinsfileImport {
     pipeline_name: Option<String>,
 }
 
+/// Gives the pipeline that the file describes. It is not kept: pipelines are
+/// not yet.
 async fn import_jenkinsfile(
-    State(_state): State<Arc<PipelinesState>>,
     Json(req): Json<JenkinsfileImport>,
-) -> Result<(StatusCode, Json<Pipeline>), (StatusCode, Json<serde_json::Value>)> {
-    let jf = crate::jenkins::parse_jenkinsfile(&req.content).map_err(|e| {
-        (
+) -> (StatusCode, Json<serde_json::Value>) {
+    match crate::jenkins::parse_jenkinsfile(&req.content) {
+        Ok(file) if file.stages.is_empty() => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({ "error": "no stage was found in the file" })),
+        ),
+        Ok(file) => {
+            let pipeline = serde_json::json!({
+                "kept": false,
+                "message": "This is the converted file. Pipelines are not kept yet.",
+                "name": req.pipeline_name,
+                "spec": crate::jenkins::to_pipeline_spec(&file),
+            });
+            (StatusCode::OK, Json(pipeline))
+        }
+        Err(e) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({ "error": e.to_string() })),
-        )
-    })?;
-
-    let spec = crate::jenkins::to_pipeline_spec(&jf);
-    let pipeline = Pipeline {
-        id: Uuid::new_v4(),
-        name: req
-            .pipeline_name
-            .unwrap_or_else(|| format!("jenkins-import-{}", Uuid::new_v4())),
-        namespace: None,
-        spec,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
-        labels: Default::default(),
-    };
-
-    Ok((StatusCode::CREATED, Json(pipeline)))
+        ),
+    }
 }
 
 // ─── Build status ────────────────────────────────────────────────────────────
 
-async fn post_build_status(
-    State(_state): State<Arc<PipelinesState>>,
-    Json(status): Json<BuildStatus>,
-) -> Json<serde_json::Value> {
-    tracing::info!(
-        provider = ?status.provider,
-        repo = %status.repo,
-        sha = %status.commit_sha,
-        state = ?status.state,
-        "Build status update"
-    );
-    Json(serde_json::json!({ "status": "accepted" }))
+async fn post_build_status() -> Response {
+    not_there("The state of a build is not passed on yet.")
 }

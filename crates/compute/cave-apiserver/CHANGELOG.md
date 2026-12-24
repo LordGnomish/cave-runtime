@@ -7,6 +7,49 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Requests that are large or unusual get an answer soon, and others do not wait
+  for it. The time for a list grows with its length, no longer with its square.
+  The work is done beside the threads that serve the network, and the store is
+  only locked to compare and to write. If an object has changed meanwhile, the
+  change is made again on its new state; so `change_object` and `create_object`
+  may call what they are given more than once.
+- Limits, as in Kubernetes where it has them: an object has at most 1.5 MiB as
+  JSON (413; a larger one that is there can become smaller), a JSON patch copies
+  and moves at most 3 MiB and nests at most 128 levels, a YAML document stands
+  for at most twice the largest body. An answer names at most 100 mistakes, and
+  the warnings about unknown fields have at most 4 KiB. The changes that are
+  kept for watches have at most 64 MiB together.
+- What belongs to a deleted object goes with it, however long the chain is. It
+  stays if it has another owner, also when the object is deleted in the
+  foreground.
+- An update or an apply that makes an object takes the right to create it, on
+  the ports of a cluster (`Access::no_create`).
+- `ObjectCheck::examine` gets the type of the body and reads it with the same
+  function as the routes (`api::body`), in YAML and protobuf too. Before, roles
+  and bindings in these were refused there.
+- `rbac::not_covered` returns some of what is missing, not all of it. A rule
+  that names more than 10,000 pieces is missing as a whole, unless one rule of
+  the writer covers it.
+- Of a parameter that is there twice the first one counts, as in Go.
+- An eviction sets the condition of the pod only if the pod is the one that the
+  preconditions name; with the current version of the pod it works.
+- `DELETE /api/v1/namespaces` is a 405, as in Kubernetes.
+- `ObjectMeta::whole` counts only for an object of the same kind.
+- Quotas and limit ranges are stored and have no effect.
+- A write to a status takes the metadata along that Kubernetes takes along: not
+  the labels of a Deployment and not the owners of a Pod. What a node changes of
+  its own object and of its pods has the limits of `NodeRestriction`;
+  `Access::decide` says so with `Decision::AllowedTo`.
+- An owner is what the whole reference names, not only its uid. An object that
+  is created when its owner has just gone goes, too. `/version` says in the
+  header `cave-collects` that the server sees to this itself.
+- The kinds that the controllers, the scheduler and a kubelet ask for: Lease,
+  EndpointSlice, PodDisruptionBudget, ControllerRevision, ReplicationController,
+  CSINode, the events of `events.k8s.io`, and `namespaces/<name>/finalize`. An
+  eviction asks the disruption budget of the pod.
+- `default_roles` has the roles that Kubernetes 1.34 gives to the scheduler, to
+  each controller and to the proxy of the nodes. A node may write its own
+  status and that of its pods, renew its lease, and read what its pods name.
 - The server takes and returns the objects of Kubernetes 1.34, for the 26 kinds
   it has. A manifest that works there works here, and comes back with the
   names, the defaults and the forms Kubernetes gives it. Before, the fields had

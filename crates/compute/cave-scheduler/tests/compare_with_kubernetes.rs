@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! The same nodes and pods, one after the other, for kube-scheduler 1.36 and
+//! The same nodes and pods, one after the other, for kube-scheduler 1.38 and
 //! for ours: every pod has to get the same node, or the same reasons why
 //! there is none. The nodes differ in size, so that there are no ties, which
 //! both resolve by chance.

@@ -36,6 +36,8 @@ source_sha    = "8e4ed463552a6a6462648a9ff090a1f42abbda30"
 license       = "Apache-2.0"
 
 [dependencies]
+# The records of passwords (src/auth/userpass.rs).
+cave-auth = { path = "../cave-auth" }
 axum = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -75,3 +77,5 @@ base64 = "0.22"
 tempfile = "3"
 # The routes, asked as a client asks them (tests/token_on_every_route.rs).
 tower = { workspace = true, features = ["util"] }
+# The log of a refusal (tests/log_of_refusals.rs).
+tracing-subscriber = { workspace = true }

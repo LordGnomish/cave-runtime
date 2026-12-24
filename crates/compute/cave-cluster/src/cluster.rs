@@ -175,12 +175,20 @@ impl ClusterStore {
             enable_rbac: true,
             audit_logging: req.audit_logging,
         };
-        let mut cluster = Cluster::new(spec, created_by.to_string());
-        // Simulate synchronous provisioning for in-memory store
-        cluster.transition(ClusterStatus::Running);
+        let cluster = Cluster::new(spec, created_by.to_string());
         let result = cluster.clone();
         self.clusters.insert(req.name, cluster);
         Ok(result)
+    }
+
+    /// What whoever makes or changes the cluster has seen. The store itself only
+    /// knows what was asked for.
+    pub fn set_status(&self, name: &str, status: ClusterStatus) -> ClusterResult<()> {
+        self.clusters
+            .get_mut(name)
+            .ok_or_else(|| ClusterError::NotFound(name.to_string()))?
+            .transition(status);
+        Ok(())
     }
 
     pub fn get(&self, name: &str) -> ClusterResult<Cluster> {
@@ -224,7 +232,6 @@ impl ClusterStore {
 
         cluster.transition(ClusterStatus::Upgrading);
         cluster.spec.kubernetes_version = target_version.to_string();
-        cluster.transition(ClusterStatus::Running);
 
         Ok(cluster.clone())
     }
@@ -273,7 +280,7 @@ mod tests {
     fn create_req(name: &str) -> CreateClusterRequest {
         CreateClusterRequest {
             name: name.to_string(),
-            kubernetes_version: "1.29".to_string(),
+            kubernetes_version: "1.37".to_string(),
             region: "eu-west-1".to_string(),
             network: None,
             tags: HashMap::new(),
@@ -286,7 +293,8 @@ mod tests {
         let s = store();
         let c = s.create(create_req("my-cluster"), "alice").unwrap();
         assert_eq!(c.spec.name, "my-cluster");
-        assert_eq!(c.status, ClusterStatus::Running);
+        // Nobody has made it yet.
+        assert_eq!(c.status, ClusterStatus::Provisioning);
         let got = s.get("my-cluster").unwrap();
         assert_eq!(got.id, c.id);
     }
@@ -313,9 +321,12 @@ mod tests {
     fn upgrade_cluster() {
         let s = store();
         s.create(create_req("upgrade-me"), "alice").unwrap();
-        let upgraded = s.upgrade("upgrade-me", "1.30").unwrap();
-        assert_eq!(upgraded.spec.kubernetes_version, "1.30");
-        assert_eq!(upgraded.status, ClusterStatus::Running);
+        // Not before it runs.
+        assert!(s.upgrade("upgrade-me", "1.38").is_err());
+        s.set_status("upgrade-me", ClusterStatus::Running).unwrap();
+        let upgraded = s.upgrade("upgrade-me", "1.38").unwrap();
+        assert_eq!(upgraded.spec.kubernetes_version, "1.38");
+        assert_eq!(upgraded.status, ClusterStatus::Upgrading);
     }
 
     #[test]

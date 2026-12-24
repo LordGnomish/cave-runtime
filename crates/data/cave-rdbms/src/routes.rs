@@ -11,6 +11,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
+use cave_core::not_there::not_there;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -155,46 +156,25 @@ async fn table_rows(
         .into_response()
 }
 
-async fn exec(
-    State(state): State<Arc<RdbmsState>>,
-    Json(_req): Json<ExecRequest>,
-) -> impl IntoResponse {
-    let start = std::time::Instant::now();
-    let _database = state.engine.get_database().await;
-
-    // Stub response
-    Json(ExecResponse {
-        columns: vec!["result".to_string()],
-        rows: vec![],
-        row_count: 0,
-        elapsed_ms: start.elapsed().as_millis() as u64,
-    })
+async fn exec() -> axum::response::Response {
+    not_there("Statements that come over HTTP are not carried out yet.")
 }
 
-async fn server_port() -> impl IntoResponse {
-    Json(serde_json::json!({
-        "port": 5432
-    }))
+async fn server_port() -> axum::response::Response {
+    not_there("Nothing listens for clients of PostgreSQL here yet.")
 }
 
 async fn server_info(State(state): State<Arc<RdbmsState>>) -> impl IntoResponse {
     let db = state.engine.get_database().await;
     let tables_count: usize = db.schemas.values().map(|s| s.tables.len()).sum();
     Json(ServerInfo {
-        server_version: "14.0".to_string(),
-        uptime: 0,
         databases: 1,
         tables_count,
     })
 }
 
-async fn explain(
-    State(_state): State<Arc<RdbmsState>>,
-    Json(req): Json<ExecRequest>,
-) -> impl IntoResponse {
-    Json(ExplainResponse {
-        plan: format!("PLAN: {}", req.sql),
-    })
+async fn explain() -> axum::response::Response {
+    not_there("Plans of statements are not shown yet.")
 }
 
 #[cfg(test)]

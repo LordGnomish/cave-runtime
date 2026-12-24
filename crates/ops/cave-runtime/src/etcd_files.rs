@@ -373,6 +373,7 @@ impl EtcdLog {
             file,
             length: whole,
             gap: false,
+            waits: false,
         };
         writer.snapshot().await?;
         tokio::spawn(writer.run());
@@ -421,6 +422,9 @@ struct Writer {
     revision: u64,
     /// The log could not take what came after that revision.
     gap: bool,
+    /// Some of what came before it is only in the store. The next snapshot that
+    /// is written has it.
+    waits: bool,
 }
 
 impl Writer {
@@ -451,10 +455,11 @@ impl Writer {
             } = self.gather(first);
             let written = self.append(&records).await;
             if written.is_ok() {
-                (self.revision, self.gap) = (revision, !is_all);
+                (self.revision, self.gap) = (revision, false);
+                self.waits |= !is_all;
             }
             // A snapshot has what the log could not take.
-            snapshot |= self.gap || asks.iter().any(|ask| ask.snapshot);
+            snapshot |= self.gap || self.waits || asks.iter().any(|ask| ask.snapshot);
             let done = match snapshot {
                 true => self.snapshot().await,
                 false => written.map_err(anyhow::Error::from),
@@ -549,7 +554,9 @@ impl Writer {
     async fn snapshot(&mut self) -> Result<()> {
         let mark = mark(self.store.current_revision());
         self.append(&mark).await?;
-        persist_etcd_snapshot(&self.data_dir, &self.store).await
+        persist_etcd_snapshot(&self.data_dir, &self.store).await?;
+        self.waits = false;
+        Ok(())
     }
 }
 
@@ -1022,5 +1029,29 @@ mod tests {
         )
         .await;
         assert!(last.cut_at(last.log.len()).await == last.after);
+    }
+
+    /// The same while no snapshot can be written. Nobody is told that they are
+    /// kept, not after the next change either, until there is one.
+    #[tokio::test]
+    async fn what_only_a_snapshot_can_have_waits_for_one() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let (store, found) = restore(folder.path()).await.unwrap();
+        let log = EtcdLog::open(folder.path(), store.clone(), found);
+        let log = log.await.unwrap();
+        // The draft of a snapshot has this name.
+        let in_its_way = Files::of(folder.path()).folder.join("snapshot.bin.tmp");
+        std::fs::create_dir(&in_its_way).unwrap();
+        for n in 0..6000 {
+            store.put(&put_request(&format!("{n:04}"), "x"));
+        }
+        store.compact(store.current_revision());
+        assert!(log.is_kept().await.is_err());
+        store.put(&put_request("later", "x"));
+        assert!(log.is_kept().await.is_err());
+        std::fs::remove_dir(&in_its_way).unwrap();
+        log.is_kept().await.unwrap();
+        let (again, _) = restore(folder.path()).await.unwrap();
+        assert!(state_of(&again) == state_of(&store));
     }
 }

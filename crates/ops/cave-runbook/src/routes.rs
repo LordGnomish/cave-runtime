@@ -3,6 +3,7 @@
 //! HTTP routes for cave-runbook.
 use crate::RunbookState;
 use crate::models::*;
+use axum::response::Response;
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -10,6 +11,7 @@ use axum::{
     response::IntoResponse,
     routing::{delete, get, post},
 };
+use cave_core::not_there::not_there;
 use chrono::Utc;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -44,16 +46,6 @@ pub struct ExecuteRequest {
 pub struct ApprovalDecisionRequest {
     pub decided_by: String,
     pub reason: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct CreateTriggerRequest {
-    pub runbook_id: Uuid,
-    pub trigger_type: TriggerType,
-    pub cron_expression: Option<String>,
-    pub alert_source: Option<String>,
-    pub alert_condition: Option<String>,
-    pub parameters: Option<HashMap<String, serde_json::Value>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -247,7 +239,7 @@ async fn list_steps(
 async fn execute_runbook(
     State(state): State<Arc<RunbookState>>,
     Json(req): Json<ExecuteRequest>,
-) -> impl IntoResponse {
+) -> Response {
     let runbook = {
         let store = state.store.read().await;
         store.runbooks.get(&req.runbook_id).cloned()
@@ -259,7 +251,8 @@ async fn execute_runbook(
             return (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({ "error": "runbook not found" })),
-            );
+            )
+                .into_response();
         }
     };
 
@@ -272,7 +265,22 @@ async fn execute_runbook(
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({ "error": "step validation failed", "details": all_errors })),
-        );
+        )
+            .into_response();
+    }
+
+    // Before anything runs, and before anybody is asked to approve it.
+    let missing: std::collections::BTreeSet<String> = runbook
+        .steps
+        .iter()
+        .filter_map(crate::engine::not_there_yet)
+        .collect();
+    if !missing.is_empty() {
+        let missing: Vec<String> = missing.into_iter().collect();
+        return not_there(&format!(
+            "The runbook does not run: {}.",
+            missing.join(", ")
+        ));
     }
 
     let triggered_by = req.triggered_by.unwrap_or_else(|| "api".to_string());
@@ -281,10 +289,10 @@ async fn execute_runbook(
     let mut execution =
         crate::engine::create_execution(&runbook, &triggered_by, TriggerType::Manual, parameters);
 
-    crate::engine::run_execution(&runbook, &mut execution);
+    crate::engine::run_execution(&mut execution);
 
     // Create ApprovalRequests for any steps now in WaitingForApproval
-    let approval_requests = build_approval_requests(&execution, &runbook);
+    let approval_requests = build_approval_requests(&execution);
 
     let mut store = state.store.write().await;
     for ar in approval_requests {
@@ -296,15 +304,16 @@ async fn execute_runbook(
         StatusCode::CREATED,
         Json(serde_json::to_value(&execution).unwrap()),
     )
+        .into_response()
 }
 
-fn build_approval_requests(execution: &Execution, runbook: &Runbook) -> Vec<ApprovalRequest> {
+fn build_approval_requests(execution: &Execution) -> Vec<ApprovalRequest> {
     execution
         .step_results
         .iter()
         .filter(|sr| sr.status == StepStatus::WaitingForApproval)
         .filter_map(|sr| {
-            let step = runbook.steps.iter().find(|s| s.id == sr.step_id)?;
+            let step = execution.steps.iter().find(|s| s.id == sr.step_id)?;
             if let StepType::ManualApproval {
                 message,
                 approvers,
@@ -316,7 +325,13 @@ fn build_approval_requests(execution: &Execution, runbook: &Runbook) -> Vec<Appr
                     id: Uuid::new_v4(),
                     execution_id: execution.id,
                     step_id: sr.step_id.clone(),
-                    message: message.clone(),
+                    // With the parameters filled in, as whoever runs it wrote it down.
+                    message: sr
+                        .output
+                        .as_ref()
+                        .and_then(|o| o["message"].as_str())
+                        .unwrap_or(message)
+                        .to_string(),
                     approvers: approvers.clone(),
                     approved_by: None,
                     rejected_by: None,
@@ -359,7 +374,9 @@ async fn cancel_execution(
     let mut store = state.store.write().await;
     match store.executions.get_mut(&id) {
         Some(execution) => {
-            crate::engine::cancel_execution(execution);
+            if !crate::engine::cancel_execution(execution) {
+                return conflict("the execution has ended already");
+            }
             let updated = execution.clone();
             (StatusCode::OK, Json(serde_json::to_value(updated).unwrap()))
         }
@@ -438,12 +455,18 @@ async fn get_approval(
     }
 }
 
+fn conflict(why: &str) -> (StatusCode, Json<serde_json::Value>) {
+    let body = serde_json::json!({ "error": why });
+    (StatusCode::CONFLICT, Json(body))
+}
+
 async fn approve_request(
     State(state): State<Arc<RunbookState>>,
     Path(id): Path<Uuid>,
     Json(req): Json<ApprovalDecisionRequest>,
 ) -> impl IntoResponse {
-    let mut store = state.store.write().await;
+    let mut guard = state.store.write().await;
+    let store = &mut *guard;
     let (execution_id, step_id) = match store.approval_requests.get_mut(&id) {
         Some(ar) => {
             if ar.status != ApprovalStatus::Pending {
@@ -451,6 +474,21 @@ async fn approve_request(
                     StatusCode::CONFLICT,
                     Json(serde_json::json!({ "error": "approval request is not pending" })),
                 );
+            }
+            let execution = store.executions.get_mut(&ar.execution_id);
+            let waiting = execution.filter(|e| e.status == ExecutionStatus::WaitingForApproval);
+            let late = ar.expires_at < Utc::now();
+            if late {
+                ar.status = ApprovalStatus::Expired;
+            }
+            match waiting {
+                Some(_) if !late => {}
+                Some(execution) => {
+                    execution.status = ExecutionStatus::Failed;
+                    execution.completed_at = Some(Utc::now());
+                    return conflict("the time for an approval is over");
+                }
+                None => return conflict("the execution does not wait for an approval"),
             }
             ar.status = ApprovalStatus::Approved;
             ar.approved_by = Some(req.decided_by.clone());
@@ -482,8 +520,10 @@ async fn approve_request(
         }
         if execution.status == ExecutionStatus::WaitingForApproval {
             execution.status = ExecutionStatus::Running;
-            // Resume remaining pending steps
-            resume_execution_after_approval(execution);
+            crate::engine::run_execution(execution);
+            for asked in build_approval_requests(execution) {
+                store.approval_requests.insert(asked.id, asked);
+            }
         }
     }
 
@@ -498,7 +538,8 @@ async fn reject_request(
     Path(id): Path<Uuid>,
     Json(req): Json<ApprovalDecisionRequest>,
 ) -> impl IntoResponse {
-    let mut store = state.store.write().await;
+    let mut guard = state.store.write().await;
+    let store = &mut *guard;
     let execution_id = match store.approval_requests.get_mut(&id) {
         Some(ar) => {
             if ar.status != ApprovalStatus::Pending {
@@ -506,6 +547,10 @@ async fn reject_request(
                     StatusCode::CONFLICT,
                     Json(serde_json::json!({ "error": "approval request is not pending" })),
                 );
+            }
+            let execution = store.executions.get(&ar.execution_id);
+            if !execution.is_some_and(|e| e.status == ExecutionStatus::WaitingForApproval) {
+                return conflict("the execution does not wait for an approval");
             }
             ar.status = ApprovalStatus::Rejected;
             ar.rejected_by = Some(req.decided_by.clone());
@@ -533,61 +578,12 @@ async fn reject_request(
     )
 }
 
-/// After an approval, mark remaining pending steps as completed (simulation).
-fn resume_execution_after_approval(execution: &mut Execution) {
-    for sr in execution.step_results.iter_mut() {
-        if sr.status == StepStatus::Pending {
-            sr.status = StepStatus::Completed;
-            sr.started_at = Some(Utc::now());
-            sr.completed_at = Some(Utc::now());
-            sr.logs.push(format!(
-                "[{}] Step completed after approval",
-                Utc::now().to_rfc3339()
-            ));
-        }
-    }
-    execution.status = ExecutionStatus::Completed;
-    execution.completed_at = Some(Utc::now());
-}
-
 // ---------------------------------------------------------------------------
 // Trigger handlers
 // ---------------------------------------------------------------------------
 
-async fn create_trigger(
-    State(state): State<Arc<RunbookState>>,
-    Json(req): Json<CreateTriggerRequest>,
-) -> impl IntoResponse {
-    // Verify runbook exists
-    {
-        let store = state.store.read().await;
-        if !store.runbooks.contains_key(&req.runbook_id) {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": "runbook not found" })),
-            );
-        }
-    }
-
-    let trigger = RunbookTrigger {
-        id: Uuid::new_v4(),
-        runbook_id: req.runbook_id,
-        trigger_type: req.trigger_type,
-        cron_expression: req.cron_expression,
-        alert_source: req.alert_source,
-        alert_condition: req.alert_condition,
-        parameters: req.parameters.unwrap_or_default(),
-        enabled: true,
-        last_triggered_at: None,
-        created_at: Utc::now(),
-    };
-
-    let mut store = state.store.write().await;
-    store.triggers.insert(trigger.id, trigger.clone());
-    (
-        StatusCode::CREATED,
-        Json(serde_json::to_value(&trigger).unwrap()),
-    )
+async fn create_trigger() -> Response {
+    not_there("Nothing starts a runbook by itself yet.")
 }
 
 async fn list_triggers(State(state): State<Arc<RunbookState>>) -> impl IntoResponse {
@@ -632,7 +628,7 @@ mod tests {
         let rb = crate::library::pod_restart_template();
         let exec =
             crate::engine::create_execution(&rb, "test", TriggerType::Manual, HashMap::new());
-        let reqs = build_approval_requests(&exec, &rb);
+        let reqs = build_approval_requests(&exec);
         // pod restart has no approval steps
         assert!(reqs.is_empty());
     }
@@ -642,8 +638,13 @@ mod tests {
         let rb = crate::library::deployment_rollback_template();
         let mut exec =
             crate::engine::create_execution(&rb, "test", TriggerType::Manual, HashMap::new());
-        crate::engine::run_execution(&rb, &mut exec);
-        let reqs = build_approval_requests(&exec, &rb);
+        let approval = rb
+            .steps
+            .iter()
+            .position(|s| matches!(s.step_type, StepType::ManualApproval { .. }))
+            .unwrap();
+        exec.step_results[approval].status = StepStatus::WaitingForApproval;
+        let reqs = build_approval_requests(&exec);
         assert!(!reqs.is_empty());
         assert!(reqs.iter().all(|r| r.status == ApprovalStatus::Pending));
     }

@@ -97,7 +97,7 @@ pub fn tour_for(persona: Persona) -> Vec<TourStep> {
         Persona::Anonymous => vec![TourStep {
             id: "login".into(),
             title: "Sign in".into(),
-            href: "/login".into(),
+            href: "/auth/login".into(),
             description: "Sign in to begin. WebAuthn required for admin views.".into(),
         }],
     }
@@ -238,7 +238,7 @@ mod tests {
     fn anonymous_tour_directs_to_login() {
         let tour = tour_for(Persona::Anonymous);
         assert_eq!(tour.len(), 1);
-        assert_eq!(tour[0].href, "/login");
+        assert_eq!(tour[0].href, "/auth/login");
     }
 
     #[test]

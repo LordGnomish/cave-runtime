@@ -3,7 +3,8 @@
 //! HS256 session tokens: issued by `auth_routes::create_token`, read by the
 //! middleware of `jwt_middleware`.
 //!
-//! The router under test is `auth_routes::router()` behind the middleware,
+//! The router under test is `auth_routes::router()` with
+//! `for_developers()` behind the middleware,
 //! with the token route and `/open/` among the paths that need no token. A
 //! refusal is the middleware's 401 with `Authentication failed: <reason>`.
 
@@ -26,6 +27,7 @@ fn app() -> Router {
         bypass_paths: vec!["/api/auth/token".to_string(), "/open/".to_string()],
     });
     auth_routes::router()
+        .merge(auth_routes::for_developers())
         .route("/open/subject", get(open_subject))
         .layer(axum::middleware::from_fn(make_auth_middleware(state)))
 }

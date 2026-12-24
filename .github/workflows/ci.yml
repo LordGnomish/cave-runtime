@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.85"
+          toolchain: "1.95"
           components: rustfmt
       - name: Run cargo fmt
         run: cargo fmt --all -- --check
@@ -42,6 +42,15 @@ jobs:
         # Dependabot cannot expand a member glob that spans two directory
         # levels; see the header of the script for the failure it caused.
         run: python3 scripts/check-workspace-members.py
+
+  private-details:
+    name: No private details
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: No home folder and no address of a person in the files
+        run: python3 scripts/check_private_details.py
 
   scripts:
     name: Scripts
@@ -58,7 +67,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        toolchain: ["1.85", "stable"]
+        toolchain: ["1.95", "stable"]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -81,11 +90,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.85"
+          toolchain: "1.95"
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-1.85
+          shared-key: ci-1.95
       - name: Install protoc
         # etcd-client's build script (pulled in by cave-dns) compiles .proto
         # files and needs the protobuf compiler on PATH.
@@ -100,10 +109,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.85"
+          toolchain: "1.95"
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-1.85
+          shared-key: ci-1.95
       - name: Install protoc
         # etcd-client's build script (pulled in by cave-dns) compiles .proto
         # files and needs the protobuf compiler on PATH.
@@ -120,10 +129,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.85"
+          toolchain: "1.95"
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-1.85
+          shared-key: ci-1.95
       - name: Install protoc
         # etcd-client's build script (pulled in by cave-dns) compiles .proto
         # files and needs the protobuf compiler on PATH.
@@ -143,10 +152,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.85"
+          toolchain: "1.95"
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-1.85
+          shared-key: ci-1.95
       - name: Install protoc
         # etcd-client's build script (pulled in by cave-dns) compiles .proto
         # files and needs the protobuf compiler on PATH.

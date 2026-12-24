@@ -15,6 +15,7 @@ use cave_karpenter::binpack::InstanceType;
 use cave_karpenter::models::{NodePool, Requirement, RequirementOperator, Taint};
 use cave_karpenter::provider::StaticProvider;
 use cave_karpenter::provisioning::{PendingPod, reconcile, schedule};
+use cave_karpenter::scheduler::pool_satisfies;
 
 const IT_LABEL: &str = "node.kubernetes.io/instance-type";
 
@@ -153,5 +154,24 @@ fn reconcile_launches_every_claim_through_the_provider() {
         let status = sc.claim.status.as_ref().expect("status filled by launch");
         assert!(status.provider_id.is_some());
         assert!(status.node_name.is_some());
+    }
+}
+
+#[test]
+fn a_pool_has_to_satisfy_every_requirement_of_a_key() {
+    use RequirementOperator::{Gt, Lt, NotIn};
+    let mut pool = open_pool("sized");
+    pool.template.spec.requirements = [(Gt, "2"), (Lt, "8"), (NotIn, "6")]
+        .map(|(operator, value)| Requirement {
+            key: "cpu".into(),
+            operator,
+            values: vec![value.into()],
+            min_values: None,
+        })
+        .into();
+    let takes = |cpu: &str| pool_satisfies(&pool, &[("cpu".into(), cpu.into())]);
+    assert!(takes("4"));
+    for cpu in ["2", "6", "8", "16", "many"] {
+        assert!(!takes(cpu), "{cpu}");
     }
 }

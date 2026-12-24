@@ -35,7 +35,8 @@ pub struct PlistSpec {
 impl PlistSpec {
     /// The default `PATH` for the daemon: Homebrew + cargo + system dirs.
     pub fn default_tool_path() -> String {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/gnomish".into());
+        let home = crate::config::home_dir();
+        let home = home.display();
         format!(
             "/opt/homebrew/bin:/opt/homebrew/sbin:{home}/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         )
@@ -217,10 +218,10 @@ mod tests {
     fn spec() -> PlistSpec {
         PlistSpec {
             label: "com.gnomish.cave-runtime-autopilot".into(),
-            binary_path: "/Users/gnomish/.local/bin/cave-autopilot".into(),
+            binary_path: "/Users/you/.local/bin/cave-autopilot".into(),
             instance: "cave-runtime".into(),
-            config_path: "/Users/gnomish/.config/cave-autopilot/cave-runtime.toml".into(),
-            log_dir: "/Users/gnomish/Library/Logs".into(),
+            config_path: "/Users/you/.config/cave-autopilot/cave-runtime.toml".into(),
+            log_dir: "/Users/you/Library/Logs".into(),
             claude_token_budget: 2_000_000,
             tool_path: PlistSpec::default_tool_path(),
         }

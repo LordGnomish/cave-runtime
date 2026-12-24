@@ -19,13 +19,13 @@ url     = "https://github.com/kubernetes-sigs/cluster-api"
 # Reclassified out-of-scope upstream Cluster API v1.6.0 surface to [[skipped]]
 # per ADR-RUNTIME-PARITY-100-PCT-001 §5.
 #
-# Baseline (mapped): 83 items
-#   20 [[files]]     — all local src/*.rs files confirmed present and non-stub
-#   21 [[functions]] — key controller / utility fns confirmed in src/provisioner.rs,
-#                      src/rbac.rs, src/kubeconfig.rs, src/addons.rs, src/health.rs,
+# Mapped: 76 items (83 until 2026-12-24; seven are unmapped now, each with its reason)
+#   18 [[files]]     — all local src/*.rs files confirmed present and non-stub
+#   18 [[functions]] — key controller / utility fns confirmed in src/provisioner.rs,
+#                      src/rbac.rs, src/kubeconfig.rs, src/addons.rs,
 #                      src/version.rs
 #   32 [[tests]]     — test functions confirmed across src/*.rs modules
-#   10 [[surfaces]]  — HTTP routes confirmed in src/routes.rs
+#    8 [[surfaces]]  — HTTP routes confirmed in src/routes.rs
 #
 # Partial (1): portal_ui scaffold (status="scaffold", 75 LOC rendered pages)
 #
@@ -46,19 +46,19 @@ url     = "https://github.com/kubernetes-sigs/cluster-api"
 #                                    cave-runtime responsibility, not per-crate)
 #   8. IPAM provider interface     → sub-component (delegated to cave-net IPAM module)
 #
-# fill_ratio = (83 + 1 + 8) / 92 = 1.0
-# honest_ratio = 83 / 92 = 0.9022 (real port baseline, not inflated)
-mapped_count   = 83
+# fill_ratio = (76 + 1 + 8) / 92 = 0.9239
+# honest_ratio = 76 / 92 = 0.8261 (real port baseline, not inflated)
+mapped_count   = 76
 partial_count  = 1
 skipped_count  = 8
-unmapped_count = 0
+unmapped_count = 7
 total          = 92
-fill_ratio     = 1.0    # (mapped + partial + skipped) / total = 92/92 — 8 upstream surface areas scope-cut per ADR-RUNTIME-PARITY-100-PCT-001 §5
-honest_ratio   = 0.9022
-adr_justified_ratio = 1.0
+fill_ratio     = 0.9239 # (mapped + partial + skipped) / total = 85/92 — 8 upstream surface areas scope-cut per ADR-RUNTIME-PARITY-100-PCT-001 §5
+honest_ratio   = 0.8261
+adr_justified_ratio = 0.9239
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source = "manifest"
-last_audit  = "2026-05-29"
+last_audit  = "2026-12-24"
 infra_only  = false
 [module]
 name        = "cave-cluster"
@@ -95,9 +95,9 @@ local    = "src/provisioner.rs"
 upstream = "internal/controllers/cluster/cluster_controller_phases.go"
 local    = "src/upgrade.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "internal/webhooks/cluster.go"
-local    = "src/health.rs"
+reason   = "The health of a cluster was made up from its record; nobody asks a cluster. The file is gone, and the route answers 501."
 
 [[files]]
 upstream = "internal/runtime/cluster/cluster_routes.go"
@@ -111,9 +111,9 @@ local    = "src/addons.rs"
 upstream = "util/kubeconfig/kubeconfig.go"
 local    = "src/kubeconfig.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "util/etcd/etcd.go"
-local    = "src/etcd.rs"
+reason   = "Backups and restores of etcd were not carried out; their records said that they were. The file is gone, and the routes answer 501."
 
 [[files]]
 upstream = "internal/util/network/network.go"
@@ -204,10 +204,9 @@ upstream_name = "ToYAMLKubeconfig"
 local_name    = "to_yaml"
 file          = "src/kubeconfig.rs"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "GenerateToken"
-local_name    = "generate_token"
-file          = "src/kubeconfig.rs"
+reason        = "no token is made up for a kubeconfig; who asks gives one"
 
 [[functions]]
 upstream_name = "AvailableAddons"
@@ -224,15 +223,13 @@ upstream_name = "AddonNamespace"
 local_name    = "addon_namespace"
 file          = "src/addons.rs"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "CheckClusterHealth"
-local_name    = "check_cluster_health"
-file          = "src/health.rs"
+reason        = "nobody asks a cluster how it is"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "CheckEndpoint"
-local_name    = "check_endpoint"
-file          = "src/health.rs"
+reason        = "nobody asks an address whether it answers"
 
 [[functions]]
 upstream_name = "SupportedVersions"
@@ -395,26 +392,30 @@ local_path    = "/api/cluster/health"
 kind          = "http"
 upstream_path = "/apis/cluster.x-k8s.io/v1beta1/clusters"
 local_path    = "/api/cluster/clusters"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/apis/cluster.x-k8s.io/v1beta1/clusters/{name}"
 local_path    = "/api/cluster/clusters/{name}"
+note          = "GET; DELETE answers 501"
 
-[[surfaces]]
+[[unmapped]]
 kind          = "http"
 upstream_path = "/apis/cluster.x-k8s.io/v1beta1/clusters/{name}/health"
 local_path    = "/api/cluster/clusters/{name}/health"
+reason        = "the route answers 501"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/apis/cluster.x-k8s.io/v1beta1/clusters/{name}/kubeconfig"
 local_path    = "/api/cluster/clusters/{name}/kubeconfig"
 
-[[surfaces]]
+[[unmapped]]
 kind          = "http"
 upstream_path = "/apis/cluster.x-k8s.io/v1beta1/clusters/{name}/upgrade"
 local_path    = "/api/cluster/clusters/{name}/upgrade"
+reason        = "the route answers 501"
 
 [[surfaces]]
 kind          = "http"

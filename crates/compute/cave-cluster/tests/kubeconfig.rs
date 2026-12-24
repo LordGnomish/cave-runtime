@@ -11,16 +11,12 @@ use tower::ServiceExt;
 
 #[tokio::test]
 async fn a_kubeconfig_has_no_credential_that_nobody_has_issued() {
-    let app = router(Arc::new(ClusterState::default()));
-    let body = r#"{"name": "one", "kubernetes_version": "1.30", "region": "eu-west-1"}"#;
-    let create = Request::post("/api/cluster/clusters")
-        .header("content-type", "application/json")
-        .body(Body::from(body))
-        .unwrap();
-    let answer = app.clone().oneshot(create).await.unwrap();
-    let created = axum::body::to_bytes(answer.into_body(), 1 << 20).await;
-    let created: serde_json::Value = serde_json::from_slice(&created.unwrap()).unwrap();
-    let id = created["id"].as_str().expect("the id of the cluster");
+    let state = Arc::new(ClusterState::default());
+    // No route makes a cluster yet; the store can know one.
+    let request = r#"{"name": "one", "kubernetes_version": "1.38", "region": "eu-west-1"}"#;
+    let request = serde_json::from_str(request).unwrap();
+    let id = state.store.create(request, "test").unwrap().id.to_string();
+    let app = router(state);
 
     let get = Request::get("/api/cluster/clusters/one/kubeconfig");
     let answer = app.oneshot(get.body(Body::empty()).unwrap()).await.unwrap();
@@ -29,5 +25,5 @@ async fn a_kubeconfig_has_no_credential_that_nobody_has_issued() {
     let text = String::from_utf8(text.unwrap().to_vec()).unwrap();
     assert!(text.contains("server: https://one."), "{text}");
     assert!(text.contains("name: one-admin"), "{text}");
-    assert!(!text.contains(id) && !text.contains("token"), "{text}");
+    assert!(!text.contains(&id) && !text.contains("token"), "{text}");
 }

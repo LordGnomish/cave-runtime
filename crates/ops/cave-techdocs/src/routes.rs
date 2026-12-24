@@ -4,7 +4,7 @@
 //!
 //! Upstream: backstage/plugins/techdocs-backend/src/service/router.ts
 
-use crate::models::{EntityMetadata, EntityMetadataInner, EntityName};
+use crate::models::EntityName;
 use crate::publisher::{Publisher, TechDocsError};
 use axum::{
     Json, Router,
@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use std::collections::HashMap;
+use cave_core::not_there::not_there;
 use std::sync::Arc;
 
 /// Shared application state for TechDocs routes.
@@ -85,24 +85,8 @@ async fn metadata_techdocs(
 /// GET /api/techdocs/metadata/entity/:namespace/:kind/:name
 ///
 /// Upstream: router.ts GET /metadata/entity/:namespace/:kind/:name
-/// Returns a catalog-compatible stub — full catalog integration is out of scope here.
-async fn metadata_entity(
-    Path((namespace, kind, name)): Path<(String, String, String)>,
-) -> Json<EntityMetadata> {
-    let uid = uuid::Uuid::new_v4().to_string();
-    Json(EntityMetadata {
-        api_version: "backstage.io/v1alpha1".to_string(),
-        kind: kind,
-        metadata: EntityMetadataInner {
-            namespace: namespace,
-            name: name,
-            description: None,
-            annotations: HashMap::new(),
-            labels: HashMap::new(),
-            uid,
-        },
-        spec: serde_json::json!({}),
-    })
+async fn metadata_entity() -> Response {
+    not_there("The catalogue is not asked yet, so nothing is known of the entity.")
 }
 
 /// GET /api/techdocs/static/docs/:namespace/:kind/:name/*path
@@ -135,17 +119,8 @@ async fn static_file(
 /// POST /api/techdocs/sync/:namespace/:kind/:name
 ///
 /// Upstream: router.ts POST /sync/:namespace/:kind/:name
-/// Returns {"status":"queued"} — sync is async in upstream too.
-async fn sync_entity(
-    Path((namespace, kind, name)): Path<(String, String, String)>,
-) -> Json<serde_json::Value> {
-    tracing::info!(
-        namespace = %namespace,
-        kind = %kind,
-        name = %name,
-        "techdocs sync queued"
-    );
-    Json(serde_json::json!({ "status": "queued" }))
+async fn sync_entity() -> Response {
+    not_there("Documentation is not built yet.")
 }
 
 /// Infer content-type from file extension.
@@ -196,19 +171,6 @@ mod tests {
         .unwrap()
     }
 
-    async fn post_req(app: Router, path: &str) -> axum::response::Response {
-        app.oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(path)
-                .header("content-type", "application/json")
-                .body(Body::from("{}"))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
-    }
-
     /// GET /api/techdocs/health → 200 {"status":"ok","upstream":"Backstage TechDocs"}
     ///
     /// Upstream: router.test.ts — "health endpoint returns 200"
@@ -240,28 +202,6 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
-    /// GET /api/techdocs/metadata/entity/... → 200 with stub containing kind/name/namespace.
-    ///
-    /// Upstream: router.test.ts — "metadata/entity returns entity stub"
-    #[tokio::test]
-    async fn metadata_entity_returns_stub() {
-        let (app, _tmp) = test_app();
-        let resp = get_req(
-            app,
-            "/api/techdocs/metadata/entity/default/Component/my-service",
-        )
-        .await;
-        assert_eq!(resp.status(), StatusCode::OK);
-
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["kind"], "Component");
-        assert_eq!(json["metadata"]["name"], "my-service");
-        assert_eq!(json["metadata"]["namespace"], "default");
-    }
-
     /// GET /api/techdocs/static/docs/... → 404 when file is missing.
     ///
     /// Upstream: router.test.ts — "static file returns 404 when missing"
@@ -274,21 +214,5 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-    }
-
-    /// POST /api/techdocs/sync/... → 200 {"status":"queued"}
-    ///
-    /// Upstream: router.test.ts — "sync endpoint queues build"
-    #[tokio::test]
-    async fn sync_queues_build() {
-        let (app, _tmp) = test_app();
-        let resp = post_req(app, "/api/techdocs/sync/default/Component/my-service").await;
-        assert_eq!(resp.status(), StatusCode::OK);
-
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["status"], "queued");
     }
 }

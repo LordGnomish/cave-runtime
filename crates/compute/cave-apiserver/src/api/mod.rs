@@ -9,13 +9,16 @@
 //! [`validate`]. [`serve`] puts them together behind the paths of [`kinds`].
 
 mod base64;
+pub mod body;
 pub mod decode;
 pub mod defaults;
 pub mod discovery;
+pub mod events;
 pub mod field_set;
 pub mod json;
 pub mod kinds;
 pub mod managed_fields;
+pub mod names;
 pub mod network;
 pub mod patch;
 pub mod prepare;

@@ -274,6 +274,11 @@ reason   = "Cookie / CSRF secret rotation — gap"
 [[missings]]
 upstream = "src/server/middleware/quota.go (Harbor)"
 reason   = "Per-request quota enforcement middleware — gap"
+
+[[missings]]
+upstream = "RepositoryViewSet.modify (Pulp)"
+reason   = "Repositories are not kept yet; the route answers 501"
+
 [module]
 name        = "cave-artifacts"
 description = "Consolidated artifact platform — Harbor + Pulp + Nexus parity"
@@ -392,135 +397,17 @@ local    = "src/pulp/reclaim.rs"
 [[functions]]
 upstream_name = "RepositoryViewSet.create"
 local_name    = "create_repository"
-file          = "src/pulp/routes.rs"
+file          = "src/pulp/repository.rs"
 
 [[functions]]
 upstream_name = "RepositoryViewSet.list"
 local_name    = "list_repositories"
 file          = "src/pulp/routes.rs"
 
-[[functions]]
-upstream_name = "RepositoryViewSet.modify"
-local_name    = "modify_repository"
-file          = "src/pulp/routes.rs"
-
-[[functions]]
-upstream_name = "RepositoryVersion.create"
-local_name    = "create_version"
-file          = "src/pulp/repository.rs"
-
-[[functions]]
-upstream_name = "ContentUnit.save"
-local_name    = "save_content_unit"
-file          = "src/pulp/content.rs"
-
-[[functions]]
-upstream_name = "Distribution.publish"
-local_name    = "publish_distribution"
-file          = "src/pulp/distribution.rs"
-
-[[functions]]
-upstream_name = "Task.dispatch"
-local_name    = "dispatch_task"
-file          = "src/pulp/tasks.rs"
-
-[[functions]]
-upstream_name = "Upload.commit"
-local_name    = "commit_upload"
-file          = "src/pulp/upload.rs"
-
-[[functions]]
-upstream_name = "Repair.run"
-local_name    = "run_repair"
-file          = "src/pulp/repair.rs"
-
-[[functions]]
-upstream_name = "AccessPolicy.has_perm"
-local_name    = "has_permission"
-file          = "src/pulp/rbac.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────
-[[tests]]
-upstream_test = "test_create_repository"
-local_test    = "test_create_repository"
-
-[[tests]]
-upstream_test = "test_list_repositories"
-local_test    = "test_list_repositories"
-
-[[tests]]
-upstream_test = "test_create_version"
-local_test    = "test_create_version"
-
-[[tests]]
-upstream_test = "test_distribution_publish"
-local_test    = "test_distribution_publish"
-
-[[tests]]
-upstream_test = "test_task_dispatch"
-local_test    = "test_task_dispatch"
-
-[[tests]]
-upstream_test = "test_upload_chunked"
-local_test    = "test_upload_chunked"
-
-[[tests]]
-upstream_test = "test_repair_corrupted"
-local_test    = "test_repair_corrupted"
-
-[[tests]]
-upstream_test = "test_signing_round_trip"
-local_test    = "test_signing_round_trip"
-
-[[tests]]
-upstream_test = "test_rbac_enforce"
-local_test    = "test_rbac_enforce"
-
-[[tests]]
-upstream_test = "test_rpm_metadata"
-local_test    = "test_rpm_metadata"
 
 # ── Surface mappings ─────────────────────────────────────────────────────
-[[surfaces]]
-kind          = "http"
-upstream_path = "/pulp/api/v3/repositories/"
-local_path    = "/api/artifacts/repositories"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/pulp/api/v3/content/"
-local_path    = "/api/artifacts/content"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/pulp/api/v3/distributions/"
-local_path    = "/api/artifacts/distributions"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/pulp/api/v3/publications/"
-local_path    = "/api/artifacts/publications"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/pulp/api/v3/tasks/"
-local_path    = "/api/artifacts/tasks"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/pulp/api/v3/uploads/"
-local_path    = "/api/artifacts/uploads"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/pulp/api/v3/repair/"
-local_path    = "/api/artifacts/repair"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/pulp/api/v3/signing-services/"
-local_path    = "/api/artifacts/signing-services"
-
 [portal_ui]
 upstream_ui  = "Pulp Web UI"
 upstream_url = "https://pulpproject.org/"

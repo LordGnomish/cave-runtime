@@ -4,23 +4,14 @@
 //!
 //! Compatible with: Rancher, Cluster API, cluster management tooling
 //!
-//! Features:
-//! - Cluster CRUD (create, scale, upgrade, delete)
-//! - Node pool management (add, remove, scale, labels, taints)
-//! - Kubernetes version management
-//! - etcd backup/restore per cluster
-//! - Cluster health monitoring
-//! - kubeconfig generation
-//! - RBAC bootstrap (admin, developer, viewer roles)
-//! - Network policy defaults
-//! - Cluster add-ons management
-//! - Multi-tenancy (namespace per tenant, quotas, limits)
+//! What is here is the knowledge about clusters: their description, the versions
+//! of Kubernetes and which can follow which, node pools, add-ons, tenants, roles
+//! and policies, and the kubeconfig. Nothing makes, changes or removes a cluster
+//! yet, and nothing backs one up: those routes answer 501.
 
 pub mod addons;
 pub mod cluster;
 pub mod error;
-pub mod etcd;
-pub mod health;
 pub mod kubeconfig;
 pub mod network;
 pub mod nodepool;

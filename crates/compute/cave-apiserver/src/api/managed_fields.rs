@@ -10,9 +10,11 @@ use super::decode::write_time;
 use super::field_set::{self, Set};
 use super::json::{at, entries, fields, items, set, text};
 use super::kinds::Kind;
+use super::names::MOST;
 use super::schema::{root, Node};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 
 /// The annotation in which `kubectl apply` keeps what it has sent.
 const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
@@ -120,6 +122,7 @@ pub struct Conflict {
 /// Why nothing was applied.
 #[derive(Debug)]
 pub enum Refused {
+    /// The conflicts for a message: there can be more.
     Conflicts(Vec<Conflict>),
     /// The configuration does not fit the type.
     Wrong(Vec<String>),
@@ -178,8 +181,11 @@ fn never_managed() -> Set {
 /// The part of `fields` that a write through this route can change.
 fn of_route(fields: Set, kind: &Kind, subresource: &str) -> Set {
     match subresource {
-        "status" => fields.only("status"),
-        _ if kind.status => fields.without("status"),
+        "status" => super::prepare::not_with_status(kind).iter().fold(
+            fields.only("status").union(&fields.only("metadata")),
+            |fields, field| fields.without(&["metadata", field]),
+        ),
+        _ if kind.status => fields.without(&["status"]),
         _ => fields,
     }
 }
@@ -192,20 +198,18 @@ fn take_from_others(
     changed: &Set,
     removed: &Set,
     force: bool,
-) -> Result<(), Vec<Conflict>> {
+) -> Result<(), Conflicts> {
     let others = |entry: &Entry| own.is_none_or(|own| !own.is_of(entry));
     if !force {
         let mut conflicts = Vec::new();
         for entry in entries.iter().filter(|entry| others(entry)) {
-            for field in entry.fields.intersection(changed).paths() {
-                conflicts.push(Conflict {
-                    manager: entry.shown(),
-                    field,
-                });
+            let both = entry.fields.intersection(changed);
+            if !both.is_empty() {
+                conflicts.push((entry.shown(), both));
             }
         }
         if !conflicts.is_empty() {
-            conflicts.sort_by(|a, b| a.manager.cmp(&b.manager));
+            conflicts.sort_by(|a, b| a.0.cmp(&b.0));
             return Err(conflicts);
         }
     }
@@ -256,6 +260,12 @@ fn updated(
     writer: Writer<'_>,
     mut entries: Vec<Entry>,
 ) -> Vec<Entry> {
+    if kind.kind == "Event" {
+        // What an entry of the other form of an event is about has other names
+        // here. Kubernetes forgets it, too.
+        let version = kind.api_version();
+        entries.retain(|entry| entry.api_version == version);
+    }
     let node = root(kind.object);
     let live = if live.is_null() {
         empty(kind)
@@ -293,32 +303,34 @@ fn updated(
     entries
 }
 
-/// Merges the oldest updaters of a version until there are not too many.
+/// Merges the oldest updaters of a version until there are not too many
+/// (`capmanagers.go`).
 fn cap(entries: &mut Vec<Entry>) {
     const BUCKET: &str = "ancient-changes";
-    while entries.iter().filter(|entry| !entry.applied).count() > MOST_UPDATERS {
-        let mut updaters: Vec<usize> = (0..entries.len())
-            .filter(|&i| !entries[i].applied)
-            .collect();
-        updaters.sort_by_key(|&i| (entries[i].time.clone(), entries[i].manager.clone()));
-        // The oldest one that has an older one of its version to go to.
-        let pair = updaters.iter().enumerate().find_map(|(n, &later)| {
-            let version = &entries[later].api_version;
-            let earlier = updaters[..n]
-                .iter()
-                .find(|&&i| entries[i].api_version == *version)?;
-            Some((*earlier, later))
-        });
-        let Some((earlier, later)) = pair else { return };
-        let merged = entries[earlier].fields.union(&entries[later].fields);
-        let bucket = &mut entries[earlier];
-        bucket.fields = merged;
+    let mut updaters: Vec<usize> = (0..entries.len())
+        .filter(|&i| !entries[i].applied)
+        .collect();
+    let mut too_many = updaters.len().saturating_sub(MOST_UPDATERS);
+    updaters.sort_by_cached_key(|&i| (entries[i].time.clone(), entries[i].manager.clone()));
+    let mut oldest: HashMap<String, usize> = HashMap::new();
+    let mut merged = HashSet::new();
+    for later in updaters {
+        let version = entries[later].api_version.clone();
+        let Some(earlier) = oldest.insert(version, later).filter(|_| too_many > 0) else {
+            continue;
+        };
+        // The larger part stays where it is, the oldest one.
+        let mut fields = std::mem::take(&mut entries[earlier].fields);
+        fields.extend(&entries[later].fields);
+        let bucket = &mut entries[later];
+        bucket.fields = fields;
         bucket.manager = BUCKET.into();
         bucket.subresource = String::new();
-        let time = entries[later].time.clone();
-        entries[earlier].time = time;
-        entries.remove(later);
+        merged.insert(earlier);
+        too_many -= 1;
     }
+    let mut index = 0..;
+    entries.retain(|_| index.next().is_some_and(|index| !merged.contains(&index)));
 }
 
 /// Applies a configuration: `live` with what `config` sets, without what this
@@ -333,26 +345,42 @@ pub fn apply(
     writer: Writer<'_>,
     force: bool,
 ) -> Result<Value, Refused> {
-    let refused = match apply_once(live, config, kind, writer, force) {
-        Err(Refused::Conflicts(conflicts)) => conflicts,
-        other => return other.map(|applied| keep_last_applied(applied, config, writer)),
+    let done = |applied| keep_last_applied(applied, config, writer);
+    let mut refused = match apply_once(live, config, kind, writer, force)? {
+        Ok(applied) => return Ok(done(applied)),
+        Err(conflicts) => conflicts,
     };
     // Who has used `kubectl apply` and goes on with `--server-side` is not in
     // conflict with oneself: fields that are as they were applied are taken.
     let own = (writer.manager == "kubectl")
         .then(|| as_last_applied(live, kind))
         .flatten();
-    let own = own.map(|set| set.paths()).unwrap_or_default();
-    let rest: Vec<Conflict> = refused
-        .into_iter()
-        .filter(|conflict| !own.contains(&conflict.field))
-        .collect();
-    if !rest.is_empty() {
-        return Err(Refused::Conflicts(rest));
+    if let Some(own) = own {
+        for (_, fields) in &mut refused {
+            *fields = fields.difference(&own);
+        }
     }
-    apply_once(live, config, kind, writer, true)
-        .map(|applied| keep_last_applied(applied, config, writer))
+    let mut conflicts = Vec::new();
+    for (manager, fields) in &refused {
+        for field in fields.paths() {
+            if conflicts.len() < MOST {
+                let manager = manager.clone();
+                conflicts.push(Conflict { manager, field });
+            }
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(Refused::Conflicts(conflicts));
+    }
+    match apply_once(live, config, kind, writer, true)? {
+        Ok(applied) => Ok(done(applied)),
+        // With force there are no conflicts.
+        Err(_) => Err(Refused::Conflicts(conflicts)),
+    }
 }
+
+/// Another manager by its name in a message, and the fields it has.
+type Conflicts = Vec<(String, Set)>;
 
 fn apply_once(
     live: &Value,
@@ -360,10 +388,10 @@ fn apply_once(
     kind: &Kind,
     writer: Writer<'_>,
     force: bool,
-) -> Result<Value, Refused> {
+) -> Result<Result<Value, Conflicts>, Refused> {
     let node: Node = root(kind.object);
     let mut wrong = Vec::new();
-    field_set::check(config, &node, "", &mut wrong);
+    field_set::check(config, &node, &mut wrong);
     if !wrong.is_empty() {
         return Err(Refused::Wrong(wrong));
     }
@@ -373,7 +401,6 @@ fn apply_once(
     if entries.is_empty() {
         let before = Writer {
             manager: "before-first-apply",
-            subresource: "",
             ..writer
         };
         entries = updated(&Value::Null, &live, kind, before, entries);
@@ -395,9 +422,10 @@ fn apply_once(
     entries.retain(|entry| !entry.is_of(&own));
 
     let merged = field_set::merge(&live, config, &node);
-    let owned = entries
-        .iter()
-        .fold(own.fields.clone(), |all, entry| all.union(&entry.fields));
+    let mut owned = own.fields.clone();
+    for entry in &entries {
+        owned.extend(&entry.fields);
+    }
     let last_fields = last
         .as_ref()
         .map(|entry| entry.fields.clone())
@@ -407,8 +435,10 @@ fn apply_once(
     let found = field_set::compare(&live, &new, &node);
     let route = |set: Set| of_route(set, kind, writer.subresource);
     let changed = route(found.modified.union(&found.added));
-    take_from_others(&mut entries, None, &changed, &route(found.removed), force)
-        .map_err(Refused::Conflicts)?;
+    let removed = route(found.removed);
+    if let Err(conflicts) = take_from_others(&mut entries, None, &changed, &removed, force) {
+        return Ok(Err(conflicts));
+    }
 
     own.fields = own.fields.difference(&never_managed());
     if new == live {
@@ -421,7 +451,7 @@ fn apply_once(
         entries.push(own);
     }
     write(&mut new, entries);
-    Ok(new)
+    Ok(Ok(new))
 }
 
 /// The fields that are as `kubectl apply` has left them.

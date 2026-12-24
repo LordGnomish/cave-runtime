@@ -14,14 +14,15 @@
 //! - Segments (reusable constraint groups)
 //! - Variants (weighted, stickiness, payload: string/json/csv)
 //! - Feature environments (enable/disable per env)
-//! - Projects with default strategies
 //! - Impression data events
-//! - Metrics collection (/api/client/metrics)
 //! - SDK compatibility: client (server-side) + frontend APIs
-//! - Unleash Admin API (full CRUD)
+//! - Unleash Admin API for features, strategies, variants, tags and segments
 //! - Stale feature detection
-//! - Change requests
-//! - Banners
+//!
+//! ## Not there yet
+//! Metrics and registrations of clients, projects other than the default one,
+//! API tokens, banners and change requests. Their routes answer 501; those for
+//! metrics and registrations 404, which the SDKs of Unleash understand.
 
 pub mod custom_strategies;
 pub mod edge_tokens;

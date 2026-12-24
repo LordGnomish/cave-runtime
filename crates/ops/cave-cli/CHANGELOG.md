@@ -7,6 +7,16 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `cavectl user list|add|passwd|roles|disable|enable|sign-out|remove` is for the
+  people who can sign in to the server. `passwd NAME --own` changes one's own
+  password, with the present one. A password is typed at the terminal without
+  being shown, or comes on standard input or from `--password-file`, and never
+  stands in the command line. It goes to the server that was named and to no
+  other one. New dependency of this crate: `nix`, for the
+  terminal.
+- `cavectl get`, `describe`, `apply` and `delete` know leases, endpoint slices,
+  disruption budgets, controller revisions, replication controllers, CSI nodes
+  and the events of `events.k8s.io`.
 - `cavectl kubelet` has no `assign`, `start`, `stop` and `remove` any more. A
   kubelet takes its pods from the apiserver, and the server answers these calls
   with 501.

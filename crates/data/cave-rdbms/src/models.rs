@@ -25,8 +25,6 @@ pub struct HealthResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerInfo {
-    pub server_version: String,
-    pub uptime: u64,
     pub databases: usize,
     pub tables_count: usize,
 }
@@ -44,9 +42,4 @@ pub struct ColumnInfo {
     pub type_name: String,
     pub not_null: bool,
     pub primary_key: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExplainResponse {
-    pub plan: String,
 }

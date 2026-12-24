@@ -12,7 +12,7 @@
 //! |---|---|---|---|---|
 //! | the seven in [`OPEN`] | yes | yes | yes | yes |
 //! | those in [`BETWEEN_PEERS`] | 401 | 403 | yes, with its own number | 403 |
-//! | its own Node object | 401 | get, create, update, patch | a rule | a rule |
+//! | what [`node_access`] names | 401 | yes | a rule | a rule |
 //! | another path in [`PATHS`] | 401 | a rule | a rule | a rule |
 //! | a resource in [`RESOURCES`] | 401 | a rule | a rule | a rule |
 //! | a path that is in none of them | 401 | 403, or 404 for who may ask every path | | |
@@ -26,7 +26,9 @@
 //! Authorization" and "Authenticating" in its documentation, and
 //! kubernetes/kubernetes v1.36.0 (Apache-2.0), where the comments name a file.
 
-use crate::api::kinds;
+use crate::api::{body, json, kinds};
+pub use crate::node_access::NodeWriter;
+use crate::node_access::{self, not_its_own_labels, May};
 use crate::rbac::{
     not_covered, stored_binding, stored_role, NonResourceAttributes, PolicyRule, RbacAuthorizer,
     ResourceAttributes, SubjectAccessReview, SubjectAccessReviewSpec, API_GROUP as RBAC,
@@ -38,7 +40,7 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use percent_encoding::percent_decode_str;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// The group that may do everything, whatever the roles say.
@@ -131,6 +133,14 @@ const PATHS: &[&str] = &[
     "/apis/rbac.authorization.k8s.io/v1",
     "/apis/storage.k8s.io",
     "/apis/storage.k8s.io/v1",
+    "/apis/coordination.k8s.io",
+    "/apis/coordination.k8s.io/v1",
+    "/apis/discovery.k8s.io",
+    "/apis/discovery.k8s.io/v1",
+    "/apis/events.k8s.io",
+    "/apis/events.k8s.io/v1",
+    "/apis/policy",
+    "/apis/policy/v1",
     "/openapi/v3",
     "/openapi/v3/api/v1",
     "/openapi/v3/apis/apps/v1",
@@ -138,6 +148,10 @@ const PATHS: &[&str] = &[
     "/openapi/v3/apis/networking.k8s.io/v1",
     "/openapi/v3/apis/rbac.authorization.k8s.io/v1",
     "/openapi/v3/apis/storage.k8s.io/v1",
+    "/openapi/v3/apis/coordination.k8s.io/v1",
+    "/openapi/v3/apis/discovery.k8s.io/v1",
+    "/openapi/v3/apis/events.k8s.io/v1",
+    "/openapi/v3/apis/policy/v1",
     "/api/apiserver/health",
     "/api/apiserver/parity",
     // Of the ports of a cluster, in cave-runtime.
@@ -191,7 +205,7 @@ const STATUS: &[&str] = &["status"];
 const AND_SCALE: &[&str] = &["status", "scale"];
 
 const RESOURCES: &[ResourcePath] = &[
-    of_the_cluster("", "namespaces", STATUS),
+    of_the_cluster("", "namespaces", &["status", "finalize"]),
     of_the_cluster("", "nodes", STATUS),
     of_the_cluster("", "persistentvolumes", STATUS),
     // This one is in cave-runtime, for the port of a cluster.
@@ -206,15 +220,22 @@ const RESOURCES: &[ResourcePath] = &[
     in_namespaces("", "persistentvolumeclaims", STATUS),
     in_namespaces("", "resourcequotas", STATUS),
     in_namespaces("", "limitranges", &[]),
+    in_namespaces("", "replicationcontrollers", AND_SCALE),
     in_namespaces("apps", "deployments", AND_SCALE),
     in_namespaces("apps", "statefulsets", AND_SCALE),
     in_namespaces("apps", "daemonsets", STATUS),
     in_namespaces("apps", "replicasets", AND_SCALE),
+    in_namespaces("apps", "controllerrevisions", &[]),
     in_namespaces("batch", "jobs", STATUS),
     in_namespaces("batch", "cronjobs", STATUS),
     in_namespaces("networking.k8s.io", "ingresses", STATUS),
     in_namespaces("networking.k8s.io", "networkpolicies", &[]),
     of_the_cluster("storage.k8s.io", "storageclasses", &[]),
+    of_the_cluster("storage.k8s.io", "csinodes", &[]),
+    in_namespaces("coordination.k8s.io", "leases", &[]),
+    in_namespaces("discovery.k8s.io", "endpointslices", &[]),
+    in_namespaces("events.k8s.io", "events", &[]),
+    in_namespaces("policy", "poddisruptionbudgets", STATUS),
     in_namespaces(RBAC, "roles", &[]),
     in_namespaces(RBAC, "rolebindings", &[]),
     of_the_cluster(RBAC, "clusterroles", &[]),
@@ -255,8 +276,8 @@ pub fn asked(method: &Method, uri: &Uri) -> Option<Asked> {
     };
     let (namespace, plural, parts) = match parts {
         // A namespace is in itself: what is bound in it can be about it.
-        // `status` below it is its own, and no resource in it.
-        ["namespaces", name] | ["namespaces", name, "status"] => {
+        // `status` and `finalize` below it are its own, and no resources in it.
+        ["namespaces", name] | ["namespaces", name, "status" | "finalize"] => {
             (Some(*name), "namespaces", &parts[1..])
         }
         ["namespaces", namespace, plural, parts @ ..] => (Some(*namespace), *plural, parts),
@@ -304,10 +325,11 @@ fn on_a_path(method: &Method, path: &str) -> Asked {
 /// rule for every verb fits that.
 fn verb(method: &Method, uri: &Uri, one_object: bool) -> Option<&'static str> {
     Some(match *method {
-        // The router answers HEAD with the route for GET.
-        Method::GET | Method::HEAD => match (watches(uri)?, one_object) {
-            (true, _) => "watch",
-            (false, true) => "get",
+        // The router answers HEAD with the route for GET. What names an object
+        // reads that one, whatever its parameters say.
+        Method::GET | Method::HEAD => match (one_object, watches(uri)?) {
+            (true, _) => "get",
+            (false, true) => "watch",
             (false, false) => "list",
         },
         Method::POST => "create",
@@ -325,7 +347,12 @@ fn verb(method: &Method, uri: &Uri, one_object: bool) -> Option<&'static str> {
 fn watches(uri: &Uri) -> Option<bool> {
     let Query(parameters) = Query::<Vec<(String, String)>>::try_from_uri(uri).ok()?;
     let watch = parameters.iter().find(|(name, _)| name == "watch");
-    Some(watch.is_some_and(|(_, value)| value != "0" && !value.eq_ignore_ascii_case("false")))
+    Some(is_on(watch.map(|(_, value)| value.as_str())))
+}
+
+/// Whether a parameter that is yes or no is on.
+pub(crate) fn is_on(value: Option<&str>) -> bool {
+    value.is_some_and(|value| value != "0" && !value.eq_ignore_ascii_case("false"))
 }
 
 /// Whether `list` has this request. HEAD is the route for GET, without the
@@ -355,8 +382,22 @@ pub enum Decision {
     /// It goes on if [`ObjectCheck::examine`] has nothing against the object in
     /// its body.
     AllowedFor(ObjectCheck),
+    /// It goes on with this among its extensions: the route looks at what the
+    /// node changes.
+    AllowedTo(NodeWriter),
     /// It ends here, with this answer.
     Refused(Refusal),
+}
+
+/// The answer to a request that would make an object, see
+/// [`Access::no_create`].
+#[derive(Clone, Debug)]
+pub struct NoCreate(Refusal);
+
+impl IntoResponse for NoCreate {
+    fn into_response(self) -> Response {
+        self.0.into_response()
+    }
 }
 
 impl Access {
@@ -395,14 +436,26 @@ impl Access {
             return Decision::Allowed;
         }
         let by_a_rule = self.rules_give(who, &what);
+        // A node keeps its limits, whatever a rule gives it.
+        let writer = match (&what, who.node_name()) {
+            (Asked::Resource(object), Some(node)) => NodeWriter::of(node, object),
+            _ => None,
+        };
+        let allowed = || {
+            writer
+                .clone()
+                .map_or(Decision::Allowed, Decision::AllowedTo)
+        };
         let check = match (&what, who.node_name()) {
             (Asked::Resource(object), _) if by_a_rule && gives_rights(object) => Check::Rights,
-            _ if by_a_rule => return Decision::Allowed,
-            (Asked::Resource(object), Some(node)) => match on_its_own_node(node, object) {
-                Some(true) => return Decision::Allowed,
-                Some(false) => Check::OwnNode(node.into()),
-                None => return refused(&what),
-            },
+            _ if by_a_rule => return allowed(),
+            (Asked::Resource(object), Some(node)) => {
+                match node_access::decide(&self.store, node, object, uri) {
+                    May::Yes => return allowed(),
+                    May::Named(kind) => Check::Named(kind, node.into()),
+                    May::No => return refused(&what),
+                }
+            }
             _ => return refused(&what),
         };
         let Asked::Resource(what) = what else {
@@ -414,6 +467,34 @@ impl Access {
             what,
             check,
         })
+    }
+
+    /// Whether `who` may also make the object that an update or an apply is
+    /// about, in case that it is not there. The route gets the answer as an
+    /// extension of the request, because only it knows that. `None` if they may,
+    /// or if the request makes no object.
+    pub fn no_create(&self, who: &Identity, method: &Method, uri: &Uri) -> Option<NoCreate> {
+        if !matches!(*method, Method::PUT | Method::PATCH) || who.is_in(MASTERS) {
+            return None;
+        }
+        let Some(Asked::Resource(what)) = asked(method, uri) else {
+            return None;
+        };
+        let what = ResourceAttributes {
+            verb: "create".into(),
+            ..what
+        };
+        // The object that is made has the name in the address.
+        let its_own = who.node_name().is_some_and(|node| {
+            match node_access::decide(&self.store, node, &what, uri) {
+                May::Yes => true,
+                May::Named(_) => node == what.name && what.subresource.is_empty(),
+                May::No => false,
+            }
+        });
+        let what = Asked::Resource(what);
+        let may = its_own || self.rules_give(who, &what);
+        (!may).then(|| NoCreate(Refusal::to(who, &what)))
     }
 
     /// Whether one of the rules that `who` has at this moment gives it.
@@ -481,21 +562,6 @@ fn groups_of(who: &Identity) -> Vec<String> {
     groups
 }
 
-/// Whether a node may do this because it is about its own Node object:
-/// `Some(false)` if that depends on the object in the body. It cannot delete
-/// it, as in Kubernetes: a new one would be without what an operator has noted
-/// on it, taints for example.
-fn on_its_own_node(node: &str, what: &ResourceAttributes) -> Option<bool> {
-    if (&*what.group, &*what.resource, &*what.subresource) != ("", "nodes", "") {
-        return None;
-    }
-    match what.verb.as_str() {
-        "get" | "update" | "patch" if what.name == node => Some(true),
-        "create" => Some(false),
-        _ => None,
-    }
-}
-
 /// Whether it writes a role or a binding.
 fn gives_rights(what: &ResourceAttributes) -> bool {
     what.group == RBAC && matches!(what.verb.as_str(), "create" | "update" | "patch")
@@ -513,8 +579,8 @@ pub struct ObjectCheck {
 }
 
 enum Check {
-    /// It is the Node object of this node.
-    OwnNode(String),
+    /// It is an object of this kind with the name of the node.
+    Named(&'static str, String),
     /// It gives nobody more than its writer has: "Privilege escalation
     /// prevention and bootstrapping" in the documentation, and
     /// `pkg/registry/rbac/*/policybased/storage.go`.
@@ -522,17 +588,26 @@ enum Check {
 }
 
 impl ObjectCheck {
-    /// Looks at the body of the request. It is read like the route reads it,
-    /// so what is looked at here is what is stored.
-    pub fn examine(&self, body: &[u8]) -> Result<(), Refusal> {
+    /// Looks at the body of the request, which has the type `form`. It is read
+    /// like the route reads it, so what is looked at here is what is stored.
+    pub fn examine(&self, form: &str, body: &[u8]) -> Result<(), Refusal> {
         match (&self.check, self.what.resource.as_str()) {
-            (Check::OwnNode(node), _) => {
-                let sent = read(body, "Node")?;
-                let sent = sent.metadata();
-                match sent.name == *node && sent.namespace.is_empty() {
-                    true => Ok(()),
-                    false => Err(self.refused_for(&sent.name, "")),
+            (Check::Named(kind, node), _) => {
+                let object = read(form, body, kind)?;
+                let sent = object.metadata();
+                let here = [&self.what.namespace, ""].contains(&&*sent.namespace);
+                if sent.name != *node || !here {
+                    return Err(self.refused_for(&sent.name, ""));
                 }
+                let labels = match *kind {
+                    "Node" => not_its_own_labels(&Value::Null, &object.to_object()),
+                    _ => Vec::new(),
+                };
+                if labels.is_empty() {
+                    return Ok(());
+                }
+                let why = format!(": not with the labels {}", labels.join(", "));
+                Err(self.refused_for(&sent.name, &why))
             }
             // It is a change to an object, not an object, so what it gives is
             // open. Who may give everything may send it.
@@ -544,7 +619,7 @@ impl ObjectCheck {
                 let Some(kind) = kinds::by_plural(RBAC, resource) else {
                     return Err(self.refused_for(&self.what.name, ""));
                 };
-                let mut object = read(body, kind.kind)?;
+                let mut object = read(form, body, kind.kind)?;
                 if !kind.namespaced {
                     in_no_namespace(object.namespace(), kind.kind)?;
                 }
@@ -656,11 +731,16 @@ impl ObjectCheck {
 }
 
 /// Reads an object of the kind `kind` like the routes do it.
-fn read(body: &[u8], kind: &str) -> Result<Resource, Refusal> {
-    kinds::by_kind(kind)
-        .ok_or_else(|| format!("there is no kind {kind:?}"))
-        .and_then(|kind| Resource::from_body(body, kind))
-        .map_err(|e| Refusal::invalid(format!("the body: {e}")))
+fn read(form: &str, body: &[u8], kind: &str) -> Result<Resource, Refusal> {
+    let kind = kinds::by_kind(kind).ok_or_else(|| format!("there is no kind {kind:?}"));
+    let object = kind.and_then(|kind| {
+        let object = body::object(form, body, kind).map_err(|refusal| {
+            let status = refusal.status();
+            json::text(&status, &["message"]).to_string()
+        })?;
+        Resource::from_object(Arc::new(object))
+    });
+    object.map_err(|e| Refusal::invalid(format!("the body: {e}")))
 }
 
 /// The routes store it as it comes, and find it in no namespace only.
@@ -695,7 +775,7 @@ fn in_words(rules: &[PolicyRule]) -> String {
     };
     let mut words: Vec<String> = rules.iter().take(SHOWN).map(one).collect();
     if rules.len() > SHOWN {
-        words.push(format!("and {} more", rules.len() - SHOWN));
+        words.push("and more".into());
     }
     words.join(", ")
 }

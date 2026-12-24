@@ -6,7 +6,7 @@
 //! and the HMAC-SHA256 of the body in hexadecimal digits. GitLab sends the
 //! secret itself in `X-Gitlab-Token`.
 
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, HeaderValue};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
@@ -18,6 +18,22 @@ pub fn is_there(headers: &HeaderMap) -> bool {
     headers.contains_key(SIGNATURE) || headers.contains_key(TOKEN)
 }
 
+/// Whether a request with `headers` can be from somebody who has `secret`,
+/// whatever its body is: the token is the secret, or there is something with
+/// the form of a signature.
+pub fn can_be_good(secret: &str, headers: &HeaderMap) -> bool {
+    match headers.get(SIGNATURE) {
+        _ if secret.is_empty() => false,
+        Some(signature) => digest_in(signature).is_some_and(|digest| digest.len() == 32),
+        None => is_good(secret, headers, &[]),
+    }
+}
+
+fn digest_in(signature: &HeaderValue) -> Option<Vec<u8>> {
+    let digits = signature.to_str().ok()?.strip_prefix("sha256=")?;
+    hex::decode(digits).ok()
+}
+
 /// Whether the request with `headers` and `body` is from somebody who has
 /// `secret`. An empty secret is none. If there is a signature, the token does
 /// not count.
@@ -26,10 +42,8 @@ pub fn is_good(secret: &str, headers: &HeaderMap, body: &[u8]) -> bool {
         return false;
     }
     if let Some(signature) = headers.get(SIGNATURE) {
-        let signature = signature.to_str().ok();
-        let digits = signature.and_then(|text| text.strip_prefix("sha256="));
-        let signature = digits.and_then(|digits| hex::decode(digits).ok());
-        return signature.is_some_and(|bytes| mac(secret, body).verify_slice(&bytes).is_ok());
+        return digest_in(signature)
+            .is_some_and(|bytes| mac(secret, body).verify_slice(&bytes).is_ok());
     }
     let Some(token) = headers.get(TOKEN) else {
         return false;
@@ -83,6 +97,25 @@ mod tests {
         assert!(!is_good("", &with(TOKEN, ""), b""));
         assert!(!is_good("a secret", &HeaderMap::new(), b""));
         assert!(!is_there(&HeaderMap::new()));
+    }
+
+    /// What the headers say alone, before there is a body.
+    #[test]
+    fn a_request_that_cannot_be_good_is_known_by_its_headers() {
+        let digits = "0".repeat(64);
+        let signed = |text: &str| with(SIGNATURE, text);
+        assert!(can_be_good(
+            "a secret",
+            &signed(&format!("sha256={digits}"))
+        ));
+        assert!(can_be_good("a secret", &with(TOKEN, "a secret")));
+        assert!(!can_be_good("a secret", &with(TOKEN, "another")));
+        assert!(!can_be_good("a secret", &HeaderMap::new()));
+        assert!(!can_be_good("", &with(TOKEN, "")));
+        assert!(!can_be_good("", &signed(&format!("sha256={digits}"))));
+        for wrong in ["", "sha256=", "sha256=00", &digits] {
+            assert!(!can_be_good("a secret", &signed(wrong)), "{wrong}");
+        }
     }
 
     #[test]

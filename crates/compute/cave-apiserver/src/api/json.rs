@@ -2,9 +2,10 @@
 // Copyright 2026 Cave Runtime contributors
 //! Reading a request body, and getting around in the JSON of an object.
 
-use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+use super::names::{self, joined, Step};
+use serde::de::{Deserialize, DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 
 /// The JSON of an object without the braces around it.
@@ -15,7 +16,7 @@ pub type Fields = Map<String, Value>;
 pub fn parse(json: &[u8]) -> serde_json::Result<(Value, Vec<String>)> {
     let doubles = Doubles::default();
     let mut from = serde_json::Deserializer::from_slice(json);
-    let value = serde::de::DeserializeSeed::deserialize(Seed(&doubles, String::new()), &mut from)?;
+    let value = serde::de::DeserializeSeed::deserialize(Seed(&doubles, None), &mut from)?;
     from.end()?;
     Ok((value, doubles.0.into_inner()))
 }
@@ -23,7 +24,26 @@ pub fn parse(json: &[u8]) -> serde_json::Result<(Value, Vec<String>)> {
 #[derive(Default)]
 struct Doubles(RefCell<Vec<String>>);
 
-struct Seed<'a>(&'a Doubles, String);
+struct Seed<'a>(&'a Doubles, Option<&'a Place<'a>>);
+
+/// Where a value is: the last step, and the ones before it.
+struct Place<'a> {
+    before: Option<&'a Place<'a>>,
+    step: Step,
+}
+
+impl Place<'_> {
+    fn name(&self) -> String {
+        let mut steps = Vec::new();
+        let mut place = Some(self);
+        while let Some(at) = place {
+            steps.push(at.step.clone());
+            place = at.before;
+        }
+        steps.reverse();
+        joined(&steps)
+    }
+}
 
 impl<'de> serde::de::DeserializeSeed<'de> for Seed<'_> {
     type Value = Value;
@@ -71,8 +91,11 @@ impl<'de> Visitor<'de> for Seed<'_> {
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
         let mut list = Vec::new();
         loop {
-            let at = format!("{}[{}]", self.1, list.len());
-            match seq.next_element_seed(Seed(self.0, at))? {
+            let place = Place {
+                before: self.1,
+                step: Step::Index(list.len()),
+            };
+            match seq.next_element_seed(Seed(self.0, Some(&place)))? {
                 Some(value) => list.push(value),
                 None => return Ok(Value::Array(list)),
             }
@@ -82,15 +105,100 @@ impl<'de> Visitor<'de> for Seed<'_> {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
         let mut fields = Map::new();
         while let Some(name) = map.next_key::<String>()? {
-            let at = join(&self.1, &name);
-            let value = map.next_value_seed(Seed(self.0, at.clone()))?;
+            let place = Place {
+                before: self.1,
+                step: Step::Field(name.clone()),
+            };
+            let value = map.next_value_seed(Seed(self.0, Some(&place)))?;
             if fields.insert(name, value).is_some() {
-                self.0 .0.borrow_mut().push(at);
+                names::add(&mut self.0 .0.borrow_mut(), || place.name());
             }
         }
         Ok(Value::Object(fields))
     }
 }
+
+/// Counts what a YAML document has when its aliases are written out, and stops
+/// at a limit. Nothing is kept meanwhile.
+struct Count<'a>(&'a Cell<usize>);
+
+impl Count<'_> {
+    fn take<E: Error>(&self, size: usize) -> Result<(), E> {
+        let left = self.0.get().checked_sub(size);
+        self.0.set(left.ok_or_else(|| {
+            E::custom("the document is too large when its aliases are written out")
+        })?);
+        Ok(())
+    }
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for Count<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<(), D::Error> {
+        from.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Count<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a YAML value")
+    }
+
+    fn visit_bool<E: Error>(self, _: bool) -> Result<(), E> {
+        self.take(VALUE)
+    }
+
+    fn visit_i64<E: Error>(self, _: i64) -> Result<(), E> {
+        self.take(VALUE)
+    }
+
+    fn visit_u64<E: Error>(self, _: u64) -> Result<(), E> {
+        self.take(VALUE)
+    }
+
+    fn visit_f64<E: Error>(self, _: f64) -> Result<(), E> {
+        self.take(VALUE)
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<(), E> {
+        self.take(VALUE + value.len())
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<(), E> {
+        self.take(VALUE)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        self.take(VALUE)?;
+        while seq.next_element_seed(Count(self.0))?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        self.take(VALUE)?;
+        while map.next_key_seed(Count(self.0))?.is_some() {
+            map.next_value_seed(Count(self.0))?;
+        }
+        Ok(())
+    }
+
+    fn visit_enum<A: serde::de::EnumAccess<'de>>(self, tagged: A) -> Result<(), A::Error> {
+        // A value with a tag of its own.
+        let (_, value) = tagged.variant_seed(Count(self.0))?;
+        serde::de::VariantAccess::newtype_variant_seed(value, Count(self.0))
+    }
+}
+
+/// What a value counts for, besides its text. In a body it has two characters
+/// at least.
+const VALUE: usize = 2;
+
+/// What a document can have: twice as much as the largest body, so that no body
+/// without aliases is refused.
+const MOST_IN_YAML: usize = 2 * super::serve::LARGEST_BODY;
 
 /// Reads YAML as the JSON it stands for. What `0644` and `yes` are depends on
 /// the field, see [`super::decode::plain_scalars`].
@@ -101,10 +209,14 @@ pub fn parse_yaml(yaml: &[u8]) -> Result<Value, String> {
     if let Some((value, _)) = parse(yaml).ok().filter(|(_, twice)| twice.is_empty()) {
         return Ok(value);
     }
-    let document = serde_yaml::Deserializer::from_slice(yaml)
-        .next()
-        .ok_or_else(|| "the document is empty".to_string())?;
-    let mut value = serde_yaml::Value::deserialize(document).map_err(|e| e.to_string())?;
+    let document = || {
+        let first = serde_yaml::Deserializer::from_slice(yaml).next();
+        first.ok_or_else(|| "the document is empty".to_string())
+    };
+    Count(&Cell::new(MOST_IN_YAML))
+        .deserialize(document()?)
+        .map_err(|e| e.to_string())?;
+    let mut value = serde_yaml::Value::deserialize(document()?).map_err(|e| e.to_string())?;
     value.apply_merge().map_err(|e| e.to_string())?;
     serde_json::to_value(value).map_err(|e| e.to_string())
 }

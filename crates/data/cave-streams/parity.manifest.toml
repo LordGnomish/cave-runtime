@@ -371,7 +371,7 @@ local_test    = "test_pulsar_producer_assigns_id"
 
 [[tests]]
 upstream_test = "ServerCnxTest.testSend"
-local_test    = "test_pulsar_send_returns_receipt"
+local_test    = "test_pulsar_send_has_no_receipt_without_a_store"
 
 [[tests]]
 upstream_test = "ServerCnxTest.testSubscribe"
@@ -396,21 +396,13 @@ local_test    = "test_ensemble_write_satisfies_quorum"
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
 
-[[surfaces]]
-kind          = "tcp"
-upstream_path = "kafka:9092"
-local_path    = "cave-streams:9092"
-
-[[surfaces]]
-kind          = "tcp"
-upstream_path = "pulsar:6650"
-local_path    = "cave-streams:6650"
 
 # Schema Registry — Confluent-compatible REST surface (cave-streams native impl)
 [[surfaces]]
 kind          = "http"
 upstream_path = "/subjects/{subject}/versions"
 local_path    = "/subjects/{subject}/versions"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"
@@ -422,6 +414,7 @@ local_path    = "/schemas/ids/{id}"
 kind          = "http"
 upstream_path = "/connectors"
 local_path    = "/connectors"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"

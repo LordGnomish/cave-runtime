@@ -17,7 +17,7 @@ curl -s --noproxy '*' --retry 9 --retry-connrefused --retry-max-time 30 http://1
 ./target/release/cavectl --help
 ./target/release/cavectl etcd put /hello world
 ./target/release/cavectl etcd get /hello
-curl -s --noproxy '*' http://127.0.0.1:8080/api/portal/parity | jq
+echo "Authorization: Bearer $(cat ~/.cave/local-admin-127.0.0.1-8080.token)" | curl -s --noproxy '*' -H @- http://127.0.0.1:8080/api/portal/parity | jq
 kill %1
 ```
 
@@ -28,12 +28,12 @@ server.
 
 | Line | What it does |
 |------|--------------|
-| `rustup default stable` | Takes the current Rust. The crates in `Cargo.lock` need 1.89 or newer. |
+| `rustup default stable` | Takes the current Rust. This project needs 1.95 or newer. |
 | `cave-runtime &` | Starts the server in the background. The portal is on `http://127.0.0.1:8080`. |
 | `curl … /healthz` | Says `ok` once the server is up. If it does not come up, this ends after half a minute without a word, and the reason is in what the server has written. |
 | `cavectl --help` | Shows the command line. |
 | `cavectl etcd put`, `get` | Writes a key and shows it, `/hello` and `world`. `cavectl` finds the token for that by itself. |
-| `curl … /api/portal/parity` | Shows the parity index, which is still empty. |
+| `curl … /api/portal/parity` | Shows the parity index, which is still empty. The token is the one for the administrator at this computer, see below. |
 | `kill %1` | Ends the server. |
 
 **Not there yet:** `/api/portal/parity` answers with an index that has no
@@ -48,16 +48,18 @@ or `CAVE_BIND` names another address, `0.0.0.0` for every one the computer
 has. The server does not encrypt what it sends. Before other computers may
 reach it, put something in front of it that does: a proxy with TLS.
 
-The first page of the portal, the sign-in, the health and the parity figures
-are for everybody. For the rest a request needs a token. Nobody has to invent
-a secret for that: the server keeps two files in the data folder, `$HOME/.cave`
-unless `--data-dir` or `CAVE_DATA_DIR` names another one. Only the user the
-server runs as can read them.
+The sign-in and the health (`/healthz`, `/readyz`) are for everybody. For the
+rest somebody signs in, or a request has a token.
+Nobody has to invent a secret for that: the server keeps these files in the data
+folder, `$HOME/.cave` unless `--data-dir` or `CAVE_DATA_DIR` names another one.
+Only the user the server runs as can read them.
 
 | File | What it is | Whoever has it can |
 |------|------------|--------------------|
 | `jwt.key` | The key that signs every token. The first start makes it, and it stays. | make a token for anybody, with any role |
 | `local-admin-127.0.0.1-8080.token` | A token for the administrator at this computer, for the server at the address and the port in its name. It is good for two minutes, and the server writes the next one when half of that is over. | do everything on this server that a token allows, until it ends |
+| `first-admin.password` | The password of `admin`, the administrator whom the first start makes. It goes away at the first sign-in, which asks for another one. | sign in as the administrator |
+| `people.json` | The people who can sign in, with the hashes of their passwords, and their sessions. | see who they are, and with write access decide it |
 
 The server takes the file with the token away when it ends by Ctrl-C or `kill`.
 One that is killed with `kill -9`, or that crashes, leaves it behind, and three
@@ -87,13 +89,47 @@ program, as with `--token`, can be read by every user of the computer while
 the program runs. Here it is not in one, and `CAVE_TOKEN` keeps it out as
 well.
 
-`/healthz`, `/readyz` and `/livez` answer `ok` to everybody.
+`/healthz` and `/readyz` answer `ok` to everybody.
 
 `cavectl` asks the server on `http://127.0.0.1:8080`; `--server` or
 `CAVE_SERVER` names another one. When the server refuses a command, `cavectl`
 prints the reason on standard error and ends with 3 (no valid token, or not
 allowed), 4 (not found), 5 (conflict), 6 (the server failed or is not there)
 or 1 (anything else).
+
+### People
+
+Open `http://127.0.0.1:8080/` and sign in as `admin` with the password in
+`~/.cave/first-admin.password`. The page asks for another password then, and
+the file goes away. `/admin/people` is where the administrator adds other people
+and says what they may do. On the command line it is:
+
+```bash
+cavectl user add ada --role developer
+cavectl user list
+```
+
+`cavectl` asks for the passwords; a password has 15 characters or more.
+`cavectl user --help` shows the rest. Everybody changes their own password at
+`/account/password`.
+
+The sign-in is OpenID Connect with an authorization code and PKCE: the server
+has a realm of its own, `/.well-known/openid-configuration`, with these people as
+the users. Whoever does nothing for eight hours is signed out, and everybody is
+after 24 hours.
+
+A browser keeps the sign-in for `https`, and for `http://127.0.0.1` and
+`http://localhost` on the computer of the server. To sign in from elsewhere, put
+a proxy with a certificate in front, see `CAVE_ALLOWED_ORIGINS` below. Safari
+keeps it for `https` only.
+
+A change of the password or of the roles signs a person out everywhere, and so
+does `cavectl user sign-out`. Whoever has forgotten theirs gets another one from
+the administrator. On the computer of the server that works for the
+administrator as well: `cavectl user passwd admin`.
+
+People and sessions belong to one data folder. Each server of a cluster has its
+own.
 
 ### Without building it
 
@@ -118,14 +154,15 @@ docker run -d --name cave -p 127.0.0.1:8080:8080 -v cave:/var/lib/cave cave-runt
 export CAVE_TOKEN=$(docker exec cave sh -c "until cat local-admin-127.0.0.1-8080.token 2>/dev/null; do sleep 0.2; done")   # good for two minutes
 ```
 
-The volume keeps `jwt.key`. `scripts/image_smoke.sh cave-runtime` tries an
+`docker exec cave cat first-admin.password` prints the password of `admin`. The
+volume keeps the people and `jwt.key`. `scripts/image_smoke.sh cave-runtime` tries an
 image.
 
 ## 2. Prerequisites
 
 | Need | Why |
 |------|-----|
-| Rust **1.89+** | The crates in `Cargo.lock` need it. `rustup default stable`. |
+| Rust **1.95+** | The oldest that is supported. `rustup default stable`. |
 | `protoc` | Code generation for a handful of crates. `brew install protobuf` / `apt install protobuf-compiler libprotobuf-dev`. |
 | `curl`, `jq` | Two of the ten lines above ask the server without `cavectl`. |
 | Docker (optional) | Integration tests that spin up real upstreams. |
@@ -141,9 +178,11 @@ Nothing has to be set. This is what a start looks at:
 | `CAVE_DATA_DIR` | `--data-dir` | `$HOME/.cave` |
 | `CAVE_BIND` | `--bind` | `127.0.0.1` |
 | `CAVE_JWT_SECRET` | | the key in the data folder, see section 1 |
-| `CAVE_DEV_MODE` | | off |
+| `CAVE_DEV_MODE` | | off; a release does not have it, see below |
 | `CAVE_ALLOWED_ORIGINS` | | only the pages of the server itself, by IP address or `localhost` |
 | `CAVE_WEBHOOK_SECRET` | | a webhook needs a token |
+| `CAVE_TRUSTED_PROXIES` | | the address of a request is the one its connection is from |
+| `CAVE_STORE_SECRET` | | a new key at every start, which only the server knows |
 | `RUST_LOG` | | `cave_runtime=info,tower_http=info` |
 
 The data folder belongs to the user the server runs as, or to root, and is on
@@ -162,7 +201,9 @@ token for anybody. It is for
   permissions of the files itself: a volume in Kubernetes with `fsGroup`, NFS
   with `root_squash`, SMB. There the server refuses its own key, at the first
   start or at a later one. A token that others could read it does not write
-  either; the log says so.
+  either; the log says so. **Nobody signs in with a password there** once the
+  volume has opened `people.json` to others: the server starts without it, and
+  the log says that too. Programs with a token go on.
 
 It needs at least 32 bytes (RFC 7518, section 3.2), and with fewer the server
 does not start:
@@ -171,7 +212,9 @@ does not start:
 export CAVE_JWT_SECRET=$(openssl rand -hex 32)
 ```
 
-`CAVE_DEV_MODE=true` is for trying out the portal. With it the sign-in page
+`CAVE_DEV_MODE=true` is for work on the portal. A program has it only when it is
+built with `cargo build -p cave-runtime --features developer-mode`; any other one
+does not start with it. With it the sign-in page
 takes the two users that are shown on it, and `POST /api/auth/token` gives
 everyone who asks a token for any name and with any role, without a password.
 Leave it off on a server that anybody else can reach. Tokens count in the mode
@@ -186,13 +229,38 @@ every path.
 
 Whoever opens the portal by a name, `https://portal.example.com` for example,
 names that in `CAVE_ALLOWED_ORIGINS`; without it the browser cannot sign in.
+With a proxy in front of the server, `CAVE_TRUSTED_PROXIES` has its address,
+`192.0.2.1` or `192.0.2.0/24`. Then the server reads from `X-Forwarded-For` who
+asks. Without that everybody is at the address of the proxy, and waits when one
+of them has typed wrong passwords. The proxy passes `Host` on as the browser has
+sent it, because the sign-in leads back to that address. Some do that only when
+they are told, nginx with `proxy_set_header Host $http_host;`.
 
-The server is a registry for images too. The password is a token, and the name
-does not count:
+The server is a registry for images too. Sign in with the name and the password
+of a person: with the role `developer` to push, with `viewer` to pull. It lasts
+for twelve hours.
+
+```bash
+docker login 127.0.0.1:8080 -u ada
+```
+
+A program without a person takes a token as the password, and the name does not
+count then. The sign-in lasts as long as the token does. With this one that is
+two minutes at most, so a push that takes longer breaks off:
 
 ```bash
 docker login 127.0.0.1:8080 -u me --password-stdin \
   < ~/.cave/local-admin-127.0.0.1-8080.token
+```
+
+It is a store for S3 clients as well, at `/s3` and with path-style addresses.
+The access key id is `cave-access-key`, and the secret access key is the value of
+`CAVE_STORE_SECRET`, with at least 32 bytes. The server signs the URLs of
+`/s3/presign` with it too, so without the variable they are good until the next
+start. The objects are there as long as the server:
+
+```bash
+export CAVE_STORE_SECRET=$(openssl rand -hex 32)
 ```
 
 `cave-runtime --help` lists the options. There are no required external SaaS
@@ -208,7 +276,8 @@ cargo run -p cave-runtime
 # → http://127.0.0.1:8080/api/...    API surface, with a token as in section 1
 ```
 
-There is no `/metrics` for Prometheus yet.
+The numbers for Prometheus are at `/metrics`, for the administrator:
+[docs/runbook/11-numbers-and-alerts.md](runbook/11-numbers-and-alerts.md).
 
 Smoke-test the control plane:
 

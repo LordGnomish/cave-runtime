@@ -1834,6 +1834,115 @@ pub struct LimitRangeItem {
     pub default_request: HashMap<String, String>,
 }
 
+// ── Kinds of the controllers ──────────────────────────────────────────────────
+
+/// `coordination.k8s.io/v1`: who leads, or that a node is alive.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Lease {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub api_version: String,
+    #[serde(skip)]
+    pub kind: String,
+    pub metadata: ObjectMeta,
+    pub spec: LeaseSpec,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LeaseSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holder_identity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease_duration_seconds: Option<i32>,
+}
+
+/// `discovery.k8s.io/v1`: the addresses behind a service.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EndpointSlice {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub api_version: String,
+    #[serde(skip)]
+    pub kind: String,
+    pub metadata: ObjectMeta,
+    pub address_type: String,
+}
+
+/// `policy/v1`: how many pods may be missing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PodDisruptionBudget {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub api_version: String,
+    #[serde(skip)]
+    pub kind: String,
+    pub metadata: ObjectMeta,
+    pub status: PodDisruptionBudgetStatus,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PodDisruptionBudgetStatus {
+    pub disruptions_allowed: i32,
+    pub current_healthy: i32,
+    pub desired_healthy: i32,
+    pub expected_pods: i32,
+}
+
+/// `apps/v1`: a former template of a daemon set or a stateful set.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ControllerRevision {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub api_version: String,
+    #[serde(skip)]
+    pub kind: String,
+    pub metadata: ObjectMeta,
+    pub revision: i64,
+}
+
+/// `v1`: what replica sets have replaced.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReplicationController {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub api_version: String,
+    #[serde(skip)]
+    pub kind: String,
+    pub metadata: ObjectMeta,
+    pub spec: ReplicationControllerSpec,
+    pub status: ReplicationControllerStatus,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReplicationControllerSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replicas: Option<i32>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub selector: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReplicationControllerStatus {
+    pub replicas: i32,
+    #[serde(skip_serializing_if = "wire::is_zero")]
+    pub ready_replicas: u64,
+}
+
+/// `storage.k8s.io/v1`: the CSI drivers of a node.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CSINode {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub api_version: String,
+    #[serde(skip)]
+    pub kind: String,
+    pub metadata: ObjectMeta,
+}
+
 // ── Generic resource wrapper ──────────────────────────────────────────────────
 
 /// All resource types as a single enum for the store.
@@ -1875,6 +1984,13 @@ pub enum Resource {
     ClusterRole(ClusterRole),
     RoleBinding(RoleBinding),
     ClusterRoleBinding(ClusterRoleBinding),
+    // Those of the controllers, the scheduler and the nodes
+    Lease(Lease),
+    EndpointSlice(EndpointSlice),
+    PodDisruptionBudget(PodDisruptionBudget),
+    ControllerRevision(ControllerRevision),
+    ReplicationController(ReplicationController),
+    CSINode(CSINode),
 }
 
 impl Resource {
@@ -1906,6 +2022,12 @@ impl Resource {
             Resource::ClusterRole(_) => "ClusterRole",
             Resource::RoleBinding(_) => "RoleBinding",
             Resource::ClusterRoleBinding(_) => "ClusterRoleBinding",
+            Resource::Lease(_) => "Lease",
+            Resource::EndpointSlice(_) => "EndpointSlice",
+            Resource::PodDisruptionBudget(_) => "PodDisruptionBudget",
+            Resource::ControllerRevision(_) => "ControllerRevision",
+            Resource::ReplicationController(_) => "ReplicationController",
+            Resource::CSINode(_) => "CSINode",
         }
     }
 
@@ -1937,6 +2059,12 @@ impl Resource {
             Resource::ClusterRole(r) => &r.metadata,
             Resource::RoleBinding(r) => &r.metadata,
             Resource::ClusterRoleBinding(r) => &r.metadata,
+            Resource::Lease(r) => &r.metadata,
+            Resource::EndpointSlice(r) => &r.metadata,
+            Resource::PodDisruptionBudget(r) => &r.metadata,
+            Resource::ControllerRevision(r) => &r.metadata,
+            Resource::ReplicationController(r) => &r.metadata,
+            Resource::CSINode(r) => &r.metadata,
         }
     }
 
@@ -1968,6 +2096,12 @@ impl Resource {
             Resource::ClusterRole(r) => &mut r.metadata,
             Resource::RoleBinding(r) => &mut r.metadata,
             Resource::ClusterRoleBinding(r) => &mut r.metadata,
+            Resource::Lease(r) => &mut r.metadata,
+            Resource::EndpointSlice(r) => &mut r.metadata,
+            Resource::PodDisruptionBudget(r) => &mut r.metadata,
+            Resource::ControllerRevision(r) => &mut r.metadata,
+            Resource::ReplicationController(r) => &mut r.metadata,
+            Resource::CSINode(r) => &mut r.metadata,
         }
     }
 
@@ -1987,6 +2121,8 @@ macro_rules! for_every_kind {
             LimitRange PersistentVolumeClaim Namespace Node PersistentVolume Deployment
             StatefulSet DaemonSet ReplicaSet Job CronJob Ingress NetworkPolicy StorageClass Role
             ClusterRole RoleBinding ClusterRoleBinding
+            Lease EndpointSlice PodDisruptionBudget ControllerRevision ReplicationController
+            CSINode
         )
     };
 }
@@ -2045,7 +2181,9 @@ impl Resource {
     pub fn to_object(&self) -> Arc<Value> {
         let kind = self.api_kind();
         let now = self.fields();
+        // The metadata can be from an object of another kind.
         let whole = self.metadata().whole.0.as_ref();
+        let whole = whole.filter(|whole| json::text(whole, &["kind"]) == kind.kind);
         let mut object = match whole {
             Some(whole) => {
                 let before = Self::view(wire::without_nulls(whole), kind).map(|r| r.fields());
@@ -2067,20 +2205,17 @@ impl Resource {
         Arc::new(object)
     }
 
-    /// Reads an object of the kind `kind` from the JSON that a client sends:
-    /// like the routes, with the names the API has and no others.
-    pub(crate) fn from_body(body: &[u8], kind: &kinds::Kind) -> Result<Self, String> {
-        let (sent, _) = json::parse(body).map_err(|e| e.to_string())?;
-        if !sent.is_object() {
-            return Err("it is no object".into());
-        }
-        let node = schema::root(kind.object);
-        let mut object = decode::decode(sent, &node, &mut Vec::new())?;
-        json::fields(&mut object).insert("kind".into(), kind.kind.into());
-        decode::normalise(&mut object, &node);
-        defaults::set_defaults(&mut object, kind);
-        decode::normalise(&mut object, &node);
-        Self::from_object(Arc::new(object))
+    /// Gives a version to an object that says the same as a type and as the
+    /// whole that goes along, and returns that.
+    pub(crate) fn set_version(&mut self, version: u64) -> Arc<Value> {
+        let mut object = Value::clone(&self.to_object());
+        let text = version.to_string().into();
+        json::set(&mut object, &["metadata", "resourceVersion"], Some(text));
+        let object = Arc::new(object);
+        let metadata = self.metadata_mut();
+        metadata.resource_version = version;
+        metadata.whole = Whole(Some(object.clone()));
+        object
     }
 
     /// Reads the JSON of an object, in the form of Kubernetes or in the old

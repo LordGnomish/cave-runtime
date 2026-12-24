@@ -4,7 +4,7 @@
 
 use crate::StreamsState;
 use crate::connect::{ConnectCluster, Connector};
-use crate::schema_registry::{CompatibilityConfig, RegisterSchemaRequest, SchemaFormat};
+use axum::response::Response;
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -12,6 +12,7 @@ use axum::{
     response::IntoResponse,
     routing::{delete, get, post, put},
 };
+use cave_core::not_there::not_there;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -105,12 +106,13 @@ async fn health(State((s, _)): State<AppState>) -> Json<serde_json::Value> {
         "status": "ok",
         "upstreams": ["apache-kafka", "apache-pulsar"],
         "kafka": {
-            "port": crate::KAFKA_PORT,
+            // Kafka clients reach `server`, which nothing starts here.
+            "listening": false,
             "topics": kafka_topics,
             "consumer_groups": kafka_groups,
         },
         "pulsar": {
-            "port": crate::PULSAR_PORT,
+            "listening": false,
             "tenants": pulsar_tenants,
         },
     }))
@@ -130,49 +132,20 @@ async fn metrics(State((s, _)): State<AppState>) -> impl IntoResponse {
 
 // ── Schema Registry handlers ──────────────────────────────────────────────────
 
-async fn list_subjects(State((s, _)): State<AppState>) -> Json<Vec<String>> {
-    let _ = Json(
-        s.broker
-            .transactions
-            .list_transactions()
-            .into_iter()
-            .map(|t| t.transactional_id)
-            .collect::<Vec<_>>(),
-    );
-    // Actually list schema subjects
-    Json(vec![]) // Placeholder — real impl routes to schema_registry
+/// None: subjects are not kept yet.
+async fn list_subjects() -> Json<Vec<String>> {
+    Json(vec![])
 }
 
-async fn register_schema(
-    State((_s, _)): State<AppState>,
-    Path(subject): Path<String>,
-    Json(req): Json<RegisterSchemaRequest>,
-) -> impl IntoResponse {
-    // Schema registry is on the broker for this demo
-    let format = SchemaFormat::from_str(&req.schema_type);
-    let refs = req
-        .references
-        .into_iter()
-        .map(|r| crate::schema_registry::SchemaReference {
-            name: r.name,
-            subject: r.subject,
-            version: r.version,
-        })
-        .collect();
-    match crate::schema_registry::SchemaRegistry::new()
-        .register_schema(&subject, req.schema, format, refs)
-    {
-        Ok(id) => (StatusCode::OK, Json(json!({"id": id}))).into_response(),
-        Err(e) => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"error_code": 42201, "message": e.to_string()})),
-        )
-            .into_response(),
-    }
+async fn register_schema() -> Response {
+    not_there("Schemas are not kept yet.")
 }
 
-async fn list_versions(Path(_subject): Path<String>) -> Json<Vec<i32>> {
-    Json(vec![1]) // placeholder
+async fn list_versions(Path(_subject): Path<String>) -> impl IntoResponse {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({"error_code": 40401, "message": "Subject not found"})),
+    )
 }
 
 async fn get_schema_version(
@@ -185,8 +158,8 @@ async fn get_schema_version(
         .into_response()
 }
 
-async fn delete_subject(Path(_subject): Path<String>) -> Json<Vec<i32>> {
-    Json(vec![])
+async fn delete_subject() -> Response {
+    not_there("Schemas are not kept yet.")
 }
 
 async fn get_schema_by_id(Path(_id): Path<i32>) -> impl IntoResponse {
@@ -197,34 +170,24 @@ async fn get_schema_by_id(Path(_id): Path<i32>) -> impl IntoResponse {
         .into_response()
 }
 
-async fn check_compatibility(
-    Path((_subject, _version)): Path<(String, String)>,
-    Json(_req): Json<RegisterSchemaRequest>,
-) -> Json<serde_json::Value> {
-    Json(json!({"is_compatible": true}))
+async fn check_compatibility() -> Response {
+    not_there("Schemas are not kept yet, so none is compared.")
 }
 
-async fn get_global_config() -> Json<CompatibilityConfig> {
-    Json(CompatibilityConfig {
-        compatibility: "BACKWARD".into(),
-    })
+async fn get_global_config() -> Response {
+    not_there("Schemas are not kept yet, so there are no rules for them.")
 }
 
-async fn set_global_config(Json(req): Json<CompatibilityConfig>) -> Json<CompatibilityConfig> {
-    Json(req)
+async fn set_global_config() -> Response {
+    not_there("Schemas are not kept yet, so there are no rules for them.")
 }
 
-async fn get_subject_config(Path(_subject): Path<String>) -> Json<CompatibilityConfig> {
-    Json(CompatibilityConfig {
-        compatibility: "BACKWARD".into(),
-    })
+async fn get_subject_config() -> Response {
+    not_there("Schemas are not kept yet, so there are no rules for them.")
 }
 
-async fn set_subject_config(
-    Path(_subject): Path<String>,
-    Json(req): Json<CompatibilityConfig>,
-) -> Json<CompatibilityConfig> {
-    Json(req)
+async fn set_subject_config() -> Response {
+    not_there("Schemas are not kept yet, so there are no rules for them.")
 }
 
 // ── Kafka Connect handlers ────────────────────────────────────────────────────
@@ -233,27 +196,8 @@ async fn list_connectors(State((_, connect)): State<AppState>) -> Json<Vec<Strin
     Json(connect.list_connectors())
 }
 
-async fn create_connector(
-    State((_, connect)): State<AppState>,
-    Json(req): Json<serde_json::Value>,
-) -> impl IntoResponse {
-    let name = req["name"].as_str().unwrap_or("").to_string();
-    let config: HashMap<String, String> = req["config"]
-        .as_object()
-        .map(|o| {
-            o.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect()
-        })
-        .unwrap_or_default();
-    match connect.create_connector(name, config) {
-        Ok(c) => (StatusCode::CREATED, Json(connector_to_json(&c))).into_response(),
-        Err(e) => (
-            StatusCode::CONFLICT,
-            Json(json!({"message": e.to_string()})),
-        )
-            .into_response(),
-    }
+async fn create_connector() -> Response {
+    not_there("Connectors are not run yet.")
 }
 
 async fn get_connector(
@@ -375,20 +319,9 @@ async fn restart_task(
     }
 }
 
-async fn list_plugins(State((_, connect)): State<AppState>) -> Json<Vec<serde_json::Value>> {
-    Json(
-        connect
-            .list_plugins()
-            .into_iter()
-            .map(|p| {
-                json!({
-                    "class": p.class,
-                    "type": p.plugin_type,
-                    "version": p.version,
-                })
-            })
-            .collect(),
-    )
+/// None: no connector runs here.
+async fn list_plugins() -> Json<Vec<serde_json::Value>> {
+    Json(vec![])
 }
 
 // ── Broker management handlers ────────────────────────────────────────────────
@@ -485,21 +418,8 @@ async fn list_acls(State((s, _)): State<AppState>) -> Json<Vec<serde_json::Value
     )
 }
 
-async fn create_acl(
-    State((s, _)): State<AppState>,
-    Json(body): Json<serde_json::Value>,
-) -> impl IntoResponse {
-    let acl = crate::acl::AclBinding {
-        resource_type: crate::acl::ResourceType::Topic,
-        resource_name: body["resource_name"].as_str().unwrap_or("").to_string(),
-        pattern_type: crate::acl::PatternType::Literal,
-        principal: body["principal"].as_str().unwrap_or("").to_string(),
-        host: "*".into(),
-        operation: crate::acl::Operation::Read,
-        permission: crate::acl::PermissionType::Allow,
-    };
-    s.broker.acls.create_acl(acl);
-    StatusCode::CREATED
+async fn create_acl() -> Response {
+    not_there("Rules for access to topics are not there yet.")
 }
 
 async fn list_quotas(State((s, _)): State<AppState>) -> Json<Vec<serde_json::Value>> {
