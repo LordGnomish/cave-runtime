@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `access::is_tenant` says whether a tenant can have a name, and
+  `registry_token::subject` whose token of the registry it is.
 - `access`: an empty `tenant_id`, one with blanks around it, and the reserved
   names `anonymous`, `default` and `fake` count as no tenant.
 - `passwords` keeps passwords as Argon2id records (RFC 9106) with the

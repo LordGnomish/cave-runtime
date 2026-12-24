@@ -61,8 +61,8 @@ fn periodic_token_carries_period_field_and_no_max_clamp() {
     };
     let tok = store.create(&params, None).unwrap();
     assert_eq!(tok.period, Some(1800));
-    // explicit_max_ttl defaulted to ttl*8 = 8h when not set
-    assert_eq!(tok.max_ttl, 8 * 3600);
+    // Without explicit_max_ttl it is the longest of the system, 32 days.
+    assert_eq!(tok.max_ttl, 32 * 24 * 3600);
 }
 
 /// Cite: openbao `vault/token_store.go:160` (`no_default_policy` field) —

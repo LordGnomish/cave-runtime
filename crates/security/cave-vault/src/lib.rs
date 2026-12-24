@@ -64,6 +64,7 @@ pub struct VaultState {
     // Auth method state
     pub approle_store: Arc<RwLock<approle::ApproleStore>>,
     pub userpass_store: Arc<RwLock<userpass::UserpassStore>>,
+    pub userpass_passwords: userpass::UserPasswords,
     pub kubernetes_store: Arc<RwLock<kubernetes::KubernetesStore>>,
     pub ldap_store: Arc<RwLock<ldap::LdapStore>>,
     pub oidc_store: Arc<RwLock<oidc::OidcStore>>,
@@ -328,6 +329,7 @@ impl VaultState {
             );
         }
 
+        let userpass_store = Arc::new(RwLock::new(userpass::UserpassStore::default()));
         Arc::new(VaultState {
             storage: Arc::new(RwLock::new(StorageBackend::default())),
             seal_state: Arc::new(RwLock::new(core::seal::SealState::default())),
@@ -353,7 +355,8 @@ impl VaultState {
             cubbyhole_store: Arc::new(RwLock::new(cubbyhole::CubbyholeStore::default())),
             identity_store: Arc::new(RwLock::new(identity::IdentityStore::default())),
             approle_store: Arc::new(RwLock::new(approle::ApproleStore::default())),
-            userpass_store: Arc::new(RwLock::new(userpass::UserpassStore::default())),
+            userpass_passwords: userpass::UserPasswords::of(userpass_store.clone()),
+            userpass_store,
             kubernetes_store: Arc::new(RwLock::new(kubernetes::KubernetesStore::default())),
             ldap_store: Arc::new(RwLock::new(ldap::LdapStore::default())),
             oidc_store: Arc::new(RwLock::new(oidc::OidcStore::default())),

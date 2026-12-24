@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+use super::login::{SignedIn, may_give};
 use super::outside_token;
 use crate::VaultState;
 use crate::error::{VaultError, VaultResult};
 use crate::response::VaultResponse;
-use crate::token::CreateTokenParams;
+use crate::token::Origin;
 use axum::{
     Router,
     extract::{Json, Path, State},
@@ -63,6 +64,10 @@ pub async fn configure(
     let _token = extract_token(&headers)?;
     outside_token::check_keys("pem_keys", &body.pem_keys)?;
     let mut store = state.kubernetes_store.write().await;
+    // Whoever has the keys can sign in with every role.
+    let roles = store.roles.values();
+    let given: Vec<_> = roles.flat_map(|role| role.token_policies.clone()).collect();
+    may_give(&state, &headers, &given).await?;
     store.config = body;
     Ok(VaultResponse::new())
 }
@@ -104,7 +109,6 @@ pub async fn create_role(
     Json(body): Json<CreateRoleRequest>,
 ) -> Result<VaultResponse, VaultError> {
     let _token = extract_token(&headers)?;
-    let mut store = state.kubernetes_store.write().await;
     let role = KubernetesRole {
         name: role_name.clone(),
         bound_service_account_names: body.bound_service_account_names,
@@ -124,6 +128,8 @@ pub async fn create_role(
             .token_policies
             .unwrap_or_else(|| vec!["default".to_string()]),
     };
+    may_give(&state, &headers, &role.token_policies).await?;
+    let mut store = state.kubernetes_store.write().await;
     store.roles.insert(role_name, role);
     Ok(VaultResponse::new())
 }
@@ -223,25 +229,17 @@ pub async fn login(
 
     drop(store);
 
-    let params = CreateTokenParams {
-        policies: Some(role.token_policies.clone()),
-        ttl: Some(format!("{}s", role.token_ttl)),
-        renewable: Some(true),
-        no_parent: Some(true),
-        metadata: Some({
-            let mut m = HashMap::new();
-            m.insert("service_account_name".to_string(), sa_name.to_string());
-            m.insert(
-                "service_account_namespace".to_string(),
-                sa_namespace.to_string(),
-            );
-            m
-        }),
-        ..Default::default()
+    let signed_in = SignedIn {
+        policies: role.token_policies,
+        ttl: role.token_ttl,
+        max_ttl: role.token_max_ttl,
+        metadata: vec![
+            ("service_account_name", sa_name.to_owned()),
+            ("service_account_namespace", sa_namespace.to_owned()),
+        ],
+        ..SignedIn::by(Origin::Kubernetes(body.role))
     };
-    let mut ts = state.token_store.write().await;
-    let token = ts.create(&params, None)?;
-    Ok(VaultResponse::new().with_auth(token.to_auth_info()))
+    signed_in.answer(&state).await
 }
 
 pub fn router(state: Arc<VaultState>) -> Router {
