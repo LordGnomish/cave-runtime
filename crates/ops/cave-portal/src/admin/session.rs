@@ -52,6 +52,12 @@ fn context(claims: &JwtClaims, asked: Option<&str>) -> Result<RequestCtx, Respon
     };
     let tenant = match (persona, &claims.tenant_id) {
         (Persona::PlatformAdmin, _) => asked.map_or_else(|| Ok(TenantId::system()), read)?,
+        (Persona::TenantAdmin, Some(own)) if own == TenantId::system().as_str() => {
+            return Err(refuse(
+                StatusCode::FORBIDDEN,
+                "this name is for the platform, and no tenant can have it",
+            ));
+        }
         (Persona::TenantAdmin, Some(own)) if asked.is_none_or(|asked| asked == own) => read(own)?,
         (Persona::TenantAdmin, Some(_)) => {
             return Err(refuse(
