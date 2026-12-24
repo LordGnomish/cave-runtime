@@ -17,6 +17,7 @@
 //! the computer, what holds the state of the cluster, and what gives rights or
 //! has secrets in it is for the administrator.
 
+use crate::sign_in::portal;
 use axum::http::Method;
 use cave_auth::access::Access::{self, *};
 
@@ -47,8 +48,9 @@ pub fn is_a_page(path: &str) -> bool {
     path == "/" || (PAGES.iter().any(|g| is_in(g)) && !NO_PAGES.iter().any(|g| is_in(g)))
 }
 
-const PAGES: [&str; 6] = [
-    "/login",
+const PAGES: [&str; 7] = [
+    "/auth",
+    "/realms/{realm}/protocol/openid-connect/auth",
     "/admin",
     "/account",
     "/t",
@@ -76,34 +78,62 @@ fn is_below(path: &str, group: &str) -> bool {
 }
 
 pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
-    // ── Without a token ──
+    // ── Without a session: section 5 of docs/adr/ADR-PORTAL-AUTH-001.md ──
+    // It leads to the sign-in.
     ("GET", "/", Everybody),
-    ("GET", "/login", Everybody),
-    ("POST", "/api/auth/login", Everybody),
-    ("GET", "/api/auth/logout", Everybody),
-    ("GET", "/api/auth/whoami", Everybody),
-    // It answers in developer mode only.
-    ("POST", "/api/auth/token", Everybody),
-    ("GET", "/health", Everybody),
-    ("GET", "/ready", Everybody),
+    ("GET", portal::LOGIN, Everybody),
+    ("GET", portal::CALLBACK, Everybody),
+    ("POST", portal::LOGOUT, Everybody),
     ("GET", "/healthz", Everybody),
     ("GET", "/readyz", Everybody),
-    ("GET", "/livez", Everybody),
-    ("GET", "/api/health", Everybody),
-    ("GET", "/api/modules", Everybody),
-    ("GET", "/api/portal/health", Everybody),
-    ("GET", "/api/portal/health/all", Everybody),
-    // The public parity figures.
-    ("GET", "/api/parity", Everybody),
-    ("GET", "/api/portal/parity", Everybody),
-    ("GET", "/api/portal/parity/{module}", Everybody),
-    // RFC 8555, section 8.3: the authority that issues a certificate asks this.
-    ("GET", "/.well-known/acme-challenge/{token}", Everybody),
-    // It looks at the name and the password itself.
+    ("GET", "/.well-known/openid-configuration", Everybody),
+    // ── These look themselves at who asks ──
+    // The endpoints of the realm, which the document above names.
+    (
+        "GET",
+        "/realms/{realm}/protocol/openid-connect/auth",
+        Everybody,
+    ),
+    (
+        "POST",
+        "/realms/{realm}/protocol/openid-connect/auth",
+        Everybody,
+    ),
+    (
+        "POST",
+        "/realms/{realm}/protocol/openid-connect/token",
+        Everybody,
+    ),
+    (
+        "GET",
+        "/realms/{realm}/protocol/openid-connect/certs",
+        Everybody,
+    ),
     ("GET", super::registry::TOKEN_PATH, Everybody),
     ("POST", super::registry::TOKEN_PATH, Everybody),
+    // It gives a token to whoever asks, and is in no release.
+    #[cfg(feature = "developer-mode")]
+    ("POST", "/api/auth/token", Everybody),
     // ── Whoever is signed in ──
     ("GET", "/api/auth/me", SignedIn),
+    ("GET", "/api/auth/whoami", SignedIn),
+    // It asks for the present password as well.
+    ("POST", "/api/auth/password", SignedIn),
+    ("GET", "/health", SignedIn),
+    ("GET", "/ready", SignedIn),
+    ("GET", "/livez", SignedIn),
+    ("GET", "/api/health", SignedIn),
+    ("GET", "/api/modules", SignedIn),
+    // The parity figures.
+    ("GET", "/api/parity", SignedIn),
+    // A certificate with HTTP-01 (RFC 8555, section 8.3) needs this open.
+    ("GET", "/.well-known/acme-challenge/{token}", SignedIn),
+    // Their own password and sessions.
+    ("GET", "/account/password", SignedIn),
+    ("POST", "/account/password", SignedIn),
+    ("GET", "/account/sessions", SignedIn),
+    ("POST", "/account/sessions/{id}/revoke", SignedIn),
+    ("POST", "/account/sessions/revoke-all", SignedIn),
     ("GET", "/api/*/health", SignedIn),
     ("GET", "/api/*/v1/health", SignedIn),
     ("GET", "/api/v1/*/health", SignedIn),
@@ -113,6 +143,8 @@ pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
     ("GET", "/api", SignedIn),
     ("GET", "/api/v1", SignedIn),
     ("GET", "/api/user", SignedIn),
+    // The sessions of the tenant. What is below it is for the platform.
+    ("GET", "/admin/auth", TenantAdmin),
     // ── The registry looks closer, at what the token is for ──
     ("GET", "/v2/", Reader),
     ("POST", "/api/triggers/webhook", Writer),
@@ -193,11 +225,13 @@ pub const GROUPS: &[(&str, Access, Access)] = &[
     ("/admin/_audit", PlatformAdmin, PlatformAdmin),
     ("/admin/_audit.json", PlatformAdmin, PlatformAdmin),
     ("/admin/adr", PlatformAdmin, PlatformAdmin),
+    ("/admin/auth", PlatformAdmin, PlatformAdmin),
     ("/admin/cluster/live", PlatformAdmin, PlatformAdmin),
     ("/admin/audit", PlatformAdmin, PlatformAdmin),
     ("/admin/audit.csv", PlatformAdmin, PlatformAdmin),
     ("/admin/contributions", PlatformAdmin, PlatformAdmin),
     ("/admin/compliance", PlatformAdmin, PlatformAdmin),
+    ("/admin/people", PlatformAdmin, PlatformAdmin),
     ("/admin/upstream", PlatformAdmin, PlatformAdmin),
     ("/t", TenantAdmin, PlatformAdmin),
     ("/account", TenantAdmin, PlatformAdmin),
@@ -213,7 +247,6 @@ pub const GROUPS: &[(&str, Access, Access)] = &[
     ("/api/v1/attribution", Reader, PlatformAdmin),
     // The sign-in: realms, identity providers, flows, users.
     ("/admin/realms", PlatformAdmin, PlatformAdmin),
-    ("/scim", PlatformAdmin, PlatformAdmin),
     // The gateway.
     ("/admin/v1", PlatformAdmin, PlatformAdmin),
     // ── Logs and traces, which are kept by tenant ──
@@ -368,6 +401,9 @@ pub const GROUPS: &[(&str, Access, Access)] = &[
     ("/api/snapshots", Reader, Writer),
     ("/api/user", SignedIn, Writer),
     ("/api/auth/keys", PlatformAdmin, PlatformAdmin),
+    // The people of the server, and the sessions of whoever asks.
+    ("/api/auth/users", PlatformAdmin, PlatformAdmin),
+    ("/api/auth/sessions", SignedIn, SignedIn),
     ("/api/org", Reader, PlatformAdmin),
     ("/api/orgs", PlatformAdmin, PlatformAdmin),
     ("/api/serviceaccounts", PlatformAdmin, PlatformAdmin),

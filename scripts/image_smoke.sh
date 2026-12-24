@@ -42,14 +42,14 @@ start() {
   local address
   address=$(docker port "$NAME" 8080/tcp)
   for _ in $(seq 60); do
-    if curl -sf --noproxy '*' --max-time 5 -o /dev/null "http://$address/health"; then
-      echo "/health answers on $address"
+    if curl -sf --noproxy '*' --max-time 5 -o /dev/null "http://$address/healthz"; then
+      echo "/healthz answers on $address"
       return
     fi
     [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" = true ] || fail "the server has ended"
     sleep 0.5
   done
-  fail "/health does not answer on $address"
+  fail "/healthz does not answer on $address"
 }
 
 # stop: what `docker stop` does, and the container goes.
