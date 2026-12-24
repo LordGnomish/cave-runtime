@@ -19,9 +19,9 @@ but the rules are simple, machine-checkable, and the same for everyone.
 ## Setup
 
 ```bash
-# Toolchain (pinned in rust-toolchain.toml)
-rustup toolchain install 1.85 --component clippy rustfmt
-rustup default 1.85
+# Toolchain: the oldest Rust that is supported, `rust-version` in Cargo.toml
+rustup toolchain install 1.95 --component clippy,rustfmt
+rustup default 1.95
 
 # Optional system tooling
 brew install protobuf            # protoc for code generation
