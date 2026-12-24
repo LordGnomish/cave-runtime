@@ -31,6 +31,8 @@ the runtime hits `v1.0`.
   the nodes in `cluster.json` with their addresses. In a cluster of one node the
   keys of a lease go when its time is over. Which commands work is in
   `crates/compute/cave-etcd/CLIENTS.md`.
+  - A record in the log has a checksum. One that a power failure has left with
+    zeros in it is left out, and does not pass for another value.
   - Leases are there after a restart, and their whole time begins anew. An older
     version cannot read a snapshot with leases: section 4.13 of the runbook says
     how to go back to one.

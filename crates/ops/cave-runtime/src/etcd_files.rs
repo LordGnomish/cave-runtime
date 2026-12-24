@@ -31,10 +31,14 @@
 //! u32 value_len
 //! key bytes (len = key_len)
 //! value bytes (len = value_len)
-//! u8  1             (not in what a program from before there were marks has
-//!                    written; it does not mind it when it reads the log)
-//! i64 lease         (behind a Put of a key that has one)
+//! i64 lease         (only of a Put of a key that has one)
+//! u32 checksum      (CRC-32 of everything from op_type to here)
+//! u8  1             (what was cut off can have zeros at its end)
 //! ```
+//!
+//! An older program has written the 1 without a checksum, and one from before there
+//! were marks neither. Both go by the lengths and do not mind what is behind the
+//! value.
 //!
 //! What one request has changed is one revision and one record, so a write that is
 //! cut off leaves all of it or nothing. If that is more than one change, the
@@ -44,8 +48,7 @@
 //!
 //! The key of the record of a lease is its ID, and the value its TTL; of its end
 //! there is no value. Neither has a revision of its own, so all behind the mark are
-//! repeated. A program that does not know the kinds 3, 5 and 6 passes them over, as
-//! it does the lease behind a Put.
+//! repeated. A program that does not know the kinds 3, 5 and 6 passes them over.
 
 use crate::cluster_access::{grpc_error, is_grpc};
 use crate::cluster_files;
@@ -130,7 +133,7 @@ impl Record<'_> {
     fn encode(&self) -> Vec<u8> {
         let lease = self.lease.map(i64::to_le_bytes);
         let lease = lease.as_ref().map_or(&[][..], |lease| lease);
-        let length = 1 + 8 + 4 + 4 + self.key.len() + self.value.len() + 1 + lease.len();
+        let length = 1 + 8 + 4 + 4 + self.key.len() + self.value.len() + lease.len() + 4 + 1;
         let mut out = Vec::with_capacity(4 + length);
         out.extend_from_slice(&(length as u32).to_le_bytes());
         out.push(self.op);
@@ -139,8 +142,9 @@ impl Record<'_> {
         out.extend_from_slice(&(self.value.len() as u32).to_le_bytes());
         out.extend_from_slice(self.key);
         out.extend_from_slice(self.value);
-        out.push(1);
         out.extend_from_slice(lease);
+        out.extend_from_slice(&crc32fast::hash(&out[4..]).to_le_bytes());
+        out.push(1);
         out
     }
 }
@@ -226,12 +230,27 @@ fn number_in(bytes: &[u8]) -> Option<i64> {
     bytes.try_into().ok().map(i64::from_le_bytes)
 }
 
-/// The record in `body`, which is what stands behind its length. `None` if the
-/// lengths in it do not fit.
-fn record_in(body: &[u8]) -> Option<Record<'_>> {
-    let (op, body) = body.split_first()?;
+/// The record in `all`, which is what stands behind its length. `None` if the
+/// lengths in it do not fit, or its checksum.
+fn record_in(all: &[u8]) -> Option<Record<'_>> {
+    let (op, body) = all.split_first()?;
     let (revision, body) = body.split_first_chunk()?;
     let (key, value, end) = key_and_value(body)?;
+    let lease = match end {
+        // From before there were checksums, and from before there were marks.
+        [1] | [] => None,
+        [lease @ .., _, _, _, _, 1] => {
+            let (summed, checksum) = all[..all.len() - 1].split_last_chunk()?;
+            if crc32fast::hash(summed) != u32::from_le_bytes(*checksum) {
+                return None;
+            }
+            match lease {
+                [] => None,
+                lease => Some(number_in(lease)?),
+            }
+        }
+        _ => return None,
+    };
     Some(Record {
         op: *op,
         revision: u64::from_le_bytes(*revision),
@@ -239,7 +258,7 @@ fn record_in(body: &[u8]) -> Option<Record<'_>> {
         value,
         older: end.is_empty(),
         continues: false,
-        lease: end.get(1..).and_then(number_in),
+        lease,
     })
 }
 

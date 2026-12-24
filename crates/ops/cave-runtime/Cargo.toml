@@ -155,6 +155,8 @@ ring = { workspace = true }
 tower = { workspace = true }
 dashmap = "6"
 thiserror = "1"
+# The checksum of a record in the log of etcd, as in cave-etcd.
+crc32fast = "1"
 async-trait = { workspace = true }
 # What a server on `[::]` listens on. In the workspace through tokio.
 socket2 = "0.6"

@@ -1140,13 +1140,13 @@ them before you stop the server (`etcdctl lease list`, `etcdctl lease revoke`): 
 keys of a lease go with it, which are locks, and the events of Kubernetes. Or put
 the copy from before the update in the place of the folder.
 
-Also take back the permissions of etcd whose
-key or end is no text in UTF-8, for example the end that `--prefix` makes of a
-word in Cyrillic (`etcdctl role get`, `etcdctl role revoke-permission`). A version
-from before 2026-12-23 cannot read a snapshot with such a permission and does not
-start. Do not move the snapshot away then: the users and roles are in it alone,
-and without them everyone with a certificate for etcd may do everything. Start the
-new version again and take the permissions back.
+Also take back the permissions of etcd whose key or end is no text in UTF-8, for
+example the end that `--prefix` makes of a word in Cyrillic (`etcdctl role get`,
+`etcdctl role revoke-permission`). A version from before 2026-12-23 cannot read a
+snapshot with such a permission and does not start. Do not move the snapshot away
+then: the users and roles are in it alone, and without them everyone with a
+certificate for etcd may do everything. Start the new version again and take the
+permissions back.
 
 The log of an older version is not always whole, and that start does not notice
 it yet. Older values can then come back, and the snapshot that had the newer ones

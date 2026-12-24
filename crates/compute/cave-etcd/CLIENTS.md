@@ -52,7 +52,7 @@ compacts. It goes on after a restart of `cave-runtime`, after a `kill -9` as
 well, with the same objects and versions.
 
 It writes all the time, and `etcd/wal.log` in the data folder has every change and
-only grows: a change takes its key, its value and 22 bytes, and 8 more if it has a
+only grows: a change takes its key, its value and 26 bytes, and 8 more if it has a
 lease. One `kube-apiserver` that nobody asks for anything has written some 90 bytes
 a second, which is 8 MB a day; the leases of nodes, of a scheduler and of a
 controller manager come on top. A start reads the whole log into memory. Nothing
