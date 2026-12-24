@@ -7,6 +7,10 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `/metrics` has the stores of a cluster and Raft: whether there is a leader,
+  which nodes are heard, how long a change takes to be committed and to be on the
+  disk, what could not be written, the room on the disk, the age of the
+  snapshots, and when the certificates end. Ten alerts look at them.
 - **The server has numbers for Prometheus** at `/metrics` on port 8080, for the
   administrator of the platform: requests, errors and times for each route of the
   front door, and memory, open files, processor and start of the process. The

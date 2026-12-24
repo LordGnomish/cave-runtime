@@ -184,6 +184,9 @@ pub struct RaftCore {
     /// Deterministic RNG seed for the randomized election timeout. Real
     /// nodes set this to a node-id-mixed system random value.
     rng_state: u64,
+
+    /// What has become of this core.
+    pub numbers: crate::metrics::raft::Raft,
 }
 
 impl RaftCore {
@@ -238,8 +241,10 @@ impl RaftCore {
             heartbeat_interval: Duration::from_millis(50),
             next_heartbeat_deadline: now,
             rng_state,
+            numbers: Default::default(),
         };
         core.reset_election_deadline(now);
+        core.numbers.note(&core);
         Ok(core)
     }
 
@@ -382,6 +387,7 @@ impl RaftCore {
         }
         // Force an immediate heartbeat by setting the deadline to `now`.
         self.next_heartbeat_deadline = now;
+        self.numbers.note(self);
         info!(
             node = self.local_id,
             term = self.persistent.current_term,
@@ -559,6 +565,7 @@ impl RaftCore {
         self.leader_id = Some(args.leader_id);
         self.role = Role::Follower;
         self.reset_election_deadline(now);
+        self.numbers.note(self);
 
         // 3. Prev-log consistency check.
         if args.prev_log_index > 0 {
@@ -763,6 +770,12 @@ impl RaftCore {
     /// Returns any outbound RPCs the core wants sent. Idempotent if no
     /// timer has fired.
     pub fn tick(&mut self, now: Instant) -> Result<Vec<(Outbound, OutboundCtx)>> {
+        let out = self.next_messages(now);
+        self.numbers.note(self);
+        out
+    }
+
+    fn next_messages(&mut self, now: Instant) -> Result<Vec<(Outbound, OutboundCtx)>> {
         let mut out = Vec::new();
         match self.role {
             Role::Follower | Role::Candidate => {
