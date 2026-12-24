@@ -256,6 +256,19 @@ async fn nothing_else_is_open_without_a_session() {
     assert_eq!(open, expected);
 }
 
+/// Point 7 of `docs/adr/ADR-RUNTIME-AUTH-INTERFACE-001.md`: there is one list of
+/// people. SCIM has another one, in memory, so whoever comes over it could not
+/// sign in, and whoever leaves over it would stay.
+#[tokio::test]
+async fn there_is_no_second_list_of_people() {
+    let routes = all_routes().await;
+    let of_scim: Vec<_> = routes
+        .iter()
+        .filter(|(path, _)| path.starts_with("/scim"))
+        .collect();
+    assert!(of_scim.is_empty(), "{of_scim:?}");
+}
+
 // ── Requests ────────────────────────────────────────────────────────────────
 
 const HERE: &str = "127.0.0.1:8080";
