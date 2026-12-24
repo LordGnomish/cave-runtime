@@ -32,13 +32,13 @@ pub enum DropClass {
     Nat,
     Encryption,
     L7,
-    Ipam,
     Auth,
     Other,
 }
 
 /// Map a [`DropReason`] to its high-level [`DropClass`] for metric
-/// aggregation. Mirrors the bucketing in `pkg/hubble/metrics/drop`.
+/// aggregation. The classes are our own; Hubble has none. The codes are those
+/// of `api/v1/flow/flow.proto`.
 pub fn drop_class(r: DropReason) -> DropClass {
     match r {
         DropReason::None => DropClass::Other,
@@ -49,18 +49,12 @@ pub fn drop_class(r: DropReason) -> DropClass {
         DropReason::NatNoMapping => DropClass::Nat,
         DropReason::AuthRequired => DropClass::Auth,
         DropReason::Unknown(code) => match code {
-            // Policy & policy-related (130–149).
-            130..=149 => DropClass::Policy,
-            // Conntrack-related (150..160).
-            150..=160 => DropClass::Conntrack,
-            // NAT-related (160..170).
-            161..=170 => DropClass::Nat,
-            // Encryption-related (180..195) excluding 192 already mapped above.
-            180..=195 => DropClass::Encryption,
-            // L7-related (200..220).
-            200..=220 => DropClass::L7,
-            // IPAM-related (170..180).
-            171..=179 => DropClass::Ipam,
+            165 | 181 | 203 => DropClass::Policy,
+            130..=132 | 139..=149 | 153..=154 | 156..=157 | 169 => DropClass::Datapath,
+            137 | 138 | 155 | 163 | 190 => DropClass::Conntrack,
+            161 | 168 | 173 | 187 | 188 | 191 => DropClass::Nat,
+            195 => DropClass::Encryption,
+            180 | 205 => DropClass::L7,
             _ => DropClass::Other,
         },
     }
@@ -502,18 +496,18 @@ mod tests {
     }
 
     #[test]
-    fn drop_class_unknown_codes_bucketed_by_range() {
+    fn drop_class_of_codes_without_a_name_here() {
         let (_c, _t) = cilium_test_ctx!(
             "bpf/lib/drop_reasons.h",
             "DropClass.Unknown",
             "tenant-hb-dc-unk"
         );
-        assert_eq!(drop_class(DropReason::Unknown(135)), DropClass::Policy);
+        assert_eq!(drop_class(DropReason::Unknown(181)), DropClass::Policy);
         assert_eq!(drop_class(DropReason::Unknown(155)), DropClass::Conntrack);
-        assert_eq!(drop_class(DropReason::Unknown(165)), DropClass::Nat);
-        assert_eq!(drop_class(DropReason::Unknown(185)), DropClass::Encryption);
+        assert_eq!(drop_class(DropReason::Unknown(161)), DropClass::Nat);
+        assert_eq!(drop_class(DropReason::Unknown(195)), DropClass::Encryption);
         assert_eq!(drop_class(DropReason::Unknown(205)), DropClass::L7);
-        assert_eq!(drop_class(DropReason::Unknown(175)), DropClass::Ipam);
+        assert_eq!(drop_class(DropReason::Unknown(131)), DropClass::Datapath);
         assert_eq!(drop_class(DropReason::Unknown(999)), DropClass::Other);
     }
 

@@ -254,16 +254,7 @@ fn namespace_of(pod: &str) -> &str {
 }
 
 fn drop_reason_label(r: DropReason) -> &'static str {
-    match r {
-        DropReason::None => "none",
-        DropReason::PolicyDeny => "policy_denied",
-        DropReason::Invalid => "invalid_packet",
-        DropReason::CtInvalid => "ct_invalid",
-        DropReason::FragmentationNeeded => "fragmentation_needed",
-        DropReason::NatNoMapping => "nat_no_mapping",
-        DropReason::AuthRequired => "auth_required",
-        DropReason::Unknown(_) => "unknown",
-    }
+    r.description()
 }
 
 // ── Node summary (cluster-wide aggregate) ───────────────────────────────────
@@ -447,13 +438,13 @@ mod tests {
             "hubble_drop_total",
             vec![
                 ("namespace".into(), "prod".into()),
-                ("reason".into(), "policy_denied".into()),
+                ("reason".into(), "POLICY_DENIED".into()),
             ],
             7.0,
         );
         assert!(s.render().starts_with("hubble_drop_total{"));
         assert!(s.render().contains("namespace=\"prod\""));
-        assert!(s.render().contains("reason=\"policy_denied\""));
+        assert!(s.render().contains("reason=\"POLICY_DENIED\""));
         assert!(s.render().ends_with(" 7"));
     }
 
@@ -589,7 +580,7 @@ mod tests {
         assert!(drop_sample
             .labels
             .iter()
-            .any(|(k, v)| k == "reason" && v == "ct_invalid"));
+            .any(|(k, v)| k == "reason" && v == "CT_TRUNCATED_OR_INVALID_HEADER"));
     }
 
     #[test]
@@ -840,19 +831,28 @@ mod tests {
             "tenant-met-drlbl"
         );
         assert_eq!(drop_reason_label(DropReason::None), "none");
-        assert_eq!(drop_reason_label(DropReason::PolicyDeny), "policy_denied");
-        assert_eq!(drop_reason_label(DropReason::Invalid), "invalid_packet");
-        assert_eq!(drop_reason_label(DropReason::CtInvalid), "ct_invalid");
+        assert_eq!(drop_reason_label(DropReason::PolicyDeny), "POLICY_DENIED");
+        assert_eq!(
+            drop_reason_label(DropReason::Invalid),
+            "INVALID_PACKET_DROPPED"
+        );
+        assert_eq!(
+            drop_reason_label(DropReason::CtInvalid),
+            "CT_TRUNCATED_OR_INVALID_HEADER"
+        );
         assert_eq!(
             drop_reason_label(DropReason::FragmentationNeeded),
-            "fragmentation_needed"
+            "CT_MISSING_TCP_ACK_FLAG"
         );
         assert_eq!(
             drop_reason_label(DropReason::NatNoMapping),
-            "nat_no_mapping"
+            "NO_MAPPING_FOR_NAT_MASQUERADE"
         );
-        assert_eq!(drop_reason_label(DropReason::AuthRequired), "auth_required");
-        assert_eq!(drop_reason_label(DropReason::Unknown(42)), "unknown");
+        assert_eq!(drop_reason_label(DropReason::AuthRequired), "AUTH_REQUIRED");
+        assert_eq!(
+            drop_reason_label(DropReason::Unknown(42)),
+            "DROP_REASON_UNKNOWN"
+        );
     }
 
     // ── Node aggregator ─────────────────────────────────────────────────────

@@ -24,7 +24,12 @@ pub enum ReservedIdentity {
     Ingress,
     WorldIPv4,
     WorldIPv6,
-    EncryptedOverlay,
+    /// The aggregates stand for many identities in a policy map; no packet has
+    /// them.
+    AggregateCluster,
+    AggregateClusterMesh,
+    AggregateWorld,
+    AggregateRemoteNode,
 }
 
 impl ReservedIdentity {
@@ -42,7 +47,10 @@ impl ReservedIdentity {
             ReservedIdentity::Ingress => 8,
             ReservedIdentity::WorldIPv4 => 9,
             ReservedIdentity::WorldIPv6 => 10,
-            ReservedIdentity::EncryptedOverlay => 11,
+            ReservedIdentity::AggregateCluster => 11,
+            ReservedIdentity::AggregateClusterMesh => 12,
+            ReservedIdentity::AggregateWorld => 13,
+            ReservedIdentity::AggregateRemoteNode => 14,
         }
     }
     pub fn label(self) -> &'static str {
@@ -58,7 +66,10 @@ impl ReservedIdentity {
             ReservedIdentity::Ingress => "reserved:ingress",
             ReservedIdentity::WorldIPv4 => "reserved:world-ipv4",
             ReservedIdentity::WorldIPv6 => "reserved:world-ipv6",
-            ReservedIdentity::EncryptedOverlay => "reserved:encrypted-overlay",
+            ReservedIdentity::AggregateCluster => "reserved:aggregate-cluster",
+            ReservedIdentity::AggregateClusterMesh => "reserved:aggregate-cluster-mesh",
+            ReservedIdentity::AggregateWorld => "reserved:aggregate-world",
+            ReservedIdentity::AggregateRemoteNode => "reserved:aggregate-remote-node",
         }
     }
     pub fn from_numeric(n: u32) -> Option<Self> {
@@ -74,7 +85,10 @@ impl ReservedIdentity {
             8 => ReservedIdentity::Ingress,
             9 => ReservedIdentity::WorldIPv4,
             10 => ReservedIdentity::WorldIPv6,
-            11 => ReservedIdentity::EncryptedOverlay,
+            11 => ReservedIdentity::AggregateCluster,
+            12 => ReservedIdentity::AggregateClusterMesh,
+            13 => ReservedIdentity::AggregateWorld,
+            14 => ReservedIdentity::AggregateRemoteNode,
             _ => return None,
         })
     }
@@ -91,7 +105,10 @@ impl ReservedIdentity {
             "reserved:ingress" => Some(ReservedIdentity::Ingress),
             "reserved:world-ipv4" => Some(ReservedIdentity::WorldIPv4),
             "reserved:world-ipv6" => Some(ReservedIdentity::WorldIPv6),
-            "reserved:encrypted-overlay" => Some(ReservedIdentity::EncryptedOverlay),
+            "reserved:aggregate-cluster" => Some(ReservedIdentity::AggregateCluster),
+            "reserved:aggregate-cluster-mesh" => Some(ReservedIdentity::AggregateClusterMesh),
+            "reserved:aggregate-world" => Some(ReservedIdentity::AggregateWorld),
+            "reserved:aggregate-remote-node" => Some(ReservedIdentity::AggregateRemoteNode),
             _ => None,
         }
     }
@@ -121,7 +138,10 @@ pub fn full_table() -> BTreeMap<u32, ReservedIdentity> {
         ReservedIdentity::Ingress,
         ReservedIdentity::WorldIPv4,
         ReservedIdentity::WorldIPv6,
-        ReservedIdentity::EncryptedOverlay,
+        ReservedIdentity::AggregateCluster,
+        ReservedIdentity::AggregateClusterMesh,
+        ReservedIdentity::AggregateWorld,
+        ReservedIdentity::AggregateRemoteNode,
     ] {
         t.insert(r.numeric(), r);
     }
@@ -160,7 +180,7 @@ mod tests {
         assert_eq!(ReservedIdentity::Ingress.numeric(), 8);
         assert_eq!(ReservedIdentity::WorldIPv4.numeric(), 9);
         assert_eq!(ReservedIdentity::WorldIPv6.numeric(), 10);
-        assert_eq!(ReservedIdentity::EncryptedOverlay.numeric(), 11);
+        assert_eq!(ReservedIdentity::AggregateCluster.numeric(), 11);
     }
 
     #[test]
@@ -177,7 +197,10 @@ mod tests {
             ReservedIdentity::Ingress,
             ReservedIdentity::WorldIPv4,
             ReservedIdentity::WorldIPv6,
-            ReservedIdentity::EncryptedOverlay,
+            ReservedIdentity::AggregateCluster,
+            ReservedIdentity::AggregateClusterMesh,
+            ReservedIdentity::AggregateWorld,
+            ReservedIdentity::AggregateRemoteNode,
         ] {
             assert_eq!(ReservedIdentity::from_numeric(r.numeric()), Some(r));
         }
@@ -211,8 +234,8 @@ mod tests {
         );
         assert_eq!(ReservedIdentity::WorldIPv4.label(), "reserved:world-ipv4");
         assert_eq!(
-            ReservedIdentity::EncryptedOverlay.label(),
-            "reserved:encrypted-overlay"
+            ReservedIdentity::AggregateCluster.label(),
+            "reserved:aggregate-cluster"
         );
     }
 
@@ -270,7 +293,7 @@ mod tests {
             "tenant-rid-ftc"
         );
         let t = full_table();
-        assert_eq!(t.len(), 12); // unknown + 11 named
+        assert_eq!(t.len(), 15); // unknown + 14 named
     }
 
     #[test]
@@ -324,7 +347,10 @@ mod tests {
         );
         // Verify the enum ordering matches numeric ordering.
         let mut all = vec![
-            ReservedIdentity::EncryptedOverlay,
+            ReservedIdentity::AggregateCluster,
+            ReservedIdentity::AggregateClusterMesh,
+            ReservedIdentity::AggregateWorld,
+            ReservedIdentity::AggregateRemoteNode,
             ReservedIdentity::Host,
             ReservedIdentity::World,
             ReservedIdentity::Unknown,
@@ -348,7 +374,10 @@ mod tests {
             ReservedIdentity::World,
             ReservedIdentity::KubeApiServer,
             ReservedIdentity::Ingress,
-            ReservedIdentity::EncryptedOverlay,
+            ReservedIdentity::AggregateCluster,
+            ReservedIdentity::AggregateClusterMesh,
+            ReservedIdentity::AggregateWorld,
+            ReservedIdentity::AggregateRemoteNode,
         ] {
             let s = serde_json::to_string(&r).unwrap();
             let back: ReservedIdentity = serde_json::from_str(&s).unwrap();
@@ -400,9 +429,9 @@ mod tests {
     fn encrypted_overlay_identity_is_eleven() {
         let (_c, _t) = cilium_test_ctx!(
             "pkg/identity/numericidentity.go",
-            "EncryptedOverlay",
+            "AggregateCluster",
             "tenant-rid-eo"
         );
-        assert_eq!(ReservedIdentity::EncryptedOverlay.numeric(), 11);
+        assert_eq!(ReservedIdentity::AggregateCluster.numeric(), 11);
     }
 }

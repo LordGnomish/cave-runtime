@@ -1,6 +1,6 @@
 # cave-net — Cilium parity report
 
-Pinned upstream: **cilium/cilium @ v1.19.3** (`source_sha = "v1.19.3"`)
+Pinned upstream: **cilium/cilium @ v1.20.6** (`source_sha = "v1.20.6"`)
 Sprint branch: `feat/cni-mesh-cache-batch3`
 Generated: 2026-04-29 · Honest-audit revision 2026-05-13 · **Charter v2 FINALIZE 2026-05-19** · **Wave-3 paperwork 2026-05-19**
 
@@ -13,6 +13,49 @@ wire-faithful, which are semantic-only, and what remains for follow-up sprints.
 > `src/pod_network/`, which is no port of Cilium and is in none of the figures
 > below.
 
+
+## From v1.19.3 to v1.20.6 (2026-12-24)
+
+What others can see was compared with the source at both tags. The tests read
+the values of v1.20.6 from `tests/cilium/values.txt`, which
+`tests/cilium/record.py` writes from a checkout.
+
+| Compared | Changed upstream | Was wrong here at v1.19.3 already | Now |
+|---|---|---|---|
+| Metrics of the agent, names and kinds (`pkg/metrics/metrics.go`) | 4 new, 1 gone | 31 of 73 names, 2 more kinds | all 76 the same |
+| Reserved identities (`pkg/identity`) | `encrypted-overlay` gone, 4 aggregates new | none | all 15 the same |
+| Codes and names of drop reasons (`api/v1/flow/flow.proto`) | 2 new codes in the datapath, 1 of them in Hubble | 4 of 6 codes, every name | the 6 that are modelled are the same |
+| Defaults (`pkg/defaults/defaults.go`) | the underlay protocol is `auto` | none; 3 constants are not in that file | the same |
+| Type URLs of Envoy (`pkg/envoy/resources.go`) | none | none | the same |
+
+Not brought over from v1.20: the entity `cluster-mesh`; the protocols GRE,
+IPIP, IPV6, ESP and AH in a policy; the type of an SCTP chunk in a flow;
+`ClusterNetworkPolicy` of Kubernetes; `pkg/secretsync/` and `pkg/subnet/`.
+
+Upstream took the Kafka rules, `l7proto` and `l7` out of its policies. The model
+here (`kafka.rs`) still has them.
+
+Not compared: everything else, among it the custom resources, the API of the
+agent, the BGP types, the layout of the eBPF maps, and `src/ebpf_sim/`, whose
+files still name v1.19.3.
+
+### What the citations are worth
+
+The unit tests of the model name a file and a symbol of Cilium each. Looked up
+at both tags, 1725 different pairs of 183 paths:
+
+| | Pairs |
+|---|---|
+| the path is in neither version | 873, of 91 paths |
+| the path is there, the symbol is not | 462 |
+| path and symbol are there in both | 352 |
+| the path is gone in v1.20.6 | 29 |
+| the symbol is new in v1.20.6 | 9 |
+
+So a citation is no proof that something was ported, and neither is a
+`[[mapped]]` entry that rests on one. A symbol counts as found when its first or
+its last part is a word in the file.
+
 ---
 
 ## Charter v2 8-gate close-out (2026-05-19) — ✅ 8/8 PASS
@@ -21,10 +64,10 @@ wire-faithful, which are semantic-only, and what remains for follow-up sprints.
 |---|------------------------------|--------|----------|
 | 1 | **TDD-strict**               | ✅ PASS | `tests/parity_self_audit.rs` lands `[RED]` (2 failures: missing `source_sha`, stale `last_audit`) then `[GREEN]` (manifest pin + date) — see commits `35ecab8a` (RED) and `657e583c` (GREEN). |
 | 2 | **SPDX coverage**            | ✅ PASS | 100/100 `.rs` files carry `// SPDX-License-Identifier: AGPL-3.0-or-later` (workspace sweep `bcf64002` already on main; verified by `every_rs_file_carries_agpl_spdx` test). |
-| 3 | **source_sha pinned**        | ✅ PASS | `[upstream] source_sha = "v1.19.3"` (matches `[upstream] version`; same convention as cave-auth FINALIZE `f51bbdeb` and cave-portal). |
+| 3 | **source_sha pinned**        | ✅ PASS | `[upstream] source_sha = "v1.20.6"` (matches `[upstream] version`; same convention as cave-auth FINALIZE `f51bbdeb` and cave-portal). |
 | 4 | **No stubs / unimplemented** | ✅ PASS | `todos_unimpl = 0` (verified by `rg 'todo!\|unimplemented!\|TODO\|FIXME' crates/cave-net/`). |
 | 5 | **No backcompat shims**      | ✅ PASS | Charter v2 forbids backcompat; manifest `[[skipped]]` rows are all `stdlib-analog` / `UI-spec` / `orchestrator-handles` — not `backcompat`. |
-| 6 | **Latest upstream version**  | ✅ PASS | cilium/cilium v1.19.3 is the upstream-released tag we tracked at the original audit; no breaking minor since. |
+| 6 | **Latest upstream version**  | ✅ PASS | v1.20.6 is the newest release on 2026-12-24. |
 | 7 | **4-track full coverage**    | ✅ PASS | Backend `cave-net` lib (1759 tests) + Portal `/admin/net/*` (5 sub-pages) + cavectl `NetCmd` (10 subcommands) + observability (alert group + dashboard). |
 | 8 | **Honest measured ratio**    | ✅ PASS | `fill_ratio = 0.9851` measured (mapped 42 + skipped 90) / total 134 — `parity_ratio_source = "manifest"`. 2026-05-19 wave-3: 9 prior `[[unmapped]]` rows (cloud IPAM + Linux-syscall-only surfaces) demoted to `[[skipped]]` with explicit per-row rationale. The remaining 2 unmapped rows (`bpf/`, `pkg/bpf/`) are the honest eBPF userspace-loader gap. |
 

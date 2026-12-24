@@ -34,13 +34,14 @@ pub enum DropReason {
     PolicyDeny,
     /// 134 — `DROP_INVALID`, packet failed verifier.
     Invalid,
-    /// 137 — `DROP_CT_INVALID_HDR`, conntrack rejection.
+    /// 135 — `DROP_CT_INVALID_HDR`, conntrack rejection.
     CtInvalid,
-    /// 144 — `DROP_FRAG_NEEDED`, MTU issue.
+    /// 136 — `DROP_FRAG_NEEDED`, MTU issue. Hubble still gives this code the
+    /// name of an older reason.
     FragmentationNeeded,
-    /// 162 — `DROP_NAT_NO_MAPPING`, NAT lookup failed.
+    /// 167 — `DROP_NAT_NO_MAPPING`, NAT lookup failed.
     NatNoMapping,
-    /// 192 — `DROP_AUTH_REQUIRED`, mTLS auth required.
+    /// 189 — `DROP_POLICY_AUTH_REQUIRED`, mTLS auth required.
     AuthRequired,
     /// Anything else.
     Unknown(u16),
@@ -53,26 +54,26 @@ impl DropReason {
             0 => DropReason::None,
             133 => DropReason::PolicyDeny,
             134 => DropReason::Invalid,
-            137 => DropReason::CtInvalid,
-            144 => DropReason::FragmentationNeeded,
-            162 => DropReason::NatNoMapping,
-            192 => DropReason::AuthRequired,
+            135 => DropReason::CtInvalid,
+            136 => DropReason::FragmentationNeeded,
+            167 => DropReason::NatNoMapping,
+            189 => DropReason::AuthRequired,
             other => DropReason::Unknown(other),
         }
     }
 
-    /// Human-readable category. Mirrors the labels Hubble emits in
-    /// `flow.drop_reason_desc`.
+    /// The name that Hubble has for the code in `flow.drop_reason_desc`, and
+    /// in the label `reason` of its metrics.
     pub fn description(&self) -> &'static str {
         match self {
             DropReason::None => "none",
-            DropReason::PolicyDeny => "policy_denied",
-            DropReason::Invalid => "invalid_packet",
-            DropReason::CtInvalid => "ct_invalid",
-            DropReason::FragmentationNeeded => "fragmentation_needed",
-            DropReason::NatNoMapping => "nat_no_mapping",
-            DropReason::AuthRequired => "auth_required",
-            DropReason::Unknown(_) => "unknown",
+            DropReason::PolicyDeny => "POLICY_DENIED",
+            DropReason::Invalid => "INVALID_PACKET_DROPPED",
+            DropReason::CtInvalid => "CT_TRUNCATED_OR_INVALID_HEADER",
+            DropReason::FragmentationNeeded => "CT_MISSING_TCP_ACK_FLAG",
+            DropReason::NatNoMapping => "NO_MAPPING_FOR_NAT_MASQUERADE",
+            DropReason::AuthRequired => "AUTH_REQUIRED",
+            DropReason::Unknown(_) => "DROP_REASON_UNKNOWN",
         }
     }
 }
@@ -229,7 +230,7 @@ mod tests {
             cilium_test_ctx!("bpf/lib/drop_reasons.h", "DROP_POLICY", "tenant-hub-codes");
         assert_eq!(DropReason::from_code(0), DropReason::None);
         assert_eq!(DropReason::from_code(133), DropReason::PolicyDeny);
-        assert_eq!(DropReason::from_code(192), DropReason::AuthRequired);
+        assert_eq!(DropReason::from_code(189), DropReason::AuthRequired);
     }
 
     #[test]
@@ -249,8 +250,8 @@ mod tests {
             "DropReasonDesc",
             "tenant-hub-desc"
         );
-        assert_eq!(DropReason::PolicyDeny.description(), "policy_denied");
-        assert_eq!(DropReason::AuthRequired.description(), "auth_required");
+        assert_eq!(DropReason::PolicyDeny.description(), "POLICY_DENIED");
+        assert_eq!(DropReason::AuthRequired.description(), "AUTH_REQUIRED");
         assert_eq!(DropReason::None.description(), "none");
     }
 
