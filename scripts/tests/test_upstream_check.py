@@ -1,0 +1,325 @@
+"""`scripts/upstream_check.py` asks the upstreams for what the manifests say of them.
+
+Nothing here leaves the computer: the repositories are folders, and the archives
+and licences come from a small server on the loopback address.
+
+    python3 -m unittest discover -s scripts/tests
+"""
+import http.server
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts"))
+
+import upstream_check as check  # noqa: E402
+
+GO = """package mvcc
+
+func TestPut(t *testing.T) {
+	for _, tt := range []struct{ name string }{{name: "creates a key"}, {name: `second`}} {
+		t.Run(tt.name, func(t *testing.T) {})
+	}
+}
+func (s *Suite) TestOfASuite() {}
+func testHelper(t *testing.T) {}
+func TestCommented(t *testing.T) {}
+// func TestGone(t *testing.T) {}
+"""
+
+
+class Names(unittest.TestCase):
+    """The names of tests in a file, by the language it is written in."""
+
+    def names(self, path, text):
+        return {(found.group, found.name) for found in check.tests_in(path, text)}
+
+    def test_go(self):
+        found = self.names("server/mvcc/kvstore_test.go", GO)
+        self.assertEqual(found, {("", "TestPut"), ("Suite", "TestOfASuite"), ("", "TestCommented")})
+
+    def test_go_outside_of_a_test_file_has_none(self):
+        self.assertEqual(self.names("server/mvcc/kvstore.go", GO), set())
+
+    def test_rust(self):
+        text = "#[test]\nfn one() {}\n#[tokio::test(flavor = \"x\")]\n#[ignore]\npub async fn two() {}\nfn three() {}\n"
+        self.assertEqual(self.names("src/lib.rs", text), {("", "one"), ("", "two")})
+
+    def test_python(self):
+        text = "class TestA(TestCase):\n    def test_in(self): pass\n    def helper(self): pass\n\ndef test_out(): pass\n"
+        self.assertEqual(self.names("tests/test_a.py", text), {("TestA", "test_in"), ("", "test_out")})
+
+    def test_java_and_kotlin(self):
+        text = "class ATest {\n  @Test\n  public void one() throws E {}\n  @Test(timeout = 3)\n  void two() {}\n  void three() {}\n}"
+        self.assertEqual(self.names("src/test/java/ATest.java", text), {("ATest", "one"), ("ATest", "two")})
+        text = "class BTest {\n @Test\n fun `with a space`() {}\n}"
+        self.assertEqual(self.names("src/test/kotlin/BTest.kt", text), {("BTest", "with a space")})
+
+    def test_junit_3_has_no_annotation(self):
+        self.assertEqual(self.names("test/ATest.java", "public void testOld() {}"), {("ATest", "testOld")})
+
+    def test_typescript_and_lua(self):
+        text = "describe('x', () => { it('does it', f); test.each(a)(\"each\", f); test(`other`, f) })"
+        self.assertEqual(self.names("src/a.test.ts", text), {("", "does it"), ("", "each"), ("", "other")})
+        self.assertEqual(self.names("spec/a_spec.lua", 'it("goes", function() end)'), {("", "goes")})
+
+    def test_tcl(self):
+        text = 'test {SET and GET an item} {\n}\n    test "ZADD $type" {\n}\n'
+        self.assertEqual(self.names("tests/unit/a.tcl", text), {("", "SET and GET an item"), ("", "ZADD $type")})
+
+    def test_cpp(self):
+        text = 'TEST(Eval, simple) {}\nTEST_F(Fix, two) {}\nTEST_CASE("a case") {}'
+        self.assertEqual(self.names("test/eval_test.cpp", text), {("Eval", "simple"), ("Fix", "two"), ("", "a case")})
+
+
+class Upstreams(unittest.TestCase):
+    """What a manifest says about where it comes from."""
+
+    def pins(self, text):
+        return [(p.repo, p.version, p.sha) for p in check.pins_of(check.tomllib.loads(text))]
+
+    def test_every_table_of_upstreams_is_read_and_our_own_project_is_none(self):
+        text = """
+            [upstream]
+            org = "a"
+            repo = "b"
+            version = "v1"
+            source_sha = "x"
+            [[upstreams]]
+            org = "c"
+            repo = "d"
+            version = "v2"
+            [[secondary_upstreams]]
+            org = "LordGnomish"
+            repo = "cave-runtime"
+            version = "v3"
+            [upstream_trivy]
+            org = "e"
+            repo = "f"
+            version = "v4"
+            sha = "y"
+        """
+        self.assertEqual(self.pins(text), [("a/b", "v1", "x"), ("c/d", "v2", None), ("e/f", "v4", "y")])
+
+    def test_an_upstream_that_is_named_twice_is_one(self):
+        text = '[upstream]\norg="a"\nrepo="b"\nversion="v1"\nsource_sha="x"\n[[upstreams]]\norg="a"\nrepo="b"\nversion="v1"\n'
+        self.assertEqual(self.pins(text), [("a/b", "v1", "x")])
+
+
+class World(unittest.TestCase):
+    """The script itself, in a repository with one crate."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.top = Path(folder.name)
+        self.root = self.top / "ours"
+        self.manifest = self.root / "crates/data/cave-x/parity.manifest.toml"
+        self.manifest.parent.mkdir(parents=True)
+        self.git(self.top, "init", "-q", "-b", "main", str(self.root))
+
+        upstream = self.top / "github/etcd-io/etcd"
+        upstream.mkdir(parents=True)
+        self.git(upstream, "init", "-q", "-b", "main")
+        self.git(upstream, "commit", "-q", "--allow-empty", "-m", "one")
+        self.git(upstream, "tag", "-a", "v3.7.5", "-m", "a tag with a text")
+        self.commit = self.git(upstream, "rev-parse", "v3.7.5^{commit}")
+        self.object = self.git(upstream, "rev-parse", "v3.7.5")
+
+        self.files = {"server/mvcc/kvstore_test.go": GO, "server/mvcc/other_test.go": "func TestElsewhere(t *testing.T) {}"}
+        self.licence = {"license": {"spdx_id": "Apache-2.0"}, "content": ""}
+        self.asked = []
+        world = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                world.asked.append(self.path)
+                if "/license" in self.path:
+                    status, body = 200, json.dumps(world.licence).encode()
+                elif self.path == f"/etcd-io/etcd/tar.gz/{world.commit}":
+                    status, body = 200, world.archive()
+                else:
+                    status, body = 404, b"{}"
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        here = f"http://127.0.0.1:{server.server_port}"
+        self.env = {
+            "PATH": os.environ["PATH"],
+            "GITHUB_API_URL": here,
+            "UPSTREAM_ARCHIVES": here,
+            "UPSTREAM_GIT": (self.top / "github").as_uri(),
+        }
+
+    def git(self, folder, *arguments):
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
+        return subprocess.check_output(["git", *who, *arguments], cwd=folder, text=True).strip()
+
+    def archive(self):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:gz") as tar:
+            for name, text in self.files.items():
+                member = tarfile.TarInfo(f"etcd-3.7.5/{name}")
+                member.size = len(text.encode())
+                tar.addfile(member, io.BytesIO(text.encode()))
+        return out.getvalue()
+
+    def write(self, *names, version="v3.7.5", sha=None, more=""):
+        text = f'[upstream]\norg = "etcd-io"\nrepo = "etcd"\nversion = "{version}"\n'
+        if sha != "":
+            text += f'source_sha = "{sha or self.commit}"\n'
+        text += "".join(f"[[tests]]\nupstream_test = {json.dumps(name)}\nlocal_test = \"a\"\n" for name in names)
+        self.manifest.write_text(text + more)
+
+    def save(self):
+        self.git(self.root, "add", "-A")
+        self.git(self.root, "commit", "-q", "-m", "saved")
+
+    def run_script(self, *arguments):
+        command = [sys.executable, str(REPO / "scripts/upstream_check.py"), *arguments, "--root", str(self.root)]
+        return subprocess.run(command, capture_output=True, text=True, env=self.env, timeout=60)
+
+    # Pins
+
+    def test_the_commit_of_the_tag_is_right(self):
+        self.write()
+        result = self.run_script("pins")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_pin_that_is_not_the_commit_of_its_version_is_wrong_and_the_right_one_is_said(self):
+        for sha in ("a1b2c3d4e5" * 4, "v3.7.5", self.commit[:12], self.object, ""):
+            with self.subTest(sha=sha):
+                self.write(sha=sha)
+                result = self.run_script("pins")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("cave-x", result.stdout)
+                self.assertIn(self.commit, result.stdout)
+
+    def test_a_version_without_v_is_the_same_tag_and_a_branch_is_no_version(self):
+        self.write(version="3.7.5")
+        self.assertEqual(self.run_script("pins").returncode, 0)
+        self.write(version="main")
+        result = self.run_script("pins")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no tag", result.stdout)
+
+    def test_a_tag_that_is_named_otherwise_is_said_in_the_manifest(self):
+        self.write(version="3.7", more="")
+        text = self.manifest.read_text().replace('version = "3.7"', 'version = "3.7"\ntag = "v3.7.5"')
+        self.manifest.write_text(text)
+        self.assertEqual(self.run_script("pins").returncode, 0)
+
+    def test_a_repository_that_does_not_answer_is_not_good(self):
+        self.write()
+        self.env["UPSTREAM_GIT"] = (self.top / "nowhere").as_uri()
+        result = self.run_script("pins")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("not asked", result.stdout)
+
+    # Names of tests
+
+    def test_names_that_are_there(self):
+        self.write(
+            "TestPut",
+            "TestPut/creates_a_key",
+            "TestPut/second",
+            "server/mvcc/kvstore_test.go::TestPut",
+            "etcd-io/etcd TestElsewhere",
+            more='[[upstream_test]]\nupstream_path = "server/mvcc/kvstore_test.go"\nupstream_name = "TestPut/second"\nstatus = "ported"\n',
+        )
+        result = self.run_script("tests")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_names_that_are_not_there(self):
+        for name, said in (
+            ("TestInvented", "not there"),
+            ("qwen-scaffold pending review", "not there"),
+            ("TestPut/no_such_case", "no such case"),
+            ("server/mvcc/kvstore_test.go::TestElsewhere", "server/mvcc/other_test.go"),
+            ("server/none_test.go::TestPut", "server/mvcc/kvstore_test.go"),
+            ("", "no name"),
+        ):
+            with self.subTest(name=name):
+                self.write("TestPut", name)
+                result = self.run_script("tests")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(said, result.stdout)
+                self.assertIn("1 of 2", result.stdout)
+
+    def test_the_names_are_looked_up_at_the_tag_also_when_the_pin_is_wrong(self):
+        self.write("TestPut", sha="a1b2c3d4e5" * 4)
+        self.assertEqual(self.run_script("tests").returncode, 0)
+
+    def test_sources_whose_licence_does_not_allow_it_are_not_opened(self):
+        for licence in (
+            {"license": {"spdx_id": "BUSL-1.1"}, "content": ""},
+            {"license": {"spdx_id": "SSPL-1.0"}, "content": ""},
+            {"license": {"spdx_id": "NOASSERTION"}, "content": ""},
+            None,
+        ):
+            with self.subTest(licence=licence):
+                self.licence, self.asked = licence or {}, []
+                self.write("TestPut")
+                result = self.run_script("tests")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("not opened", result.stdout)
+                self.assertFalse([path for path in self.asked if "tar.gz" in path])
+
+    def test_an_archive_that_does_not_come_is_not_good(self):
+        self.write("TestPut")
+        self.env["UPSTREAM_ARCHIVES"] = "http://127.0.0.1:9"
+        self.assertEqual(self.run_script("tests").returncode, 2)
+
+    # What was wrong before
+
+    def test_what_was_wrong_before_is_listed_and_does_not_count(self):
+        self.write("TestInvented", sha="v3.7.5")
+        self.save()
+        self.manifest.write_text(self.manifest.read_text() + "# a remark\n")
+        for command in ("pins", "tests"):
+            result = self.run_script(command, "--since", "HEAD")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("before", result.stdout)
+            self.assertEqual(self.run_script(command).returncode, 1)
+
+    def test_what_is_new_counts(self):
+        self.write("TestInvented", sha="v3.7.5")
+        self.save()
+        self.write("TestInvented", "TestInventedToo", sha="a1b2c3d4e5" * 4)
+        self.assertEqual(self.run_script("pins", "--since", "HEAD").returncode, 1)
+        self.assertEqual(self.run_script("tests", "--since", "HEAD").returncode, 1)
+
+    def test_only_the_manifests_that_changed_are_asked_for(self):
+        self.write("TestInvented")
+        self.save()
+        result = self.run_script("tests", "--since", "HEAD", "--changed")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("TestInvented", result.stdout)
+        self.assertEqual(self.asked, [])
+
+    def test_the_answers_as_json(self):
+        self.write("TestPut", "TestInvented")
+        out = self.top / "answers.json"
+        self.run_script("tests", "--json", str(out))
+        answers = {row["name"]: row["there"] for row in json.loads(out.read_text())}
+        self.assertEqual(answers, {"TestPut": True, "TestInvented": False})
+
+
+if __name__ == "__main__":
+    unittest.main()
