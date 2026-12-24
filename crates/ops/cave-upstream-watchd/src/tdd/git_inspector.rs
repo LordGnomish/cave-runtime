@@ -54,7 +54,7 @@ pub enum GitError {
     Io(#[from] std::io::Error),
 }
 
-/// Minimal git surface used by [`TddAnalyzer`]. Mockable for tests.
+/// Minimal git surface used by `TddAnalyzer`. Mockable for tests.
 pub trait GitInspector: Send + Sync {
     /// Return commits reachable from `branch` but not from `base`,
     /// oldest-first. Empty vec if branch is at or behind base. The files of

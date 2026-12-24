@@ -6,8 +6,8 @@
 //! mutable bag of "I'm using this" references. While a lease holds a
 //! [`Resource`] reference, the resource is exempt from garbage
 //! collection. cave-cri couples this directly to the content store:
-//! when a content blob is added to a lease, [`crate::content::store::LocalStore::mark_in_use`]
-//! gets called; when the lease is deleted, [`crate::content::store::LocalStore::release_lease`]
+//! when a content blob is added to a lease, `crate::content::store::LocalStore::mark_in_use`
+//! gets called; when the lease is deleted, `crate::content::store::LocalStore::release_lease`
 //! is called to undo the in-use ticking.
 //!
 //! Shape:

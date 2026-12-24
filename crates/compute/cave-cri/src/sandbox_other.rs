@@ -63,7 +63,7 @@ pub struct WindowsSandbox {
     pub job_object_name: String,
     /// Host Compute Service container id — looks like a GUID.
     pub hcs_container_id: String,
-    /// Sandbox state. Driven by [`WindowsSandbox::transition`].
+    /// Sandbox state. Driven by `WindowsSandbox::transition`.
     pub state: SandboxState,
     pub created_at: DateTime<Utc>,
     pub stopped_at: Option<DateTime<Utc>>,

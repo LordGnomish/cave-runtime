@@ -165,7 +165,7 @@ pub struct Wal {
 
 impl Wal {
     /// Open or create the WAL directory. Replays any existing records
-    /// to discover `last_entry_index` so the next [`append_entry`] uses
+    /// to discover `last_entry_index` so the next `append_entry` uses
     /// a monotonic index even after restart.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, WalError> {
         let dir = dir.as_ref().to_path_buf();
@@ -195,7 +195,7 @@ impl Wal {
     }
 
     /// Append a non-entry record (Metadata / State / Snapshot). For
-    /// log entries use [`append_entry`].
+    /// log entries use `append_entry`.
     pub fn append(&mut self, record: &WalRecord) -> Result<(), WalError> {
         write_record(&mut self.file, record)?;
         self.file.flush()?;
@@ -400,7 +400,7 @@ fn scan_for_valid_end(path: &Path) -> Result<(u64, u64, u64), WalError> {
     Ok((last_entry_index, record_count, last_good_end))
 }
 
-/// Replay a WAL into an in-memory [`KvStore`], reconstructing the
+/// Replay a WAL into an in-memory `KvStore`, reconstructing the
 /// equivalent state of every recorded mutation. This is the boot path
 /// for any caller that wants WAL-backed durability: open the WAL,
 /// hand it to `replay_into_store`, then start serving traffic.

@@ -621,7 +621,7 @@ impl ClaudeCliTaskQueue {
     }
 
     /// Construct from environment — discovers `claude` via
-    /// [`locate_binary`], uses `CAVE_WORKSPACE_ROOT` env var (or the
+    /// `locate_binary`, uses `CAVE_WORKSPACE_ROOT` env var (or the
     /// passed `output_log_dir`'s parent as a sensible fallback).
     /// Returns `TaskQueueError::Disabled` when no binary is found.
     pub fn from_env(output_log_dir: PathBuf) -> Result<Self, TaskQueueError> {

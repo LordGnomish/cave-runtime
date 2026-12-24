@@ -528,7 +528,7 @@ impl RequestCtx {
         }
     }
 
-    /// Like [`developer`] but with an explicit persona — used by
+    /// Like `developer` but with an explicit persona — used by
     /// tests that exercise the persona gate.
     pub fn developer_as(tenant: &str, perms: &[Permission], persona: Persona) -> Self {
         let mut ctx = Self::developer(tenant, perms);

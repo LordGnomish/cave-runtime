@@ -3,7 +3,7 @@
 //! Service controller — provisions external load balancers for
 //! `Service.spec.type == "LoadBalancer"` and finalises cleanup on delete.
 //!
-//! Upstream: [`pkg/controller/service`]. The full controller drives a
+//! Upstream: `pkg/controller/service`. The full controller drives a
 //! per-cloud `cloudprovider.LoadBalancer` interface; this scaffold isolates
 //! the type-dispatch and finaliser logic.
 

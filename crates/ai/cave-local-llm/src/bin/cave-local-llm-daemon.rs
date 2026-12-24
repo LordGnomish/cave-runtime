@@ -3,9 +3,11 @@
 //! cave-local-llm-daemon — 24/7 scheduler daemon for tier-1 draft generation.
 //!
 //! Usage:
+//! ```text
 //!   cave-local-llm-daemon start  [--workspace-root <path>]
 //!   cave-local-llm-daemon stop   [--workspace-root <path>]
 //!   cave-local-llm-daemon status [--workspace-root <path>]
+//! ```
 
 use anyhow::{Context, Result};
 use cave_local_llm::{

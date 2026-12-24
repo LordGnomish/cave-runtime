@@ -15,7 +15,7 @@
 //! rich CRUD model with retention, TTL, quotas, cursors, etc.
 //!
 //! Mirrors the read- and ops-side of the Pulsar admin REST API
-//! (https://pulsar.apache.org/admin-rest-api/) and the canonical pub/sub model:
+//! (<https://pulsar.apache.org/admin-rest-api/>) and the canonical pub/sub model:
 //!
 //! - **Tenant** — top-level multi-tenancy boundary
 //! - **Namespace** — `tenant/namespace`, owns retention/policy defaults

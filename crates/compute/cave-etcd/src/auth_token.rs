@@ -10,7 +10,7 @@
 //!     roles, expiry.  No server-side state required.  Mirrors
 //!     `server/auth/jwt.go`.
 //!
-//! Both surfaces share an [`AuthToken`] enum so callers don't have to care
+//! Both surfaces share an `AuthToken` enum so callers don't have to care
 //! which mode the server is running in.
 
 use serde::{Deserialize, Serialize};

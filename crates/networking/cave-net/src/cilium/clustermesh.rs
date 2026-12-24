@@ -4,7 +4,7 @@
 //!
 //! Mirrors `pkg/clustermesh/clustermesh.go` (the in-process registry that
 //! holds remote-cluster identities and announced services). Each cluster
-//! pushes its allocated [`identity::LocalIdentityCache`] entries and its
+//! pushes its allocated `identity::LocalIdentityCache` entries and its
 //! exported service set; this module tracks them and answers cross-cluster
 //! identity-translation and service-discovery queries.
 //!

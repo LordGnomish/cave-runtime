@@ -441,7 +441,7 @@ impl TrafficManager {
 // ─────────────────────────────────────────────────────────────
 
 /// Propagate or generate a W3C traceparent header.
-/// Format: 00-<trace-id>-<parent-id>-<flags>
+/// Format: `00-<trace-id>-<parent-id>-<flags>`
 pub fn propagate_traceparent(incoming: Option<&str>) -> String {
     if let Some(tp) = incoming {
         let parts: Vec<&str> = tp.splitn(4, '-').collect();

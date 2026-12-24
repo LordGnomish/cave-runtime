@@ -40,7 +40,7 @@ impl SignatureAlg {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signature {
     pub alg: SignatureAlg,
-    /// Identity of the signer (cosign-style email/identity, or "key:<id>").
+    /// Identity of the signer (cosign-style email/identity, or `key:<id>`).
     pub signer: String,
     /// Raw signature bytes, base64-url-no-pad encoded for transport.
     pub value: String,

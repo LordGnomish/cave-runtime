@@ -1545,7 +1545,7 @@ impl KvStore {
     // ── deeper-002: snapshot sender (chunk producer) ──────────────────
 
     /// Open a snapshot sender that walks the MVCC tree once and serves
-    /// the bytes in fixed-size chunks via [`snapshot_sender_next_chunk`].
+    /// the bytes in fixed-size chunks via `snapshot_sender_next_chunk`.
     /// Returns the snapshot id (revision-pinned), the meta record, and
     /// the initial `SnapshotSenderState` snapshot.
     pub fn snapshot_sender_open(

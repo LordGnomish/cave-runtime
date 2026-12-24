@@ -77,7 +77,7 @@ impl ConsistentIndex {
         }
     }
 
-    /// Bind a persistence path. Subsequent [`flush`] calls write here.
+    /// Bind a persistence path. Subsequent `flush` calls write here.
     pub fn bind_path<P: AsRef<Path>>(&self, p: P) {
         *self.flush.lock().unwrap() = Some(p.as_ref().to_path_buf());
     }

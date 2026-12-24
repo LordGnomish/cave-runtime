@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! HorizontalPodAutoscaler controller — scales a target based on metrics.
 //!
-//! Upstream: [`pkg/controller/podautoscaler`]. The full controller resolves
+//! Upstream: `pkg/controller/podautoscaler`. The full controller resolves
 //! external/object/pods/resource metrics, applies a stabilization window per
 //! direction, and respects scale-up/scale-down behavior policies.
 

@@ -23,7 +23,7 @@ impl Default for CheckContext {
     }
 }
 
-/// Run automated check for a control. Returns (Finding, Option<Evidence>).
+/// Run automated check for a control. Returns `(Finding, Option<Evidence>)`.
 pub fn run_check(control: &Control, ctx: &CheckContext) -> Option<(Finding, Option<Evidence>)> {
     if !control.automated {
         return None;

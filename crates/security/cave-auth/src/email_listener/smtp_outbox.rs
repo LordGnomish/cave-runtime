@@ -5,7 +5,7 @@
 //! permanent failure. Built on `lettre`.
 //!
 //! In test mode we use [`StubTransport`] so the unit tests never touch a
-//! network. Production uses [`AsyncSmtpTransport`] with rustls.
+//! network. Production uses `AsyncSmtpTransport` with rustls.
 
 use std::sync::Arc;
 use std::time::Duration;

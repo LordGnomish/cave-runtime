@@ -10,7 +10,7 @@
 //! Not supported: the composite signatures of the IETF drafts, which bind
 //! the two halves to each other with a prefix of the message.
 //!
-//! upstream: https://github.com/keycloak/keycloak/blob/v22.0.0/crypto/default/src/main/java/org/keycloak/crypto/def/DefaultCryptoProvider.java
+//! upstream: <https://github.com/keycloak/keycloak/blob/v22.0.0/crypto/default/src/main/java/org/keycloak/crypto/def/DefaultCryptoProvider.java>
 
 use ed25519_dalek::{Signature as EdSignature, SigningKey as EdSigningKey, VerifyingKey};
 use ml_dsa::signature::{Signer as _, Verifier as _};
@@ -53,7 +53,7 @@ impl std::fmt::Debug for HybridKeypair {
 
 /// Hybrid signature: Ed25519 and ML-DSA-65.
 ///
-/// ed25519_sig is stored as Vec<u8> (len=64) for serde compatibility.
+/// ed25519_sig is stored as `Vec<u8>` (len=64) for serde compatibility.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HybridSignature {
     pub ed25519_sig: Vec<u8>,

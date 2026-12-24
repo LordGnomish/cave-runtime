@@ -10,8 +10,8 @@
 //!
 //! Upstream parity:
 //!   * `builtin/credential/jwt/path_login.go`     → [`login`].
-//!   * `builtin/credential/jwt/path_config.go`    → [`configure_backend`].
-//!   * `builtin/credential/jwt/path_role.go`      → [`create_role`] / [`read_role`] / [`delete_role`].
+//!   * `builtin/credential/jwt/path_config.go`    → `configure_backend`.
+//!   * `builtin/credential/jwt/path_role.go`      → `create_role` / `read_role` / `delete_role`.
 //!   * `builtin/credential/jwt/claims.go`         → [`JwtRole::claim_matches`].
 
 use std::collections::HashMap;

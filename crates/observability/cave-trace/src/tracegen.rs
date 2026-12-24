@@ -7,7 +7,7 @@
 //! Upstream `tracegen` is shipped as a standalone binary (`cmd/tracegen`)
 //! that emits synthetic traces over OTLP for load testing. The *binary*,
 //! its CLI flag plumbing, and the OTLP exporter are out of scope (operational
-//! packaging — see manifest [[scope_cuts]] standalone-cli-binaries). What is
+//! packaging — see manifest `[[scope_cuts]]` standalone-cli-binaries). What is
 //! genuinely in-crate is the deterministic **span-shape construction
 //! algorithm**: each trace is a root SERVER span `"lets-go"` carrying the two
 //! canonical peer attributes, plus `child_spans` child CLIENT spans named

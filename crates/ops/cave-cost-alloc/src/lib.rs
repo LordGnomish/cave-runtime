@@ -37,7 +37,7 @@ impl Default for CostAllocStore {
     }
 }
 
-/// Module state — Arc<CostAllocState> is shared across all route handlers.
+/// Module state — `Arc<CostAllocState>` is shared across all route handlers.
 pub struct CostAllocState {
     pub store: Mutex<CostAllocStore>,
 }

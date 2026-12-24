@@ -67,7 +67,7 @@ impl CommandItem {
         }
     }
 
-    /// Same as [`nav`] but only visible to PlatformAdmin callers.
+    /// Same as `nav` but only visible to PlatformAdmin callers.
     pub fn nav_platform(label: &str, href: &str) -> Self {
         Self {
             min_persona: Persona::PlatformAdmin,
@@ -75,7 +75,7 @@ impl CommandItem {
         }
     }
 
-    /// Same as [`action`] but only visible to PlatformAdmin callers.
+    /// Same as `action` but only visible to PlatformAdmin callers.
     pub fn action_platform(label: &str, href: &str) -> Self {
         Self {
             min_persona: Persona::PlatformAdmin,

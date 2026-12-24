@@ -98,7 +98,7 @@ pub fn require_admin(principal: &Principal) -> Result<(), String> {
 }
 
 /// Extract a Bearer token from an Authorization header value.
-/// Handles both "Bearer <token>" and raw tokens.
+/// Handles both `Bearer <token>` and raw tokens.
 pub fn extract_bearer(header: &str) -> &str {
     if let Some(tok) = header.strip_prefix("Bearer ") {
         tok.trim()

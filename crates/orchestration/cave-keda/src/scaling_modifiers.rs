@@ -77,7 +77,7 @@ impl ScalingModifiersEvaluator {
         (metric / self.target).ceil().max(0.0) as i32
     }
 
-    /// Same metric calculation as [`evaluate`] but returns whether the
+    /// Same metric calculation as `evaluate` but returns whether the
     /// scaler should be considered active per `activation_target`.
     pub fn is_active(&self) -> bool {
         match self.activation_target {

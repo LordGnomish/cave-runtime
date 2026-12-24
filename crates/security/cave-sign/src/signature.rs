@@ -30,7 +30,7 @@ pub fn sha256_digest(payload: &[u8]) -> Vec<u8> {
     h.finalize().to_vec()
 }
 
-/// "sha256:<hex>" — the canonical OCI digest string.
+/// `sha256:<hex>` — the canonical OCI digest string.
 pub fn sha256_digest_string(payload: &[u8]) -> String {
     format!("sha256:{}", hex::encode(sha256_digest(payload)))
 }

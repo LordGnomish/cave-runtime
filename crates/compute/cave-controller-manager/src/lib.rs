@@ -26,13 +26,13 @@
 
 pub mod types;
 
-/// sweep-002 F2-D: per-controller adoption of `cave_kernel::reconcile::run_reconciler`.
-/// Exposes `run_<controller>` factories that bridge each pure
-/// `reconcile(spec, status, tenant)` decision function onto the shared kernel
-/// loop with bounded queue, configurable backoff, and cancellation support.
+// sweep-002 F2-D: per-controller adoption of `cave_kernel::reconcile::run_reconciler`.
+// Exposes `run_<controller>` factories that bridge each pure
+// `reconcile(spec, status, tenant)` decision function onto the shared kernel
+// loop with bounded queue, configurable backoff, and cancellation support.
 pub mod runtime;
 
-/// The controllers as they run against an apiserver.
+// The controllers as they run against an apiserver.
 pub mod run;
 
 pub mod cronjob;
@@ -50,28 +50,28 @@ pub mod statefulset;
 /// planning for foreground / background / orphan deletion modes.
 pub mod gc;
 
-/// 100-pct sprint M3: light-weight GC controllers — PodGC + TTLAfterFinished.
+// 100-pct sprint M3: light-weight GC controllers — PodGC + TTLAfterFinished.
 pub mod gc_lite;
 
 /// 100-pct sprint M3: NodeLifecycle / NodeLease — node heartbeat + Ready
 /// transition + taint-based eviction trigger.
 pub mod node_lease;
 
-/// Sweep-012 adoption: controller-manager *own* leader election —
-/// active-passive scheduling for multiple replicas via
-/// `cave_kernel::lease`. Distinct from `node_lease` (per-kubelet
-/// liveness signal that this controller watches).
+// Sweep-012 adoption: controller-manager *own* leader election —
+// active-passive scheduling for multiple replicas via
+// `cave_kernel::lease`. Distinct from `node_lease` (per-kubelet
+// liveness signal that this controller watches).
 pub mod leader_election;
 
-/// 100-pct PUSH-HARD M8: Node lifecycle deeper — taints + zone-state
-/// classifier + per-zone rate-limited eviction queue.
+// 100-pct PUSH-HARD M8: Node lifecycle deeper — taints + zone-state
+// classifier + per-zone rate-limited eviction queue.
 pub mod node_lifecycle;
 
 /// 100-pct sprint M3: Root CA publisher — kube-root-ca.crt ConfigMap
 /// propagation across active namespaces.
 pub mod root_ca_publisher;
 
-/// 100-pct sprint M4: ServiceAccount controller + token controller.
+// 100-pct sprint M4: ServiceAccount controller + token controller.
 pub mod sa;
 
 /// 100-pct sprint M4: CertificateSigningRequest signer.
@@ -89,7 +89,7 @@ pub mod csr_auto_approver;
 /// 100-pct PUSH-HARD M15: PEM block extractor used by CSR signer dispatch.
 pub mod csr_pem;
 
-/// 100-pct sprint M4: RBAC controllers (ClusterRole aggregation).
+// 100-pct sprint M4: RBAC controllers (ClusterRole aggregation).
 pub mod rbac;
 
 /// 100-pct sprint M5: EndpointSlice topology-aware hints
@@ -100,7 +100,7 @@ pub mod endpointslice_topology;
 /// + per-slice MaxEndpointsPerSlice cap.
 pub mod endpointslice_multiport;
 
-/// 100-pct sprint M5: PV/PVC binder + volume expansion state machine.
+// 100-pct sprint M5: PV/PVC binder + volume expansion state machine.
 pub mod pv;
 
 /// 100-pct PUSH-HARD M11: ResourceQuota controller (used-tracker + admission gate).
@@ -121,10 +121,10 @@ pub mod node_lease_deeper;
 /// behavior.
 pub mod root_ca_deeper;
 
-/// deeper-002 batch — manager loop wiring + per-controller deepening
-/// (StatefulSet PVC state machine, DaemonSet rollout + tolerations,
-/// indexed Job, real cron parser, EndpointSlice keying, clusterIP
-/// allocator + LoadBalancer reconciler).
+// deeper-002 batch — manager loop wiring + per-controller deepening
+// (StatefulSet PVC state machine, DaemonSet rollout + tolerations,
+// indexed Job, real cron parser, EndpointSlice keying, clusterIP
+// allocator + LoadBalancer reconciler).
 pub mod deeper;
 
 /// k8s-core push 2026-05-13: DRA (KEP-4381) cluster-side ResourceClaim
@@ -133,9 +133,9 @@ pub mod deeper;
 /// device-fitness logic in `cave-scheduler/src/dra.rs`.
 pub mod resourceclaim;
 
-/// k8s-core push batch2 2026-05-13: per-pod taint-based eviction
-/// with toleration timers. Closes the gap from `node_lifecycle/`
-/// which only handles node-level NoExecute marking.
+// k8s-core push batch2 2026-05-13: per-pod taint-based eviction
+// with toleration timers. Closes the gap from `node_lifecycle/`
+// which only handles node-level NoExecute marking.
 pub mod tainteviction;
 
 /// k8s-core push batch2 2026-05-13: pod-CIDR allocator for clusters
@@ -169,10 +169,10 @@ pub mod legacyserviceaccounttokencleaner;
 /// `pkg/controller/volume/ephemeral/`.
 pub mod ephemeralvolume;
 
-/// k8s parity-uplift 2026-05-19: StorageVersionMigration reconciler.
-/// Walks every instance of a target GVR and re-issues a touch PUT to
-/// upgrade the at-rest storage version (KEP-3331). Mirrors
-/// `pkg/controller/storageversionmigrator/` (+ inner `migrator/`).
+// k8s parity-uplift 2026-05-19: StorageVersionMigration reconciler.
+// Walks every instance of a target GVR and re-issues a touch PUT to
+// upgrade the at-rest storage version (KEP-3331). Mirrors
+// `pkg/controller/storageversionmigrator/` (+ inner `migrator/`).
 pub mod storage_version_migrator;
 
 /// k8s parity-uplift 2026-05-19: legacy `v1.Endpoints` reconciler.
@@ -181,11 +181,11 @@ pub mod storage_version_migrator;
 /// deterministic-ordered. Mirrors `pkg/controller/endpoint/`.
 pub mod endpoint_controller_v1;
 
-/// k8s parity-uplift 2026-05-19: IPv6 + dual-stack pod-CIDR allocator.
-/// Closes the IPv4-only gap in [`cidrallocator`] by mirroring the
-/// `range_allocator.go` dual-stack path (KEP-563). Holds a v4 + v6
-/// pool and emits `(v4, v6)` slices per node-add with rollback safety
-/// when one leg fails.
+// k8s parity-uplift 2026-05-19: IPv6 + dual-stack pod-CIDR allocator.
+// Closes the IPv4-only gap in [`cidrallocator`] by mirroring the
+// `range_allocator.go` dual-stack path (KEP-563). Holds a v4 + v6
+// pool and emits `(v4, v6)` slices per node-add with rollback safety
+// when one leg fails.
 pub mod cidrallocator_v6;
 
 pub use types::{Cite, ControllerError, Reconcile, TenantId, UPSTREAM_PKG, UPSTREAM_VERSION};

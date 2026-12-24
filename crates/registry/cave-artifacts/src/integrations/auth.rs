@@ -34,7 +34,7 @@
 //! ```
 //!
 //! The bridge owns its own binding table rather than mutating cave-auth's
-//! `RbacEngine.roles` (immutable Arc<HashMap>). It reads cave-auth's
+//! `RbacEngine.roles` (immutable `Arc<HashMap>`). It reads cave-auth's
 //! [`BindingScope`] + [`RoleBinding`] data types directly so the wire
 //! shape stays compatible — a future migration that promotes the bridge
 //! into cave-auth proper is a copy of bindings, no schema change.

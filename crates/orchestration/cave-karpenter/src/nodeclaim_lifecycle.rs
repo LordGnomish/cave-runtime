@@ -74,14 +74,14 @@ pub fn launch<P: CloudProvider>(
 /// has no pod inventory — it simply records the drained bit. For the
 /// full PDB-respecting eviction loop, build a
 /// [`crate::drain::DrainPlan`] over the pods scheduled to this claim's
-/// node and drive [`DrainPlan::step`] to completion before calling
+/// node and drive `DrainPlan::step` to completion before calling
 /// [`drain_with_pods`].
 pub fn drain(claim: &mut NodeClaim, _grace_period: Duration) -> Result<(), ProviderError> {
     claim.drained = true;
     Ok(())
 }
 
-/// Drain by driving an in-crate [`DrainPlan`] over the supplied pod set.
+/// Drain by driving an in-crate `DrainPlan` over the supplied pod set.
 /// Returns the evicted pods on success. If any pod cannot be evicted
 /// because a PodDisruptionBudget would be violated, `drained` is left
 /// `false` and the caller is expected to retry.

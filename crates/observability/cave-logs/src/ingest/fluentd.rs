@@ -3,7 +3,7 @@
 //! Fluentd forward protocol receiver.
 //!
 //! Implements the [Fluentd forward protocol v1]
-//! (https://github.com/fluent/fluentd/wiki/Forward-Protocol-Specification-v1).
+//! (<https://github.com/fluent/fluentd/wiki/Forward-Protocol-Specification-v1>).
 //!
 //! The forward protocol uses MessagePack over TCP. We implement a pure-Rust
 //! MessagePack decoder to avoid adding a proc-macro dependency.

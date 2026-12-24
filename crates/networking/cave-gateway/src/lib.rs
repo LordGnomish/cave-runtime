@@ -33,8 +33,8 @@
 //! ```
 //!
 //! ## Upstream tracking: Kong + Gravitee
-//! - Kong:     https://github.com/Kong/kong            (v3.5.0)
-//! - Gravitee: https://github.com/gravitee-io/gravitee-api-management (v4.x)
+//! - Kong:     <https://github.com/Kong/kong>            (v3.5.0)
+//! - Gravitee: <https://github.com/gravitee-io/gravitee-api-management> (v4.x)
 
 pub mod admin;
 pub mod circuit_breaker;

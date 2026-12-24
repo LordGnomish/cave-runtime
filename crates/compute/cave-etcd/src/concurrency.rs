@@ -107,7 +107,7 @@ impl DistMutex {
     /// Lock — register the lease and become the holder once `create_revision`
     /// is the smallest in the queue.  Returns the create_revision the caller
     /// was assigned.  If `WouldBlock` is returned, the caller is *queued*
-    /// and must retry until [`is_owner`] returns true.
+    /// and must retry until `is_owner` returns true.
     ///
     /// The single-process semantics: returns `Ok(rev)` if we got the lock
     /// (smallest rev), `Err(WouldBlock)` if queued but not yet head.
@@ -338,7 +338,7 @@ impl DistRWMutex {
 
 // ── Election ─────────────────────────────────────────────────────────────
 
-/// One queued candidate in an [`Election`].
+/// One queued candidate in an `Election`.
 #[derive(Debug, Clone)]
 pub struct ElectionCandidate {
     pub lease_id: i64,
