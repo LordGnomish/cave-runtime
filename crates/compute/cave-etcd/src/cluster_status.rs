@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! Cluster-wide health, quota-driven defrag trigger, and the v3.6
+//! Cluster-wide health, quota-driven defrag trigger, and the
 //! `Downgrade` state-machine — three pieces of the maintenance / cluster
 //! API surface that share one source of truth (per-member status).
 //!
-//! Mirrors etcd v3.6.10
-//!   `etcdctl/ctlv3/command/endpoint_command.go` (cluster health),
+//! Mirrors etcd
+//!   `etcdctl/ctlv3/command/ep_command.go` (cluster health),
 //!   `server/etcdserver/api/v3rpc/maintenance.go#Defragment` (quota gate),
 //!   `api/etcdserverpb/rpc.proto` (`DowngradeRequest` / `DowngradeAction`).
 

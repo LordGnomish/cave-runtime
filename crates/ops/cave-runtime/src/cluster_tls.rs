@@ -274,6 +274,10 @@ impl<S: Send + 'static> Accept<TcpStream, S> for Doorkeeper {
 
     fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
         let address = stream.peer_addr().ok();
+        // An answer goes out at once. One that has to wait is still an answer.
+        if let Err(e) = stream.set_nodelay(true) {
+            tracing::debug!(from = ?address, error = %e, "no TCP_NODELAY");
+        }
         let accepted = self.tls.accept(stream, service);
         let nobodys_time = self.nobodys_time;
         Box::pin(async move {

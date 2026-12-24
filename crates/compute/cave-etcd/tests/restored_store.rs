@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! A store that is put back from a snapshot is as it was when that was made:
 //! the same keys with the same revisions, and the next change comes after the
-//! last one, as in etcd v3.6.10 (`server/storage/mvcc/kvstore.go`, `restore`).
+//! last one, as in etcd (`server/storage/mvcc/kvstore.go`, `restore`).
 
 use cave_etcd::auth::Caller;
 use cave_etcd::error::EtcdError;
