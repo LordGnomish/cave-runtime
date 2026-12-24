@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The program installs the provider of `cave_core::tls` before its first
+  connection, so that it agrees on keys with `X25519MLKEM768` where it can.
 - The TDD gate judges a branch that lives on after its work is on `main` as one
   commit by what came after the two had the same content. It names the stubs
   that it finds, and the CI job shows its report also when it refuses.

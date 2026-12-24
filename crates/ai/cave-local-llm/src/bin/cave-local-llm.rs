@@ -59,6 +59,8 @@ enum Commands {
 
 #[tokio::main]
 async fn main() {
+    // Before the first connection.
+    cave_core::tls::install();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::from_default_env()

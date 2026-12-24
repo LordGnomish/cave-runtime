@@ -33,7 +33,7 @@ phase 4.
 2. **An archive also has** a list of the parts of each program (CycloneDX), the
    texts of their licences, and `README.md`, `LICENSE` and `NOTICE`. Beside it
    are its SHA-256 sum and an attestation of where and from what it was built.
-3. **The Linux programs need glibc 2.35 and OpenSSL 3, or later.** They are
+3. **The Linux programs need glibc 2.35 or later.** They are
    built on Ubuntu 22.04 for that, and not on a newer one.
 4. **A person publishes.** The workflow ends with a draft. The number of a
    version, the tag and the publishing are the owner's.

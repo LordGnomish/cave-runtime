@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The program installs the provider of `cave_core::tls` before its first
+  connection, so that it agrees on keys with `X25519MLKEM768` where it can.
 - The repository of this project is not among the ones that are watched.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.

@@ -9,9 +9,18 @@ the runtime hits `v1.0`.
 
 - The ports of a cluster, 6443 and 2379, agree on keys with X25519 and ML-KEM-768
   together (`X25519MLKEM768`). A client that cannot gets a classical group, so
-  nothing has to be changed. The nodes talk to each other the same way. What the
-  server fetches from elsewhere, an image for instance, still goes through the
-  TLS library of the computer. Certificates are as before.
+  nothing has to be changed. The nodes talk to each other the same way.
+  Certificates are as before.
+- **rustls is the one library for TLS,** also for what the server fetches from
+  elsewhere: images, keys of identity providers, services behind the gateway.
+  OpenSSL is not needed any more, neither to run the program nor to build it.
+  - The authorities of Mozilla count beside those of the computer.
+  - Another server needs its name as a subject alternative name in its
+    certificate. A common name alone is not enough.
+  - What the server fetches comes over HTTP/2 if the other side has it. The
+    gateway passes requests on as HTTP/1.1, as before.
+- The portal reads the cluster in the data folder with the administrator's
+  kubeconfig: see the changelog of cave-portal.
 - **Requests that are not carried out say so.** Many routes of the modules for
   artifacts, deployments, rollouts, pipelines, feature flags, backups, clusters,
   runbooks, streams, dashboards and access requests answered success and did

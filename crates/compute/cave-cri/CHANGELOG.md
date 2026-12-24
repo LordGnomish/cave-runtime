@@ -7,6 +7,11 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Images come over rustls, with the key exchange of `cave_core::tls`, and over
+  HTTP/2 if the registry has it. The authorities of the computer count as before,
+  and those of Mozilla beside them. The certificate of a registry needs its name
+  as a subject alternative name; a common name alone is not enough, as with
+  containerd.
 - The test of commands in a container works with BusyBox 1.37, whose `readlink`
   takes one file.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the

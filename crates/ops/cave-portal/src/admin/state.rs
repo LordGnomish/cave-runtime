@@ -1229,6 +1229,16 @@ impl AdminState {
         let _ = self.runtime_client.set(client);
     }
 
+    /// Installs the client of a cluster, and takes the samples out of the tables
+    /// that are read from it: a page then shows the cluster or nothing.
+    pub fn read_from(&self, cluster: SharedRuntime) {
+        self.set_runtime_client(cluster);
+        self.kubelet_pods.write().unwrap().clear();
+        self.scheduler_nodes.write().unwrap().clear();
+        self.net_endpoints.write().unwrap().clear();
+        self.keda_scaled_objects.write().unwrap().clear();
+    }
+
     /// `Some(client)` when a real apiserver client has been installed.
     pub fn runtime(&self) -> Option<&SharedRuntime> {
         self.runtime_client.get()

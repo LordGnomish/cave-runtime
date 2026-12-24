@@ -105,6 +105,8 @@ enum Cmd {
 
 #[tokio::main]
 async fn main() -> TrackerResult<()> {
+    // Before the first connection.
+    cave_core::tls::install();
     let cli = Cli::parse();
     let cfg = match &cli.config {
         Some(p) => TrackerConfig::load(p)?,

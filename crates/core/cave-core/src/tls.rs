@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! The cryptography of TLS, for every connection that a program makes or takes
-//! with rustls.
+//! The cryptography of TLS, for every connection that a program makes or takes.
 //!
 //! It is aws-lc-rs. A key is agreed on with X25519 and ML-KEM-768 together
 //! (`X25519MLKEM768`), so that a connection that somebody records today stays
@@ -34,10 +33,8 @@ pub fn provider() -> Arc<CryptoProvider> {
 }
 
 /// Makes it the one of the whole process, for libraries that make connections
-/// of their own with rustls. `kube` does, and `reqwest` does unless its feature
-/// `default-tls` is on, as cave-cri has it: then only a client that asks for it
-/// with `use_rustls_tls`. A program calls this first: a provider that is there
-/// already stays.
+/// of their own, such as `reqwest` and `kube`. A program calls this first: a
+/// provider that is there already stays.
 pub fn install() {
     if CryptoProvider::get_default().is_none() {
         // This fails only if somebody else has done it in the meantime.

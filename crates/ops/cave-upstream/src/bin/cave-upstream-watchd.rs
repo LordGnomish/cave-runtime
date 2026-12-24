@@ -73,6 +73,8 @@ fn load_config(path: &std::path::Path) -> anyhow::Result<Config> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Before the first connection.
+    cave_core::tls::install();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

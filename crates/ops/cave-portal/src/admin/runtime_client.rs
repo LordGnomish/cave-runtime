@@ -31,6 +31,7 @@ use crate::admin::types::TenantId;
 use async_trait::async_trait;
 use base64::Engine as _;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -293,6 +294,13 @@ impl ApiserverClient {
         }
     }
 
+    /// The namespaces and what the platform has written on them.
+    async fn owners(&self) -> Result<Owners, RuntimeError> {
+        let list: NamespaceList = self.get_json("/api/v1/namespaces").await?;
+        let of = |it: NamespaceObject| Some((it.metadata.name.clone()?, it.metadata.tenant()?));
+        Ok(Owners(list.items.into_iter().filter_map(of).collect()))
+    }
+
     async fn get_json<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
@@ -316,11 +324,13 @@ impl ApiserverClient {
 impl RuntimeClient for ApiserverClient {
     async fn list_kubelet_pods(&self, tenant: &TenantId) -> Result<Vec<KubeletPod>, RuntimeError> {
         let list: PodList = self.get_json("/api/v1/pods").await?;
+        let owners = self.owners().await?;
         Ok(list
             .items
             .into_iter()
+            .filter(|p| owners.of(&p.metadata) == *tenant)
             .map(|p| KubeletPod {
-                tenant: pod_tenant_from_labels(&p, tenant),
+                tenant: tenant.clone(),
                 node: p.spec.node_name.unwrap_or_default(),
                 pod_name: p.metadata.name.unwrap_or_default(),
                 status: pod_phase_to_status(p.status.as_ref().and_then(|s| s.phase.as_deref())),
@@ -338,6 +348,10 @@ impl RuntimeClient for ApiserverClient {
         &self,
         tenant: &TenantId,
     ) -> Result<Vec<SchedulerNode>, RuntimeError> {
+        // The nodes are the platform's.
+        if *tenant != TenantId::system() {
+            return Ok(Vec::new());
+        }
         let list: NodeList = self.get_json("/api/v1/nodes").await?;
         Ok(list
             .items
@@ -382,9 +396,13 @@ impl RuntimeClient for ApiserverClient {
         tenant: &TenantId,
     ) -> Result<Vec<NetEndpoint>, RuntimeError> {
         let list: EndpointsList = self.get_json("/api/v1/endpoints").await?;
+        let owners = self.owners().await?;
         let mut out = Vec::new();
         let mut next_identity: u64 = 1;
         for e in list.items {
+            if owners.of(&e.metadata) != *tenant {
+                continue;
+            }
             let namespace = e.metadata.namespace.unwrap_or_default();
             for subset in e.subsets.unwrap_or_default() {
                 let ready_addrs = subset.addresses.unwrap_or_default();
@@ -417,12 +435,17 @@ impl RuntimeClient for ApiserverClient {
         &self,
         tenant: &TenantId,
     ) -> Result<Vec<KedaScaledObject>, RuntimeError> {
-        let list: ScaledObjectList = self
-            .get_json("/apis/keda.sh/v1alpha1/scaledobjects")
-            .await?;
+        let list = self.get_json("/apis/keda.sh/v1alpha1/scaledobjects").await;
+        let list: ScaledObjectList = match list {
+            // The cluster has no KEDA.
+            Err(RuntimeError::Status(reqwest::StatusCode::NOT_FOUND)) => return Ok(Vec::new()),
+            list => list?,
+        };
+        let owners = self.owners().await?;
         Ok(list
             .items
             .into_iter()
+            .filter(|so| owners.of(&so.metadata) == *tenant)
             .map(|so| {
                 let triggers = so.spec.triggers.iter().map(|t| t.r#type.clone()).collect();
                 let current_replicas = so
@@ -480,13 +503,26 @@ fn pod_phase_to_status(phase: Option<&str>) -> &'static str {
     }
 }
 
-fn pod_tenant_from_labels(pod: &Pod, fallback: &TenantId) -> TenantId {
-    pod.metadata
-        .labels
-        .as_ref()
-        .and_then(|l| l.get("cave.io/tenant"))
-        .and_then(|t| TenantId::new(t).ok())
-        .unwrap_or_else(|| fallback.clone())
+/// The namespaces that have the label `cave.io/tenant`, and whose they are.
+struct Owners(HashMap<String, TenantId>);
+
+impl Owners {
+    /// Whose an object is: the label of its namespace says it, or its own if
+    /// that has none. An object without either is the platform's.
+    fn of(&self, object: &ObjectMeta) -> TenantId {
+        let namespace = object.namespace.as_ref();
+        namespace
+            .and_then(|name| self.0.get(name).cloned())
+            .or_else(|| object.tenant())
+            .unwrap_or_else(TenantId::system)
+    }
+}
+
+impl ObjectMeta {
+    fn tenant(&self) -> Option<TenantId> {
+        let label = self.labels.as_ref()?.get("cave.io/tenant")?;
+        TenantId::new(label).ok()
+    }
 }
 
 /// Quick-and-dirty cpu parser — handles "500m" / "1" / "2.5". Anything
@@ -586,6 +622,16 @@ struct UserFields {
 // are dropped via `#[serde(default)]` instead of vendoring the whole
 // k8s-openapi crate.
 
+#[derive(Debug, Deserialize)]
+struct NamespaceList {
+    #[serde(default)]
+    items: Vec<NamespaceObject>,
+}
+#[derive(Debug, Deserialize)]
+struct NamespaceObject {
+    #[serde(default)]
+    metadata: ObjectMeta,
+}
 #[derive(Debug, Deserialize)]
 struct PodList {
     #[serde(default)]
@@ -768,7 +814,7 @@ pub fn probe_data_dir_for_runtime(
     }
     match ApiserverConfig::from_kubeconfig(&kc).and_then(ApiserverClient::from_config) {
         Ok(client) => {
-            state.set_runtime_client(Arc::new(client));
+            state.read_from(Arc::new(client));
             WireOutcome::Wired
         }
         Err(e) => {
@@ -792,6 +838,14 @@ mod tests {
         TenantId::new("acme").unwrap()
     }
 
+    /// The cluster says that it has no namespace with a label.
+    fn without_namespaces(server: &MockServer) {
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v1/namespaces");
+            then.status(200).body(r#"{"items":[]}"#);
+        });
+    }
+
     #[tokio::test]
     async fn mock_client_returns_empty_lists() {
         let c = MockClient::new();
@@ -806,6 +860,7 @@ mod tests {
     #[tokio::test]
     async fn apiserver_list_kubelet_pods_maps_phase_and_restart_count() {
         let server = MockServer::start();
+        without_namespaces(&server);
         let _m = server.mock(|when, then| {
             when.method(GET).path("/api/v1/pods");
             then.status(200).header("content-type", "application/json").body(
@@ -821,15 +876,18 @@ mod tests {
         });
         let c = ApiserverClient::test_against(server.base_url());
         let pods = c.list_kubelet_pods(&tenant()).await.unwrap();
-        assert_eq!(pods.len(), 2);
-        let web = pods.iter().find(|p| p.pod_name == "web-0").unwrap();
+        assert_eq!(pods.len(), 1);
+        let web = &pods[0];
+        assert_eq!(web.pod_name, "web-0");
         assert_eq!(web.node, "n1");
         assert_eq!(web.status, "Running");
         assert_eq!(web.restart_count, 3); // 2 + 1
-        // Pod without label inherits caller's tenant (fallback path).
-        let api = pods.iter().find(|p| p.pod_name == "api-0").unwrap();
-        assert_eq!(api.status, "Pending");
-        assert_eq!(api.tenant.as_str(), "acme");
+        // A pod without a label is the platform's.
+        let pods = c.list_kubelet_pods(&TenantId::system()).await.unwrap();
+        assert_eq!(pods.len(), 1);
+        assert_eq!(pods[0].pod_name, "api-0");
+        assert_eq!(pods[0].status, "Pending");
+        assert_eq!(pods[0].tenant, TenantId::system());
     }
 
     #[tokio::test]
@@ -852,7 +910,7 @@ mod tests {
                 );
         });
         let c = ApiserverClient::test_against(server.base_url());
-        let nodes = c.list_scheduler_nodes(&tenant()).await.unwrap();
+        let nodes = c.list_scheduler_nodes(&TenantId::system()).await.unwrap();
         assert_eq!(nodes.len(), 2);
         let a = nodes.iter().find(|n| n.name == "node-a").unwrap();
         assert!(a.ready);
@@ -868,6 +926,7 @@ mod tests {
     #[tokio::test]
     async fn apiserver_list_net_endpoints_flattens_subsets_and_marks_ready() {
         let server = MockServer::start();
+        without_namespaces(&server);
         let _m = server.mock(|when, then| {
             when.method(GET).path("/api/v1/endpoints");
             then.status(200)
@@ -881,7 +940,7 @@ mod tests {
                 );
         });
         let c = ApiserverClient::test_against(server.base_url());
-        let eps = c.list_net_endpoints(&tenant()).await.unwrap();
+        let eps = c.list_net_endpoints(&TenantId::system()).await.unwrap();
         assert_eq!(eps.len(), 3);
         assert_eq!(eps.iter().filter(|e| e.ready).count(), 2);
         assert_eq!(eps.iter().filter(|e| !e.ready).count(), 1);
@@ -891,6 +950,7 @@ mod tests {
     #[tokio::test]
     async fn apiserver_list_keda_scaled_objects_parses_crd_spec() {
         let server = MockServer::start();
+        without_namespaces(&server);
         let _m = server.mock(|when, then| {
             when.method(GET)
                 .path("/apis/keda.sh/v1alpha1/scaledobjects");
@@ -905,7 +965,10 @@ mod tests {
                 );
         });
         let c = ApiserverClient::test_against(server.base_url());
-        let sos = c.list_keda_scaled_objects(&tenant()).await.unwrap();
+        let sos = c
+            .list_keda_scaled_objects(&TenantId::system())
+            .await
+            .unwrap();
         assert_eq!(sos.len(), 1);
         assert_eq!(sos[0].name, "http-scaler");
         assert_eq!(sos[0].target_ref, "http-app");
@@ -936,7 +999,10 @@ mod tests {
             then.status(503).body("apiserver overloaded");
         });
         let c = ApiserverClient::test_against(server.base_url());
-        let err = c.list_scheduler_nodes(&tenant()).await.unwrap_err();
+        let err = c
+            .list_scheduler_nodes(&TenantId::system())
+            .await
+            .unwrap_err();
         match err {
             RuntimeError::Status(s) => assert_eq!(s.as_u16(), 503),
             other => panic!("expected Status(503), got {other:?}"),
@@ -1034,6 +1100,7 @@ mod tests {
     async fn admin_state_materialise_kubelet_pods_against_apiserver() {
         use crate::admin::state::AdminState;
         let server = MockServer::start();
+        without_namespaces(&server);
         let _m = server.mock(|when, then| {
             when.method(GET).path("/api/v1/pods");
             then.status(200)
@@ -1080,10 +1147,11 @@ mod tests {
     async fn admin_state_materialise_preserves_other_tenant_rows() {
         use crate::admin::state::{AdminState, KubeletPod};
         let server = MockServer::start();
+        without_namespaces(&server);
         let _m = server.mock(|when, then| {
             when.method(GET).path("/api/v1/pods");
             then.status(200).body(
-                r#"{"items":[{"metadata":{"name":"acme-pod"},"spec":{"nodeName":"n1"},"status":{"phase":"Running"}}]}"#,
+                r#"{"items":[{"metadata":{"name":"acme-pod","labels":{"cave.io/tenant":"acme"}},"spec":{"nodeName":"n1"},"status":{"phase":"Running"}}]}"#,
             );
         });
         let state = AdminState::empty();
@@ -1117,6 +1185,133 @@ mod tests {
         state.set_runtime_client(Arc::new(MockClient::new()));
         state.set_runtime_client(Arc::new(MockClient::new())); // second call ignored
         assert!(state.runtime().is_some());
+    }
+
+    /// What a cluster with two tenants and the platform has.
+    fn cluster_of_three() -> MockServer {
+        let server = MockServer::start();
+        let object = |name: &str, namespace: &str, label: &str| {
+            let labels = match label {
+                "" => serde_json::json!({}),
+                tenant => serde_json::json!({"cave.io/tenant": tenant}),
+            };
+            serde_json::json!({
+                "metadata": {"name": name, "namespace": namespace, "labels": labels},
+                "spec": {},
+                "subsets": [{"addresses": [{"ip": format!("192.0.2.{}", name.len())}]}],
+            })
+        };
+        let objects = [
+            object("a", "of-acme", ""),
+            object("bb", "of-globex", ""),
+            object("ccc", "kube-system", ""),
+            object("dddd", "shared", "acme"),
+            // The label of the namespace is the platform's, and it counts.
+            object("eeeee", "of-globex", "acme"),
+        ];
+        let namespaces = [
+            object("of-acme", "", "acme"),
+            object("of-globex", "", "globex"),
+            object("kube-system", "", ""),
+            object("shared", "", ""),
+        ];
+        let of_a_node = [object("n1", "", "")];
+        for (path, items) in [
+            ("/api/v1/namespaces", &namespaces[..]),
+            ("/api/v1/pods", &objects[..]),
+            ("/api/v1/endpoints", &objects[..]),
+            ("/apis/keda.sh/v1alpha1/scaledobjects", &objects[..]),
+            ("/api/v1/nodes", &of_a_node[..]),
+        ] {
+            let body = serde_json::json!({"items": items});
+            server.mock(|when, then| {
+                when.method(GET).path(path);
+                then.status(200).json_body(body);
+            });
+        }
+        server
+    }
+
+    #[tokio::test]
+    async fn a_tenant_gets_the_rows_of_its_namespaces_and_no_others() {
+        let server = cluster_of_three();
+        let client = ApiserverClient::test_against(server.base_url());
+        for (tenant, expected) in [
+            ("acme", vec!["a", "dddd"]),
+            ("globex", vec!["bb", "eeeee"]),
+            ("system", vec!["ccc"]),
+            ("initech", vec![]),
+        ] {
+            let tenant = TenantId::new(tenant).unwrap();
+            let pods = client.list_kubelet_pods(&tenant).await.unwrap();
+            let names: Vec<_> = pods.iter().map(|it| it.pod_name.as_str()).collect();
+            assert_eq!(names, expected);
+            assert!(pods.iter().all(|it| it.tenant == tenant));
+
+            let scaled = client.list_keda_scaled_objects(&tenant).await.unwrap();
+            let names: Vec<_> = scaled.iter().map(|it| it.name.as_str()).collect();
+            assert_eq!(names, expected);
+
+            let endpoints = client.list_net_endpoints(&tenant).await.unwrap();
+            let addresses: Vec<_> = endpoints.iter().map(|it| it.ip.clone()).collect();
+            let of = |name: &&str| format!("192.0.2.{}", name.len());
+            assert_eq!(addresses, expected.iter().map(of).collect::<Vec<_>>());
+
+            // The nodes are the platform's.
+            let nodes = client.list_scheduler_nodes(&tenant).await.unwrap();
+            assert_eq!(nodes.len(), usize::from(tenant == TenantId::system()));
+        }
+    }
+
+    #[tokio::test]
+    async fn no_rows_are_given_if_the_namespaces_cannot_be_read() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v1/pods");
+            then.status(200).body(r#"{"items":[]}"#);
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v1/namespaces");
+            then.status(503);
+        });
+        let client = ApiserverClient::test_against(server.base_url());
+        let refused = client.list_kubelet_pods(&tenant()).await.unwrap_err();
+        assert!(matches!(refused, RuntimeError::Status(s) if s.as_u16() == 503));
+    }
+
+    #[tokio::test]
+    async fn a_cluster_without_keda_has_no_scaled_objects() {
+        let server = MockServer::start();
+        let client = ApiserverClient::test_against(server.base_url());
+        // The mock answers with 404, as an apiserver does without the CRD.
+        let scaled = client.list_keda_scaled_objects(&TenantId::system()).await;
+        assert!(scaled.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_page_that_is_read_twice_has_every_row_once() {
+        use crate::admin::state::AdminState;
+        let server = cluster_of_three();
+        let state = AdminState::empty();
+        state.set_runtime_client(Arc::new(ApiserverClient::test_against(server.base_url())));
+        for tenant in ["acme", "system", "acme", "globex"] {
+            let tenant = TenantId::new(tenant).unwrap();
+            state.materialise_kubelet_pods(&tenant).await.unwrap();
+        }
+        assert_eq!(state.kubelet_pods.read().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn with_a_cluster_the_tables_that_are_read_from_it_have_no_samples() {
+        use crate::admin::state::AdminState;
+        let state = AdminState::seeded();
+        assert!(!state.kubelet_pods.read().unwrap().is_empty());
+        state.read_from(Arc::new(MockClient::new()));
+        assert!(state.runtime().is_some());
+        assert!(state.kubelet_pods.read().unwrap().is_empty());
+        assert!(state.scheduler_nodes.read().unwrap().is_empty());
+        assert!(state.net_endpoints.read().unwrap().is_empty());
+        assert!(state.keda_scaled_objects.read().unwrap().is_empty());
     }
 
     #[test]

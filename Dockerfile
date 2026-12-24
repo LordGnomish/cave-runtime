@@ -8,8 +8,8 @@
 # oldest that is supported.
 
 FROM rust:1.100-alpine AS base
-# protoc for etcd-client; the rest for OpenSSL, which is linked into the program.
-RUN apk add --no-cache mimalloc2 musl-dev openssl-dev openssl-libs-static pkgconf protobuf-dev protoc
+# protoc for etcd-client; pkgconf for the libraries in C, which look for others.
+RUN apk add --no-cache mimalloc2 musl-dev pkgconf protobuf-dev protoc
 WORKDIR /build
 
 # The workspace without its code. It is the same after a change in the code, and

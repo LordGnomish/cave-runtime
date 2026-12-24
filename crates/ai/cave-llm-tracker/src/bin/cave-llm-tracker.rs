@@ -55,6 +55,8 @@ struct Cli {
 
 #[tokio::main]
 async fn main() -> TrackerResult<()> {
+    // Before the first connection.
+    cave_core::tls::install();
     tracing_subscriber_init();
     let cli = Cli::parse();
     let mut cfg = match &cli.config {
