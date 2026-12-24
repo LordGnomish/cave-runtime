@@ -66,6 +66,8 @@ the runtime hits `v1.0`.
   - A server that cannot trust or read `people.json` starts without it, says so
     in the log, and nobody signs in with a password. It makes no new
     administrator.
+- The server has no `/scim/v2/Users` any more. It had a list of its own, in memory,
+  and nobody from it could sign in (ADR-RUNTIME-AUTH-INTERFACE-001, point 7).
 - A sign-in at the registry ends with the token it began with, however often it
   is renewed. With `local-admin-127.0.0.1-8080.token` as the password that is
   two minutes at most, and a push that takes longer breaks off; before, it was

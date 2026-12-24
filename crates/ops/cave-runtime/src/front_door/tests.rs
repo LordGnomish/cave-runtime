@@ -42,7 +42,7 @@ fn settings(key: &SigningKey, origins: &str) -> Settings {
 
 async fn all_routes() -> BTreeSet<(String, String)> {
     let key = key();
-    let app = crate::modules(&key, None, &std::env::temp_dir(), settings(&key, "")).await;
+    let app = crate::modules(None, &std::env::temp_dir(), settings(&key, "")).await;
     routes(&app.unwrap())
 }
 
@@ -186,7 +186,7 @@ async fn every_line_of_the_table_is_about_a_route() {
 async fn a_page_for_a_tenant_opens_for_its_administrator() {
     let key = key();
     let folder = TempDir::new().unwrap();
-    let app = crate::modules(&key, None, folder.path(), settings(&key, "")).await;
+    let app = crate::modules(None, folder.path(), settings(&key, "")).await;
     let app = app.unwrap();
     let bearer = format!("Bearer {}", token(&key, "tenant_admin", Some("acme")));
     let headers = [("authorization", bearer.as_str())];

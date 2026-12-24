@@ -2093,12 +2093,6 @@ GET /s3/{bucket}/{*key} | reads | Reader
 POST /s3/{bucket}/{*key} | writes | Writer
 PUT /s3/{bucket}/{*key} | writes | Writer
 GET /schemas/ids/{id} | reads | Reader
-GET /scim/v2/Users | reads | PlatformAdmin
-POST /scim/v2/Users | writes | PlatformAdmin
-DELETE /scim/v2/Users/{id} | writes | PlatformAdmin
-GET /scim/v2/Users/{id} | reads | PlatformAdmin
-PATCH /scim/v2/Users/{id} | writes | PlatformAdmin
-PUT /scim/v2/Users/{id} | writes | PlatformAdmin
 GET /service/token | reads | Everybody
 POST /service/token | writes | Everybody
 GET /subjects | reads | Reader

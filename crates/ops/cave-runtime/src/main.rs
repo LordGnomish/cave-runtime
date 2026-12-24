@@ -152,7 +152,7 @@ async fn main() -> anyhow::Result<()> {
     // Before the modules, because they need room there too.
     let files = temporary_files(&std::env::temp_dir())?;
     let data_folder = cli.data_dir.as_deref();
-    let app = modules(&signing_key, data_folder, files.path(), settings).await?;
+    let app = modules(data_folder, files.path(), settings).await?;
     serve(cli, app, signing_key, data_dir, dev_mode, files).await
 }
 
@@ -191,7 +191,6 @@ async fn people_in(folder: &std::path::Path) -> anyhow::Result<Option<People>> {
 
 /// Every module the server has, behind the front door.
 async fn modules(
-    signing_key: &SigningKey,
     data_dir: Option<&std::path::Path>,
     temporary_files: &std::path::Path,
     front_door: front_door::Settings,
@@ -473,10 +472,6 @@ async fn modules(
         .merge(cave_gitops_config::router(gitops_state))
         .merge(cave_compliance::router(compliance_state))
         .merge(cave_cost_alloc::router(cost_alloc_state))
-        // SCIM 2.0 provisioning
-        .merge(cave_auth::okta::scim_router(std::sync::Arc::new(
-            cave_auth::TokenStore::new(signing_key.as_str().as_bytes()),
-        )))
         // New crates (this session)
         .merge(cave_oncall::router(oncall_state))
         .merge(cave_container_scan::router(container_scan_state))

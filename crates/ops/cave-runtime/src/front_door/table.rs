@@ -247,7 +247,6 @@ pub const GROUPS: &[(&str, Access, Access)] = &[
     ("/api/v1/attribution", Reader, PlatformAdmin),
     // The sign-in: realms, identity providers, flows, users.
     ("/admin/realms", PlatformAdmin, PlatformAdmin),
-    ("/scim", PlatformAdmin, PlatformAdmin),
     // The gateway.
     ("/admin/v1", PlatformAdmin, PlatformAdmin),
     // ── Logs and traces, which are kept by tenant ──
