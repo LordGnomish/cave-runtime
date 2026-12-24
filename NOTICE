@@ -26,166 +26,325 @@ to keep the platform open and serving humanity:
 
 This is "insanlığa hizmet" — service to humanity, in Turkish.
 
-Upstream attribution
---------------------
+Files of other projects
+-----------------------
 
-Cave Runtime re-implements the wire protocols, behaviors, and APIs of
-the upstream projects listed below in pure Rust (line-by-line TDD
-parity, per ADR-GOLDEN-001 / docs/adr/internal/ADR-GOLDEN-*). Cave
-Runtime does NOT vendor or redistribute upstream source code; each
-upstream is independently licensed by its own authors.
+These files come from other projects, and keep their licence. Its text is
+in the folder LICENSES of the repository, of the archives of a release and of
+/usr/share/licenses/cave-runtime in the container image.
 
-License strings below are extracted from each crate's
-`parity.manifest.toml`. Verify against the upstream's authoritative
-LICENSE file before redistribution of any derived artifact. The
-canonical machine-readable list lives in
-`crates/ops/cave-upstream/src/projects.rs` and is exposed at runtime via
-`/api/portal/upstream`.
+  * etcd v3.6.10, https://github.com/etcd-io/etcd, Apache-2.0,
+    Copyright The etcd Authors:
+      crates/compute/cave-etcd/proto/auth.proto
+      crates/compute/cave-etcd/proto/kv.proto
+      crates/compute/cave-etcd/proto/rpc.proto
+    The messages and services, changed: without the comments and without the
+    options for Go and for the HTTP gateway.
+  * Kubernetes v1.34, https://github.com/kubernetes/kubernetes, Apache-2.0,
+    Copyright The Kubernetes Authors:
+      crates/compute/cave-apiserver/schema/kubernetes-1.34.json
+      crates/compute/cave-apiserver/schema/default-roles-1.34.json
+    Written by the programs beside them from the Go types, the OpenAPI
+    document and the roles of that release.
 
-Total upstreams: 107
+Projects that the crates follow
+-------------------------------
+
+Cave Runtime writes the protocols, the behaviour and the interfaces of the
+projects below anew in Rust. Parts of it are ported from their source, and the
+files say so. Each project has its own authors and its own licence.
+
+The list comes from the parity.manifest.toml of the crates and from
+packaging/upstreams.toml. docs/upstream-attribution.md has the same by crate. Projects that are only
+watched for new versions are in crates/ops/cave-upstream/src/projects.rs.
+
+--- written by scripts/attribution.py, from here ---
+
+Projects: 99
 
 AGPL-3.0:
-  - grafana/grafana          (cave-dashboard; v11.5.0; formerly cave-grafana)
-  - grafana/k6
-  - grafana/loki             (cave-logs; v3.4.0; formerly cave-loki)
-  - grafana/oncall           (cave-oncall; v1.10.0)
+  - grafana/grafana
+      v11.5.0: cave-dashboard
+  - grafana/loki
+      v3.4.0: cave-logs
+  - grafana/oncall
+      v1.10.0: cave-incidents, cave-oncall
   - grafana/pyroscope
-  - grafana/tempo
+      v1.3.0: cave-profiler
   - gravitational/teleport
+      Copyright Gravitational, Inc.
+      v17.0.4: cave-pam
   - makeplane/plane
-  - trufflesecurity/trufflehog (cave-secrets; v3.85.0)
-  - twentyhq/twenty          (cave-crm; v2.6.0)
+      v1.3.0: cave-tracker
+  - minio/minio
+      Copyright (c) 2015-2023 MinIO, Inc.
+      RELEASE.2025-04-22T22-12-26Z: cave-store
+      RELEASE.2026-04-22: cave-lakehouse
+  - trufflesecurity/trufflehog
+      v3.63.7: cave-secrets
+  - twentyhq/twenty
+      v2.6.0: cave-crm
 
 Apache-2.0:
-  - Apicurio/apicurio-registry
-  - DependencyTrack/dependency-track
-  - FerretDB/FerretDB        (cave-docdb; MongoDB wire-protocol re-implementation)
-  - Kong/kong
-  - Unleash/unleash
   - apache/arrow-rs
-  - apache/datafusion        (cave-datafusion; SQL engine MVP)
+      53.0.0: cave-lakehouse
+  - apache/datafusion
+      Copyright 2019-2026 The Apache Software Foundation
+      44.0.0: cave-lakehouse
+      53.1.0: cave-datafusion
   - apache/hudi-rs
-  - apache/iceberg
-  - apache/iceberg-rust      (cave-iceberg; read-side MVP)
+      0.2.0: cave-lakehouse
+  - apache/iceberg-rust
+      Copyright 2023-2026 The Apache Software Foundation
+      0.4.0: cave-lakehouse
+      v0.9.1: cave-iceberg
   - apache/incubator-devlake
-  - apache/kafka             (cave-streams; v4.2.0)
-  - apache/pulsar            (cave-streams; v4.2.0)
-  - aquasecurity/kube-bench  (cave-bench; v0.15.5)
+      Copyright 2022-2026 The Apache Software Foundation
+      v0.21.1: cave-devlake
+  - apache/kafka
+      Copyright 2026 The Apache Software Foundation
+      4.2.0: cave-streams
+  - apache/pulsar
+      Copyright 2017-2024 The Apache Software Foundation
+      v4.2.0: cave-streams
+  - aquasecurity/kube-bench
+      Copyright 2017-2019 Aqua Security Software Ltd.
+      v0.15.5: cave-bench
   - aquasecurity/trivy
+      Copyright 2019-2020 Aqua Security Software Ltd.
+      v0.48.0: cave-security
+      v0.70.0: cave-container-scan, cave-scan
+  - aquasecurity/trivy-db
+      v0.0.0-20260218021500-2034dd8a: cave-scan-db
   - argoproj/argo-cd
+      Copyright 2017-2018 The Argo Authors
+      v3.4.2: cave-gitops-config, cave-deploy
   - argoproj/argo-rollouts
+      v1.9.0: cave-rollouts
   - argoproj/argo-workflows
-  - backstage/backstage      (cave-portal; v1.50.3)
+      v4.0.5: cave-workflows
+  - backstage/backstage
+      v1.20.0: cave-docs, cave-scaffold
+      v1.50.3: cave-portal
+      v1.50.4: cave-portal-api, cave-portal-web, cave-techdocs
+  - bitnami-labs/sealed-secrets
+      v0.37.0: cave-vault
   - casbin/casbin
+      Copyright 2017 The casbin Authors
+      v3.10.0: cave-permission
   - cert-manager/cert-manager
+      Copyright The cert-manager Authors
+      v1.17.2: cave-certs
   - chaos-mesh/chaos-mesh
+      v2.7.0: cave-chaos
   - cilium/cilium
-  - cilium/hubble
+      Copyright Authors of Cilium
+      v1.19.3: cave-net
+      v1.19.4: cave-cilium
   - cilium/tetragon
-  - clastix/kamaji           (cave-kamaji; v1.0.0)
+      v1.7.0: cave-forensics
+  - clastix/kamaji
+      Copyright Clastix Labs
+      v1.0.0: cave-kamaji
   - cloudnative-pg/cloudnative-pg
+      1.24.0: cave-rdbms-operator
   - containerd/containerd
+      Copyright The containerd Authors
+      v2.2.3: cave-cri
   - coredns/coredns
+      Copyright 2016-2020 The CoreDNS authors and contributors
+      v1.14.3: cave-dns
   - crossplane/crossplane
+      Copyright 2016 The Crossplane Authors
+      v2.3.1: cave-crossplane
   - debezium/debezium-server
+      v3.5.0.Final: cave-cdc
   - delta-io/delta-rs
+      0.18.0: cave-lakehouse
+  - DependencyTrack/dependency-track
+      v4.11.0: cave-vulns
+      v4.11.6: cave-sbom
   - distribution/distribution
+      v3.1.1: cave-registry
   - etcd-io/etcd
+      Copyright The etcd Authors
+      v3.7.5: cave-etcd, cave-ha
   - external-secrets/external-secrets
+      v2.5.0: cave-vault
   - falcosecurity/falco
-  - firecracker-microvm/firecracker (cave-sandbox; tertiary upstream)
-  - goharbor/harbor          (cave-registry; v2.10)
-  - google/gvisor            (cave-sandbox; primary upstream)
-  - istio/istio              (cave-mesh; 1.30.0, ambient-only)
-  - jaegertracing/jaeger    (cave-trace; v1.52.0)
-  - kata-containers/kata-containers (cave-sandbox; secondary upstream)
-  - kedacore/keda            (cave-keda; v2.16.1)
-  - keycloak/keycloak        (cave-auth; v26.0.0)
-  - knative/serving          (cave-knative; v1.22.0)
+      0.43.1: cave-falco
+      v0.36.0: cave-security
+  - falcosecurity/plugins
+      k8saudit-0.7.0: cave-falco
+  - FerretDB/FerretDB
+      v2.0.0: cave-docdb
+  - firecracker-microvm/firecracker
+      v1.15.1: cave-sandbox
+  - goharbor/harbor
+      Copyright Project Harbor Authors
+      v2.10.0: cave-artifacts
+  - google/gvisor
+      release-20260520.0: cave-sandbox
+  - gravitee-io/gravitee-api-management
+      Copyright © The Gravitee team
+      4.11.7: cave-gateway
+  - istio/istio
+      Copyright Istio Authors
+      1.30.0: cave-mesh
+  - jaegertracing/jaeger
+      Copyright 2015-2019 The Jaeger Project Authors
+      v1.52.0: cave-trace
+      v2.17.0: cave-tracing
+  - kata-containers/kata-containers
+      3.31.0: cave-sandbox
+  - kedacore/keda
+      Copyright 2020 The KEDA Authors
+      v2.16.1: cave-keda
+  - keycloak/keycloak
+      Copyright Red Hat, Inc. and/or its affiliates
+      v22.0.0: cave-auth
+  - knative/serving
+      Copyright The Knative Authors
+      knative-v1.22.0: cave-knative
+  - Kong/kong
+      3.9.1: cave-gateway
   - kubernetes-sigs/cluster-api
-  - kubernetes-sigs/karpenter (cave-karpenter; v1.4.0)
-  - kubernetes/cloud-provider
+      v1.6.0: cave-cluster
+  - kubernetes-sigs/karpenter
+      Copyright The Kubernetes Authors
+      v1.4.0: cave-karpenter
+  - kubernetes-sigs/structured-merge-diff
+      Copyright The Kubernetes Authors
+      v6.3.0: cave-apiserver
   - kubernetes/kubernetes
-  - kubernetes-sigs/structured-merge-diff (cave-apiserver; v6.3.0)
-  - kubescape/kubescape      (cave-bench; v4.0.8)
+      Copyright The Kubernetes Authors
+      v1.36.0: cave-apiserver, cave-cloud-controller-manager, cave-controller-manager, cave-kube-proxy, cave-kubelet, cave-scheduler, cave-admission
+  - kubescape/kubescape
+      v4.0.8: cave-bench
   - kubevirt/kubevirt
-  - minio/minio
-  - mlflow/mlflow
+      v1.8.2: cave-kubevirt
+  - kyverno/kyverno
+      Copyright The Kyverno Authors
+      v1.18.1: cave-policy
   - open-policy-agent/gatekeeper
+      Copyright 2018-2020 The Gatekeeper Authors
+      v3.17.1: cave-compliance
+      v3.22.2: cave-policy
   - open-policy-agent/opa
-  - open-telemetry/opentelemetry-collector
+      v1.16.2: cave-policy
+  - opencontainers/runc
+      v1.4.2: cave-cri
   - opencost/opencost
-  - opensearch-project/OpenSearch
-  - permitio/opal
+      v1.108.0: cave-cost, cave-cost-alloc
   - prometheus/alertmanager
-  - prometheus/prometheus    (cave-metrics; v3.3.0)
+      Copyright 2013-2015 The Prometheus Authors
+      v0.26.0: cave-alerts
+  - prometheus/prometheus
+      Copyright 2012-2015 The Prometheus Authors
+      v3.3.0: cave-metrics
   - sigstore/cosign
-  - sigstore/policy-controller
+      Copyright The Sigstore Authors
+      v3.0.6: cave-sign
   - sigstore/sigstore
+      v1.10.6: cave-sign
   - smallstep/certificates
-  - spiffe/spire             (cave-identity; v1.15.0)
-  - strimzi/strimzi-kafka-operator
+      Copyright 2020 Smallstep Labs, Inc.
+      v0.30.2: cave-acme, cave-pki
+  - spiffe/spire
+      Copyright The SPIFFE Project & Scytale, Inc
+      v1.15.0: cave-identity
   - tektoncd/pipeline
-  - thanos-io/thanos
+      Copyright The Tekton Authors
+      v0.55.0: cave-pipelines
+  - Unleash/unleash
+      v5.0.0: cave-flags
   - vmware-tanzu/velero
-  - zaproxy/zaproxy          (cave-dast; v2.14.0)
+      Copyright The Velero Contributors
+      main: cave-backup
+  - zaproxy/zaproxy
+      v2.14.0: cave-dast
 
 BSD-3-Clause:
   - DefectDojo/django-DefectDojo
+      v2.58.2: cave-vulns
+  - miekg/dns
+      Copyright (c) 2009, The Go Authors. Extensions copyright (c) 2011, Miek Gieben
+      v1.1.66: cave-dns
+  - redis/redis
+      7.2.0: cave-cache
   - valkey-io/valkey
+      8.0.0: cave-cache
 
-ISC:
-  - pgbouncer/pgbouncer
+BUSL-1.1:
+  - hashicorp/terraform
+      v1.12.1: cave-infra
 
-MIT:
-  - BerriAI/litellm
-  - NousResearch/hermes-agent  (cave-hermes; upstream copyright 2025 Nous Research)
-  - danny-avila/LibreChat
-  - gitleaks/gitleaks       (cave-gitleaks; upstream copyright 2019 Zachary Rice)
-  - go-gitea/gitea
-  - langfuse/langfuse
-  - louislam/uptime-kuma
-  - microsoft/presidio
-  - nobl9/nobl9-go
-  - ollama/ollama
-  - twisted/towncrier
-
-MPL-2.0:
-  - openbao/openbao
-
-LGPL-3.0:
-  - SonarSource/sonarqube
+EPL-1.0:
+  - sonatype/nexus-public
+      release-3.69.0-02: cave-artifacts
 
 GPL-2.0:
   - manticoresoftware/manticoresearch
-  - pulp/pulpcore            (cave-artifacts; v3.49)
+      25.8.2: cave-search
 
-EPL-1.0 (Eclipse Public License v1.0):
-  - sonatype/nexus-public    (cave-registry; v3.69 — secondary upstream alongside Harbor)
+GPL-2.0-or-later:
+  - pulp/pulpcore
+      Copyright © 2014 Pulp Project developers
+      3.49.0: cave-artifacts
 
 GPL-3.0:
   - frappe/erpnext
+      v16.16.0: cave-erp
   - zed-industries/zed
+      main: cave-desktop
 
-BSL-1.1:
-  - hashicorp/terraform
+ISC:
+  - pgbouncer/pgbouncer
+      1.21.0: cave-rdbms-operator
 
-SUSTL-1.0:
-  - n8n-io/n8n
+LGPL-3.0:
+  - SonarSource/sonarqube
+      v10.3.0: cave-lint
+      v10.4.1: cave-scan
 
-PostgreSQL (BSD-2-style):
+MIT:
+  - BerriAI/litellm
+      v1.85.1: cave-llm-gateway
+  - danny-avila/LibreChat
+      v0.7.6: cave-chat
+  - gitleaks/gitleaks
+      Copyright (c) 2019 Zachary Rice
+      v8.29.1: cave-gitleaks
+  - langfuse/langfuse
+      v3.75.1: cave-ai-obs
+  - louislam/uptime-kuma
+      Copyright (c) 2021 Louis Lam
+      v1.23.0: cave-status
+      v1.23.13: cave-uptime
+  - microsoft/presidio
+      v2.2.0: cave-pii
+  - NousResearch/hermes-agent
+      Copyright (c) 2025 Nous Research
+      v2026.5.16: cave-hermes
+  - ollama/ollama
+      Copyright (c) Ollama
+      v0.3.0: cave-local-llm
+  - twisted/towncrier
+      Copyright (c) 2015, Amber Brown and the towncrier contributors
+      25.8.0: cave-changelog
+
+MPL-2.0:
+  - nobl9/nobl9-go
+      v0.126.1: cave-slo
+  - openbao/openbao
+      Copyright (c) HashiCorp, Inc.; Copyright (c) OpenBao a Series of LF Projects, LLC
+      v2.5.4: cave-vault
+
+PostgreSQL:
   - postgres/postgres
+      16.0: cave-rdbms
 
-RSAL/SSPL-1.0 (v7.4+); BSD-3-Clause (earlier):
-  - redis/redis
-
-SSPL-1.0 (server); Apache-2.0 (drivers):
-  - mongodb/mongo
-
-The full upstream-by-crate mapping (with version, port method, and
-fill-ratio) is generated from `crates/*/*/parity.manifest.toml` by
-`scripts/gen-upstream-attribution.sh` into
-`docs/upstream-attribution.md`.
+--- to here ---
 
 Rust ecosystem dependencies
 ---------------------------
@@ -201,5 +360,5 @@ Pre-1.0 disclaimer
 
 Cave Runtime is pre-1.0 (target launch: 2026-05-21). License terms,
 upstream attribution, and the parity manifest are reviewed every release
-cycle; if you redistribute a derived artifact, regenerate this file from
-the live `parity.manifest.toml` files at your release point.
+cycle; if you redistribute a derived artifact, run scripts/attribution.py at
+your release point.

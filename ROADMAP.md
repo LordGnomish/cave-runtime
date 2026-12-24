@@ -13,8 +13,8 @@
 
 ### Post-quantum crypto
 PQC migration is on the roadmap, not complete. ML-KEM / ML-DSA / SLH-DSA
-adoption is staged across `cave-crypto`, `cave-vault`, and `cave-auth`. See
-[ADR-GOLDEN-003](docs/adr/ADR-GOLDEN-003-no-backcompat-pqc.md). Classical-
+adoption is staged across `cave-crypto`, `cave-vault`, and `cave-auth`. The
+record for it, GOLDEN-003, is not in the repository. Classical-
 crypto paths remain for compatibility during the migration; please flag any
 production-only-classical paths.
 
