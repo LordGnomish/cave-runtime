@@ -746,7 +746,7 @@ async fn serve(
                 data_dir = %cluster.data_dir.display(),
                 "production-mode cluster detected — starting dedicated TLS listeners"
             );
-            page.add(cluster.numbers.part.clone());
+            cluster.numbers.show_on(page);
             let ports = cluster.clone().open_ports().await;
             let ports = ports.context("the cluster does not start")?;
             info!(apiserver = %ports.apiserver, etcd = %ports.etcd, "the ports of the cluster are open");

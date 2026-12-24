@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `metrics::register` hands out the numbers of a store and of its gRPC services,
+  with the names of etcd 3.7.5.
 - Follows etcd 3.7.5. `CLIENTS.md` says what of 3.7 is missing. What a client
   sees:
   - `KV.RangeStream` answers with a list in parts, all of one revision. The

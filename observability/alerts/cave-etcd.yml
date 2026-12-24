@@ -94,6 +94,16 @@ groups:
           summary: "{{ $labels.instance }} writes no snapshots"
           description: "{{ $labels.file }} is {{ $value | humanizeDuration }} old."
           runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavesnapshotold
+      - alert: CaveWatchLags
+        expr: |-
+          min_over_time(cave_etcd_watch_lag_revisions{job="cave-runtime"}[10m]) > 1000
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A client of {{ $labels.instance }} does not keep up with its watch"
+          description: "It has been {{ $value }} revisions behind or more for ten minutes."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavewatchlags
       - alert: CaveCertificateEnds
         expr: |-
           cave_certificate_expiration_timestamp_seconds{job="cave-runtime"} - time() < 21 * 24 * 3600

@@ -99,6 +99,11 @@ impl Mvcc {
         keys.of(&self.live).map(|(_, kv)| kv)
     }
 
+    /// How many keys there are now.
+    pub fn count(&self) -> usize {
+        self.live.len()
+    }
+
     pub fn get(&self, key: &[u8]) -> Option<&Arc<KeyValue>> {
         self.live.get(key)
     }

@@ -318,6 +318,62 @@ PARTS = {
                 "One is written every minute.",
             ),
             panel(
+                "Calls of etcd",
+                "reqps",
+                [
+                    (
+                        "sum by (grpc_method) "
+                        '(rate(grpc_server_handled_total{job="$job"}[$__rate_interval]))',
+                        "{{grpc_method}}",
+                    )
+                ],
+                "Over gRPC, as etcdctl and kube-apiserver ask.",
+            ),
+            panel(
+                "Calls of etcd that failed",
+                "reqps",
+                [
+                    (
+                        "sum by (grpc_method, grpc_code) (rate("
+                        'grpc_server_handled_total{job="$job",grpc_code!~"OK|Canceled"}'
+                        "[$__rate_interval]))",
+                        "{{grpc_code}} {{grpc_method}}",
+                    )
+                ],
+                "",
+            ),
+            panel(
+                "Changes in etcd",
+                "ops",
+                [
+                    ('rate(etcd_mvcc_put_total{job="$job"}[$__rate_interval])', "{{instance}} put"),
+                    (
+                        'rate(etcd_mvcc_delete_total{job="$job"}[$__rate_interval])',
+                        "{{instance}} delete",
+                    ),
+                    ('rate(etcd_mvcc_txn_total{job="$job"}[$__rate_interval])', "{{instance}} txn"),
+                ],
+                "",
+            ),
+            panel(
+                "Keys and history of etcd",
+                "bytes",
+                [('etcd_mvcc_db_total_size_in_bytes{job="$job"}', "{{instance}}")],
+                "In memory. A compaction makes it smaller.",
+            ),
+            panel(
+                "Watches of etcd",
+                "short",
+                [('etcd_debugging_mvcc_watcher_total{job="$job"}', "{{instance}}")],
+                "",
+            ),
+            panel(
+                "Revisions that a watch lags behind",
+                "short",
+                [('cave_etcd_watch_lag_revisions{job="$job"}', "{{instance}}")],
+                "Of the slowest client. It is 0 when all have everything.",
+            ),
+            panel(
                 "Time until a certificate ends",
                 "s",
                 [
@@ -403,6 +459,14 @@ PARTS = {
                 "warning",
                 "{{ $labels.instance }} writes no snapshots",
                 "{{ $labels.file }} is {{ $value | humanizeDuration }} old.",
+            ),
+            alert(
+                "CaveWatchLags",
+                f'min_over_time(cave_etcd_watch_lag_revisions{{job="{JOB}"}}[10m]) > 1000',
+                "0m",
+                "warning",
+                "A client of {{ $labels.instance }} does not keep up with its watch",
+                "It has been {{ $value }} revisions behind or more for ten minutes.",
             ),
             alert(
                 "CaveCertificateEnds",

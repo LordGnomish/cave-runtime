@@ -20,12 +20,13 @@ mod watch;
 
 use crate::auth::Caller;
 use crate::error::EtcdError;
+use crate::metrics;
 use crate::pb;
 use crate::raft_bridge::{RaftBridgeError, SharedRaftBridge};
 use crate::store::KvStore;
 use axum::extract::Request;
 use axum::http::{header::CONTENT_TYPE, StatusCode, Version};
-use axum::middleware::{from_fn, Next};
+use axum::middleware::{from_fn, from_fn_with_state, Next};
 use axum::response::IntoResponse;
 use axum::routing::post_service;
 use axum::Router;
@@ -98,7 +99,9 @@ impl Server {
         let router = route!(router, LeaseServer);
         let router = route!(router, ClusterServer);
         let router = route!(router, MaintenanceServer);
-        route!(router, AuthServer).route_layer(from_fn(only_grpc))
+        route!(router, AuthServer)
+            .route_layer(from_fn_with_state(self.store.clone(), metrics::count))
+            .route_layer(from_fn(only_grpc))
     }
 
     /// `header.fill`: the last revision, where the answer names no other.

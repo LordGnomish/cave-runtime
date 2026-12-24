@@ -34,6 +34,9 @@ the runtime hits `v1.0`.
   list of the controllers is that of those there are.
 - The log has the warnings and errors of every part, also when `RUST_LOG` is not
   set. Before, it had only what the server itself and its HTTP layer say.
+- `/metrics` has the store of etcd with the names of etcd 3.7.5, and the port of
+  etcd (2379) has `/metrics` for those who may use it. The names, types, labels
+  and buckets are compared with those of the original in a test.
 - `/metrics` has the stores of a cluster and Raft: whether there is a leader,
   which nodes are heard, how long a change takes to be committed and to be on the
   disk, what could not be written, the room on the disk, the age of the

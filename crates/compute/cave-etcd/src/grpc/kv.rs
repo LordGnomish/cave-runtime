@@ -36,7 +36,10 @@ impl Kv for Server {
         // Each is for those who may read the whole at that time.
         let (server, mut parts) = (self.clone(), kv::Parts::new(req.clone()));
         let mut next = move || {
-            let read = |store: &crate::store::KvStore| parts.next(&store.keys(), LARGEST_REQUEST);
+            let read = |store: &crate::store::KvStore| {
+                store.numbers().range();
+                parts.next(&store.keys(), LARGEST_REQUEST)
+            };
             let (mut part, is_last) = server.store.read_as(&caller, |j| j.kv_range(&req), read)?;
             part.header = part.header.and_then(|header| server.header(Some(header)));
             let range_response = Some(part);

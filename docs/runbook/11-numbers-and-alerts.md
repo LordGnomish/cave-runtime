@@ -36,6 +36,18 @@ the job has to be `cave-runtime`, because the alerts look for it. The dashboards
 are in [`observability/dashboards`](../../observability/dashboards), for
 "Import" in Grafana.
 
+The ports of a cluster have `/metrics` too. That of etcd (2379) shows what an
+etcd shows, for whoever may use it, by the certificate:
+
+```bash
+CAVE=~/.cave
+curl -s --cacert "$CAVE/pki/ca.crt" --cert "$CAVE/pki/admin.crt" \
+  --key "$CAVE/pki/admin.key" https://127.0.0.1:2379/metrics
+```
+
+A dashboard for etcd works with it. The same numbers are at 8080, so one job is
+enough; with two, a sum over all jobs counts them twice.
+
 In `cave_http_requests_total` the label `route` is the pattern of a route. It is
 `refused` for a request that the front door has not let in, `none` where there
 is no route, and `other` when the server has more than 5000 of these series
@@ -202,6 +214,20 @@ A snapshot is written every minute, and the last one is older than ten.
    writes a draft beside the snapshot (`.tmp`) and needs room for both.
 3. Nothing is lost while the log is written ([CaveStoreNotWritten](#cavestorenotwritten)
    says when it is not). A start takes longer, because it repeats the log.
+
+### CaveWatchLags
+
+A client of etcd takes the events of its watch more slowly than they come, and
+has been 1000 revisions behind or more for ten minutes. It holds up nobody else
+and misses nothing, but what it knows is old; and if what it has not read is
+compacted, its watch ends and it has to begin anew.
+
+1. `ss -tnp | grep 2379` shows the clients. The one with much in `Send-Q` is the
+   one that does not read.
+2. Look at that program: at its processor and its log. Start it again if it
+   hangs.
+3. If it runs well and is only slow, let it watch less: one prefix and not all
+   keys.
 
 ### CaveCertificateEnds
 

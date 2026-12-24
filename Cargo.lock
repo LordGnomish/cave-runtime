@@ -1477,6 +1477,8 @@ dependencies = [
  "crc32fast",
  "dashmap",
  "getrandom 0.4.4",
+ "http-body",
+ "prometheus-client",
  "proptest",
  "prost 0.14.6",
  "ring",
