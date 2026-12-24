@@ -7,6 +7,14 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **With a cluster in the data folder the pages about pods, nodes, endpoints and
+  scaled objects show that cluster,** and nothing if it does not answer. The
+  other pages still have sample data.
+  - A tenant sees what is in the namespaces with its label `cave.io/tenant`. In a
+    namespace without the label, the label of the object counts, and what has
+    neither is the platform's (`system`). The nodes are the platform's as well.
+  - Each of these pages reads the cluster itself, also `mesh` and the tabs of the
+    dashboard. A cluster without KEDA has no scaled objects.
 - The pages sign out with `POST /auth/logout`, and send the token of the page
   with what they change.
 - Whoever has the roles `tenant_admin` and `platform_admin` gets the pages of

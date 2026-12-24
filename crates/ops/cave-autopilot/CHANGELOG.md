@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The program installs the provider of `cave_core::tls` before its first
+  connection, so that it agrees on keys with `X25519MLKEM768` where it can.
 - Without a config file the repository is looked for at `Code/cave-runtime` in
   the home folder of the account that runs the program. The path was written
   out before, so that the defaults were good on one computer only.

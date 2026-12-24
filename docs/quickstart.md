@@ -134,7 +134,7 @@ own.
 ### Without building it
 
 A release has an archive with `cave-runtime` and `cavectl` for each of Linux
-on amd64 and arm64 (glibc 2.35 and OpenSSL 3, or later) and macOS on arm64.
+on amd64 and arm64 (glibc 2.35 or later) and macOS on arm64.
 **Not there yet:** v0.1.0 and v0.1.1 have no programs; the next one will.
 
 ```bash

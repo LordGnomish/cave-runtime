@@ -206,6 +206,9 @@ async fn mesh_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
+    if let Err(e) = state.materialise_net_endpoints(&ctx.tenant).await {
+        tracing::warn!(error = %e, "the portal could not read the endpoints of the cluster");
+    }
     mesh::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -232,7 +235,7 @@ async fn keda_handler(
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
     if let Err(e) = state.materialise_keda_scaled_objects(&ctx.tenant).await {
-        tracing::warn!(error = %e, "keda materialise failed; falling back to cached rows");
+        tracing::warn!(error = %e, "the portal could not read the scaled objects of the cluster");
     }
     keda::render(&state, &ctx)
         .map(Html)
@@ -391,17 +394,9 @@ async fn kamaji_handler(
 /// the mesh page with anchor IDs preserved (`#net-flows`,
 /// `#net-policies`, `#net-nodes`, `#net-identities`), so existing
 /// deep-links land on the right tab.
-async fn net_handler(
-    AxumState(state): AxumState<Arc<AdminState>>,
-    Session(ctx): Session,
-) -> axum::response::Response {
+async fn net_handler(Session(ctx): Session) -> axum::response::Response {
     use axum::response::{IntoResponse, Redirect};
     let tenant_id = ctx.tenant.as_str();
-    // Pre-warm the state cache so the redirected mesh page renders
-    // fresh net data on first paint.
-    if let Err(e) = state.materialise_net_endpoints(&ctx.tenant).await {
-        tracing::warn!(error = %e, "net materialise failed; mesh page will use cached rows");
-    }
     Redirect::permanent(&format!(
         "/admin/mesh?tenant_id={}#net-flows",
         urlencode_query(tenant_id),
@@ -1047,6 +1042,7 @@ async fn k8s_dashboard_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
+    read_pods_and_nodes(&s, &ctx).await;
     k8s_dashboard::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -1086,15 +1082,27 @@ fn k8s_dash_section(ctx: &RequestCtx, title: &str, section: String) -> Html<Stri
     ))
 }
 
+/// Brings the pods and the nodes that the pages of the dashboard show. If the
+/// cluster does not answer, they show what it said last.
+async fn read_pods_and_nodes(state: &AdminState, ctx: &RequestCtx) {
+    let (pods, nodes) = tokio::join!(
+        state.materialise_kubelet_pods(&ctx.tenant),
+        state.materialise_scheduler_nodes(&ctx.tenant),
+    );
+    for (what, read) in [("pods", pods), ("nodes", nodes)] {
+        if let Err(e) = read {
+            tracing::warn!(error = %e, "the portal could not read the {what} of the cluster");
+        }
+    }
+}
+
 async fn k8s_dash_pods_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
-    if let Err(e) = s.materialise_kubelet_pods(&ctx.tenant).await {
-        tracing::warn!(error = %e, "kubelet materialise failed; falling back to cached rows");
-    }
+    read_pods_and_nodes(&s, &ctx).await;
     let section = kubelet::pods::render_section(&s, &ctx).map_err(err_to_response)?;
     Ok(k8s_dash_section(&ctx, "pods", section))
 }
@@ -1105,6 +1113,7 @@ async fn k8s_dash_nodes_handler(
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
+    read_pods_and_nodes(&s, &ctx).await;
     let section = kubelet::nodes::render_section(&s, &ctx).map_err(err_to_response)?;
     Ok(k8s_dash_section(&ctx, "nodes", section))
 }
@@ -1125,6 +1134,7 @@ async fn k8s_dash_events_handler(
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
+    read_pods_and_nodes(&s, &ctx).await;
     let section = kubelet::events::render_section(&s, &ctx).map_err(err_to_response)?;
     Ok(k8s_dash_section(&ctx, "events", section))
 }
@@ -1145,9 +1155,7 @@ async fn k8s_dash_queue_handler(
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
-    if let Err(e) = s.materialise_scheduler_nodes(&ctx.tenant).await {
-        tracing::warn!(error = %e, "scheduler materialise failed; falling back to cached rows");
-    }
+    read_pods_and_nodes(&s, &ctx).await;
     let section = scheduler::queue::render_section(&s, &ctx).map_err(err_to_response)?;
     Ok(k8s_dash_section(&ctx, "scheduler-queue", section))
 }
@@ -1158,6 +1166,7 @@ async fn k8s_dash_sched_plugins_handler(
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
+    read_pods_and_nodes(&s, &ctx).await;
     let section = scheduler::plugins::render_section(&s, &ctx).map_err(err_to_response)?;
     Ok(k8s_dash_section(&ctx, "scheduler-plugins", section))
 }
@@ -1168,6 +1177,7 @@ async fn k8s_dash_sched_bindings_handler(
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
+    read_pods_and_nodes(&s, &ctx).await;
     let section = scheduler::bindings::render_section(&s, &ctx).map_err(err_to_response)?;
     Ok(k8s_dash_section(&ctx, "scheduler-bindings", section))
 }
@@ -1178,6 +1188,7 @@ async fn k8s_dash_sched_nodescores_handler(
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
+    read_pods_and_nodes(&s, &ctx).await;
     let section = scheduler::nodescores::render_section(&s, &ctx).map_err(err_to_response)?;
     Ok(k8s_dash_section(&ctx, "scheduler-nodescores", section))
 }
@@ -1188,6 +1199,7 @@ async fn k8s_dash_sched_events_handler(
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
+    read_pods_and_nodes(&s, &ctx).await;
     let section = scheduler::events::render_section(&s, &ctx).map_err(err_to_response)?;
     Ok(k8s_dash_section(&ctx, "scheduler-events", section))
 }

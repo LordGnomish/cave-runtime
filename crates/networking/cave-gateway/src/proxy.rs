@@ -39,14 +39,7 @@ pub struct ProxyEngine {
 
 impl ProxyEngine {
     pub fn new(store: Arc<GatewayStore>, plugin_chain: Arc<PluginChain>) -> Arc<Self> {
-        let http_client = reqwest::Client::builder()
-            .pool_max_idle_per_host(100)
-            .pool_idle_timeout(Duration::from_secs(90))
-            .tcp_keepalive(Duration::from_secs(60))
-            .timeout(Duration::from_secs(60))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("failed to build HTTP client");
+        let http_client = to_services().build().expect("failed to build HTTP client");
 
         Arc::new(Self {
             store,
@@ -218,6 +211,19 @@ impl ProxyEngine {
 
         last_status.into_response()
     }
+}
+
+/// The client that passes requests on. It speaks HTTP/1.1, as Kong does with
+/// `http` and `https` services: a request has the `Host` that its route says,
+/// which in HTTP/2 would stand beside the `:authority` of the URL.
+fn to_services() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .http1_only()
+        .pool_max_idle_per_host(100)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(60))
+        .timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
 }
 
 fn is_hop_by_hop(header: &str) -> bool {

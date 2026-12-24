@@ -22,6 +22,7 @@ name = "cave-local-llm-daemon"
 path = "src/bin/cave-local-llm-daemon.rs"
 
 [dependencies]
+cave-core = { path = "../../core/cave-core", features = ["tls"] }
 cave-kernel = { path = "../../core/cave-kernel" }
 tokio = { workspace = true }
 serde = { workspace = true }

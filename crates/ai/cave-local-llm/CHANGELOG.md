@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The programs install the provider of `cave_core::tls` before their first
+  connection, so that they agree on keys with `X25519MLKEM768` where they can.
 - `read_crate_manifest`, and with it `cave-local-llm run`, finds a crate in
   `crates/<area>/<crate>`. It looked in `crates/<crate>` only, where no crate is
   since the workspace was grouped.

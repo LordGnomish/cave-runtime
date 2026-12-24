@@ -27,23 +27,29 @@ of the kubelet since [#73][73].
 ## Decision
 
 1. **The provider is `aws-lc-rs`,** and it is made in one place,
-   `cave_core::tls` (feature `tls` of cave-core). `cave-runtime`, `cavectl` and
-   `cave-kubelet` install it before their first connection, so that `kube` uses
-   it too, and `reqwest` in `cavectl` and from node to node.
+   `cave_core::tls` (feature `tls` of cave-core). Every program that makes
+   connections installs it before the first one, so that `kube` and `reqwest`
+   use it too.
 2. **The groups are** `X25519MLKEM768`, `X25519`, `secp256r1` and `secp384r1`,
    and our clients offer them in this order. A server takes the first one from
    every client that has it, and a classical one for the others. Among those it
    goes by the ranking that rustls has since 0.23.49, `secp384r1` first.
 3. **No crate asks rustls for `ring`,** and none calls `builder()` without a
    provider.
-4. **Certificates stay classical** (ECDSA with P-256) until the owner decides
+4. **There is no other library for TLS.** No crate takes `reqwest` with its
+   default features, which bring the library of the computer. A test looks at
+   `Cargo.lock` and at the programs (`scripts/tests/test_one_tls.py`).
+5. **Certificates stay classical** (ECDSA with P-256) until the owner decides
    the question about them below.
 
 ## Rationale
 
 - `X25519MLKEM768` holds as long as one of its two parts does. Go has it on by
   default since 1.24, and kubectl v1.34.0 connects to port 6443.
-- Nothing new is built: `Cargo.lock` has the same packages as before.
+- Nothing new is built: `Cargo.lock` has no new package.
+- With two libraries, a client of `reqwest` that shows a certificate as PEM could
+  not be built in the server: the crates share the features of `reqwest`, and the
+  library of the computer came first.
 
 ## Alternatives considered
 
@@ -57,12 +63,12 @@ of the kubelet since [#73][73].
 - `aws-lc-sys` is C and assembler, and needs a C compiler to build, as `ring`
   does. Its licence is ISC and others that `deny.toml` has. The program calls it
   through the safe functions of `aws-lc-rs`; there is no unsafe code of ours.
-- **Not reached yet:** the other clients of `reqwest` in `cave-runtime` and
-  `cave-kubelet`, for images, identity providers and what the gateway passes on.
-  cave-cri asks `reqwest` for its default features, and with them it takes the
-  TLS library of the computer, as before; OpenSSL has the hybrid group since
-  3.5. rustls in its place changes which authorities count and brings HTTP/2, so
-  it is a change of its own.
+- The authorities of Mozilla count beside those of the computer. A certificate
+  with a common name alone is refused.
+- `reqwest` takes HTTP/2 where the other side has it. The gateway asks for
+  HTTP/1.1: a request to a service has the `Host` that its route says.
+- OpenSSL is needed neither to build nor to run the programs. The image has the
+  certificates of the authorities, as before.
 - The first message of a client is about 1200 bytes longer, and so is the answer.
 - `ring` stays in `Cargo.lock`: crates use it for digests, HMAC and signatures,
   and `rcgen`, `reqwest` and `kube` bring it. This record is about TLS alone.
@@ -83,6 +89,9 @@ of the kubelet since [#73][73].
 
 - `cave-core`: new module `tls`
 - `cave-runtime`, `cave-kubelet`, `cave-dns`, `cave-gateway`, `cavectl`: use it
+- `cave-autopilot`, `cave-upstream`, `cave-upstream-watchd`,
+  `cave-runtime-tracker`, `cave-llm-tracker`, `cave-local-llm`: install it
+- `cave-cri`: takes `reqwest` without its default features
 
 ## Looked at again
 

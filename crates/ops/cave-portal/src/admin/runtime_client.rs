@@ -31,6 +31,7 @@ use crate::admin::types::TenantId;
 use async_trait::async_trait;
 use base64::Engine as _;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -293,6 +294,13 @@ impl ApiserverClient {
         }
     }
 
+    /// The namespaces and what the platform has written on them.
+    async fn owners(&self) -> Result<Owners, RuntimeError> {
+        let list: NamespaceList = self.get_json("/api/v1/namespaces").await?;
+        let of = |it: NamespaceObject| Some((it.metadata.name.clone()?, it.metadata.tenant()?));
+        Ok(Owners(list.items.into_iter().filter_map(of).collect()))
+    }
+
     async fn get_json<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
@@ -316,11 +324,13 @@ impl ApiserverClient {
 impl RuntimeClient for ApiserverClient {
     async fn list_kubelet_pods(&self, tenant: &TenantId) -> Result<Vec<KubeletPod>, RuntimeError> {
         let list: PodList = self.get_json("/api/v1/pods").await?;
+        let owners = self.owners().await?;
         Ok(list
             .items
             .into_iter()
+            .filter(|p| owners.of(&p.metadata) == *tenant)
             .map(|p| KubeletPod {
-                tenant: pod_tenant_from_labels(&p, tenant),
+                tenant: tenant.clone(),
                 node: p.spec.node_name.unwrap_or_default(),
                 pod_name: p.metadata.name.unwrap_or_default(),
                 status: pod_phase_to_status(p.status.as_ref().and_then(|s| s.phase.as_deref())),
@@ -338,6 +348,10 @@ impl RuntimeClient for ApiserverClient {
         &self,
         tenant: &TenantId,
     ) -> Result<Vec<SchedulerNode>, RuntimeError> {
+        // The nodes are the platform's.
+        if *tenant != TenantId::system() {
+            return Ok(Vec::new());
+        }
         let list: NodeList = self.get_json("/api/v1/nodes").await?;
         Ok(list
             .items
@@ -382,9 +396,13 @@ impl RuntimeClient for ApiserverClient {
         tenant: &TenantId,
     ) -> Result<Vec<NetEndpoint>, RuntimeError> {
         let list: EndpointsList = self.get_json("/api/v1/endpoints").await?;
+        let owners = self.owners().await?;
         let mut out = Vec::new();
         let mut next_identity: u64 = 1;
         for e in list.items {
+            if owners.of(&e.metadata) != *tenant {
+                continue;
+            }
             let namespace = e.metadata.namespace.unwrap_or_default();
             for subset in e.subsets.unwrap_or_default() {
                 let ready_addrs = subset.addresses.unwrap_or_default();
@@ -417,12 +435,17 @@ impl RuntimeClient for ApiserverClient {
         &self,
         tenant: &TenantId,
     ) -> Result<Vec<KedaScaledObject>, RuntimeError> {
-        let list: ScaledObjectList = self
-            .get_json("/apis/keda.sh/v1alpha1/scaledobjects")
-            .await?;
+        let list = self.get_json("/apis/keda.sh/v1alpha1/scaledobjects").await;
+        let list: ScaledObjectList = match list {
+            // The cluster has no KEDA.
+            Err(RuntimeError::Status(reqwest::StatusCode::NOT_FOUND)) => return Ok(Vec::new()),
+            list => list?,
+        };
+        let owners = self.owners().await?;
         Ok(list
             .items
             .into_iter()
+            .filter(|so| owners.of(&so.metadata) == *tenant)
             .map(|so| {
                 let triggers = so.spec.triggers.iter().map(|t| t.r#type.clone()).collect();
                 let current_replicas = so
@@ -480,13 +503,26 @@ fn pod_phase_to_status(phase: Option<&str>) -> &'static str {
     }
 }
 
-fn pod_tenant_from_labels(pod: &Pod, fallback: &TenantId) -> TenantId {
-    pod.metadata
-        .labels
-        .as_ref()
-        .and_then(|l| l.get("cave.io/tenant"))
-        .and_then(|t| TenantId::new(t).ok())
-        .unwrap_or_else(|| fallback.clone())
+/// The namespaces that have the label `cave.io/tenant`, and whose they are.
+struct Owners(HashMap<String, TenantId>);
+
+impl Owners {
+    /// Whose an object is: the label of its namespace says it, or its own if
+    /// that has none. An object without either is the platform's.
+    fn of(&self, object: &ObjectMeta) -> TenantId {
+        let namespace = object.namespace.as_ref();
+        namespace
+            .and_then(|name| self.0.get(name).cloned())
+            .or_else(|| object.tenant())
+            .unwrap_or_else(TenantId::system)
+    }
+}
+
+impl ObjectMeta {
+    fn tenant(&self) -> Option<TenantId> {
+        let label = self.labels.as_ref()?.get("cave.io/tenant")?;
+        TenantId::new(label).ok()
+    }
 }
 
 /// Quick-and-dirty cpu parser — handles "500m" / "1" / "2.5". Anything
@@ -586,6 +622,16 @@ struct UserFields {
 // are dropped via `#[serde(default)]` instead of vendoring the whole
 // k8s-openapi crate.
 
+#[derive(Debug, Deserialize)]
+struct NamespaceList {
+    #[serde(default)]
+    items: Vec<NamespaceObject>,
+}
+#[derive(Debug, Deserialize)]
+struct NamespaceObject {
+    #[serde(default)]
+    metadata: ObjectMeta,
+}
 #[derive(Debug, Deserialize)]
 struct PodList {
     #[serde(default)]
@@ -768,7 +814,7 @@ pub fn probe_data_dir_for_runtime(
     }
     match ApiserverConfig::from_kubeconfig(&kc).and_then(ApiserverClient::from_config) {
         Ok(client) => {
-            state.set_runtime_client(Arc::new(client));
+            state.read_from(Arc::new(client));
             WireOutcome::Wired
         }
         Err(e) => {
