@@ -163,7 +163,10 @@ impl Open {
 impl Drop for Open {
     fn drop(&mut self) {
         self.requests.in_flight.dec();
+        // The front door says itself what a page of another origin may do.
+        let is_answered = self.status.is_some_and(|status| status.is_success());
         let route = match (self.reached.0.load(Relaxed), self.route.take()) {
+            (false, _) if self.method == "OPTIONS" && is_answered => "preflight".to_owned(),
             (false, _) => "refused".to_owned(),
             (true, None) => "none".to_owned(),
             (true, Some(route)) => route,

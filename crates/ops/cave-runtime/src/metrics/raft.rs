@@ -4,7 +4,11 @@
 //! (`server/etcdserver/metrics.go` and `server/etcdserver/api/rafthttp/metrics.go`,
 //! Apache-2.0), which has some totals as gauges; those that begin with `cave_`
 //! have no like there.
+//!
+//! How far the nodes agree is in the memory only. After a start a node hears it
+//! from the leader, and until then the two totals have no series.
 
+use super::process::write;
 use crate::raft_core::{NodeId, RaftCore, Role};
 use crate::raft_transport::PeerRegistry;
 use prometheus_client::collector::Collector;
@@ -16,7 +20,7 @@ use prometheus_client::registry::Registry;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// Another node counts as there when it has said so within this time. It does
 /// once a second.
@@ -32,6 +36,8 @@ pub struct Raft {
     applied: Gauge,
     pending: Gauge,
     failed: Counter,
+    /// Whether [`crate::raft_driver::run_driver`] runs.
+    driver: Gauge,
     term: Gauge,
     entries: Gauge,
     commit_seconds: Histogram,
@@ -49,6 +55,7 @@ impl Default for Raft {
             applied: Gauge::default(),
             pending: Gauge::default(),
             failed: Counter::default(),
+            driver: Gauge::default(),
             term: Gauge::default(),
             entries: Gauge::default(),
             // Those of etcd_disk_backend_commit_duration_seconds.
@@ -91,6 +98,12 @@ impl Raft {
         self.failed.inc();
     }
 
+    /// What sends the messages of this node runs until this is dropped.
+    pub fn driver_runs(&self) -> Driver {
+        self.driver.set(1);
+        Driver(self.driver.clone())
+    }
+
     /// The numbers of a node that is one of several.
     pub fn register(&self, registry: &mut Registry, peers: Arc<PeerRegistry>) {
         registry.register(
@@ -108,16 +121,7 @@ impl Raft {
             "The number of leader changes seen",
             self.leader_changes.clone(),
         );
-        registry.register(
-            "etcd_server_proposals_committed_total",
-            "The total number of consensus proposals committed",
-            self.committed.clone(),
-        );
-        registry.register(
-            "etcd_server_proposals_applied_total",
-            "The total number of consensus proposals applied",
-            self.applied.clone(),
-        );
+        registry.register_collector(Box::new(Agreed(self.clone())));
         registry.register(
             "etcd_server_proposals_pending",
             "The current number of pending proposals to commit",
@@ -127,6 +131,11 @@ impl Raft {
             "etcd_server_proposals_failed",
             "The total number of failed proposals seen",
             self.failed.clone(),
+        );
+        registry.register(
+            "cave_raft_driver_up",
+            "Whether this node sends messages of Raft and asks for votes; 0 when that has ended",
+            self.driver.clone(),
         );
         registry.register("cave_raft_term", "The term of Raft", self.term.clone());
         registry.register(
@@ -189,6 +198,45 @@ impl Drop for Proposal {
     }
 }
 
+/// It is over when this is dropped.
+pub struct Driver(Gauge);
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.0.set(0);
+    }
+}
+
+/// How far the nodes agree, once this one knows.
+#[derive(Debug)]
+struct Agreed(Raft);
+
+impl Collector for Agreed {
+    fn encode(&self, mut encoder: DescriptorEncoder) -> fmt::Result {
+        let Raft {
+            committed,
+            applied,
+            entries,
+            ..
+        } = &self.0;
+        if committed.get() == 0 && entries.get() != 0 {
+            return Ok(());
+        }
+        write(
+            &mut encoder,
+            "etcd_server_proposals_committed_total",
+            "The total number of consensus proposals committed.",
+            committed,
+        )?;
+        write(
+            &mut encoder,
+            "etcd_server_proposals_applied_total",
+            "The total number of consensus proposals applied.",
+            applied,
+        )
+    }
+}
+
 struct Peers(Arc<PeerRegistry>);
 
 impl fmt::Debug for Peers {
@@ -199,13 +247,11 @@ impl fmt::Debug for Peers {
 
 impl Collector for Peers {
     fn encode(&self, mut encoder: DescriptorEncoder) -> fmt::Result {
-        let peers = self.0.snapshot();
-        let mut others = peers.iter().filter(|peer| !peer.is_local).peekable();
-        if others.peek().is_none() {
+        let mut others = self.0.known_peer_ids();
+        others.retain(|id| *id != self.0.local_id);
+        if others.is_empty() {
             return Ok(());
         }
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-        let now = now.unwrap_or_default().as_millis() as i64;
         // etcd writes the number of a member in hexadecimal, too.
         let hex = |id: NodeId| format!("{id:x}");
         let local = hex(self.0.local_id);
@@ -216,9 +262,8 @@ impl Collector for Peers {
             ConstGauge::new(0i64).metric_type(),
         )?;
         for peer in others {
-            let silent = now - peer.last_seen_unix_ms;
-            let is_there = silent < SILENT.as_millis() as i64;
-            let labels = [("Local", local.clone()), ("Remote", hex(peer.id))];
+            let is_there = self.0.is_heard(peer, SILENT);
+            let labels = [("Local", local.clone()), ("Remote", hex(peer))];
             let gauge = ConstGauge::new(i64::from(is_there));
             gauge.encode(family.encode_family(&labels)?)?;
         }

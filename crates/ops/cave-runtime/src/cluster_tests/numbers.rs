@@ -287,6 +287,7 @@ async fn how_much_is_agreed_on_has_no_series_before_it_is_known() {
         let entries = vec![entry.clone()];
         core.handle_append_entries(append(entries, 1), Instant::now())
             .unwrap();
+        core.tick(Instant::now()).unwrap();
         let numbers = text(&node.numbers.part);
         assert_eq!(value(&numbers, TOTALS[0]), Some(1.0));
     }
@@ -297,6 +298,7 @@ async fn how_much_is_agreed_on_has_no_series_before_it_is_known() {
     let mut core = node.raft.core.lock().await;
     core.handle_append_entries(append(vec![entry], 1), Instant::now())
         .unwrap();
+    core.tick(Instant::now()).unwrap();
     let numbers = text(&node.numbers.part);
     assert_eq!(value(&numbers, TOTALS[0]), Some(1.0));
 }
@@ -330,7 +332,7 @@ async fn whether_the_driver_of_raft_runs_is_a_number() {
     assert_eq!(is_up(), Some(0.0));
 
     // Something is in the way of the draft.
-    fs::create_dir(folder.path().join("raft/state.bin.tmp")).unwrap();
+    fs::create_dir_all(folder.path().join("raft/state.bin.tmp")).unwrap();
     let ended = tokio::time::timeout(Duration::from_secs(20), run(handle));
     assert!(ended.await.unwrap().unwrap().is_err());
     assert_eq!(is_up(), Some(0.0));

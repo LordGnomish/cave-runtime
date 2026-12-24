@@ -120,7 +120,7 @@
     {
       "id": 3,
       "title": "Requests that are not let in",
-      "description": "401 is no token, or one that does not count; 403 is one whose roles are not enough.",
+      "description": "401 is no token, or one that does not count; 403 is one whose roles are not enough; 303 leads a browser to the sign-in.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",

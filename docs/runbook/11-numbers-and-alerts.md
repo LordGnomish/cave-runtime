@@ -49,8 +49,9 @@ A dashboard for etcd works with it. The same numbers are at 8080, so one job is
 enough; with two, a sum over all jobs counts them twice.
 
 In `cave_http_requests_total` the label `route` is the pattern of a route. It is
-`refused` for a request that the front door has not let in, `none` where there
-is no route, and `other` when the server has more than 5000 of these series
+`refused` for a request that the front door has not let in, `preflight` for the
+question of a browser what a page of another origin may do, `none` where there is
+no route, and `other` when the server has more than 5000 of these series
 already. The status 499 is a client that has gone before there was an answer.
 
 ## Alerts
@@ -135,6 +136,19 @@ there does not have to be a [CaveNoLeader](#cavenoleader).
 2. Do not take nodes out of `cluster.json` to get a majority. The nodes that are
    gone can have changes that the others do not have.
 
+### CaveRaftStopped
+
+The part of the server that sends the messages of Raft has ended on this node,
+which it does when the node cannot write down its vote. The node still answers
+the others, but never leads, and a leader that it was does not come back by
+itself.
+
+1. The log has `raft consensus driver ended` with the reason. Most often there is
+   no room on the disk ([CaveDiskAlmostFull](#cavediskalmostfull)), or
+   `raft/state.bin` in the data folder cannot be written.
+2. Mend that, and start the server again. As long as more than half of the nodes
+   run, the cluster goes on in the meantime.
+
 ### CaveLeaderChanges
 
 A leader that the others do not hear for 150 to 300 ms is replaced.
@@ -214,6 +228,18 @@ A snapshot is written every minute, and the last one is older than ten.
    writes a draft beside the snapshot (`.tmp`) and needs room for both.
 3. Nothing is lost while the log is written ([CaveStoreNotWritten](#cavestorenotwritten)
    says when it is not). A start takes longer, because it repeats the log.
+
+### CaveSnapshotMissing
+
+The data folder does not have `etcd/snapshot.bin` and
+`apiserver/snapshot.json`, both of which are written every minute.
+
+1. `ls -l ~/.cave/etcd ~/.cave/apiserver` shows which one is missing.
+2. If it was never written, the log says why, as for
+   [CaveSnapshotOld](#cavesnapshotold).
+3. If somebody has taken it away, leave the server running: it writes a new one
+   from its memory. With a start before that, the server has only what is in the
+   log.
 
 ### CaveWatchLags
 

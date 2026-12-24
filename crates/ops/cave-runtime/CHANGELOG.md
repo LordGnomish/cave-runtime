@@ -41,6 +41,12 @@ the runtime hits `v1.0`.
   which nodes are heard, how long a change takes to be committed and to be on the
   disk, what could not be written, the room on the disk, the age of the
   snapshots, and when the certificates end. Ten alerts look at them.
+- `cave_raft_driver_up` says whether a node still sends messages of Raft, and
+  `CaveRaftStopped` and `CaveSnapshotMissing` are two alerts more. The totals of
+  committed and applied proposals have no series after a start until the node
+  knows them. Whether another node is heard does not depend on the clock of the
+  computer. The question of a browser about another origin has the route
+  `preflight`, and no longer `refused`.
 - **The pages of the administrator show no examples any more.** What stood in
   most tables below `/admin` was the same on every server and came from the
   source. They are empty until they are connected to the modules, and say so.

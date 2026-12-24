@@ -87,7 +87,8 @@ PARTS = {
                         "{{code}}",
                     )
                 ],
-                "401 is no token, or one that does not count; 403 is one whose roles are not enough.",
+                "401 is no token, or one that does not count; 403 is one whose roles are not enough; "
+                "303 leads a browser to the sign-in.",
             ),
             panel(
                 "Time to the answer",
@@ -404,6 +405,14 @@ PARTS = {
                 "Nodes that are there, itself included: {{ $value }}. No change of etcd is carried out.",
             ),
             alert(
+                "CaveRaftStopped",
+                f'cave_raft_driver_up{{job="{JOB}"}} == 0',
+                "1m",
+                "critical",
+                "{{ $labels.instance }} takes no part in Raft any more",
+                "It asks for no votes and leads nobody, until the server starts again.",
+            ),
+            alert(
                 "CaveLeaderChanges",
                 f'increase(etcd_server_leader_changes_seen_total{{job="{JOB}"}}[15m]) >= 4',
                 "5m",
@@ -459,6 +468,18 @@ PARTS = {
                 "warning",
                 "{{ $labels.instance }} writes no snapshots",
                 "{{ $labels.file }} is {{ $value | humanizeDuration }} old.",
+            ),
+            alert(
+                "CaveSnapshotMissing",
+                "\n  or\n".join(
+                    f'(cave_data_folder_size_bytes{{job="{JOB}"}} unless on (job, instance)\n'
+                    f'  cave_store_file_size_bytes{{job="{JOB}",file="{file}"}})'
+                    for file in ["etcd/snapshot.bin", "apiserver/snapshot.json"]
+                ),
+                "10m",
+                "warning",
+                "{{ $labels.instance }} has no snapshot of one of its stores",
+                "Its data folder does not have both snapshots.",
             ),
             alert(
                 "CaveWatchLags",

@@ -10,6 +10,7 @@ cave_password_checks_total | counter | result |  | Names and passwords that were
 cave_people | gauge |  |  | People who are kept, disabled ones too.
 cave_people_readable | gauge |  |  | Whether the server has its people and can read them: with 0 nobody signs in.
 cave_raft_commit_duration_seconds | histogram |  | 0.001,0.002,0.004,0.008,0.016,0.032,0.064,0.128,0.256,0.512,1.024,2.048,4.096,8.192,+Inf | Time from a proposal at this node until it is applied here.
+cave_raft_driver_up | gauge |  |  | Whether this node sends messages of Raft and asks for votes; 0 when that has ended.
 cave_raft_log_entries | gauge |  |  | Entries in the log of Raft, which has all since the cluster was made.
 cave_raft_term | gauge |  |  | The term of Raft.
 cave_runtime_build_info | gauge | version |  | The version of the program.
