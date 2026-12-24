@@ -2341,7 +2341,6 @@ dependencies = [
  "cave-artifacts",
  "cave-auth",
  "cave-backup",
- "cave-cache",
  "cave-certs",
  "cave-changelog",
  "cave-chaos",
