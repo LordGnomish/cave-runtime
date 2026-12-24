@@ -8,7 +8,7 @@
 //! for a change.
 
 use super::KvStore;
-use crate::models::KeyValue;
+use crate::models::{KeyValue, Lease};
 use crate::mvcc::Mvcc;
 use std::sync::PoisonError;
 
@@ -35,6 +35,41 @@ impl KvStore {
         });
     }
 
+    /// Puts back a lease. Its whole time is ahead of it again.
+    pub fn restore_lease(&self, id: i64, ttl: i64) {
+        self.add_lease(Lease {
+            id,
+            ttl,
+            granted_at: chrono::Utc::now(),
+            keys: Vec::new(),
+        });
+    }
+
+    /// Repeats the end of a lease. Its keys go by themselves.
+    pub fn restore_end_of_lease(&self, id: i64) {
+        self.leases.remove(&id);
+        self.lease_clock.remove(&id);
+    }
+
+    /// Attaches a key to a lease, as it was after its last put.
+    pub fn restore_attachment(&self, key: &[u8], lease: i64) {
+        self.fill(|keys| keys.attach(key, Some(lease)));
+    }
+
+    /// For the end: a key whose lease is not known has none.
+    pub fn forget_unknown_leases(&self) {
+        self.fill(|keys| {
+            let unknown = keys.leases().filter(|id| !self.leases.contains_key(id));
+            let unknown: Vec<i64> = unknown.collect();
+            for id in unknown {
+                let keys_of_it: Vec<Vec<u8>> = keys.keys_of_lease(id).cloned().collect();
+                for key in keys_of_it {
+                    keys.attach(&key, None);
+                }
+            }
+        });
+    }
+
     /// The next change comes after `revision`, if it does not already.
     pub fn continue_after(&self, revision: u64) {
         self.fill(|keys| keys.revision = keys.revision.max(revision));
@@ -56,6 +91,6 @@ impl KvStore {
             keys.revision = keys.revision.max(last);
             keys.revision
         };
-        self.last_revision.send_replace(revision);
+        self.is_kept_up_to(revision);
     }
 }

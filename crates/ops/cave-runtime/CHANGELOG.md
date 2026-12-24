@@ -165,6 +165,15 @@ the runtime hits `v1.0`.
   the nodes in `cluster.json` with their addresses. In a cluster of one node the
   keys of a lease go when its time is over. Which commands work is in
   `crates/compute/cave-etcd/CLIENTS.md`.
+  - A record in the log has a checksum. One that a power failure has left with
+    zeros in it is left out, and does not pass for another value. An older version
+    can read nothing that this one writes into `etcd/wal.log`, so **make a copy of
+    the data folder before the update**.
+  - Leases are there after a restart, and their whole time begins anew. An older
+    version cannot read a snapshot with leases: section 4.13 of the runbook says
+    how to go back to one.
+  - A watch hears of a change when it is on the disk, and a reader is answered
+    then.
 - The layers that clients push are in a folder of the server,
   `cave-runtime-<id>`, in the folder for temporary files (`TMPDIR`), which needs
   the room for them. The server removes its folder when it ends, and a start
@@ -202,9 +211,7 @@ the runtime hits `v1.0`.
     behind it is repeated in its order.
   - What a transaction or a delete of several keys has changed is one record in
     the log. After a `kill -9` or a power failure it is there as a whole or not
-    at all. An older version can read the other records and passes these over, so
-    end the server with SIGTERM before going back to one: the snapshot has
-    everything then.
+    at all.
   - A snapshot that cannot be read ends the start, that of etcd and that of the
     apiserver. The message names the file and what to do. Before, the cluster
     went on without what was in it.
