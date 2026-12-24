@@ -567,81 +567,55 @@ local_path    = "/api/deploy/health"
 kind          = "http"
 upstream_path = "/api/v1/applications"
 local_path    = "/api/deploy/apps"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/api/v1/applications/{name}"
 local_path    = "/api/deploy/apps/{name}"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/api/v1/applications/{name}/sync"
-local_path    = "/api/deploy/apps/{name}/sync"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/api/v1/applications/{name}/refresh"
-local_path    = "/api/deploy/apps/{name}/refresh"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/api/v1/applications/{name}/rollback"
-local_path    = "/api/deploy/apps/{name}/rollback"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/api/v1/applications/{name}/history"
-local_path    = "/api/deploy/apps/{name}/history"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/api/v1/applications/{name}/managedresources"
-local_path    = "/api/deploy/apps/{name}/diff"
+note          = "GET; DELETE, PUT answers 501"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/api/v1/applicationsets"
 local_path    = "/api/deploy/appsets"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/api/v1/applicationsets/{name}"
 local_path    = "/api/deploy/appsets/{name}"
+note          = "GET; DELETE answers 501"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/api/v1/projects"
 local_path    = "/api/deploy/projects"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/api/v1/projects/{name}"
 local_path    = "/api/deploy/projects/{name}"
+note          = "GET; DELETE, PUT answers 501"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/api/v1/repositories"
 local_path    = "/api/deploy/repos"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/api/v1/repositories/{id}"
-local_path    = "/api/deploy/repos/{id}"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/api/v1/notifications"
 local_path    = "/api/deploy/notifications"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/api/v1/dex"
 local_path    = "/api/deploy/sso/config"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "/api/webhook"
-local_path    = "/api/deploy/webhook"
+note          = "GET; PUT answers 501"
 
 [portal_ui]
 upstream_ui  = "Argo CD UI"
