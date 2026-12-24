@@ -14,6 +14,9 @@ the runtime hits `v1.0`.
   reserved, and not that the role is not enough.
 - The registry hears who writes, for its limits, and ends uploads that nobody
   goes on with.
+- On the ports of a cluster an update or an apply that makes an object takes the
+  right to create it, and roles and bindings can be written in YAML and
+  protobuf.
 - The ports of a cluster have the kinds that the controllers, the scheduler and
   a kubelet ask for. What a node writes to its own object and to the status of
   its pods has the limits of `NodeRestriction`.
