@@ -22,7 +22,7 @@ answers were compared.
 |---|---|
 | `get` with `--prefix`, `--from-key`, `--limit`, `--rev`, `--order`, `--sort-by`, `--keys-only`, `--count-only` | as in etcd |
 | `put` with `--prev-kv`, `--ignore-value`, `--ignore-lease`, `--lease`; `del` | as in etcd, for any bytes |
-| `txn` | as in etcd |
+| `txn` | as in etcd. What it may read and answer with is 64 MiB, or everything there is once if that is more; etcd has no such limit |
 | `watch` with `--prefix`, `--rev`, `--prev-kv`, `--progress-notify`, and `progress` | as in etcd |
 | `lease grant`, `revoke`, `timetolive`, `list`, `keep-alive` | as in etcd, until a restart: see below |
 | `lock`, `elect` | as in etcd: the client makes them out of leases and transactions |
@@ -37,7 +37,7 @@ answers were compared.
 | `member add`, `remove`, `update`, `promote` | refused: the nodes are those the cluster was made with |
 | `move-leader` | refused, except to the node that leads already |
 | `downgrade` | refused |
-| `auth`, `user`, `role` | as in etcd; the key and the end of a permission are text in UTF-8, others are refused |
+| `auth`, `user`, `role` | as in etcd |
 
 What is refused has the code `Unimplemented`.
 
@@ -57,10 +57,18 @@ That is so for the lock of `etcdctl lock` and for the events of Kubernetes.
 ## Several nodes
 
 Where writes go through Raft, `put` and `del` of text do. The bridge cannot
-carry more than that yet, so these are refused with `Unimplemented`: `txn`,
-leases, `auth enable`, `--prev-kv` and its like, and keys or values that are no
-text. A node that does not lead answers a write with `etcdserver: not leader`,
+carry more than that yet, so these are refused, with `Unimplemented` over gRPC
+and with 501 over HTTP: `txn`, leases, `--prev-kv` and its like, and keys or
+values that are no text. `auth enable` is refused too, with 400 over HTTP. The
+end of a `del` may be any bytes, as `--prefix` makes them. A `del` answers with
+how many keys there were when it was asked for. A node that does not lead answers a write with `etcdserver: not leader`,
 and reads what it has itself.
+
+## A client that is gone
+
+Port 2379 asks a client over HTTP/2 once a minute whether it is there, and lets it
+go when there is no answer for 20 seconds. The stream of a watch over HTTP has a
+comment every 15 seconds.
 
 ## The revisions
 

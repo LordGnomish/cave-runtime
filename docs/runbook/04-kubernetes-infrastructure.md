@@ -1128,6 +1128,14 @@ in its order, and the last values are there again. The same happens if somebody
 has gone back to an older version in between. One from before etcd had users and
 roles does not keep those.
 
+**Before going back to an older version**, take back the permissions of etcd whose
+key or end is no text in UTF-8, for example the end that `--prefix` makes of a
+word in Cyrillic (`etcdctl role get`, `etcdctl role revoke-permission`). A version
+from before 2026-12-23 cannot read a snapshot with such a permission and does not
+start. Do not move the snapshot away then: the users and roles are in it alone,
+and without them everyone with a certificate for etcd may do everything. Start the
+new version again and take the permissions back.
+
 The log of an older version is not always whole, and that start does not notice
 it yet. Older values can then come back, and the snapshot that had the newer ones
 is written over:
@@ -1183,6 +1191,7 @@ As the Kubernetes ecosystem matures—particularly with features like Karpenter,
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
+| 2.4 | 2026-12-23 | Platform Team | §4.13: before going back to an older version |
 | 2.3 | 2026-12-23 | Platform Team | §4.13: what is there after a restart and after an update |
 | 2.2 | 2026-12-23 | Platform Team | Added §4.13, a cluster of `cave-runtime` and who may use its ports |
 | 2.1 | 2026-03-08 | Platform Team | Added Talos v1.12 features, Karpenter integration, 24-month roadmap |

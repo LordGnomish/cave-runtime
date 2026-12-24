@@ -8,7 +8,8 @@ name: Tests
 #               the machine.
 #   containers  the tests of cave-cri, which has real containers, as root and as
 #               that user: each has to run in one of the two. And as root those
-#               of other crates that need it: networks, pods, files of others.
+#               of other crates that need it (networks, pods, files of others) or
+#               the programs of Kubernetes. scripts/tests knows who they are.
 #
 # scripts/test_report.py says in the summary of the run what passed, failed, was
 # left out and was ignored, and why.
@@ -88,6 +89,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             protobuf-compiler conntrack containernetworking-plugins iptables nftables
           runc --version || sudo apt-get install -y --no-install-recommends runc
+      - name: The programs of Kubernetes, etcd and CoreDNS
+        uses: actions/cache@v6
+        with:
+          path: ~/test-programs
+          key: test-programs-${{ hashFiles('scripts/test_programs.sh') }}
+      - name: Fetch what of them is missing
+        run: scripts/test_programs.sh ~/test-programs
       - name: As the user of the machine
         run: |
           set -o pipefail
@@ -103,16 +111,30 @@ jobs:
       - name: As root, the tests of other crates
         if: ${{ !cancelled() }}
         # CAVE_NET_TEST_ALL: what cave-net leaves out for want of something is a
-        # failure. The report names what is left out in the others: some compare
-        # with a kube-apiserver, which they do not fetch in CI.
+        # failure. The others name where the programs of the step above are.
         run: |
           set -o pipefail
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env CI=true CAVE_NET_TEST_ALL=1" \
+          P=$HOME/test-programs
+          variables="CI=true CAVE_NET_TEST_ALL=1 CAVE_TEST_PROGRAMS=$P CAVE_K8S_BIN=$P"
+          variables="$variables CAVE_TEST_KUBE_APISERVER=$P/kube-apiserver CAVE_TEST_ETCD=$P/etcd"
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env $variables" \
             cargo test --locked --no-fail-fast \
             -p cave-net --test pod_network -p cave-kube-proxy --test service_rules \
             -p cave-kubelet --test node_real --test node_ports --test node_files \
+            -p cave-dns --test cluster_dns -p cave-scheduler --test compare_with_kubernetes \
+            -p cave-controller-manager --test many_pods \
             -p cave-core --test secret_key -p cave-auth --test signing_key \
             -p cave-runtime --test first_start -- --show-output 2>&1 | tee others.log
+      - name: One node, from the manifest to the answer
+        # The whole of it: a Deployment with a Service on cave-runtime alone.
+        if: ${{ !cancelled() }}
+        run: |
+          trial=scripts/trial/one_node.sh
+          if [ -x "$trial" ]; then
+            sudo env CI=true "$trial"
+          else
+            echo "LEFT OUT one_node: $trial is not there" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Report
         if: ${{ !cancelled() }}
         run: |

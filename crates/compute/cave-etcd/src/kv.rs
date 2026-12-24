@@ -101,6 +101,22 @@ pub(crate) fn range(
     now: u64,
     req: &pb::RangeRequest,
 ) -> EtcdResult<pb::RangeResponse> {
+    let (kvs, mut resp) = found(keys, now, req)?;
+    let copy = if req.keys_only {
+        without_value
+    } else {
+        key_value
+    };
+    resp.kvs = kvs.into_iter().map(|kv| copy(kv)).collect();
+    Ok(resp)
+}
+
+/// What a range answers with, and the rest of the answer.
+fn found<'a>(
+    keys: &'a Mvcc,
+    now: u64,
+    req: &'a pb::RangeRequest,
+) -> EtcdResult<(Vec<&'a Arc<KeyValue>>, pb::RangeResponse)> {
     let revision = revision_of(keys, now, req)?;
     let wanted = Keys::new(&req.key, &req.range_end);
     let found: Box<dyn Iterator<Item = &Arc<KeyValue>>> = if revision == now {
@@ -114,7 +130,7 @@ pub(crate) fn range(
     };
     if req.count_only {
         resp.count = found.count() as i64;
-        return Ok(resp);
+        return Ok((Vec::new(), resp));
     }
 
     let limit = usize::try_from(req.limit).ok().filter(|limit| *limit > 0);
@@ -143,13 +159,7 @@ pub(crate) fn range(
         resp.more = kvs.len() > limit;
         kvs.truncate(limit);
     }
-    let copy = if req.keys_only {
-        without_value
-    } else {
-        key_value
-    };
-    resp.kvs = kvs.into_iter().map(|kv| copy(kv)).collect();
-    Ok(resp)
+    Ok((kvs, resp))
 }
 
 /// Another target than the key is sorted upwards if nothing is said.
@@ -207,26 +217,47 @@ pub(crate) fn events(
 
 // ── Transactions ───────────────────────────────────────────────────────────
 
+/// So many bytes one transaction may read, or all that there is once if that is
+/// more.
+const MOST_READ: u64 = 64 * 1024 * 1024;
+
+/// What a transaction may still read.
+struct Budget(u64);
+
+impl Budget {
+    /// For each key that is looked at, whatever the answer has of it.
+    const LOOK: u64 = 8;
+
+    fn spend(&mut self, bytes: u64) -> EtcdResult<()> {
+        let left = self.0.checked_sub(bytes);
+        self.0 = left.ok_or(EtcdError::RequestTooLarge)?;
+        Ok(())
+    }
+}
+
 /// `applyCompare`: it has to be so for every key there is in the range.
-fn compare(keys: &Mvcc, compare: &pb::Compare) -> bool {
+fn compare(keys: &Mvcc, compare: &pb::Compare, budget: &mut Budget) -> EtcdResult<bool> {
     let mut found = keys
         .live(Keys::new(&compare.key, &compare.range_end))
         .peekable();
     if found.peek().is_none() {
         // A key that is not there has version and revisions 0, which makes
         // "create it if it does not exist" possible, and no value at all.
-        return compare.target() != pb::compare::CompareTarget::Value
-            && is_so(compare, &pb::KeyValue::default());
+        return Ok(compare.target() != pb::compare::CompareTarget::Value
+            && is_so(compare, &pb::KeyValue::default(), b""));
     }
-    found.all(|kv| match compare.target() {
-        pb::compare::CompareTarget::Value => is_so(compare, &key_value(kv)),
-        _ => is_so(compare, &without_value(kv)),
-    })
+    for kv in found {
+        budget.spend(Budget::LOOK)?;
+        if !is_so(compare, &without_value(kv), &kv.value) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// `compareKV`. A field that is for another target than the one that is named
 /// does not count.
-fn is_so(compare: &pb::Compare, kv: &pb::KeyValue) -> bool {
+fn is_so(compare: &pb::Compare, kv: &pb::KeyValue, own_value: &[u8]) -> bool {
     use pb::compare::{CompareResult, CompareTarget, TargetUnion};
     let field = compare.target_union.as_ref();
     let order = match compare.target() {
@@ -235,7 +266,7 @@ fn is_so(compare: &pb::Compare, kv: &pb::KeyValue) -> bool {
                 Some(TargetUnion::Value(value)) => value.as_slice(),
                 _ => &[],
             };
-            kv.value.as_slice().cmp(value)
+            own_value.cmp(value)
         }
         CompareTarget::Version => kv.version.cmp(&match field {
             Some(TargetUnion::Version(n)) => *n,
@@ -276,22 +307,27 @@ enum Step<'a> {
     Txn(Taken<'a>),
 }
 
-fn taken<'a>(keys: &Mvcc, req: &'a pb::TxnRequest) -> Taken<'a> {
-    let succeeded = req.compare.iter().all(|c| compare(keys, c));
+fn taken<'a>(keys: &Mvcc, req: &'a pb::TxnRequest, budget: &mut Budget) -> EtcdResult<Taken<'a>> {
+    let mut succeeded = true;
+    for c in &req.compare {
+        succeeded = succeeded && compare(keys, c, budget)?;
+    }
     let ops = if succeeded {
         &req.success
     } else {
         &req.failure
     };
     let ops = ops.iter().filter_map(|op| op.request.as_ref());
-    let step = |op: &'a Request| match op {
-        Request::RequestRange(range) => Step::Range(range),
-        Request::RequestPut(put) => Step::Put(put),
-        Request::RequestDeleteRange(delete) => Step::DeleteRange(delete),
-        Request::RequestTxn(txn) => Step::Txn(taken(keys, txn)),
+    let step = |op: &'a Request| {
+        Ok(match op {
+            Request::RequestRange(range) => Step::Range(range),
+            Request::RequestPut(put) => Step::Put(put),
+            Request::RequestDeleteRange(delete) => Step::DeleteRange(delete),
+            Request::RequestTxn(txn) => Step::Txn(taken(keys, txn, budget)?),
+        })
     };
-    let ops = ops.map(step).collect();
-    Taken { succeeded, ops }
+    let ops = ops.map(step).collect::<EtcdResult<_>>()?;
+    Ok(Taken { succeeded, ops })
 }
 
 // ── Changing ───────────────────────────────────────────────────────────────
@@ -396,22 +432,66 @@ impl<'a> Change<'a> {
 
     /// `txn.Txn`. If something in it cannot be done, nothing is.
     pub fn txn(&mut self, req: &pb::TxnRequest, checked: bool) -> EtcdResult<pb::TxnResponse> {
-        let taken = taken(&self.keys, req);
+        let mut budget = Budget(match checked {
+            // An entry has 64 bytes at least, so an eighth is for looking at all.
+            true => (self.keys.size() + self.keys.size() / 8).max(MOST_READ),
+            false => u64::MAX,
+        });
+        let taken = taken(&self.keys, req, &mut budget)?;
         if checked {
-            self.check(&taken)?;
+            self.check(&taken, &mut Vec::new(), &mut budget)?;
         }
         let mut resp = self.carry_out(taken);
         resp.header = at_revision(self.revision());
         Ok(resp)
     }
 
-    fn check(&self, taken: &Taken) -> EtcdResult<()> {
-        taken.ops.iter().try_for_each(|op| match op {
-            Step::Range(range) => revision_of(&self.keys, self.before, range).map(|_| ()),
-            Step::Put(put) => self.check_put(put),
-            Step::DeleteRange(_) => Ok(()),
-            Step::Txn(txn) => self.check(txn),
-        })
+    /// Whether all of it can be done. `puts` has what is put before.
+    fn check<'t>(
+        &self,
+        taken: &Taken<'t>,
+        puts: &mut Vec<&'t pb::PutRequest>,
+        budget: &mut Budget,
+    ) -> EtcdResult<()> {
+        for op in &taken.ops {
+            match op {
+                Step::Range(range) => self.check_range(range, puts, budget)?,
+                Step::Put(put) => {
+                    self.check_put(put)?;
+                    puts.push(put);
+                }
+                Step::DeleteRange(_) => {}
+                Step::Txn(txn) => self.check(txn, puts, budget)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds up what the range will answer, without a copy of it.
+    fn check_range(
+        &self,
+        req: &pb::RangeRequest,
+        puts: &[&pb::PutRequest],
+        budget: &mut Budget,
+    ) -> EtcdResult<()> {
+        let (kvs, resp) = found(&self.keys, self.before, req)?;
+        budget.spend(resp.count.unsigned_abs() * Budget::LOOK)?;
+        let size = |key: &[u8], value: &[u8]| match (req.count_only, req.keys_only) {
+            (true, _) => 0,
+            (_, true) => key.len() as u64 + 64,
+            _ => (key.len() + value.len()) as u64 + 64,
+        };
+        for kv in kvs {
+            budget.spend(size(&kv.key, &kv.value))?;
+        }
+        let wanted = Keys::new(&req.key, &req.range_end);
+        for put in puts {
+            budget.spend(Budget::LOOK)?;
+            if wanted.contains(&put.key) {
+                budget.spend(size(&put.key, &put.value))?;
+            }
+        }
+        Ok(())
     }
 
     fn carry_out(&mut self, taken: Taken) -> pb::TxnResponse {
@@ -518,13 +598,8 @@ fn check_ops_of(req: &pb::TxnRequest, most: usize) -> EtcdResult<()> {
 #[derive(Default)]
 struct Changed<'a> {
     puts: BTreeSet<&'a [u8]>,
-    /// Where each span of deleted keys ends; `None`: nowhere. They neither meet
-    /// nor overlap.
-    deletes: BTreeMap<&'a [u8], Option<Cow<'a, [u8]>>>,
-}
-
-fn is_before(key: &[u8], end: &Option<Cow<[u8]>>) -> bool {
-    end.as_ref().is_none_or(|end| key < &**end)
+    /// Where each span of deleted keys ends. They neither meet nor overlap.
+    deletes: BTreeMap<&'a [u8], Cow<'a, [u8]>>,
 }
 
 impl<'a> Changed<'a> {
@@ -537,26 +612,21 @@ impl<'a> Changed<'a> {
 
     fn deletes_key(&self, key: &[u8]) -> bool {
         let span = self.deletes.range(..=key).next_back();
-        span.is_some_and(|(_, end)| is_before(key, end))
+        span.is_some_and(|(_, end)| key < &**end)
     }
 
-    fn delete(&mut self, mut start: &'a [u8], mut end: Option<Cow<'a, [u8]>>) {
+    fn delete(&mut self, mut start: &'a [u8], mut end: Cow<'a, [u8]>) {
         if let Some((before, until)) = self.deletes.range(..=start).next_back() {
-            if until.as_ref().is_none_or(|until| start <= &**until) {
+            if start <= &**until {
                 start = before;
             }
         }
         // The spans that this one meets are in it from now on.
         while let Some((next, until)) = self.deletes.range::<&[u8], _>(start..).next() {
-            if end.as_ref().is_some_and(|end| *next > &**end) {
+            if *next > &*end {
                 break;
             }
-            let goes_on = match (until, &end) {
-                (_, None) => false,
-                (None, Some(_)) => true,
-                (Some(until), Some(end)) => until > end,
-            };
-            if goes_on {
+            if *until > end {
                 end.clone_from(until);
             }
             let next = *next;
@@ -567,16 +637,16 @@ impl<'a> Changed<'a> {
 
     /// Whether a key is put here that `deletes` has. The shorter of the two
     /// says which one is walked through.
-    fn puts_one_of(&self, deletes: &BTreeMap<&[u8], Option<Cow<[u8]>>>) -> bool {
+    fn puts_one_of(&self, deletes: &BTreeMap<&[u8], Cow<[u8]>>) -> bool {
         if deletes.len() < self.puts.len() {
             return deletes.iter().any(|(start, end)| {
                 let next = self.puts.range::<&[u8], _>(*start..).next();
-                next.is_some_and(|key| is_before(key, end))
+                next.is_some_and(|key| *key < &**end)
             });
         }
         self.puts.iter().any(|key| {
             let span = deletes.range::<&[u8], _>(..=*key).next_back();
-            span.is_some_and(|(_, end)| is_before(key, end))
+            span.is_some_and(|(_, end)| *key < &**end)
         })
     }
 
@@ -602,9 +672,9 @@ fn changed_keys(ops: &[pb::RequestOp]) -> EtcdResult<Changed<'_>> {
         if let Request::RequestDeleteRange(delete) = request {
             let end = match delete.range_end.as_slice() {
                 // The next key there can be.
-                b"" => Some(Cow::Owned([&delete.key, &b"\0"[..]].concat())),
-                b"\0" => None,
-                end if end > &*delete.key => Some(Cow::Borrowed(end)),
+                b"" => Cow::Owned([&delete.key, &b"\0"[..]].concat()),
+                // `\0` is before every key here, and no span.
+                end if end > &*delete.key => Cow::Borrowed(end),
                 _ => continue,
             };
             changed.delete(&delete.key, end);
@@ -776,7 +846,9 @@ mod tests {
             }
         }
         let is_deleted = |deletes: &[pb::DeleteRangeRequest], key: &[u8]| {
-            let mut spans = deletes.iter().map(|d| Keys::new(&d.key, &d.range_end));
+            // `NewStringAffineInterval` has no meaning of its own for this end.
+            let deletes = deletes.iter().filter(|d| d.range_end != b"\0");
+            let mut spans = deletes.map(|d| Keys::new(&d.key, &d.range_end));
             spans.any(|span| span.contains(key))
         };
         for request in requests() {
