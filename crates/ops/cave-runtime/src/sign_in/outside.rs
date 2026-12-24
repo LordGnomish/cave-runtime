@@ -72,7 +72,7 @@ impl Outside {
     /// The link on the page of the sign-in that `state` belongs to.
     pub fn link(&self, state: &str) -> String {
         format!(
-            r#"<p><a href="{BEGIN}?state={}">Sign in with {}</a></p>"#,
+            r#"<p style="text-align:center;margin:0 0 18px"><a style="color:var(--accent)" href="{BEGIN}?state={}">Sign in with {}</a></p>"#,
             super::portal::urlencode(state),
             escape(&self.name)
         )
