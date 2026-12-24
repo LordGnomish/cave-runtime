@@ -137,6 +137,7 @@ pub mod mlflow;
 // ── 2026-05-15 cave-auth deep push (sub-agent A6): account + auth_admin ──
 pub mod account;
 pub mod auth_admin;
+pub mod people;
 
 use axum::{
     Router,
@@ -1637,13 +1638,6 @@ async fn account_profile_handler(
         .map(Html)
         .map_err(err_to_response)
 }
-async fn account_password_handler(
-    Session(ctx): Session,
-) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    account::password::render(&ctx)
-        .map(Html)
-        .map_err(err_to_response)
-}
 async fn account_two_factor_handler(
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
@@ -1655,14 +1649,6 @@ async fn account_applications_handler(
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
     account::applications::render(&ctx)
-        .map(Html)
-        .map_err(err_to_response)
-}
-async fn account_sessions_handler(
-    AxumState(s): AxumState<Arc<AdminState>>,
-    Session(ctx): Session,
-) -> Result<Html<String>, (StatusCode, Html<String>)> {
-    account::sessions::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
 }
@@ -2006,10 +1992,10 @@ pub fn router(state: Arc<AdminState>) -> Router {
         .route("/admin/litellm/monitoring", get(litellm_monitoring_handler))
         // 2026-05-15 Account console (A6).
         .route("/account/profile", get(account_profile_handler))
-        .route("/account/password", get(account_password_handler))
+        // The server itself has /account/password and /account/sessions: it
+        // knows the people.
         .route("/account/two-factor", get(account_two_factor_handler))
         .route("/account/applications", get(account_applications_handler))
-        .route("/account/sessions", get(account_sessions_handler))
         // 2026-05-15 Auth Admin console (A6).
         .route("/admin/auth/realms", get(auth_admin_realms_handler))
         .route("/admin/auth/clients", get(auth_admin_clients_handler))

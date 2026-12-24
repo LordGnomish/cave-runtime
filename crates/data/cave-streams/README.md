@@ -37,10 +37,4 @@ Unit tests cover protocol encoding and decoding logic extensively. Integration t
 
 ## License
 
-Apache-2.0
-
-## See also
-
-- [../cave-network](../cave-network)
-- [../cave-storage](../cave-storage)
-- [../cave-config](../cave-config)
+AGPL-3.0-or-later

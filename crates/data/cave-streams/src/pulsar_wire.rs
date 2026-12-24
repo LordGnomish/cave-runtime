@@ -417,7 +417,10 @@ impl PulsarServer {
                 partition: prod.topic.partition.unwrap_or(0),
             });
         }
-        // A receipt says that the message is stored. It would be lost.
+        // A receipt says that the message is stored. It would be lost. Whoever
+        // serves this to clients has to send a `CommandSendError` with
+        // `NotAllowedError`: after others the client for Java connects again and
+        // repeats the message.
         Err(StreamsError::NotThere(
             "messages that come over the protocol of Pulsar are not stored",
         ))

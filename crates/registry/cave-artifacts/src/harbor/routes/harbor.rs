@@ -14,7 +14,8 @@ use axum::{
     response::{IntoResponse, Json, Response},
     routing::{get, post, put},
 };
-use chrono::Utc;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -173,6 +174,7 @@ async fn list_projects(
     State(state): State<Arc<RegistryState>>,
     Query(q): Query<PageQuery>,
 ) -> Json<Vec<Project>> {
+    count_repositories(&state).await;
     let name_like = q.query.as_deref();
     Json(state.projects.list(name_like, None))
 }
@@ -203,6 +205,7 @@ async fn get_project(
     State(state): State<Arc<RegistryState>>,
     Path(project_name): Path<String>,
 ) -> Response {
+    count_repositories(&state).await;
     match state.projects.get(&project_name) {
         Some(p) => (StatusCode::OK, Json(p)).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
@@ -234,6 +237,7 @@ async fn delete_project(
     State(state): State<Arc<RegistryState>>,
     Path(project_name): Path<String>,
 ) -> Response {
+    count_repositories(&state).await;
     match state.projects.delete(&project_name) {
         Ok(()) => StatusCode::OK.into_response(),
         Err(crate::harbor::project_store::ProjectError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
@@ -250,28 +254,54 @@ async fn delete_project(
 
 // ── Repositories ─────────────────────────────────────────────────────────────
 
+/// The names of the repositories of a project.
+async fn repositories_of(state: &RegistryState, project: &str) -> Vec<String> {
+    let prefix = format!("{project}/");
+    let mut all = state.storage.list_repos().await;
+    all.retain(|r| r.starts_with(&prefix) || r == project);
+    all
+}
+
+/// Tells the projects how many repositories they have.
+async fn count_repositories(state: &RegistryState) {
+    let mut counts = HashMap::new();
+    for repository in state.storage.list_repos().await {
+        let project = repository.split('/').next().unwrap_or_default();
+        *counts.entry(project.to_owned()).or_insert(0) += 1;
+    }
+    for project in state.projects.list(None, None) {
+        let count = counts.get(&project.name).copied().unwrap_or(0);
+        state.projects.set_repo_count(&project.name, count);
+    }
+}
+
 async fn list_repositories(
     State(state): State<Arc<RegistryState>>,
     Path(project_name): Path<String>,
     Query(_q): Query<PageQuery>,
 ) -> Json<Vec<Repository>> {
-    let all = state.storage.list_repos().await;
-    let prefix = format!("{}/", project_name);
-    let repos: Vec<Repository> = all
-        .into_iter()
-        .filter(|r| r.starts_with(&prefix) || r == &project_name)
-        .map(|name| Repository {
-            id: Uuid::new_v4(),
-            name: name,
-            project_id: Uuid::nil(),
+    let project = state.projects.get(&project_name);
+    let project_id = project.map_or(Uuid::nil(), |p| p.id);
+    let mut repositories = Vec::new();
+    for name in repositories_of(&state, &project_name).await {
+        let Some((count, first, last)) = state.storage.manifests_of(&name).await else {
+            continue;
+        };
+        let digest: [u8; 32] = Sha256::digest(name.as_bytes()).into();
+        let (id, _) = digest
+            .split_first_chunk()
+            .expect("32 bytes are more than 16");
+        repositories.push(Repository {
+            id: Uuid::from_bytes(*id),
+            name,
+            project_id,
             description: String::new(),
-            artifact_count: 0,
-            pull_count: 0,
-            creation_time: Utc::now(),
-            update_time: Utc::now(),
-        })
-        .collect();
-    Json(repos)
+            artifact_count: count as i64,
+            creation_time: first,
+            update_time: last,
+        });
+    }
+    Json(repositories)
 }
 
 async fn get_repository() -> Response {

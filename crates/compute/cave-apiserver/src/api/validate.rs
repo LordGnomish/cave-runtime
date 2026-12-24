@@ -9,9 +9,10 @@
 
 use super::json::{at, entries, items, text};
 use super::kinds::{Kind, RBAC};
+use super::names::MOST;
 use super::quantity::Quantity;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// One thing that is wrong, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,7 +22,8 @@ pub struct FieldError {
     pub message: String,
 }
 
-/// The errors about one object.
+/// The errors about one object. There are [`MOST`] of them at most: who has
+/// made the same mistake a thousand times sees it soon enough.
 #[derive(Debug, Default)]
 pub struct Errors(pub Vec<FieldError>);
 
@@ -47,7 +49,7 @@ impl Errors {
             reason,
             message,
         };
-        if !self.0.contains(&error) {
+        if self.0.len() < MOST && !self.0.contains(&error) {
             self.0.push(error);
         }
     }
@@ -426,7 +428,7 @@ pub fn validate(object: &Value, kind: &Kind) -> Errors {
 /// An object that is to go waits for what it has, and for nothing more.
 fn no_new_finalizers(errors: &mut Errors, old: &Value, new: &Value) {
     if at(old, &["metadata", "deletionTimestamp"]).is_some() {
-        let before = items(old, &["metadata", "finalizers"]);
+        let before: HashSet<&Value> = items(old, &["metadata", "finalizers"]).iter().collect();
         let added: Vec<String> = items(new, &["metadata", "finalizers"])
             .iter()
             .filter(|finalizer| !before.contains(finalizer))
@@ -454,7 +456,8 @@ pub fn validate_update(old: &Value, new: &Value, kind: &Kind) -> Errors {
         // They were good enough once.
         now.0.retain(|error| !error.field.starts_with("endpoints"));
     }
-    errors.0.extend(now.0);
+    let room = MOST - errors.0.len();
+    errors.0.extend(now.0.into_iter().take(room));
     let none = Value::Null;
     let spec = |object: &'_ Value| object.get("spec").cloned().unwrap_or(Value::Null);
     let (old_spec, new_spec) = (spec(old), spec(new));
@@ -2289,14 +2292,15 @@ fn pod_update(errors: &mut Errors, old: &Value, new: &Value) {
         super::json::set(&mut same, &[field], old.get(field).cloned());
     }
     // Scheduling gates can be taken away, and nodes be chosen while there are.
-    let gates = |spec: &Value| items(spec, &["schedulingGates"]).to_vec();
-    if gates(new).iter().all(|gate| gates(old).contains(gate)) {
+    let gates = |spec| items(spec, &["schedulingGates"]).iter();
+    let before: HashSet<&Value> = gates(old).collect();
+    if gates(new).all(|gate| before.contains(gate)) {
         super::json::set(
             &mut same,
             &["schedulingGates"],
             old.get("schedulingGates").cloned(),
         );
-        if !gates(old).is_empty() {
+        if !before.is_empty() {
             super::json::set(
                 &mut same,
                 &["nodeSelector"],
@@ -2314,17 +2318,16 @@ fn pod_update(errors: &mut Errors, old: &Value, new: &Value) {
              previously negative)",
         );
     }
-    let kept = |toleration: &Value| {
-        items(new, &["tolerations"]).iter().any(|other| {
-            let but_seconds = |value: &Value| {
-                let mut value = value.clone();
-                super::json::set(&mut value, &["tolerationSeconds"], None);
-                value
-            };
-            but_seconds(other) == but_seconds(toleration)
-        })
+    let but_seconds = |spec| -> HashSet<Value> {
+        let tolerations = items(spec, &["tolerations"]).iter().cloned();
+        tolerations
+            .map(|mut toleration| {
+                super::json::set(&mut toleration, &["tolerationSeconds"], None);
+                toleration
+            })
+            .collect()
     };
-    if !items(old, &["tolerations"]).iter().all(kept) {
+    if !but_seconds(old).is_subset(&but_seconds(new)) {
         errors.forbidden(
             "spec.tolerations",
             "existing toleration can not be modified except its tolerationSeconds",

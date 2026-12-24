@@ -49,9 +49,9 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "what is printed instead of the token",
     ),
     (
-        "cave-runtime/src/portal/auth.rs",
+        "cave-runtime/src/portal/developers.rs",
         r#"`password` is "admin""#,
-        "the two users of a login that is there only with CAVE_DEV_MODE=true",
+        "the two users of a mode that no release is built with",
     ),
     (
         "cave-auth/src/uma/claim_token.rs",
