@@ -98,6 +98,11 @@ struct Used {
     until: i64,
 }
 
+/// The address of the realm, as the clients know it. What is in front of the
+/// endpoints puts it into the extensions of a request, if it is known.
+#[derive(Debug, Clone)]
+pub struct Issuer(pub String);
+
 #[derive(Clone, Default)]
 pub struct AuthorizationCodeStore {
     inner: Arc<RwLock<Codes>>,

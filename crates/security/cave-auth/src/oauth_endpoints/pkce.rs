@@ -88,7 +88,8 @@ mod tests {
     #[test]
     fn pkce_method_parses_s256() {
         assert_eq!(PkceMethod::parse("S256").unwrap(), PkceMethod::S256);
-        assert_eq!(PkceMethod::parse("s256").unwrap(), PkceMethod::S256);
+        // RFC 7636, section 4.3; Keycloak 26.8.4 compares the same way.
+        assert!(PkceMethod::parse("s256").is_err());
     }
 
     // upstream: keycloak/keycloak PkceUtilsTest.java:parseMethodPlain

@@ -16,7 +16,8 @@ use cave_auth::keycloak::user::{CreateUserRequest, UpdateUserRequest, UserStore}
 use cave_auth::oauth_endpoints::pkce::{PkceMethod, compute_challenge};
 use cave_auth::oauth_endpoints::{
     AuthorizationCode, AuthorizationCodeStore, CibaRequest, CibaStatus, CodeRedemption,
-    DeviceAuthorization, DeviceStatus, OAuthEndpointsState, ParRecord, oauth_endpoints_router,
+    DeviceAuthorization, DeviceStatus, Issuer, OAuthEndpointsState, ParRecord,
+    oauth_endpoints_router,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -275,6 +276,16 @@ async fn an_error_in_the_parameters_goes_back_to_the_client() {
         ("response_type", Some("other"), "unsupported_response_type"),
         ("prompt", Some("other"), "invalid_request"),
         ("code_challenge_method", Some("other"), "invalid_request"),
+        // The names of the methods are as they are written.
+        ("code_challenge_method", Some("s256"), "invalid_request"),
+        // The answer is in the query; in no other place yet.
+        ("response_mode", Some("form_post"), "invalid_request"),
+        ("response_mode", Some("other"), "invalid_request"),
+        (
+            "response_type",
+            Some("none code"),
+            "unsupported_response_type",
+        ),
     ] {
         let request = with(&LOGIN, name, value);
         for (status, location, _) in [
@@ -288,6 +299,45 @@ async fn an_error_in_the_parameters_goes_back_to_the_client() {
         }
     }
     assert_eq!(setup.state.codes.len().await, 0);
+}
+
+/// RFC 9207: the answer says from which realm it is, if the server knows where
+/// it is. No cache keeps an answer with a code.
+#[tokio::test]
+async fn an_answer_to_the_client_says_from_whom_it_is() {
+    let setup = Setup::new().await;
+    let app = setup
+        .app()
+        .layer(axum::Extension(Issuer("https://id.example.com".into())));
+    let wrong = with(&LOGIN, "prompt", Some("none"));
+    for (form, part) in [(&LOGIN[..], "?code="), (&wrong[..], "?error=")] {
+        let request = post("/auth", form).body(encode(form)).expect("a request");
+        let answer = app.clone().oneshot(request).await.expect("an answer");
+        let text = |name| answer.headers()[name].to_str().expect("text");
+        let location = text(header::LOCATION);
+        assert!(location.contains(part), "{location}");
+        let end = "&state=xyz&iss=https%3A%2F%2Fid.example.com";
+        assert!(location.ends_with(end), "{location}");
+        assert_eq!(text(header::CACHE_CONTROL), "no-store");
+    }
+}
+
+/// Two of a name, and a client could read the wrong one. Nor has it a fragment
+/// (RFC 6749, section 3.1.2).
+#[tokio::test]
+async fn an_address_has_no_parameter_that_the_answer_has() {
+    let setup = Setup::new().await;
+    for query in ["code=1", "tab=1&STATE=1", "is%73=1", "error=1", "tab=1#a"] {
+        let address = format!("{CALLBACK}?{query}");
+        setup
+            .update_client("public", json!({"redirect_uris": [address, CALLBACK]}))
+            .await;
+        let form = with(&LOGIN, "redirect_uri", Some(&address));
+        let (status, _, _) = setup.post("/auth", &form).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+    }
+    let (status, _, _) = setup.post("/auth", &LOGIN).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
 }
 
 #[tokio::test]

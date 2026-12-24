@@ -264,7 +264,7 @@ mod tests {
         let mut r = min_req();
         r.response_type = "none code".into();
         let err = validate(r).unwrap_err();
-        assert_eq!(err.error, "invalid_request");
+        assert_eq!(err.error, "unsupported_response_type");
     }
 
     // upstream: keycloak/keycloak AuthorizationEndpointTest.java:emptyClientIdRejected
