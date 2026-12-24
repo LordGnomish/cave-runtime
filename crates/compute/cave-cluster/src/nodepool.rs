@@ -80,7 +80,7 @@ impl NodePool {
             labels: HashMap::new(),
             taints: vec![],
             kubernetes_version: None,
-            status: NodePoolStatus::Running,
+            status: NodePoolStatus::Provisioning,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         })
@@ -121,7 +121,6 @@ impl NodePool {
         }
         self.status = NodePoolStatus::Scaling;
         self.node_count = node_count;
-        self.status = NodePoolStatus::Running;
         self.updated_at = Utc::now();
         Ok(())
     }
@@ -327,6 +326,8 @@ mod tests {
         s.create("cluster-1", pool_req("system")).unwrap();
         let scaled = s.scale("cluster-1", "system", 5).unwrap();
         assert_eq!(scaled.node_count, 5);
+        // Nobody has made the nodes yet.
+        assert_eq!(scaled.status, NodePoolStatus::Scaling);
     }
 
     #[test]
