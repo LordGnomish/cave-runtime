@@ -99,11 +99,13 @@ impl AuthorizationCodeStore {
         self.inner.write().await.insert(code.code.clone(), code);
     }
 
-    /// Notes which session a code has begun, for [`Self::begun_by`].
-    pub async fn has_begun(&self, code: &str, session: Uuid, now_unix: i64) {
+    /// Notes which session a code has begun, for [`Self::begun_by`]. `false` if
+    /// the code has come again since [`Self::redeem`].
+    pub async fn has_begun(&self, code: &str, session: Uuid, now_unix: i64) -> bool {
         let mut begun = self.begun.write().await;
         begun.retain(|_, (_, until)| *until > now_unix);
         begun.insert(code.into(), (session, now_unix + USED_CODES));
+        true
     }
 
     /// The session that a code has begun which comes once more. Somebody else

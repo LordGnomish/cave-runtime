@@ -589,6 +589,47 @@ async fn a_code_is_redeemed_by_whom_it_was_issued_to() {
     assert!(redeem(code(None), REDEMPTION, 0).await.is_err());
 }
 
+/// Nobody has come back with it: it goes with the next one that is issued.
+#[tokio::test]
+async fn a_code_that_nobody_redeems_is_not_kept() {
+    let store = AuthorizationCodeStore::new();
+    let named = |name: &str, exp_unix: i64| AuthorizationCode {
+        code: name.into(),
+        exp_unix,
+        ..code(None)
+    };
+    store.put(named("old", now() - 1)).await;
+    store.put(named("good", now() + 60)).await;
+    assert_eq!(store.len().await, 1);
+    store.put(named("next", now() + 60)).await;
+    assert_eq!(store.len().await, 2);
+    assert!(store.take("good").await.is_some());
+}
+
+/// RFC 6749, section 4.1.2: what a code has begun ends when it comes again.
+#[tokio::test]
+async fn a_code_that_comes_again_is_noticed_at_any_time() {
+    let store = AuthorizationCodeStore::new();
+    let redemption = CodeRedemption {
+        code_verifier: None,
+        ..REDEMPTION
+    };
+    let session = uuid::Uuid::new_v4();
+    // After the session has begun.
+    store.put(code(None)).await;
+    assert!(store.redeem(&redemption, 0).await.is_ok());
+    assert!(store.has_begun("code-1", session, 0).await);
+    assert_eq!(store.begun_by("code-1").await, Some(session));
+    // Before that: the session is not to go on.
+    store.put(code(None)).await;
+    assert!(store.redeem(&redemption, 0).await.is_ok());
+    assert!(store.redeem(&redemption, 0).await.is_err());
+    assert_eq!(store.begun_by("code-1").await, None);
+    assert!(!store.has_begun("code-1", session, 0).await);
+    // Nobody has issued this one.
+    assert_eq!(store.begun_by("code-2").await, None);
+}
+
 // ── Device authorization ─────────────────────────────────────────────────────
 
 async fn device(setup: &Setup, client_id: &str, status: DeviceStatus, exp_unix: i64) {
