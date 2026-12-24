@@ -14,6 +14,7 @@
 pub mod cluster;
 pub mod disk;
 pub mod http;
+pub mod node;
 mod process;
 pub mod raft;
 

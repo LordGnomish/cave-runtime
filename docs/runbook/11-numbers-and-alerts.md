@@ -305,6 +305,40 @@ folder belong to another cluster.
 The authority itself cannot be made anew this way. All certificates of the
 cluster are signed by it, so that needs a new cluster.
 
+### CavePartNotReady
+
+With `--run-pods` the server is a node, and each part of that runs on its own:
+the network of the pods, its policies, the way to other nodes, services, names,
+the kubelet, the controllers and the scheduler. One of them has not been ready
+for ten minutes.
+
+1. `/health` names the parts and how each is. It is asked like `/metrics`
+   [above](#reading-the-numbers), with a token. The log has the reason, as
+   `it is not ready:` or `starts again in`, with the name of the part.
+2. The parts wait for `network`: if it is not ready, mend that first.
+3. A program or a part of the kernel that is missing is in
+   [runbook 06](06-one-computer.md) with the package it is from.
+
+### CavePartRestarts
+
+A part has ended and started again more than four times within an hour. In
+between it does its work, so nobody may have noticed.
+
+1. The log has `starts again in` with the name of the part and the reason.
+2. If the reason is `it panicked`, that is a mistake in the program: please
+   report it with these lines.
+
+### CavePodNetworkTrouble
+
+The network of the pods works, but something is not as it should be, for a
+quarter of an hour.
+
+1. The log has a line `the network of the pods:` for each thing that is wrong,
+   with what it means. It says it once, when it begins.
+2. Often another program has changed the rules of the firewall or the bridge. The
+   server mends its own every half a minute; what belongs to others it only
+   names.
+
 ### CaveNobodySignsIn
 
 The server has not had its people for five minutes. Whoever is signed in is out

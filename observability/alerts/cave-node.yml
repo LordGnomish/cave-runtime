@@ -1,0 +1,35 @@
+# Written by observability/generate.py. What to do is in
+# docs/runbook/11-numbers-and-alerts.md.
+groups:
+  - name: cave-node
+    rules:
+      - alert: CavePartNotReady
+        expr: |-
+          cave_part_ready{job="cave-runtime"} == 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.part }} of {{ $labels.instance }} is not ready"
+          description: "Pods, services or names there are not as the cluster says."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavepartnotready
+      - alert: CavePartRestarts
+        expr: |-
+          increase(cave_part_starts_total{job="cave-runtime"}[1h]) > 4
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.part }} of {{ $labels.instance }} ends again and again"
+          description: "It has started {{ $value | humanize }} times within an hour."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavepartrestarts
+      - alert: CavePodNetworkTrouble
+        expr: |-
+          cave_pod_network_warnings{job="cave-runtime"} > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The pod network of {{ $labels.instance }} has trouble"
+          description: "Things that are wrong: {{ $value }}. The log says which."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavepodnetworktrouble

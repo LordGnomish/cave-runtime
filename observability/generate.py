@@ -374,6 +374,23 @@ PARTS = {
                 "In memory. A compaction makes it smaller.",
             ),
             panel(
+                "Leases of etcd",
+                "ops",
+                [
+                    (
+                        f'rate(etcd_debugging_{name}_total{{job="$job"}}[$__rate_interval])',
+                        "{{instance}} " + what,
+                    )
+                    for name, what in [
+                        ("lease_granted", "granted"),
+                        ("lease_renewed", "renewed"),
+                        ("lease_revoked", "revoked"),
+                        ("server_lease_expired", "expired"),
+                    ]
+                ],
+                "An expired lease is revoked, too. Its keys are gone with it.",
+            ),
+            panel(
                 "Watches of etcd",
                 "short",
                 [('etcd_debugging_mvcc_watcher_total{job="$job"}', "{{instance}}")],
@@ -507,6 +524,56 @@ PARTS = {
                 "warning",
                 "The certificate {{ $labels.certificate }} of {{ $labels.instance }} ends soon",
                 "It ends in {{ $value | humanizeDuration }}.",
+            ),
+        ],
+    },
+    "cave-node": {
+        "title": "Cave / the pods of one computer",
+        "about": "What runs in the server with --run-pods; without it there is nothing here",
+        "panels": [
+            panel(
+                "Parts that are ready",
+                "short",
+                [('cave_part_ready{job="$job"}', "{{instance}} {{part}}")],
+                "1 is yes. The log says why one is not.",
+            ),
+            panel(
+                "Starts of the parts",
+                "short",
+                [('increase(cave_part_starts_total{job="$job"}[1h])', "{{instance}} {{part}}")],
+                "Within an hour. A part that ends starts again by itself.",
+            ),
+            panel(
+                "Warnings of the pod network",
+                "short",
+                [('cave_pod_network_warnings{job="$job"}', "{{instance}}")],
+                "Looked at every half a minute. The log says each one once.",
+            ),
+        ],
+        "alerts": [
+            alert(
+                "CavePartNotReady",
+                f'cave_part_ready{{job="{JOB}"}} == 0',
+                "10m",
+                "critical",
+                "{{ $labels.part }} of {{ $labels.instance }} is not ready",
+                "Pods, services or names there are not as the cluster says.",
+            ),
+            alert(
+                "CavePartRestarts",
+                f'increase(cave_part_starts_total{{job="{JOB}"}}[1h]) > 4',
+                "0m",
+                "warning",
+                "{{ $labels.part }} of {{ $labels.instance }} ends again and again",
+                "It has started {{ $value | humanize }} times within an hour.",
+            ),
+            alert(
+                "CavePodNetworkTrouble",
+                f'cave_pod_network_warnings{{job="{JOB}"}} > 0',
+                "15m",
+                "warning",
+                "The pod network of {{ $labels.instance }} has trouble",
+                "Things that are wrong: {{ $value }}. The log says which.",
             ),
         ],
     },

@@ -4,6 +4,7 @@
 //! `cave_net::pod_network`. It can come later than the kubelet: until then
 //! pods wait, and the node says why.
 
+use crate::metrics::node::Node as Numbers;
 use crate::parts::Run;
 use async_trait::async_trait;
 use cave_cri::pod_sandbox::PodSandboxes;
@@ -39,6 +40,7 @@ pub struct PodsNetwork {
     opened_with: OnceLock<Vec<IpNet>>,
     /// Why there is none.
     why: Mutex<String>,
+    numbers: Numbers,
 }
 
 /// Where container programs look for the network they are to use.
@@ -77,6 +79,7 @@ impl PodsNetwork {
         range: IpNet,
         sandboxes: PodSandboxes,
         shown: Arc<NetState>,
+        numbers: Numbers,
     ) -> Self {
         Self {
             folder,
@@ -88,6 +91,7 @@ impl PodsNetwork {
             is_open: watch::Sender::new(false),
             opened_with: OnceLock::new(),
             why: Mutex::new("the network for pods is not open yet".into()),
+            numbers,
         }
     }
 
@@ -109,7 +113,10 @@ impl PodsNetwork {
             };
             tokio::select! {
                 () = tokio::time::sleep(pause) => {}
-                () = run.stop.cancelled() => return Ok(()),
+                () = run.stop.cancelled() => {
+                    self.numbers.network_has(None);
+                    return Ok(());
+                }
             }
             if !is_noted {
                 is_noted = self.note_range(&nodes).await.is_ok();
@@ -118,6 +125,7 @@ impl PodsNetwork {
             match self.look_after(&mut said).await {
                 Ok(()) => run.ready(),
                 Err(why) => {
+                    self.numbers.network_has(None);
                     tracing::warn!("the network of the pods: {why}");
                     run.not_ready(why);
                 }
@@ -206,6 +214,7 @@ impl PodsNetwork {
         for new in warnings.difference(said) {
             tracing::warn!("the network of the pods: {new}");
         }
+        self.numbers.network_has(Some(warnings.len()));
         *said = warnings;
         Ok(())
     }

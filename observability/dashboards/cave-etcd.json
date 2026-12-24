@@ -698,8 +698,8 @@
     },
     {
       "id": 16,
-      "title": "Watches of etcd",
-      "description": "",
+      "title": "Leases of etcd",
+      "description": "An expired lease is revoked, too. Its keys are gone with it.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -708,6 +708,72 @@
       "gridPos": {
         "x": 12,
         "y": 56,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "rate(etcd_debugging_lease_granted_total{job=\"$job\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} granted",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "rate(etcd_debugging_lease_renewed_total{job=\"$job\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} renewed",
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "rate(etcd_debugging_lease_revoked_total{job=\"$job\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} revoked",
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "rate(etcd_debugging_server_lease_expired_total{job=\"$job\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} expired",
+          "refId": "D"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 17,
+      "title": "Watches of etcd",
+      "description": "",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 64,
         "w": 12,
         "h": 8
       },
@@ -736,7 +802,7 @@
       }
     },
     {
-      "id": 17,
+      "id": 18,
       "title": "Revisions that a watch lags behind",
       "description": "Of the slowest client. It is 0 when all have everything.",
       "type": "timeseries",
@@ -745,7 +811,7 @@
         "uid": "${DS_PROMETHEUS}"
       },
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 64,
         "w": 12,
         "h": 8
@@ -775,7 +841,7 @@
       }
     },
     {
-      "id": 18,
+      "id": 19,
       "title": "Time until a certificate ends",
       "description": "",
       "type": "timeseries",
@@ -784,8 +850,8 @@
         "uid": "${DS_PROMETHEUS}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 64,
+        "x": 0,
+        "y": 72,
         "w": 12,
         "h": 8
       },

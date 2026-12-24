@@ -261,6 +261,7 @@ struct Local {
     kubelet: Arc<cave_kubelet::agent::KubeletState>,
     cri: Arc<cave_cri::routes::CriState>,
     board: parts::Board,
+    numbers: metrics::node::Node,
 }
 
 impl Default for Local {
@@ -271,6 +272,7 @@ impl Default for Local {
             kubelet: cave_kubelet::new_state(),
             cri: cave_cri::new_state(),
             board: Default::default(),
+            numbers: Default::default(),
         }
     }
 }
@@ -703,6 +705,9 @@ async fn modules(
     let mut of_people = Registry::default();
     front_door.sign_in().register(&mut of_people);
     metrics.page.add(Arc::new(of_people));
+    let mut of_node = Registry::default();
+    local.numbers.register(&mut of_node, local.board.clone());
+    metrics.page.add(Arc::new(of_node));
     let app = front_door::before(app, front_door, &metrics.http)
         // Middleware
         .layer(axum::middleware::from_fn(api_no_cache_layer))

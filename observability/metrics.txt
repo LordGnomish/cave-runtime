@@ -7,9 +7,12 @@ cave_http_request_duration_seconds | histogram | route | 0.005,0.01,0.025,0.05,0
 cave_http_requests_in_flight | gauge |  |  | Requests to the front door whose answer has not begun.
 cave_http_requests_total | counter | code,method,route |  | Requests to the front door, by method, pattern of the route and status; 499 is a client that has gone before the answer.
 cave_log_lines_folded_total | counter |  |  | Requests without a session that the log counts in one line with others like them.
+cave_part_ready | gauge | part |  | Whether a part of this node is ready.
+cave_part_starts_total | counter | part |  | How often a part of this node has started; it does again when it has ended.
 cave_password_checks_total | counter | result |  | Names and passwords that were sent, by what has come of them; nobody has looked at those with too_many and failed.
 cave_people | gauge |  |  | People who are kept, disabled ones too.
 cave_people_readable | gauge |  |  | Whether the server has its people and can read them: with 0 nobody signs in.
+cave_pod_network_warnings | gauge |  |  | What is wrong with the network of the pods of this node; the log says it.
 cave_raft_commit_duration_seconds | histogram |  | 0.001,0.002,0.004,0.008,0.016,0.032,0.064,0.128,0.256,0.512,1.024,2.048,4.096,8.192,+Inf | Time from a proposal at this node until it is applied here.
 cave_raft_driver_up | gauge |  |  | Whether this node sends messages of Raft and asks for votes; 0 when that has ended.
 cave_raft_log_entries | gauge |  |  | Entries in the log of Raft, which has all since the cluster was made.
@@ -20,6 +23,9 @@ cave_sessions | gauge | kind |  | Sessions that go on, at the portal and at the 
 cave_store_file_modified_timestamp_seconds | gauge | file |  | When a file in the data folder was written last, since unix epoch in seconds.
 cave_store_file_size_bytes | gauge | file |  | Size of a file in the data folder.
 cave_store_write_failures_total | counter | store |  | How often something that has changed could not be written to the log of its store.
+etcd_debugging_lease_granted_total | counter |  |  | The total number of granted leases.
+etcd_debugging_lease_renewed_total | counter |  |  | The number of renewed leases seen by the leader.
+etcd_debugging_lease_revoked_total | counter |  |  | The total number of revoked leases.
 etcd_debugging_mvcc_compact_revision | gauge |  |  | The revision of the last compaction in store.
 etcd_debugging_mvcc_current_revision | gauge |  |  | The current revision of store.
 etcd_debugging_mvcc_events_total | counter |  |  | Total number of events sent by this member.
@@ -27,6 +33,7 @@ etcd_debugging_mvcc_keys_total | gauge |  |  | Total number of keys.
 etcd_debugging_mvcc_total_put_size_in_bytes | gauge |  |  | The total size of put kv pairs seen by this member.
 etcd_debugging_mvcc_watch_stream_total | gauge |  |  | Total number of watch streams.
 etcd_debugging_mvcc_watcher_total | gauge |  |  | Total number of watchers.
+etcd_debugging_server_lease_expired_total | counter |  |  | The total number of expired leases.
 etcd_disk_wal_fsync_duration_seconds | histogram |  | 0.001,0.002,0.004,0.008,0.016,0.032,0.064,0.128,0.256,0.512,1.024,2.048,4.096,8.192,+Inf | The latency distributions of fsync called by WAL.
 etcd_disk_wal_write_bytes_total | gauge |  |  | Total number of bytes written in WAL.
 etcd_disk_wal_write_duration_seconds | histogram |  | 0.001,0.002,0.004,0.008,0.016,0.032,0.064,0.128,0.256,0.512,1.024,2.048,4.096,8.192,+Inf | The latency distributions of write called by WAL.

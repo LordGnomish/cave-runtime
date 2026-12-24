@@ -115,6 +115,7 @@ pub fn begin(
         range,
         PodSandboxes::new(options.clone()),
         local.net.clone(),
+        local.numbers.clone(),
     ));
     let mut parts = Parts::new(local.board.clone());
 

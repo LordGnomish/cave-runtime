@@ -51,6 +51,10 @@ the runtime hits `v1.0`.
   second one says with `again` how many more there were. What somebody with a
   session or a token does has a line each time, as before.
   `cave_log_lines_folded_total` counts what has no line of its own.
+- `/metrics` has the parts of a node with `--run-pods`: which are ready, how often
+  each has started, and how many warnings the network of the pods has. Three
+  alerts look at them. It also has the leases of etcd that were granted, renewed,
+  revoked and expired.
 - **The pages of the administrator show no examples any more.** What stood in
   most tables below `/admin` was the same on every server and came from the
   source. They are empty until they are connected to the modules, and say so.

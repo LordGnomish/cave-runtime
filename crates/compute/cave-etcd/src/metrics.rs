@@ -2,8 +2,9 @@
 // Copyright 2026 Cave Runtime contributors
 //! What the store and its gRPC services measure, with the names, the types and
 //! the labels of etcd 3.7.5 (`server/storage/mvcc/metrics.go`,
-//! `metrics_txn.go` and `server/etcdserver/metrics.go`) and of the library it
-//! has for gRPC (`server_metrics.go` in go-grpc-middleware, all Apache-2.0).
+//! `metrics_txn.go`, `server/lease/metrics.go` and
+//! `server/etcdserver/metrics.go`) and of the library it has for gRPC
+//! (`server_metrics.go` in go-grpc-middleware, all Apache-2.0).
 //! `cave_etcd_watch_lag_revisions` has no like there.
 //!
 //! No key, no user and no address of a client is in a label.
@@ -38,6 +39,11 @@ pub(crate) struct Numbers {
     /// The keys and the values of all puts.
     put_bytes: Gauge,
     events: Counter,
+    pub granted: Counter,
+    pub renewed: Counter,
+    /// Those whose time is over are among them.
+    pub revoked: Counter,
+    pub expired: Counter,
     streams: Gauge,
     watchers: Gauge,
     /// For each stream of watches that has not sent everything yet, the first
@@ -149,6 +155,26 @@ pub fn register(store: &Arc<KvStore>, registry: &mut Registry) {
         "etcd_debugging_mvcc_events",
         "Total number of events sent by this member",
         numbers.events.clone(),
+    );
+    registry.register(
+        "etcd_debugging_lease_granted",
+        "The total number of granted leases",
+        numbers.granted.clone(),
+    );
+    registry.register(
+        "etcd_debugging_lease_renewed",
+        "The number of renewed leases seen by the leader",
+        numbers.renewed.clone(),
+    );
+    registry.register(
+        "etcd_debugging_lease_revoked",
+        "The total number of revoked leases",
+        numbers.revoked.clone(),
+    );
+    registry.register(
+        "etcd_debugging_server_lease_expired",
+        "The total number of expired leases",
+        numbers.expired.clone(),
     );
     registry.register(
         "etcd_debugging_mvcc_watch_stream_total",
