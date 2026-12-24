@@ -262,6 +262,15 @@ async fn repositories_of(state: &RegistryState, project: &str) -> Vec<String> {
     all
 }
 
+/// 404 unless somebody has made the project, or pushed to it.
+async fn is_there(state: &RegistryState, project: &str) -> Result<(), StatusCode> {
+    let made = state.projects.get(project).is_some();
+    match made || !repositories_of(state, project).await.is_empty() {
+        true => Ok(()),
+        false => Err(StatusCode::NOT_FOUND),
+    }
+}
+
 /// Tells the projects how many repositories they have.
 async fn count_repositories(state: &RegistryState) {
     let mut counts = HashMap::new();
@@ -279,7 +288,8 @@ async fn list_repositories(
     State(state): State<Arc<RegistryState>>,
     Path(project_name): Path<String>,
     Query(_q): Query<PageQuery>,
-) -> Json<Vec<Repository>> {
+) -> Result<Json<Vec<Repository>>, StatusCode> {
+    is_there(&state, &project_name).await?;
     let project = state.projects.get(&project_name);
     let project_id = project.map_or(Uuid::nil(), |p| p.id);
     let mut repositories = Vec::new();
@@ -301,7 +311,7 @@ async fn list_repositories(
             update_time: last,
         });
     }
-    Json(repositories)
+    Ok(Json(repositories))
 }
 
 async fn get_repository() -> Response {
@@ -315,10 +325,11 @@ async fn delete_repository() -> Response {
 // ── Robot Accounts ────────────────────────────────────────────────────────────
 
 async fn list_robots(
-    State(_state): State<Arc<RegistryState>>,
-    Path(_project_name): Path<String>,
-) -> Json<Vec<RobotAccount>> {
-    Json(vec![])
+    State(state): State<Arc<RegistryState>>,
+    Path(project): Path<String>,
+) -> Result<Json<Vec<RobotAccount>>, StatusCode> {
+    is_there(&state, &project).await?;
+    Ok(Json(vec![]))
 }
 
 async fn create_robot() -> Response {
@@ -428,10 +439,11 @@ async fn execute_retention() -> Response {
 // ── Immutable Tag Rules ───────────────────────────────────────────────────────
 
 async fn list_immutable_rules(
-    State(_state): State<Arc<RegistryState>>,
-    Path(_project_name): Path<String>,
-) -> Json<Vec<ImmutableTagRule>> {
-    Json(vec![])
+    State(state): State<Arc<RegistryState>>,
+    Path(project): Path<String>,
+) -> Result<Json<Vec<ImmutableTagRule>>, StatusCode> {
+    is_there(&state, &project).await?;
+    Ok(Json(vec![]))
 }
 
 async fn create_immutable_rule() -> Response {
@@ -449,10 +461,11 @@ async fn delete_immutable_rule() -> Response {
 // ── Webhooks ──────────────────────────────────────────────────────────────────
 
 async fn list_webhooks(
-    State(_state): State<Arc<RegistryState>>,
-    Path(_project_name): Path<String>,
-) -> Json<Vec<WebhookPolicy>> {
-    Json(vec![])
+    State(state): State<Arc<RegistryState>>,
+    Path(project): Path<String>,
+) -> Result<Json<Vec<WebhookPolicy>>, StatusCode> {
+    is_there(&state, &project).await?;
+    Ok(Json(vec![]))
 }
 
 async fn create_webhook() -> Response {
@@ -475,10 +488,11 @@ async fn delete_webhook() -> Response {
 }
 
 async fn list_webhook_logs(
-    State(_state): State<Arc<RegistryState>>,
-    Path(_project_name): Path<String>,
-) -> Json<Vec<WebhookLog>> {
-    Json(vec![])
+    State(state): State<Arc<RegistryState>>,
+    Path(project): Path<String>,
+) -> Result<Json<Vec<WebhookLog>>, StatusCode> {
+    is_there(&state, &project).await?;
+    Ok(Json(vec![]))
 }
 
 // ── Quotas ────────────────────────────────────────────────────────────────────
@@ -551,10 +565,11 @@ async fn create_preheat_provider() -> Response {
 }
 
 async fn list_preheat_policies(
-    State(_state): State<Arc<RegistryState>>,
-    Path(_project_name): Path<String>,
-) -> Json<Vec<PreheatPolicy>> {
-    Json(vec![])
+    State(state): State<Arc<RegistryState>>,
+    Path(project): Path<String>,
+) -> Result<Json<Vec<PreheatPolicy>>, StatusCode> {
+    is_there(&state, &project).await?;
+    Ok(Json(vec![]))
 }
 
 async fn create_preheat_policy() -> Response {

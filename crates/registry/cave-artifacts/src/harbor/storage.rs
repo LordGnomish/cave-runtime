@@ -47,6 +47,9 @@ pub const LARGEST_LAYER: u64 = 10 << 30;
 /// What one writer can have under way, in bytes: 50 GiB, five of the longest
 /// layers. `docker push` sends five at once.
 pub const LARGEST_UNDER_WAY: u64 = 5 * LARGEST_LAYER;
+/// What all layers of one project can have, in bytes: 100 GiB. One that two
+/// repositories of it have counts once.
+pub const LARGEST_PROJECT: u64 = 10 * LARGEST_LAYER;
 /// How many uploads one writer can have under way.
 const MOST_UPLOADS: usize = 1000;
 /// How long the next piece of a body can take.
@@ -60,6 +63,20 @@ pub const LONGEST_IDLE: Duration = Duration::from_secs(60 * 60);
 enum Blob {
     Memory(Bytes),
     File(Arc<LayerFile>),
+}
+
+impl Blob {
+    fn length(&self) -> u64 {
+        match self {
+            Self::Memory(data) => data.len() as u64,
+            Self::File(layer) => layer.length,
+        }
+    }
+}
+
+/// The project that a repository is in.
+fn project_of(repo: &str) -> &str {
+    repo.split('/').next().unwrap_or(repo)
 }
 
 /// A file that is deleted with the last reference to it.
@@ -159,6 +176,7 @@ impl Drop for Share {
 struct Limits {
     layer: u64,
     under_way: u64,
+    project: u64,
 }
 
 /// An upload; `None` if it has ended.
@@ -174,6 +192,8 @@ pub enum UploadError {
     TooLong(u64),
     #[error("the uploads that you have under way are {MOST_UPLOADS}, or have {0} bytes")]
     TooMuch(u64),
+    #[error("the layers of the project would have more than {0} bytes")]
+    ProjectFull(u64),
     #[error("the body broke off")]
     BrokenOff,
     #[error("digest mismatch")]
@@ -282,6 +302,7 @@ impl RegistryStorage {
             limits: Limits {
                 layer: longest,
                 under_way: LARGEST_UNDER_WAY,
+                project: LARGEST_PROJECT,
             },
             under_way: AllUnderWay::default(),
             blobs: RwLock::new(HashMap::new()),
@@ -295,6 +316,12 @@ impl RegistryStorage {
     /// With another limit for what one writer has under way, in bytes.
     pub fn with_under_way(mut self, largest: u64) -> Self {
         self.limits.under_way = largest;
+        self
+    }
+
+    /// With another limit for all layers of one project, in bytes.
+    pub fn with_project(mut self, largest: u64) -> Self {
+        self.limits.project = largest;
         self
     }
 }
@@ -313,6 +340,25 @@ impl RegistryStorage {
             .insert(digest.clone(), Blob::Memory(data));
         self.aliases.write().await.insert(alias, digest);
     }
+}
+
+/// Whether the project of `repo` can have a blob of `length` bytes as well.
+fn has_room(
+    blobs: &HashMap<String, Blob>,
+    refs: &HashMap<String, HashSet<String>>,
+    digest: &str,
+    length: u64,
+    repo: &str,
+    room: u64,
+) -> bool {
+    let project = project_of(repo);
+    let own = |repos: &HashSet<String>| repos.iter().any(|r| project_of(r) == project);
+    if refs.get(digest).is_some_and(own) {
+        return true;
+    }
+    let of_project = refs.iter().filter(|(_, repos)| own(repos));
+    let lengths = of_project.filter_map(|(digest, _)| Some(blobs.get(digest)?.length()));
+    lengths.sum::<u64>() + length <= room
 }
 
 // ── Digest helpers ────────────────────────────────────────────────────────────
@@ -419,26 +465,36 @@ impl RegistryStorage {
     }
 
     pub async fn store_blob(&self, digest: String, data: Bytes, repo: &str) {
-        self.keep(digest, Blob::Memory(data), repo).await;
+        self.keep(digest, Blob::Memory(data), repo, None).await;
     }
 
-    async fn keep(&self, digest: String, blob: Blob, repo: &str) {
+    /// Says whether it is kept: the project has `room` for so many bytes in all.
+    async fn keep(&self, digest: String, blob: Blob, repo: &str, room: Option<u64>) -> bool {
         // Whoever takes both takes the blobs first. A new file takes the place
         // of an earlier one, which can be gone.
         let mut blobs = self.blobs.write().await;
         let mut refs = self.blob_refs.write().await;
+        if room.is_some_and(|room| !has_room(&blobs, &refs, &digest, blob.length(), repo, room)) {
+            return false;
+        }
         blobs.insert(digest.clone(), blob);
         refs.entry(digest.clone())
             .or_default()
             .insert(repo.to_string());
         debug!(digest = %digest, repo = %repo, "blob stored");
+        true
     }
 
-    /// Cross-repo mount: link an existing blob into another repo.
+    /// Cross-repo mount: link an existing blob into another repo, if the project
+    /// of that one has room for it.
     pub async fn mount_blob(&self, digest: &str, from_repo: &str, to_repo: &str) -> bool {
-        let has = self.has_blob(digest).await;
-        if has {
+        let length = self.blob_length(digest).await;
+        if let Some(length) = length {
+            let blobs = self.blobs.read().await;
             let mut refs = self.blob_refs.write().await;
+            if !has_room(&blobs, &refs, digest, length, to_repo, self.limits.project) {
+                return false;
+            }
             let entry = refs.entry(digest.to_string()).or_default();
             if entry.contains(from_repo) {
                 entry.insert(to_repo.to_string());
@@ -576,8 +632,14 @@ impl RegistryStorage {
             })),
             None => Blob::Memory(Bytes::new()),
         };
-        self.keep(digest.clone(), blob, &upload.repository).await;
-        Ok(digest)
+        let room = self.limits.project;
+        match self
+            .keep(digest.clone(), blob, &upload.repository, Some(room))
+            .await
+        {
+            true => Ok(digest),
+            false => Err(UploadError::ProjectFull(room)),
+        }
     }
 
     /// `append_upload` with a part that is in memory. `None` if it is not taken.
