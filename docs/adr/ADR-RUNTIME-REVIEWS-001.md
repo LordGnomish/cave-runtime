@@ -17,8 +17,8 @@
 [MAINTAINERS.md](../../MAINTAINERS.md#decision-making) wants the approval of a
 maintainer for minor changes, a record and time for comments for major ones, and
 a window of 14 days for breaking ones. There is one maintainer, the owner. On 10
-November 2026 he authorised the autopilot to merge; it says what it has done in
-[issue 8][log].
+November 2026 the owner authorised the autopilot to merge; it says what it has
+done in [issue 8][log].
 
 From then to the morning of 24 December it has merged 64 pull requests of its
 own and 21 of Dependabot. Of the 64, 61 were open for less than a day and 29 for
@@ -68,7 +68,7 @@ come from the owner's account, and GitHub lets nobody approve their own.
    SECURITY.md does not wait.
 8. **This waits for the owner, whatever the reader says:** the licence; a
    release, its number and all that goes out under the name of the project;
-   accounts and money; his own records, the charter and the golden rules; the
+   accounts and money; the owner's records, the charter and the golden rules; the
    oldest Rust; and what is taken out of the history.
 9. **The owner can take back any of this,** for one pull request, for one kind
    or for all, by a word in issue 8 or in the pull request. A merge can be
@@ -76,8 +76,8 @@ come from the owner's account, and GitHub lets nobody approve their own.
 
 ## Alternatives considered
 
-- **The owner approves each one.** 64 in six weeks would have waited for him,
-  and he has ordered it otherwise.
+- **The owner approves each one.** 64 in six weeks would have waited for that,
+  and the owner has ordered it otherwise.
 - **Merging what is green.** The checks do not see whether a text is true or a
   rule is broken. What a second reading found in #68 and #77 after they were
   merged needed [#88][88] and [#86][86].
@@ -99,7 +99,7 @@ come from the owner's account, and GitHub lets nobody approve their own.
   pump brings from an upstream, and nothing of the pump has come since November.
   Does it want that, too, when the autopilot follows a new release, as in
   [#100][100]?
-- If he ratifies this, MAINTAINERS.md gets a sentence that leads here.
+- If this is ratified, MAINTAINERS.md gets a sentence that leads here.
 
 ## Looked at again
 
