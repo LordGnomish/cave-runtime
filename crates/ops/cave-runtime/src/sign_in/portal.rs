@@ -76,20 +76,30 @@ impl Realm {
     /// Ends what a code has begun that somebody sends once more. The codes are in
     /// the memory of this server: another one knows nothing of them.
     async fn used_again(&self, code: &str) {
-        let session = self.endpoints.codes.begun_by(code).await;
-        if let (Some(session), Some(people)) = (session, self.server.gate.people()) {
-            tracing::warn!("a code came twice, and what it had begun has ended");
-            if let Err(error) = people.end(session).await {
-                tracing::error!(%error, "a session goes on that has to end");
-            }
+        if let Some(session) = self.endpoints.codes.begun_by(code).await {
+            self.end(session).await;
+        }
+    }
+
+    async fn end(&self, session: Uuid) {
+        let Some(people) = self.server.gate.people() else {
+            return;
+        };
+        tracing::warn!("a code came twice, and what it had begun has ended");
+        if let Err(error) = people.end(session).await {
+            tracing::error!(%error, "a session goes on that has to end");
         }
     }
 
     /// Begins the session for a code that was right.
     async fn begin(&self, code: &AuthorizationCode, from: Address) -> Result<Begun, Refused> {
         let begun = self.server.session_for(code, from).await?;
-        if let Some(session) = begun.session {
-            self.endpoints.codes.has_begun(&code.code, session).await;
+        if let Some(session) = begun.session
+            && !self.endpoints.codes.has_begun(&code.code, session).await
+        {
+            // It has come again while this session was written.
+            self.end(session).await;
+            return Err(Refused::Wrong);
         }
         Ok(begun)
     }

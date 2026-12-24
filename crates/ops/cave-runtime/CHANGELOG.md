@@ -49,7 +49,8 @@ the runtime hits `v1.0`.
   A form that is sent after the session has ended leads to the sign-in.
 - A proxy in front of the server can ask for a name and a password itself: they
   do not hide the session any more.
-- A code that comes twice ends the session that it has begun. The codes are in
+- A code that comes twice ends the session that it has begun, also one that is
+  still to begin. The codes are in
   the memory of one server: two servers behind one address have to get the
   sign-in and its callback at the same one.
 - An ID token has `preferred_username` in the place of `name`, and `auth_time`.
