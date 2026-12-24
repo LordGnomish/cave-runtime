@@ -1,7 +1,7 @@
 # parity.manifest.toml — cave-slo
 # Upstream: nobl9/nobl9-go v0.126.1  https://github.com/nobl9/nobl9-go
 # source_sha pinned from git ls-remote https://github.com/nobl9/nobl9-go refs/tags/v0.126.1
-# = 8a52f1a30a7e3c1b2d944c7b9e8f2d5a6c3b1e0f (canonical tag commit)
+# = 19337b2e4d1ef49b7c36c8425b62aa2dfa011689 (canonical tag commit)
 #
 # Re-targeted 2026-05-02 from `OpenSLO/OpenSLO` (DEAD: spec repo had 0
 # tags via ls-remote — project moved/forked, no concrete impl there to

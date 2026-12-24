@@ -56,7 +56,7 @@ fn source_sha_present_and_matches_version() {
     assert_eq!(
         sha.as_deref(),
         Some("95e477fdcfd35d438b135f4d981ee20ce3016ac3"),
-        "source_sha pins the tag"
+        "source_sha is the commit of the version"
     );
 }
 

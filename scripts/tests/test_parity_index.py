@@ -35,8 +35,8 @@ class Check(unittest.TestCase):
                 shutil.copy(REPO / name, self.root / name)
         self.index = self.root / INDEX
 
-    def check(self, *arguments):
-        command = [sys.executable, "scripts/build-parity-index.py", *(arguments or ["--check"])]
+    def run_script(self, *arguments):
+        command = [sys.executable, "scripts/build-parity-index.py", *arguments]
         return subprocess.run(command, cwd=self.root, capture_output=True, text=True)
 
     def test_the_index_of_the_repository_has_the_numbers_of_the_manifests(self):
@@ -45,8 +45,11 @@ class Check(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.index.read_bytes(), before)
 
+    def check(self):
+        return self.run_script("--check")
+
     def write(self):
-        result = self.check("--write")
+        result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(self.index.read_text())["crates"]
 
