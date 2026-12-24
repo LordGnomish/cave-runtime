@@ -48,7 +48,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - name: Build
         run: cargo test --workspace --all-targets --locked --no-run
       - name: Test
@@ -87,7 +87,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            protobuf-compiler conntrack containernetworking-plugins iptables nftables
+            protobuf-compiler libprotobuf-dev conntrack containernetworking-plugins iptables nftables
           runc --version || sudo apt-get install -y --no-install-recommends runc
       - name: The programs of Kubernetes, etcd and CoreDNS
         uses: actions/cache@v6

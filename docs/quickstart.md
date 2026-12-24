@@ -126,7 +126,7 @@ image.
 | Need | Why |
 |------|-----|
 | Rust **1.89+** | The crates in `Cargo.lock` need it. `rustup default stable`. |
-| `protoc` | Code generation for a handful of crates. `brew install protobuf` / `apt install protobuf-compiler`. |
+| `protoc` | Code generation for a handful of crates. `brew install protobuf` / `apt install protobuf-compiler libprotobuf-dev`. |
 | `curl`, `jq` | Two of the ten lines above ask the server without `cavectl`. |
 | Docker (optional) | Integration tests that spin up real upstreams. |
 | Ollama (optional) | `cave-hermes` / local-LLM workflows. |
