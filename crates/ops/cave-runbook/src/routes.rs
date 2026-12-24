@@ -538,7 +538,8 @@ async fn reject_request(
     Path(id): Path<Uuid>,
     Json(req): Json<ApprovalDecisionRequest>,
 ) -> impl IntoResponse {
-    let mut store = state.store.write().await;
+    let mut guard = state.store.write().await;
+    let store = &mut *guard;
     let execution_id = match store.approval_requests.get_mut(&id) {
         Some(ar) => {
             if ar.status != ApprovalStatus::Pending {
@@ -546,6 +547,10 @@ async fn reject_request(
                     StatusCode::CONFLICT,
                     Json(serde_json::json!({ "error": "approval request is not pending" })),
                 );
+            }
+            let execution = store.executions.get(&ar.execution_id);
+            if !execution.is_some_and(|e| e.status == ExecutionStatus::WaitingForApproval) {
+                return conflict("the execution does not wait for an approval");
             }
             ar.status = ApprovalStatus::Rejected;
             ar.rejected_by = Some(req.decided_by.clone());

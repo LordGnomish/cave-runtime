@@ -112,7 +112,8 @@ fn the_first_page_asks_for_what_is_there() {
     assert!(asked.contains("/api/modules"), "{asked:?}");
     let lines: Vec<_> = ROUTES.lines().collect();
     for path in asked {
-        let route = format!("GET {path} | reads | Everybody");
+        // Whoever sees the page has signed in.
+        let route = format!("GET {path} | reads | SignedIn");
         assert!(lines.contains(&route.as_str()), "{path}");
     }
 }

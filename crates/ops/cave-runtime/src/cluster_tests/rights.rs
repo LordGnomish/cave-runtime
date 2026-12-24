@@ -359,3 +359,135 @@ async fn a_certificate_of_one_cluster_is_none_of_another() {
     assert!(get(&client, &other.api("/healthz")).await.is_err());
     assert!(get(&client, &other.etcd("/healthz")).await.is_err());
 }
+
+/// An object that is made by an update or an apply takes the right to create
+/// (`endpoints/handlers/update.go` and `patch.go`, `withAuthorization`).
+#[tokio::test]
+async fn to_make_an_object_takes_the_right_to_create() {
+    let cluster = Running::new().await;
+    let admin = cluster.administrator();
+    let alice = cluster.authority().certificate("alice", &[], |_| {});
+    let alice = cluster.client(Some(&alice));
+    let changers = role("changers", &[rule("", &["services"], &["update", "patch"])]);
+    create(&admin, &cluster, "clusterroles", &changers).await;
+    let path = "namespaces/default/rolebindings";
+    let bound = binding("alice", "changers", "alice");
+    assert_eq!(create(&admin, &cluster, path, &bound).await, 201);
+
+    let service = |name: &str| {
+        json!({
+            "apiVersion": "v1", "kind": "Service", "metadata": { "name": name },
+            "spec": { "ports": [{ "port": 80 }] },
+        })
+    };
+    let services = cluster.api("/api/v1/namespaces/default/services");
+    let put = async |name: &str| {
+        let url = format!("{services}/{name}");
+        send(&alice, reqwest::Method::PUT, &url, &service(name)).await
+    };
+    let apply = async |name: &str| {
+        let request = alice.patch(format!("{services}/{name}?fieldManager=alice"));
+        let request = request.header("content-type", "application/apply-patch+yaml");
+        super::answer(request.body(service(name).to_string())).await
+    };
+    for refused in [put("a").await, apply("a").await] {
+        assert_eq!(refused.as_ref().unwrap().0, 403);
+        let message = super::message(refused);
+        assert!(
+            message.contains("\"alice\" cannot create resource \"services\""),
+            "{message}"
+        );
+    }
+    let made = send(&admin, reqwest::Method::POST, &services, &service("a")).await;
+    assert_eq!(code(made), 201);
+    assert_eq!((code(put("a").await), code(apply("a").await)), (200, 200));
+
+    let makers = role("makers", &[rule("", &["services"], &["create"])]);
+    create(&admin, &cluster, "clusterroles", &makers).await;
+    create(
+        &admin,
+        &cluster,
+        path,
+        &binding("alice-too", "makers", "alice"),
+    )
+    .await;
+    assert_eq!((code(put("b").await), code(apply("c").await)), (201, 201));
+}
+
+/// A parameter that is there twice has the value of the first one.
+#[tokio::test]
+async fn who_may_list_gets_a_list() {
+    let cluster = Running::new().await;
+    let admin = cluster.administrator();
+    let alice = cluster.authority().certificate("alice", &[], |_| {});
+    let alice = cluster.client(Some(&alice));
+    let readers = role("readers", &[rule("", &["pods"], &["list"])]);
+    create(&admin, &cluster, "clusterroles", &readers).await;
+    let bound = binding("alice", "readers", "alice");
+    create(&admin, &cluster, "clusterrolebindings", &bound).await;
+    let pods = "/api/v1/pods?timeoutSeconds=1&resourceVersion=0";
+    let url = cluster.api(&format!("{pods}&watch=false&watch=true"));
+    let (status, list) = get(&alice, &url).await.unwrap();
+    assert_eq!((status, &list["kind"]), (200, &json!("PodList")));
+    let url = cluster.api(&format!("{pods}&watch=true&watch=false"));
+    assert_eq!(code(get(&alice, &url).await), 403);
+}
+
+/// Roles come in every form that the apiserver takes, and are looked at in it.
+#[tokio::test]
+async fn a_role_can_be_written_in_yaml() {
+    let cluster = Running::new().await;
+    let admin = cluster.administrator();
+    let keeper = cluster.authority().certificate("keeper", &[], |_| {});
+    let keeper = cluster.client(Some(&keeper));
+    let keepers = [
+        rule("rbac.authorization.k8s.io", &["*"], &["create"]),
+        rule("", &["pods"], &["get"]),
+    ];
+    create(&admin, &cluster, "clusterroles", &role("keepers", &keepers)).await;
+    let bound = binding("keeper", "keepers", "keeper");
+    create(&admin, &cluster, "clusterrolebindings", &bound).await;
+
+    let roles = cluster.api(&format!("{RBAC}/namespaces/default/roles"));
+    let written = async |verbs: &str| {
+        let yaml = format!(
+            "metadata: {{ name: a }}\nx: &rule {{ resources: [pods], verbs: [{verbs}] }}\n\
+             rules:\n- <<: *rule\n  apiGroups: ['']\n"
+        );
+        let request = keeper
+            .post(&roles)
+            .header("content-type", "application/yaml");
+        code(super::answer(request.body(yaml)).await)
+    };
+    assert_eq!(written("get, delete").await, 403);
+    assert_eq!(written("get").await, 201);
+}
+
+/// However much a rule names, whether its writer has it is soon known.
+#[tokio::test]
+async fn a_rule_that_names_very_much_is_soon_looked_at() {
+    let cluster = Running::new().await;
+    let admin = cluster.administrator();
+    let keeper = cluster.authority().certificate("keeper", &[], |_| {});
+    let keeper = cluster.client(Some(&keeper));
+    let writes = rule("rbac.authorization.k8s.io", &["*"], &["create"]);
+    let pods = rule("", &["pods"], &["get", "list"]);
+    let keepers = role("keepers", &[writes, pods]);
+    create(&admin, &cluster, "clusterroles", &keepers).await;
+    let bound = binding("keeper", "keepers", "keeper");
+    create(&admin, &cluster, "clusterrolebindings", &bound).await;
+
+    let names: Vec<String> = (0..130).map(|i| format!("n{i}")).collect();
+    let much = json!({ "apiGroups": names, "resources": names, "verbs": names });
+    let from = std::time::Instant::now();
+    let answer = create(&keeper, &cluster, "clusterroles", &role("much", &[much])).await;
+    assert_eq!(answer, 403);
+    // What a single rule covers is not taken apart.
+    let named = json!({
+        "apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list"],
+        "resourceNames": (0..20_000).map(|i| format!("n{i}")).collect::<Vec<_>>(),
+    });
+    let answer = create(&keeper, &cluster, "clusterroles", &role("named", &[named])).await;
+    assert_eq!(answer, 201);
+    assert!(from.elapsed().as_secs() < 20, "{:?}", from.elapsed());
+}

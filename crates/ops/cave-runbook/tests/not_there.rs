@@ -304,3 +304,33 @@ async fn a_run_that_has_ended_is_not_cancelled() {
     let (status, _) = ask(&router(state), "DELETE", &path).await;
     assert_eq!(status, StatusCode::CONFLICT);
 }
+
+/// Who says no after somebody has cancelled the run does not make another end
+/// of it.
+#[tokio::test]
+async fn a_no_that_comes_after_the_end_changes_nothing() {
+    let state = Arc::new(RunbookState::default());
+    let runbook = runbook(vec![approval(), variable()]);
+    keep(&state, &runbook).await;
+    let body = serde_json::json!({ "runbook_id": runbook.id });
+    send(&state, "/api/runbook/executions", body).await;
+    let (run, asked) = {
+        let store = state.store.read().await;
+        let run = *store.executions.keys().next().unwrap();
+        (run, *store.approval_requests.keys().next().unwrap())
+    };
+    let path = format!("/api/runbook/executions/{run}");
+    assert_eq!(
+        ask(&router(Arc::clone(&state)), "DELETE", &path).await.0,
+        200
+    );
+    let ended = state.store.read().await.executions[&run].completed_at;
+
+    let path = format!("/api/runbook/approvals/{asked}/reject");
+    let body = serde_json::json!({ "decided_by": "alice" });
+    let (status, _) = send(&state, &path, body).await;
+    let store = state.store.read().await;
+    assert_eq!(store.executions[&run].status, ExecutionStatus::Cancelled);
+    assert_eq!(store.executions[&run].completed_at, ended);
+    assert_eq!(status, StatusCode::CONFLICT);
+}

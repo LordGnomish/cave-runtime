@@ -25,7 +25,7 @@
 use crate::resources::{self, Resource};
 use crate::store::ResourceStore;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 /// The API group of roles and bindings, and of the users and groups in them.
@@ -404,61 +404,108 @@ fn path_covers(url: &str, path: &str) -> bool {
 
 // ── What gives more than somebody has ─────────────────────────────────────────
 
-/// What `wanted` gives and none of the rules in `held` does, in pieces of one
-/// verb on one resource or path (`policy_comparator.go::Covers`). Nothing is
-/// missing if this is empty.
+/// More than this is not said about what is missing.
+const MOST_MISSING: usize = 6;
+
+/// The pieces that rules are taken apart to at most. Rules that name more give
+/// more than somebody has, unless one rule of theirs covers each.
+const MOST_PIECES: usize = 10_000;
+
+/// Some of what `wanted` gives and none of the rules in `held` does, in pieces
+/// of one verb on one resource or path (`policy_comparator.go::Covers`).
+/// Nothing is missing if this is empty.
 pub fn not_covered(held: &[PolicyRule], wanted: &[PolicyRule]) -> Vec<PolicyRule> {
-    let mut missing = Vec::new();
-    for piece in wanted.iter().flat_map(pieces) {
-        if !held.iter().any(|rule| covers(rule, &piece)) && !missing.contains(&piece) {
-            missing.push(piece);
+    let mut missing: Vec<PolicyRule> = Vec::new();
+    let mut left = MOST_PIECES;
+    for rule in wanted {
+        // Without names of subresources by themselves it is as good as its
+        // pieces.
+        if rule.subresources.is_empty() && held.iter().any(|one| covers(one, rule)) {
+            continue;
+        }
+        let few_enough = left.checked_sub(number_of_pieces(rule));
+        left = few_enough.unwrap_or_default();
+        let mut pieces = pieces(rule);
+        if few_enough.is_none() {
+            missing.extend(pieces.next());
+            return missing;
+        }
+        for piece in pieces {
+            if !held.iter().any(|rule| covers(rule, &piece)) && !missing.contains(&piece) {
+                missing.push(piece);
+            }
+            if missing.len() == MOST_MISSING {
+                return missing;
+            }
         }
     }
     missing
 }
 
+fn number_of_pieces(rule: &PolicyRule) -> usize {
+    let resources = rule.resources.len() + usize::from(!rule.subresources.is_empty());
+    let names = rule.resource_names.len().max(1);
+    let of_resources = [resources, rule.verbs.len(), names].into_iter();
+    of_resources
+        .fold(rule.api_groups.len(), usize::saturating_mul)
+        .saturating_add(
+            rule.non_resource_urls
+                .len()
+                .saturating_mul(rule.verbs.len()),
+        )
+}
+
 /// A rule in pieces that have at most one group, resource, verb and name, or
-/// one path and one verb (`policy_comparator.go::BreakdownRule`).
-fn pieces(rule: &PolicyRule) -> Vec<PolicyRule> {
-    let one = |value: &String| vec![value.clone()];
-    let mut resources = rule.resources.clone();
-    if !rule.subresources.is_empty() {
-        // Given by themselves they can be any of them. To hold every resource
-        // is enough for that, and nothing less is.
-        resources.push("*".into());
-    }
-    let names: Vec<Vec<String>> = match rule.resource_names.as_slice() {
-        [] => vec![vec![]],
-        names => names.iter().map(one).collect(),
+/// one path and one verb (`policy_comparator.go::BreakdownRule`). Each is made
+/// when it is asked for.
+fn pieces(rule: &PolicyRule) -> impl Iterator<Item = PolicyRule> + '_ {
+    // Subresources that are given by themselves can be any of them. To hold
+    // every resource is enough for that, and nothing less is.
+    let every = (!rule.subresources.is_empty()).then_some("*");
+    let resources = move || rule.resources.iter().map(String::as_str).chain(every);
+    let names = move || {
+        let all = rule.resource_names.is_empty().then(Vec::new);
+        let each = rule.resource_names.iter().map(|name| vec![name.clone()]);
+        all.into_iter().chain(each)
     };
-    let mut pieces = Vec::new();
-    for group in &rule.api_groups {
-        for resource in &resources {
-            for verb in &rule.verbs {
-                pieces.extend(names.iter().map(|names| PolicyRule {
-                    api_groups: one(group),
-                    resources: one(resource),
-                    verbs: one(verb),
-                    resource_names: names.clone(),
+    let of_resources = rule.api_groups.iter().flat_map(move |group| {
+        resources().flat_map(move |resource| {
+            rule.verbs.iter().flat_map(move |verb| {
+                names().map(move |names| PolicyRule {
+                    api_groups: vec![group.clone()],
+                    resources: vec![resource.into()],
+                    verbs: vec![verb.clone()],
+                    resource_names: names,
                     ..Default::default()
-                }));
-            }
+                })
+            })
+        })
+    });
+    let of_paths = rule.non_resource_urls.iter().flat_map(move |url| {
+        rule.verbs.iter().map(move |verb| PolicyRule {
+            non_resource_urls: vec![url.clone()],
+            verbs: vec![verb.clone()],
+            ..Default::default()
+        })
+    });
+    of_resources.chain(of_paths)
+}
+
+/// Whether every one of `wanted` is in `held`.
+fn contains_all(held: &[String], wanted: &[String]) -> bool {
+    match wanted {
+        [one] => held.contains(one),
+        _ => {
+            let held: HashSet<&String> = held.iter().collect();
+            wanted.iter().all(|one| held.contains(one))
         }
     }
-    for url in &rule.non_resource_urls {
-        pieces.extend(rule.verbs.iter().map(|verb| PolicyRule {
-            non_resource_urls: one(url),
-            verbs: one(verb),
-            ..Default::default()
-        }));
-    }
-    pieces
 }
 
 /// Whether `rule` gives all of `piece` (`policy_comparator.go::ruleCovers`).
 fn covers(rule: &PolicyRule, piece: &PolicyRule) -> bool {
     let all = |held: &[String], wanted: &[String]| {
-        held.iter().any(|x| x == "*") || wanted.iter().all(|x| held.contains(x))
+        held.iter().any(|x| x == "*") || contains_all(held, wanted)
     };
     let resource = |wanted: &String| match wanted.split_once('/') {
         _ if rule.resources.iter().any(|x| x == "*" || x == wanted) => true,
@@ -471,10 +518,7 @@ fn covers(rule: &PolicyRule, piece: &PolicyRule) -> bool {
     };
     let names = rule.resource_names.is_empty()
         || !piece.resource_names.is_empty()
-            && piece
-                .resource_names
-                .iter()
-                .all(|name| rule.resource_names.contains(name));
+            && contains_all(&rule.resource_names, &piece.resource_names);
     all(&rule.verbs, &piece.verbs)
         && all(&rule.api_groups, &piece.api_groups)
         && piece.resources.iter().all(resource)

@@ -161,6 +161,9 @@ struct Limits {
     under_way: u64,
 }
 
+/// An upload; `None` if it has ended.
+type Slot = Arc<Mutex<Option<Upload>>>;
+
 /// Why a part of a layer is not taken. The upload is as it was before it, and
 /// has ended if the file cannot be written.
 #[derive(Debug, thiserror::Error)]
@@ -258,8 +261,8 @@ pub struct RegistryStorage {
     blobs: RwLock<HashMap<String, Blob>>,
     blob_refs: RwLock<HashMap<String, HashSet<String>>>,
     manifests: RwLock<ManifestIndex>,
-    /// `None` in an upload that has ended.
-    uploads: RwLock<HashMap<String, Arc<Mutex<Option<Upload>>>>>,
+    /// With the repository each was begun in.
+    uploads: RwLock<HashMap<String, (String, Slot)>>,
     aliases: RwLock<HashMap<String, String>>,
 }
 
@@ -409,6 +412,12 @@ impl RegistryStorage {
         })
     }
 
+    /// Whether `repo` has this blob: it was pushed there, or mounted.
+    pub async fn repo_has_blob(&self, digest: &str, repo: &str) -> bool {
+        let refs = self.blob_refs.read().await;
+        refs.get(digest).is_some_and(|repos| repos.contains(repo))
+    }
+
     pub async fn store_blob(&self, digest: String, data: Bytes, repo: &str) {
         self.keep(digest, Blob::Memory(data), repo).await;
     }
@@ -447,7 +456,9 @@ impl RegistryStorage {
         let mut blobs = self.blobs.write().await;
         let mut refs = self.blob_refs.write().await;
         if let Some(repos) = refs.get_mut(digest) {
-            repos.remove(repo);
+            if !repos.remove(repo) {
+                return false;
+            }
             if repos.is_empty() {
                 refs.remove(digest);
                 blobs.remove(digest);
@@ -479,7 +490,7 @@ impl RegistryStorage {
     pub async fn end_idle_uploads(&self, longest: Duration) -> usize {
         let mut uploads = self.uploads.write().await;
         let before = uploads.len();
-        uploads.retain(|_, slot| match slot.try_lock() {
+        uploads.retain(|_, slot| match slot.1.try_lock() {
             Ok(upload) => upload
                 .as_ref()
                 .is_some_and(|upload| upload.touched.elapsed() < longest),
@@ -498,15 +509,23 @@ impl RegistryStorage {
             touched: Instant::now(),
         };
         let uuid = Uuid::new_v4().to_string();
-        let upload = Arc::new(Mutex::new(Some(upload)));
+        let upload = (repo.to_string(), Arc::new(Mutex::new(Some(upload))));
         self.uploads.write().await.insert(uuid.clone(), upload);
         debug!(uuid = %uuid, repo = %repo, "upload started");
         uuid
     }
 
-    async fn upload(&self, uuid: &str) -> Result<Arc<Mutex<Option<Upload>>>, UploadError> {
+    /// Whether the upload was begun in `repo`. It does not wait for a part that
+    /// is coming in.
+    pub async fn is_upload_of(&self, uuid: &str, repo: &str) -> bool {
         let uploads = self.uploads.read().await;
-        uploads.get(uuid).cloned().ok_or(UploadError::Unknown)
+        uploads.get(uuid).is_some_and(|(of, _)| of == repo)
+    }
+
+    async fn upload(&self, uuid: &str) -> Result<Slot, UploadError> {
+        let uploads = self.uploads.read().await;
+        let slot = uploads.get(uuid).map(|(_, slot)| slot.clone());
+        slot.ok_or(UploadError::Unknown)
     }
 
     /// Adds what comes in to an upload. Returns the length of all there is.
@@ -691,6 +710,27 @@ impl RegistryStorage {
         subject_digest: &str,
         artifact_type_filter: Option<&str>,
     ) -> Vec<Descriptor> {
+        self.referrers(None, subject_digest, artifact_type_filter)
+            .await
+    }
+
+    /// The same, of the manifests that `repo` has.
+    pub async fn get_referrers_in(
+        &self,
+        repo: &str,
+        subject_digest: &str,
+        artifact_type_filter: Option<&str>,
+    ) -> Vec<Descriptor> {
+        self.referrers(Some(repo), subject_digest, artifact_type_filter)
+            .await
+    }
+
+    async fn referrers(
+        &self,
+        repo: Option<&str>,
+        subject_digest: &str,
+        artifact_type_filter: Option<&str>,
+    ) -> Vec<Descriptor> {
         let idx = self.manifests.read().await;
         let manifest_digests = match idx.referrers.get(subject_digest) {
             Some(v) => v.clone(),
@@ -698,9 +738,8 @@ impl RegistryStorage {
         };
         let mut descriptors = Vec::new();
         for digest in manifest_digests {
-            // search across all repos for this digest
-            for ((_, d), entry) in &idx.by_digest {
-                if d == &digest {
+            for ((of, d), entry) in &idx.by_digest {
+                if d == &digest && repo.is_none_or(|repo| repo == of) {
                     if let Some(filter) = artifact_type_filter {
                         if entry.artifact_type.as_deref() != Some(filter) {
                             continue;

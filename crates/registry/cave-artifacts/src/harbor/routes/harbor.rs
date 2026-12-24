@@ -15,6 +15,7 @@ use axum::{
     routing::{get, post, put},
 };
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -263,9 +264,14 @@ async fn repositories_of(state: &RegistryState, project: &str) -> Vec<String> {
 
 /// Tells the projects how many repositories they have.
 async fn count_repositories(state: &RegistryState) {
+    let mut counts = HashMap::new();
+    for repository in state.storage.list_repos().await {
+        let project = repository.split('/').next().unwrap_or_default();
+        *counts.entry(project.to_owned()).or_insert(0) += 1;
+    }
     for project in state.projects.list(None, None) {
-        let count = repositories_of(state, &project.name).await.len();
-        state.projects.set_repo_count(&project.name, count as i64);
+        let count = counts.get(&project.name).copied().unwrap_or(0);
+        state.projects.set_repo_count(&project.name, count);
     }
 }
 

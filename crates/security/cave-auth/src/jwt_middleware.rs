@@ -110,12 +110,11 @@ fn read(secret: &str, token: &str) -> Result<JwtClaims, Error> {
     Ok(session.claims)
 }
 
-/// The token of a request: `Authorization: Bearer`, the password of
-/// `Authorization: Basic` for programs that know nothing else, or the cookie
-/// of the portal. The name that goes with a password does not count.
+/// The token in the headers of a request: `Authorization: Bearer`, or the
+/// password of `Authorization: Basic` for programs that know nothing else. The
+/// name that goes with a password does not count.
 pub fn token_of(req: &Request) -> Option<String> {
-    let token = extract_bearer_token(req).or_else(|| extract_password(req));
-    token.or_else(|| extract_session_cookie(req))
+    extract_bearer_token(req).or_else(|| extract_password(req))
 }
 
 fn extract_password(req: &Request) -> Option<String> {

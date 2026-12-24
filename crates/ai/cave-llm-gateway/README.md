@@ -30,7 +30,7 @@ No key is ever written by this crate.
 - Upstream: [BerriAI/litellm](https://github.com/BerriAI/litellm) `v1.85.1`.
 - Source SHA: `f9c2a417a530a8369aeed96d259992040739c0f0`.
 - Parity: `fill_ratio = 1.0` (23 mapped + 3 partial + 20 skipped of 46).
-- ADR: [`docs/adr/ADR-153_LLM_Gateway_MVP.md`](../../docs/adr/ADR-153_LLM_Gateway_MVP.md).
+- ADR: [`docs/adr/ADR-153_LLM_Gateway_MVP.md`](../../../docs/adr/ADR-153_LLM_Gateway_MVP.md).
 
 ## cavectl
 

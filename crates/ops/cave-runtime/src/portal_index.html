@@ -180,10 +180,11 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:-apple-
         <span class="bc-active" id="bc">Overview</span>
       </div>
       <div class="topbar-right">
-        <div class="hbadge" id="userbadge" title="Click to sign out" style="cursor:pointer" onclick="if(confirm('Sign out?'))location.href='/api/auth/logout'">
+        <div class="hbadge" id="userbadge" title="Click to sign out" style="cursor:pointer" onclick="if(confirm('Sign out?'))document.getElementById('signout').submit()">
           <span class="sdot" style="background:var(--text-muted)"></span>
           <span id="userlabel">…</span>
         </div>
+        <form id="signout" method="post" action="/auth/logout" hidden></form>
         <div class="hbadge">
           <span class="sdot dm" id="gsdot"></span>
           <span id="gstext">Connecting…</span>
@@ -212,10 +213,10 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:-apple-
     const j = await r.json();
     const lab = document.getElementById('userlabel');
     if (j.authenticated) {
-      lab.textContent = `${j.email} · ${(j.roles || []).join(',')}`;
+      lab.textContent = `${j.email || j.sub} · ${(j.roles || []).join(',')}`;
     } else {
       lab.textContent = 'sign in';
-      document.getElementById('userbadge').onclick = () => location.href = '/login';
+      document.getElementById('userbadge').onclick = () => location.href = '/auth/login';
     }
   } catch (_) { /* offline mode — leave label blank */ }
 })();

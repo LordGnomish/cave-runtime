@@ -31,6 +31,25 @@ pub struct ClusterState {
     pub policies: Vec<NetworkPolicy>,
 }
 
+impl ClusterState {
+    /// The addresses that a pod had in the state before and has no more.
+    /// Without policies it does not matter whose they are.
+    pub(crate) fn addresses_that_moved(&self, before: &Self) -> Vec<IpAddr> {
+        if self.policies.is_empty() && before.policies.is_empty() {
+            return Vec::new();
+        }
+        let owners = |state| -> BTreeMap<IpAddr, (&str, &str)> {
+            let pods = with_own_address(state);
+            pods.flat_map(|p| p.ips.iter().map(move |ip| (*ip, (&*p.namespace, &*p.name))))
+                .collect()
+        };
+        let now = owners(self);
+        let mut moved = owners(before);
+        moved.retain(|ip, owner| now.get(ip) != Some(owner));
+        moved.into_keys().collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NamespaceInfo {
     pub name: String,
@@ -473,7 +492,6 @@ impl Compiled {
     /// empty already; it must not get through because nothing was found.
     pub(crate) fn write(&self, text: &mut String, bridge: &str, local: &[IpAddr]) {
         let mut sets = Sets::default();
-        let mut exceptions = Exceptions::default();
         let mut chains = String::new();
         for (n, (direction, _)) in self.groups.iter().enumerate() {
             let _ = writeln!(chains, "	chain policy_{n} {{");
@@ -484,21 +502,14 @@ impl Compiled {
             let mut written = BTreeSet::new();
             for rule in self.rules(n) {
                 for line in rule.lines(*direction, &mut sets) {
-                    let line = match rule.exceptions(*direction) {
-                        Some(returns) => {
-                            format!("{line}jump {}", exceptions.name(returns, verdict))
-                        }
-                        None => format!("{line}{verdict}"),
-                    };
                     // Policies often say the same.
                     if written.insert(line.clone()) {
-                        let _ = writeln!(chains, "		{line}");
+                        let _ = writeln!(chains, "		{line}{verdict}");
                     }
                 }
             }
             chains.push_str("		drop\n	}\n");
         }
-        exceptions.write(&mut chains);
         for (name, kind, elements) in sets.all() {
             let _ = writeln!(
                 text,
@@ -592,21 +603,8 @@ impl Rule {
         peer && port
     }
 
-    /// The lines for the peers that a block leaves out, if it does.
-    fn exceptions(&self, direction: Direction) -> Option<String> {
-        let Peer::Block { except, .. } = &self.peer else {
-            return None;
-        };
-        let side = direction.peer_side();
-        let line = |net: &IpNet| {
-            let family = if net.addr().is_ipv4() { "ip" } else { "ip6" };
-            format!("		{family} {side} {net} return\n")
-        };
-        (!except.is_empty()).then(|| except.iter().map(line).collect())
-    }
-
     /// What the rule asks of a packet, as nftables has it: a line for each
-    /// family it needs. The exceptions of a block come after it.
+    /// family it needs.
     fn lines(&self, direction: Direction, sets: &mut Sets) -> Vec<String> {
         let side = direction.peer_side();
         let mut lines = Vec::new();
@@ -628,6 +626,14 @@ impl Rule {
                     format!("{family} {side} @{} ", sets.name(kind, &own.join(", ")))
                 }
                 Peer::Block { net, .. } if net.addr().is_ipv4() != ipv4 => continue,
+                Peer::Block { net, except } if !except.is_empty() => {
+                    let left = left_of(net, except);
+                    if left.is_empty() {
+                        continue;
+                    }
+                    let set = sets.name(&format!("{kind}; flags interval"), &left.join(", "));
+                    format!("{family} {side} @{set} ")
+                }
                 Peer::Block { net, .. } if net.prefix_len() == 0 => {
                     format!("meta nfproto {nfproto} ")
                 }
@@ -669,26 +675,52 @@ impl Rule {
     }
 }
 
-/// Chains that let through what no exception of a block returns, by what they
-/// say. A rule has room for some forty comparisons only, a chain for any number.
-#[derive(Default)]
-struct Exceptions(BTreeMap<(String, &'static str), usize>);
-
-impl Exceptions {
-    fn name(&mut self, returns: String, verdict: &'static str) -> String {
-        let next = self.0.len();
-        let number = self.0.entry((returns, verdict)).or_insert(next);
-        format!("block_{number}")
-    }
-
-    fn write(&self, text: &mut String) {
-        for ((returns, verdict), number) in &self.0 {
-            let _ = write!(
-                text,
-                "	chain block_{number} {{\n{returns}		{verdict}\n	}}\n"
-            );
+/// The ranges of addresses that are left of a block without its exceptions, in
+/// their order. Written like this, one lookup is enough for any number of
+/// exceptions, and a lookup that finds nothing lets nothing through.
+fn left_of(net: &IpNet, except: &[IpNet]) -> Vec<String> {
+    let number = |ip: IpAddr| match ip {
+        IpAddr::V4(ip) => u128::from(u32::from(ip)),
+        IpAddr::V6(ip) => u128::from(ip),
+    };
+    let address = |number: u128| match net {
+        // Every number is between two addresses of the block.
+        IpNet::V4(_) => IpAddr::from((number as u32).to_be_bytes()),
+        IpNet::V6(_) => IpAddr::from(number.to_be_bytes()),
+    };
+    let mut ranges = Vec::new();
+    let mut add = |first: u128, last: u128| {
+        let (first, last) = (address(first), address(last));
+        ranges.push(if first == last {
+            first.to_string()
+        } else {
+            format!("{first}-{last}")
+        });
+    };
+    let end = number(net.broadcast());
+    let mut gone: Vec<(u128, u128)> = except
+        .iter()
+        .map(|e| (number(e.network()), number(e.broadcast())))
+        .collect();
+    gone.sort_unstable();
+    let mut next = number(net.network());
+    for (first, last) in gone {
+        if last < next {
+            continue;
         }
+        if first > end {
+            break;
+        }
+        if first > next {
+            add(next, first - 1);
+        }
+        if last >= end {
+            return ranges;
+        }
+        next = last + 1;
     }
+    add(next, end);
+    ranges
 }
 
 /// Sets of addresses by what is in them; many rules mean the same pods.

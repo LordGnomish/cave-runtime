@@ -1,0 +1,56 @@
+# Written by observability/generate.py. What to do is in
+# docs/runbook/11-numbers-and-alerts.md.
+groups:
+  - name: cave-runtime
+    rules:
+      - alert: CaveServerDown
+        expr: |-
+          up{job="cave-runtime"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} does not answer"
+          description: "Prometheus gets no numbers from it."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#caveserverdown
+      - alert: CaveServerRestarts
+        expr: |-
+          changes(process_start_time_seconds{job="cave-runtime"}[1h]) >= 3
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} starts again and again"
+          description: "It has started {{ $value }} times within an hour."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#caveserverrestarts
+      - alert: CaveServerErrors
+        expr: |-
+          sum by (instance) (rate(cave_http_requests_total{job="cave-runtime",code=~"5.."}[10m]))
+            / sum by (instance) (rate(cave_http_requests_total{job="cave-runtime"}[10m])) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} answers with errors"
+          description: "{{ $value | humanizePercentage }} of the requests get 5xx."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#caveservererrors
+      - alert: CaveServerSlow
+        expr: |-
+          histogram_quantile(0.99, sum by (instance, le) (rate(cave_http_request_duration_seconds_bucket{job="cave-runtime"}[10m]))) > 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} is slow"
+          description: "One request of 100 waits for {{ $value | humanizeDuration }} or longer."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#caveserverslow
+      - alert: CaveServerOpenFiles
+        expr: |-
+          process_open_fds{job="cave-runtime"} / process_max_fds{job="cave-runtime"} > 0.8
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} has almost as many open files as it may"
+          description: "It uses {{ $value | humanizePercentage }} of its limit."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#caveserveropenfiles
