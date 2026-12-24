@@ -475,3 +475,31 @@ fn a_disk_that_takes_no_more_files_is_called_that() {
     assert!(why.contains("No space left on device"), "{why}");
     assert!(!why.contains("inodes"), "{why}");
 }
+
+/// An error stands in the log and in the state of a pod, each time that
+/// somebody tries the image again. A name that is longer than any path is
+/// there with its beginning and its length.
+#[test]
+fn an_error_has_no_name_of_a_mebibyte_in_it() {
+    if !needs::root("an_error_has_no_name_of_a_mebibyte_in_it") {
+        return;
+    }
+    let long = "n".repeat(HEADER_BYTES - 10);
+    let whiteout = format!(".wh.{long}");
+    let (name, link) = (EntryType::GNULongName, EntryType::GNULongLink);
+    for (kind, header, entry, why) in [
+        (name, &long, EntryType::Regular, "invalid filename"),
+        (name, &long, EntryType::Directory, "invalid filename"),
+        (name, &whiteout, EntryType::Regular, "File name too long"),
+        (link, &long, EntryType::Symlink, "invalid filename"),
+        (link, &long, EntryType::Link, "there is no such entry"),
+    ] {
+        let layer = Layer::new()
+            .named("header", kind, 0o644, header.as_bytes(), "")
+            .named("entry", entry, 0o755, b"", "");
+        let error = Scene::new().unpack(vec![layer]).unwrap_err();
+        assert!(error.len() < 1_000, "{} bytes: {error:.500}", error.len());
+        assert!(error.contains(why), "{entry:?}: {error}");
+        assert!(kind == link || error.contains("nnn"), "{error}");
+    }
+}
