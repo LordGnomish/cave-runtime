@@ -25,7 +25,7 @@ rule_files:
 scrape_configs:
   - job_name: cave-runtime
     authorization:
-      credentials_file: /home/cave/.cave/local-admin-127.0.0.1-8080.token
+      credentials_file: /home/user/.cave/local-admin-127.0.0.1-8080.token
     static_configs:
       - targets: ["127.0.0.1:8080"]
 ```

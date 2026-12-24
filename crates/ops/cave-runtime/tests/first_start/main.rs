@@ -8,6 +8,8 @@
 #![cfg(unix)]
 
 mod address;
+#[allow(dead_code)]
+mod browser;
 mod health;
 mod local_token;
 mod metrics;

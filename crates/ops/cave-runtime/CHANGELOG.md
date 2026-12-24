@@ -15,6 +15,77 @@ the runtime hits `v1.0`.
 - The dashboards and alerts in `observability/` are those that the numbers of the
   server can fill. The other 90 pairs asked for names that nothing had, and are
   gone. The page `/admin/compliance` shows that of each crate.
+- **People sign in with a name and a password.** The first start with this makes the
+  administrator `admin` and writes the password into `first-admin.password` in
+  the data folder, a file that only the user reads whom the server runs as. It
+  goes away at the first sign-in, which asks for another password.
+  - **The portal signs in with OpenID Connect**, an authorization code and PKCE,
+    as `docs/adr/ADR-PORTAL-AUTH-001.md` says: a page without a session leads to
+    `/auth/login`, that to the realm `cave-runtime` of the server itself, whose
+    form has the name and the password, and back over `/auth/callback` to the page
+    that was asked for. `/login`, `/api/auth/login` and `/api/auth/logout` are
+    gone; signing out is `POST /auth/logout`.
+  - The realm has `/.well-known/openid-configuration` and, below
+    `/realms/cave-runtime/protocol/openid-connect`, `auth`, `token` and `certs`.
+    The portal is its one client.
+  - **The cookie of the session is encrypted** (ChaCha20-Poly1305), `HttpOnly`,
+    `Secure` and `SameSite=Strict`. So a browser signs in with `https`, for which
+    `CAVE_ALLOWED_ORIGINS` names the address, or at the computer of the server.
+    Whoever comes by plain `http` from elsewhere gets a page that says so.
+  - A change from a browser needs the token of the page, the value of the cookie
+    `cave_csrf`, in the header `X-CSRF-Token` or in the field `csrf_token`. The
+    server puts the field into every form of its pages. A request with a token in
+    `Authorization` needs none.
+  - **Fewer paths answer without a session or a token.** `/health`, `/ready`,
+    `/livez`, `/api/health`, `/api/modules`, `/api/portal/health`, the parity
+    figures, `/api/auth/whoami`, `/api/auth/password` and
+    `/.well-known/acme-challenge/{token}` need one now. `/healthz` and `/readyz`
+    are for programs that ask whether the server is there, and the image asks
+    `/healthz`.
+  - **Developer mode is a cargo feature**, `developer-mode`, that no release is
+    built with. A program without it does not start with `CAVE_DEV_MODE=true`.
+  - The log has a line `cave_runtime::audit` for what somebody with a session or a
+    token changes, and for what their roles do not allow. The image registry,
+    requests that are signed for the store, and webhooks are not in it yet.
+  - `/admin/people` in the portal and `cavectl user` add and remove people, set
+    their roles, tenant and password, and disable them. They are in
+    `people.json` in the data folder, passwords as Argon2id. A password has 15
+    characters or more, of any kind. There is always one administrator.
+  - Everybody changes their own password at `/account/password` or with
+    `cavectl user passwd NAME --own`.
+  - A session ends at the server: when somebody signs out, there or on all
+    devices (`/account/sessions`), and all of a person when their password or
+    roles change, or they are disabled or removed. It stays ended after a
+    restart. A session at the portal ends when nobody uses it for eight hours,
+    and after 24 hours in any case.
+  - `docker login` takes the name and the password of a person. That is a
+    session as well, for twelve hours, and ends with the others.
+  - After three wrong tries the next ones from the same address wait, up to
+    eight seconds, and after a hundred from everywhere all of them, up to two.
+    They are looked at a few at once, one after the other; a change of a
+    password for which there is no room gets 503.
+    `CAVE_TRUSTED_PROXIES` names the proxies in front of the server,
+    addresses or networks with commas between them: for a request from one of
+    them the address is the one it has added to `X-Forwarded-For`.
+  - Every server has people and sessions of its own, also in a cluster: whoever
+    signs in at one is not signed in at the others. Servers that share a data
+    folder share them.
+  - The lines of `RUST_LOG=debug` about a request have its path without the
+    query.
+  - A server that cannot trust or read `people.json` starts without it, says so
+    in the log, and nobody signs in with a password. It makes no new
+    administrator.
+- The server has no `/scim/v2/Users` any more. It had a list of its own, in memory,
+  and nobody from it could sign in (ADR-RUNTIME-AUTH-INTERFACE-001, point 7).
+- A sign-in at the registry ends with the token it began with, however often it
+  is renewed. With `local-admin-127.0.0.1-8080.token` as the password that is
+  two minutes at most, and a push that takes longer breaks off; before, it was
+  twelve hours. For more, sign in as a person with the role `developer`, who
+  stays signed in for twelve hours.
+- The pages below `/admin/auth/` are for the administrator of the platform in
+  the list of the routes as well. `/admin/auth` is for the one of a tenant too.
+- A webhook with a wrong `X-Gitlab-Token`, or one that comes while there is no
+  `CAVE_WEBHOOK_SECRET`, is refused before its body is read.
 - The vault: who may write logins, how long a token lasts, and which settings
   are refused has changed. The changelog of cave-vault begins with what an
   operator has to change.
@@ -22,6 +93,9 @@ the runtime hits `v1.0`.
   reserved, and not that the role is not enough.
 - The registry hears who writes, for its limits, and ends uploads that nobody
   goes on with.
+- On the ports of a cluster an update or an apply that makes an object takes the
+  right to create it, and roles and bindings can be written in YAML and
+  protobuf.
 - The ports of a cluster have the kinds that the controllers, the scheduler and
   a kubelet ask for. What a node writes to its own object and to the status of
   its pods has the limits of `NodeRestriction`.

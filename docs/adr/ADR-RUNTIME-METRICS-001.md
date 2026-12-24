@@ -139,5 +139,5 @@ once the first page of the portal has no invented ones any more.
 
 - [Prometheus exposition formats](https://prometheus.io/docs/instrumenting/exposition_formats/),
   [OpenMetrics 1.0](https://prometheus.io/docs/specs/om/open_metrics_spec/)
-- [`process_collector.go`](https://github.com/prometheus/client_golang/blob/v1.23.2/prometheus/process_collector.go)
-  of client_golang v1.23.2
+- [`process_collector.go`](https://github.com/prometheus/client_golang/blob/v1.25.0/prometheus/process_collector.go)
+  of client_golang v1.25.0

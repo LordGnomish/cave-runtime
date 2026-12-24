@@ -70,6 +70,7 @@ and are **not** carried by this OSS Cave Runtime catalogue.
 | [ADR-148](ADR-148_OSS_Launch_History_Strategy.md) | OSS launch history strategy |
 | [ADR-151](ADR-151_Phantom_Crate_Audit_Cleanup.md) | Phantom-crate audit cleanup |
 | [ADR-RUNTIME-PARITY-100-PCT-001](ADR-RUNTIME-PARITY-100-PCT-001-adr-justified-scope-cuts.md) | Scope cuts that an ADR justifies count as parity 1.00 |
+| [ADR-RUNTIME-OLDEST-RUST-001](ADR-RUNTIME-OLDEST-RUST-001.md) | The oldest Rust is 1.95 |
 
 ### Pending the owner's ratification
 
@@ -78,7 +79,31 @@ Accepted by the autopilot; see [ADR lifecycle](#adr-lifecycle).
 | ADR | Title |
 | --- | --- |
 | [ADR-RUNTIME-AUTH-INTERFACE-001](ADR-RUNTIME-AUTH-INTERFACE-001.md) | What the rest of the program uses of cave-auth |
+| [ADR-RUNTIME-TIER1-INTERFACES-001](ADR-RUNTIME-TIER1-INTERFACES-001.md) | The interface of a tier-1 module |
+| [ADR-RUNTIME-LIBRARIES-001](ADR-RUNTIME-LIBRARIES-001.md) | New libraries since November |
+| [ADR-RUNTIME-NODE-PROGRAMS-001](ADR-RUNTIME-NODE-PROGRAMS-001.md) | Containers and networks by programs of the node |
+| [ADR-RUNTIME-CLUSTER-PORTS-001](ADR-RUNTIME-CLUSTER-PORTS-001.md) | The ports of a cluster, and who may use them |
+| [ADR-RUNTIME-KUBERNETES-OBJECTS-001](ADR-RUNTIME-KUBERNETES-OBJECTS-001.md) | Objects as Kubernetes has them |
+| [ADR-RUNTIME-DATA-ON-DISK-001](ADR-RUNTIME-DATA-ON-DISK-001.md) | The files, and what an update does with them |
+| [ADR-RUNTIME-RELEASE-001](ADR-RUNTIME-RELEASE-001.md) | What a release has, the image, and no installer yet |
+| [ADR-RUNTIME-REVIEWS-001](ADR-RUNTIME-REVIEWS-001.md) | How the autopilot's pull requests are read and merged |
 | [ADR-RUNTIME-METRICS-001](ADR-RUNTIME-METRICS-001.md) | One address for the numbers of the program |
+
+### Only the owner can write these
+
+`CONTRIBUTING.md` and older records name three base records that are not in the
+repository. What they bind is for the owner to say. Until they are here, the
+[eight gates](../../README.md#charter-v2-8-gates-per-crate) count as the README
+has them.
+
+| ADR | What it is about, as others name it |
+| --- | --- |
+| ADR-CHARTER-001 | What Cave Runtime is: a sovereign Cloud OS |
+| ADR-GOLDEN-001 | Line-by-line parity with the upstream |
+| ADR-GOLDEN-003 | No backwards compatibility, and ready for PQC |
+
+ADR-GOLDEN-002 (shared primitives in cave-kernel) and ADR-GOLDEN-004 (four
+tracks), which ADR-MULTI-TENANT-001 names, are not here either.
 
 ## ADR numbering policy
 

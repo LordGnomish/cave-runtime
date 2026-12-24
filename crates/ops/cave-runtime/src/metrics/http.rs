@@ -171,7 +171,13 @@ impl Drop for Open {
         let seconds = self.begun.elapsed().as_secs_f64();
         let of = Route { route };
         self.requests.seconds.get_or_create(&of).observe(seconds);
-        let code = self.status.map_or(GONE, |status| status.as_u16());
+        let code = match self.status {
+            Some(status) => status.as_u16(),
+            // A module has made a mistake. The client gets no answer, but it
+            // has not gone.
+            None if std::thread::panicking() => 500,
+            None => GONE,
+        };
         self.requests.count(self.method, of.route, code);
     }
 }

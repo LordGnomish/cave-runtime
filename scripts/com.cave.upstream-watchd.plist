@@ -3,7 +3,9 @@
   cave-upstream-watchd launchd plist (macOS).
 
   Install:
-    cp scripts/com.cave.upstream-watchd.plist ~/Library/LaunchAgents/
+    # launchd does not read $HOME: the copy has the folder written out.
+    sed "s|\$HOME|$HOME|g" scripts/com.cave.upstream-watchd.plist \
+      > ~/Library/LaunchAgents/com.cave.upstream-watchd.plist
     launchctl load -w ~/Library/LaunchAgents/com.cave.upstream-watchd.plist
 
   Uninstall:
@@ -52,10 +54,10 @@
   <true/>
 
   <key>StandardOutPath</key>
-  <string>/Users/gnomish/Library/Application Support/cave-runtime/watchd/watchd.log</string>
+  <string>$HOME/Library/Application Support/cave-runtime/watchd/watchd.log</string>
 
   <key>StandardErrorPath</key>
-  <string>/Users/gnomish/Library/Application Support/cave-runtime/watchd/watchd.err</string>
+  <string>$HOME/Library/Application Support/cave-runtime/watchd/watchd.err</string>
 
   <!-- Operator: replace with `pbpaste` of a token, then `chmod 600`. -->
   <!--

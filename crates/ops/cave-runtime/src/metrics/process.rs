@@ -2,7 +2,8 @@
 // Copyright 2026 Cave Runtime contributors
 //! What the system knows about the process, with the names that every program
 //! with a client library of Prometheus has for it
-//! (`prometheus/process_collector.go` in client_golang v1.23.2, Apache-2.0).
+//! (`prometheus/process_collector.go` in client_golang v1.25.0, Apache-2.0),
+//! but for the bytes of the network, which it has for the whole namespace.
 //! It is from `/proc`; a system without it has only the version and the tasks.
 
 use prometheus_client::collector::Collector;
