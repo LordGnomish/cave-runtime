@@ -1,111 +1,104 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! `GET /api/auth/metrics`: how the sign-ins go, in the text format of
-//! Prometheus. The names are those that `observability/alerts/cave-auth.yml`
-//! asks for. No name of a person and no address is in it.
+//! How the sign-ins go, for `/metrics` (`docs/adr/ADR-RUNTIME-METRICS-001.md`).
+//! No name of a person and no address is in it.
 
 use super::{Refused, SignIn};
-use axum::Router;
-use axum::extract::State;
-use axum::http::header;
-use axum::response::IntoResponse;
-use axum::routing::get;
-use std::fmt::Write;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use cave_auth::people::Gate;
+use prometheus_client::collector::Collector;
+use prometheus_client::encoding::{DescriptorEncoder, EncodeLabelSet, EncodeMetric};
+use prometheus_client::metrics::counter::Counter;
+use prometheus_client::metrics::family::Family;
+use prometheus_client::metrics::gauge::ConstGauge;
+use prometheus_client::registry::Registry;
+use std::fmt;
 
-/// What has become of the names and passwords that were sent, since the start.
-#[derive(Default)]
-pub struct Counts {
-    good: AtomicU64,
-    wrong: AtomicU64,
-    /// Nobody has looked at these.
-    busy: AtomicU64,
-    failed: AtomicU64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EncodeLabelSet)]
+struct Labels {
+    result: &'static str,
 }
+
+const RESULTS: [&str; 4] = ["right", "wrong", "too_many", "failed"];
+
+/// What has come of the names and passwords that were sent, since the start.
+#[derive(Clone, Default)]
+pub struct Counts(Family<Labels, Counter>);
 
 impl Counts {
     pub fn count(&self, refused: Option<&Refused>) {
-        let one_more = match refused {
-            None => &self.good,
-            Some(Refused::Wrong) => &self.wrong,
-            Some(Refused::TooMany) => &self.busy,
-            Some(Refused::Nobody | Refused::Failed) => &self.failed,
+        let [right, wrong, too_many, failed] = RESULTS;
+        let result = match refused {
+            None => right,
+            Some(Refused::Wrong) => wrong,
+            Some(Refused::TooMany) => too_many,
+            Some(Refused::Nobody | Refused::Failed) => failed,
         };
-        one_more.fetch_add(1, Relaxed);
+        self.0.get_or_create(&Labels { result }).inc();
     }
 }
 
-pub fn router() -> Router<Arc<SignIn>> {
-    Router::new().route("/api/auth/metrics", get(show))
-}
-
-async fn show(State(server): State<Arc<SignIn>>) -> impl IntoResponse {
-    let kind = [(header::CONTENT_TYPE, "text/plain; version=0.0.4")];
-    (kind, written(&server))
-}
-
-fn written(server: &SignIn) -> String {
-    let mut text = String::new();
-    let mut family = |name: &str, kind: &str, help: &str, lines: &[(&str, u64)]| {
-        // To write into a text does not fail.
-        let _ = writeln!(text, "# HELP {name} {help}\n# TYPE {name} {kind}");
-        for (labels, value) in lines {
-            let _ = writeln!(text, "{name}{labels} {value}");
+impl SignIn {
+    /// Adds the numbers of the people and of what they send to sign in.
+    pub fn register(&self, registry: &mut Registry) {
+        // None yet is a number, too.
+        for result in RESULTS {
+            drop(self.counts.0.get_or_create(&Labels { result }));
         }
-    };
-    let Counts {
-        good,
-        wrong,
-        busy,
-        failed,
-    } = &server.counts;
-    family(
-        "cave_auth_login_total",
-        "counter",
-        "Names and passwords that were sent to sign in",
-        &[
-            (
-                r#"{realm="cave-runtime",outcome="success"}"#,
-                good.load(Relaxed),
-            ),
-            (
-                r#"{realm="cave-runtime",outcome="failure",reason="wrong"}"#,
-                wrong.load(Relaxed),
-            ),
-            (
-                r#"{realm="cave-runtime",outcome="failure",reason="busy"}"#,
-                busy.load(Relaxed),
-            ),
-            (
-                r#"{realm="cave-runtime",outcome="failure",reason="server"}"#,
-                failed.load(Relaxed),
-            ),
-        ],
-    );
-    let numbers = server
-        .gate
-        .people()
-        .and_then(|people| people.numbers().ok());
-    family(
-        "cave_auth_realm_up",
-        "gauge",
-        "Whether people can sign in: 0 if the server has no people",
-        &[(r#"{realm="cave-runtime"}"#, numbers.is_some().into())],
-    );
-    // Without the people nobody knows how many there are.
-    if let Some(numbers) = numbers {
-        let people = [("", numbers.people as u64)];
-        family("cave_auth_people", "gauge", "People who are kept", &people);
-        family(
-            "cave_auth_sessions",
-            "gauge",
-            "Sessions that go on",
-            &[
-                (r#"{kind="portal"}"#, numbers.portal as u64),
-                (r#"{kind="registry"}"#, numbers.registry as u64),
-            ],
+        registry.register(
+            "cave_password_checks",
+            "Names and passwords that were sent, by what has come of them; nobody has looked at \
+             those with too_many and failed",
+            self.counts.0.clone(),
         );
+        registry.register_collector(Box::new(People(self.gate.clone())));
     }
-    text
+}
+
+struct People(Gate);
+
+impl fmt::Debug for People {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("People")
+    }
+}
+
+impl Collector for People {
+    fn encode(&self, mut encoder: DescriptorEncoder) -> fmt::Result {
+        let numbers = self.0.people().and_then(|people| people.numbers().ok());
+        let mut gauge = |name: &str, help: &str, values: &[(&[(&str, &str)], usize)]| {
+            let kind = ConstGauge::new(0_i64).metric_type();
+            let mut family = encoder.encode_descriptor(name, help, None, kind)?;
+            for (labels, value) in values {
+                let value = ConstGauge::new(i64::try_from(*value).unwrap_or(i64::MAX));
+                match labels.is_empty() {
+                    true => return value.encode(family),
+                    false => value.encode(family.encode_family(labels)?)?,
+                }
+            }
+            Ok::<_, fmt::Error>(())
+        };
+        gauge(
+            "cave_people_readable",
+            "Whether the server has its people and can read them: with 0 nobody signs in.",
+            &[(&[], numbers.is_some().into())],
+        )?;
+        // Without them nobody knows how many there are.
+        let Some(numbers) = numbers else {
+            return Ok(());
+        };
+        let people = [(&[][..], numbers.people)];
+        gauge(
+            "cave_people",
+            "People who are kept, disabled ones too.",
+            &people,
+        )?;
+        gauge(
+            "cave_sessions",
+            "Sessions that go on, at the portal and at the image registry.",
+            &[
+                (&[("kind", "portal")], numbers.portal),
+                (&[("kind", "registry")], numbers.registry),
+            ],
+        )
+    }
 }

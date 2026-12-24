@@ -25,6 +25,7 @@ mod origin;
 mod proxies;
 mod registry;
 mod table;
+mod webhook;
 
 #[cfg(test)]
 mod routes;
@@ -53,6 +54,7 @@ use proxies::Proxies;
 use serde_json::json;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use webhook::{Bodies, NotRead};
 
 /// Where the settings are from.
 const ALLOWED_ORIGINS: &str = "CAVE_ALLOWED_ORIGINS";
@@ -61,8 +63,6 @@ const WEBHOOK_SECRET: &str = "CAVE_WEBHOOK_SECRET";
 
 /// The webhooks a program elsewhere sends, which signs them if it can.
 const WEBHOOKS: [&str; 2] = ["/api/deploy/webhook", "/api/triggers/webhook"];
-/// The longest webhook GitHub sends has 25 MB.
-const LONGEST_WEBHOOK: usize = 25 * 1024 * 1024;
 
 /// What the lines of the log are named that say who has done what.
 pub const AUDIT: &str = "cave_runtime::audit";
@@ -75,6 +75,7 @@ pub struct Settings {
     sign_in: Arc<SignIn>,
     proxies: Proxies,
     webhook_secret: String,
+    webhooks: Bodies,
 }
 
 impl Settings {
@@ -99,6 +100,7 @@ impl Settings {
             sign_in: Arc::new(SignIn::new(key, people, origins)),
             proxies: Proxies::default(),
             webhook_secret,
+            webhooks: Bodies::default(),
         })
     }
 
@@ -425,19 +427,31 @@ fn refuse(status: StatusCode, challenge: &'static str, error: &str) -> Response 
 /// Lets a webhook through that is from somebody who has the secret. Without a
 /// signature it needs a token like everything else.
 async fn webhook(settings: &Settings, request: Request, next: Next) -> Response {
-    let refused = || {
-        let error = "the signature does not fit the body and CAVE_WEBHOOK_SECRET";
-        (StatusCode::UNAUTHORIZED, Json(json!({ "error": error }))).into_response()
-    };
+    let refused =
+        |status: StatusCode, error: &str| (status, Json(json!({ "error": error }))).into_response();
+    let wrong = "the signature does not fit the body and CAVE_WEBHOOK_SECRET";
+    // With no secret nothing can be good.
     if !webhook_signature::can_be_good(&settings.webhook_secret, request.headers()) {
-        return refused();
+        return refused(StatusCode::UNAUTHORIZED, wrong);
     }
     let (parts, body) = request.into_parts();
-    let Ok(body) = axum::body::to_bytes(body, LONGEST_WEBHOOK).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    let held = match settings.webhooks.read(body).await {
+        Ok(held) => held,
+        Err(NotRead::TooLong) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(NotRead::TooSlow | NotRead::Broken) => {
+            return refused(StatusCode::REQUEST_TIMEOUT, "the body has not come");
+        }
+        Err(NotRead::Full) => {
+            let error = "too many webhooks come at once, try again";
+            let mut answer = refused(StatusCode::SERVICE_UNAVAILABLE, error);
+            let headers = answer.headers_mut();
+            headers.insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            return answer;
+        }
     };
-    if !webhook_signature::is_good(&settings.webhook_secret, &parts.headers, &body) {
-        return refused();
+    if !webhook_signature::is_good(&settings.webhook_secret, &parts.headers, &held.body) {
+        return refused(StatusCode::UNAUTHORIZED, wrong);
     }
-    next.run(Request::from_parts(parts, Body::from(body))).await
+    let body = Body::from(held.body.clone());
+    next.run(Request::from_parts(parts, body)).await
 }

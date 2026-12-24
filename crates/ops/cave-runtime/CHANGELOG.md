@@ -24,11 +24,13 @@ the runtime hits `v1.0`.
   to the store and webhooks change, for every sign-in that was right, and for
   every 401 and 403. Without `RUST_LOG` it also has the warnings of cave-auth,
   such as the reason why nobody is signed in, once a minute.
-- `GET /api/auth/metrics` has numbers for Prometheus: names and passwords that
-  were right, wrong or not looked at, the people, their sessions, and whether
-  the server has its people (`cave_auth_realm_up`). It is for whoever reads.
-  The dashboard and the alerts of cave-auth in `observability/` ask for these
-  names.
+- A webhook without a secret is refused at once. At most 64 webhooks are read at
+  the same time, with 100 MiB together, and each has a minute; for more the
+  answer is 503 with `Retry-After`.
+- `/metrics` has the names and passwords that were right, wrong or not looked at
+  (`cave_password_checks_total`), the people, their sessions, and whether the
+  server has its people (`cave_people_readable`). `observability/` has a
+  dashboard and two alerts for them.
 - The log says once when a request has `X-Forwarded-For` and
   `CAVE_TRUSTED_PROXIES` does not name the proxy.
 - The place of whoever changes a password is free for others as soon as the

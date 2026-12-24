@@ -7,7 +7,7 @@
 //! - this has what the sign-in page, the registry and the change of a password
 //!   have in common: who it is, at the pace that [`cave_auth::pace`] allows;
 //! - [`api`] is for programs, `cavectl user` first of all;
-//! - [`numbers`] is for whoever watches the server;
+//! - [`numbers`] is what `/metrics` says about them;
 //! - [`pages`] is the same for the portal.
 //!
 //! The people themselves are in [`cave_auth::people`]. In developer mode there
@@ -361,7 +361,6 @@ type Mine = Option<Extension<cave_auth::people::Holder>>;
 pub fn router(sign_in: Arc<SignIn>) -> anyhow::Result<Router> {
     let of_people = Router::new()
         .merge(api::router())
-        .merge(numbers::router())
         .merge(pages::router())
         .with_state(sign_in.clone());
     Ok(of_people.merge(portal::router(sign_in)?))

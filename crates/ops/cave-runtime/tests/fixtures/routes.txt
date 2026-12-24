@@ -344,7 +344,6 @@ GET /api/auth/keys | reads | PlatformAdmin
 POST /api/auth/keys | writes | PlatformAdmin
 DELETE /api/auth/keys/{id} | writes | PlatformAdmin
 GET /api/auth/me | reads | SignedIn
-GET /api/auth/metrics | reads | Reader
 POST /api/auth/password | writes | SignedIn
 DELETE /api/auth/sessions | writes | SignedIn
 GET /api/auth/sessions | reads | SignedIn

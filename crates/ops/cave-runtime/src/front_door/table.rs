@@ -128,7 +128,6 @@ pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
     ("GET", "/api/parity", SignedIn),
     // A certificate with HTTP-01 (RFC 8555, section 8.3) needs this open.
     ("GET", "/.well-known/acme-challenge/{token}", SignedIn),
-    ("GET", "/api/auth/metrics", Reader),
     // Their own password and sessions.
     ("GET", "/account/password", SignedIn),
     ("POST", "/account/password", SignedIn),

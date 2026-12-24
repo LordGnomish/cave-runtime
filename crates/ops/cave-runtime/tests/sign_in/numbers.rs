@@ -8,7 +8,9 @@ use std::os::unix::fs::PermissionsExt;
 
 /// The value in the line that begins with `name`.
 fn value(numbers: &str, name: &str) -> u64 {
-    let line = numbers.lines().find_map(|line| line.strip_prefix(name));
+    let line = numbers
+        .lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '));
     let line = line.unwrap_or_else(|| panic!("{name}: {numbers}"));
     line.trim().parse().unwrap()
 }
@@ -33,9 +35,9 @@ fn the_numbers_say_who_got_in_and_who_did_not() {
         assert_eq!(count(&before, result), 0, "{result}");
     }
     let admin = sign_in(&server, "admin", &password);
-    add(&server, &admin, "ada", "viewer");
-    sign_in(&server, "ada", PASSWORD);
-    try_to_sign_in(&server, "ada", "something wrong");
+    add(&server, &admin, "lovelace", "viewer");
+    sign_in(&server, "lovelace", PASSWORD);
+    try_to_sign_in(&server, "lovelace", "something wrong");
     let after = numbers(&server, &home);
     assert_eq!(count(&after, "right"), count(&before, "right") + 2);
     assert_eq!(count(&after, "wrong"), 1);
@@ -43,7 +45,7 @@ fn the_numbers_say_who_got_in_and_who_did_not() {
     assert_eq!(value(&after, "cave_sessions{kind=\"registry\"}"), 0);
     assert_eq!(value(&after, "cave_people"), 2);
     assert_eq!(value(&after, "cave_people_readable"), 1);
-    assert!(!after.contains("ada"));
+    assert!(!after.contains("lovelace"));
     // They are at one place.
     assert_eq!(server.ask("GET", "/api/auth/metrics", &admin, "").0, 404);
 }
