@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The pages sign out with `POST /auth/logout`, and send the token of the page
+  with what they change.
 - Whoever has the roles `tenant_admin` and `platform_admin` gets the pages of
   the platform, in whatever order the roles are.
 - `/admin/people` shows the people of the server. `/account/password` and

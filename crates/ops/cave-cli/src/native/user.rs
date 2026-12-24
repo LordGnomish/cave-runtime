@@ -31,7 +31,8 @@ pub enum UserCmd {
     /// Set the password of a person, and end their sessions
     Passwd {
         name: String,
-        /// Change your own: asks for the present password, and needs no token
+        /// Change your own: asks for the present password. It needs a token, as
+        /// everything does; without one there is /account/password in the portal
         #[arg(long)]
         own: bool,
         #[command(flatten)]

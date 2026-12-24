@@ -133,7 +133,7 @@ struct Change {
     new: String,
 }
 
-/// For everybody: whoever has the present password is the person.
+/// Whoever is signed in names the person, and has their present password.
 async fn change_password(State(server): Server, from: Address, Json(change): Json<Change>) -> Done {
     let Change { name, present, new } = change;
     server.change_password(&name, &present, &new, from).await?;

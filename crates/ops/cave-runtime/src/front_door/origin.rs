@@ -58,6 +58,12 @@ impl Allowed {
         }
     }
 
+    /// Those with `https`.
+    pub fn with_https(&self) -> impl Iterator<Item = &str> {
+        let all = self.0.iter().map(String::as_str);
+        all.filter(|origin| origin.starts_with("https://"))
+    }
+
     /// What a page of another origin may see: nothing, unless it is named. One
     /// that is named may do what a page of the server may.
     pub fn cors(&self) -> CorsLayer {

@@ -119,7 +119,7 @@ impl<'a> Browser<'a> {
     pub fn sign_in(&mut self, page: &str, name: &str, password: &str) -> (u16, String) {
         let form = self.sign_in_form(page);
         let (status, answer) = form.send(self.server, name, password, None);
-        if status != 302 {
+        if status != 303 {
             return (status, answer);
         }
         let back = location(&answer).to_owned();

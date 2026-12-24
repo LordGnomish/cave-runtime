@@ -6,6 +6,7 @@
 //! is wrong with one is on the page that has it.
 
 use super::api::no_such_session;
+use super::portal::LOGIN;
 use super::{Address, Mine, Problem, SignIn, people};
 use axum::extract::{Form, Path, State};
 use axum::http::StatusCode;
@@ -184,7 +185,7 @@ async fn change_password(
     };
     match changed.await {
         // It has ended this session as well.
-        Ok(()) => Redirect::to("/login").into_response(),
+        Ok(()) => Redirect::to(LOGIN).into_response(),
         Err(Problem(status, text)) => {
             let status = match status {
                 StatusCode::UNPROCESSABLE_ENTITY => StatusCode::BAD_REQUEST,
@@ -229,7 +230,7 @@ async fn end(State(server): Server, mine: Mine, Path(id): Path<Uuid>) -> Result<
         return Err(no_such_session());
     };
     match people(&server)?.end_own(&holder, id).await? {
-        true if holder.session == Some(id) => Ok(Redirect::to("/login")),
+        true if holder.session == Some(id) => Ok(Redirect::to(LOGIN)),
         true => Ok(Redirect::to(SESSIONS)),
         false => Err(no_such_session()),
     }
@@ -244,5 +245,5 @@ async fn end_all(
         return Err(no_such_session());
     }
     people(&server)?.end_all(&claims.sub).await?;
-    Ok(Redirect::to("/login"))
+    Ok(Redirect::to(LOGIN))
 }

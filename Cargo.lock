@@ -2394,6 +2394,7 @@ dependencies = [
  "clap",
  "dashmap",
  "etcd-client",
+ "form_urlencoded",
  "futures",
  "http-body-util",
  "hyper-util",

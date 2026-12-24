@@ -199,7 +199,7 @@ fn topbar(persona: Persona, who: Option<&str>, tenant_id: &str, theme_class: &st
     <form method="post" action="/api/portal/theme/toggle" class="inline">
       <button type="submit" aria-label="Toggle dark mode" class="px-2 py-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800">🌗</button>
     </form>
-    <form method="post" action="/api/auth/logout" class="inline">
+    <form method="post" action="/auth/logout" class="inline">
       <button type="submit" class="px-2 py-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800">Sign out</button>
     </form>
   </div>
@@ -345,8 +345,8 @@ mod tests {
     #[test]
     fn shell_v2_signs_out_with_a_form() {
         let html = shell_v2(opts(Persona::TenantAdmin, "/", "acme", ""));
-        assert!(html.contains(r#"<form method="post" action="/api/auth/logout""#));
-        assert!(!html.contains(r#"href="/api/auth/logout""#));
+        assert!(html.contains(r#"<form method="post" action="/auth/logout""#));
+        assert!(!html.contains(r#"href="/auth/logout""#));
         assert!(html.contains("if (item.hint === 'Action') send(item.href);"));
     }
 

@@ -1,6 +1,26 @@
 # ADR-PORTAL-AUTH-001: portal authentication gate — cave-auth OIDC first, external IdP federation
 
 **Status:** Accepted
+**Note of 2026-12-24, about what is built:** the portal signs in as section 2
+says. These parts are not there yet, and the rules below stand as they are:
+- Section 3, hybrid signatures: ID tokens are signed with Ed25519, and the token
+  of a session with HS256. A browser never sees either: the portal redeems the
+  code inside the program, and the cookie is encrypted. ML-DSA waits for clients
+  that read it.
+- Section 3, weekly cookie keys: the key is another one every week, and is made
+  from the signing key of the server, which does not change by itself.
+- Section 2, refresh: there is no refresh token. The session slides while it is
+  used, for eight hours each time and for 24 hours at most.
+- Section 1, external identity provider: the realm of the server is the only one.
+- Section 2, `/admin/parity`: there is no such page. The administrator lands on
+  `/`.
+- Section 4: the log has every change and every refusal; what only reads is not
+  in it.
+- Section 5: the endpoints of the realm that the discovery document names, and
+  `/service/token` of the image registry, answer without a session as well. They
+  look themselves at who asks. `/static/*` has no files yet.
+- Section 6, SPIFFE between the parts of the platform: not there.
+
 **Date:** 2026-04-23
 **Author:** Burak Tartan (demanded the gate), Sonnet (scribe)
 **Scope:** Universal (charter-binding)

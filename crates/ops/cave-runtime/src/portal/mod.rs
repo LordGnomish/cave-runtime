@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Portal-facing handlers for cave-runtime.
 //!
-//! Provides the user-facing surface: persona login (Keycloak / dev mode),
+//! Provides the user-facing surface: persona login (who is signed in),
 //! upstream tracker (ADR-aware), ADR browser, and attribution dashboard.
 //!
 //! All handlers live in this module so the runtime binary stays focused on
@@ -12,16 +12,16 @@ pub mod adr;
 pub mod artifacts;
 pub mod attribution;
 pub mod auth;
+#[cfg(feature = "developer-mode")]
+pub mod developers;
 pub mod upstream;
 
-use crate::sign_in::SignIn;
 use axum::Router;
-use std::sync::Arc;
 
 /// Build the combined portal router (auth + upstream + ADR + attribution + artifacts).
-pub fn router(sign_in: Arc<SignIn>) -> Router {
+pub fn router() -> Router {
     Router::new()
-        .merge(auth::router(sign_in))
+        .merge(auth::router())
         .merge(upstream::router())
         .merge(adr::router())
         .merge(attribution::router())
@@ -40,7 +40,7 @@ pub fn workspace_root() -> std::path::PathBuf {
 #[cfg(test)]
 #[test]
 fn every_page_signs_out_with_a_form() {
-    const PATH: &str = "/api/auth/logout\"";
+    const PATH: &str = "/auth/logout\"";
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut pages = vec![
         folder.join("portal_index.html"),
@@ -51,7 +51,7 @@ fn every_page_signs_out_with_a_form() {
     let mut forms = 0;
     for page in pages {
         let text = std::fs::read_to_string(&page).unwrap();
-        for (at, _) in text.match_indices("/api/auth/logout") {
+        for (at, _) in text.match_indices("/auth/logout") {
             let form = text[..at].ends_with("method=\"post\" action=\"");
             assert!(form && text[at..].starts_with(PATH), "{}", page.display());
             forms += 1;

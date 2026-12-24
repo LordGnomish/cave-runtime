@@ -19,7 +19,6 @@
 //! than that token.
 
 use super::{Settings, origin};
-use crate::portal::auth;
 use crate::sign_in::{Address, Refused};
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Path, Query, Request, State};
@@ -30,7 +29,7 @@ use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
 use axum::{Form, Router};
 use cave_artifacts::harbor::models::{V2Op, classify_v2_path};
-use cave_auth::jwt_middleware::{JwtClaims, basic_password, token_of};
+use cave_auth::jwt_middleware::{JwtClaims, basic_password};
 use cave_auth::people::{Kind, Somebody};
 use cave_auth::registry_token::{self, SERVICE, Scope};
 use chrono::Utc;
@@ -49,7 +48,12 @@ pub fn is_part(route: &str) -> bool {
 }
 
 /// Lets a request to the registry through if its token is good for it.
-pub async fn enter(settings: &Settings, request: Request, next: Next) -> Response {
+pub async fn enter(
+    settings: &Settings,
+    token: Option<String>,
+    request: Request,
+    next: Next,
+) -> Response {
     let (mut parts, body) = request.into_parts();
     // The name as the handler gets it, with nothing left to decode.
     let path = Path::<String>::from_request_parts(&mut parts, &()).await;
@@ -59,7 +63,6 @@ pub async fn enter(settings: &Settings, request: Request, next: Next) -> Respons
     let mut request = Request::from_parts(parts, body);
 
     let wanted = wanted(request.method(), request.uri().path(), &path, &query);
-    let token = token_of(&request);
     let wrong = match &token {
         None => "",
         Some(token) => match allows(settings, token, &wanted) {
@@ -242,8 +245,10 @@ async fn somebody(
     if let Ok(who) = settings.gate().read(password) {
         return Ok(who);
     }
-    if let Some(claims) = auth::dev_claims(name, password) {
-        return Ok(claims.into());
+    #[cfg(feature = "developer-mode")]
+    if let Some(sub) = crate::portal::developers::sub(name, password) {
+        let claims = crate::portal::developers::claims(sub);
+        return claims.map(Somebody::from).ok_or(Refused::Wrong);
     }
     let server = &settings.sign_in;
     let signed_in = match server.check(name, password, from).await {

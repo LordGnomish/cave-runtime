@@ -7,6 +7,18 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The authorization endpoint has a real page, `sign_in.html`, without a script.
+  `OAuthEndpointsState::with_users` gives a realm other users than those of
+  `UserStore`; one of them can have to change the password first. A redirect
+  address at `127.0.0.1`, `[::1]` or `localhost` can have any port (RFC 8252,
+  section 7.3), as in Keycloak.
+- `oauth_endpoints::id_token` signs ID tokens with Ed25519, and has the key set
+  and the discovery document of a realm.
+- `cookies` encrypts what a browser keeps, and makes the token of a page.
+- `people::People::go_on` moves the end of a session that is in use.
+- `auth_routes::router` has `/api/auth/me` only. `/api/auth/token` is in
+  `auth_routes::for_developers`.
+- `jwt_middleware::token_of` reads the header `Authorization` and no cookie.
 - `passwords` uses half of the processors at most, and
   `Passwords::with_records` shares them with other records. `Passwords::check`
   takes the place of `is_right`, and `UserStore::sign_in` that of

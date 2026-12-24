@@ -2,6 +2,8 @@
 // Copyright 2026 Cave Runtime contributors
 //! How people sign in, and what they do with the people of the server.
 //!
+//! - [`portal`] is how a browser gets a session, and [`session`] is what it
+//!   keeps of it;
 //! - this has what the sign-in page, the registry and the change of a password
 //!   have in common: who it is, at the pace that [`cave_auth::pace`] allows;
 //! - [`api`] is for programs, `cavectl user` first of all;
@@ -12,22 +14,27 @@
 
 mod api;
 mod pages;
+pub mod portal;
+pub mod session;
 
 use crate::front_door::Allowed;
-use axum::http::{HeaderMap, StatusCode, Uri, header, request::Parts};
+use async_trait::async_trait;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
-use axum::{Extension, Router, extract::FromRequestParts};
+use axum::{Extension, Router};
+pub use cave_auth::address::Address;
+use cave_auth::cookies::Cookies;
+use cave_auth::oauth_endpoints::users::{Attempt, Checked, Users};
 use cave_auth::pace::{LONGEST, Pace, TooMany};
 use cave_auth::people::{Gate, Kind, People, PeopleError, SignedIn};
-use cave_auth::signing_key::SigningKey;
+use cave_auth::signing_key::{SigningKey, SigningKeyError};
 use serde_json::json;
-use std::convert::Infallible;
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 pub struct SignIn {
     pub gate: Gate,
+    pub cookies: Cookies,
     pace: Pace,
     origins: Allowed,
 }
@@ -45,29 +52,10 @@ pub enum Refused {
     Failed,
 }
 
-/// The address of whoever asks, if it is known. The front door puts it into the
-/// request.
-#[derive(Clone, Copy)]
-pub struct Address(pub Option<IpAddr>);
-
-impl<S: Send + Sync> FromRequestParts<S> for Address {
-    type Rejection = Infallible;
-
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
-        let address = parts.extensions.get::<Self>();
-        Ok(address.copied().unwrap_or(Self(None)))
-    }
-}
-
-impl Address {
-    fn text(self) -> String {
-        self.0.map(|ip| ip.to_string()).unwrap_or_default()
-    }
-}
-
 impl SignIn {
     pub fn new(key: SigningKey, people: Option<People>, origins: Allowed) -> Self {
         Self {
+            cookies: Cookies::new(&key),
             gate: Gate::new(key, people),
             pace: Pace::default(),
             origins,
@@ -76,16 +64,6 @@ impl SignIn {
 
     pub fn origins(&self) -> &Allowed {
         &self.origins
-    }
-
-    /// Whether the browser is at a page with `https`. The server itself has no
-    /// certificate for this port: a proxy in front of it has, and
-    /// `CAVE_ALLOWED_ORIGINS` names it. Nobody gets here from another origin.
-    pub fn is_over_https(&self, uri: &Uri, headers: &HeaderMap) -> bool {
-        let origin = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok());
-        let by_origin = origin.is_some_and(|origin| origin.starts_with("https://"));
-        let host = crate::front_door::host(uri, headers);
-        by_origin || host.is_some_and(|host| self.origins.scheme_for(&host) == "https")
     }
 
     /// Who has this name and this password. It counts how often that was not
@@ -182,6 +160,89 @@ fn log_wrong(from: Address) {
     tracing::warn!(from = %from.text(), "a wrong try to sign in");
 }
 
+fn not_issued(error: SigningKeyError) -> Refused {
+    tracing::error!(%error, "no session issued");
+    Refused::Failed
+}
+
+/// The people are the users of the realm that the portal signs in at.
+#[async_trait]
+impl Users for SignIn {
+    async fn check(&self, attempt: Attempt<'_>) -> Checked {
+        let Attempt {
+            username: name,
+            password,
+            new_password,
+            from,
+        } = attempt;
+        #[cfg(feature = "developer-mode")]
+        if crate::portal::auth::dev_mode_enabled() {
+            let sub = crate::portal::developers::sub(name, password);
+            return match sub {
+                Some(sub) => Checked::Right {
+                    sub: sub.into(),
+                    holder: None,
+                },
+                None => Refused::Wrong.into(),
+            };
+        }
+        let signed_in = match SignIn::check(self, name, password, from).await {
+            Ok(signed_in) => signed_in,
+            Err(refused) => return refused.into(),
+        };
+        if !signed_in.has_first_password {
+            return right(signed_in);
+        }
+        // The one that the server has made, and that is in a file.
+        let Some(new) = new_password else {
+            return Checked::ChangeIt(None);
+        };
+        match self.change_password(name, password, new, from).await {
+            Ok(()) => {}
+            Err(Problem(status, text)) if status.is_client_error() => {
+                return Checked::ChangeIt(Some(text));
+            }
+            Err(Problem(status, text)) => {
+                return Checked::No {
+                    status,
+                    text,
+                    again: None,
+                };
+            }
+        }
+        match SignIn::check(self, name, new, from).await {
+            Ok(signed_in) => right(signed_in),
+            Err(refused) => refused.into(),
+        }
+    }
+
+    #[cfg(feature = "developer-mode")]
+    fn more(&self, hidden: &str) -> String {
+        match crate::portal::auth::dev_mode_enabled() {
+            true => crate::portal::developers::buttons(hidden),
+            false => String::new(),
+        }
+    }
+}
+
+fn right(signed_in: SignedIn) -> Checked {
+    Checked::Right {
+        sub: signed_in.holder.person.to_string(),
+        holder: Some(signed_in.holder),
+    }
+}
+
+impl From<Refused> for Checked {
+    fn from(refused: Refused) -> Self {
+        let again = matches!(refused, Refused::TooMany).then(|| LONGEST.as_secs());
+        Self::No {
+            status: refused.status(),
+            text: refused.text(),
+            again,
+        }
+    }
+}
+
 impl From<TooMany> for Refused {
     fn from(_: TooMany) -> Self {
         Self::TooMany
@@ -202,8 +263,8 @@ impl Refused {
         match self {
             Self::Wrong => "The name or the password is not right".into(),
             Self::Nobody => {
-                "Dev login disabled, and this server has no people: it keeps them in its data \
-                 folder (--data-dir or CAVE_DATA_DIR), and the log says why it does not"
+                "This server has no people: it keeps them in its data folder (--data-dir or \
+                 CAVE_DATA_DIR), and the log says why it does not"
                     .into()
             }
             Self::TooMany => TooMany.to_string(),
@@ -283,11 +344,12 @@ fn people(sign_in: &SignIn) -> Result<&People, Problem> {
 /// Whose session it is that asks, if it is one of a person.
 type Mine = Option<Extension<cave_auth::people::Holder>>;
 
-pub fn router(sign_in: Arc<SignIn>) -> Router {
-    Router::new()
+pub fn router(sign_in: Arc<SignIn>) -> anyhow::Result<Router> {
+    let of_people = Router::new()
         .merge(api::router())
         .merge(pages::router())
-        .with_state(sign_in)
+        .with_state(sign_in.clone());
+    Ok(of_people.merge(portal::router(sign_in)?))
 }
 
 #[cfg(test)]

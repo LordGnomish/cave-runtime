@@ -30,6 +30,7 @@ pub use cave_core::private_file;
 
 pub mod abac;
 pub mod access;
+pub mod address;
 pub mod admin_flows;
 pub mod admin_idp;
 pub mod audit;
@@ -37,6 +38,7 @@ pub mod auth_middleware;
 pub mod auth_routes;
 pub(crate) mod checks;
 pub mod claims;
+pub mod cookies;
 pub mod dpop;
 pub mod email_listener;
 pub mod jwe;

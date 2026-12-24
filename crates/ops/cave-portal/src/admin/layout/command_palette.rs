@@ -265,7 +265,7 @@ pub fn default_commands_for_persona(tenant_id: &str, persona: Persona) -> Vec<Co
         CommandItem::nav("Go to etcd", &format!("/admin/etcd?tenant_id={t}")),
         CommandItem::nav("Go to Networking", &format!("/admin/net?tenant_id={t}")),
         CommandItem::action("Toggle dark mode", "/api/portal/theme/toggle"),
-        CommandItem::action("Sign out", "/api/auth/logout"),
+        CommandItem::action("Sign out", "/auth/logout"),
     ];
     all.into_iter().filter(|c| c.visible_to(persona)).collect()
 }

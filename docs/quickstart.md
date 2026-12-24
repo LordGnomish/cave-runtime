@@ -17,7 +17,7 @@ curl -s --noproxy '*' --retry 9 --retry-connrefused --retry-max-time 30 http://1
 ./target/release/cavectl --help
 ./target/release/cavectl etcd put /hello world
 ./target/release/cavectl etcd get /hello
-curl -s --noproxy '*' http://127.0.0.1:8080/api/portal/parity | jq
+echo "Authorization: Bearer $(cat ~/.cave/local-admin-127.0.0.1-8080.token)" | curl -s --noproxy '*' -H @- http://127.0.0.1:8080/api/portal/parity | jq
 kill %1
 ```
 
@@ -33,7 +33,7 @@ server.
 | `curl … /healthz` | Says `ok` once the server is up. If it does not come up, this ends after half a minute without a word, and the reason is in what the server has written. |
 | `cavectl --help` | Shows the command line. |
 | `cavectl etcd put`, `get` | Writes a key and shows it, `/hello` and `world`. `cavectl` finds the token for that by itself. |
-| `curl … /api/portal/parity` | Shows the parity index, which is still empty. |
+| `curl … /api/portal/parity` | Shows the parity index, which is still empty. The token is the one for the administrator at this computer, see below. |
 | `kill %1` | Ends the server. |
 
 **Not there yet:** `/api/portal/parity` answers with an index that has no
@@ -48,8 +48,8 @@ or `CAVE_BIND` names another address, `0.0.0.0` for every one the computer
 has. The server does not encrypt what it sends. Before other computers may
 reach it, put something in front of it that does: a proxy with TLS.
 
-The first page of the portal, the sign-in, the health and the parity figures
-are for everybody. For the rest somebody signs in, or a request has a token.
+The sign-in and the health (`/healthz`, `/readyz`) are for everybody. For the
+rest somebody signs in, or a request has a token.
 Nobody has to invent a secret for that: the server keeps these files in the data
 folder, `$HOME/.cave` unless `--data-dir` or `CAVE_DATA_DIR` names another one.
 Only the user the server runs as can read them.
@@ -58,7 +58,7 @@ Only the user the server runs as can read them.
 |------|------------|--------------------|
 | `jwt.key` | The key that signs every token. The first start makes it, and it stays. | make a token for anybody, with any role |
 | `local-admin-127.0.0.1-8080.token` | A token for the administrator at this computer, for the server at the address and the port in its name. It is good for two minutes, and the server writes the next one when half of that is over. | do everything on this server that a token allows, until it ends |
-| `first-admin.password` | The password of `admin`, the administrator whom the first start makes. It goes away when `admin` has another password. | sign in as the administrator |
+| `first-admin.password` | The password of `admin`, the administrator whom the first start makes. It goes away at the first sign-in, which asks for another one. | sign in as the administrator |
 | `people.json` | The people who can sign in, with the hashes of their passwords, and their sessions. | see who they are, and with write access decide it |
 
 The server takes the file with the token away when it ends by Ctrl-C or `kill`.
@@ -89,7 +89,7 @@ program, as with `--token`, can be read by every user of the computer while
 the program runs. Here it is not in one, and `CAVE_TOKEN` keeps it out as
 well.
 
-`/healthz`, `/readyz` and `/livez` answer `ok` to everybody.
+`/healthz` and `/readyz` answer `ok` to everybody.
 
 `cavectl` asks the server on `http://127.0.0.1:8080`; `--server` or
 `CAVE_SERVER` names another one. When the server refuses a command, `cavectl`
@@ -99,19 +99,29 @@ or 1 (anything else).
 
 ### People
 
-Open `http://127.0.0.1:8080/login` and sign in as `admin` with the password in
-`~/.cave/first-admin.password`. `/admin/people` is where the administrator adds
-other people and says what they may do. On the command line it is:
+Open `http://127.0.0.1:8080/` and sign in as `admin` with the password in
+`~/.cave/first-admin.password`. The page asks for another password then, and
+the file goes away. `/admin/people` is where the administrator adds other people
+and says what they may do. On the command line it is:
 
 ```bash
 cavectl user add ada --role developer
 cavectl user list
-cavectl user passwd ada --own
 ```
 
-`cavectl` asks for the passwords; a password has 15 characters or more. The
-last line is for ada, who changes their own and needs no token for it.
-`cavectl user --help` shows the rest.
+`cavectl` asks for the passwords; a password has 15 characters or more.
+`cavectl user --help` shows the rest. Everybody changes their own password at
+`/account/password`.
+
+The sign-in is OpenID Connect with an authorization code and PKCE: the server
+has a realm of its own, `/.well-known/openid-configuration`, with these people as
+the users. Whoever does nothing for eight hours is signed out, and everybody is
+after 24 hours.
+
+A browser keeps the sign-in for `https`, and for `http://127.0.0.1` and
+`http://localhost` on the computer of the server. To sign in from elsewhere, put
+a proxy with a certificate in front, see `CAVE_ALLOWED_ORIGINS` below. Safari
+keeps it for `https` only.
 
 A change of the password or of the roles signs a person out everywhere, and so
 does `cavectl user sign-out`.
@@ -166,7 +176,7 @@ Nothing has to be set. This is what a start looks at:
 | `CAVE_DATA_DIR` | `--data-dir` | `$HOME/.cave` |
 | `CAVE_BIND` | `--bind` | `127.0.0.1` |
 | `CAVE_JWT_SECRET` | | the key in the data folder, see section 1 |
-| `CAVE_DEV_MODE` | | off |
+| `CAVE_DEV_MODE` | | off; a release does not have it, see below |
 | `CAVE_ALLOWED_ORIGINS` | | only the pages of the server itself, by IP address or `localhost` |
 | `CAVE_WEBHOOK_SECRET` | | a webhook needs a token |
 | `CAVE_TRUSTED_PROXIES` | | the address of a request is the one its connection is from |
@@ -199,7 +209,9 @@ does not start:
 export CAVE_JWT_SECRET=$(openssl rand -hex 32)
 ```
 
-`CAVE_DEV_MODE=true` is for trying out the portal. With it the sign-in page
+`CAVE_DEV_MODE=true` is for work on the portal. A program has it only when it is
+built with `cargo build -p cave-runtime --features developer-mode`; any other one
+does not start with it. With it the sign-in page
 takes the two users that are shown on it, and `POST /api/auth/token` gives
 everyone who asks a token for any name and with any role, without a password.
 Leave it off on a server that anybody else can reach. Tokens count in the mode

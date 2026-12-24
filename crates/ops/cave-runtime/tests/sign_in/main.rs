@@ -45,7 +45,7 @@ fn first_sign_in(home: &TempDir, server: &Server) {
     assert_eq!(status, 200, "{page}");
     assert!(page.contains(r#"name="new_password""#), "{page}");
     let (status, answer) = form.send(server, "admin", &made, Some(OF_THE_ADMINISTRATOR));
-    assert_eq!(status, 302, "{answer}");
+    assert_eq!(status, 303, "{answer}");
 }
 
 fn first_password(home: &TempDir) -> String {

@@ -9,7 +9,7 @@ the runtime hits `v1.0`.
 
 - `cavectl user list|add|passwd|roles|disable|enable|sign-out|remove` is for the
   people who can sign in to the server. `passwd NAME --own` changes one's own
-  password and needs no token. A password is typed at the terminal without
+  password, with the present one. A password is typed at the terminal without
   being shown, or comes on standard input or from `--password-file`, and never
   stands in the command line. It goes to the server that was named and to no
   other one. New dependency of this crate: `nix`, for the

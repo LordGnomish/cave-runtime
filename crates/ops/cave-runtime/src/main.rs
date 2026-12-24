@@ -135,7 +135,7 @@ async fn main() -> anyhow::Result<()> {
 
     let data_dir = cave_core::data_dir::find(cli.data_dir.as_deref());
     let (mut signing_key, origin) = signing_key::load(data_dir.as_deref())?;
-    let dev_mode = portal::auth::dev_mode_enabled();
+    let dev_mode = portal::auth::dev_mode()?;
     if dev_mode {
         // Everybody who asks gets a token then. It ends with this mode.
         signing_key = signing_key.for_dev_mode();
@@ -152,7 +152,7 @@ async fn main() -> anyhow::Result<()> {
     // Before the modules, because they need room there too.
     let files = temporary_files(&std::env::temp_dir())?;
     let data_folder = cli.data_dir.as_deref();
-    let app = modules(&signing_key, data_folder, files.path(), settings).await;
+    let app = modules(&signing_key, data_folder, files.path(), settings).await?;
     serve(cli, app, signing_key, data_dir, dev_mode, files).await
 }
 
@@ -195,7 +195,7 @@ async fn modules(
     data_dir: Option<&std::path::Path>,
     temporary_files: &std::path::Path,
     front_door: front_door::Settings,
-) -> Router {
+) -> anyhow::Result<Router> {
     // Phase 1 states
     let net_state = cave_net::new_state();
     let kubelet_state = cave_kubelet::new_state();
@@ -496,16 +496,19 @@ async fn modules(
             cave_auth::admin_flows::AdminFlowsState::new(),
         ))
         // Portal-facing handlers: persona auth, upstream tracker, ADR browser, attribution
-        .merge(portal::router(front_door.sign_in()))
+        .merge(portal::router())
         // The people of the server
-        .merge(sign_in::router(front_door.sign_in()))
+        .merge(sign_in::router(front_door.sign_in())?)
         // Custom 404 for unmatched routes — styled HTML page for browser
         // navigation (e.g. a stale `/portal/<gone>` bookmark), JSON for
         // `/api/*` clients. Wrapped by `api_no_cache_layer` below so the
         // error page is never cached either.
         .fallback(not_found);
     // Who may use what is in `front_door/table.rs`.
-    front_door::before(app, front_door)
+    // A token for whoever asks. It is in no release.
+    #[cfg(feature = "developer-mode")]
+    let app = app.merge(cave_auth::auth_routes::for_developers());
+    let app = front_door::before(app, front_door)
         // Middleware
         .layer(axum::middleware::from_fn(api_no_cache_layer))
         // The path without the rest of the address, which can have a name or
@@ -516,7 +519,8 @@ async fn modules(
                 tracing::debug_span!("request", %method, path, version = ?request.version())
             }),
         )
-        .layer(CompressionLayer::new())
+        .layer(CompressionLayer::new());
+    Ok(app)
 }
 
 /// Listens, answers, and ends when somebody says so.
@@ -677,8 +681,14 @@ fn for_others(dev_mode: bool) -> &'static str {
     }
 }
 
-async fn portal() -> impl IntoResponse {
-    Html(PORTAL_HTML)
+/// The front page, or the way to the sign-in: ADR-PORTAL-AUTH-001, section 2.
+async fn portal(
+    claims: Option<axum::Extension<cave_auth::jwt_middleware::JwtClaims>>,
+) -> axum::response::Response {
+    match claims {
+        Some(_) => Html(PORTAL_HTML).into_response(),
+        None => sign_in::portal::found(sign_in::portal::LOGIN),
+    }
 }
 
 /// Styled fallback page for unmatched non-API routes (custom 404).

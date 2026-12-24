@@ -231,7 +231,7 @@ fn the_first_password_is_changed_at_the_first_sign_in() {
     assert!(page.contains("not the same"), "{page}");
 
     let (status, answer) = html.send(&server, "admin", &made, Some(ANOTHER));
-    assert_eq!(status, 302, "{answer}");
+    assert_eq!(status, 303, "{answer}");
     let back = location(&answer).to_owned();
     assert_eq!(browser.get(&back).0, 302);
     assert_eq!(browser.get("/admin/people").0, 200);
@@ -243,7 +243,7 @@ fn the_first_password_is_changed_at_the_first_sign_in() {
     let mut other = Browser::new(&server);
     let form = other.sign_in_form("/");
     let (status, _) = form.send(&server, "admin", ANOTHER, Some(PASSWORD));
-    assert_eq!(status, 302);
+    assert_eq!(status, 303);
     sign_in(&server, "admin", ANOTHER);
 }
 
@@ -355,7 +355,7 @@ fn the_realm_says_what_it_has() {
             more: String::new(),
         };
         let (status, answer) = form.send(&server, "admin", &password, None);
-        assert_eq!(status, 302, "{answer}");
+        assert_eq!(status, 303, "{answer}");
         parameter(location(&answer), "code").to_owned()
     };
     let redeem = |code: &str, verifier: &str| {
@@ -377,7 +377,8 @@ fn the_realm_says_what_it_has() {
     let once = code();
     let (status, answer) = redeem(&once, VERIFIER);
     assert_eq!(status, 200, "{answer}");
-    assert_eq!(header(&answer, "cache-control"), Some("no-store"));
+    let kept = header(&answer, "cache-control").unwrap();
+    assert!(kept.contains("no-store"), "{kept}");
     let answer = json(&answer);
     assert_eq!(redeem(&once, VERIFIER).0, 400);
     let part = |token: &str, at: usize| -> Value {

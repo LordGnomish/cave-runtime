@@ -116,14 +116,38 @@ pub struct About {
 pub struct SignedIn {
     pub claims: JwtClaims,
     pub holder: Holder,
+    /// Whether the password is the one that the first start has made.
+    pub has_first_password: bool,
 }
 
 impl From<SignedIn> for Somebody {
-    fn from(SignedIn { claims, holder }: SignedIn) -> Self {
+    fn from(SignedIn { claims, holder, .. }: SignedIn) -> Self {
         Self {
             claims,
             holder: Some(holder),
         }
+    }
+}
+
+/// How the end of a session moves while somebody uses it.
+#[derive(Debug, Clone, Copy)]
+pub struct Sliding {
+    /// How long it goes on when nobody uses it.
+    pub idle: Duration,
+    /// How long it goes on at most, however often it is used.
+    pub most: Duration,
+}
+
+impl Sliding {
+    /// When a session ends that is used `now`.
+    fn end(&self, session: &Session, now: i64) -> i64 {
+        let seconds = |time: Duration| time.as_secs() as i64;
+        (now + seconds(self.idle)).min(session.began + seconds(self.most))
+    }
+
+    /// The end is on the disk, so it does not move with every request.
+    fn step(&self) -> i64 {
+        (self.idle.as_secs() / 32).max(1) as i64
     }
 }
 
@@ -354,6 +378,7 @@ impl People {
                 changes: person.changes,
                 session: None,
             },
+            has_first_password: person.has_first_password,
         }))
     }
 
@@ -387,9 +412,48 @@ impl People {
                     session: Some(session.id),
                     ..holder
                 },
+                has_first_password: person.has_first_password,
             };
             kept.sessions.push(session);
             Ok(Some(signed_in))
+        })
+        .await
+    }
+
+    /// Whether [`Self::go_on`] would move the end of the session of `holder` by
+    /// `step` or more.
+    pub fn is_due(&self, holder: &Holder, how: &Sliding) -> bool {
+        let Ok(kept) = self.keeper.now() else {
+            return false;
+        };
+        let session = holder.session.and_then(|id| kept.session(id));
+        let now = Utc::now().timestamp();
+        session.is_some_and(|session| {
+            session.kind == Kind::Portal && how.end(session, now) - session.ends >= how.step()
+        })
+    }
+
+    /// Moves the end of a session that is in use. `None` if it is over.
+    pub async fn go_on(
+        &self,
+        holder: &Holder,
+        how: Sliding,
+    ) -> Result<Option<SignedIn>, PeopleError> {
+        let holder = holder.clone();
+        self.change(move |kept| {
+            let Some(person) = still(kept, &holder).cloned() else {
+                return Ok(None);
+            };
+            let is = |session: &&mut Session| holder.session == Some(session.id);
+            let Some(session) = kept.sessions.iter_mut().find(is) else {
+                return Ok(None);
+            };
+            session.ends = session.ends.max(how.end(session, Utc::now().timestamp()));
+            Ok(Some(SignedIn {
+                claims: claims(&person, session.ends),
+                holder,
+                has_first_password: person.has_first_password,
+            }))
         })
         .await
     }

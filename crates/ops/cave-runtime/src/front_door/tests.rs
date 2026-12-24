@@ -11,6 +11,7 @@ use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use cave_auth::access::Access::{self, Auditor, Reader, TenantReader};
+use cave_auth::cookies::Cookies;
 use cave_auth::jwt_middleware::JwtClaims;
 use cave_auth::signing_key::{SigningKey, in_folder};
 use chrono::Utc;
@@ -42,7 +43,7 @@ fn settings(key: &SigningKey, origins: &str) -> Settings {
 async fn all_routes() -> BTreeSet<(String, String)> {
     let key = key();
     let app = crate::modules(&key, None, &std::env::temp_dir(), settings(&key, "")).await;
-    routes(&app)
+    routes(&app.unwrap())
 }
 
 /// The method that a route is asked with; one that takes every method counts
@@ -121,6 +122,11 @@ async fn somebody_has_decided_about_every_route() {
             }
         }
     }
+    // Developer mode has one more, which is in no release and not in the list.
+    let of_developers = "POST /api/auth/token | writes | Everybody\n";
+    let has_it = list.contains(of_developers);
+    assert_eq!(has_it, cfg!(feature = "developer-mode"));
+    let list = list.replace(of_developers, "");
     assert!(undecided.is_empty(), "say who may use: {undecided:#?}");
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(LIST);
     if std::env::var_os("CAVE_WRITE_ROUTES").is_some() {
@@ -181,6 +187,7 @@ async fn a_page_for_a_tenant_opens_for_its_administrator() {
     let key = key();
     let folder = TempDir::new().unwrap();
     let app = crate::modules(&key, None, folder.path(), settings(&key, "")).await;
+    let app = app.unwrap();
     let bearer = format!("Bearer {}", token(&key, "tenant_admin", Some("acme")));
     let headers = [("authorization", bearer.as_str())];
     let (mut opened, mut closed) = (0, vec![]);
@@ -238,7 +245,8 @@ async fn nothing_else_is_open_without_a_session() {
     let mut open = BTreeSet::new();
     for (path, name) in all_routes().await {
         for method in methods(&name) {
-            if decided(&method, &path) == Some(Access::Everybody) {
+            let of_developers = path == "/api/auth/token";
+            if decided(&method, &path) == Some(Access::Everybody) && !of_developers {
                 open.insert(format!("{method} {path}"));
             }
         }
@@ -263,6 +271,13 @@ fn token(key: &SigningKey, role: &str, tenant: Option<&str>) -> String {
     .unwrap()
 }
 
+/// The cookie of a browser that is signed in with `token`.
+fn cookie_of(key: &SigningKey, token: &str) -> String {
+    let now = Utc::now().timestamp();
+    let sealed = Cookies::new(key).seal("cave_session", token, now);
+    format!("cave_session={sealed}")
+}
+
 /// Says what it got.
 async fn echo(headers: HeaderMap, claims: Option<axum::Extension<JwtClaims>>) -> Json<Value> {
     let tenant = headers.get("x-scope-orgid").map(|v| v.to_str().unwrap());
@@ -273,12 +288,12 @@ async fn echo(headers: HeaderMap, claims: Option<axum::Extension<JwtClaims>>) ->
 fn door(key: &SigningKey, origins: &str) -> Router {
     let modules = Router::new()
         .route("/", get(echo))
-        .route("/health", get(echo))
+        .route("/healthz", get(echo))
         .route("/admin/vault", get(echo))
         .route("/admin/v1/status", get(echo))
         .route("/api/nobody/knows", get(echo))
         .route("/api/tracker/issues", get(echo).post(echo))
-        .route("/api/auth/token", post(echo))
+        .route("/auth/logout", post(echo))
         .route("/api/deploy/webhook", post(echo))
         .route("/loki/api/v1/push", post(echo))
         .route("/loki/api/v1/tail", get(echo))
@@ -326,7 +341,7 @@ async fn a_route_is_for_who_the_table_says() {
     let key = key();
     let app = door(&key, "");
     for (path, role, expected) in [
-        ("/health", "", 200),
+        ("/healthz", "", 200),
         ("/api/tracker/issues", "", 401),
         ("/api/tracker/issues", "nobody", 403),
         ("/api/tracker/issues", "tenant_admin", 403),
@@ -360,26 +375,31 @@ async fn a_token_comes_in_a_header_a_password_or_a_cookie() {
     for (name, value) in [
         ("authorization", format!("Bearer {token}")),
         ("authorization", basic),
-        ("cookie", format!("other=1; cave_session={token}")),
+        ("cookie", format!("other=1; {}", cookie_of(&key, &token))),
     ] {
         let answer = send(&app, "GET", "/api/tracker/issues", &[(name, &value)]).await;
         assert_eq!(json_of(answer).await["who"], "somebody", "{name}");
     }
+    // A cookie with a token that is not encrypted is none.
+    let bare = format!("cave_session={token}");
+    let answer = send(&app, "GET", "/api/tracker/issues", &[("cookie", &bare)]).await;
+    assert_eq!(answer.status(), 401);
     let wrong = [("authorization", "Bearer something")];
     let answer = send(&app, "GET", "/api/tracker/issues", &wrong).await;
     assert_eq!(answer.status(), 401);
     assert!(header(&answer, "www-authenticate").contains("invalid_token"));
     // What is for everybody is also for somebody with a token that has ended.
-    assert_eq!(send(&app, "GET", "/health", &wrong).await.status(), 200);
+    assert_eq!(send(&app, "GET", "/healthz", &wrong).await.status(), 200);
 }
 
 #[tokio::test]
 async fn a_browser_goes_to_the_sign_in_page() {
     let app = door(&key(), "");
     let html = [("accept", "text/html,*/*")];
-    let answer = send(&app, "GET", "/admin/vault", &html).await;
-    assert_eq!(answer.status(), StatusCode::SEE_OTHER);
-    assert_eq!(header(&answer, "location"), "/login");
+    let answer = send(&app, "GET", "/admin/vault?tab=1", &html).await;
+    assert_eq!(answer.status(), StatusCode::FOUND);
+    let to = "/auth/login?page=%2Fadmin%2Fvault%3Ftab%3D1";
+    assert_eq!(header(&answer, "location"), to);
 }
 
 #[tokio::test]
@@ -439,7 +459,7 @@ async fn the_logs_of_a_tenant_are_for_the_tenant() {
 #[tokio::test]
 async fn a_change_is_from_a_page_of_the_server() {
     let app = door(&key(), "https://portal.example.com");
-    let path = "/api/auth/token";
+    let path = "/auth/logout";
     for (host, origin, expected) in [
         (HERE, "http://127.0.0.1:8080", 200),
         ("localhost:8080", "http://localhost:8080", 200),
@@ -480,7 +500,7 @@ async fn a_change_is_from_a_page_of_the_server() {
 async fn a_websocket_is_from_a_page_of_the_server() {
     let key = key();
     let app = door(&key, "");
-    let cookie = format!("cave_session={}", token(&key, "viewer", None));
+    let cookie = cookie_of(&key, &token(&key, "viewer", None));
     for (origin, expected) in [
         ("http://127.0.0.1:8080", 200),
         ("https://www.example.org", 403),
@@ -508,13 +528,13 @@ async fn a_page_of_another_origin_reads_nothing_unless_it_is_named() {
     ];
     for app in [door(&key(), ""), door(&key(), "https://portal.example.com")] {
         for method in ["GET", "OPTIONS"] {
-            let answer = send(&app, method, "/health", &ask).await;
+            let answer = send(&app, method, "/healthz", &ask).await;
             assert_eq!(header(&answer, names[0]), "", "{method}");
         }
     }
     let app = door(&key(), "https://portal.example.com, http://localhost:3000/");
     for origin in ["https://portal.example.com", "http://localhost:3000"] {
-        let answer = send(&app, "GET", "/health", &[("origin", origin)]).await;
+        let answer = send(&app, "GET", "/healthz", &[("origin", origin)]).await;
         assert_eq!(header(&answer, names[0]), origin);
         assert_eq!(header(&answer, names[1]), "true");
         let ask = [("origin", origin), ("access-control-request-method", "PUT")];
@@ -548,7 +568,7 @@ async fn a_browser_hears_what_an_answer_may_do() {
         ("/", true),
         ("/admin/vault", true),
         ("/there/is/nothing", true),
-        ("/health", false),
+        ("/healthz", false),
         ("/admin/v1/status", false),
         ("/s3/bucket/page.html", false),
     ] {
