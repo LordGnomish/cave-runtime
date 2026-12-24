@@ -17,7 +17,7 @@ mod needs;
 use cave_cri::diff::apply_layer;
 use cave_cri::layers::LayerStore;
 use cave_cri::models::ImageConfig;
-use layer::{gzip, image_of, Layer};
+use layer::{gzip, image_from, image_of, Layer};
 use nix::mount::{mount, umount2, MntFlags, MsFlags};
 use nix::sys::resource::{getrusage, UsageWho};
 use std::os::unix::fs::MetadataExt;
@@ -247,6 +247,48 @@ fn the_map_of_a_sparse_file_may_have_a_mebibyte() {
     let why = scene.unpack(vec![layer]).unwrap_err();
     assert!(why.contains("the map of a sparse file"), "{why:.500}");
     assert!(why.contains("more than 1048576 bytes"), "{why:.500}");
+}
+
+/// `content` in one frame of zstd that is not compressed. How much of it a
+/// decoder has to keep in memory is what `window` says (RFC 8878, section
+/// 3.1.1.1.2): 1 KiB doubled as often as the upper five bits say, and as
+/// many eighths of that more as the lower three do.
+fn zstd_frame(content: &[u8], window: u8) -> Vec<u8> {
+    let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0, window];
+    let blocks = content.chunks(64 * 1024);
+    let last = blocks.len() - 1;
+    for (i, block) in blocks.enumerate() {
+        let header = (block.len() as u32) << 3 | u32::from(i == last);
+        frame.extend_from_slice(&header.to_le_bytes()[..3]);
+        frame.extend_from_slice(block);
+    }
+    frame
+}
+
+/// A frame can ask for more than 2 GiB. `zstd` allows 128 MiB if nobody says
+/// anything else (`ZSTD_WINDOWLOG_LIMIT_DEFAULT` is 27 in zstd.h, 1.5.7).
+#[test]
+fn a_frame_of_zstd_may_ask_for_128_mebibytes() {
+    if !needs::root("a_frame_of_zstd_may_ask_for_128_mebibytes") {
+        return;
+    }
+    let tar = Layer::new().file("file", &vec![b'x'; 300_000]).tar();
+    for (window, size, is_read) in [
+        (0x88, "128 MiB", true),
+        (0x89, "144 MiB", false),
+        (0xa8, "2 GiB", false),
+    ] {
+        let scene = Scene::new();
+        let layers = [(tar.clone(), zstd_frame(&tar, window))];
+        let image = image_from(scene.dir.path(), &layers, ImageConfig::default());
+        match scene.store.prepare(&image) {
+            Ok(_) => assert!(is_read, "{size}"),
+            Err(why) => {
+                assert!(!is_read, "{size}: {why}");
+                assert!(why.to_string().contains("too much memory"), "{why}");
+            }
+        }
+    }
 }
 
 /// The time that processors have worked for this thread. Unlike the time on
