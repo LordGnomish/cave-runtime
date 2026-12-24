@@ -673,7 +673,11 @@ async fn a_pod_has_its_time_and_keeps_its_end() {
     let Some(world) = World::new("a_pod_has_its_time").await else {
         return;
     };
-    // The time counts from the start of the pod, with the pull of its image.
+    // The time counts from the start of the pod, with the pull of its image. How
+    // long that takes is not the matter here, so another pod gets it before.
+    world.create("before", one("sleep 100000")).await;
+    world.until_running("before").await;
+    world.delete("before").await;
     let limit = json!({"activeDeadlineSeconds": 30});
     world
         .create("late", with(one("echo here; sleep 100000"), limit))
