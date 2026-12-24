@@ -92,7 +92,7 @@ impl Metrics {
             m.leader_id.clone(),
         );
         registry.register(
-            "raft_proposals_total",
+            "raft_proposals",
             "Total proposals received",
             m.proposals_total.clone(),
         );
@@ -162,5 +162,19 @@ impl Metrics {
             m.read_index_requests.clone(),
         );
         m
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_counter_has_the_name_that_is_written_down() {
+        let mut registry = Registry::default();
+        Metrics::new(&mut registry).proposals_total.inc();
+        let mut output = String::new();
+        prometheus_client::encoding::text::encode(&mut output, &registry).unwrap();
+        assert!(output.contains("\nraft_proposals_total 1\n"), "{output}");
     }
 }

@@ -71,7 +71,10 @@ mod tests {
             request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
         }
         let request = request.body(Body::empty()).unwrap();
-        let answer = before(router(), settings).oneshot(request).await.unwrap();
+        let answer = before(router(), settings, &crate::metrics::Parts::new().http)
+            .oneshot(request)
+            .await
+            .unwrap();
         let status = answer.status();
         let body = to_bytes(answer.into_body(), 1 << 20).await.unwrap();
         (status, serde_json::from_slice(&body).unwrap())

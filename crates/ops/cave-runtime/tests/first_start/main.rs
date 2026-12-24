@@ -12,6 +12,7 @@ mod address;
 mod browser;
 mod health;
 mod local_token;
+mod metrics;
 mod server;
 mod signing_key;
 mod temporary_files;
