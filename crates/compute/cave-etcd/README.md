@@ -4,7 +4,8 @@ Distributed key-value store — etcd reimplementation built on cave-ha Raft cons
 
 ## Status
 
-Tracked by `parity.manifest.toml`. Current fill ratio: **0.9577** (honest: 0.9296). Tier **100**.
+Tracked by `parity.manifest.toml`, which has the ratios and what they are counted
+from.
 
 ## Upstream
 
