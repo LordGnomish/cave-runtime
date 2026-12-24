@@ -138,6 +138,8 @@ CPP = re.compile(r"^[ \t]*(?:TEST|TEST_F|TEST_P|TYPED_TEST)\s*\(\s*(\w+)\s*,\s*(
 CPP_CASE = re.compile(r"^[ \t]*(?:TEST_CASE|SCENARIO)\s*\(\s*\"([^\"]+)\"", re.M)
 GO = re.compile(r"^func\s+(?:\(\s*\w*\s*\*?(\w+)[^)]*\)\s*)?((?:Test|Fuzz|Benchmark|Example)(?![a-z])\w*)\s*\(", re.M)
 
+GINKGO = re.compile(r"^[ \t]*[FPX]?(?:It|Specify|Entry|DescribeTable)\(\s*(?:\"((?:[^\"\\\n]|\\.)+)\"|`([^`]+)`)", re.M)
+
 
 def tests_in(path, text):
     """The tests that a file has. A file that is none of tests has none."""
@@ -145,7 +147,9 @@ def tests_in(path, text):
     kind, stem = file.suffix, file.name.split(".")[0]
     of_tests = re.search(r"test|spec", path, re.I)
     if kind == ".go":
-        return [Test(group, name) for group, name in GO.findall(text)] if path.endswith("_test.go") else []
+        if not path.endswith("_test.go"):
+            return []
+        return [Test(*found) for found in GO.findall(text)] + [Test("", a or b) for a, b in GINKGO.findall(text)]
     if kind == ".rs":
         return [Test("", name) for name in RUST.findall(text)]
     if not of_tests:
