@@ -6,8 +6,10 @@
 use super::error::{NetworkError, Result};
 use rustix::fs::{flock, FlockOperation};
 use rustix::process::{pidfd_open, pidfd_send_signal, Pid, PidfdFlags, Signal};
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, Write};
+use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -170,14 +172,38 @@ impl Tools {
         trouble.unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The addresses that some flow comes from, or its answers; `None` if the
+    /// program does not say.
+    pub(crate) fn addresses_with_flows<'a>(
+        &self,
+        families: impl Iterator<Item = &'a str>,
+    ) -> Option<HashSet<IpAddr>> {
+        let program = self.conntrack.as_ref()?;
+        if self.conntrack_is_left_alone() {
+            return None;
+        }
+        let mut found = HashSet::new();
+        for family in families {
+            let flows = self.run(program, &["-L", "-f", family]).ok()?;
+            let words = flows.split_whitespace();
+            found.extend(words.filter_map(|w| w.strip_prefix("src=")?.parse::<IpAddr>().ok()));
+        }
+        Some(found)
+    }
+
+    fn conntrack_is_left_alone(&self) -> bool {
+        let trouble = self.conntrack_trouble();
+        let until = trouble.as_ref().and_then(|t| t.not_before);
+        until.is_some_and(|until| Instant::now() < until)
+    }
+
     /// Makes the kernel forget the flows that match. What keeps it from that
     /// is no reason for a pod to stay; `conntrack_problem` tells it.
     pub(crate) fn forget_flows(&self, filter: &[&str]) {
         let Some(program) = &self.conntrack else {
             return;
         };
-        let waits = |t: &Trouble| t.not_before.is_some_and(|until| Instant::now() < until);
-        if self.conntrack_trouble().as_ref().is_some_and(waits) {
+        if self.conntrack_is_left_alone() {
             return;
         }
         let args: Vec<&str> = ["-D"].iter().chain(filter).copied().collect();
