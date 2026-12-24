@@ -33,7 +33,7 @@ async fn the_portal_reads_from_the_cluster() {
     let made = cluster.administrator().post(pods).json(&pod).send().await;
     assert_eq!(made.unwrap().status(), 201);
 
-    let state = AdminState::seeded();
+    let state = AdminState::empty();
     let wired = probe_data_dir_for_runtime(&state, Some(cluster.folder.path()));
     assert_eq!(wired, WireOutcome::Wired);
 

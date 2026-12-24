@@ -254,7 +254,9 @@ async fn modules(
                 info!("portal admin → seeded fixtures (no data dir / no kubeconfig)");
             }
             WireOutcome::KubeconfigBroken => {
-                tracing::warn!("portal admin → seeded fixtures (the kubeconfig cannot be used)");
+                tracing::warn!(
+                    "portal admin → seeded fixtures (kubeconfig present but unparseable)"
+                );
             }
         }
     }
