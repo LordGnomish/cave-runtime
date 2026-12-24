@@ -535,7 +535,7 @@ fn serve(
     routes: Router,
 ) -> Result<()> {
     info!(addr = %listener.local_addr()?, "{name} TLS listener starting");
-    let mut server = axum_server::from_tcp(listener).acceptor(Doorkeeper::new(tls, NOBODYS_TIME));
+    let mut server = axum_server::from_tcp(listener)?.acceptor(Doorkeeper::new(tls, NOBODYS_TIME));
     let mut builder = server.http_builder().http2();
     let (interval, answer) = http2.ping;
     builder

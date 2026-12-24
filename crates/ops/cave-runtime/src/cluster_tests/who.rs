@@ -342,7 +342,9 @@ async fn a_connection_of_nobody_ends_by_itself() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let time = Duration::from_millis(300);
-    let server = axum_server::from_tcp(listener).acceptor(Doorkeeper::new(tls, time));
+    let server = axum_server::from_tcp(listener)
+        .unwrap()
+        .acceptor(Doorkeeper::new(tls, time));
     let routes = Router::new().route("/", route(|| async { "ok" }));
     tokio::spawn(server.serve(routes.into_make_service()));
 

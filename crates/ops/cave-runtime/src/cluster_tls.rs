@@ -255,10 +255,11 @@ impl Doorkeeper {
 }
 
 type OverTls<S> = <RustlsAcceptor as Accept<TcpStream, S>>::Stream;
+type ServiceOverTls<S> = <RustlsAcceptor as Accept<TcpStream, S>>::Service;
 
 impl<S: Send + 'static> Accept<TcpStream, S> for Doorkeeper {
     type Stream = Limited<OverTls<S>>;
-    type Service = AddExtension<S, Caller>;
+    type Service = AddExtension<ServiceOverTls<S>, Caller>;
     type Future = Pin<Box<dyn Future<Output = io::Result<(Self::Stream, Self::Service)>> + Send>>;
 
     fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
