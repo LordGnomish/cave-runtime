@@ -415,6 +415,12 @@ async fn scim_list_users(State(state): State<Arc<ScimState>>) -> impl IntoRespon
 impl IntoResponse for NotRead {
     fn into_response(self) -> axum::response::Response {
         let Self(kind, detail) = self;
+        // A provider can take somebody for ended who is not. Nothing of what it
+        // has sent is in the line.
+        warn!(
+            kind,
+            detail, "SCIM: a request was refused, and nothing is changed"
+        );
         let error = serde_json::json!({
             "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
             "scimType": kind,
@@ -463,18 +469,31 @@ async fn scim_replace_user(
     Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> axum::response::Response {
-    let before = state.users.read().await.get(&id).map(|user| user.active);
-    let mut user = match user_in(&body, before.unwrap_or(true)) {
+    let replaced = |before: Option<&ScimUser>| {
+        let user = user_in(&body, before.is_none_or(|user| user.active));
+        user.map(|user| ScimUser {
+            id: Some(id.clone()),
+            ..user
+        })
+    };
+    let user = replaced(state.users.read().await.get(&id));
+    match user {
+        Ok(user) if user.active => {}
+        // This can wait for another server, so nobody waits for the users then.
+        Ok(_) => {
+            if let Err(answer) = end_tokens(&state, &id).await {
+                return answer;
+            }
+        }
+        Err(error) => return error.into_response(),
+    }
+    let mut users = state.users.write().await;
+    // Another request can have changed the user meanwhile.
+    let user = match replaced(users.get(&id)) {
         Ok(user) => user,
         Err(error) => return error.into_response(),
     };
-    user.id = Some(id.clone());
-    if !user.active {
-        if let Err(answer) = end_tokens(&state, &id).await {
-            return answer;
-        }
-    }
-    state.users.write().await.insert(id, user.clone());
+    users.insert(id.clone(), user.clone());
     (StatusCode::OK, Json(user)).into_response()
 }
 

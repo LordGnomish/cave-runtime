@@ -7,6 +7,8 @@
 //! provider sends all it knows in one request. Whatever else cannot be read is
 //! one, so that nobody takes it for done.
 
+use std::collections::HashSet;
+
 use serde_json::{Map, Value};
 
 use crate::okta::ScimUser;
@@ -14,10 +16,17 @@ use crate::okta::ScimUser;
 /// The schema of a user, which can stand before the name of an attribute.
 const SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
 
+/// How many operations a request can have, how many values for lists, how many
+/// a list, and how many octets a text. No provider comes near it, and a request
+/// takes no longer than reading it.
+const LONGEST: usize = 1000;
+
 /// A request that cannot be read: the kind of RFC 7644 section 3.12, and what
 /// is wrong with it.
 #[derive(Debug)]
 pub(crate) struct NotRead(pub(crate) &'static str, pub(crate) &'static str);
+
+const TOO_MANY: NotRead = NotRead("tooMany", "a request or a list has 1000 values at most");
 
 type Object = Map<String, Value>;
 
@@ -31,9 +40,12 @@ enum Kind {
     Parts(&'static [&'static str]),
     /// A list of values with these parts. Each has a `value`.
     List(&'static [&'static str]),
+    /// It is not changed over the user.
+    ReadOnly,
 }
 
-/// The attributes of [`ScimUser`]. Its ID is the one of the server.
+/// The attributes of [`ScimUser`]. Its ID is the one of the server, and its
+/// groups are the business of the groups (RFC 7643 section 4.1.2).
 const ATTRIBUTES: [(&str, Kind); 5] = [
     ("userName", Kind::Name),
     ("active", Kind::Flag),
@@ -42,7 +54,7 @@ const ATTRIBUTES: [(&str, Kind); 5] = [
         Kind::Parts(&["formatted", "givenName", "familyName"]),
     ),
     ("emails", Kind::List(&["value", "type", "primary"])),
-    ("groups", Kind::List(&["value", "display"])),
+    ("groups", Kind::ReadOnly),
 ];
 
 /// The user in the body of a POST or PUT request (RFC 7644 sections 3.3 and
@@ -52,11 +64,12 @@ pub(crate) fn user_in(body: &Value, active: bool) -> Result<ScimUser, NotRead> {
     let body = body.ok_or(NotRead("invalidSyntax", "a user is an object"))?;
     let mut user = Object::new();
     user.insert("active".into(), active.into());
+    let mut room = LONGEST;
     let said = said_in(body)?.into_iter();
     for (path, value) in said.filter(|(_, value)| !value.is_null()) {
         // An attribute of another schema can have a name that is no path here.
-        if let Some(path) = Path::read(path)? {
-            path.set(&mut user, true, value)?;
+        if let Some(path) = Path::read(path)?.filter(Path::can_change) {
+            path.set(&mut user, true, value, &mut room)?;
         }
     }
     typed(user)
@@ -71,7 +84,12 @@ pub(crate) fn patched(user: &ScimUser, patch: &Value) -> Result<ScimUser, NotRea
     let Ok(Value::Object(mut user)) = serde_json::to_value(user) else {
         return Err(NotRead("invalidValue", "the user is not an object"));
     };
-    for operation in operations.ok_or(syntax("Operations has one or more"))? {
+    let operations = operations.ok_or(syntax("Operations has one or more"))?;
+    if operations.len() > LONGEST {
+        return Err(TOO_MANY);
+    }
+    let mut room = LONGEST;
+    for operation in operations {
         let operation = operation.as_object();
         let operation = operation.ok_or(syntax("an operation is an object"))?;
         let op = named(operation, "op")?.and_then(Value::as_str);
@@ -99,8 +117,10 @@ pub(crate) fn patched(user: &ScimUser, patch: &Value) -> Result<ScimUser, NotRea
                 let said = value.and_then(Value::as_object);
                 let said = said.ok_or(syntax("without a path, value has attributes"))?;
                 for (path, value) in said_in(said)? {
-                    if let Some(path) = Path::read(path)? {
-                        path.set(&mut user, op == "replace", value)?;
+                    // Whoever sends all they know does not mean to change what
+                    // is read only, as with a PUT.
+                    if let Some(path) = Path::read(path)?.filter(Path::can_change) {
+                        path.set(&mut user, op == "replace", value, &mut room)?;
                     }
                 }
             }
@@ -108,11 +128,14 @@ pub(crate) fn patched(user: &ScimUser, patch: &Value) -> Result<ScimUser, NotRea
                 let Some(path) = Path::read(path)? else {
                     continue;
                 };
+                if !path.can_change() {
+                    return Err(NotRead("mutability", "the attribute is read only"));
+                }
                 if op == "remove" {
-                    path.remove(&mut user, value.unwrap_or(&Value::Null))?;
+                    path.remove(&mut user, value.unwrap_or(&Value::Null), &mut room)?;
                 } else {
                     let value = value.ok_or(NotRead("invalidValue", "a value is missing"))?;
-                    path.set(&mut user, op == "replace", value)?;
+                    path.set(&mut user, op == "replace", value, &mut room)?;
                 }
             }
         }
@@ -154,13 +177,11 @@ fn short(name: &str) -> &str {
 /// The attributes in `object`, which can be under the name of the schema too.
 fn said_in(object: &Object) -> Result<Vec<(&str, &Value)>, NotRead> {
     let mut said: Vec<(&str, &Value)> = vec![];
+    let mut names = HashSet::new();
     let of_schema = named(object, SCHEMA)?.and_then(Value::as_object);
     for (name, value) in object.iter().chain(of_schema.into_iter().flatten()) {
         let name = short(name);
-        if said
-            .iter()
-            .any(|(other, _)| other.eq_ignore_ascii_case(name))
-        {
+        if !names.insert(name.to_ascii_lowercase()) {
             return Err(NotRead("invalidSyntax", "a name is there twice"));
         }
         said.push((name, value));
@@ -191,9 +212,7 @@ impl Filter {
 
     fn is_for(&self, one: &Object) -> bool {
         match (one.get(self.part), &self.value) {
-            (Some(Value::String(one)), Value::String(other)) => {
-                one.to_lowercase() == other.to_lowercase()
-            }
+            (Some(Value::String(one)), Value::String(other)) => one.eq_ignore_ascii_case(other),
             (one, other) => one == Some(other),
         }
     }
@@ -233,6 +252,14 @@ impl Path {
             None => return Err(wrong("after a filter there is a part")),
         };
         let parts = match kind {
+            Kind::ReadOnly => {
+                return Ok(Some(Self {
+                    name,
+                    kind,
+                    filter: None,
+                    part: None,
+                }));
+            }
             Kind::Name | Kind::Flag if filter.is_some() || part.is_some() => {
                 return Err(wrong("the attribute is one value"));
             }
@@ -258,18 +285,30 @@ impl Path {
         }))
     }
 
-    /// Adds `value`, or puts it in the place of what is there.
-    fn set(&self, user: &mut Object, replace: bool, value: &Value) -> Result<(), NotRead> {
+    fn can_change(&self) -> bool {
+        !matches!(self.kind, Kind::ReadOnly)
+    }
+
+    /// Adds `value`, or puts it in the place of what is there. `room` is for
+    /// how many values the request can have still.
+    fn set(
+        &self,
+        user: &mut Object,
+        replace: bool,
+        value: &Value,
+        room: &mut usize,
+    ) -> Result<(), NotRead> {
         match self.kind {
+            Kind::ReadOnly => {}
             Kind::Name => {
                 let name = value.as_str().filter(|name| !name.trim().is_empty());
                 let name = name.ok_or(NotRead("invalidValue", "userName is a text"))?;
-                user.insert(self.name.into(), name.into());
+                user.insert(self.name.into(), text(name)?);
             }
             Kind::Flag => {
                 user.insert(self.name.into(), flag(value)?.into());
             }
-            _ if value.is_null() => self.remove(user, value)?,
+            _ if value.is_null() => self.remove(user, value, room)?,
             Kind::Parts(parts) => {
                 let new = match self.part {
                     Some(part) => Object::from_iter([(part.into(), part_value(part, value)?)]),
@@ -292,13 +331,16 @@ impl Path {
                     };
                     self.set_some(list, replace, &new)?;
                 } else {
-                    let new = all_of(parts, value)?;
+                    let new = all_of(parts, value, room)?;
                     if replace {
                         list.clear();
                     }
                     for one in new {
                         add(list, one);
                     }
+                }
+                if list.len() > LONGEST {
+                    return Err(TOO_MANY);
                 }
             }
         }
@@ -338,10 +380,11 @@ impl Path {
     }
 
     /// Removes what is there; of a list the ones in `value`, if there are some.
-    fn remove(&self, user: &mut Object, value: &Value) -> Result<(), NotRead> {
+    fn remove(&self, user: &mut Object, value: &Value, room: &mut usize) -> Result<(), NotRead> {
         let needed = Err(NotRead("mutability", "the attribute has a value always"));
         match (self.kind, self.part) {
-            (Kind::Name | Kind::Flag, _) | (Kind::List(_), Some("value")) => return needed,
+            (Kind::ReadOnly, _) => {}
+            (Kind::Name | Kind::Flag, _) => return needed,
             (Kind::Parts(_), None) => {
                 user.insert(self.name.into(), Value::Null);
             }
@@ -349,6 +392,11 @@ impl Path {
                 if let Some(Value::Object(there)) = user.get_mut(self.name) {
                     there.remove(part);
                 }
+            }
+            // Without its value there is nothing left of it.
+            (Kind::List(_), Some("value")) => {
+                list_of(user, self.name)
+                    .retain(|one| !one.as_object().is_none_or(|one| self.is_for(one)));
             }
             (Kind::List(_), Some(part)) => {
                 for one in list_of(user, self.name) {
@@ -360,7 +408,7 @@ impl Path {
             (Kind::List(parts), None) => {
                 let named = match value {
                     Value::Null => None,
-                    _ => Some(all_of(parts, value)?),
+                    _ => Some(all_of(parts, value, room)?),
                 };
                 list_of(user, self.name).retain(|one| {
                     let is_named = |one: &Value| {
@@ -392,11 +440,18 @@ fn flag(value: &Value) -> Result<bool, NotRead> {
     }
 }
 
+fn text(value: &str) -> Result<Value, NotRead> {
+    if value.len() > LONGEST {
+        return Err(NotRead("invalidValue", "a text has 1000 octets at most"));
+    }
+    Ok(value.into())
+}
+
 fn part_value(part: &str, value: &Value) -> Result<Value, NotRead> {
     match value {
         Value::Null => Ok(Value::Null),
         _ if part == "primary" => Ok(flag(value)?.into()),
-        Value::String(_) => Ok(value.clone()),
+        Value::String(value) => text(value),
         _ => Err(NotRead("invalidValue", "a value is a text")),
     }
 }
@@ -415,10 +470,11 @@ fn parts_of(parts: &[&str], value: &Value) -> Result<Object, NotRead> {
 }
 
 /// The values of a list, or the one value. Each has a `value`.
-fn all_of(parts: &[&str], value: &Value) -> Result<Vec<Object>, NotRead> {
+fn all_of(parts: &[&str], value: &Value, room: &mut usize) -> Result<Vec<Object>, NotRead> {
     let all = value
         .as_array()
         .map_or(std::slice::from_ref(value), |all| all);
+    *room = room.checked_sub(all.len()).ok_or(TOO_MANY)?;
     let mut said = vec![];
     for one in all {
         let one = parts_of(parts, one)?;

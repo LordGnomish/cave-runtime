@@ -58,10 +58,11 @@ the runtime hits `v1.0`.
   client (RFC 7009 2.1). `RevocationStore::revoke` ends a token for every
   client; `revoke_for` has the realm and the client.
 - The SCIM routes read all that a user has here (`userName`, `active`, `name`,
-  `emails` with their `type`, `groups`) with names in small and capital letters,
-  and a PATCH changes it (RFC 7644 3.5.2). A user without `active` is active, or
-  as before. A request that cannot be read is 400 with the kind of 3.12, and a
-  change that waits holds up no other request.
+  `emails` with their `type`) with names in small and capital letters, and a
+  PATCH changes it (RFC 7644 3.5.2). The groups of a user are read only (RFC 7643
+  4.1.2). A user without `active` is active, or as before. A request that cannot
+  be read, or that has more than 1000 values, is 400 with the kind of 3.12 and is
+  in the log, and a change that waits holds up no other request.
 - `rbac`: `is_allowed_for` and `is_allowed_on_resource_for`, which know the
   limits of a token, are the questions of the engine; the two that take only the
   ID of a user are not public any more, and `effective_permissions` is gone.
