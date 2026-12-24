@@ -6,6 +6,7 @@
 //! `tests/keycloak_answers.rs` compares this with a Keycloak, and has the
 //! differences with their reasons.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::actor_token::{ActorClaim, ActorTokenError};
+use super::actor_token::{ActorClaim, ActorTokenError, MayAct};
 use super::audience_switch::{AudienceError, AudienceRequest};
 use super::policy::{ExchangePolicy, PolicyDecision};
 use super::subject_token::{SubjectTokenError, SubjectTokenType};
@@ -119,8 +120,10 @@ pub enum ExchangeError {
     NotForClient(String),
     #[error("the token is bound to a key, and {0}")]
     Bound(&'static str),
-    #[error("a token that says who may act is not exchanged")]
+    #[error("a token that says who acts is exchanged by the actor that it names")]
     SaysWhoActs,
+    #[error("the client {0:?} does not have the scope {1:?}")]
+    Scope(String, String),
 }
 
 impl ExchangeError {
@@ -130,6 +133,7 @@ impl ExchangeError {
         match self {
             Self::BadGrantType(..) => (400, "unsupported_grant_type"),
             Self::NotForClient(_) => (403, "access_denied"),
+            Self::Scope(..) => (400, "invalid_scope"),
             _ => (400, "invalid_request"),
         }
     }
@@ -166,8 +170,10 @@ pub struct VerifiedToken {
     pub audience: Vec<String>,
     /// `cnf`
     pub bound_to: Option<KeyBinding>,
-    /// Whether it has `act` or `may_act` (RFC 8693 sections 4.1 and 4.4).
-    pub says_who_acts: bool,
+    /// `may_act`
+    pub may_act: Option<MayAct>,
+    /// `act`: who acts for the subject already
+    pub act: Option<ActorClaim>,
 }
 
 impl VerifiedToken {
@@ -185,6 +191,10 @@ impl VerifiedToken {
             Some(proven) if proven != key => Err(ExchangeError::Bound("the proof has another")),
             Some(_) => Ok(()),
         }
+    }
+
+    fn is_for(&self, client_id: &String) -> bool {
+        self.issued_to.as_ref() == Some(client_id) || self.audience.contains(client_id)
     }
 }
 
@@ -235,9 +245,6 @@ impl TokenExchanger {
 
     /// Exchanges the subject token of `req`, for the client that has
     /// authenticated as `req.client_id`. A public client has not.
-    ///
-    /// Not checked: whether the client may have the requested scopes. They need
-    /// not be among the ones of the subject token.
     pub fn exchange(
         &self,
         req: ExchangeRequest,
@@ -297,32 +304,33 @@ impl TokenExchanger {
             }
         }
 
-        // Actor token (optional)
-        let act = match (req.actor_token.as_deref(), req.actor_token_type.as_deref()) {
-            (Some(token), Some(t)) if !t.is_empty() => {
-                let token_type = t.parse().map_err(ActorTokenError::Parse)?;
-                let actor = self.verify(token, token_type, now)?;
-                actor.check_binding(&req)?;
-                Some(ActorClaim {
-                    sub: actor.subject,
-                    iss: actor.issuer,
-                    act: None,
-                })
-            }
-            (Some(_), _) => return Err(ExchangeError::Actor(ActorTokenError::TypeRequired)),
-            _ => None,
-        };
+        let mut scopes = aud_req.scopes.clone();
+        let of_others = scopes
+            .iter()
+            .find(|it| !policy.has_scope(&req.client_id, it));
+        if let Some(scope) = of_others {
+            return Err(ExchangeError::Scope(req.client_id, scope.clone()));
+        }
+        let mut asked = HashSet::new();
+        scopes.retain(|scope| asked.insert(scope.clone()));
 
         let subject = self.verify(&req.subject_token, subject_type, now)?;
         subject.check_binding(&req)?;
-        if subject.says_who_acts {
-            return Err(ExchangeError::SaysWhoActs);
-        }
-        let is_for_client = subject.issued_to.as_ref() == Some(&req.client_id)
-            || subject.audience.contains(&req.client_id);
-        if !is_assertion && !is_for_client {
+        if !is_assertion && !subject.is_for(&req.client_id) {
             return Err(ExchangeError::NotForClient(req.client_id));
         }
+        let act = match &req.actor_token {
+            Some(token) => {
+                if requested_type != SubjectTokenType::AccessToken {
+                    return Err(ActorTokenError::NotAccessToken.into());
+                }
+                Some(self.actor(token, &subject, &req, now)?)
+            }
+            None if subject.may_act.is_some() || subject.act.is_some() => {
+                return Err(ExchangeError::SaysWhoActs);
+            }
+            None => None,
+        };
 
         let iat = now.timestamp();
         // Otherwise a client could go on with a token for as long as it likes.
@@ -352,7 +360,7 @@ impl TokenExchanger {
                 aud_req.resources.clone()
             },
             azp: req.client_id,
-            scopes: aud_req.scopes.clone(),
+            scopes: scopes.clone(),
             iat,
             exp,
             act,
@@ -366,12 +374,53 @@ impl TokenExchanger {
             token_type: token_type.to_string(),
             expires_in: exp - iat,
             refresh_token: None,
-            scope: if aud_req.scopes.is_empty() {
-                None
-            } else {
-                Some(aud_req.scopes.join(" "))
-            },
+            scope: (!scopes.is_empty()).then(|| scopes.join(" ")),
             claims,
+        })
+    }
+
+    /// Who acts for `subject` with the actor token of `req`. The subject token
+    /// has to name them, and their token has to be one for the client.
+    fn actor(
+        &self,
+        token: &str,
+        subject: &VerifiedToken,
+        req: &ExchangeRequest,
+        now: DateTime<Utc>,
+    ) -> Result<ActorClaim, ExchangeError> {
+        match req.actor_token_type.as_deref().unwrap_or_default() {
+            "" => return Err(ActorTokenError::TypeRequired.into()),
+            SubjectTokenType::ACCESS_TOKEN => {}
+            _ => return Err(ActorTokenError::NotAccessToken.into()),
+        }
+        let actor = self.verify(token, SubjectTokenType::AccessToken, now)?;
+        actor.check_binding(req)?;
+        if !actor.is_for(&req.client_id) {
+            return Err(ExchangeError::NotForClient(req.client_id.clone()));
+        }
+        let may_not = |why| Err(ActorTokenError::MayNotAct(why).into());
+        if actor.subject == subject.subject {
+            return may_not("they are the same");
+        }
+        let Some(named) = &subject.may_act else {
+            return may_not("the subject token names nobody");
+        };
+        if named.sub != actor.subject {
+            return may_not("the subject token names somebody else");
+        }
+        if named.iss.as_ref().is_some_and(|iss| *iss != self.issuer) {
+            return may_not("the subject token names somebody of another issuer");
+        }
+        let is_other =
+            |client| client != actor.issued_to.as_ref() || client != Some(&req.client_id);
+        if named.client_id.is_some() && is_other(named.client_id.as_ref()) {
+            return may_not("the subject token names another client");
+        }
+        Ok(ActorClaim {
+            sub: named.sub.clone(),
+            iss: named.iss.clone(),
+            client_id: named.client_id.clone(),
+            act: actor.act.map(Box::new),
         })
     }
 }
@@ -417,6 +466,12 @@ mod tests {
             now: DateTime<Utc>,
         ) -> Result<VerifiedToken, String> {
             let token = SubjectToken::parse(token, token_type).map_err(|e| e.to_string())?;
+            // The token of `bob` names who may act.
+            let may_act = (token.subject == "bob").then(|| MayAct {
+                sub: "service-acct".into(),
+                iss: None,
+                client_id: None,
+            });
             Ok(VerifiedToken {
                 subject: token.subject,
                 issuer: token.issuer,
@@ -424,7 +479,8 @@ mod tests {
                 issued_to: Some("client-x".into()),
                 audience: vec![],
                 bound_to: None,
-                says_who_acts: false,
+                may_act,
+                act: None,
             })
         }
     }
@@ -452,6 +508,7 @@ mod tests {
     fn allow_billing_for_client_x() -> ExchangePolicy {
         let p = ExchangePolicy::new();
         p.allow("client-x", "billing");
+        p.allow_scope("client-x", "read");
         p
     }
 
@@ -537,6 +594,7 @@ mod tests {
     fn actor_token_added_to_claims() {
         let ex = exchanger(300);
         let mut r = req();
+        r.subject_token = jwt("bob");
         r.actor_token = Some(jwt("service-acct"));
         r.actor_token_type = Some(SubjectTokenType::AccessToken.as_uri().into());
         let resp = ex
@@ -574,6 +632,7 @@ mod tests {
         let ex = exchanger(300);
         let p = ExchangePolicy::new();
         p.allow_any_audience("client-x");
+        p.allow_scope("client-x", "read");
         let mut r = req();
         r.audience.clear();
         r.resource = vec!["https://api/cave".into()];

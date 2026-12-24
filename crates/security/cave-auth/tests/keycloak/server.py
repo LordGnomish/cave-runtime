@@ -59,10 +59,7 @@ class Realm:
     def __enter__(self):
         self.manage("DELETE", f"/admin/realms/{self.name}", (204, 404))
         self.manage("POST", "/admin/realms", (201,), {"realm": self.name, "enabled": True})
-        password = {"type": "password", "value": "pw", "temporary": False}
-        user = {"username": "alice", "enabled": True, "credentials": [password]}
-        user.update(email="alice@example.com", firstName="A", lastName="B")
-        self.manage("POST", f"/admin/realms/{self.name}/users", (201,), user)
+        self.add_user("alice")
         return self
 
     def __exit__(self, *_):
@@ -72,6 +69,18 @@ class Realm:
         status, answer = call(method, path, headers=self.admin, body=body)
         assert status in good, (method, path, status, answer)
         return answer
+
+    def add_user(self, name):
+        """Adds a user with the password `pw`, and returns the ID."""
+        password = {"type": "password", "value": "pw", "temporary": False}
+        user = {"username": name, "enabled": True, "credentials": [password]}
+        user.update(email=f"{name}@example.com", firstName="A", lastName="B")
+        self.manage("POST", f"/admin/realms/{self.name}/users", (201,), user)
+        return self.user_id(name)
+
+    def user_id(self, name):
+        path = f"/admin/realms/{self.name}/users?exact=true&username={name}"
+        return self.manage("GET", path, (200,))[0]["id"]
 
     def client(self, name, audiences=(), mappers=(), **more):
         """Adds a client with the secret `p`, whose tokens are for `audiences`."""
@@ -87,8 +96,8 @@ class Realm:
         form = {"client_id": client, "client_secret": "p", **form}
         return call("POST", self.oidc + "/token", form, headers)
 
-    def sign_in(self, client, headers=None):
-        form = {"grant_type": "password", "username": "alice", "password": "pw"}
+    def sign_in(self, client, headers=None, user="alice"):
+        form = {"grant_type": "password", "username": user, "password": "pw"}
         status, answer = self.token(client, form, headers)
         assert status == 200, answer
         return answer
