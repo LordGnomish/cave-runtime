@@ -14,6 +14,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+cave-core = { path = "../../core/cave-core", features = ["http"] }
 cave-kernel = { path = "../../core/cave-kernel" }
 axum = { workspace = true }
 serde = { workspace = true }
@@ -25,5 +26,6 @@ bytes = "1"
 regex = { workspace = true }
 
 [dev-dependencies]
+cave-core = { path = "../../core/cave-core", features = ["http-testing"] }
 proptest = "1"
 tokio = { workspace = true, features = ["macros", "rt"] }

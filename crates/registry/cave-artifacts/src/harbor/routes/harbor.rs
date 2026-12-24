@@ -136,6 +136,14 @@ struct PageQuery {
     query: Option<String>,
 }
 
+/// 501 in the form of Harbor's errors, which its clients read.
+fn refuse(sentence: &str) -> Response {
+    let body = serde_json::json!({
+        "errors": [{ "code": "NOT_IMPLEMENTED", "message": sentence }]
+    });
+    (StatusCode::NOT_IMPLEMENTED, Json(body)).into_response()
+}
+
 // ── System ────────────────────────────────────────────────────────────────────
 
 async fn system_info() -> Json<SystemInfo> {
@@ -148,9 +156,9 @@ async fn system_info() -> Json<SystemInfo> {
         project_creation_restriction: "everyone".to_string(),
         read_only: false,
         with_notary: false,
-        with_trivy: true,
+        with_trivy: false,
         with_chartmuseum: false,
-        notification_enable: true,
+        notification_enable: false,
     })
 }
 
@@ -266,18 +274,12 @@ async fn list_repositories(
     Json(repos)
 }
 
-async fn get_repository(
-    State(_state): State<Arc<RegistryState>>,
-    Path((_project, _repo)): Path<(String, String)>,
-) -> StatusCode {
-    StatusCode::NOT_IMPLEMENTED
+async fn get_repository() -> Response {
+    refuse("Repositories are not listed one by one yet.")
 }
 
-async fn delete_repository(
-    State(_state): State<Arc<RegistryState>>,
-    Path((_project, _repo)): Path<(String, String)>,
-) -> StatusCode {
-    StatusCode::OK
+async fn delete_repository() -> Response {
+    refuse("Repositories are not deleted here yet: delete its manifests and blobs over /v2/.")
 }
 
 // ── Robot Accounts ────────────────────────────────────────────────────────────
@@ -289,24 +291,8 @@ async fn list_robots(
     Json(vec![])
 }
 
-async fn create_robot(
-    State(_state): State<Arc<RegistryState>>,
-    Path(project_name): Path<String>,
-    Json(req): Json<CreateRobotRequest>,
-) -> impl IntoResponse {
-    let now = Utc::now();
-    let expires_at = req
-        .duration
-        .filter(|&d| d > 0)
-        .map(|d| now + chrono::Duration::days(d));
-    let resp = CreateRobotResponse {
-        id: Uuid::new_v4(),
-        name: format!("robot${}+{}", project_name, req.name),
-        secret: Uuid::new_v4().to_string().replace('-', ""),
-        creation_time: now,
-        expires_at,
-    };
-    (StatusCode::CREATED, Json(resp))
+async fn create_robot() -> Response {
+    refuse("Robot accounts are not kept yet: none is made, changed or removed.")
 }
 
 async fn get_robot(
@@ -316,68 +302,30 @@ async fn get_robot(
     StatusCode::NOT_FOUND
 }
 
-async fn update_robot(
-    State(_state): State<Arc<RegistryState>>,
-    Path((_project, _robot_id)): Path<(String, String)>,
-    Json(_req): Json<serde_json::Value>,
-) -> StatusCode {
-    StatusCode::OK
+async fn update_robot() -> Response {
+    refuse("Robot accounts are not kept yet: none is made, changed or removed.")
 }
 
-async fn delete_robot(
-    State(_state): State<Arc<RegistryState>>,
-    Path((_project, _robot_id)): Path<(String, String)>,
-) -> StatusCode {
-    StatusCode::OK
+async fn delete_robot() -> Response {
+    refuse("Robot accounts are not kept yet: none is made, changed or removed.")
 }
 
 async fn list_system_robots(State(_state): State<Arc<RegistryState>>) -> Json<Vec<RobotAccount>> {
     Json(vec![])
 }
 
-async fn create_system_robot(
-    State(_state): State<Arc<RegistryState>>,
-    Json(req): Json<CreateRobotRequest>,
-) -> impl IntoResponse {
-    let now = Utc::now();
-    let resp = CreateRobotResponse {
-        id: Uuid::new_v4(),
-        name: format!("robot${}", req.name),
-        secret: Uuid::new_v4().to_string().replace('-', ""),
-        creation_time: now,
-        expires_at: None,
-    };
-    (StatusCode::CREATED, Json(resp))
+async fn create_system_robot() -> Response {
+    refuse("Robot accounts are not kept yet: none is made, changed or removed.")
 }
 
 // ── Vulnerability Scanning ────────────────────────────────────────────────────
 
-async fn trigger_scan(
-    State(_state): State<Arc<RegistryState>>,
-    Path((_project, _repo, _reference)): Path<(String, String, String)>,
-) -> StatusCode {
-    // Queue a scan job (Trivy integration goes here)
-    StatusCode::ACCEPTED
+async fn trigger_scan() -> Response {
+    refuse("Nothing scans images here yet, so there is no report.")
 }
 
-async fn get_scan_report(
-    State(_state): State<Arc<RegistryState>>,
-    Path((_project, _repo, reference)): Path<(String, String, String)>,
-) -> impl IntoResponse {
-    let report = ScanReport {
-        artifact_digest: reference,
-        scan_status: ScanStatus::NotScanned,
-        severity: VulnSeverity::None,
-        scanner: ScannerInfo {
-            name: "Trivy".to_string(),
-            vendor: "Aqua Security".to_string(),
-            version: "0.50.0".to_string(),
-        },
-        vulnerabilities: vec![],
-        start_time: Utc::now(),
-        end_time: None,
-    };
-    (StatusCode::OK, Json(report))
+async fn get_scan_report() -> Response {
+    refuse("Nothing scans images here yet, so there is no report.")
 }
 
 // ── Replication ───────────────────────────────────────────────────────────────
@@ -389,11 +337,8 @@ async fn list_replication_policies(
     Json(vec![])
 }
 
-async fn create_replication_policy(
-    State(_state): State<Arc<RegistryState>>,
-    Json(policy): Json<ReplicationPolicy>,
-) -> impl IntoResponse {
-    (StatusCode::CREATED, Json(policy))
+async fn create_replication_policy() -> Response {
+    refuse("Rules for replication are not kept yet, and nothing is copied.")
 }
 
 async fn get_replication_policy(
@@ -403,19 +348,12 @@ async fn get_replication_policy(
     StatusCode::NOT_FOUND
 }
 
-async fn update_replication_policy(
-    State(_state): State<Arc<RegistryState>>,
-    Path(_policy_id): Path<String>,
-    Json(_policy): Json<ReplicationPolicy>,
-) -> StatusCode {
-    StatusCode::OK
+async fn update_replication_policy() -> Response {
+    refuse("Rules for replication are not kept yet, and nothing is copied.")
 }
 
-async fn delete_replication_policy(
-    State(_state): State<Arc<RegistryState>>,
-    Path(_policy_id): Path<String>,
-) -> StatusCode {
-    StatusCode::OK
+async fn delete_replication_policy() -> Response {
+    refuse("Rules for replication are not kept yet, and nothing is copied.")
 }
 
 async fn list_replication_executions(
@@ -425,27 +363,8 @@ async fn list_replication_executions(
     Json(vec![])
 }
 
-async fn start_replication(
-    State(_state): State<Arc<RegistryState>>,
-    Json(body): Json<serde_json::Value>,
-) -> impl IntoResponse {
-    let policy_id = body
-        .get("policy_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown");
-    let exec = ReplicationExecution {
-        id: Uuid::new_v4(),
-        policy_id: Uuid::parse_str(policy_id).unwrap_or(Uuid::nil()),
-        status: "InProgress".to_string(),
-        trigger: "manual".to_string(),
-        start_time: Utc::now(),
-        end_time: None,
-        succeeded: 0,
-        failed: 0,
-        in_progress: 1,
-        stopped: 0,
-    };
-    (StatusCode::CREATED, Json(exec))
+async fn start_replication() -> Response {
+    refuse("Rules for replication are not kept yet, and nothing is copied.")
 }
 
 // ── Tag Retention ─────────────────────────────────────────────────────────────
@@ -457,11 +376,8 @@ async fn get_retention_policy(
     StatusCode::NOT_FOUND
 }
 
-async fn create_retention_policy(
-    State(_state): State<Arc<RegistryState>>,
-    Json(policy): Json<RetentionPolicy>,
-) -> impl IntoResponse {
-    (StatusCode::CREATED, Json(policy))
+async fn create_retention_policy() -> Response {
+    refuse("Rules for how long tags are kept are not there yet.")
 }
 
 async fn get_retention_by_id(
@@ -471,20 +387,12 @@ async fn get_retention_by_id(
     StatusCode::NOT_FOUND
 }
 
-async fn update_retention_policy(
-    State(_state): State<Arc<RegistryState>>,
-    Path(_id): Path<String>,
-    Json(_policy): Json<RetentionPolicy>,
-) -> StatusCode {
-    StatusCode::OK
+async fn update_retention_policy() -> Response {
+    refuse("Rules for how long tags are kept are not there yet.")
 }
 
-async fn execute_retention(
-    State(_state): State<Arc<RegistryState>>,
-    Path(_id): Path<String>,
-    Json(_body): Json<serde_json::Value>,
-) -> StatusCode {
-    StatusCode::CREATED
+async fn execute_retention() -> Response {
+    refuse("Rules for how long tags are kept are not there yet.")
 }
 
 // ── Immutable Tag Rules ───────────────────────────────────────────────────────
@@ -496,30 +404,16 @@ async fn list_immutable_rules(
     Json(vec![])
 }
 
-async fn create_immutable_rule(
-    State(_state): State<Arc<RegistryState>>,
-    Path(project_name): Path<String>,
-    Json(mut rule): Json<ImmutableTagRule>,
-) -> impl IntoResponse {
-    rule.id = Uuid::new_v4();
-    rule.project_id = Uuid::nil(); // TODO resolve from project_name
-    let _ = project_name;
-    (StatusCode::CREATED, Json(rule))
+async fn create_immutable_rule() -> Response {
+    refuse("Rules for tags that must not change are not there yet.")
 }
 
-async fn update_immutable_rule(
-    State(_state): State<Arc<RegistryState>>,
-    Path((_project, _rule_id)): Path<(String, String)>,
-    Json(_rule): Json<ImmutableTagRule>,
-) -> StatusCode {
-    StatusCode::OK
+async fn update_immutable_rule() -> Response {
+    refuse("Rules for tags that must not change are not there yet.")
 }
 
-async fn delete_immutable_rule(
-    State(_state): State<Arc<RegistryState>>,
-    Path((_project, _rule_id)): Path<(String, String)>,
-) -> StatusCode {
-    StatusCode::OK
+async fn delete_immutable_rule() -> Response {
+    refuse("Rules for tags that must not change are not there yet.")
 }
 
 // ── Webhooks ──────────────────────────────────────────────────────────────────
@@ -531,15 +425,8 @@ async fn list_webhooks(
     Json(vec![])
 }
 
-async fn create_webhook(
-    State(_state): State<Arc<RegistryState>>,
-    Path(project_name): Path<String>,
-    Json(mut policy): Json<WebhookPolicy>,
-) -> impl IntoResponse {
-    policy.id = Uuid::new_v4();
-    policy.project_id = Uuid::nil();
-    let _ = project_name;
-    (StatusCode::CREATED, Json(policy))
+async fn create_webhook() -> Response {
+    refuse("Webhooks are not kept yet, and nobody is told of a change.")
 }
 
 async fn get_webhook(
@@ -549,19 +436,12 @@ async fn get_webhook(
     StatusCode::NOT_FOUND
 }
 
-async fn update_webhook(
-    State(_state): State<Arc<RegistryState>>,
-    Path((_project, _id)): Path<(String, String)>,
-    Json(_policy): Json<WebhookPolicy>,
-) -> StatusCode {
-    StatusCode::OK
+async fn update_webhook() -> Response {
+    refuse("Webhooks are not kept yet, and nobody is told of a change.")
 }
 
-async fn delete_webhook(
-    State(_state): State<Arc<RegistryState>>,
-    Path((_project, _id)): Path<(String, String)>,
-) -> StatusCode {
-    StatusCode::OK
+async fn delete_webhook() -> Response {
+    refuse("Webhooks are not kept yet, and nobody is told of a change.")
 }
 
 async fn list_webhook_logs(
@@ -587,12 +467,8 @@ async fn get_quota(
     StatusCode::NOT_FOUND
 }
 
-async fn update_quota(
-    State(_state): State<Arc<RegistryState>>,
-    Path(_quota_id): Path<String>,
-    Json(_req): Json<UpdateQuotaRequest>,
-) -> StatusCode {
-    StatusCode::OK
+async fn update_quota() -> Response {
+    refuse("Quotas are not there yet.")
 }
 
 // ── Audit Logs ────────────────────────────────────────────────────────────────
@@ -613,22 +489,8 @@ async fn list_labels(
     Json(vec![])
 }
 
-async fn create_label(
-    State(_state): State<Arc<RegistryState>>,
-    Json(req): Json<CreateLabelRequest>,
-) -> impl IntoResponse {
-    let now = Utc::now();
-    let label = Label {
-        id: Uuid::new_v4(),
-        name: req.name,
-        description: req.description.unwrap_or_default(),
-        color: req.color.unwrap_or_else(|| "#0000FF".to_string()),
-        scope: req.scope,
-        project_id: req.project_id,
-        creation_time: now,
-        update_time: now,
-    };
-    (StatusCode::CREATED, Json(label))
+async fn create_label() -> Response {
+    refuse("Labels are not kept yet.")
 }
 
 async fn get_label(
@@ -638,19 +500,12 @@ async fn get_label(
     StatusCode::NOT_FOUND
 }
 
-async fn update_label(
-    State(_state): State<Arc<RegistryState>>,
-    Path(_label_id): Path<String>,
-    Json(_req): Json<CreateLabelRequest>,
-) -> StatusCode {
-    StatusCode::OK
+async fn update_label() -> Response {
+    refuse("Labels are not kept yet.")
 }
 
-async fn delete_label(
-    State(_state): State<Arc<RegistryState>>,
-    Path(_label_id): Path<String>,
-) -> StatusCode {
-    StatusCode::OK
+async fn delete_label() -> Response {
+    refuse("Labels are not kept yet.")
 }
 
 // ── P2P Preheat ───────────────────────────────────────────────────────────────
@@ -661,12 +516,8 @@ async fn list_preheat_providers(
     Json(vec![])
 }
 
-async fn create_preheat_provider(
-    State(_state): State<Arc<RegistryState>>,
-    Json(mut provider): Json<PreheatProvider>,
-) -> impl IntoResponse {
-    provider.id = Uuid::new_v4();
-    (StatusCode::CREATED, Json(provider))
+async fn create_preheat_provider() -> Response {
+    refuse("Images are not handed out ahead of time yet.")
 }
 
 async fn list_preheat_policies(
@@ -676,12 +527,6 @@ async fn list_preheat_policies(
     Json(vec![])
 }
 
-async fn create_preheat_policy(
-    State(_state): State<Arc<RegistryState>>,
-    Path(project_name): Path<String>,
-    Json(mut policy): Json<PreheatPolicy>,
-) -> impl IntoResponse {
-    policy.id = Uuid::new_v4();
-    let _ = project_name;
-    (StatusCode::CREATED, Json(policy))
+async fn create_preheat_policy() -> Response {
+    refuse("Images are not handed out ahead of time yet.")
 }

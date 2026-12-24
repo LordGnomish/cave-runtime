@@ -119,7 +119,7 @@ impl AddonManager {
             current_version: chosen_version,
             available_versions: versions,
             config,
-            status: AddonStatus::Running,
+            status: AddonStatus::Installing,
             namespace: addon_namespace(addon_name).to_string(),
         };
 
@@ -155,7 +155,6 @@ impl AddonManager {
             .ok_or_else(|| ClusterError::AddonNotFound(addon_name.to_string()))?;
         addon.status = AddonStatus::Upgrading;
         addon.current_version = version;
-        addon.status = AddonStatus::Running;
         Ok(addon.clone())
     }
 
@@ -203,7 +202,7 @@ mod tests {
         let addon = m
             .install("prod", "cert-manager", None, HashMap::new())
             .unwrap();
-        assert_eq!(addon.status, AddonStatus::Running);
+        assert_eq!(addon.status, AddonStatus::Installing);
         assert!(!addon.current_version.is_empty());
         let got = m.get("prod", "cert-manager").unwrap();
         assert_eq!(got.name, "cert-manager");
@@ -225,7 +224,7 @@ mod tests {
             .unwrap();
         let upgraded = m.upgrade("c1", "metrics-server", "0.7.1".into()).unwrap();
         assert_eq!(upgraded.current_version, "0.7.1");
-        assert_eq!(upgraded.status, AddonStatus::Running);
+        assert_eq!(upgraded.status, AddonStatus::Upgrading);
     }
 
     #[test]
