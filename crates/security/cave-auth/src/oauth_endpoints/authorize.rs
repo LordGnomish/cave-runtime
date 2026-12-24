@@ -9,9 +9,10 @@
 //! - parameter validation (`authz_request::validate`)
 //! - PAR resolution (`request_uri=urn:ietf:params:oauth:request_uri:…`)
 //! - prompt=none short-circuit (returns `login_required` redirect)
-//! - authentication via a simple `username=&password=` POST body (the
-//!   browser login form normally proxied through Keycloak themes); the
-//!   real upstream allows any registered `AuthenticationFlow` here
+//! - authentication with the name and the password that the page of
+//!   `sign_in.html` sends; the real upstream allows any registered
+//!   `AuthenticationFlow` here. Whoever has to change the password first
+//!   does it on the same page
 //! - redirect-back with `code`+`state`
 //!
 //! Both methods check the same things in the same order: realm, pushed
@@ -27,21 +28,26 @@
 //! `[[skipped]]` in the parity manifest).
 
 use axum::{
-    Router,
+    Json, Router,
     extract::{Form, Path, Query, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
 use chrono::Utc;
 use serde::Deserialize;
+use std::collections::HashMap;
 use uuid::Uuid;
+
+use crate::address::Address;
+use crate::somebody::Holder;
 
 use super::{
     AuthorizationCode, OAuthEndpointsState,
     authz_request::{
         AuthzError, AuthzRequest, ResponseKind, ValidatedAuthzRequest, require_challenge, validate,
     },
+    users::{Attempt, Checked},
 };
 
 const PAR_URI_PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
@@ -162,9 +168,8 @@ async fn check(
 
 /// `GET /realms/{realm}/protocol/openid-connect/auth`
 ///
-/// With no session this returns a `200` HTML stub indicating the
-/// login form would be served. Browser flows complete the round-trip
-/// via the `POST` variant after the user submits credentials.
+/// The page where somebody signs in, which sends its form to the `POST`
+/// variant. It runs no script.
 pub async fn authorize_get(
     State(state): State<OAuthEndpointsState>,
     Path(realm): Path<String>,
@@ -175,37 +180,173 @@ pub async fn authorize_get(
         Err(answer) => return answer,
     };
 
-    // Browser would render the login form here; we return a tiny HTML form
-    // pointing back at the POST endpoint so user agents *and* curl smoke
-    // tests can complete the flow.
-    let html = format!(
-        r##"<!doctype html><html><body><form method="POST" action="">
-<input name="username"/><input name="password" type="password"/>
-<input name="client_id" type="hidden" value="{client}"/>
-<input name="redirect_uri" type="hidden" value="{ru}"/>
-<input name="response_type" type="hidden" value="{rt}"/>
-<input name="scope" type="hidden" value="{scope}"/>
-<input name="state" type="hidden" value="{st}"/>
-<input name="nonce" type="hidden" value="{nc}"/>
-<input name="code_challenge" type="hidden" value="{cc}"/>
-<input name="code_challenge_method" type="hidden" value="{ccm}"/>
-<button>Sign in</button>
-</form></body></html>"##,
-        client = html_escape(&validated.raw.client_id),
-        ru = html_escape(&validated.raw.redirect_uri),
-        rt = html_escape(&validated.raw.response_type),
-        scope = html_escape(validated.raw.scope.as_deref().unwrap_or("")),
-        st = html_escape(validated.raw.state.as_deref().unwrap_or("")),
-        nc = html_escape(validated.raw.nonce.as_deref().unwrap_or("")),
-        cc = html_escape(validated.raw.code_challenge.as_deref().unwrap_or("")),
-        ccm = html_escape(validated.raw.code_challenge_method.as_deref().unwrap_or("")),
-    );
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        html,
-    )
-        .into_response()
+    page(&state, &validated, Asks::Password, None)
+}
+
+/// What the page asks for.
+enum Asks<'a> {
+    Password,
+    /// The present password once more, and another one.
+    Another {
+        username: &'a str,
+    },
+}
+
+const PAGE: &str = include_str!("sign_in.html");
+
+/// The page, with what was wrong. It has nothing on it of what somebody has
+/// typed, except a name whose password was right.
+fn page(
+    state: &OAuthEndpointsState,
+    request: &ValidatedAuthzRequest,
+    asks: Asks<'_>,
+    wrong: Option<&str>,
+) -> Response {
+    let raw = &request.raw;
+    let optional = |value: &Option<String>| value.clone().unwrap_or_default();
+    let hidden: String = [
+        ("client_id", raw.client_id.clone()),
+        ("redirect_uri", raw.redirect_uri.clone()),
+        ("response_type", raw.response_type.clone()),
+        ("scope", optional(&raw.scope)),
+        ("state", optional(&raw.state)),
+        ("nonce", optional(&raw.nonce)),
+        ("code_challenge", optional(&raw.code_challenge)),
+        (
+            "code_challenge_method",
+            optional(&raw.code_challenge_method),
+        ),
+    ]
+    .iter()
+    .map(|(name, value)| {
+        let value = html_escape(value);
+        format!("<input name=\"{name}\" type=\"hidden\" value=\"{value}\">\n")
+    })
+    .collect();
+    let field = |name: &str, label: &str, kind: &str, complete: &str| {
+        format!(
+            "<div class=\"field\"><label for=\"{name}\">{label}</label>\n\
+             <input id=\"{name}\" name=\"{name}\" type=\"{kind}\" required \
+             autocomplete=\"{complete}\"></div>\n"
+        )
+    };
+    let (more, title, fields) = match asks {
+        Asks::Password => {
+            let more = state.others.as_ref().map(|users| users.more(&hidden));
+            let fields = [
+                field("username", "Username", "text", "username"),
+                field("password", "Password", "password", "current-password"),
+            ];
+            (more.unwrap_or_default(), "Sign in", fields.concat())
+        }
+        Asks::Another { username } => {
+            let name = html_escape(username);
+            let fields = [
+                "<p>This password is one that has to be changed. Choose your own.</p>\n".into(),
+                format!(
+                    "<input name=\"username\" type=\"hidden\" value=\"{name}\" \
+                     autocomplete=\"username\">\n"
+                ),
+                field(
+                    "password",
+                    "Present password",
+                    "password",
+                    "current-password",
+                ),
+                field("new_password", "New password", "password", "new-password"),
+                field("again", "The new one again", "password", "new-password"),
+            ];
+            (String::new(), "Change the password", fields.concat())
+        }
+    };
+    let wrong = wrong.map(|text| {
+        let text = html_escape(text);
+        format!("<div class=\"error\" role=\"alert\">{text}</div>")
+    });
+    // The template is the server's own, so no value is looked at for marks.
+    let mut html = String::new();
+    let mut rest = PAGE;
+    for (mark, text) in [
+        ("<!-- wrong -->", wrong.as_deref().unwrap_or_default()),
+        ("<!-- more -->", more.as_str()),
+        ("<!-- hidden -->", hidden.as_str()),
+        ("<!-- fields -->", fields.as_str()),
+        ("<!-- title -->", title),
+    ] {
+        if let Some((before, after)) = rest.split_once(mark) {
+            html = html + before + text;
+            rest = after;
+        }
+    }
+    html += rest;
+    let headers = [
+        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    (StatusCode::OK, headers, html).into_response()
+}
+
+fn is_for_a_browser(headers: &HeaderMap) -> bool {
+    let accepts = headers.get(header::ACCEPT).and_then(|a| a.to_str().ok());
+    accepts.is_some_and(|accepts| accepts.contains("text/html"))
+}
+
+/// Who has signed in, or the answer to somebody who has not.
+async fn authenticate(
+    state: &OAuthEndpointsState,
+    realm: &str,
+    request: &ValidatedAuthzRequest,
+    form: &HashMap<String, String>,
+    from: Address,
+    browser: bool,
+) -> Result<(String, Option<Holder>), Response> {
+    let field = |name: &str| form.get(name).map(String::as_str).unwrap_or_default();
+    let (username, password) = (field("username"), field("password"));
+    let Some(users) = &state.others else {
+        return match state.sign_in(realm, username, password).await? {
+            Some(user) => Ok((user.id.to_string(), None)),
+            None => Err((StatusCode::UNAUTHORIZED, "invalid_credentials").into_response()),
+        };
+    };
+    let new_password = form.get("new_password").map(String::as_str);
+    let differ = new_password.is_some_and(|new| new != field("again"));
+    let attempt = Attempt {
+        username,
+        password,
+        new_password: new_password.filter(|_| !differ),
+        from,
+    };
+    let (status, text, again, asks) = match users.check(attempt).await {
+        Checked::Right { sub, holder } => return Ok((sub, holder)),
+        Checked::ChangeIt(wrong) => {
+            let wrong = match differ {
+                true => Some("the new password and the one below it are not the same".into()),
+                false => wrong,
+            };
+            let status = match wrong {
+                Some(_) => StatusCode::BAD_REQUEST,
+                None => StatusCode::OK,
+            };
+            (status, wrong, None, Asks::Another { username })
+        }
+        Checked::No {
+            status,
+            text,
+            again,
+        } => (status, Some(text), again, Asks::Password),
+    };
+    let is_change = matches!(asks, Asks::Another { .. });
+    let mut answer = match browser || is_change {
+        true => page(state, request, asks, text.as_deref()),
+        false => Json(serde_json::json!({ "error": text })).into_response(),
+    };
+    *answer.status_mut() = status;
+    if let Some(seconds) = again {
+        answer
+            .headers_mut()
+            .insert(header::RETRY_AFTER, seconds.into());
+    }
+    Err(answer)
 }
 
 /// `POST /realms/{realm}/protocol/openid-connect/auth`
@@ -220,7 +361,9 @@ pub async fn authorize_post(
     State(state): State<OAuthEndpointsState>,
     Path(realm): Path<String>,
     Query(q): Query<AuthorizeQuery>,
-    Form(form): Form<std::collections::HashMap<String, String>>,
+    from: Address,
+    headers: HeaderMap,
+    Form(form): Form<HashMap<String, String>>,
 ) -> Response {
     // Hidden form fields override the (often empty) query string.
     let mut q = q.into_authz_request();
@@ -266,12 +409,10 @@ pub async fn authorize_post(
         Err(answer) => return answer,
     };
 
-    // Authenticate user.
-    let username = form.get("username").cloned().unwrap_or_default();
-    let password = form.get("password").cloned().unwrap_or_default();
-    let user = match state.sign_in(&realm, &username, &password).await {
-        Ok(Some(user)) => user,
-        Ok(None) => return (StatusCode::UNAUTHORIZED, "invalid_credentials").into_response(),
+    let browser = is_for_a_browser(&headers);
+    let who = authenticate(&state, &realm, &validated, &form, from, browser).await;
+    let (user_sub, holder) = match who {
+        Ok(who) => who,
         Err(answer) => return answer,
     };
 
@@ -284,7 +425,7 @@ pub async fn authorize_post(
             code: code.clone(),
             realm: realm.clone(),
             client_id: validated.raw.client_id.clone(),
-            user_sub: user.id.to_string(),
+            user_sub,
             redirect_uri: validated.raw.redirect_uri.clone(),
             scope: validated
                 .raw
@@ -295,6 +436,7 @@ pub async fn authorize_post(
             nonce: validated.raw.nonce.clone(),
             code_challenge: validated.challenge.as_ref().map(|(c, _)| c.clone()),
             code_challenge_method: validated.challenge.as_ref().map(|(_, m)| *m),
+            holder,
             exp_unix: now + AUTH_CODE_TTL,
         })
         .await;
@@ -328,8 +470,28 @@ fn html_escape(s: &str) -> String {
 }
 
 fn client_allows_redirect(allow: &[String], r: &str) -> bool {
-    // Keycloak v22: exact match only for OIDC (relaxed match was dropped).
-    allow.iter().any(|a| a == r)
+    // Keycloak v22: exact match only for OIDC (relaxed match was dropped),
+    // except that an address of this computer can have any port
+    // (`RedirectUtils`, RFC 8252 section 7.3).
+    let without_port = without_loopback_port(r);
+    allow
+        .iter()
+        .any(|a| a == r || without_port.as_ref() == Some(a))
+}
+
+/// `http://127.0.0.1:4711/cb` without the port, and `None` for what is not at
+/// this computer.
+fn without_loopback_port(address: &str) -> Option<String> {
+    ["http://127.0.0.1", "http://[::1]", "http://localhost"]
+        .iter()
+        .find_map(|here| {
+            let rest = address.strip_prefix(here)?.strip_prefix(':')?;
+            let (port, path) = rest.split_at(rest.find('/')?);
+            port.parse::<u16>().ok()?;
+            port.bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| format!("{here}{path}"))
+        })
 }
 
 fn merge_par(stored_query: &str) -> Option<AuthzRequest> {
@@ -428,6 +590,37 @@ mod tests {
         let state = OAuthEndpointsState::new(realms, clients, users);
         let app = router(state.clone());
         (app, state)
+    }
+
+    // upstream: keycloak/keycloak RedirectUtils.java, RFC 8252 section 7.3.
+    #[test]
+    fn an_address_of_this_computer_has_any_port() {
+        let allowed = [
+            "http://127.0.0.1/cb".to_owned(),
+            "http://[::1]/cb".into(),
+            "https://app.example/cb".into(),
+        ];
+        for (address, is_allowed) in [
+            ("http://127.0.0.1/cb", true),
+            ("http://127.0.0.1:4711/cb", true),
+            ("http://[::1]:1/cb", true),
+            ("http://127.0.0.1:4711/other", false),
+            ("http://127.0.0.1:4711/cb?x=1", false),
+            ("http://127.0.0.1:/cb", false),
+            ("http://127.0.0.1:+1/cb", false),
+            ("http://127.0.0.1:70000/cb", false),
+            ("http://127.0.0.1:1@www.example.org/cb", false),
+            ("http://127.0.0.1.example.org:1/cb", false),
+            ("https://127.0.0.1:4711/cb", false),
+            ("http://localhost:4711/cb", false),
+            ("https://app.example:443/cb", false),
+        ] {
+            assert_eq!(
+                client_allows_redirect(&allowed, address),
+                is_allowed,
+                "{address}"
+            );
+        }
     }
 
     // upstream: keycloak/keycloak AuthorizationEndpointTest.java:getRendersLoginForm

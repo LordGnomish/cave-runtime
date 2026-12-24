@@ -50,6 +50,7 @@ In CI `cargo-deny` compares the licence of every package with the list in
 | --- | --- | --- | --- | --- |
 | `argon2` 0.6 | passwords that are kept | cave-auth | MIT or Apache-2.0 | [#71][71] |
 | `curve25519-dalek` 5 | a signature that no signer makes | tests of cave-auth | BSD-3-Clause | [#64][64] |
+| `form_urlencoded` 1 | the token of the page in a form | cave-runtime | MIT or Apache-2.0 | [#83][83] |
 | `getrandom` 0.4 | tokens of etcd's users | cave-etcd, tests of cave-auth | MIT or Apache-2.0 | [#43][43], [#62][62] |
 | `h2` 0.4 | an etcd with fixed answers | tests of cave-dns | MIT | [#55][55] |
 | `hyper` 1, `hyper-util` 0.1 | probes, the port for logs, the clock of HTTP/2 | cave-kubelet, cave-runtime | MIT | [#73][73], [#76][76] |

@@ -117,7 +117,7 @@ PATH_HITS=$(rg -l '/Users/[^/]+' \
   --glob '!.claude/worktrees/**' \
   2>/dev/null | wc -l | tr -d ' ')
 
-note "Files containing `/Users/<user>`: **${PATH_HITS}**"
+note "Files containing \`/Users/<user>\`: **${PATH_HITS}**"
 
 if [[ $PATH_HITS -gt 0 ]]; then
   note ""
@@ -136,22 +136,27 @@ if [[ $PATH_HITS -gt 0 ]]; then
   TOTAL_LEAKS=$((TOTAL_LEAKS + PATH_HITS))
 fi
 
-# ── 5. Email leakage — btartan@gmail.com + other personal emails ───────────
+# ── 5. Email leakage — the addresses of AUTHORS + other personal emails ────
 section "5. Email leakage"
 
-EMAIL_HITS=$(rg -l 'btartan@gmail\.com' \
+# AUTHORS is the one file where people give their address themselves.
+AUTHOR_MAILS=$(grep -oE '[^<>[:space:]]+@[^<>[:space:]]+' AUTHORS)
+
+EMAIL_HITS=$(rg -lF -f <(echo "$AUTHOR_MAILS") \
+  --glob '!AUTHORS' \
   --glob '!target/**' \
   --glob '!.git/**' \
   --glob '!.claude/worktrees/**' \
   2>/dev/null | wc -l | tr -d ' ')
 
-note "Files containing \`btartan@gmail.com\`: **${EMAIL_HITS}**"
+note "Files containing an address of \`AUTHORS\`: **${EMAIL_HITS}**"
 
 if [[ $EMAIL_HITS -gt 0 ]]; then
   note ""
   note "All hits:"
   printf '```\n' >> "$OUTPUT"
-  rg -c 'btartan@gmail\.com' \
+  rg -cF -f <(echo "$AUTHOR_MAILS") \
+    --glob '!AUTHORS' \
     --glob '!target/**' \
     --glob '!.git/**' \
     --glob '!.claude/worktrees/**' \
@@ -232,8 +237,8 @@ note ""
 note "Breakdown:"
 note "- .DS_Store files: ${DS_COUNT}"
 note "- Build artefacts tracked: ${BUILD_HITS}"
-note "- Files with `/Users/<user>`: ${PATH_HITS}"
-note "- Files with \`btartan@gmail.com\`: ${EMAIL_HITS}"
+note "- Files with \`/Users/<user>\`: ${PATH_HITS}"
+note "- Files with an address of \`AUTHORS\`: ${EMAIL_HITS}"
 note "- Compliance files missing: ${MISSING}"
 note ""
 note "Per ADR-148, none of these block the orphan-launch strategy on the *history* side, but **all of them must be fixed in the working tree** during the Faz 1 hygiene sprint (2026-05-14 → 2026-05-19) before the launch commit is taken."
