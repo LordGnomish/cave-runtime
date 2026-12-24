@@ -188,7 +188,7 @@ fn build_sarif(findings: &[Finding]) -> SarifLog {
                 driver: SarifDriver {
                     name: "cave-gitleaks".to_string(),
                     semantic_version: env!("CARGO_PKG_VERSION").to_string(),
-                    information_uri: "https://github.com/cave-runtime/cave-runtime".to_string(),
+                    information_uri: "https://github.com/LordGnomish/cave-runtime".to_string(),
                     rules,
                 },
             },

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! KMSv2 binary-envelope layer — extends [`crate::kms`] with the wire-format,
-//! AAD-binding, and DEK caching that Kubernetes' KMSv2 (KEP-3299) and etcd
-//! v3.6's encryption-at-rest feature both rely on.
+//! AAD-binding, and DEK caching that Kubernetes' KMSv2 (KEP-3299) relies on.
+//! etcd itself does not encrypt what it stores.
 //!
 //! The base [`crate::kms`] module provides the provider trait and a JSON-shaped
 //! `EnvelopeCiphertext`.  This module adds:
@@ -14,23 +14,23 @@
 //!     `kubernetes.io/staging/src/k8s.io/kms/pkg/encrypt/aes/cache.go`,
 //!   * a **rotate** helper that re-encrypts an envelope under the active KEK.
 //!
-//! Mirrors etcd v3.6.10
-//!   `server/storage/datadir/encryption.go` (envelope persistence) and
-//!   `vendor/k8s.io/apiserver/pkg/storage/value/encrypt/envelope/kmsv2/envelope.go`.
+//! Mirrors `k8s.io/apiserver/pkg/storage/value/encrypt/envelope/kmsv2/envelope.go`
+//! of Kubernetes.
 
-use crate::kms::{KmsError, KmsProvider, DEK_LEN};
+use crate::kms::{new_dek, no_random, KmsError, KmsProvider, DEK_LEN};
+use crate::seal;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Magic prefix used by all KMSv2 envelopes ("k2").
 pub const KMSV2_MAGIC: [u8; 2] = [0x6B, 0x32];
-/// Wire-format version.
-pub const KMSV2_VERSION: u8 = 0x01;
+/// Wire-format version: 2 has values and keys that are sealed with AES-256-GCM.
+pub const KMSV2_VERSION: u8 = 0x02;
 /// AEAD nonce length — fixed at 12 bytes to match AES-GCM.
-pub const NONCE_LEN: usize = 12;
+pub const NONCE_LEN: usize = seal::NONCE_LEN;
 /// Authenticated-encryption tag length (matches AES-GCM 128-bit tag).
-pub const TAG_LEN: usize = 16;
+pub const TAG_LEN: usize = seal::TAG_LEN;
 
 // ── Errors ────────────────────────────────────────────────────────────────
 
@@ -187,11 +187,22 @@ pub struct DekCache {
     inner: Mutex<DekCacheInner>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct DekCacheInner {
     entries: HashMap<Vec<u8>, ([u8; DEK_LEN], Instant)>,
     hits: u64,
     misses: u64,
+}
+
+/// Without the keys.
+impl std::fmt::Debug for DekCacheInner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DekCacheInner")
+            .field("entries", &self.entries.len())
+            .field("hits", &self.hits)
+            .field("misses", &self.misses)
+            .finish()
+    }
 }
 
 impl DekCache {
@@ -259,118 +270,38 @@ pub fn tenant_aad(tenant_id: &str, key: &[u8]) -> Vec<u8> {
     aad
 }
 
-fn keystream_byte(dek: &[u8; DEK_LEN], nonce: &[u8; NONCE_LEN], i: usize) -> u8 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &b in dek.iter().chain(nonce.iter()) {
-        h = h.wrapping_mul(0x100000001b3).wrapping_add(b as u64);
-    }
-    h = h.wrapping_mul(0x100000001b3).wrapping_add(i as u64);
-    (h.wrapping_shr(56) ^ h) as u8
-}
-
-fn mac(dek: &[u8; DEK_LEN], nonce: &[u8; NONCE_LEN], aad: &[u8], ct: &[u8]) -> [u8; TAG_LEN] {
-    let mut tag = [0u8; TAG_LEN];
-    for (i, slot) in tag.iter_mut().enumerate() {
-        let mut h: u64 = 0x9e3779b97f4a7c15 ^ (i as u64).wrapping_mul(0x100000001b3);
-        for &b in dek
-            .iter()
-            .chain(nonce.iter())
-            .chain(aad.iter())
-            .chain(ct.iter())
-        {
-            h = h.wrapping_mul(0x100000001b3).wrapping_add(b as u64);
-        }
-        *slot = (h ^ h.rotate_right(31)) as u8;
-    }
-    tag
-}
-
-/// AEAD seal — XOR-encrypt then MAC.  Test-grade; production swaps in AES-GCM.
+/// AEAD seal — AES-256-GCM. The nonce is a new one for each call with a key.
 pub fn aead_seal(
     dek: &[u8; DEK_LEN],
     nonce: &[u8; NONCE_LEN],
     plaintext: &[u8],
     aad: &[u8],
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(plaintext.len() + TAG_LEN);
-    for (i, &p) in plaintext.iter().enumerate() {
-        out.push(p ^ keystream_byte(dek, nonce, i));
-    }
-    let tag = mac(dek, nonce, aad, &out);
-    out.extend_from_slice(&tag);
-    out
+    seal::seal(dek, nonce, plaintext, aad)
 }
 
-/// AEAD open — verify MAC then XOR-decrypt.  Returns None on auth failure.
+/// AEAD open — AES-256-GCM. Returns None on auth failure.
 pub fn aead_open(
     dek: &[u8; DEK_LEN],
     nonce: &[u8; NONCE_LEN],
     envelope: &[u8],
     aad: &[u8],
 ) -> Option<Vec<u8>> {
-    if envelope.len() < TAG_LEN {
-        return None;
-    }
-    let split = envelope.len() - TAG_LEN;
-    let (ct, tag) = (&envelope[..split], &envelope[split..]);
-    let want = mac(dek, nonce, aad, ct);
-    let mut diff: u8 = 0;
-    for (a, b) in tag.iter().zip(want.iter()) {
-        diff |= a ^ b;
-    }
-    if diff != 0 {
-        return None;
-    }
-    Some(
-        ct.iter()
-            .enumerate()
-            .map(|(i, &b)| b ^ keystream_byte(dek, nonce, i))
-            .collect(),
-    )
+    seal::open(dek, nonce, envelope, aad)
 }
 
-// ── Provider-level wrappers (DEK derivation + cache integration) ──────────
-
-fn derive_dek(seed: u64) -> [u8; DEK_LEN] {
-    let mut dek = [0u8; DEK_LEN];
-    let mut s: u64 = 0x1234_5678_9abc_def0 ^ seed;
-    for byte in &mut dek {
-        s = s
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        *byte = (s >> 56) as u8;
-    }
-    dek
-}
-
-/// Counter for deterministic nonces.  Tests can pin via [`reset_nonce_for_test`].
-static NONCE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Pin the nonce counter — only for tests.
-pub fn reset_nonce_for_test(seed: u64) {
-    NONCE_SEQ.store(seed, std::sync::atomic::Ordering::SeqCst);
-}
-
-fn next_nonce() -> [u8; NONCE_LEN] {
-    let n = NONCE_SEQ
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-        .wrapping_add(1);
-    let mut nonce = [0u8; NONCE_LEN];
-    nonce[..8].copy_from_slice(&n.to_be_bytes());
-    nonce
-}
+// ── Provider-level wrappers (new DEKs + cache integration) ──────────
 
 /// Encrypt `plaintext` under the active KEK with the given AAD.  Stores the
-/// freshly-derived DEK in the cache for fast follow-up reads.
+/// new random DEK in the cache for fast follow-up reads.
 pub fn encrypt(
     kms: &dyn KmsProvider,
     cache: &DekCache,
     plaintext: &[u8],
     aad: &[u8],
 ) -> Result<Vec<u8>, KmsV2Error> {
-    let nonce = next_nonce();
-    let seed = u64::from_be_bytes(nonce[..8].try_into().unwrap());
-    let dek = derive_dek(seed);
+    let nonce = seal::random().ok_or_else(no_random)?;
+    let dek = new_dek()?;
     let (kek_id, wrapped) = kms.wrap_dek(&dek)?;
     cache.put(wrapped.clone(), dek);
     let ciphertext = aead_seal(&dek, &nonce, plaintext, aad);
@@ -459,7 +390,7 @@ mod tests {
 
     #[test]
     fn test_kmsv2_envelope_truncated() {
-        // cite: etcd v3.6.10 envelope.go (length-prefixed wire format)
+        // cite: kubernetes kmsv2/envelope.go (length-prefixed wire format)
         assert_eq!(decode_envelope(&[]).unwrap_err(), KmsV2Error::Truncated);
         assert_eq!(decode_envelope(&[0x6B]).unwrap_err(), KmsV2Error::Truncated);
     }
@@ -628,8 +559,7 @@ mod tests {
 
     #[test]
     fn test_kmsv2_encrypt_decrypt_roundtrip() {
-        // cite: etcd v3.6.10 datadir/encryption (provider round-trip)
-        reset_nonce_for_test(0x1000);
+        // cite: kubernetes kmsv2/envelope.go (provider round-trip)
         let kms = provider();
         let c = cache();
         let aad = tenant_aad("acme", b"k");
@@ -640,7 +570,6 @@ mod tests {
     #[test]
     fn test_kmsv2_decrypt_wrong_aad_fails() {
         // cite: KEP-3299 §6 (cross-tenant replay rejected)
-        reset_nonce_for_test(0x2000);
         let kms = provider();
         let c = cache();
         let ct = encrypt(&kms, &c, b"v", &tenant_aad("acme", b"k")).unwrap();
@@ -653,7 +582,6 @@ mod tests {
     #[test]
     fn test_kmsv2_envelope_carries_kek_id() {
         // cite: envelope.go (kek_id persisted for rotation)
-        reset_nonce_for_test(0x3000);
         let kms = InMemoryKmsProvider::new("kek-2026-04", fixed_kek(0xCC));
         let c = cache();
         let ct = encrypt(&kms, &c, b"v", b"aad").unwrap();
@@ -664,7 +592,6 @@ mod tests {
     #[test]
     fn test_kmsv2_decrypt_unknown_kek_id_fails() {
         // cite: envelope.go (KEK rotated away ⇒ UnknownKekId)
-        reset_nonce_for_test(0x4000);
         let kms = provider();
         let c = cache();
         let ct = encrypt(&kms, &c, b"v", b"aad").unwrap();
@@ -682,7 +609,6 @@ mod tests {
     #[test]
     fn test_kmsv2_rotate_changes_kek_id() {
         // cite: ADR-105 §rotation
-        reset_nonce_for_test(0x5000);
         let kms = InMemoryKmsProvider::new("k1", fixed_kek(0x11));
         let c = cache();
         let aad = tenant_aad("t", b"k");
@@ -697,7 +623,6 @@ mod tests {
     #[test]
     fn test_kmsv2_rotate_old_envelope_still_decryptable() {
         // cite: ADR-105 §rotation (old envelopes must remain readable)
-        reset_nonce_for_test(0x6000);
         let kms = InMemoryKmsProvider::new("k1", fixed_kek(0x11));
         let c = cache();
         let v1 = encrypt(&kms, &c, b"old-data", b"aad").unwrap();
@@ -710,7 +635,6 @@ mod tests {
     #[test]
     fn test_kmsv2_dek_cache_hit_after_first_decrypt() {
         // cite: cache.go (subsequent reads skip the provider)
-        reset_nonce_for_test(0x7000);
         let kms = provider();
         let c = cache();
         let ct = encrypt(&kms, &c, b"hello", b"aad").unwrap();
@@ -722,7 +646,6 @@ mod tests {
     #[test]
     fn test_kmsv2_two_calls_use_distinct_nonces() {
         // cite: KEP-3299 §6 (nonce uniqueness)
-        reset_nonce_for_test(0x8000);
         let kms = provider();
         let c = cache();
         let a = encrypt(&kms, &c, b"x", b"aad").unwrap();
@@ -736,7 +659,6 @@ mod tests {
     #[test]
     fn test_kmsv2_empty_plaintext_roundtrip() {
         // cite: AEAD must accept empty plaintext (still produce a tag)
-        reset_nonce_for_test(0x9000);
         let kms = provider();
         let c = cache();
         let ct = encrypt(&kms, &c, b"", b"aad").unwrap();
@@ -746,7 +668,6 @@ mod tests {
     #[test]
     fn test_kmsv2_large_plaintext_roundtrip() {
         // cite: ADR-105 (large-value tenancy data)
-        reset_nonce_for_test(0xA000);
         let kms = provider();
         let c = cache();
         let plain: Vec<u8> = (0..10_000u32).map(|i| i as u8).collect();
@@ -757,7 +678,6 @@ mod tests {
     #[test]
     fn test_kmsv2_tenant_isolation_per_key() {
         // cite: KEP-3299 §6 (key-binding via AAD)
-        reset_nonce_for_test(0xB000);
         let kms = provider();
         let c = cache();
         let ct_a = encrypt(&kms, &c, b"v", &tenant_aad("acme", b"k1")).unwrap();
@@ -771,7 +691,6 @@ mod tests {
     #[test]
     fn test_kmsv2_cross_kek_envelope_with_provider_supporting_both() {
         // cite: ADR-105 (rotation keeps multiple active KEKs)
-        reset_nonce_for_test(0xC000);
         let kms = InMemoryKmsProvider::new("k1", fixed_kek(0x11));
         let c = cache();
         let v_old = encrypt(&kms, &c, b"old", b"aad").unwrap();

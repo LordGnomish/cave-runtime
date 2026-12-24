@@ -149,6 +149,14 @@ pub fn server(
     Ok(RustlsConfig::from_config(Arc::new(config)))
 }
 
+/// The same for a port that speaks HTTP/2 too, for gRPC. Its clients ask for it
+/// during the handshake.
+pub fn with_http2(config: &RustlsConfig) -> RustlsConfig {
+    let mut config = rustls::ServerConfig::clone(&config.get_inner());
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    RustlsConfig::from_config(Arc::new(config))
+}
+
 fn server_config(
     chain: Vec<CertificateDer<'static>>,
     key: PrivatePkcs8KeyDer<'static>,
@@ -266,6 +274,10 @@ impl<S: Send + 'static> Accept<TcpStream, S> for Doorkeeper {
 
     fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
         let address = stream.peer_addr().ok();
+        // An answer goes out at once. One that has to wait is still an answer.
+        if let Err(e) = stream.set_nodelay(true) {
+            tracing::debug!(from = ?address, error = %e, "no TCP_NODELAY");
+        }
         let accepted = self.tls.accept(stream, service);
         let nobodys_time = self.nobodys_time;
         Box::pin(async move {

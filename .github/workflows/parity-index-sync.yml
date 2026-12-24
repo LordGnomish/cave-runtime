@@ -41,26 +41,11 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Regenerate parity-index.json
-        run: python3 scripts/build-parity-index.py
-
-      - name: Verify no drift
-        id: drift
+      - name: The index has the numbers of the manifests
+        # All but the last commit of each crate, which a squash changes.
         run: |
-          if git diff --quiet -- docs/parity/parity-index.json; then
-            echo "in-sync" >&2
-            exit 0
-          fi
-          echo "❌ docs/parity/parity-index.json is out of sync with the on-disk parity manifests." >&2
-          echo "" >&2
-          echo "Run locally to fix:" >&2
-          echo "  python3 scripts/build-parity-index.py" >&2
-          echo "  git add docs/parity/parity-index.json" >&2
-          echo "  git commit --amend --no-edit" >&2
-          echo "" >&2
-          echo "Or install the post-commit hook once so this auto-resolves:" >&2
-          echo "  ./scripts/install-git-hooks.sh" >&2
-          echo "" >&2
-          echo "Pending diff:" >&2
-          git --no-pager diff -- docs/parity/parity-index.json >&2
-          exit 1
+          python3 scripts/build-parity-index.py --check || {
+            echo "Run python3 scripts/build-parity-index.py and commit docs/parity/parity-index.json," >&2
+            echo "or install the hook that does it: ./scripts/install-git-hooks.sh" >&2
+            exit 1
+          }

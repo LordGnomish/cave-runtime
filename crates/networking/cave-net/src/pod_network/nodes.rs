@@ -1,0 +1,543 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! The way to the pods of other nodes.
+//!
+//! A node in the same network gets a route to its pod range. To a node behind
+//! a router a VXLAN tunnel leads, since the router does not know the ranges.
+//! Nothing is asked for or learned over the tunnel: who is at its other end
+//! follows from the pod range of that node, on every node in the same way. The
+//! idea is that of the backends `host-gw` and `vxlan` of flannel (Apache-2.0).
+
+use super::bridge::{addresses, kernel_has_ipv6, prepare_for_ipv6, text, Bridge, ALIAS};
+use super::error::{NetworkError, Result};
+use super::range::Range;
+use super::rules;
+use super::tools::Tools;
+use ipnet::IpNet;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+
+/// The nodes of the cluster as the API server knows them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClusterNodes {
+    /// The name of this node.
+    pub own: String,
+    /// Every node, this one as well.
+    pub nodes: Vec<NodeInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeInfo {
+    pub name: String,
+    /// `spec.podCIDRs`
+    pub pod_cidrs: Vec<IpNet>,
+    /// The addresses of type `InternalIP` in `status.addresses`.
+    pub addresses: Vec<IpAddr>,
+}
+
+/// Where the nodes come from: whoever watches the API server.
+pub trait NodeSource: Send {
+    /// All nodes, each time something has changed; nothing when it ends.
+    fn next(&mut self) -> impl std::future::Future<Output = Option<ClusterNodes>> + Send;
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tunnel {
+    /// For nodes behind a router.
+    #[default]
+    WhenNeeded,
+    /// For every node, where the network between them lets nothing through
+    /// that has the address of a pod.
+    Always,
+    Never,
+}
+
+/// The number of our tunnel; the same on every node.
+const TUNNEL_ID: u32 = 4919;
+/// The mark on our routes, a number no routing program has taken.
+const ROUTE_PROTOCOL: &str = "201";
+/// What the tunnel puts around a packet: Ethernet, VXLAN, UDP and IP.
+const AROUND_IPV4: u32 = 50;
+const AROUND_IPV6: u32 = 70;
+
+/// How this node gets to one range of another one.
+#[derive(Debug, Clone, PartialEq)]
+struct Way {
+    range: IpNet,
+    hop: Hop,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Hop {
+    Direct { via: IpAddr, device: String },
+    Tunnel { node: IpAddr, hardware: String },
+}
+
+/// What the rules have to know of the other nodes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Others {
+    /// Pods go there with their own addresses.
+    pub(crate) ranges: Vec<IpNet>,
+    pub(crate) tunnel: Option<TunnelRules>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TunnelRules {
+    pub(crate) device: String,
+    pub(crate) port: u16,
+    pub(crate) nodes: Vec<IpAddr>,
+    pub(crate) ranges: Vec<IpNet>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Plan {
+    ways: Vec<(String, Way)>,
+    /// The address of this node that the tunnel begins at.
+    own_end: Option<IpAddr>,
+    pub(crate) problems: Vec<String>,
+}
+
+pub(crate) fn tunnel_name(bridge: &str) -> String {
+    format!("{bridge}x")
+}
+
+/// The hardware address of the tunnel on the node with these ranges.
+fn tunnel_hardware(ranges: &[IpNet]) -> Option<String> {
+    let first = ranges
+        .iter()
+        .find(|r| r.addr().is_ipv4())
+        .or(ranges.first())?;
+    // FNV-1a, for five bytes that differ from node to node.
+    let hash = first
+        .trunc()
+        .to_string()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    let [a, b, c, d, e, ..] = hash.to_be_bytes();
+    Some(format!("0e:{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}"))
+}
+
+impl Plan {
+    pub(crate) fn new(tools: &Tools, bridge: &Bridge, cluster: &ClusterNodes) -> Result<Self> {
+        let mut plan = Self::default();
+        let own_ranges: Vec<IpNet> = bridge.ranges.iter().map(Range::net).collect();
+        let own = cluster.nodes.iter().find(|n| n.name == cluster.own);
+        if let Some(own) = own {
+            let told: Vec<IpNet> = own.pod_cidrs.iter().map(IpNet::trunc).collect();
+            if !told.is_empty() && !own_ranges.iter().all(|r| told.contains(r)) {
+                plan.problems.push(format!(
+                    "node {}: the cluster says its pod ranges are {}, and it uses {}",
+                    own.name,
+                    list(&told),
+                    list(&own_ranges)
+                ));
+            }
+        }
+        let foreign = foreign_routes(tools, bridge)?;
+        // The outside of a tunnel is of one family, that of our first address.
+        let here = addresses(&tools.ask_ip(&["address", "show"])?);
+        let own_end = own.and_then(|o| {
+            let mut told = o.addresses.iter().copied();
+            told.find(|a| here.iter().any(|h| h.addr() == *a))
+        });
+        let mut taken = own_ranges;
+        for node in cluster.nodes.iter().filter(|n| n.name != cluster.own) {
+            for range in &node.pod_cidrs {
+                let range = range.trunc();
+                if range.addr().is_ipv6() && !kernel_has_ipv6() {
+                    continue;
+                }
+                let way = plan.way(tools, bridge, node, range, own_end, &taken, &foreign);
+                match way {
+                    Ok(hop) => {
+                        taken.push(range);
+                        plan.ways.push((node.name.clone(), Way { range, hop }));
+                    }
+                    Err(reason) => plan.problems.push(format!("node {}: {reason}", node.name)),
+                }
+            }
+        }
+        plan.own_end = own_end;
+        Ok(plan)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn way(
+        &self,
+        tools: &Tools,
+        bridge: &Bridge,
+        node: &NodeInfo,
+        range: IpNet,
+        own_end: Option<IpAddr>,
+        taken: &[IpNet],
+        foreign: &[(IpNet, String)],
+    ) -> std::result::Result<Hop, String> {
+        let overlaps = |other: &IpNet| other.contains(&range) || range.contains(other);
+        if let Some(other) = taken.iter().find(|t| overlaps(t)) {
+            return Err(format!(
+                "its pod range {range} overlaps with {other}, which another node has"
+            ));
+        }
+        if let Some((_, route)) = foreign.iter().find(|(net, _)| *net == range) {
+            return Err(format!(
+                "somebody else has a route to its pod range: {route}"
+            ));
+        }
+        if bridge.tunnel != Tunnel::Always {
+            let same_family = node
+                .addresses
+                .iter()
+                .find(|a| a.is_ipv4() == range.addr().is_ipv4());
+            if let Some(via) = same_family {
+                if let Some(device) = neighbour_on(tools, *via).map_err(|e| e.to_string())? {
+                    return Ok(Hop::Direct { via: *via, device });
+                }
+            }
+        }
+        if bridge.tunnel == Tunnel::Never {
+            return Err(format!(
+                "it is in no network of this node, and the tunnel is switched off, so there is no way to its pod range {range}"
+            ));
+        }
+        let Some(own_end) = own_end else {
+            return Err("this node has no address that a tunnel could begin at".into());
+        };
+        let end = node
+            .addresses
+            .iter()
+            .find(|a| a.is_ipv4() == own_end.is_ipv4());
+        let Some(end) = end else {
+            return Err(format!(
+                "it has no address of the family of {own_end} for the tunnel"
+            ));
+        };
+        let hardware = tunnel_hardware(&node.pod_cidrs).unwrap_or_default();
+        Ok(Hop::Tunnel {
+            node: *end,
+            hardware,
+        })
+    }
+
+    pub(crate) fn others(&self, bridge: &Bridge) -> Others {
+        let mut nodes = BTreeSet::new();
+        let mut ranges = Vec::new();
+        for (_, way) in &self.ways {
+            if let Hop::Tunnel { node, .. } = &way.hop {
+                nodes.insert(*node);
+                ranges.push(way.range);
+            }
+        }
+        Others {
+            ranges: self.ways.iter().map(|(_, w)| w.range).collect(),
+            tunnel: (!nodes.is_empty()).then(|| TunnelRules {
+                device: tunnel_name(&bridge.name),
+                port: bridge.tunnel_port,
+                nodes: nodes.into_iter().collect(),
+                ranges,
+            }),
+        }
+    }
+
+    /// Brings the tunnel and the routes to what they have to be. A node that
+    /// fails is named and does not keep the others from being reached.
+    pub(crate) fn carry_out(&mut self, tools: &Tools, bridge: &Bridge) -> Result<()> {
+        let device = tunnel_name(&bridge.name);
+        let needs_tunnel = self
+            .ways
+            .iter()
+            .any(|(_, w)| matches!(w.hop, Hop::Tunnel { .. }));
+        match self.own_end {
+            Some(own) if needs_tunnel => ensure_tunnel(tools, bridge, &device, own)?,
+            _ => delete_tunnel(tools, &device)?,
+        }
+
+        let have = Existing::read(tools, needs_tunnel.then_some(device.as_str()))?;
+        let mut wanted = Existing::default();
+        let mut problems = Vec::new();
+        for (node, way) in &self.ways {
+            let lines = way.lines(&device, bridge);
+            let is_there = have.routes.contains(&lines.route_key)
+                && lines
+                    .neighbour
+                    .as_ref()
+                    .is_none_or(|n| have.neighbours.contains(n))
+                && lines.end.as_ref().is_none_or(|e| have.ends.contains(e));
+            if !is_there {
+                let done = lines
+                    .bridge_script(&device)
+                    .map_or(Ok(()), |s| tools.bridge(&s))
+                    .and_then(|()| tools.ip(&lines.ip_script(&device)));
+                if let Err(error) = done {
+                    problems.push(format!("node {node}: {error}"));
+                }
+            }
+            wanted.routes.insert(lines.route_key);
+            wanted.neighbours.extend(lines.neighbour);
+            wanted.ends.extend(lines.end);
+        }
+        self.problems.append(&mut problems);
+        have.remove_all_but(&wanted, tools, &device)
+    }
+}
+
+struct Lines {
+    route: String,
+    route_key: RouteKey,
+    neighbour: Option<(IpAddr, String)>,
+    end: Option<(String, IpAddr)>,
+}
+
+/// Range, gateway and device of a route.
+type RouteKey = (IpNet, IpAddr, String);
+
+impl Way {
+    fn lines(&self, tunnel: &str, bridge: &Bridge) -> Lines {
+        let range = self.range;
+        match &self.hop {
+            Hop::Direct { via, device } => Lines {
+                route: format!(
+                    "route replace {range} via {via} dev {device} proto {ROUTE_PROTOCOL}\n"
+                ),
+                route_key: (range, *via, device.clone()),
+                neighbour: None,
+                end: None,
+            },
+            Hop::Tunnel { node, hardware } => {
+                // An address that only stands for the other end: the first one
+                // of its range, which no pod has.
+                let via = match range.network() {
+                    IpAddr::V4(first) => first.into(),
+                    IpAddr::V6(_) => IpAddr::V6(rules::link_local_of(hardware)),
+                };
+                // What this node sends itself has to come from an address that
+                // the other one answers through the tunnel.
+                let own = bridge
+                    .ranges
+                    .iter()
+                    .find(|r| r.is_ipv4() == range.addr().is_ipv4());
+                let from = own.map_or(String::new(), |r| format!(" src {}", r.gateway()));
+                Lines {
+                    route: format!(
+                        "route replace {range} via {via} dev {tunnel} onlink{from} proto {ROUTE_PROTOCOL}\n"
+                    ),
+                    route_key: (range, via, tunnel.into()),
+                    neighbour: Some((via, hardware.clone())),
+                    end: Some((hardware.clone(), *node)),
+                }
+            }
+        }
+    }
+}
+
+impl Lines {
+    fn ip_script(&self, tunnel: &str) -> String {
+        let neighbour = self.neighbour.as_ref().map(|(ip, hardware)| {
+            format!("neigh replace {ip} lladdr {hardware} dev {tunnel} nud permanent\n")
+        });
+        format!("{}{}", neighbour.unwrap_or_default(), self.route)
+    }
+
+    fn bridge_script(&self, tunnel: &str) -> Option<String> {
+        let (hardware, node) = self.end.as_ref()?;
+        Some(format!(
+            "fdb replace {hardware} dev {tunnel} dst {node} self permanent\n"
+        ))
+    }
+}
+
+/// What is there of ours: routes, and what the tunnel knows.
+#[derive(Debug, Default)]
+struct Existing {
+    routes: BTreeSet<RouteKey>,
+    neighbours: BTreeSet<(IpAddr, String)>,
+    ends: BTreeSet<(String, IpAddr)>,
+}
+
+impl Existing {
+    fn read(tools: &Tools, tunnel: Option<&str>) -> Result<Self> {
+        let mut existing = Self::default();
+        for route in routes(tools)? {
+            if text(&route, "protocol") != ROUTE_PROTOCOL {
+                continue;
+            }
+            let gateway = text(&route, "gateway").parse();
+            if let (Some(net), Ok(gateway)) = (destination(&route), gateway) {
+                let device = text(&route, "dev").to_string();
+                existing.routes.insert((net, gateway, device));
+            }
+        }
+        let Some(tunnel) = tunnel else {
+            return Ok(existing);
+        };
+        for family in families() {
+            for n in tools.ask_ip(&[family, "neigh", "show", "dev", tunnel, "nud", "permanent"])? {
+                if let Ok(ip) = text(&n, "dst").parse() {
+                    existing.neighbours.insert((ip, text(&n, "lladdr").into()));
+                }
+            }
+        }
+        for end in tools.ask_bridge(&["fdb", "show", "dev", tunnel])? {
+            if let Ok(node) = text(&end, "dst").parse() {
+                existing.ends.insert((text(&end, "mac").into(), node));
+            }
+        }
+        Ok(existing)
+    }
+
+    fn remove_all_but(&self, wanted: &Self, tools: &Tools, tunnel: &str) -> Result<()> {
+        // A range that has a new route has lost the old one by that.
+        let ranges: BTreeMap<_, _> = wanted.routes.iter().map(|(net, ..)| (net, ())).collect();
+        let mut script = String::new();
+        for (net, _, _) in &self.routes {
+            if !ranges.contains_key(net) {
+                script.push_str(&format!("route del {net} proto {ROUTE_PROTOCOL}\n"));
+            }
+        }
+        let kept: BTreeSet<&IpAddr> = wanted.neighbours.iter().map(|(ip, _)| ip).collect();
+        for (ip, _) in &self.neighbours {
+            if !kept.contains(ip) {
+                script.push_str(&format!("neigh del {ip} dev {tunnel}\n"));
+            }
+        }
+        if !script.is_empty() {
+            tools.ip(&script)?;
+        }
+        let kept: BTreeSet<&String> = wanted.ends.iter().map(|(hardware, _)| hardware).collect();
+        let mut script = String::new();
+        for (hardware, node) in &self.ends {
+            if !kept.contains(hardware) {
+                script.push_str(&format!(
+                    "fdb del {hardware} dev {tunnel} dst {node} self\n"
+                ));
+            }
+        }
+        if script.is_empty() {
+            return Ok(());
+        }
+        tools.bridge(&script)
+    }
+}
+
+/// Takes away every route and the tunnel.
+pub(crate) fn remove(tools: &Tools, bridge: &Bridge) -> Result<()> {
+    let device = tunnel_name(&bridge.name);
+    Existing::read(tools, None)?.remove_all_but(&Existing::default(), tools, &device)?;
+    delete_tunnel(tools, &device)
+}
+
+fn ensure_tunnel(tools: &Tools, bridge: &Bridge, device: &str, own: IpAddr) -> Result<()> {
+    let ranges: Vec<IpNet> = bridge.ranges.iter().map(Range::net).collect();
+    let hardware = tunnel_hardware(&ranges).unwrap_or_default();
+    let around = if own.is_ipv4() {
+        AROUND_IPV4
+    } else {
+        AROUND_IPV6
+    };
+    let mtu = bridge.mtu(tools)?.saturating_sub(around);
+    let port = bridge.tunnel_port;
+    // The mark says how it was made. When that is different now, it is made
+    // anew; `ip` cannot be asked for the details everywhere.
+    let mark = format!("{ALIAS} tunnel {TUNNEL_ID} port {port} from {own}");
+    let links = tools.ask_ip(&["link", "show"])?;
+    match links.iter().find(|l| text(l, "ifname") == device) {
+        Some(link) if text(link, "ifalias") == mark => {}
+        other => {
+            if other.is_some() {
+                delete_tunnel(tools, device)?;
+            }
+            tools.ip(&format!(
+                "link add name {device} address {hardware} mtu {mtu} type vxlan id {TUNNEL_ID} local {own} dstport {port} nolearning\nlink set dev {device} alias \"{mark}\"\n"
+            ))?;
+        }
+    }
+    let mut script = format!("link set dev {device} mtu {mtu}\n");
+    if kernel_has_ipv6() {
+        prepare_for_ipv6(device)?;
+        script.push_str(&format!("link set dev {device} addrgenmode eui64\n"));
+    }
+    script.push_str(&format!("link set dev {device} up\n"));
+    tools.ip(&script)
+}
+
+fn delete_tunnel(tools: &Tools, device: &str) -> Result<()> {
+    let links = tools.ask_ip(&["link", "show"])?;
+    match links.iter().find(|l| text(l, "ifname") == device) {
+        None => Ok(()),
+        // Without a mark it is ours as well, from a program that stopped
+        // right after making it: the name is taken by nobody else.
+        Some(l) if text(l, "ifalias").is_empty() || text(l, "ifalias").starts_with(ALIAS) => {
+            tools.ip(&format!("link del dev {device}\n"))
+        }
+        Some(_) => Err(NetworkError::ForeignInterface {
+            name: device.into(),
+            reason: "it has the mark of somebody else".into(),
+        }),
+    }
+}
+
+/// The interface to a node that is in a network of ours; nothing when a
+/// router is between.
+fn neighbour_on(tools: &Tools, address: IpAddr) -> Result<Option<String>> {
+    // An address that has no route at all is in no network of ours either.
+    let Ok(routes) = tools.ask_ip(&["route", "get", &address.to_string()]) else {
+        return Ok(None);
+    };
+    let direct = routes.iter().find(|r| {
+        r.get("gateway").is_none() && r.get("via").is_none() && text(r, "type") != "local"
+    });
+    Ok(direct
+        .map(|r| text(r, "dev").to_string())
+        .filter(|d| !d.is_empty() && d != "lo"))
+}
+
+fn families() -> Vec<&'static str> {
+    if kernel_has_ipv6() {
+        vec!["-4", "-6"]
+    } else {
+        vec!["-4"]
+    }
+}
+
+fn routes(tools: &Tools) -> Result<Vec<Value>> {
+    let mut all = Vec::new();
+    for family in families() {
+        all.extend(tools.ask_ip(&[family, "route", "show"])?);
+    }
+    Ok(all)
+}
+
+fn destination(route: &Value) -> Option<IpNet> {
+    let destination = text(route, "dst");
+    let net = destination.parse().ok();
+    net.or_else(|| Some(destination.parse::<IpAddr>().ok()?.into()))
+}
+
+pub(crate) fn is_ours(route: &Value) -> bool {
+    text(route, "protocol") == ROUTE_PROTOCOL
+}
+
+fn foreign_routes(tools: &Tools, bridge: &Bridge) -> Result<Vec<(IpNet, String)>> {
+    let found = routes(tools)?;
+    let others = found
+        .iter()
+        .filter(|r| !is_ours(r) && text(r, "dev") != bridge.name);
+    Ok(others
+        .filter_map(|r| {
+            let net = destination(r)?;
+            let way = match text(r, "gateway") {
+                "" => format!("{net} on {}", text(r, "dev")),
+                gateway => format!("{net} via {gateway}"),
+            };
+            Some((net, way))
+        })
+        .collect())
+}
+
+fn list(ranges: &[IpNet]) -> String {
+    let ranges: Vec<String> = ranges.iter().map(|r| r.to_string()).collect();
+    ranges.join(", ")
+}

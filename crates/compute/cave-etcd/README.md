@@ -8,7 +8,7 @@ Tracked by `parity.manifest.toml`. Current fill ratio: **0.9577** (honest: 0.929
 
 ## Upstream
 
-- [etcd-io/etcd](https://github.com/etcd-io/etcd) (License: Apache-2.0), tracked at version `v3.6.10`.
+- [etcd-io/etcd](https://github.com/etcd-io/etcd) (License: Apache-2.0), tracked at the version in `parity.manifest.toml`.
 
 
 ## Public surface
@@ -16,6 +16,9 @@ Tracked by `parity.manifest.toml`. Current fill ratio: **0.9577** (honest: 0.929
 See `src/lib.rs` for the public surface. The crate manifest
 (`Cargo.toml`) and the parity manifest (`parity.manifest.toml`) are
 the authoritative descriptions of what is in scope.
+
+Which commands of `etcdctl` work, and what Kubernetes gets, is in
+[`CLIENTS.md`](CLIENTS.md).
 
 Who may use which route once authentication is enabled, and how users sign in,
 is in [`AUTH.md`](AUTH.md).

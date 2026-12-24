@@ -2,9 +2,9 @@
 // Copyright 2026 Cave Runtime contributors
 //! Who may do what: users, roles, tokens and the decision about a request.
 //!
-//! The behaviour is that of etcd v3.6.10 (Apache-2.0, Copyright The etcd
+//! The behaviour is that of etcd (Apache-2.0, Copyright The etcd
 //! Authors): `server/auth/store.go`, `server/auth/range_perm_cache.go`,
-//! `server/auth/simple_token.go`, `server/etcdserver/apply/apply_auth.go`,
+//! `server/auth/simple_token.go`, `server/etcdserver/apply/auth.go`,
 //! `server/etcdserver/txn/txn.go` and the checks in
 //! `server/etcdserver/v3_server.go`. `AUTH.md` has the rule of each route.
 //!
@@ -19,6 +19,7 @@
 use crate::auth_token::SimpleTokenIssuer;
 use crate::error::{EtcdError, EtcdResult};
 use crate::models::*;
+use crate::pb::{self, request_op::Request};
 use crate::store::{KvStore, Writer};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -83,7 +84,7 @@ fn ends_within(end: &Option<Vec<u8>>, other: &Option<Vec<u8>>) -> bool {
 /// `isValidPermissionRange`: a key, and an end behind it or none.
 fn is_valid_permission(perm: &Permission) -> bool {
     let end = perm.range_end.as_deref().unwrap_or_default();
-    !perm.key.is_empty() && (end.is_empty() || end == "\0" || perm.key.as_str() < end)
+    !perm.key.is_empty() && (end.is_empty() || end == b"\0" || &*perm.key < end)
 }
 
 /// Permitted keys as spans that neither meet nor overlap, in order.
@@ -178,8 +179,7 @@ impl State {
                 .filter_map(|role| self.roles.get(role))
                 .flat_map(|role| &role.key_permission)
             {
-                let end = perm.range_end.as_deref().map(str::as_bytes);
-                let span = span(perm.key.as_bytes(), end);
+                let span = span(&perm.key, perm.range_end.as_deref());
                 if perm.perm_type != PermType::Write {
                     read.push(span.clone());
                 }
@@ -398,10 +398,14 @@ impl Judge<'_> {
 
     /// A put. The key goes to a lease only if the user could revoke it.
     pub fn put(&self, req: &PutRequest) -> EtcdResult<()> {
-        let key = req.key.as_bytes();
+        self.kv_put(&req.into())
+    }
+
+    pub fn kv_put(&self, req: &pb::PutRequest) -> EtcdResult<()> {
+        let key = req.key.as_slice();
         self.write(key, None)?;
-        if let Some(lease) = req.lease {
-            self.write_lease(lease)?;
+        if req.lease != 0 {
+            self.write_lease(req.lease)?;
         }
         if req.prev_kv {
             self.read(key, None)?;
@@ -410,11 +414,19 @@ impl Judge<'_> {
     }
 
     pub fn range(&self, req: &RangeRequest) -> EtcdResult<()> {
-        self.read(req.key.as_bytes(), text_bytes(&req.range_end))
+        self.kv_range(&req.into())
+    }
+
+    pub fn kv_range(&self, req: &pb::RangeRequest) -> EtcdResult<()> {
+        self.read(&req.key, end_of(&req.range_end))
     }
 
     pub fn delete_range(&self, req: &DeleteRangeRequest) -> EtcdResult<()> {
-        let (key, end) = (req.key.as_bytes(), text_bytes(&req.range_end));
+        self.kv_delete_range(&req.into())
+    }
+
+    pub fn kv_delete_range(&self, req: &pb::DeleteRangeRequest) -> EtcdResult<()> {
+        let (key, end) = (req.key.as_slice(), end_of(&req.range_end));
         self.write(key, end)?;
         if req.prev_kv {
             self.read(key, end)?;
@@ -425,16 +437,21 @@ impl Judge<'_> {
     /// `CheckTxnAuth`: what is compared, and both branches whichever is taken.
     /// A put in it asks for what a put alone does.
     pub fn txn(&self, req: &TxnRequest) -> EtcdResult<()> {
+        self.kv_txn(&req.into())
+    }
+
+    pub fn kv_txn(&self, req: &pb::TxnRequest) -> EtcdResult<()> {
         self.signed_in()?;
         for compare in &req.compare {
-            self.read(compare.key.as_bytes(), text_bytes(&compare.range_end))?;
+            self.read(&compare.key, end_of(&compare.range_end))?;
         }
-        for op in req.success.iter().chain(&req.failure) {
+        let ops = req.success.iter().chain(&req.failure);
+        for op in ops.filter_map(|op| op.request.as_ref()) {
             match op {
-                RequestOp::Range(range) => self.range(range)?,
-                RequestOp::Put(put) => self.put(put)?,
-                RequestOp::DeleteRange(delete) => self.delete_range(delete)?,
-                RequestOp::Txn(txn) => self.txn(txn)?,
+                Request::RequestRange(range) => self.kv_range(range)?,
+                Request::RequestPut(put) => self.kv_put(put)?,
+                Request::RequestDeleteRange(delete) => self.kv_delete_range(delete)?,
+                Request::RequestTxn(txn) => self.kv_txn(txn)?,
             }
         }
         Ok(())
@@ -444,7 +461,7 @@ impl Judge<'_> {
     pub fn write_lease(&self, id: i64) -> EtcdResult<()> {
         self.signed_in()?;
         let keys = self.store.lease_keys(id);
-        keys.iter().try_for_each(|k| self.write(k.as_bytes(), None))
+        keys.iter().try_for_each(|k| self.write(k, None))
     }
 
     /// `checkLeaseTimeToLive`: the time is for every user, the keys for those
@@ -456,7 +473,7 @@ impl Judge<'_> {
         } else {
             Vec::new()
         };
-        keys.iter().try_for_each(|k| self.read(k.as_bytes(), None))
+        keys.iter().try_for_each(|k| self.read(k, None))
     }
 
     /// `checkLeaseLeases`: to read the keys of every lease.
@@ -491,8 +508,9 @@ impl Judge<'_> {
     }
 }
 
-fn text_bytes(end: &Option<String>) -> Option<&[u8]> {
-    end.as_deref().map(str::as_bytes)
+/// The end of a range in a request, where an empty one is none.
+pub(crate) fn end_of(end: &[u8]) -> Option<&[u8]> {
+    Some(end).filter(|end| !end.is_empty())
 }
 
 /// A watch that is open, and who reads it.
@@ -1005,8 +1023,8 @@ impl KvStore {
         let perm = if role.name == ROOT_ROLE {
             vec![Permission {
                 perm_type: PermType::Readwrite,
-                key: String::new(),
-                range_end: Some("\0".to_string()),
+                key: Bytes::default(),
+                range_end: Some("\0".into()),
             }]
         } else {
             role.key_permission
@@ -1115,6 +1133,15 @@ impl KvStore {
         }
     }
 
+    pub fn auth_is_enabled(&self) -> bool {
+        self.auth.read().enabled
+    }
+
+    /// Changes whenever users or roles do.
+    pub(crate) fn auth_changes(&self) -> watch::Receiver<u64> {
+        self.auth.changes.subscribe()
+    }
+
     /// Users and roles for a data folder; `None` while there are none.
     pub fn auth_snapshot(&self) -> Option<AuthSnapshot> {
         let state = self.auth.read();
@@ -1149,9 +1176,9 @@ impl KvStore {
 
 /// Whether the permission is the one for this key or range. No end and an
 /// empty one are the same.
-fn is_for(perm: &Permission, key: &str, end: &Option<String>) -> bool {
+fn is_for(perm: &Permission, key: &Bytes, end: &Option<Bytes>) -> bool {
     let end = end.as_deref().unwrap_or_default();
-    perm.key == key && perm.range_end.as_deref().unwrap_or_default() == end
+    perm.key == *key && perm.range_end.as_deref().unwrap_or_default() == end
 }
 
 /// What a change of users and roles has done.

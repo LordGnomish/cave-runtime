@@ -3,12 +3,12 @@
 //! Data models for the etcd-compatible key-value store.
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 // ── What a request may leave out ───────────────────────────────────────────
 //
 // etcd's requests are proto3 messages (`api/etcdserverpb/rpc.proto` and
-// `api/authpb/auth.proto` of etcd v3.6.10, Apache-2.0): a field that is left
+// `api/authpb/auth.proto` of etcd, Apache-2.0): a field that is left
 // out has the default value of its type. The request types below take the same
 // fields as optional, except where etcd refuses the default (a put without a
 // key, a new member without an address) and where taking it would do harm; the
@@ -30,6 +30,77 @@ where
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
+}
+
+/// The key or the end of a permission: bytes, written as the text they are, or
+/// in base-64 as `{"base64": "..."}` where they are none.
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Bytes(pub Vec<u8>);
+
+impl std::ops::Deref for Bytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "\"{}\"", self.0.escape_ascii())
+    }
+}
+
+impl From<&str> for Bytes {
+    fn from(text: &str) -> Self {
+        Self(text.as_bytes().to_vec())
+    }
+}
+
+impl From<String> for Bytes {
+    fn from(text: String) -> Self {
+        Self(text.into_bytes())
+    }
+}
+
+impl PartialEq<str> for Bytes {
+    fn eq(&self, text: &str) -> bool {
+        self.0 == text.as_bytes()
+    }
+}
+
+impl PartialEq<&str> for Bytes {
+    fn eq(&self, text: &&str) -> bool {
+        self == *text
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Written {
+    Text(String),
+    Base64 { base64: String },
+}
+
+impl Serialize for Bytes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let written = match std::str::from_utf8(&self.0) {
+            Ok(text) => return serializer.serialize_str(text),
+            Err(_) => crate::b64::encode(&self.0),
+        };
+        Written::Base64 { base64: written }.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Bytes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Written::deserialize(deserializer)? {
+            Written::Text(text) => Ok(text.into()),
+            Written::Base64 { base64 } => crate::b64::decode_strict(&base64)
+                .map(Self)
+                .ok_or_else(|| serde::de::Error::custom("these bytes are no base-64 text")),
+        }
+    }
 }
 
 /// A versioned key-value pair.
@@ -364,10 +435,10 @@ pub enum PermType {
 pub struct Permission {
     #[serde(default, alias = "permType")]
     pub perm_type: PermType,
-    pub key: String,
+    pub key: Bytes,
     /// The end of the range, which is not in it. `\0`: the range has no end.
     #[serde(default, deserialize_with = "unless_default", alias = "rangeEnd")]
-    pub range_end: Option<String>,
+    pub range_end: Option<Bytes>,
 }
 
 /// Auth user information.
@@ -728,10 +799,10 @@ pub struct AuthRoleGrantPermissionResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthRoleRevokePermissionRequest {
     pub role: String,
-    pub key: String,
+    pub key: Bytes,
     /// The end of the range, which is not in it. `\0`: the range has no end.
     #[serde(default, deserialize_with = "unless_default", alias = "rangeEnd")]
-    pub range_end: Option<String>,
+    pub range_end: Option<Bytes>,
 }
 
 /// Response to an auth role revoke permission request.
@@ -740,10 +811,10 @@ pub struct AuthRoleRevokePermissionResponse {
     pub header: ResponseHeader,
 }
 
-// ── v3.6: Raft membership / joint consensus ────────────────────────────────
+// ── Raft membership / joint consensus ────────────────────────────────
 
 /// `MemberPromote` request — promotes a learner to a voting member.
-/// Mirrors etcd v3.6 `etcdserverpb.MemberPromoteRequest`.
+/// Mirrors etcd `etcdserverpb.MemberPromoteRequest`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemberPromoteRequest {
     #[serde(rename = "ID")]
@@ -800,10 +871,10 @@ pub struct LeaveJointResponse {
     pub members: Vec<Member>,
 }
 
-// ── v3.6: Snapshot stream ─────────────────────────────────────────────────
+// ── Snapshot stream ─────────────────────────────────────────────────
 
 /// A single chunk of a snapshot stream.
-/// Mirrors etcd v3.6 `etcdserverpb.SnapshotResponse` (which is a stream).
+/// Mirrors etcd `etcdserverpb.SnapshotResponse` (which is a stream).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotChunk {
     pub header: ResponseHeader,
@@ -827,18 +898,18 @@ pub struct SnapshotMeta {
     pub lease_count: usize,
 }
 
-// ── v3.6: Watch progress / cancel ─────────────────────────────────────────
+// ── Watch progress / cancel ─────────────────────────────────────────
 
 /// A non-data event sent to a watch with `progress_notify=true`.
 /// Mirrors `WatchResponse` with `Created=false, Canceled=false, Events=nil`
-/// in etcd v3.6 — only the header advances.
+/// in etcd — only the header advances.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchProgressEvent {
     pub header: ResponseHeader,
     pub watch_id: i64,
 }
 
-// ── v3.6 deeper-002: Raft / read-consistency types ────────────────────────
+// ── deeper-002: Raft / read-consistency types ────────────────────────
 
 /// Raft node role.  Mirrors etcd's `raft.StateType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -896,7 +967,7 @@ pub struct LearnerReadiness {
 }
 
 /// Defragment-status snapshot returned alongside the existing
-/// `DefragmentResponse`.  Mirrors etcd v3.6 `etcdctl defrag --status`.
+/// `DefragmentResponse`.  Mirrors etcd `etcdctl defrag --status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefragmentStatus {
     pub bytes_before: u64,

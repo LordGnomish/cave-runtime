@@ -19,6 +19,8 @@ pub mod labels;
 pub mod private_file;
 pub mod profile;
 pub mod secret_key;
+#[cfg(unix)]
+pub mod temporary_folder;
 pub mod tenant;
 pub mod types;
 pub mod wal;

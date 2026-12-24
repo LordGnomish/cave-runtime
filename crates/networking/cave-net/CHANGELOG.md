@@ -7,6 +7,23 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `pod_network`: a network for the real pods of one node. `attach` gives a
+  network namespace an address of the pod range, a wire to a bridge, a way out
+  and ports of the node; `detach` takes them away; the addresses are kept in a
+  file over a restart, and what a crash left is removed at the next start. CNI
+  plugins are used when an operator has configured some. Linux only, not yet
+  called by the kubelet; see `docs/pod-network.md`. Programs and plugins that
+  hang, a full disk, a bridge that was deleted and a second data folder are
+  dealt with, and the rules are changed in place.
+- Pods on several nodes reach each other with their own addresses, by routes or
+  a VXLAN tunnel, from the nodes that somebody tells.
+- Network policies (networking.k8s.io/v1) are kept for the pods of a node, from
+  a state of the cluster that somebody tells; `POST /api/net/check` answers from
+  the rules that are loaded. All packets of pods go through the node.
+- The routes say what is so: `GET /api/net/pods` lists the pods of that network
+  (503 while it is not running), and nobody gets an address over HTTP any
+  more. The model of policies looks at peers, ports, egress and every policy, and its addresses
+  are no longer given out twice.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

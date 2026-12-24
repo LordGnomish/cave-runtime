@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The test of commands in a container works with BusyBox 1.37, whose `readlink`
+  takes one file.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 - Containers really run, apart from the computer, with an OCI runtime that has
@@ -22,6 +24,7 @@ the runtime hits `v1.0`.
     `monitor::run_if_requested()` first of all in its `main`.
   - Containers are found again after a restart, with their true state. An end
     that nobody saw is unknown and has no exit code.
+  - `wait` hears of an end also while the monitor of the container stands still.
   - `stop` uses the stop signal of the image and returns when the container has
     ended. `POST …/stop` and `…/kill` read `timeout` and `signal` from the
     request; before, they were always 10 and 15.
@@ -62,6 +65,14 @@ the runtime hits `v1.0`.
 - A container that has ended is not started again: `check_start` allows only
   created ones.
 - The crate has no unsafe code (`#![forbid(unsafe_code)]`).
+- `pod_sandbox`: what the containers of a pod share. The namespaces for network,
+  IPC and host name are files that are mounted, `/dev/shm` is one folder, and a
+  pod with a shared namespace for processes has a small first process in it.
+  `ContainerRequest` has `namespaces` to put a container there.
+- `ContainerEngine::end_leftovers` ends what a container left running in a shared
+  namespace for processes, and `ContainerEngine::keep_only` removes unpacked
+  layers that nothing needs. Waiting for a container asks the OCI runtime only
+  when the monitor of the container is gone.
 
 ## [0.1.0] — 2026-05-22
 

@@ -1,14 +1,64 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! ACL plugin — allow/deny lists based on consumer groups.
+//! ACL plugin — only consumers in, or not in, one of some groups pass.
+//!
+//! Settings, those of Kong 3.9: either `allow` or `deny`, a list with at least
+//! one group; `hide_groups_header` (`false`), without which the service gets
+//! the groups in `X-Consumer-Groups`. `always_use_authenticated_groups` can
+//! only be `false`: groups are those of a consumer in the store here.
+//!
+//! The plugins that run before this one say who the consumer is. A request
+//! that has none is refused with either list.
 
+use super::consumer;
 use super::{GatewayPlugin, PluginCtx, PluginResult};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 pub struct AclPlugin;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Settings {
+    allow: Option<Vec<String>>,
+    deny: Option<Vec<String>>,
+    hide_groups_header: bool,
+    always_use_authenticated_groups: bool,
+}
+
+/// Whether being in one of the groups is what is wanted, and the groups.
+type Rule = (bool, Vec<String>);
+
+impl Settings {
+    fn read(config: &Value) -> Result<(Rule, bool), String> {
+        let settings: Self = consumer::read(config)?;
+        if settings.always_use_authenticated_groups {
+            return Err("always_use_authenticated_groups is not supported".into());
+        }
+        let rule = match (settings.allow, settings.deny) {
+            (Some(groups), None) => (true, groups),
+            (None, Some(groups)) => (false, groups),
+            _ => return Err("there is either `allow` or `deny`".into()),
+        };
+        if rule.1.is_empty() {
+            return Err("the list of groups is empty".into());
+        }
+        Ok((rule, settings.hide_groups_header))
+    }
+}
+
+/// Why `config` cannot be the settings of this plugin, if so.
+pub fn check_config(config: &Value) -> Result<(), String> {
+    Settings::read(config).map(|_| ())
+}
+
+fn refuse(status: StatusCode, message: &str) -> PluginResult {
+    let body = axum::Json(json!({"message": message}));
+    PluginResult::Halt((status, body).into_response())
+}
 
 #[async_trait]
 impl GatewayPlugin for AclPlugin {
@@ -17,61 +67,26 @@ impl GatewayPlugin for AclPlugin {
     }
 
     async fn access(&self, ctx: &mut PluginCtx, config: &Value) -> PluginResult {
-        // Consumer groups are expected to be set in ctx by a preceding auth plugin
-        let consumer_groups: Vec<String> = ctx
-            .ctx
-            .get("consumer_groups")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let allow: Vec<&str> = config["allow"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
-            .unwrap_or_default();
-
-        let deny: Vec<&str> = config["deny"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
-            .unwrap_or_default();
-
-        // Check deny list first
-        if !deny.is_empty() {
-            for group in &consumer_groups {
-                if deny.contains(&group.as_str()) {
-                    return PluginResult::Halt(
-                        (
-                            StatusCode::FORBIDDEN,
-                            axum::Json(
-                                serde_json::json!({"message": "You cannot consume this service"}),
-                            ),
-                        )
-                            .into_response(),
-                    );
-                }
-            }
+        consumer::remove_headers(ctx, &[consumer::CONSUMER_GROUPS, "x-authenticated-groups"]);
+        let ((wanted, groups), is_hidden) = match Settings::read(config) {
+            Ok(settings) => settings,
+            Err(reason) => return consumer::unreadable(ctx, self.name(), &reason),
+        };
+        // Set together with the consumer, from the store.
+        let theirs = ctx.ctx.get("consumer_groups").and_then(Value::as_array);
+        let Some(theirs) = theirs else {
+            return refuse(StatusCode::UNAUTHORIZED, "Unauthorized");
+        };
+        let theirs: Vec<&str> = theirs.iter().filter_map(Value::as_str).collect();
+        let is_in_one = groups.iter().any(|group| theirs.contains(&group.as_str()));
+        if is_in_one != wanted {
+            return refuse(StatusCode::FORBIDDEN, "You cannot consume this service");
         }
-
-        // Check allow list
-        if !allow.is_empty() {
-            let permitted = consumer_groups.iter().any(|g| allow.contains(&g.as_str()));
-            if !permitted {
-                return PluginResult::Halt(
-                    (
-                        StatusCode::FORBIDDEN,
-                        axum::Json(
-                            serde_json::json!({"message": "You cannot consume this service"}),
-                        ),
-                    )
-                        .into_response(),
-                );
-            }
+        if !is_hidden && !theirs.is_empty() {
+            let theirs = theirs.join(", ");
+            let name = consumer::CONSUMER_GROUPS.to_owned();
+            ctx.headers.insert(name, theirs);
         }
-
         PluginResult::Continue
     }
 }

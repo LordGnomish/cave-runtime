@@ -37,6 +37,9 @@ ring = { workspace = true }
 ed25519-dalek = { workspace = true }
 rand = { workspace = true }
 jsonwebtoken = { workspace = true }
+# X.509-SVIDs: rcgen writes the certificates, x509-parser reads them.
+rcgen = { version = "0.13", features = ["x509-parser"] }
+x509-parser = "0.16"
 
 [dev-dependencies]
 proptest = "1"

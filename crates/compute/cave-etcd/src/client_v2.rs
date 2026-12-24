@@ -4,7 +4,7 @@
 //! gRPC codes, lease keep-alive heartbeat scheduler, and watch reconnect
 //! state machine.
 //!
-//! Mirrors etcd v3.6.10
+//! Mirrors etcd
 //!   `client/v3/auth.go` (UnaryInterceptor injects token),
 //!   `client/v3/retry_interceptor.go` (gRPC code → retry decision),
 //!   `client/v3/lease.go` (LeaseKeepAlive heartbeat loop),

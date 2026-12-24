@@ -28,6 +28,19 @@
 #   * 4-track: Backend cave-net lib + Portal /admin/net/ + cavectl
 #     NetCmd + observability alert+dashboard — all green pre-close.
 
+# 2026-12-23 — how to read the figures below.
+#   They count directories of Cilium for which a file here names a
+#   counterpart, or for which a reason to leave them out is written down.
+#   They do not say that anything reaches the kernel: every file under
+#   src/cilium/ and src/ebpf_sim/ is a model in memory. See [kernel].
+
+[kernel]
+# What changes the network of a node. It is no port of Cilium and is not
+# part of any figure in this file.
+reaches_kernel = ["src/pod_network/"]
+in_memory_only = ["src/cilium/", "src/ebpf_sim/", "src/dataplane.rs"]
+mapped_reaching_kernel = 0     # of the [[mapped]] entries
+
 [upstream]
 org        = "cilium"
 repo       = "cilium"
@@ -1039,13 +1052,9 @@ local_path    = "/api/net/health"
 
 [[surfaces]]
 kind          = "http"
-upstream_path = "/v1/endpoint (POST)"
+upstream_path = "/v1/endpoint"
 local_path    = "/api/net/pods"
 
-[[surfaces]]
-kind          = "http"
-upstream_path = "/v1/policy/check"
-local_path    = "/api/net/check"
 last_audit  = "2026-05-12"
 infra_only  = false
 

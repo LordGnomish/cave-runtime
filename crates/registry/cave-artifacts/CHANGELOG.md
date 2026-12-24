@@ -7,10 +7,23 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `integrations::auth::HarborAuthBridge::may_for_context` keeps to what is on
+  a limited personal token, also where the bindings of its owner decide.
+- The registry writes a layer to a file while it comes in, and sends it from
+  there. A layer has up to
+  10 GiB, however many requests it comes in, and a manifest up to 4 MiB; for
+  more the answer is 413 with `SIZE_INVALID`. The files are deleted with the
+  blob. A layer whose file is gone is not there, and a push brings it back.
+  `ArtifactsState::in_folder` takes the folder for the files, and
+  `RegistryStorage::new` the longest layer as well; else they are in the folder
+  for temporary files (`TMPDIR`).
+  `append_upload` and `finish_upload` take a layer as a stream.
+- The handle of an `ml-dsa-65` key has the two public keys: `classical_b64` and
+  `pqc_public_b64`, which takes the place of `pqc_seed_b64`. It is enough to
+  check a signature. Signatures and handles from before are not accepted any
+  more: make new keys and sign again.
 - `pulp::signing::verify_gpg_signature` answers `Unknown` for a signature that
   has the shape of one: the crate has no OpenPGP library to check it with.
-- The registry takes requests of up to 10 GiB, so that `docker push` works with
-  layers of more than 2 MB.
 - P-256 library: `p256` 0.13.2 -> 0.14.0. What `cosign::verify` accepts and
   refuses with an `ecdsa-p256` key is unchanged; `tests/p256_pins.rs` states
   it with the key and the signatures of RFC 6979 A.2.5.

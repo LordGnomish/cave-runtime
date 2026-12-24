@@ -7,7 +7,7 @@
 //! The base store (see [`crate::store::KvStore`]) implements user/role/
 //! permission CRUD plus a `check_auth_token` that validates an inbound
 //! request against the *currently authenticated* user.  This module adds
-//! the higher-level helpers etcd v3.6 ships:
+//! the higher-level helpers etcd ships:
 //!
 //!   * `auto_create_root_user_role` — provisions the well-known
 //!     `root` user and `root` role on first `auth_enable` (mirrors
@@ -18,7 +18,7 @@
 //!     range matcher so callers can introspect "would this token grant
 //!     access to this key?" without invoking the full request path.
 //!
-//! Mirrors etcd v3.6.10
+//! Mirrors etcd
 //!   `server/auth/store.go#newStorage` (root bootstrap)
 //!   `server/auth/store.go#isOpPermitted`
 //!   `server/auth/range_perm_cache.go`.
@@ -26,7 +26,7 @@
 use crate::error::{EtcdError, EtcdResult};
 use crate::models::{
     AuthRoleAddRequest, AuthRoleGrantPermissionRequest, AuthUserAddRequest,
-    AuthUserGrantRoleRequest, PermType, Permission,
+    AuthUserGrantRoleRequest, Bytes, PermType, Permission,
 };
 use crate::store::KvStore;
 use std::collections::BTreeMap;
@@ -70,7 +70,7 @@ pub fn effective_permissions(store: &KvStore, username: &str) -> EtcdResult<Vec<
     let user = store.user_get(&crate::models::AuthUserGetRequest {
         name: username.to_string(),
     })?;
-    let mut by_key: BTreeMap<(String, Option<String>, String), Permission> = BTreeMap::new();
+    let mut by_key: BTreeMap<(Bytes, Option<Bytes>, String), Permission> = BTreeMap::new();
     for role_name in &user.roles {
         let role = store.role_get(&crate::models::AuthRoleGetRequest {
             role: role_name.clone(),
@@ -99,9 +99,9 @@ pub fn permission_matches_key(perm: &Permission, key: &[u8], desired: PermType) 
         return false;
     }
     match perm.range_end.as_deref() {
-        None => key == perm.key.as_bytes(),
-        Some("\0") => key >= perm.key.as_bytes(),
-        Some(end) => key >= perm.key.as_bytes() && key < end.as_bytes(),
+        None => key == &*perm.key,
+        Some(b"\0") => key >= &*perm.key,
+        Some(end) => key >= &*perm.key && key < end,
     }
 }
 
@@ -132,8 +132,8 @@ pub fn grant_role_permission(
             name: role.into(),
             perm: Permission {
                 perm_type,
-                key: key.into(),
-                range_end,
+                key: key.into().into(),
+                range_end: range_end.map(Bytes::from),
             },
         })
         .map(|_| ())
@@ -154,7 +154,7 @@ mod tests {
 
     #[test]
     fn test_auto_create_root_user_role_idempotent() {
-        // cite: etcd v3.6.10 server/auth/store.go newStorage (root bootstrap)
+        // cite: etcd server/auth/store.go newStorage (root bootstrap)
         let _tenant_id = "rb-001";
         let store = KvStore::new();
         assert!(auto_create_root_user_role(&store, "secret").unwrap());
@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn test_auto_create_root_grants_role_to_user() {
-        // cite: etcd v3.6.10 (root user joined to root role)
+        // cite: etcd (root user joined to root role)
         let _tenant_id = "rb-002";
         let store = KvStore::new();
         auto_create_root_user_role(&store, "p").unwrap();
@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn test_permission_matches_exact_key() {
-        // cite: etcd v3.6.10 range_perm_cache.go (exact match)
+        // cite: etcd range_perm_cache.go (exact match)
         let tenant_id = "rb-003";
         let perm = Permission {
             perm_type: PermType::Read,
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn test_permission_matches_prefix_with_zero_byte() {
-        // cite: etcd v3.6.10 range_perm_cache.go rule b3: a range_end of "\0"
+        // cite: etcd range_perm_cache.go rule b3: a range_end of "\0"
         // is no end, so the keys with the prefix are in the range.
         let tenant_id = "rb-004";
         let perm = Permission {
@@ -217,12 +217,12 @@ mod tests {
 
     #[test]
     fn test_permission_matches_range() {
-        // cite: etcd v3.6.10 (range_end half-open)
+        // cite: etcd (range_end half-open)
         let tenant_id = "rb-005";
         let perm = Permission {
             perm_type: PermType::Read,
             key: dt(tenant_id, "a").into(),
-            range_end: Some(dt(tenant_id, "c")),
+            range_end: Some(dt(tenant_id, "c").into()),
         };
         assert!(permission_matches_key(
             &perm,
@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn test_permission_readwrite_covers_read_and_write() {
-        // cite: etcd v3.6.10 PermType.READWRITE wildcard
+        // cite: etcd PermType.READWRITE wildcard
         let tenant_id = "rb-006";
         let perm = Permission {
             perm_type: PermType::Readwrite,
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn test_user_can_access_root_always_true() {
-        // cite: etcd v3.6.10 (root bypasses permission check)
+        // cite: etcd (root may do everything)
         let tenant_id = "rb-007";
         let store = KvStore::new();
         auto_create_root_user_role(&store, "p").unwrap();
@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn test_user_can_access_filters_per_role() {
-        // cite: etcd v3.6.10 isOpPermitted walks role list
+        // cite: etcd isOpPermitted walks role list
         let tenant_id = "rb-008";
         let store = KvStore::new();
         store
@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn test_effective_permissions_dedupes_across_roles() {
-        // cite: etcd v3.6.10 range_perm_cache.go merges per role
+        // cite: etcd range_perm_cache.go merges per role
         let tenant_id = "rb-009";
         let store = KvStore::new();
         store

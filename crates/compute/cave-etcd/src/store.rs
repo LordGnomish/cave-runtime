@@ -7,32 +7,35 @@
 
 use crate::auth::AuthStore;
 use crate::error::{EtcdError, EtcdResult};
+use crate::kv::{self, Change};
 use crate::models::*;
+use crate::mvcc::{Keys, Mvcc};
+use crate::pb;
 use chrono::Utc;
 use dashmap::DashMap;
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
-use tokio::sync::{broadcast, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
+use std::time::Instant;
+use tokio::sync::{broadcast, mpsc, watch};
 
 mod restore;
 
-/// Maximum lease TTL accepted by `lease_grant`.  Matches the etcd v3.6
+/// Maximum lease TTL accepted by `lease_grant`.  Matches the etcd
 /// client default of 9000s (`clientv3/lease.go: defaultTTL`).
 pub const MAX_LEASE_TTL_SECS: i64 = 9_000;
 
-/// Default chunk size for `snapshot_stream` (matches etcd v3.6
+/// Default chunk size for `snapshot_stream` (matches etcd
 /// `etcdserver.snapshotSendBufferSize`).
 pub const SNAPSHOT_CHUNK_SIZE: usize = 32 * 1024;
 
 // ── deeper-002 constants ──────────────────────────────────────────────────
 
-/// Default leader-lease TTL.  etcd v3.6 ships 5s
+/// Default leader-lease TTL.  etcd ships 5s
 /// (`etcdserver.LeaderLeaseTimeout`).
 pub const DEFAULT_LEADER_LEASE_TTL_MS: u64 = 5_000;
 
 /// Maximum log-index lag at which a learner is considered "ready" for
-/// promotion.  Mirrors etcd v3.6 `etcdserver.ReadyForPromotionLag` (10).
+/// promotion.  Mirrors etcd `etcdserver.ReadyForPromotionLag` (10).
 pub const LEARNER_READY_LAG_THRESHOLD: u64 = 10;
 
 /// Read-index timeout in ms — used by `linearizable_read` when waiting
@@ -43,31 +46,6 @@ pub const READ_INDEX_TIMEOUT_MS: u64 = 5_000;
 /// streaming snapshot chunk size — kept as a separate constant so the
 /// two can diverge without surprising upstream consumers.
 pub const SNAPSHOT_SENDER_CHUNK_SIZE: usize = SNAPSHOT_CHUNK_SIZE;
-
-/// Whether `key` is in the range from `start` to `end`, which is not in it.
-/// An end of `\0` is none: the range goes on to the last key there is
-/// (`RangeRequest.range_end` in etcd's rpc.proto).
-fn in_range(key: &[u8], start: &[u8], end: &[u8]) -> bool {
-    key >= start && (end == b"\0" || key < end)
-}
-
-/// The version or the revision a comparison names, 0 if it names none.
-fn compared_number(compare: &Compare) -> u64 {
-    let number = match compare.target {
-        CompareTarget::Version => compare.version,
-        _ => compare.mod_revision,
-    };
-    number.unwrap_or(0)
-}
-
-fn is_so(result: &CompareResult, order: std::cmp::Ordering) -> bool {
-    match result {
-        CompareResult::Equal => order.is_eq(),
-        CompareResult::NotEqual => order.is_ne(),
-        CompareResult::Greater => order.is_gt(),
-        CompareResult::Less => order.is_lt(),
-    }
-}
 
 /// The longest TTL etcd grants a lease (`MaxLeaseTTL` in `lessor.go`).
 const MAX_LEASE_TTL: i64 = 9_000_000_000;
@@ -85,36 +63,95 @@ pub struct Writer<'a> {
 }
 
 impl Writer<'_> {
+    /// Changes the keys, in one revision.
+    fn change<T>(&self, op: impl FnOnce(&mut Change) -> EtcdResult<T>) -> EtcdResult<T> {
+        let mut change = Change::begin(self.store);
+        let done = op(&mut change)?;
+        change.end();
+        Ok(done)
+    }
+
     pub fn put(&self, req: &PutRequest) -> PutResponse {
-        self.store.write_put(req)
+        let put = self.change(|change| Ok(change.put(&req.into())));
+        self.put_answer(put.unwrap_or_default())
     }
 
     /// `txn.Put`: a put to a lease needs the lease.
     pub fn put_checked(&self, req: &PutRequest) -> EtcdResult<PutResponse> {
-        self.store.lease_is_there(req)?;
-        Ok(self.put(req))
+        self.put_of(&req.into())
+    }
+
+    /// etcd's own message, answered as the HTTP routes do.
+    pub(crate) fn put_of(&self, req: &pb::PutRequest) -> EtcdResult<PutResponse> {
+        self.kv_put(req).map(|put| self.put_answer(put))
+    }
+
+    fn put_answer(&self, put: pb::PutResponse) -> PutResponse {
+        PutResponse {
+            header: self.store.header(),
+            prev_kv: put.prev_kv.map(KeyValue::from),
+        }
+    }
+
+    /// The same, for a client that sends etcd's own message.
+    pub fn kv_put(&self, req: &pb::PutRequest) -> EtcdResult<pb::PutResponse> {
+        self.change(|change| {
+            change.check_put(req)?;
+            Ok(change.put(req))
+        })
     }
 
     pub fn delete_range(&self, req: &DeleteRangeRequest) -> DeleteRangeResponse {
-        self.store.write_delete_range(req)
+        let deleted = self.change(|change| Ok(change.delete_range(&req.into())));
+        self.delete_answer(deleted.unwrap_or_default())
+    }
+
+    pub(crate) fn delete_of(
+        &self,
+        req: &pb::DeleteRangeRequest,
+    ) -> EtcdResult<DeleteRangeResponse> {
+        let deleted = self.kv_delete_range(req)?;
+        Ok(self.delete_answer(deleted))
+    }
+
+    fn delete_answer(&self, deleted: pb::DeleteRangeResponse) -> DeleteRangeResponse {
+        DeleteRangeResponse {
+            header: self.store.header(),
+            deleted: deleted.deleted.unsigned_abs(),
+            prev_kvs: deleted.prev_kvs.into_iter().map(KeyValue::from).collect(),
+        }
+    }
+
+    pub fn kv_delete_range(
+        &self,
+        req: &pb::DeleteRangeRequest,
+    ) -> EtcdResult<pb::DeleteRangeResponse> {
+        self.change(|change| Ok(change.delete_range(req)))
     }
 
     pub fn txn(&self, req: &TxnRequest) -> TxnResponse {
-        let mut ops = Vec::new();
-        let succeeded = self.store.taken(req, &mut ops);
-        self.store.write_ops(&ops, succeeded)
+        let done = self.change(|change| change.txn(&req.into(), false));
+        self.answer(done.unwrap_or_default())
     }
 
-    /// `checkPut` in txn.go: the leases are looked for before anything is done.
+    /// `checkTxn` in txn.go: the leases are looked for before anything is done.
     pub fn txn_checked(&self, req: &TxnRequest) -> EtcdResult<TxnResponse> {
-        let mut ops = Vec::new();
-        let succeeded = self.store.taken(req, &mut ops);
-        for op in &ops {
-            if let RequestOp::Put(put) = op {
-                self.store.lease_is_there(put)?;
-            }
+        self.txn_of(&req.into())
+    }
+
+    pub(crate) fn txn_of(&self, req: &pb::TxnRequest) -> EtcdResult<TxnResponse> {
+        self.kv_txn(req).map(|done| self.answer(done))
+    }
+
+    pub fn kv_txn(&self, req: &pb::TxnRequest) -> EtcdResult<pb::TxnResponse> {
+        self.change(|change| change.txn(req, true))
+    }
+
+    fn answer(&self, done: pb::TxnResponse) -> TxnResponse {
+        TxnResponse {
+            header: self.store.header(),
+            succeeded: done.succeeded,
         }
-        Ok(self.store.write_ops(&ops, succeeded))
     }
 
     /// `lessor.Grant`: an ID that is taken is refused, and the server does not
@@ -130,11 +167,16 @@ impl Writer<'_> {
                 return Err(EtcdError::LeaseAlreadyExists(id));
             }
             Some(_) => {}
+            // By chance, so that a client that comes back after a restart does
+            // not take the lease of another one for its own. A number in JSON
+            // has 53 bits wherever it is a floating-point number (RFC 8259,
+            // section 6), and a client has to name the same one.
             None => {
-                let next = || self.store.lease_counter.fetch_add(1, Ordering::SeqCst) as i64 + 1;
-                let mut id = next();
-                while self.store.leases.contains_key(&id) {
-                    id = next();
+                let mut id = 0;
+                while id == 0 || self.store.leases.contains_key(&id) {
+                    let mut bytes = [0; 8];
+                    getrandom::fill(&mut bytes).map_err(|e| EtcdError::Internal(e.to_string()))?;
+                    id = i64::from_le_bytes(bytes) & ((1 << 53) - 1);
                 }
                 req.id = Some(id);
             }
@@ -154,14 +196,10 @@ impl Writer<'_> {
 
 /// MVCC key-value store.
 pub struct KvStore {
-    /// Current live key-value pairs.
-    current: DashMap<Vec<u8>, KeyValue>,
-    /// What each revision has changed. A delete changes several keys at once.
-    history: RwLock<BTreeMap<u64, Vec<(EventType, KeyValue)>>>,
-    /// Per-key revision index: key -> sorted list of revisions (puts and deletes).
-    key_index: DashMap<Vec<u8>, Vec<u64>>,
-    /// Monotonically increasing revision counter.
-    revision: AtomicU64,
+    /// The keys, and what they were before.
+    pub(crate) keys: RwLock<Mvcc>,
+    /// The last revision, for those who wait for the next one.
+    last_revision: watch::Sender<u64>,
     /// Watch notification channel.
     watch_tx: broadcast::Sender<WatchEvent>,
     /// Per-watch filter configs: watch_id -> WatchConfig.
@@ -171,10 +209,10 @@ pub struct KvStore {
     watch_inboxes: DashMap<i64, mpsc::UnboundedSender<WatchEvent>>,
     /// Active leases.
     leases: DashMap<i64, Lease>,
+    /// When each of them was granted or renewed, by a clock that nobody sets.
+    lease_clock: DashMap<i64, Instant>,
     /// Lease ID counter.
     lease_counter: AtomicU64,
-    /// Compacted revision (history before this is deleted).
-    compacted_revision: AtomicU64,
     /// Users, roles and tokens.
     pub(crate) auth: AuthStore,
     /// Active alarms.
@@ -183,6 +221,8 @@ pub struct KvStore {
     members: RwLock<Vec<Member>>,
     /// Active joint-consensus configuration (Some during a Cold→Cnew transition).
     joint: RwLock<Option<JointConfig>>,
+    /// The one of them that this is.
+    local_member: AtomicU64,
     /// Watch ID counter.
     watch_counter: AtomicU64,
     /// Held by whoever changes keys and leases: see [`Writer`].
@@ -242,20 +282,19 @@ impl KvStore {
             is_learner: false,
         }];
         Self {
-            current: DashMap::new(),
-            history: RwLock::new(BTreeMap::new()),
-            key_index: DashMap::new(),
-            revision: AtomicU64::new(1),
+            keys: RwLock::new(Mvcc::starting_at(1)),
+            last_revision: watch::Sender::new(1),
             watch_tx,
             watch_configs: DashMap::new(),
             watch_inboxes: DashMap::new(),
             leases: DashMap::new(),
+            lease_clock: DashMap::new(),
             lease_counter: AtomicU64::new(1),
-            compacted_revision: AtomicU64::new(0),
             auth: AuthStore::new(),
             alarms: RwLock::new(Vec::new()),
             members: RwLock::new(initial_members),
             joint: RwLock::new(None),
+            local_member: AtomicU64::new(1),
             watch_counter: AtomicU64::new(0),
             write_lock: Mutex::new(()),
 
@@ -287,18 +326,32 @@ impl KvStore {
         }
     }
 
-    pub fn current_revision(&self) -> u64 {
-        self.revision.load(Ordering::SeqCst)
+    /// Not to be asked for twice at a time by the same one.
+    pub(crate) fn keys(&self) -> RwLockReadGuard<'_, Mvcc> {
+        self.keys.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn next_revision(&self) -> u64 {
-        self.revision.fetch_add(1, Ordering::SeqCst) + 1
+    pub fn current_revision(&self) -> u64 {
+        self.keys().revision
+    }
+
+    /// Changes with every revision, to the last one there is.
+    pub fn revisions(&self) -> watch::Receiver<u64> {
+        self.last_revision.subscribe()
+    }
+
+    /// Tells those who watch about a revision that can be read now.
+    pub(crate) fn announce(&self, revision: u64, events: Vec<WatchEvent>) {
+        for event in events {
+            self.dispatch_event(event);
+        }
+        self.last_revision.send_replace(revision);
     }
 
     pub(crate) fn header(&self) -> ResponseHeader {
         ResponseHeader {
             cluster_id: 1,
-            member_id: 1,
+            member_id: self.local_member_id(),
             revision: self.current_revision(),
             raft_term: 1,
         }
@@ -306,58 +359,28 @@ impl KvStore {
 
     // ── MVCC helpers ──────────────────────────────────────────────────────
 
-    /// Update the key_index with a new revision for a key.
-    fn index_push(&self, key: &[u8], rev: u64) {
-        self.key_index.entry(key.to_vec()).or_default().push(rev);
-    }
-
-    /// Keep what a revision has done to a key.
-    fn remember(&self, rev: u64, event_type: EventType, kv: &KeyValue) {
-        if let Ok(mut history) = self.history.write() {
-            let changes = history.entry(rev).or_default();
-            changes.push((event_type, kv.clone()));
-        }
-    }
-
-    /// Reconstruct the state of a single key at the given revision.
-    /// Returns None if the key did not exist at that revision.
-    fn get_at_revision(&self, key: &[u8], target_rev: u64) -> Option<KeyValue> {
-        let revs = self.key_index.get(key)?;
-        // find largest revision <= target_rev
-        let &rev = revs.iter().rev().find(|&&r| r <= target_rev)?;
-        let history = self.history.read().unwrap();
-        let changes = history.get(&rev)?.iter();
-        let (event_type, kv) = changes.rev().find(|(_, kv)| kv.key == key)?;
-        if matches!(event_type, EventType::Delete) {
-            None
-        } else {
-            Some(kv.clone())
-        }
+    /// The revisions there still are of a key.
+    pub fn revisions_of(&self, key: &[u8]) -> Vec<u64> {
+        self.keys().revisions_of(key)
     }
 
     /// Whether a key falls within a watch's key/range_end pattern.
     pub fn key_matches_watch(key: &[u8], config: &WatchConfig) -> bool {
-        if let Some(ref range_end) = config.range_end {
-            in_range(key, &config.key, range_end)
-        } else {
-            key == config.key.as_slice()
+        Self::keys_of_watch(config).contains(key)
+    }
+
+    fn keys_of_watch(config: &WatchConfig) -> Keys<'_> {
+        Keys {
+            key: &config.key,
+            end: config.range_end.as_deref(),
         }
     }
 
     /// The events for a watch from `from_rev` on, of those there still are: see
     /// [`KvStore::events_since`].
     pub fn get_historical_events(&self, config: &WatchConfig, from_rev: u64) -> Vec<WatchEvent> {
-        let history = self.history.read().unwrap();
-        history
-            .range(from_rev..)
-            .flat_map(|(_, changes)| changes)
-            .filter(|(_, kv)| Self::key_matches_watch(&kv.key, config))
-            .map(|(event_type, kv)| WatchEvent {
-                event_type: event_type.clone(),
-                kv: kv.clone(),
-                prev_kv: None,
-            })
-            .collect()
+        let watched = Self::keys_of_watch(config);
+        kv::events(&self.keys(), watched, from_rev, config.prev_kv, usize::MAX).0
     }
 
     /// The same, and an error if some of them are not there any more
@@ -416,255 +439,31 @@ impl KvStore {
         self.writer().put(req)
     }
 
-    fn write_put(&self, req: &PutRequest) -> PutResponse {
-        let key = req.key.as_bytes().to_vec();
-        let rev = self.next_revision();
-
-        let prev_kv = self.current.get(&key).map(|r| r.value().clone());
-
-        // If this key previously had a different lease, remove from old lease.
-        if let Some(ref old) = prev_kv {
-            if old.lease != req.lease {
-                if let Some(old_lease_id) = old.lease {
-                    if let Some(mut lease) = self.leases.get_mut(&old_lease_id) {
-                        lease.keys.retain(|k| k.as_bytes() != key);
-                    }
-                }
-            }
-        }
-
-        let version = prev_kv.as_ref().map(|p| p.version + 1).unwrap_or(1);
-        let create_rev = prev_kv.as_ref().map(|p| p.create_revision).unwrap_or(rev);
-
-        let kv = KeyValue {
-            key: key.clone(),
-            value: req.value.as_bytes().to_vec(),
-            create_revision: create_rev,
-            mod_revision: rev,
-            version,
-            lease: req.lease,
-        };
-
-        self.current.insert(key.clone(), kv.clone());
-        self.index_push(&key, rev);
-
-        self.remember(rev, EventType::Put, &kv);
-
-        // Associate key with lease.
-        if let Some(lease_id) = req.lease {
-            if let Some(mut lease) = self.leases.get_mut(&lease_id) {
-                let key_str = String::from_utf8_lossy(&key).to_string();
-                if !lease.keys.contains(&key_str) {
-                    lease.keys.push(key_str);
-                }
-            }
-        }
-
-        // Always include prev_kv in the dispatched event so per-watch
-        // multiplexers with their own prev_kv flag can decide what to forward.
-        self.dispatch_event(WatchEvent {
-            event_type: EventType::Put,
-            kv: kv,
-            prev_kv: prev_kv.clone(),
-        });
-
-        PutResponse {
-            header: self.header(),
-            prev_kv: if req.prev_kv { prev_kv } else { None },
-        }
-    }
-
     /// GET a key or range of keys, optionally at a specific revision.
     pub fn range(&self, req: &RangeRequest) -> EtcdResult<RangeResponse> {
-        let compacted = self.compacted_revision.load(Ordering::SeqCst);
+        self.range_of(&req.into())
+    }
 
-        if let Some(target_rev) = req.revision {
-            if target_rev < compacted && compacted > 0 {
-                return Err(EtcdError::RevisionCompacted {
-                    requested: target_rev,
-                    compacted,
-                });
-            }
-            // Time-travel read: reconstruct state at target_rev via key_index + history.
-            return self.range_at_revision(req, target_rev);
-        }
-
-        // Fast path: read current state.
-        let key_bytes = req.key.as_bytes().to_vec();
-        let mut kvs = Vec::new();
-
-        if let Some(ref range_end) = req.range_end {
-            let end_bytes = range_end.as_bytes().to_vec();
-            for entry in self.current.iter() {
-                let k = entry.key();
-                if in_range(k, &key_bytes, &end_bytes) {
-                    kvs.push(entry.value().clone());
-                }
-            }
-            kvs.sort_by(|a, b| a.key.cmp(&b.key));
-        } else if let Some(kv) = self.current.get(&key_bytes) {
-            kvs.push(kv.value().clone());
-        }
-
-        let count = kvs.len() as u64;
-
-        if req.count_only {
-            return Ok(RangeResponse {
-                header: self.header(),
-                kvs: vec![],
-                count,
-                more: false,
-            });
-        }
-
-        let more = if let Some(limit) = req.limit {
-            if kvs.len() as u64 > limit {
-                kvs.truncate(limit as usize);
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-
-        if req.keys_only {
-            for kv in &mut kvs {
-                kv.value.clear();
-            }
-        }
-
+    /// etcd's own message, answered as the HTTP routes do.
+    pub(crate) fn range_of(&self, req: &pb::RangeRequest) -> EtcdResult<RangeResponse> {
+        let resp = self.kv_range(req)?;
         Ok(RangeResponse {
             header: self.header(),
-            kvs,
-            count,
-            more,
+            kvs: resp.kvs.into_iter().map(KeyValue::from).collect(),
+            count: resp.count.unsigned_abs(),
+            more: resp.more,
         })
     }
 
-    /// Time-travel read: iterate key_index to reconstruct state at target_rev.
-    fn range_at_revision(&self, req: &RangeRequest, target_rev: u64) -> EtcdResult<RangeResponse> {
-        let key_bytes = req.key.as_bytes().to_vec();
-        let mut kvs = Vec::new();
-
-        if let Some(ref range_end) = req.range_end {
-            let end_bytes = range_end.as_bytes().to_vec();
-            for entry in self.key_index.iter() {
-                let k = entry.key();
-                if in_range(k, &key_bytes, &end_bytes) {
-                    if let Some(kv) = self.get_at_revision(k, target_rev) {
-                        kvs.push(kv);
-                    }
-                }
-            }
-            kvs.sort_by(|a, b| a.key.cmp(&b.key));
-        } else if let Some(kv) = self.get_at_revision(&key_bytes, target_rev) {
-            kvs.push(kv);
-        }
-
-        let count = kvs.len() as u64;
-
-        if req.count_only {
-            return Ok(RangeResponse {
-                header: self.header(),
-                kvs: vec![],
-                count,
-                more: false,
-            });
-        }
-
-        let more = if let Some(limit) = req.limit {
-            if kvs.len() as u64 > limit {
-                kvs.truncate(limit as usize);
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-
-        if req.keys_only {
-            for kv in &mut kvs {
-                kv.value.clear();
-            }
-        }
-
-        Ok(RangeResponse {
-            header: self.header(),
-            kvs,
-            count,
-            more,
-        })
+    /// The same, for a client that sends etcd's own message.
+    pub fn kv_range(&self, req: &pb::RangeRequest) -> EtcdResult<pb::RangeResponse> {
+        let keys = self.keys();
+        kv::range(&keys, keys.revision, req)
     }
 
     /// DELETE a key or range of keys.
     pub fn delete_range(&self, req: &DeleteRangeRequest) -> DeleteRangeResponse {
         self.writer().delete_range(req)
-    }
-
-    fn write_delete_range(&self, req: &DeleteRangeRequest) -> DeleteRangeResponse {
-        let key_bytes = req.key.as_bytes().to_vec();
-        let mut deleted = 0u64;
-        let mut prev_kvs = Vec::new();
-        let rev = self.next_revision();
-
-        if let Some(ref range_end) = req.range_end {
-            let end_bytes = range_end.as_bytes().to_vec();
-            let mut keys_to_delete: Vec<Vec<u8>> = self
-                .current
-                .iter()
-                .filter(|e| in_range(e.key(), &key_bytes, &end_bytes))
-                .map(|e| e.key().clone())
-                .collect();
-
-            keys_to_delete.sort();
-            for key in keys_to_delete {
-                if let Some((_, kv)) = self.current.remove(&key) {
-                    deleted += 1;
-                    self.remove_key_from_lease(&key, kv.lease);
-                    let delete_kv = make_delete_kv(&kv, rev);
-                    self.index_push(&key, rev);
-                    self.remember(rev, EventType::Delete, &delete_kv);
-                    self.dispatch_event(WatchEvent {
-                        event_type: EventType::Delete,
-                        kv: delete_kv,
-                        prev_kv: Some(kv.clone()),
-                    });
-                    if req.prev_kv {
-                        prev_kvs.push(kv);
-                    }
-                }
-            }
-        } else if let Some((_, kv)) = self.current.remove(&key_bytes) {
-            deleted = 1;
-            self.remove_key_from_lease(&key_bytes, kv.lease);
-            let delete_kv = make_delete_kv(&kv, rev);
-            self.index_push(&key_bytes, rev);
-            self.remember(rev, EventType::Delete, &delete_kv);
-            self.dispatch_event(WatchEvent {
-                event_type: EventType::Delete,
-                kv: delete_kv,
-                prev_kv: Some(kv.clone()),
-            });
-            if req.prev_kv {
-                prev_kvs.push(kv);
-            }
-        }
-
-        DeleteRangeResponse {
-            header: self.header(),
-            deleted,
-            prev_kvs,
-        }
-    }
-
-    fn remove_key_from_lease(&self, key: &[u8], lease_id: Option<i64>) {
-        if let Some(id) = lease_id {
-            if let Some(mut lease) = self.leases.get_mut(&id) {
-                lease.keys.retain(|k| k.as_bytes() != key);
-            }
-        }
     }
 
     // ── Transaction ───────────────────────────────────────────────────────
@@ -673,84 +472,6 @@ impl KvStore {
     /// between the comparisons and the last operation.
     pub fn txn(&self, req: &TxnRequest) -> TxnResponse {
         self.writer().txn(req)
-    }
-
-    /// Whether what a transaction compares is so.
-    fn compares(&self, req: &TxnRequest) -> bool {
-        req.compare.iter().all(|compare| self.compare(compare))
-    }
-
-    /// `applyCompare` in etcd's `server/etcdserver/txn/txn.go`: it has to be so
-    /// for every key there is in the range.
-    fn compare(&self, compare: &Compare) -> bool {
-        let range = self.range(&RangeRequest {
-            key: compare.key.clone(),
-            range_end: compare.range_end.clone(),
-            limit: None,
-            revision: None,
-            keys_only: false,
-            count_only: false,
-        });
-        let kvs = range.map(|range| range.kvs).unwrap_or_default();
-        if kvs.is_empty() {
-            // A key that is not there has version and revisions 0, which makes
-            // "create it if it does not exist" possible, and no value at all.
-            return match compare.target {
-                CompareTarget::Value => false,
-                _ => is_so(&compare.result, 0.cmp(&compared_number(compare))),
-            };
-        }
-        kvs.iter().all(|kv| {
-            let number = compared_number(compare);
-            let order = match compare.target {
-                CompareTarget::Version => kv.version.cmp(&number),
-                CompareTarget::Create => kv.create_revision.cmp(&number),
-                CompareTarget::Mod => kv.mod_revision.cmp(&number),
-                CompareTarget::Value => {
-                    let value = compare.value.as_deref().unwrap_or_default();
-                    kv.value.as_slice().cmp(value.as_bytes())
-                }
-            };
-            is_so(&compare.result, order)
-        })
-    }
-
-    /// Adds the operations of the branches that are taken, those of the
-    /// transactions within included, and says which branch that is here
-    /// (`compareToPath` in etcd's `server/etcdserver/txn/txn.go`).
-    fn taken<'a>(&self, req: &'a TxnRequest, ops: &mut Vec<&'a RequestOp>) -> bool {
-        let succeeded = self.compares(req);
-        for op in if succeeded {
-            &req.success
-        } else {
-            &req.failure
-        } {
-            match op {
-                RequestOp::Txn(txn) => {
-                    self.taken(txn, ops);
-                }
-                op => ops.push(op),
-            }
-        }
-        succeeded
-    }
-
-    fn write_ops(&self, ops: &[&RequestOp], succeeded: bool) -> TxnResponse {
-        for op in ops {
-            match op {
-                RequestOp::Put(put) => {
-                    self.write_put(put);
-                }
-                RequestOp::DeleteRange(del) => {
-                    self.write_delete_range(del);
-                }
-                RequestOp::Range(_) | RequestOp::Txn(_) => {}
-            }
-        }
-        TxnResponse {
-            header: self.header(),
-            succeeded,
-        }
     }
 
     /// Validating wrapper around `txn`. Rejects requests whose total
@@ -776,12 +497,23 @@ impl KvStore {
 
     /// Create a watch — stores the config, returns watch_id + any historical events.
     pub fn watch_create(&self, req: &WatchCreateRequest) -> WatchResponse {
+        let end = req.range_end.as_deref().map(str::as_bytes);
+        self.watch_of(req.key.as_bytes(), end, req)
+    }
+
+    /// The same for a key and an end that can be any bytes; the rest is in `req`.
+    pub(crate) fn watch_of(
+        &self,
+        key: &[u8],
+        end: Option<&[u8]>,
+        req: &WatchCreateRequest,
+    ) -> WatchResponse {
         let watch_id = self.watch_counter.fetch_add(1, Ordering::SeqCst) as i64 + 1;
 
         let config = WatchConfig {
             watch_id,
-            key: req.key.as_bytes().to_vec(),
-            range_end: req.range_end.as_ref().map(|s| s.as_bytes().to_vec()),
+            key: key.to_vec(),
+            range_end: end.map(<[u8]>::to_vec),
             // "No start_revision is now" (rpc.proto): the stream that is opened
             // later has what happens until then.
             start_revision: req.start_revision.or(Some(self.current_revision() + 1)),
@@ -821,7 +553,7 @@ impl KvStore {
             granted_at: Utc::now(),
             keys: vec![],
         };
-        self.leases.insert(id, lease);
+        self.add_lease(lease);
         LeaseGrantResponse {
             header: self.header(),
             id,
@@ -829,18 +561,38 @@ impl KvStore {
         }
     }
 
+    /// Its time begins now, also if it was granted before a restart (`Promote`
+    /// in lessor.go).
+    fn add_lease(&self, lease: Lease) {
+        self.lease_clock.insert(lease.id, Instant::now());
+        self.leases.insert(lease.id, lease);
+    }
+
+    /// The seconds until the end of a lease.
+    fn time_left(&self, lease: &Lease) -> i64 {
+        let since = self.lease_clock.get(&lease.id);
+        let elapsed = since.map_or(0, |since| since.elapsed().as_secs());
+        let elapsed = i64::try_from(elapsed).unwrap_or(i64::MAX);
+        lease.ttl.saturating_sub(elapsed).max(0)
+    }
+
     /// `checkPut` in etcd's txn.go: a put to a lease needs the lease.
-    pub(crate) fn lease_is_there(&self, req: &PutRequest) -> EtcdResult<()> {
-        match req.lease {
-            Some(id) if !self.leases.contains_key(&id) => Err(EtcdError::LeaseNotFound(id)),
-            _ => Ok(()),
+    pub(crate) fn lease_is_there(&self, id: i64) -> EtcdResult<()> {
+        match id {
+            0 => Ok(()),
+            id if self.leases.contains_key(&id) => Ok(()),
+            id => Err(EtcdError::LeaseNotFound(id)),
         }
     }
 
     /// The keys that are attached to a lease; none if there is no such lease.
-    pub(crate) fn lease_keys(&self, lease_id: i64) -> Vec<String> {
-        let lease = self.leases.get(&lease_id);
-        lease.map(|lease| lease.keys.clone()).unwrap_or_default()
+    pub(crate) fn lease_keys(&self, lease_id: i64) -> Vec<Vec<u8>> {
+        self.keys().keys_of_lease(lease_id).cloned().collect()
+    }
+
+    /// The ID of every lease, and the TTL it was granted.
+    pub(crate) fn leases_and_ttls(&self) -> Vec<(i64, i64)> {
+        self.leases.iter().map(|e| (*e.key(), e.ttl)).collect()
     }
 
     /// Revoke a lease and delete all associated keys (with watch events).
@@ -849,26 +601,12 @@ impl KvStore {
     }
 
     fn write_lease_revoke(&self, lease_id: i64) -> EtcdResult<()> {
-        let lease = self
-            .leases
-            .remove(&lease_id)
-            .map(|(_, l)| l)
-            .ok_or(EtcdError::LeaseNotFound(lease_id))?;
-
-        for key_str in &lease.keys {
-            let key = key_str.as_bytes().to_vec();
-            if let Some((_, kv)) = self.current.remove(&key) {
-                let rev = self.next_revision();
-                let delete_kv = make_delete_kv(&kv, rev);
-                self.index_push(&key, rev);
-                self.remember(rev, EventType::Delete, &delete_kv);
-                self.dispatch_event(WatchEvent {
-                    event_type: EventType::Delete,
-                    kv: delete_kv,
-                    prev_kv: Some(kv),
-                });
-            }
-        }
+        let lease = self.leases.remove(&lease_id);
+        lease.ok_or(EtcdError::LeaseNotFound(lease_id))?;
+        self.lease_clock.remove(&lease_id);
+        let mut change = Change::begin(self);
+        change.delete_keys_of_lease(lease_id);
+        change.end();
         Ok(())
     }
 
@@ -882,6 +620,7 @@ impl KvStore {
             .get_mut(&req.id)
             .ok_or(EtcdError::LeaseNotFound(req.id))?;
         lease.granted_at = Utc::now();
+        self.lease_clock.insert(req.id, Instant::now());
         let ttl = lease.ttl;
         Ok(LeaseKeepAliveResponse {
             header: self.header(),
@@ -896,12 +635,9 @@ impl KvStore {
             .leases
             .get(&req.id)
             .ok_or(EtcdError::LeaseNotFound(req.id))?;
-        let elapsed = Utc::now()
-            .signed_duration_since(lease.granted_at)
-            .num_seconds();
-        let remaining = lease.ttl.saturating_sub(elapsed).max(0);
+        let remaining = self.time_left(&lease);
         let keys = if req.keys {
-            lease.keys.iter().map(|k| k.as_bytes().to_vec()).collect()
+            self.lease_keys(req.id)
         } else {
             vec![]
         };
@@ -930,22 +666,15 @@ impl KvStore {
     /// Expire leases whose TTL has elapsed; delete their keys and fire watch events.
     /// Called periodically by the background task.
     pub fn expire_leases(&self) {
-        let now = Utc::now();
-        let expired_ids: Vec<i64> = self
-            .leases
-            .iter()
-            .filter(|e| {
-                let elapsed = now
-                    .signed_duration_since(e.value().granted_at)
-                    .num_seconds();
-                elapsed >= e.value().ttl
-            })
-            .map(|e| *e.key())
-            .collect();
-
-        for id in expired_ids {
-            // lease_revoke handles deletion + watch events.
-            let _ = self.lease_revoke(id);
+        let is_over = |lease: &Lease| self.time_left(lease) == 0;
+        let over = self.leases.iter().filter(|lease| is_over(lease));
+        let over: Vec<i64> = over.map(|lease| *lease.key()).collect();
+        for id in over {
+            // Somebody can have renewed it since. Nobody does it now.
+            let writer = self.writer();
+            if self.leases.get(&id).is_some_and(|lease| is_over(&lease)) {
+                let _ = writer.lease_revoke(id);
+            }
         }
     }
 
@@ -953,13 +682,8 @@ impl KvStore {
 
     /// Compact revision history.
     pub fn compact(&self, revision: u64) {
-        self.compacted_revision.store(revision, Ordering::SeqCst);
-        if let Ok(mut history) = self.history.write() {
-            let keys: Vec<u64> = history.range(..revision).map(|(k, _)| *k).collect();
-            for k in keys {
-                history.remove(&k);
-            }
-        }
+        let mut keys = self.keys.write().unwrap_or_else(PoisonError::into_inner);
+        keys.compact(revision);
     }
 
     /// Compact with a typed response.
@@ -1013,32 +737,27 @@ impl KvStore {
 
     pub fn hash(&self) -> HashResponse {
         let mut h: u32 = 5381;
-        let mut pairs: Vec<(Vec<u8>, Vec<u8>)> = self
-            .current
-            .iter()
-            .map(|e| (e.key().clone(), e.value().value.clone()))
-            .collect();
-        pairs.sort_by_key(|(k, _)| k.clone());
-        for (k, v) in &pairs {
-            for &b in k.iter().chain(v.iter()) {
+        let keys = self.keys();
+        for kv in keys.all_live() {
+            for &b in kv.key.iter().chain(&kv.value) {
                 h = h.wrapping_mul(33).wrapping_add(b as u32);
             }
         }
+        let (compact_revision, hash_revision) = (keys.compacted, keys.revision);
+        drop(keys);
         HashResponse {
             header: self.header(),
             hash: h,
-            compact_revision: self.compacted_revision.load(Ordering::SeqCst),
-            hash_revision: self.current_revision(),
+            compact_revision,
+            hash_revision,
         }
     }
 
     pub fn snapshot(&self) -> SnapshotResponse {
-        let data: Vec<(Vec<u8>, Vec<u8>)> = self
-            .current
-            .iter()
-            .map(|e| (e.key().clone(), e.value().value.clone()))
-            .collect();
+        let keys = self.keys();
+        let data: Vec<_> = keys.all_live().map(|kv| (&kv.key, &kv.value)).collect();
         let blob = serde_json::to_vec(&data).unwrap_or_default();
+        drop(keys);
         SnapshotResponse {
             header: self.header(),
             remaining_bytes: 0,
@@ -1050,8 +769,8 @@ impl KvStore {
     pub fn status(&self) -> serde_json::Value {
         serde_json::json!({
             "header": self.header(),
-            "version": "3.6.0-cave",
-            "dbSize": self.current.len(),
+            "version": crate::version::server(),
+            "dbSize": self.keys().all_live().count(),
             "leader": 1,
             "raftIndex": self.current_revision(),
             "raftTerm": 1,
@@ -1060,8 +779,8 @@ impl KvStore {
 
     pub fn version(&self) -> VersionResponse {
         VersionResponse {
-            etcdserver: "3.6.0-cave".to_string(),
-            etcdcluster: "3.6.0".to_string(),
+            etcdserver: crate::version::server(),
+            etcdcluster: crate::version::storage(),
         }
     }
 
@@ -1119,10 +838,10 @@ impl KvStore {
         }
     }
 
-    // ── v3.6: Member promote / joint consensus ────────────────────────────
+    // ── Member promote / joint consensus ────────────────────────────
 
     /// Promote a learner to a voting member.
-    /// Mirrors etcd v3.6 `etcdserver.MemberPromote`.
+    /// Mirrors etcd `etcdserver.MemberPromote`.
     pub fn member_promote(&self, req: &MemberPromoteRequest) -> EtcdResult<MemberPromoteResponse> {
         let mut members = self.members.write().unwrap();
         let m = members
@@ -1141,7 +860,7 @@ impl KvStore {
 
     /// Begin a joint-consensus configuration change (Cold ∪ Cnew).
     /// During the joint phase, quorum requires a majority in *both* configs.
-    /// Mirrors etcd v3.6 `raft/confchange.EnterJoint`.
+    /// Mirrors etcd `raft/confchange.EnterJoint`.
     pub fn enter_joint(&self, req: &EnterJointRequest) -> EtcdResult<EnterJointResponse> {
         let mut joint = self.joint.write().unwrap();
         if joint.is_some() {
@@ -1210,7 +929,7 @@ impl KvStore {
 
     /// Commit the pending joint consensus: drop the outgoing set and any
     /// removed members, leaving only Cnew.
-    /// Mirrors etcd v3.6 `raft/confchange.LeaveJoint`.
+    /// Mirrors etcd `raft/confchange.LeaveJoint`.
     pub fn leave_joint(&self) -> EtcdResult<LeaveJointResponse> {
         let mut joint = self.joint.write().unwrap();
         let cfg = joint.take().ok_or(EtcdError::NoJointConfig)?;
@@ -1274,7 +993,7 @@ impl KvStore {
             .count()
     }
 
-    // ── v3.6: Watch multiplexer ───────────────────────────────────────────
+    // ── Watch multiplexer ───────────────────────────────────────────
 
     /// Subscribe to a previously-created watch.  Returns an mpsc receiver
     /// that yields only events matching the watch's filter.  The watch must
@@ -1319,9 +1038,9 @@ impl KvStore {
         self.watch_inboxes.len()
     }
 
-    // ── v3.6: Lease enhancements ──────────────────────────────────────────
+    // ── Lease enhancements ──────────────────────────────────────────
 
-    /// `lease_grant` with full v3.6 semantics:
+    /// `lease_grant` with full semantics:
     ///   * negative TTL is rejected (`InvalidLeaseTtl`)
     ///   * TTL > `MAX_LEASE_TTL_SECS` is silently capped (matches the
     ///     server-side cap `etcdserver.maxLeaseTTL`)
@@ -1346,7 +1065,7 @@ impl KvStore {
             granted_at: Utc::now(),
             keys: vec![],
         };
-        self.leases.insert(id, lease);
+        self.add_lease(lease);
         Ok(LeaseGrantResponse {
             header: self.header(),
             id,
@@ -1356,15 +1075,15 @@ impl KvStore {
 
     /// Number of keys currently attached to a lease.
     pub fn lease_attached_keys(&self, id: i64) -> EtcdResult<usize> {
-        self.leases
-            .get(&id)
-            .map(|l| l.keys.len())
-            .ok_or(EtcdError::LeaseNotFound(id))
+        if !self.leases.contains_key(&id) {
+            return Err(EtcdError::LeaseNotFound(id));
+        }
+        Ok(self.lease_keys(id).len())
     }
 
-    // ── v3.6: MVCC compaction enhancements ────────────────────────────────
+    // ── MVCC compaction enhancements ────────────────────────────────
 
-    /// Compaction with full v3.6 semantics:
+    /// Compaction with full semantics:
     ///   * `revision == 0` is a no-op (matches `etcdserver.Compact`).
     ///   * `revision > current_revision` is rejected.
     ///   * Compaction is monotonic: regression is silently ignored.
@@ -1375,71 +1094,55 @@ impl KvStore {
         if revision == 0 {
             return Ok(());
         }
-        let current = self.current_revision();
+        let mut keys = self.keys.write().unwrap_or_else(PoisonError::into_inner);
+        let current = keys.revision;
         if revision > current {
             return Err(EtcdError::CompactionFutureRevision {
                 requested: revision,
                 current,
             });
         }
-        let prev = self.compacted_revision.load(Ordering::SeqCst);
-        if revision <= prev {
-            // Already compacted to a higher rev — keep the higher mark.
-            return Ok(());
-        }
-        self.compacted_revision.store(revision, Ordering::SeqCst);
-
-        // Drop history entries strictly below `revision`.
-        if let Ok(mut history) = self.history.write() {
-            let drop: Vec<u64> = history.range(..revision).map(|(k, _)| *k).collect();
-            for k in drop {
-                history.remove(&k);
-            }
-        }
-
-        // Prune key_index entries strictly below `revision`, but keep the
-        // latest sub-revision so a read at `revision` still sees the key.
-        for mut entry in self.key_index.iter_mut() {
-            let revs = entry.value_mut();
-            if revs.is_empty() {
-                continue;
-            }
-            // Find largest rev <= compacted: keep that one + everything > it.
-            let split = revs.partition_point(|&r| r <= revision);
-            if split <= 1 {
-                continue;
-            }
-            // Keep revs[split-1..] (last <= revision + everything after).
-            let tail = revs.split_off(split - 1);
-            *revs = tail;
+        // Already compacted to a higher rev — keep the higher mark.
+        if revision > keys.compacted {
+            keys.compact(revision);
         }
         Ok(())
     }
 
     /// Current compacted revision (last revision passed to `compact*`).
     pub fn compaction_revision(&self) -> u64 {
-        self.compacted_revision.load(Ordering::SeqCst)
+        self.keys().compacted
     }
 
-    // ── v3.6: Snapshot RPC (stream + restore + checksum) ──────────────────
+    // ── Snapshot RPC (stream + restore + checksum) ──────────────────
 
     /// Build a deterministic snapshot blob plus its sha256.  The blob format
     /// is JSON: `{ revision, compact_revision, kvs, leases, members }`.
     fn snapshot_blob(&self) -> (Vec<u8>, String, SnapshotMeta) {
-        // Collect KVs sorted for determinism.
-        let mut kvs: Vec<KeyValue> = self.current.iter().map(|e| e.value().clone()).collect();
-        kvs.sort_by(|a, b| a.key.cmp(&b.key));
+        // They are sorted by key, and all of one revision.
+        let (kvs, revision, compact_revision) = {
+            let keys = self.keys();
+            let kvs = keys.all_live().map(|kv| KeyValue::clone(kv));
+            (kvs.collect::<Vec<_>>(), keys.revision, keys.compacted)
+        };
 
         let leases: Vec<Lease> = {
             let mut v: Vec<Lease> = self.leases.iter().map(|e| e.value().clone()).collect();
+            for lease in &mut v {
+                let keys = self.lease_keys(lease.id);
+                let keys = keys
+                    .iter()
+                    .map(|key| String::from_utf8_lossy(key).into_owned());
+                lease.keys = keys.collect();
+            }
             v.sort_by_key(|l| l.id);
             v
         };
         let members = self.members.read().unwrap().clone();
 
         let payload = serde_json::json!({
-            "revision": self.current_revision(),
-            "compact_revision": self.compaction_revision(),
+            "revision": revision,
+            "compact_revision": compact_revision,
             "kvs": kvs,
             "leases": leases,
             "members": members,
@@ -1447,8 +1150,8 @@ impl KvStore {
         let blob = serde_json::to_vec(&payload).unwrap_or_default();
         let checksum = sha256_hex(&blob);
         let meta = SnapshotMeta {
-            revision: self.current_revision(),
-            compact_revision: self.compaction_revision(),
+            revision: revision,
+            compact_revision: compact_revision,
             size_bytes: blob.len() as u64,
             checksum: checksum.clone(),
             member_count: members.len(),
@@ -1551,24 +1254,25 @@ impl KvStore {
 
         // Reset state.  Being the writer keeps the others out for the swap.
         let _writer = self.writer();
-        self.current.clear();
-        self.key_index.clear();
-        self.history.write().unwrap().clear();
         self.leases.clear();
+        self.lease_clock.clear();
+        let mut keys = Mvcc::starting_at(revision);
         for kv in kvs {
-            self.key_index
-                .entry(kv.key.clone())
-                .or_default()
-                .push(kv.mod_revision);
-            self.current.insert(kv.key.clone(), kv);
+            keys.restore(kv);
         }
+        // What was before that revision is not in a snapshot: whoever asks for it
+        // hears that it is gone, as after a compaction. 1 is the first there is.
+        keys.compacted = if revision > 1 {
+            revision
+        } else {
+            compact_revision
+        };
+        *self.keys.write().unwrap_or_else(PoisonError::into_inner) = keys;
         for l in leases {
-            self.leases.insert(l.id, l);
+            self.add_lease(l);
         }
         *self.members.write().unwrap() = members;
-        self.revision.store(revision, Ordering::SeqCst);
-        self.compacted_revision
-            .store(compact_revision, Ordering::SeqCst);
+        self.last_revision.send_replace(revision);
         Ok(())
     }
 
@@ -1622,7 +1326,7 @@ impl KvStore {
     }
 
     /// Compute the highest log index replicated to a strict majority of
-    /// voters.  Mirrors etcd v3.6 `raft.r.maybeCommit` (uses sorted
+    /// voters.  Mirrors etcd `raft.r.maybeCommit` (uses sorted
     /// match_index and picks the (n-quorum+1)th element).
     pub fn commit_via_match_index(&self) -> Option<u64> {
         let voters: Vec<u64> = self
@@ -1653,7 +1357,7 @@ impl KvStore {
     /// A node grants pre-vote iff:
     ///   * the candidate's term ≥ current term, AND
     ///   * we have not heard from a leader within `leader_lease_ttl_ms`.
-    /// Mirrors etcd v3.6 `raft.r.handlePreVoteRequest`.
+    /// Mirrors etcd `raft.r.handlePreVoteRequest`.
     pub fn pre_vote(&self, candidate_term: u64) -> PreVoteResult {
         let cur = self.current_term();
         if candidate_term < cur {
@@ -1711,9 +1415,13 @@ impl KvStore {
     }
 
     pub fn local_member_id(&self) -> u64 {
-        // Cave's single-binary mode pins local id = 1 (matches default
-        // member created in `KvStore::new`).
-        1
+        self.local_member.load(Ordering::SeqCst)
+    }
+
+    /// Who the members of the cluster are, and which of them this one is.
+    pub fn set_members(&self, members: Vec<Member>, local: u64) {
+        *self.members.write().unwrap() = members;
+        self.local_member.store(local, Ordering::SeqCst);
     }
 
     // ── deeper-002: leader lease ──────────────────────────────────────
@@ -1912,9 +1620,7 @@ impl KvStore {
     /// by tests to verify `snapshot_sender_next_chunk` returns chunks
     /// that, when re-assembled, contain every live key.
     pub fn snapshot_sender_iter_keys(&self) -> Vec<Vec<u8>> {
-        let mut keys: Vec<Vec<u8>> = self.current.iter().map(|e| e.key().clone()).collect();
-        keys.sort();
-        keys
+        self.keys().all_live().map(|kv| kv.key.clone()).collect()
     }
 
     // ── deeper-002: auto-leave joint consensus ────────────────────────
@@ -1938,26 +1644,15 @@ impl KvStore {
 
     // ── deeper-002: defragment (etcdctl defrag --status) ──────────────
 
-    /// Synthetic defragmentation: in-process there are no btree pages to
-    /// rewrite, but we record the size delta as a status entry so admin
-    /// tooling can query historical reclaim.
+    /// There are no pages to rewrite here: what a compaction leaves is all that
+    /// is kept. The sizes are recorded, so that they can be asked for.
     pub fn defragment_with_status(&self) -> DefragmentStatus {
-        let bytes_before = self.estimated_db_bytes();
-        // Rebuild key_index without obsolete entries (anything whose
-        // tombstone is older than `compaction_revision`).  Cheap in-mem
-        // proxy for etcd's bbolt page rewrite.
-        let compacted = self.compaction_revision();
-        for mut entry in self.key_index.iter_mut() {
-            entry.value_mut().retain(|&r| r >= compacted);
-        }
-        let bytes_after = self.estimated_db_bytes();
-        let bytes_freed = bytes_before.saturating_sub(bytes_after);
-        let fragmented_pages = (bytes_freed + 4095) / 4096; // 4 KiB pages
+        let bytes = self.estimated_db_bytes();
         let status = DefragmentStatus {
-            bytes_before,
-            bytes_after,
-            bytes_freed,
-            fragmented_pages,
+            bytes_before: bytes,
+            bytes_after: bytes,
+            bytes_freed: 0,
+            fragmented_pages: 0,
         };
         self.defrag_history.write().unwrap().push(status.clone());
         status
@@ -1968,17 +1663,9 @@ impl KvStore {
         self.defrag_history.read().unwrap().last().cloned()
     }
 
-    /// Compute an estimated database byte size.  Used by both
-    /// `defragment_with_status` and the `DefragmentResponse` companion.
+    /// About how many bytes the keys and their history take.
     pub fn estimated_db_bytes(&self) -> u64 {
-        let mut bytes = 0u64;
-        for entry in self.current.iter() {
-            bytes += entry.key().len() as u64 + entry.value().value.len() as u64;
-        }
-        for entry in self.key_index.iter() {
-            bytes += (entry.value().len() * 8) as u64;
-        }
-        bytes
+        self.keys().size()
     }
 
     // ── deeper-002: compaction watermark ──────────────────────────────
@@ -2022,7 +1709,7 @@ impl KvStore {
     }
 
     /// Check whether the named learner has caught up enough to be
-    /// promoted.  Returns the readiness snapshot.  Mirrors etcd v3.6
+    /// promoted.  Returns the readiness snapshot.  Mirrors etcd
     /// `etcdserver.checkMemberPromote`.
     pub fn check_learner_promotion(&self, member_id: u64) -> EtcdResult<LearnerReadiness> {
         let members = self.members.read().unwrap();
@@ -2074,10 +1761,14 @@ impl KvStore {
 /// SHA-256 → lowercase hex string.  Inlined to keep the dependency surface
 /// small (no `sha2` crate); etcd's `etcdutl snapshot status` formats the
 /// digest the same way (`fmt.Sprintf("%x", h.Sum(nil))`).
-fn sha256_hex(data: &[u8]) -> String {
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(data);
-    let out = h.finalize();
+    h.finalize()
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let out = sha256(data);
     let mut s = String::with_capacity(out.len() * 2);
     for b in &out {
         s.push_str(&format!("{:02x}", b));
@@ -2111,11 +1802,12 @@ impl Sha256 {
     fn update(&mut self, data: &[u8]) {
         self.total_len = self.total_len.wrapping_add(data.len() as u64);
         self.buffer.extend_from_slice(data);
-        while self.buffer.len() >= 64 {
-            let block: [u8; 64] = self.buffer[..64].try_into().unwrap();
-            Self::compress(&mut self.state, &block);
-            self.buffer.drain(..64);
+        let buffer = std::mem::take(&mut self.buffer);
+        let mut blocks = buffer.chunks_exact(64);
+        for block in &mut blocks {
+            Self::compress(&mut self.state, block.try_into().unwrap());
         }
+        self.buffer.extend_from_slice(blocks.remainder());
     }
 
     fn finalize(mut self) -> [u8; 32] {
@@ -2209,7 +1901,7 @@ pub fn start_background_tasks(store: Arc<KvStore>) {
 /// [`KvStore::shutdown_background_tasks`] so a test can deterministically
 /// stop the loop after it has fired the desired number of times.
 ///
-/// Mirrors etcd v3.6 `lease.lessor.runLoop` which ticks every
+/// Mirrors etcd `lease.lessor.runLoop` which ticks every
 /// `expiredLeasePollerInterval` (1s).
 pub fn spawn_lease_expirer(
     store: Arc<KvStore>,
@@ -2227,18 +1919,6 @@ pub fn spawn_lease_expirer(
             ticks += 1;
         }
     })
-}
-
-/// Build the etcd-format delete KV from an existing KV and new revision.
-fn make_delete_kv(kv: &KeyValue, rev: u64) -> KeyValue {
-    KeyValue {
-        key: kv.key.clone(),
-        value: vec![],
-        create_revision: kv.create_revision,
-        mod_revision: rev,
-        version: 0,
-        lease: None,
-    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -2850,7 +2530,7 @@ mod tests {
         put(&store, "mykey", "v2");
         let rev2 = store.current_revision();
 
-        let revs = store.key_index.get(b"mykey".as_ref()).unwrap();
+        let revs = store.revisions_of(b"mykey");
         assert!(revs.contains(&rev1));
         assert!(revs.contains(&rev2));
         assert!(revs.len() >= 2);
@@ -4410,10 +4090,10 @@ mod tests {
     }
 
     // ═══════════════════════════════════════════════════════════════════════
-    // v3.6 batch — feat/cave-etcd-raft-lease-001
+    // batch — feat/cave-etcd-raft-lease-001
     //
     // Each test embeds:
-    //   * a `// cite:` line — upstream etcd v3.6 source location.
+    //   * a `// cite:` line — upstream etcd source location.
     //   * a `tenant_id` constant — namespaces test data so concurrent test
     //     runs inside the same process never collide on a key path. Mirrors
     //     the `tenants/<id>` prefix convention used by cave-apiserver.
@@ -4438,7 +4118,7 @@ mod tests {
 
     #[test]
     fn test_member_promote_learner_to_voter() {
-        // cite: etcd v3.6 server/etcdserver/server.go promoteMember
+        // cite: etcd server/etcdserver/server.go promoteMember
         let tenant_id = "raft-001";
         let store = KvStore::new();
         // Touch a tenant-scoped key so the snapshot/parity audits see a write.
@@ -4451,7 +4131,7 @@ mod tests {
 
     #[test]
     fn test_member_promote_rejects_voter() {
-        // cite: etcd v3.6 server/etcdserver/server.go ErrMemberNotLearner
+        // cite: etcd server/etcdserver/server.go ErrMemberNotLearner
         let tenant_id = "raft-002";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "ping"), "1");
@@ -4462,7 +4142,7 @@ mod tests {
 
     #[test]
     fn test_member_promote_unknown_id() {
-        // cite: etcd v3.6 server/etcdserver/server.go ErrIDNotFound
+        // cite: etcd server/etcdserver/server.go ErrIDNotFound
         let tenant_id = "raft-003";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "ping"), "1");
@@ -4472,7 +4152,7 @@ mod tests {
 
     #[test]
     fn test_enter_joint_config_with_adds() {
-        // cite: etcd v3.6 raft/confchange/confchange.go EnterJoint
+        // cite: etcd raft/confchange/confchange.go EnterJoint
         let tenant_id = "raft-004";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "ping"), "1");
@@ -4494,7 +4174,7 @@ mod tests {
 
     #[test]
     fn test_enter_joint_config_with_removes() {
-        // cite: etcd v3.6 raft/confchange/confchange.go EnterJoint(removes)
+        // cite: etcd raft/confchange/confchange.go EnterJoint(removes)
         let tenant_id = "raft-005";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "ping"), "1");
@@ -4511,7 +4191,7 @@ mod tests {
 
     #[test]
     fn test_enter_joint_rejects_when_already_in_joint() {
-        // cite: etcd v3.6 raft/confchange/confchange.go ErrInJoint
+        // cite: etcd raft/confchange/confchange.go ErrInJoint
         let tenant_id = "raft-006";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "ping"), "1");
@@ -4533,7 +4213,7 @@ mod tests {
 
     #[test]
     fn test_leave_joint_commits_new_config() {
-        // cite: etcd v3.6 raft/confchange/confchange.go LeaveJoint
+        // cite: etcd raft/confchange/confchange.go LeaveJoint
         let tenant_id = "raft-007";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "ping"), "1");
@@ -4555,7 +4235,7 @@ mod tests {
 
     #[test]
     fn test_leave_joint_without_active_config() {
-        // cite: etcd v3.6 raft/confchange/confchange.go ErrNoJoint
+        // cite: etcd raft/confchange/confchange.go ErrNoJoint
         let tenant_id = "raft-008";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "ping"), "1");
@@ -4565,7 +4245,7 @@ mod tests {
 
     #[test]
     fn test_joint_quorum_uses_both_configs() {
-        // cite: etcd v3.6 raft/quorum/joint.go JointConfig.CommittedIndex
+        // cite: etcd raft/quorum/joint.go JointConfig.CommittedIndex
         let tenant_id = "raft-009";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "ping"), "1");
@@ -4590,7 +4270,7 @@ mod tests {
 
     #[test]
     fn test_quorum_size_for_odd_and_even() {
-        // cite: etcd v3.6 raft/quorum/majority.go (n/2+1 strict majority)
+        // cite: etcd raft/quorum/majority.go (n/2+1 strict majority)
         let _tenant_id = "raft-010";
         assert_eq!(KvStore::quorum_size_for(0), 1);
         assert_eq!(KvStore::quorum_size_for(1), 1);
@@ -4603,7 +4283,7 @@ mod tests {
 
     #[test]
     fn test_voting_member_count_excludes_learners() {
-        // cite: etcd v3.6 server/etcdserver/api/membership/cluster.go VotingMembers
+        // cite: etcd server/etcdserver/api/membership/cluster.go VotingMembers
         let tenant_id = "raft-011";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "ping"), "1");
@@ -4616,7 +4296,7 @@ mod tests {
 
     #[test]
     fn test_enter_joint_rejects_empty_incoming() {
-        // cite: etcd v3.6 raft/confchange/confchange.go ErrInvalidConfig
+        // cite: etcd raft/confchange/confchange.go ErrInvalidConfig
         let tenant_id = "raft-012";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "ping"), "1");
@@ -4633,7 +4313,7 @@ mod tests {
 
     #[test]
     fn test_lease_grant_v2_rejects_negative_ttl() {
-        // cite: etcd v3.6 server/lease/lessor.go ErrInvalidTTL
+        // cite: etcd server/lease/lessor.go ErrInvalidTTL
         let tenant_id = "lease-001";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "ping"), "1");
@@ -4643,7 +4323,7 @@ mod tests {
 
     #[test]
     fn test_lease_grant_v2_caps_oversized_ttl() {
-        // cite: etcd v3.6 server/etcdserver/server.go MaxLeaseTTL
+        // cite: etcd server/etcdserver/server.go MaxLeaseTTL
         let tenant_id = "lease-002";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "ping"), "1");
@@ -4658,7 +4338,7 @@ mod tests {
 
     #[test]
     fn test_lease_grant_v2_with_explicit_id() {
-        // cite: etcd v3.6 server/etcdserver/api/v3rpc/lease.go LeaseGrant(ID=...)
+        // cite: etcd server/etcdserver/api/v3rpc/lease.go LeaseGrant(ID=...)
         let tenant_id = "lease-003";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "ping"), "1");
@@ -4673,7 +4353,7 @@ mod tests {
 
     #[test]
     fn test_lease_grant_v2_rejects_duplicate_id() {
-        // cite: etcd v3.6 server/lease/lessor.go ErrLeaseExists
+        // cite: etcd server/lease/lessor.go ErrLeaseExists
         let tenant_id = "lease-004";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "ping"), "1");
@@ -4692,7 +4372,7 @@ mod tests {
 
     #[test]
     fn test_lease_grant_v2_zero_id_allocates_fresh() {
-        // cite: etcd v3.6 server/lease/lessor.go (ID==0 → server picks)
+        // cite: etcd server/lease/lessor.go (ID==0 → server picks)
         let tenant_id = "lease-005";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "ping"), "1");
@@ -4713,7 +4393,7 @@ mod tests {
 
     #[test]
     fn test_lease_attached_keys_count() {
-        // cite: etcd v3.6 server/lease/lessor.go Lease.Keys()
+        // cite: etcd server/lease/lessor.go Lease.Keys()
         let tenant_id = "lease-006";
         let store = KvStore::new();
         let lease = store
@@ -4732,7 +4412,7 @@ mod tests {
 
     #[test]
     fn test_lease_attached_keys_unknown() {
-        // cite: etcd v3.6 server/lease/lessor.go ErrLeaseNotFound
+        // cite: etcd server/lease/lessor.go ErrLeaseNotFound
         let _tenant_id = "lease-007";
         let store = KvStore::new();
         let err = store.lease_attached_keys(99_999);
@@ -4741,7 +4421,7 @@ mod tests {
 
     #[test]
     fn test_lease_keepalive_updates_granted_at() {
-        // cite: etcd v3.6 server/lease/lessor.go Lease.Renew
+        // cite: etcd server/lease/lessor.go Lease.Renew
         let tenant_id = "lease-008";
         let store = KvStore::new();
         let lease = store
@@ -4763,9 +4443,48 @@ mod tests {
         assert!(after > before, "keepalive must advance granted_at");
     }
 
+    /// A computer without a clock of its own gets the time after the start.
+    #[test]
+    fn a_clock_that_is_set_does_not_end_a_lease() {
+        let store = KvStore::new();
+        let lease = store.lease_grant(&LeaseGrantRequest {
+            ttl: 60,
+            id: Some(7),
+        });
+        // The clock was years behind when it was granted.
+        let years = chrono::Duration::days(1000);
+        store.leases.get_mut(&lease.id).unwrap().granted_at -= years;
+        store.expire_leases();
+        let ask = LeaseTTLRequest { id: 7, keys: false };
+        assert!(store.lease_timetolive(&ask).unwrap().ttl > 50);
+    }
+
+    /// The time of a lease is over, and before it is ended a client renews it:
+    /// what the client was told counts.
+    #[test]
+    fn a_lease_that_is_renewed_at_the_last_moment_stays() {
+        let store = KvStore::new();
+        let lease = store.lease_grant(&LeaseGrantRequest {
+            ttl: 1,
+            id: Some(7),
+        });
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::thread::scope(|scope| {
+            let writer = store.writer();
+            let end = scope.spawn(|| store.expire_leases());
+            // It has seen that the time is over, and waits for the writer.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let renew = LeaseKeepAliveRequest { id: lease.id };
+            assert_eq!(writer.store().lease_keepalive(&renew).unwrap().ttl, 1);
+            drop(writer);
+            end.join().unwrap();
+        });
+        assert!(store.leases.contains_key(&lease.id));
+    }
+
     #[test]
     fn test_lease_revoke_emits_event_per_attached_key() {
-        // cite: etcd v3.6 server/lease/lessor.go expireExists → mvcc Delete
+        // cite: etcd server/lease/lessor.go expireExists → mvcc Delete
         let tenant_id = "lease-009";
         let store = KvStore::new();
         let mut rx = store.subscribe();
@@ -4796,7 +4515,7 @@ mod tests {
 
     #[test]
     fn test_lease_grant_zero_ttl_immediately_expires() {
-        // cite: etcd v3.6 server/lease/lessor.go expireExists (TTL elapsed)
+        // cite: etcd server/lease/lessor.go expireExists (TTL elapsed)
         let tenant_id = "lease-010";
         let store = KvStore::new();
         let lease = store
@@ -4816,7 +4535,7 @@ mod tests {
 
     #[test]
     fn test_watch_subscribe_returns_id_specific_stream() {
-        // cite: etcd v3.6 server/etcdserver/api/v3rpc/watch.go serverWatchStream
+        // cite: etcd server/etcdserver/api/v3rpc/watch.go serverWatchStream
         let tenant_id = "watch-001";
         let store = KvStore::new();
         let create = store.watch_create(&WatchCreateRequest {
@@ -4840,7 +4559,7 @@ mod tests {
 
     #[test]
     fn test_watch_subscribe_unknown_id_errors() {
-        // cite: etcd v3.6 server/etcdserver/api/v3rpc/watch.go invalid watch id
+        // cite: etcd server/etcdserver/api/v3rpc/watch.go invalid watch id
         let _tenant_id = "watch-002";
         let store = KvStore::new();
         let err = store.watch_subscribe(99_999);
@@ -4849,7 +4568,7 @@ mod tests {
 
     #[test]
     fn test_watch_multiplex_per_id_filtering() {
-        // cite: etcd v3.6 server/storage/mvcc/watcher_group.go (per-watch dispatch)
+        // cite: etcd server/storage/mvcc/watcher_group.go (per-watch dispatch)
         let tenant_a = "watch-003-a";
         let tenant_b = "watch-003-b";
         let store = KvStore::new();
@@ -4900,7 +4619,7 @@ mod tests {
 
     #[test]
     fn test_watch_multiplex_two_subscribers_independent_filters() {
-        // cite: etcd v3.6 server/storage/mvcc/watcher_group.go syncWatchers
+        // cite: etcd server/storage/mvcc/watcher_group.go syncWatchers
         let tenant_id = "watch-004";
         let store = KvStore::new();
         let exact = store.watch_create(&WatchCreateRequest {
@@ -4953,7 +4672,7 @@ mod tests {
 
     #[test]
     fn test_watch_cancel_drops_subscription() {
-        // cite: etcd v3.6 server/etcdserver/api/v3rpc/watch.go WatchCancel
+        // cite: etcd server/etcdserver/api/v3rpc/watch.go WatchCancel
         let tenant_id = "watch-005";
         let store = KvStore::new();
         let w = store.watch_create(&WatchCreateRequest {
@@ -4983,7 +4702,7 @@ mod tests {
 
     #[test]
     fn test_watch_cancel_unknown_errors() {
-        // cite: etcd v3.6 server/etcdserver/api/v3rpc/watch.go invalid id
+        // cite: etcd server/etcdserver/api/v3rpc/watch.go invalid id
         let _tenant_id = "watch-006";
         let store = KvStore::new();
         let err = store.watch_cancel(424_242);
@@ -4992,7 +4711,7 @@ mod tests {
 
     #[test]
     fn test_watch_progress_notify() {
-        // cite: etcd v3.6 server/etcdserver/api/v3rpc/watch.go progressIfPossible
+        // cite: etcd server/etcdserver/api/v3rpc/watch.go progressIfPossible
         let tenant_id = "watch-007";
         let store = KvStore::new();
         let w = store.watch_create(&WatchCreateRequest {
@@ -5011,7 +4730,7 @@ mod tests {
 
     #[test]
     fn test_watch_progress_notify_unknown() {
-        // cite: etcd v3.6 server/etcdserver/api/v3rpc/watch.go invalid id
+        // cite: etcd server/etcdserver/api/v3rpc/watch.go invalid id
         let _tenant_id = "watch-008";
         let store = KvStore::new();
         let err = store.watch_progress(7_777);
@@ -5020,7 +4739,7 @@ mod tests {
 
     #[test]
     fn test_watch_subscribe_after_create_receives_subsequent_events() {
-        // cite: etcd v3.6 server/storage/mvcc/watcher.go newWatcherGroup
+        // cite: etcd server/storage/mvcc/watcher.go newWatcherGroup
         let tenant_id = "watch-009";
         let store = KvStore::new();
         let w = store.watch_create(&WatchCreateRequest {
@@ -5052,7 +4771,7 @@ mod tests {
 
     #[test]
     fn test_watch_inbox_pruned_when_receiver_dropped() {
-        // cite: etcd v3.6 server/storage/mvcc/watcher_group.go (closed channel cleanup)
+        // cite: etcd server/storage/mvcc/watcher_group.go (closed channel cleanup)
         let tenant_id = "watch-010";
         let store = KvStore::new();
         let w = store.watch_create(&WatchCreateRequest {
@@ -5078,7 +4797,7 @@ mod tests {
 
     #[test]
     fn test_watch_active_count_tracks_inboxes() {
-        // cite: etcd v3.6 server/storage/mvcc/watcher_group.go len(watchers)
+        // cite: etcd server/storage/mvcc/watcher_group.go len(watchers)
         let tenant_id = "watch-011";
         let store = KvStore::new();
         let mut held = Vec::new();
@@ -5097,7 +4816,7 @@ mod tests {
 
     #[test]
     fn test_watch_multiplex_prev_kv_flag_respected() {
-        // cite: etcd v3.6 server/etcdserver/api/v3rpc/watch.go prevKV stripping
+        // cite: etcd server/etcdserver/api/v3rpc/watch.go prevKV stripping
         let tenant_id = "watch-012";
         let store = KvStore::new();
         // Seed.
@@ -5143,7 +4862,7 @@ mod tests {
 
     #[test]
     fn test_compact_v2_rejects_future_revision() {
-        // cite: etcd v3.6 server/storage/mvcc/kvstore.go ErrFutureRev
+        // cite: etcd server/storage/mvcc/kvstore.go ErrFutureRev
         let tenant_id = "compact-001";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "k"), "v");
@@ -5156,7 +4875,7 @@ mod tests {
 
     #[test]
     fn test_compact_v2_zero_is_noop() {
-        // cite: etcd v3.6 server/etcdserver/server.go applyCompaction(0)
+        // cite: etcd server/etcdserver/server.go applyCompaction(0)
         let tenant_id = "compact-002";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "k"), "v");
@@ -5168,7 +4887,7 @@ mod tests {
 
     #[test]
     fn test_compact_v2_is_monotonic() {
-        // cite: etcd v3.6 server/storage/mvcc/kvstore.go ErrCompacted (idempotent)
+        // cite: etcd server/storage/mvcc/kvstore.go ErrCompacted (idempotent)
         let tenant_id = "compact-003";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "k"), "v1");
@@ -5182,7 +4901,7 @@ mod tests {
 
     #[test]
     fn test_compact_v2_prunes_key_index_entries() {
-        // cite: etcd v3.6 server/storage/mvcc/index.go keyIndex.compact
+        // cite: etcd server/storage/mvcc/index.go keyIndex.compact
         let tenant_id = "compact-004";
         let store = KvStore::new();
         let key = tk(tenant_id, "k");
@@ -5193,17 +4912,9 @@ mod tests {
         for v in 6..10 {
             pk_put(&store, &key, &format!("v{}", v));
         }
-        let revs_before = store
-            .key_index
-            .get(key.as_bytes())
-            .map(|r| r.len())
-            .unwrap();
+        let revs_before = store.revisions_of(key.as_bytes()).len();
         store.compact_v2(mid).unwrap();
-        let revs_after = store
-            .key_index
-            .get(key.as_bytes())
-            .map(|r| r.len())
-            .unwrap();
+        let revs_after = store.revisions_of(key.as_bytes()).len();
         // Entries strictly below `mid` are dropped (we keep the latest <= mid).
         assert!(revs_after < revs_before);
         assert!(revs_after >= 1, "must keep latest <= compacted rev");
@@ -5211,7 +4922,7 @@ mod tests {
 
     #[test]
     fn test_compact_v2_keeps_latest_below_revision() {
-        // cite: etcd v3.6 server/storage/mvcc/index.go keyIndex.compact (preserve latest)
+        // cite: etcd server/storage/mvcc/index.go keyIndex.compact (preserve latest)
         let tenant_id = "compact-005";
         let store = KvStore::new();
         let key = tk(tenant_id, "k");
@@ -5238,7 +4949,7 @@ mod tests {
 
     #[test]
     fn test_compaction_revision_getter() {
-        // cite: etcd v3.6 server/storage/mvcc/kvstore.go CompactRev()
+        // cite: etcd server/storage/mvcc/kvstore.go CompactRev()
         let tenant_id = "compact-006";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "k"), "v");
@@ -5250,7 +4961,7 @@ mod tests {
 
     #[test]
     fn test_compact_v2_does_not_remove_history_at_revision() {
-        // cite: etcd v3.6 server/storage/mvcc/kvstore.go ErrCompacted boundary
+        // cite: etcd server/storage/mvcc/kvstore.go ErrCompacted boundary
         let tenant_id = "compact-007";
         let store = KvStore::new();
         let key = tk(tenant_id, "k");
@@ -5274,7 +4985,7 @@ mod tests {
 
     #[test]
     fn test_compact_v2_at_current_revision_succeeds() {
-        // cite: etcd v3.6 server/etcdserver/server.go applyCompaction(currentRev)
+        // cite: etcd server/etcdserver/server.go applyCompaction(currentRev)
         let tenant_id = "compact-008";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "k"), "v");
@@ -5285,7 +4996,7 @@ mod tests {
 
     #[test]
     fn test_range_at_compacted_rev_minus_one_errors() {
-        // cite: etcd v3.6 server/storage/mvcc/kvstore.go ErrCompacted
+        // cite: etcd server/storage/mvcc/kvstore.go ErrCompacted
         let tenant_id = "compact-009";
         let store = KvStore::new();
         let key = tk(tenant_id, "k");
@@ -5307,7 +5018,7 @@ mod tests {
 
     #[test]
     fn test_compact_v2_reflected_in_hash_response() {
-        // cite: etcd v3.6 server/etcdserver/api/v3rpc/maintenance.go HashKV.compact_revision
+        // cite: etcd server/etcdserver/api/v3rpc/maintenance.go HashKV.compact_revision
         let tenant_id = "compact-010";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "k"), "v");
@@ -5321,7 +5032,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_stream_chunks() {
-        // cite: etcd v3.6 server/etcdserver/api/v3rpc/maintenance.go Snapshot stream
+        // cite: etcd server/etcdserver/api/v3rpc/maintenance.go Snapshot stream
         let tenant_id = "snap-001";
         let store = KvStore::new();
         // Seed enough data to span more than one chunk.
@@ -5340,7 +5051,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_includes_sha256_checksum() {
-        // cite: etcd v3.6 server/etcdserver/api/snap/snapshotter.go SaveDBFrom (sha256)
+        // cite: etcd server/etcdserver/api/snap/snapshotter.go SaveDBFrom (sha256)
         let tenant_id = "snap-002";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "k"), "v");
@@ -5353,7 +5064,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_chunks_share_checksum() {
-        // cite: etcd v3.6 server/etcdserver/api/snap/snapshotter.go (digest is whole-blob)
+        // cite: etcd server/etcdserver/api/snap/snapshotter.go (digest is whole-blob)
         let tenant_id = "snap-003";
         let store = KvStore::new();
         for i in 0..200 {
@@ -5369,7 +5080,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_meta_reflects_state() {
-        // cite: etcd v3.6 server/etcdserver/api/v3rpc/maintenance.go SnapshotResponse
+        // cite: etcd server/etcdserver/api/v3rpc/maintenance.go SnapshotResponse
         let tenant_id = "snap-004";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "k"), "v");
@@ -5388,7 +5099,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_assemble_chunks_round_trip() {
-        // cite: etcd v3.6 client/v3/maintenance.go (chunk reassembly)
+        // cite: etcd client/v3/maintenance.go (chunk reassembly)
         let tenant_id = "snap-005";
         let store = KvStore::new();
         for i in 0..50 {
@@ -5402,7 +5113,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_assemble_rejects_mismatched_checksum() {
-        // cite: etcd v3.6 client/v3/snapshot/v3_snapshot.go integrity check
+        // cite: etcd client/v3/snapshot/v3_snapshot.go integrity check
         let tenant_id = "snap-006";
         let store = KvStore::new();
         pk_put(&store, &tk(tenant_id, "k"), "v");
@@ -5417,7 +5128,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_assemble_rejects_empty() {
-        // cite: etcd v3.6 client/v3/snapshot/v3_snapshot.go (empty stream is error)
+        // cite: etcd client/v3/snapshot/v3_snapshot.go (empty stream is error)
         let _tenant_id = "snap-007";
         let err = KvStore::assemble_chunks(&[]);
         assert!(matches!(err, Err(EtcdError::SnapshotDecode(_))));
@@ -5425,7 +5136,7 @@ mod tests {
 
     #[test]
     fn test_restore_snapshot_recovers_state() {
-        // cite: etcd v3.6 server/etcdserver/server.go applySnapshot
+        // cite: etcd server/etcdserver/server.go applySnapshot
         let tenant_id = "snap-008";
         let src = KvStore::new();
         for i in 0..5 {
@@ -5446,7 +5157,7 @@ mod tests {
 
     #[test]
     fn test_restore_snapshot_rejects_bad_checksum() {
-        // cite: etcd v3.6 server/etcdserver/server.go applySnapshot (verifyChecksum)
+        // cite: etcd server/etcdserver/server.go applySnapshot (verifyChecksum)
         let tenant_id = "snap-009";
         let src = KvStore::new();
         pk_put(&src, &tk(tenant_id, "k"), "v");
@@ -5463,7 +5174,7 @@ mod tests {
 
     #[test]
     fn test_restore_snapshot_overwrites_existing() {
-        // cite: etcd v3.6 server/etcdserver/server.go applySnapshot (replace state)
+        // cite: etcd server/etcdserver/server.go applySnapshot (replace state)
         let tenant_a = "snap-010-src";
         let tenant_b = "snap-010-dst";
         let src = KvStore::new();
@@ -5482,7 +5193,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_includes_leases_and_members() {
-        // cite: etcd v3.6 server/etcdserver/api/snap/snapshotter.go (full state)
+        // cite: etcd server/etcdserver/api/snap/snapshotter.go (full state)
         let tenant_id = "snap-011";
         let src = KvStore::new();
         pk_put(&src, &tk(tenant_id, "k"), "v");
@@ -5506,7 +5217,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_deterministic_ordering() {
-        // cite: etcd v3.6 server/storage/mvcc/kvstore.go (deterministic dump)
+        // cite: etcd server/storage/mvcc/kvstore.go (deterministic dump)
         let tenant_id = "snap-012";
         let store = KvStore::new();
         // Insert keys out of order.
@@ -5522,7 +5233,7 @@ mod tests {
     // deeper-002 batch — feat/cave-etcd-deeper-002
     //
     // Each test embeds:
-    //   * `// cite:` — upstream etcd v3.6.10 reference.
+    //   * `// cite:` — upstream etcd reference.
     //   * a `tenant_id` constant — namespaces test data under
     //     `/tenants/<id>/...` so concurrent tests inside one process
     //     never collide on a key path.
@@ -5556,7 +5267,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_sender_open_pins_revision() {
-        // cite: etcd v3.6.10 server/etcdserver/api/snap/snapshotter.go SaveDBFrom
+        // cite: etcd server/etcdserver/api/snap/snapshotter.go SaveDBFrom
         let tenant_id = "snd-001";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5569,7 +5280,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_sender_walks_full_blob_in_chunks() {
-        // cite: etcd v3.6.10 server/etcdserver/api/v3rpc/maintenance.go Snapshot stream
+        // cite: etcd server/etcdserver/api/v3rpc/maintenance.go Snapshot stream
         let tenant_id = "snd-002";
         let store = KvStore::new();
         // Seed enough to span > 1 chunk.
@@ -5596,7 +5307,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_sender_state_advances_per_chunk() {
-        // cite: etcd v3.6.10 client/v3/snapshot/v3_snapshot.go status callback
+        // cite: etcd client/v3/snapshot/v3_snapshot.go status callback
         let tenant_id = "snd-003";
         let store = KvStore::new();
         for i in 0..100 {
@@ -5613,7 +5324,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_sender_completion_returns_none() {
-        // cite: etcd v3.6.10 client/v3/snapshot/v3_snapshot.go EOF on stream end
+        // cite: etcd client/v3/snapshot/v3_snapshot.go EOF on stream end
         let tenant_id = "snd-004";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5627,7 +5338,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_sender_close_drops_state() {
-        // cite: etcd v3.6.10 server/etcdserver/api/v3rpc/maintenance.go Snapshot.Done
+        // cite: etcd server/etcdserver/api/v3rpc/maintenance.go Snapshot.Done
         let tenant_id = "snd-005";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5638,7 +5349,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_sender_iter_keys_lexicographic() {
-        // cite: etcd v3.6.10 server/storage/mvcc/kvstore.go (deterministic order)
+        // cite: etcd server/storage/mvcc/kvstore.go (deterministic order)
         let tenant_id = "snd-006";
         let store = KvStore::new();
         // Insert out of order.
@@ -5659,7 +5370,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_sender_unknown_id_errors() {
-        // cite: etcd v3.6.10 server/etcdserver/api/v3rpc/maintenance.go bad stream id
+        // cite: etcd server/etcdserver/api/v3rpc/maintenance.go bad stream id
         let _tenant_id = "snd-007";
         let store = KvStore::new();
         let err = store.snapshot_sender_next_chunk("ghost");
@@ -5670,7 +5381,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_lease_expirer_async_loop_fires_periodically() {
-        // cite: etcd v3.6.10 server/lease/lessor.go runLoop (1s tick)
+        // cite: etcd server/lease/lessor.go runLoop (1s tick)
         let tenant_id = "lex-001";
         let store = Arc::new(KvStore::new());
         let lease = store
@@ -5694,7 +5405,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_lease_expirer_honours_shutdown() {
-        // cite: etcd v3.6.10 server/lease/lessor.go Stop
+        // cite: etcd server/lease/lessor.go Stop
         let _tenant_id = "lex-002";
         let store = Arc::new(KvStore::new());
         let handle = spawn_lease_expirer(store.clone(), std::time::Duration::from_millis(10));
@@ -5706,7 +5417,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_lease_expirer_leaves_live_leases_alone() {
-        // cite: etcd v3.6.10 server/lease/lessor.go expireExists (granted_at + ttl > now)
+        // cite: etcd server/lease/lessor.go expireExists (granted_at + ttl > now)
         let tenant_id = "lex-003";
         let store = Arc::new(KvStore::new());
         let live = store
@@ -5733,7 +5444,7 @@ mod tests {
 
     #[test]
     fn test_pre_vote_grants_when_leader_lease_expired() {
-        // cite: etcd v3.6.10 raft/raft.go pre-vote handling (Ongaro §9.6)
+        // cite: etcd raft/raft.go pre-vote handling (Ongaro §9.6)
         let tenant_id = "pv-001";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5747,7 +5458,7 @@ mod tests {
 
     #[test]
     fn test_pre_vote_rejects_lower_term() {
-        // cite: etcd v3.6.10 raft/raft.go (term too low)
+        // cite: etcd raft/raft.go (term too low)
         let tenant_id = "pv-002";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5760,7 +5471,7 @@ mod tests {
 
     #[test]
     fn test_pre_vote_rejects_when_leader_lease_active() {
-        // cite: etcd v3.6.10 raft/raft.go ignore disruptive pre-vote
+        // cite: etcd raft/raft.go ignore disruptive pre-vote
         let tenant_id = "pv-003";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5774,7 +5485,7 @@ mod tests {
 
     #[test]
     fn test_step_pre_candidate_promotes_on_majority_grant() {
-        // cite: etcd v3.6.10 raft/raft.go campaign->PreVote->Vote ladder
+        // cite: etcd raft/raft.go campaign->PreVote->Vote ladder
         let tenant_id = "pv-004";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5794,7 +5505,7 @@ mod tests {
 
     #[test]
     fn test_step_pre_candidate_steps_back_on_denial() {
-        // cite: etcd v3.6.10 raft/raft.go fall-back to follower without bumping term
+        // cite: etcd raft/raft.go fall-back to follower without bumping term
         let tenant_id = "pv-005";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5819,7 +5530,7 @@ mod tests {
 
     #[test]
     fn test_leader_lease_active_after_refresh() {
-        // cite: etcd v3.6.10 server/etcdserver/raft.go leader lease refresh
+        // cite: etcd server/etcdserver/raft.go leader lease refresh
         let tenant_id = "ll-001";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5831,7 +5542,7 @@ mod tests {
 
     #[test]
     fn test_leader_lease_expires_after_ttl() {
-        // cite: etcd v3.6.10 server/etcdserver/raft.go ReadOnlyLeaseBased
+        // cite: etcd server/etcdserver/raft.go ReadOnlyLeaseBased
         let tenant_id = "ll-002";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5844,7 +5555,7 @@ mod tests {
 
     #[test]
     fn test_leader_lease_inactive_for_followers() {
-        // cite: etcd v3.6.10 raft/read_only.go (only leader holds lease)
+        // cite: etcd raft/read_only.go (only leader holds lease)
         let tenant_id = "ll-003";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5857,7 +5568,7 @@ mod tests {
 
     #[test]
     fn test_read_index_returns_commit_index_for_leader() {
-        // cite: etcd v3.6.10 raft/read_only.go ReadIndex
+        // cite: etcd raft/read_only.go ReadIndex
         let tenant_id = "ri-001";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5869,7 +5580,7 @@ mod tests {
 
     #[test]
     fn test_read_index_marks_via_lease_when_active() {
-        // cite: etcd v3.6.10 raft/read_only.go ReadOnlyLeaseBased
+        // cite: etcd raft/read_only.go ReadOnlyLeaseBased
         let tenant_id = "ri-002";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5883,7 +5594,7 @@ mod tests {
 
     #[test]
     fn test_read_index_rejects_non_leader() {
-        // cite: etcd v3.6.10 server/etcdserver/server.go ErrNotLeader
+        // cite: etcd server/etcdserver/server.go ErrNotLeader
         let tenant_id = "ri-003";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5894,7 +5605,7 @@ mod tests {
 
     #[test]
     fn test_linearizable_read_returns_data() {
-        // cite: etcd v3.6.10 server/etcdserver/v3_server.go linearizableReadLoop
+        // cite: etcd server/etcdserver/v3_server.go linearizableReadLoop
         let tenant_id = "lr-001";
         let store = KvStore::new();
         store.set_raft_role(RaftRole::Leader);
@@ -5918,7 +5629,7 @@ mod tests {
 
     #[test]
     fn test_linearizable_read_quorum_lost_errors() {
-        // cite: etcd v3.6.10 raft/raft.go (no quorum → ErrLeaderTransferTimeout)
+        // cite: etcd raft/raft.go (no quorum → ErrLeaderTransferTimeout)
         let tenant_id = "lr-002";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5948,7 +5659,7 @@ mod tests {
 
     #[test]
     fn test_mark_member_healthy_increments_count() {
-        // cite: etcd v3.6.10 server/etcdserver/server.go monitorMembership
+        // cite: etcd server/etcdserver/server.go monitorMembership
         let tenant_id = "qh-001";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5964,7 +5675,7 @@ mod tests {
 
     #[test]
     fn test_quorum_healthy_false_when_only_self() {
-        // cite: etcd v3.6.10 raft/raft.go quorum check
+        // cite: etcd raft/raft.go quorum check
         let tenant_id = "qh-002";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5977,7 +5688,7 @@ mod tests {
 
     #[test]
     fn test_commit_via_match_index_picks_majority_floor() {
-        // cite: etcd v3.6.10 raft/raft.go r.maybeCommit
+        // cite: etcd raft/raft.go r.maybeCommit
         let tenant_id = "qh-003";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -5993,7 +5704,7 @@ mod tests {
 
     #[test]
     fn test_commit_via_match_index_with_no_voters_returns_none() {
-        // cite: etcd v3.6.10 raft/raft.go (empty voter set)
+        // cite: etcd raft/raft.go (empty voter set)
         let _tenant_id = "qh-004";
         let store = KvStore::new();
         // Strip the default voter (id=1) by entering joint with removes,
@@ -6011,7 +5722,7 @@ mod tests {
 
     #[test]
     fn test_arm_auto_leave_joint_persists_trigger() {
-        // cite: etcd v3.6.10 raft/confchange/confchange.go EnterJoint+leave
+        // cite: etcd raft/confchange/confchange.go EnterJoint+leave
         let tenant_id = "alj-001";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -6021,7 +5732,7 @@ mod tests {
 
     #[test]
     fn test_advance_commit_index_below_trigger_does_not_leave() {
-        // cite: etcd v3.6.10 raft/confchange/confchange.go AutoLeave threshold
+        // cite: etcd raft/confchange/confchange.go AutoLeave threshold
         let tenant_id = "alj-002";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -6042,7 +5753,7 @@ mod tests {
 
     #[test]
     fn test_advance_commit_index_at_trigger_auto_leaves() {
-        // cite: etcd v3.6.10 raft/confchange/confchange.go AutoLeave fires
+        // cite: etcd raft/confchange/confchange.go AutoLeave fires
         let tenant_id = "alj-003";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -6063,7 +5774,7 @@ mod tests {
 
     #[test]
     fn test_auto_leave_idempotent_when_no_joint() {
-        // cite: etcd v3.6.10 server/etcdserver/server.go (skip if no joint)
+        // cite: etcd server/etcdserver/server.go (skip if no joint)
         let tenant_id = "alj-004";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -6077,7 +5788,7 @@ mod tests {
 
     #[test]
     fn test_defragment_with_status_records_history() {
-        // cite: etcd v3.6.10 server/etcdserver/api/v3rpc/maintenance.go Defragment
+        // cite: etcd server/etcdserver/api/v3rpc/maintenance.go Defragment
         let tenant_id = "df-001";
         let store = KvStore::new();
         for i in 0..5 {
@@ -6091,7 +5802,7 @@ mod tests {
 
     #[test]
     fn test_defragment_reclaims_after_compaction() {
-        // cite: etcd v3.6.10 server/storage/mvcc/index.go pruning + bbolt rewrite
+        // cite: etcd server/storage/mvcc/index.go pruning + bbolt rewrite
         let tenant_id = "df-002";
         let store = KvStore::new();
         let key = dt(tenant_id, "hot");
@@ -6109,7 +5820,7 @@ mod tests {
 
     #[test]
     fn test_defragment_status_appends_in_order() {
-        // cite: etcd v3.6.10 server/etcdserver/server.go (per-call audit log)
+        // cite: etcd server/etcdserver/server.go (per-call audit log)
         let tenant_id = "df-003";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -6121,7 +5832,7 @@ mod tests {
 
     #[test]
     fn test_estimated_db_bytes_grows_with_writes() {
-        // cite: etcd v3.6.10 server/storage/backend/backend.go Size()
+        // cite: etcd server/storage/backend/backend.go Size()
         let tenant_id = "df-004";
         let store = KvStore::new();
         let before = store.estimated_db_bytes();
@@ -6136,7 +5847,7 @@ mod tests {
 
     #[test]
     fn test_set_compaction_watermark_rejects_future() {
-        // cite: etcd v3.6.10 server/storage/mvcc/kvstore.go ErrFutureRev
+        // cite: etcd server/storage/mvcc/kvstore.go ErrFutureRev
         let tenant_id = "cwm-001";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -6149,7 +5860,7 @@ mod tests {
 
     #[test]
     fn test_set_compaction_watermark_is_monotonic() {
-        // cite: etcd v3.6.10 server/storage/mvcc/kvstore.go (compactRev never regresses)
+        // cite: etcd server/storage/mvcc/kvstore.go (compactRev never regresses)
         let tenant_id = "cwm-002";
         let store = KvStore::new();
         for v in 0..6 {
@@ -6164,7 +5875,7 @@ mod tests {
 
     #[test]
     fn test_apply_compaction_watermark_runs_compact() {
-        // cite: etcd v3.6.10 server/etcdserver/server.go applyCompactionFromWatermark
+        // cite: etcd server/etcdserver/server.go applyCompactionFromWatermark
         let tenant_id = "cwm-003";
         let store = KvStore::new();
         for v in 0..6 {
@@ -6179,7 +5890,7 @@ mod tests {
 
     #[test]
     fn test_apply_compaction_watermark_noop_when_unset() {
-        // cite: etcd v3.6.10 server/etcdserver/server.go (no-op when wm == 0)
+        // cite: etcd server/etcdserver/server.go (no-op when wm == 0)
         let tenant_id = "cwm-004";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -6191,7 +5902,7 @@ mod tests {
 
     #[test]
     fn test_check_learner_promotion_ready_when_caught_up() {
-        // cite: etcd v3.6.10 server/etcdserver/server.go isLearnerReady
+        // cite: etcd server/etcdserver/server.go isLearnerReady
         let tenant_id = "lp-001";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -6205,7 +5916,7 @@ mod tests {
 
     #[test]
     fn test_check_learner_promotion_not_ready_when_behind() {
-        // cite: etcd v3.6.10 server/etcdserver/server.go ErrLearnerNotReady
+        // cite: etcd server/etcdserver/server.go ErrLearnerNotReady
         let tenant_id = "lp-002";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -6218,7 +5929,7 @@ mod tests {
 
     #[test]
     fn test_check_learner_promotion_rejects_voter() {
-        // cite: etcd v3.6.10 server/etcdserver/api/v3rpc/cluster.go MemberPromote precondition
+        // cite: etcd server/etcdserver/api/v3rpc/member.go MemberPromote precondition
         let tenant_id = "lp-003";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -6229,7 +5940,7 @@ mod tests {
 
     #[test]
     fn test_check_learner_promotion_unknown_id() {
-        // cite: etcd v3.6.10 server/etcdserver/server.go ErrIDNotFound
+        // cite: etcd server/etcdserver/server.go ErrIDNotFound
         let tenant_id = "lp-004";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -6239,7 +5950,7 @@ mod tests {
 
     #[test]
     fn test_ready_learners_filters_only_ready() {
-        // cite: etcd v3.6.10 server/etcdserver/server.go monitorLearners
+        // cite: etcd server/etcdserver/server.go monitorLearners
         let tenant_id = "lp-005";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -6258,7 +5969,7 @@ mod tests {
 
     #[test]
     fn test_advance_commit_index_is_monotonic() {
-        // cite: etcd v3.6.10 raft/raft.go r.r.commit (never regresses)
+        // cite: etcd raft/raft.go r.r.commit (never regresses)
         let tenant_id = "ci-001";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -6271,7 +5982,7 @@ mod tests {
 
     #[test]
     fn test_bump_term_increments_monotonically() {
-        // cite: etcd v3.6.10 raft/raft.go becomeCandidate
+        // cite: etcd raft/raft.go becomeCandidate
         let tenant_id = "ci-002";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -6284,7 +5995,7 @@ mod tests {
 
     #[test]
     fn test_set_applied_index_observable() {
-        // cite: etcd v3.6.10 server/etcdserver/server.go applyEntryNormal
+        // cite: etcd server/etcdserver/server.go applyEntryNormal
         let tenant_id = "ci-003";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -6388,20 +6099,23 @@ mod tests {
 
     // ── Range edge cases ──
 
+    /// `ErrFutureRev` in `rangeKeys` of etcd's kvstore_txn.go, whether or not
+    /// the key is there. The parity manifest knows the test by this name.
     #[test]
     fn etcd_parity_range_at_future_revision_returns_empty_for_unknown_key() {
         let store = KvStore::new();
-        let resp = store
-            .range(&RangeRequest {
-                key: "ghost".into(),
-                range_end: None,
-                limit: None,
-                revision: Some(99999),
-                keys_only: false,
-                count_only: false,
-            })
-            .unwrap();
-        assert!(resp.kvs.is_empty());
+        let resp = store.range(&RangeRequest {
+            key: "ghost".into(),
+            range_end: None,
+            limit: None,
+            revision: Some(99999),
+            keys_only: false,
+            count_only: false,
+        });
+        assert!(matches!(
+            resp,
+            Err(EtcdError::CompactionFutureRevision { .. })
+        ));
     }
 
     #[test]

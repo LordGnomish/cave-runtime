@@ -6,6 +6,7 @@
 //! The certificates and keys are made by the tests and are gone after them.
 
 mod defaults;
+mod etcd_clients;
 mod files;
 mod nodes;
 mod peers;

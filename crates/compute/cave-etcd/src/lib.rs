@@ -63,19 +63,23 @@ pub mod auth_token;
 pub mod auth_v3;
 pub mod b64;
 pub mod balancer;
+mod bolt;
 pub mod cindex;
 pub mod client;
 pub mod client_v2;
 pub mod cluster_status;
 pub mod concurrency;
 pub mod concurrency_extras;
+mod crc32c;
 pub mod defrag_scheduler;
 pub mod election_rpc;
 pub mod error;
+pub mod grpc;
 pub mod grpc_api;
 pub mod kms;
 pub mod kms_chain;
 pub mod kms_v2;
+mod kv;
 pub mod lease_id_gen;
 pub mod lock_manager;
 pub mod maintenance;
@@ -83,15 +87,20 @@ pub mod maintenance_v2;
 pub mod membership_audit;
 pub mod membership_v2;
 pub mod models;
+mod mvcc;
+pub mod pb;
 pub mod quota;
 pub mod raft_bridge;
 pub mod raft_joint_quorum;
 pub mod rbac_deeper;
 pub mod routes;
+mod seal;
 pub mod snap_db;
 pub mod snapshot_stream;
 pub mod snapshot_wire;
 pub mod store;
+mod through_raft;
+pub mod version;
 pub mod wal;
 pub mod watch_filters;
 
@@ -127,12 +136,14 @@ pub fn router(state: Arc<KvStore>) -> axum::Router {
 /// Create the axum router with an optional `RaftBridge`. When
 /// `Some(bridge)` is passed the write handlers consult it before
 /// mutating the local store; when `None` the behaviour is identical
-/// to [`router`].
+/// to [`router`]. etcd's gRPC services are there too: this is the port that
+/// etcd's own clients speak to.
 pub fn router_with_bridge(
     state: Arc<KvStore>,
     bridge: Option<raft_bridge::SharedRaftBridge>,
 ) -> axum::Router {
-    routes::create_router_with_bridge(state, bridge)
+    let services = grpc::Server::new(state.clone(), bridge.clone());
+    routes::create_router_with_bridge(state, bridge).merge(services.routes())
 }
 
 /// Calculate parity against the local source tree at compile-time crate root.

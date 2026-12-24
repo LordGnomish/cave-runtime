@@ -31,7 +31,10 @@ pub mod revoke;
 #[cfg(test)]
 pub mod tests;
 
-use axum::Router;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -39,6 +42,7 @@ use tokio::sync::RwLock;
 use crate::keycloak::{
     client::ClientStore,
     realm::RealmStore,
+    token_endpoint::{GivenBack, REFRESH_TOKEN_TTL, given_back},
     user::{KeycloakUser, UserStore},
 };
 
@@ -441,9 +445,46 @@ impl CibaStore {
 
 // ─── Token revocation list (RFC 7009) ────────────────────────────────────────
 
+/// The tokens that were given back. An entry stays for as long as the token or
+/// its session can be good.
+///
+/// `keycloak::token_endpoint` asks it, if it is given the same store
+/// ([`crate::keycloak::token_endpoint::KeycloakTokenService::with_revocations`]).
 #[derive(Clone, Default)]
 pub struct RevocationStore {
-    inner: Arc<RwLock<std::collections::HashSet<String>>>,
+    inner: Arc<RwLock<Revoked>>,
+}
+
+/// By a hash of what is over, with the time from which on it does not matter.
+#[derive(Default)]
+struct Revoked {
+    entries: HashMap<[u8; 32], i64>,
+    /// When the entries were last looked through.
+    tidied: i64,
+}
+
+/// How often the entries are looked through, in seconds.
+const TIDY_EVERY: i64 = 60;
+
+impl Revoked {
+    /// Takes out what does not matter any more, once a minute. A token is good
+    /// in the second of its end still.
+    fn tidy(&mut self, now: i64) {
+        // Both ways: a clock can be set back.
+        if (now - self.tidied).abs() >= TIDY_EVERY {
+            self.entries.retain(|_, until| *until >= now);
+            self.tidied = now;
+        }
+    }
+}
+
+fn key(parts: &[&str]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part);
+    }
+    hash.finalize().into()
 }
 
 impl RevocationStore {
@@ -451,17 +492,71 @@ impl RevocationStore {
         Self::default()
     }
 
+    /// Revokes a token for everybody: this is for the server itself.
     pub async fn revoke(&self, token: &str) {
-        self.inner.write().await.insert(token.to_string());
+        let until = chrono::Utc::now().timestamp() + REFRESH_TOKEN_TTL;
+        self.note(key(&["any", token]), until).await;
     }
 
-    /// For the places that take tokens. None in this crate asks yet.
+    /// Notes a token that a client has given back, which has authenticated. It
+    /// counts if this server has given it to this client (RFC 7009 section
+    /// 2.1); nothing is kept of any other text. With a refresh token goes the
+    /// session.
+    pub async fn revoke_for(&self, realm: &str, client_id: &str, token: &str) {
+        match given_back(realm, client_id, token) {
+            Some(GivenBack::Token { until }) => {
+                let entry = key(&["token", realm, client_id, token]);
+                self.note(entry, until).await;
+            }
+            Some(GivenBack::Session { name }) => {
+                let until = chrono::Utc::now().timestamp() + REFRESH_TOKEN_TTL;
+                let entry = key(&["session", realm, client_id, &name]);
+                self.note(entry, until).await;
+            }
+            None => {}
+        }
+    }
+
+    async fn note(&self, entry: [u8; 32], until: i64) {
+        let now = chrono::Utc::now().timestamp();
+        let mut revoked = self.inner.write().await;
+        revoked.tidy(now);
+        revoked.entries.insert(entry, until);
+    }
+
+    /// Whether the server has revoked this token.
     pub async fn is_revoked(&self, token: &str) -> bool {
-        self.inner.read().await.contains(token)
+        let revoked = self.inner.read().await;
+        revoked.entries.contains_key(&key(&["any", token]))
     }
 
+    /// Whether this token of the client is over: the server has revoked it, or
+    /// the client has given it or its session back.
+    pub(crate) async fn is_over(
+        &self,
+        realm: &str,
+        client_id: &str,
+        token: &str,
+        session: &str,
+    ) -> bool {
+        let entries = [
+            key(&["any", token]),
+            key(&["token", realm, client_id, token]),
+            key(&["session", realm, client_id, session]),
+        ];
+        let revoked = self.inner.read().await;
+        entries
+            .iter()
+            .any(|entry| revoked.entries.contains_key(entry))
+    }
+
+    /// How many entries there are.
     pub async fn len(&self) -> usize {
-        self.inner.read().await.len()
+        self.inner.read().await.entries.len()
+    }
+
+    pub async fn is_empty(&self) -> bool {
+        self.len().await == 0
     }
 }
 
@@ -503,10 +598,30 @@ impl OAuthEndpointsState {
             .is_some_and(|realm| realm.enabled)
     }
 
-    /// The user with this name and password, if the account is enabled.
-    async fn sign_in(&self, realm: &str, username: &str, password: &str) -> Option<KeycloakUser> {
-        self.users.sign_in(realm, username, password).await
+    /// The user with this name and password, if the account is enabled. The
+    /// error is the answer.
+    async fn sign_in(
+        &self,
+        realm: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<Option<KeycloakUser>, Response> {
+        let user = self.users.sign_in(realm, username, password).await;
+        user.map_err(|error| {
+            tracing::warn!(%error, "a sign-in was not checked");
+            come_again()
+        })
     }
+}
+
+/// The answer when a password cannot be checked now.
+pub(crate) fn come_again() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, "2")],
+        Json(serde_json::json!({"error": "temporarily_unavailable"})),
+    )
+        .into_response()
 }
 
 /// Build the full OAuth-endpoints router.
@@ -517,4 +632,30 @@ pub fn oauth_endpoints_router(state: OAuthEndpointsState) -> Router {
         .merge(ciba::router(state.clone()))
         .merge(revoke::router(state.clone()))
         .merge(par::router(state))
+}
+
+#[cfg(test)]
+mod given_back_tests {
+    use super::RevocationStore;
+
+    #[tokio::test]
+    async fn what_was_given_back_goes_when_it_does_not_matter_any_more() {
+        let store = RevocationStore::new();
+        let now = chrono::Utc::now().timestamp();
+        store.note([1; 32], now - 1).await;
+        // A token is good in the second of its end still.
+        store.note([4; 32], now + 3).await;
+        // The entries are looked through once a minute.
+        store.note([2; 32], now + 100).await;
+        assert_eq!(store.len().await, 3);
+        let mut revoked = store.inner.write().await;
+        revoked.tidied = 0;
+        revoked.tidy(now + 3);
+        assert_eq!(revoked.entries.len(), 2);
+        // Within the same minute nothing is looked through.
+        revoked.tidy(now + 4);
+        assert_eq!(revoked.entries.len(), 2);
+        revoked.tidy(now + 3 + 60);
+        assert_eq!(revoked.entries.len(), 1);
+    }
 }

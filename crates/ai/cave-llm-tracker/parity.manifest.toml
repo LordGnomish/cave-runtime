@@ -21,13 +21,13 @@
 # documented in PARITY_REPORT.md §7.
 
 [upstream]
-org         = "cave-runtime"
-repo        = "cave-llm-tracker"
+org         = "LordGnomish"
+repo        = "cave-runtime"
 version     = "2026-05-21"
 name        = "cave-llm-tracker (multi-source aggregator)"
 license     = "AGPL-3.0-or-later"
 language    = "Rust"
-url         = "https://github.com/cave-runtime/cave-runtime/tree/main/crates/cave-llm-tracker"
+url         = "https://github.com/LordGnomish/cave-runtime/tree/main/crates/ai/cave-llm-tracker"
 source_sha  = { huggingface_api = "2026-05-21:api/models", ollama_library = "2026-05-21:/library", lmsys_leaderboard = "2026-05-21:elo_results.csv", vllm = "vllm-project/vllm@2026-05-21", llama_cpp = "ggml-org/llama.cpp@2026-05-21", mlx_lm = "ml-explore/mlx-lm@2026-05-21" }
 
 [parity]

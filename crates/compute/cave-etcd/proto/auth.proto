@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The messages and services of `api/authpb/auth.proto`
+// (https://github.com/etcd-io/etcd, Copyright The etcd Authors), without the
+// comments and without the options for Go and for the HTTP gateway.
+
+syntax = "proto3";
+
+package authpb;
+
+message UserAddOptions {
+  bool no_password = 1;
+};
+
+message User {
+  bytes name = 1;
+  bytes password = 2;
+  repeated string roles = 3;
+  UserAddOptions options = 4;
+}
+
+message Permission {
+  enum Type {
+    READ = 0;
+    WRITE = 1;
+    READWRITE = 2;
+  }
+  Type permType = 1;
+  bytes key = 2;
+  bytes range_end = 3;
+}
+
+message Role {
+  bytes name = 1;
+  repeated Permission keyPermission = 2;
+}

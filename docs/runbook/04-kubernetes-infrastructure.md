@@ -991,6 +991,14 @@ cave-runtime cluster status --kubeconfig "$CAVE/kubeconfig/admin.kubeconfig"
 kubectl --kubeconfig "$CAVE/kubeconfig/admin.kubeconfig" get --raw /api/v1/nodes
 ```
 
+Port 2379 also takes etcd's own clients, with the same three files. Which of
+their commands work is in `crates/compute/cave-etcd/CLIENTS.md`:
+
+```bash
+etcdctl --endpoints=https://127.0.0.1:2379 --cacert="$CAVE/pki/ca.crt" \
+  --cert="$CAVE/pki/admin.crt" --key="$CAVE/pki/admin.key" endpoint status -w table
+```
+
 The host in the address has to be one that the certificate of the port names:
 the one after `--advertise-address`, or `localhost`. A check of the health of
 6443 needs no certificate, only the authority: `curl --cacert "$CAVE/pki/ca.crt"
@@ -1094,6 +1102,9 @@ A cluster has the last value of every key in etcd after a restart, after a
 `kill -9` as well: 2379 answers a change when it is on the disk. If it cannot be
 written there, the answer is a 500 that says so.
 
+The leases of etcd are not on the disk: a key that had one stays until somebody
+deletes it, that of an `etcdctl lock` too.
+
 | File | What is in it |
 |---|---|
 | `etcd/snapshot.bin` | every key, and the users and roles of etcd; written at every start, every minute and at the end |
@@ -1110,11 +1121,30 @@ A snapshot that cannot be read ends the start, and the message names the file.
 Put the one from a backup in its place, or move it away: the next start then
 takes every change from the log. Users and roles are in the snapshot alone.
 
-There is nothing to do for an update. Up to this version a restart could bring
-an older value of a key back, or a key that was deleted. The first start of the
-new version goes through the whole log once, in its order, and the last values
-are there again. The same happens if somebody has gone back to an older version
-in between. One from before etcd had users and roles does not keep those.
+**Before an update, stop the server and make a copy of the data folder.** Up to
+this version a restart could bring an older value of a key back, or a key that
+was deleted. The first start of the new version goes through the whole log once,
+in its order, and the last values are there again. The same happens if somebody
+has gone back to an older version in between. One from before etcd had users and
+roles does not keep those.
+
+**Before going back to an older version**, take back the permissions of etcd whose
+key or end is no text in UTF-8, for example the end that `--prefix` makes of a
+word in Cyrillic (`etcdctl role get`, `etcdctl role revoke-permission`). A version
+from before 2026-12-23 cannot read a snapshot with such a permission and does not
+start. Do not move the snapshot away then: the users and roles are in it alone,
+and without them everyone with a certificate for etcd may do everything. Start the
+new version again and take the permissions back.
+
+The log of an older version is not always whole, and that start does not notice
+it yet. Older values can then come back, and the snapshot that had the newer ones
+is written over:
+
+- after the disk was full, or the power has failed, while that version wrote;
+- after its log had a line with `WAL subscriber lagged - events lost`.
+
+In both cases the copy has the newer values, in `etcd/snapshot.bin`. The older
+version shows them when it is started with the copy.
 
 ### A cluster from before the ports asked for a certificate
 
@@ -1161,6 +1191,7 @@ As the Kubernetes ecosystem matures—particularly with features like Karpenter,
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
+| 2.4 | 2026-12-23 | Platform Team | §4.13: before going back to an older version |
 | 2.3 | 2026-12-23 | Platform Team | §4.13: what is there after a restart and after an update |
 | 2.2 | 2026-12-23 | Platform Team | Added §4.13, a cluster of `cave-runtime` and who may use its ports |
 | 2.1 | 2026-03-08 | Platform Team | Added Talos v1.12 features, Karpenter integration, 24-month roadmap |

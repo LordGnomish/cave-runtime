@@ -59,7 +59,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, OnceCell, OwnedMutexGuard};
+use tokio::sync::{Mutex, OnceCell, OwnedMutexGuard, RwLock};
 use uuid::Uuid;
 
 /// The file that makes a folder a container.
@@ -123,6 +123,9 @@ struct Engine {
     /// Everything that is needed to run containers, once it was all there.
     ready: OnceCell<Ready>,
     turns: DashMap<Uuid, Arc<Mutex<()>>>,
+    /// Held for reading while a container is made from its layers, and for
+    /// writing while layers are removed.
+    layers_used: RwLock<()>,
 }
 
 struct Ready {
@@ -205,6 +208,7 @@ impl ContainerEngine {
             options,
             ready: OnceCell::new(),
             turns: DashMap::new(),
+            layers_used: RwLock::new(()),
         }))
     }
 
@@ -377,6 +381,51 @@ impl ContainerEngine {
     pub async fn update(&self, id: Uuid, update: &ContainerUpdate) -> CriResult<Container> {
         let (engine, update) = (self.0.clone(), update.clone());
         to_the_end(async move { engine.update(id, update).await }).await
+    }
+
+    /// End what a container that has ended left running. That can only be
+    /// if it had no namespace for processes of its own.
+    pub async fn end_leftovers(&self, id: Uuid) -> CriResult<()> {
+        let engine = self.0.clone();
+        to_the_end(async move {
+            let (_, _turn, container) = engine.turn(id).await?;
+            if container.status != ContainerStatus::Stopped {
+                let why = format!("the container {id} has not ended");
+                return Err(CriError::InvalidState(why));
+            }
+            let begin = Instant::now();
+            loop {
+                // A cgroup that is gone has no processes.
+                let left = engine.cgroups(id)?.processes().unwrap_or_default();
+                if left.is_empty() {
+                    return Ok(());
+                }
+                if begin.elapsed() > DEATH {
+                    let why = format!("processes of the container {id} do not end");
+                    return Err(CriError::Runtime(why));
+                }
+                left.into_iter().for_each(kill_with_others);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+    }
+
+    /// Remove the unpacked layers that neither `images` nor a container
+    /// needs.
+    pub async fn keep_only(&self, images: &[OciImage]) -> CriResult<()> {
+        let (engine, images) = (self.0.clone(), images.to_vec());
+        to_the_end(async move {
+            let ready = engine.ready().await?;
+            let _nobody_makes_one = engine.layers_used.write().await;
+            let (layers, root) = (ready.layers.clone(), engine.options.root.clone());
+            blocking(move || {
+                let used = rootfs::layers_in_use(&root.join("containers"))?;
+                layers.remove_except(&images, &used)
+            })
+            .await
+        })
+        .await
     }
 
     /// Checkpoints need CRIU, and nothing here calls it.
@@ -554,7 +603,10 @@ impl Engine {
             layers: ready.layers.clone(),
             runtime: ready.runtime.clone(),
         };
-        blocking(move || prepared.write()).await?;
+        {
+            let _layers_stay = self.layers_used.read().await;
+            blocking(move || prepared.write()).await?;
+        }
         let created = self.begin(&dir).await?;
         // From here on it is a container, even if the computer ends now.
         write_json_synced(&dir.join(RECORD), &record)?;
@@ -726,17 +778,22 @@ impl Engine {
     }
 
     async fn wait(&self, ready: &Ready, id: Uuid) -> CriResult<Container> {
-        let exit = self.dir(id).join(files::EXIT);
+        let dir = self.dir(id);
         let mut looked: Option<Instant> = None;
         loop {
-            // The file is there soon after the end. Whether it still will be
-            // is asked less often.
+            // One of the files is there soon after the end, as long as somebody
+            // writes it. The OCI runtime is only asked if the first process
+            // does not run any more: that is a new process every time.
+            let ended = dir.join(files::ENDED).exists() || dir.join(files::EXIT).exists();
             let often = Duration::from_millis(500);
-            if exit.exists() || looked.is_none_or(|at| at.elapsed() > often) {
+            let is_time = looked.is_none_or(|at| at.elapsed() > often);
+            if ended || (is_time && first_process(&dir).is_none()) {
                 let container = self.look(ready, &self.record(id)?, None).await?;
                 if container.status == ContainerStatus::Stopped {
                     return Ok(container);
                 }
+            }
+            if is_time {
                 looked = Some(Instant::now());
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

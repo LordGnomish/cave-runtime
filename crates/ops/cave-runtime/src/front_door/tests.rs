@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 
 use super::routes::routes;
-use super::table::{GROUPS, ONE_BY_ONE, decided};
+use super::table::{GROUPS, ONE_BY_ONE, decided, who_may_use};
 use super::{Settings, before};
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
@@ -41,7 +41,7 @@ fn settings(key: &SigningKey, origins: &str) -> Settings {
 
 async fn all_routes() -> BTreeSet<(String, String)> {
     let key = key();
-    let app = crate::modules(&key, None, settings(&key, "")).await;
+    let app = crate::modules(&key, None, &std::env::temp_dir(), settings(&key, "")).await;
     routes(&app)
 }
 
@@ -663,4 +663,85 @@ async fn the_challenge_has_the_scheme_of_the_proxy_in_front() {
     let challenge = header(&refused, "www-authenticate");
     let realm = r#"realm="https://registry.example.com/service/token""#;
     assert!(challenge.contains(realm), "{challenge}");
+}
+
+#[tokio::test]
+async fn the_store_checks_what_is_signed_for_it() {
+    let key = key();
+    let store = cave_store::StoreState::in_memory();
+    let modules = cave_store::router(store).route("/api/tracker/issues", get(echo));
+    let app = before(modules, settings(&key, ""));
+    let developer = format!("Bearer {}", token(&key, "developer", None));
+    let viewer = format!("Bearer {}", token(&key, "viewer", None));
+    let object = "/s3/bucket/file.txt";
+    let (developer, viewer) = (
+        [("authorization", developer.as_str())],
+        [("authorization", viewer.as_str())],
+    );
+    for (method, path, headers, expected) in [
+        ("PUT", "/s3/bucket", &developer[..], 200),
+        ("PUT", object, &developer, 200),
+        ("PUT", object, &viewer, 403),
+        ("GET", object, &viewer, 200),
+        ("GET", object, &[], 401),
+    ] {
+        let answer = send(&app, method, path, headers).await;
+        assert_eq!(answer.status().as_u16(), expected, "{method} {path}");
+    }
+
+    let ask = r#"{"bucket":"bucket","key":"file.txt","method":"GET","expires_in":60}"#;
+    let json = ("content-type", "application/json");
+    let answer = send_with(&app, "POST", "/s3/presign", &[developer[0], json], ask).await;
+    let answer = json_of(answer).await;
+    let (_, query) = answer["url"].as_str().unwrap().split_once('?').unwrap();
+    let signed = format!("{object}?{query}");
+    assert_eq!(send(&app, "GET", &signed, &[]).await.status(), 200);
+    assert_eq!(send(&app, "PUT", &signed, &[]).await.status(), 403);
+    let other = format!("/s3/bucket/other.txt?{query}");
+    assert_eq!(send(&app, "GET", &other, &[]).await.status(), 403);
+
+    // A signature is for the store and for nothing else, and has to be good.
+    let header = [(
+        "authorization",
+        "AWS4-HMAC-SHA256 Credential=a, SignedHeaders=host, Signature=00",
+    )];
+    assert_eq!(send(&app, "GET", object, &header).await.status(), 400);
+    let elsewhere = format!("/api/tracker/issues?{query}");
+    assert_eq!(send(&app, "GET", &elsewhere, &[]).await.status(), 401);
+    let answer = send(&app, "GET", "/api/tracker/issues", &header).await;
+    assert_eq!(answer.status(), 401);
+}
+
+#[test]
+fn what_is_about_people_and_keys_is_for_the_administrator() {
+    for method in [Method::GET, Method::POST, Method::DELETE] {
+        for path in [
+            "/api/erp/recruitment/applicants",
+            "/api/erp/recruitment/offers",
+            "/api/gateway/logs",
+            "/api/gateway/logs/{consumer}",
+            "/api/v2.0/projects/{project_name}/robots",
+            "/api/v2.0/projects/{project_name}/robots/{robot_id}",
+        ] {
+            let access = who_may_use(&method, path);
+            assert_eq!(access, Access::PlatformAdmin, "{method} {path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_token_without_a_tenant_of_its_own_gets_no_logs() {
+    let key = key();
+    let app = door(&key, "");
+    for tenant in ["", " ", "fake", "anonymous", "default", " acme"] {
+        let bearer = format!("Bearer {}", token(&key, "tenant_admin", Some(tenant)));
+        let headers = [
+            ("authorization", bearer.as_str()),
+            ("x-scope-orgid", "acme"),
+        ];
+        for (method, path) in [("GET", "/loki/api/v1/tail"), ("POST", "/loki/api/v1/push")] {
+            let answer = send(&app, method, path, &headers).await;
+            assert_eq!(answer.status(), 403, "{tenant:?} {method} {path}");
+        }
+    }
 }

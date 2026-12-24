@@ -1,6 +1,7 @@
 # Users, roles and permissions of cave-etcd
 
-What the server does now, next to etcd v3.6.10. The decisions are made in
+What the server does now, next to etcd in the version that
+`parity.manifest.toml` names. The decisions are made in
 `src/auth.rs`, by `Judge`; the rule of a route is in the list of routes in
 `src/routes.rs`. A test (`every_route_has_a_decision_and_keeps_to_it`) walks
 that list, and fails where a route is missing here or does not keep to its rule.
@@ -18,7 +19,7 @@ as in etcd. A user with the root role may do everything. The rule is
 | Route | Rule | What etcd asks for | Where, or a note |
 |---|---|---|---|
 | `GET /api/etcd/health` | open | `/health`: nothing | — |
-| `GET /api/etcd/status` | root | `Maintenance.Status`: root | `maintenance.go` |
+| `GET /api/etcd/status` | signed in | `Maintenance.Status`: signed in | `maintenance.go` |
 | `POST /api/etcd/v3/kv/range` | by request | read the range | `IsRangePermitted` |
 | `POST /api/etcd/v3/kv/put` | by request | write the key; write every key of the lease; read the key for `prev_kv` | `authApplierV3.Put` |
 | `POST /api/etcd/v3/kv/deleterange` | by request | write the range; read it for `prev_kv` | `authApplierV3.DeleteRange` |
@@ -47,7 +48,7 @@ as in etcd. A user with the root role may do everything. The rule is
 | `POST /api/etcd/v3/auth/role/list` | root | root | `needAdminPermission` |
 | `POST /api/etcd/v3/auth/role/grant` | root | root | `needAdminPermission` |
 | `POST /api/etcd/v3/auth/role/revoke` | root | root | `needAdminPermission` |
-| `POST /api/etcd/v3/maintenance/status` | root | root | `authMaintenanceServer` |
+| `POST /api/etcd/v3/maintenance/status` | signed in | signed in | `authMaintenanceServer` |
 | `POST /api/etcd/v3/maintenance/alarm` | by request | signed in to list, root to change | `authMaintenanceServer.Alarm` |
 | `POST /api/etcd/v3/maintenance/defragment` | root | root | `authMaintenanceServer` |
 | `POST /api/etcd/v3/maintenance/hash` | root | root | `authMaintenanceServer` |
@@ -62,6 +63,12 @@ as in etcd. A user with the root role may do everything. The rule is
 | `POST /api/etcd/v3/maintenance/snapshot/stream` | root | `Maintenance.Snapshot`: root | `maintenance.go` |
 | `GET /api/etcd/v3/version` | open | `/version`: nothing | — |
 | `GET /api/etcd/parity` | open | no such call | figures about this crate |
+
+The gRPC services on port 2379 ask the same `Judge` the same questions; the call
+is the one in the third column. `HashKV`, `MoveLeader` and `Downgrade`, which
+have no route, are for root. `AuthStatus` is for everybody, and `RangeStream`
+asks for what a range does, again for every part. The token is in the metadata,
+as `token` or as `authorization`.
 
 ## Signing in
 
@@ -96,9 +103,8 @@ as in etcd. A user with the root role may do everything. The rule is
 - Keys and ends are base-64 text with the standard alphabet and its padding; what
   is not is refused with 400. The other requests may have plain text instead,
   but not both in one request, which is 400 as well.
-- Keys are text in UTF-8 here. A range that starts or ends at other bytes starts
-  or ends at the first text behind them; a permission for one key that is no
-  text is refused with 400.
+- Keys, and the keys and ends of permissions, are any bytes, over HTTP as over
+  gRPC.
 - A comparison in a transaction asks for the permission to read all of its range.
 - A request is decided and carried out in one step, once its body is there: what
   is answered after a change of users or roles is decided by the new ones. With a Raft bridge the
@@ -133,6 +139,10 @@ The body is that of etcd's gateway, `{"code": 7, "message": "etcdserver: …"}`.
 | too large lease TTL | 11 | 400 |
 | required revision has been compacted, or is a future revision | 11 | 400 |
 | bytes that are not base-64, or only some of them | 3 | 400 |
+| key is not provided | 3 | 400 |
+| duplicate key given in txn request, too many operations in txn request | 3 | 400 |
+| request is too large | 3 | 400 |
+| what does not go through Raft yet | 12 | 501 |
 | too many requests | 8 | 429 |
 
 ## A data folder

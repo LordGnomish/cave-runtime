@@ -2,8 +2,8 @@
 // Copyright 2026 Cave Runtime contributors
 //! v3election RPC service.
 //!
-//! Mirrors etcd v3.6.10 `server/etcdserver/api/v3election/` and the proto
-//! `Election` service in `api/etcdserverpb/v3election.proto`.
+//! Mirrors etcd `server/etcdserver/api/v3election/` and the proto
+//! `Election` service in `v3electionpb/v3election.proto` there.
 //!
 //! Underlying election primitives (Campaign/Resign/Leader/Observe) already
 //! live in [`crate::concurrency::DistElection`]; this module wraps them in

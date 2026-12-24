@@ -86,7 +86,7 @@ note         = "Generic apiserver bootstrap — handler chain, server options co
 
 [[mapped]]
 upstream_pkg = "staging/src/k8s.io/apiserver/pkg/endpoints/handlers/"
-local_files  = ["src/routes.rs", "src/resources.rs", "src/selectors.rs"]
+local_files  = ["src/api/serve.rs", "src/resources.rs", "src/selectors.rs"]
 
 [[mapped]]
 upstream_pkg = "staging/src/k8s.io/apiserver/pkg/endpoints/discovery/"
@@ -176,25 +176,25 @@ local_files  = ["src/service_account_token.rs"]
 
 [[mapped]]
 upstream_pkg = "pkg/registry/core/"
-local_files  = ["src/routes.rs", "src/store.rs", "src/resources.rs"]
+local_files  = ["src/api/serve.rs", "src/store.rs", "src/resources.rs"]
 note         = "Core resources (Pod/Service/Node/Namespace/ConfigMap/Secret/Endpoints/Event/...)"
 
 [[mapped]]
 upstream_pkg = "pkg/registry/apps/"
-local_files  = ["src/routes.rs", "src/resources.rs"]
+local_files  = ["src/api/serve.rs", "src/resources.rs"]
 note         = "Deployments/StatefulSets/DaemonSets/ReplicaSets"
 
 [[mapped]]
 upstream_pkg = "pkg/registry/rbac/"
-local_files  = ["src/rbac.rs", "src/routes.rs"]
+local_files  = ["src/rbac.rs", "src/api/serve.rs"]
 
 [[mapped]]
 upstream_pkg = "pkg/registry/networking/"
-local_files  = ["src/routes.rs", "src/endpointslice_mirror.rs"]
+local_files  = ["src/api/serve.rs", "src/endpointslice_mirror.rs"]
 
 [[mapped]]
 upstream_pkg = "pkg/registry/storage/"
-local_files  = ["src/routes.rs", "src/resources.rs"]
+local_files  = ["src/api/serve.rs", "src/resources.rs"]
 note         = "StorageClass / CSI* / VolumeAttachment"
 
 [[skipped]]
@@ -326,27 +326,27 @@ reason       = "scope_cut: long-running connect verbs (exec/attach/portforward) 
 
 [[files]]
 upstream = "pkg/registry/core/pod/storage/storage.go"
-local    = "src/routes.rs"
+local    = "src/api/serve.rs"
 
 [[files]]
 upstream = "pkg/registry/core/service/storage/storage.go"
-local    = "src/routes.rs"
+local    = "src/api/serve.rs"
 
 [[files]]
 upstream = "pkg/registry/core/namespace/storage/storage.go"
-local    = "src/routes.rs"
+local    = "src/api/serve.rs"
 
 [[files]]
 upstream = "pkg/registry/core/node/storage/storage.go"
-local    = "src/routes.rs"
+local    = "src/api/serve.rs"
 
 [[files]]
 upstream = "pkg/registry/apps/deployment/storage/storage.go"
-local    = "src/routes.rs"
+local    = "src/api/serve.rs"
 
 [[files]]
 upstream = "pkg/registry/apps/statefulset/storage/storage.go"
-local    = "src/routes.rs"
+local    = "src/api/serve.rs"
 
 [[files]]
 upstream = "staging/src/k8s.io/api/core/v1/types.go"
@@ -540,129 +540,117 @@ upstream = "staging/src/k8s.io/apiserver/pkg/endpoints/discovery/group.go"
 local    = "src/discovery.rs"
 
 # ── Function mappings ────────────────────────────────────────────────────────
-# Core v1 — namespaces
+# One function serves a verb for every kind in `src/api/kinds.rs`.
 
 [[functions]]
-upstream_name = "ListNamespaces"
-local_name    = "list_namespaces"
-file          = "src/routes.rs"
+upstream_name = "createHandler"
+local_name    = "create"
+file          = "src/api/serve.rs"
 
 [[functions]]
-upstream_name = "CreateNamespace"
-local_name    = "create_namespace"
-file          = "src/routes.rs"
+upstream_name = "BeforeCreate"
+local_name    = "for_create"
+file          = "src/api/prepare.rs"
 
 [[functions]]
-upstream_name = "GetNamespace"
-local_name    = "get_namespace"
-file          = "src/routes.rs"
+upstream_name = "UpdateResource"
+local_name    = "update"
+file          = "src/api/serve.rs"
 
 [[functions]]
-upstream_name = "DeleteNamespace"
-local_name    = "delete_namespace"
-file          = "src/routes.rs"
-
-# Core v1 — pods
+upstream_name = "BeforeUpdate"
+local_name    = "for_update"
+file          = "src/api/prepare.rs"
 
 [[functions]]
-upstream_name = "ListPods"
-local_name    = "list_pods"
-file          = "src/routes.rs"
+upstream_name = "PatchResource"
+local_name    = "patch"
+file          = "src/api/serve.rs"
 
 [[functions]]
-upstream_name = "CreatePod"
-local_name    = "create_pod"
-file          = "src/routes.rs"
+upstream_name = "applyPatcher"
+local_name    = "apply"
+file          = "src/api/serve.rs"
 
 [[functions]]
-upstream_name = "GetPod"
-local_name    = "get_pod"
-file          = "src/routes.rs"
+upstream_name = "jsonPatcher"
+local_name    = "json_patch"
+file          = "src/api/patch.rs"
 
 [[functions]]
-upstream_name = "DeletePod"
-local_name    = "delete_pod"
-file          = "src/routes.rs"
-
-# Core v1 — services
+upstream_name = "smpPatcher"
+local_name    = "strategic_merge_patch"
+file          = "src/api/strategic.rs"
 
 [[functions]]
-upstream_name = "ListServices"
-local_name    = "list_services"
-file          = "src/routes.rs"
+upstream_name = "GetResource"
+local_name    = "read"
+file          = "src/api/serve.rs"
 
 [[functions]]
-upstream_name = "CreateService"
-local_name    = "create_service"
-file          = "src/routes.rs"
+upstream_name = "ListResource"
+local_name    = "list_or_watch"
+file          = "src/api/serve.rs"
 
 [[functions]]
-upstream_name = "GetService"
-local_name    = "get_service"
-file          = "src/routes.rs"
+upstream_name = "DeleteResource"
+local_name    = "delete"
+file          = "src/api/serve.rs"
 
 [[functions]]
-upstream_name = "DeleteService"
-local_name    = "delete_service"
-file          = "src/routes.rs"
-
-# apps/v1 — deployments
+upstream_name = "DeleteCollection"
+local_name    = "delete_collection"
+file          = "src/api/serve.rs"
 
 [[functions]]
-upstream_name = "ListDeployments"
-local_name    = "list_deployments"
-file          = "src/routes.rs"
+upstream_name = "serveWatch"
+local_name    = "watch"
+file          = "src/api/serve.rs"
 
 [[functions]]
-upstream_name = "CreateDeployment"
-local_name    = "create_deployment"
-file          = "src/routes.rs"
+upstream_name = "ScaleREST"
+local_name    = "write_scale"
+file          = "src/api/serve.rs"
 
 [[functions]]
-upstream_name = "GetDeployment"
-local_name    = "get_deployment"
-file          = "src/routes.rs"
+upstream_name = "BindingREST"
+local_name    = "bind"
+file          = "src/api/serve.rs"
 
 [[functions]]
-upstream_name = "DeleteDeployment"
-local_name    = "delete_deployment"
-file          = "src/routes.rs"
-
-# apps/v1 — statefulsets
+upstream_name = "EvictionREST"
+local_name    = "evict"
+file          = "src/api/serve.rs"
 
 [[functions]]
-upstream_name = "ListStatefulSets"
-local_name    = "list_statefulsets"
-file          = "src/routes.rs"
+upstream_name = "ServerGroupResources"
+local_name    = "resource_list"
+file          = "src/api/discovery.rs"
 
 [[functions]]
-upstream_name = "CreateStatefulSet"
-local_name    = "create_statefulset"
-file          = "src/routes.rs"
-
-# batch/v1 — jobs
+upstream_name = "ServerGroups"
+local_name    = "group_list"
+file          = "src/api/discovery.rs"
 
 [[functions]]
-upstream_name = "ListJobs"
-local_name    = "list_jobs"
-file          = "src/routes.rs"
+upstream_name = "OpenAPIV3"
+local_name    = "openapi"
+file          = "src/api/discovery.rs"
 
 [[functions]]
-upstream_name = "CreateJob"
-local_name    = "create_job"
-file          = "src/routes.rs"
-
-# rbac
+upstream_name = "SetObjectDefaults"
+local_name    = "set_defaults"
+file          = "src/api/defaults.rs"
 
 [[functions]]
-upstream_name = "ListClusterRoles"
-local_name    = "list_clusterroles"
-file          = "src/routes.rs"
+upstream_name = "ValidateObject"
+local_name    = "validate"
+file          = "src/api/validate.rs"
 
 [[functions]]
-upstream_name = "CreateClusterRole"
-local_name    = "create_clusterrole"
-file          = "src/routes.rs"
+upstream_name = "ValidateObjectUpdate"
+local_name    = "validate_update"
+file          = "src/api/validate.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
 

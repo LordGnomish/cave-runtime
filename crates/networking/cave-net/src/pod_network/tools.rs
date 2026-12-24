@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Cave Runtime contributors
+//! The programs that change the network of the node: `ip` and `bridge` of
+//! iproute2, `nft`, and `conntrack` where it is installed.
+
+use super::error::{NetworkError, Result};
+use rustix::fs::{flock, FlockOperation};
+use rustix::process::{pidfd_open, pidfd_send_signal, Pid, PidfdFlags, Signal};
+use std::fs::{File, OpenOptions};
+use std::io::{Seek, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+#[derive(Debug)]
+pub(crate) struct Tools {
+    ip: PathBuf,
+    /// Only the bridge needs these two.
+    bridge: Option<PathBuf>,
+    nft: Option<PathBuf>,
+    conntrack: Option<PathBuf>,
+    timeout: Duration,
+    scripts: PathBuf,
+    next_script: AtomicU64,
+}
+
+impl Tools {
+    pub(crate) fn find(data_dir: &Path, timeout: Duration) -> Result<Self> {
+        let scripts = data_dir.join("scripts");
+        std::fs::create_dir_all(&scripts)
+            .map_err(NetworkError::io(format!("create {}", scripts.display())))?;
+        let tools = Self {
+            ip: find("ip", "iproute2")?,
+            bridge: find("bridge", "iproute2").ok(),
+            nft: find("nft", "nftables").ok(),
+            conntrack: find("conntrack", "conntrack").ok(),
+            timeout,
+            scripts,
+            next_script: AtomicU64::new(0),
+        };
+        tools.wait_for_programs_of_an_earlier_run()?;
+        Ok(tools)
+    }
+
+    /// Whether all programs are there that the bridge needs.
+    pub(crate) fn check(&self) -> Result<()> {
+        self.bridge_program().and(self.nft_program()).map(drop)
+    }
+
+    fn bridge_program(&self) -> Result<&Path> {
+        match &self.bridge {
+            Some(path) => Ok(path),
+            None => Err(missing("bridge", "iproute2")),
+        }
+    }
+
+    fn nft_program(&self) -> Result<&Path> {
+        match &self.nft {
+            Some(path) => Ok(path),
+            None => Err(missing("nft", "nftables")),
+        }
+    }
+
+    /// The families, of those asked for, in which a table of this name is.
+    pub(crate) fn tables_there<'a>(
+        &self,
+        name: &str,
+        families: &[&'a str],
+    ) -> Result<Vec<&'a str>> {
+        // Without the program nobody has made one with it.
+        if self.nft.is_none() {
+            return Ok(Vec::new());
+        }
+        let answer = self.ask_nft(&["-j", "list", "tables"])?;
+        let tables = answer["nftables"].as_array().cloned().unwrap_or_default();
+        let is_there = |family: &str| {
+            let mut tables = tables.iter().map(|t| &t["table"]);
+            tables.any(|t| t["family"] == family && t["name"] == name)
+        };
+        Ok(families.iter().copied().filter(|f| is_there(f)).collect())
+    }
+
+    pub(crate) fn nft_table(&self, family: &str, name: &str) -> Result<serde_json::Value> {
+        self.ask_nft(&["-j", "list", "table", family, name])
+    }
+
+    pub(crate) fn nft_ruleset(&self) -> Result<serde_json::Value> {
+        self.ask_nft(&["-j", "list", "ruleset"])
+    }
+
+    /// Asks `ip` something; the answer is JSON.
+    pub(crate) fn ask_ip(&self, args: &[&str]) -> Result<Vec<serde_json::Value>> {
+        self.ask(&self.ip, args)
+    }
+
+    fn ask(&self, program: &Path, args: &[&str]) -> Result<Vec<serde_json::Value>> {
+        let args: Vec<&str> = std::iter::once("-json")
+            .chain(args.iter().copied())
+            .collect();
+        let text = self.run(program, &args)?;
+        if text.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        serde_json::from_str(&text).map_err(|e| NetworkError::Program {
+            command: describe(program, &args),
+            message: format!("the answer is not JSON ({e}); is this iproute2?"),
+        })
+    }
+
+    /// Asks `bridge` something; the answer is JSON.
+    pub(crate) fn ask_bridge(&self, args: &[&str]) -> Result<Vec<serde_json::Value>> {
+        self.ask(self.bridge_program()?, args)
+    }
+
+    pub(crate) fn ip(&self, script: &str) -> Result<()> {
+        self.run_script(&self.ip, &["-batch", "-"], script)
+    }
+
+    pub(crate) fn bridge(&self, script: &str) -> Result<()> {
+        self.run_script(self.bridge_program()?, &["-batch", "-"], script)
+    }
+
+    /// Loads rules: all of them, or none when one is refused.
+    pub(crate) fn nft(&self, script: &str) -> Result<()> {
+        self.run_script(self.nft_program()?, &["-f", "-"], script)
+    }
+
+    fn ask_nft(&self, args: &[&str]) -> Result<serde_json::Value> {
+        let nft = self.nft_program()?;
+        let text = self.run(nft, args)?;
+        serde_json::from_str(&text).map_err(|e| NetworkError::Program {
+            command: describe(nft, args),
+            message: format!("the answer is not JSON ({e})"),
+        })
+    }
+
+    pub(crate) fn has_conntrack(&self) -> bool {
+        self.conntrack.is_some()
+    }
+
+    /// Makes the kernel forget the datagram flows that match. Without the
+    /// program nothing happens; `has_conntrack` tells.
+    pub(crate) fn forget_flows(&self, filter: &[&str]) -> Result<()> {
+        let Some(program) = &self.conntrack else {
+            return Ok(());
+        };
+        let args: Vec<&str> = ["-D", "-p", "udp"].iter().chain(filter).copied().collect();
+        match self.run(program, &args) {
+            // This is how it says that there was no such flow.
+            Err(NetworkError::Program { message, .. })
+                if message.contains("0 flow entries have been deleted") =>
+            {
+                Ok(())
+            }
+            other => other.map(drop),
+        }
+    }
+
+    fn run(&self, program: &Path, args: &[&str]) -> Result<String> {
+        let mut command = Command::new(program);
+        command.args(args).env("LC_ALL", "C").stdin(Stdio::null());
+        let output =
+            output_within(command, self.timeout).map_err(|e| e.about(&describe(program, args)))?;
+        if output.status.success() {
+            return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        }
+        Err(failure(program, args, &output, ""))
+    }
+
+    fn run_script(&self, program: &Path, args: &[&str], script: &str) -> Result<()> {
+        let mut command = Command::new(program);
+        command.args(args).env("LC_ALL", "C");
+        let output = self.run_with_input(command, &describe(program, args), script)?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(failure(program, args, &output, script))
+    }
+
+    /// Runs a program that changes something. It reads what to do from a file
+    /// that it holds locked for as long as it runs, also when this process is
+    /// gone by then, so that the next one can wait for its end.
+    pub(crate) fn run_with_input(
+        &self,
+        mut command: Command,
+        what: &str,
+        input: &str,
+    ) -> Result<Output> {
+        let number = self.next_script.fetch_add(1, Ordering::Relaxed);
+        let path = self.scripts.join(number.to_string());
+        let prepare = || -> std::io::Result<File> {
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)?;
+            flock(&file, FlockOperation::NonBlockingLockExclusive)?;
+            file.write_all(input.as_bytes())?;
+            file.rewind()?;
+            Ok(file)
+        };
+        let result = prepare()
+            .map_err(NetworkError::io(format!("write {}", path.display())))
+            .and_then(|file| {
+                command.stdin(file);
+                output_within(command, self.timeout).map_err(|e| e.about(what))
+            });
+        let _ = std::fs::remove_file(&path);
+        result
+    }
+
+    fn wait_for_programs_of_an_earlier_run(&self) -> Result<()> {
+        let trouble = |e| NetworkError::Io {
+            what: format!("look into {}", self.scripts.display()),
+            source: e,
+        };
+        let start = Instant::now();
+        for file in std::fs::read_dir(&self.scripts).map_err(trouble)? {
+            let path = file.map_err(trouble)?.path();
+            let script = File::open(&path).map_err(trouble)?;
+            while let Err(e) = flock(&script, FlockOperation::NonBlockingLockExclusive) {
+                if e != rustix::io::Errno::WOULDBLOCK {
+                    return Err(trouble(e.into()));
+                }
+                // It had its time when it was started, and now it had it again.
+                if start.elapsed() > self.timeout {
+                    end_readers_of(&path);
+                }
+                if start.elapsed() > self.timeout + Duration::from_secs(1) {
+                    return Err(NetworkError::ProgramStillRuns(path));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::fs::remove_file(&path).map_err(trouble)?;
+        }
+        Ok(())
+    }
+}
+
+enum RunError {
+    Start(std::io::Error),
+    Timeout(Duration),
+}
+
+impl RunError {
+    fn about(self, command: &str) -> NetworkError {
+        match self {
+            Self::Start(source) => NetworkError::Io {
+                what: format!("run {command}"),
+                source,
+            },
+            Self::Timeout(after) => NetworkError::ProgramTimeout {
+                command: command.into(),
+                seconds: after.as_secs(),
+            },
+        }
+    }
+}
+
+/// Ends every process that has this file open. Only a program that was started
+/// with it can have: it is nobody else's, in a folder of our own.
+fn end_readers_of(path: &Path) {
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    let Ok(path) = path.canonicalize() else {
+        return;
+    };
+    for process in processes.flatten() {
+        let number = process.file_name().to_string_lossy().parse().ok();
+        let Some(pid) = number.and_then(Pid::from_raw) else {
+            continue;
+        };
+        if pid == rustix::process::getpid() {
+            continue;
+        }
+        // Held before it is looked at, so that it is the same one afterwards.
+        let Ok(held) = pidfd_open(pid, PidfdFlags::empty()) else {
+            continue;
+        };
+        let Ok(files) = std::fs::read_dir(process.path().join("fd")) else {
+            continue;
+        };
+        let mut files = files.flatten();
+        if files.any(|f| std::fs::read_link(f.path()).is_ok_and(|to| to == path)) {
+            tracing::warn!(%pid, "ended a program of an earlier run that did not come to its end");
+            let _ = pidfd_send_signal(held, Signal::KILL);
+        }
+    }
+}
+
+/// Runs a program to its end, or stops it, and all it has started, when that
+/// takes too long.
+fn output_within(mut command: Command, timeout: Duration) -> std::result::Result<Output, RunError> {
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(RunError::Start)?;
+    let pid = Pid::from_child(&child);
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || send.send(child.wait_with_output()));
+    match receive.recv_timeout(timeout) {
+        Ok(output) => output.map_err(RunError::Start),
+        Err(_) => {
+            let _ = rustix::process::kill_process_group(pid, Signal::KILL);
+            Err(RunError::Timeout(timeout))
+        }
+    }
+}
+
+fn program_dirs() -> Vec<String> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    path.split(':')
+        .filter(|dir| dir.starts_with('/'))
+        .chain(["/usr/sbin", "/usr/bin", "/sbin", "/bin"])
+        .map(String::from)
+        .collect()
+}
+
+fn find(name: &str, package: &'static str) -> Result<PathBuf> {
+    program_dirs()
+        .iter()
+        .map(|dir| Path::new(dir).join(name))
+        .find(|path| path.is_file())
+        .ok_or_else(|| missing(name, package))
+}
+
+fn missing(name: &str, package: &'static str) -> NetworkError {
+    NetworkError::ProgramMissing {
+        name: name.into(),
+        package,
+        looked_in: program_dirs().join(", "),
+    }
+}
+
+fn describe(program: &Path, args: &[&str]) -> String {
+    let name = program.file_name().unwrap_or(program.as_os_str());
+    format!("{} {}", name.to_string_lossy(), args.join(" "))
+}
+
+/// Puts what the program said into one line, with the line of the script it
+/// said it about.
+fn failure(program: &Path, args: &[&str], output: &Output, script: &str) -> NetworkError {
+    let said = String::from_utf8_lossy(&output.stderr);
+    let mut command = describe(program, args);
+    let mut lines: Vec<&str> = Vec::new();
+    for line in said.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        match line.strip_prefix("Command failed -:") {
+            Some(number) => {
+                let line = number
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| script.lines().nth(n.saturating_sub(1)));
+                if let Some(line) = line {
+                    let name = program.file_name().unwrap_or(program.as_os_str());
+                    command = format!("{} {line}", name.to_string_lossy());
+                }
+            }
+            None => lines.push(line),
+        }
+    }
+    let mut message = lines.join("; ");
+    if message.is_empty() {
+        message = output.status.to_string();
+    }
+    if message.contains("Operation not permitted") || message.contains("Permission denied") {
+        message.push_str(" (this needs root or CAP_NET_ADMIN)");
+    }
+    NetworkError::Program { command, message }
+}

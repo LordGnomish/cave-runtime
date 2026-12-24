@@ -7,6 +7,56 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Follows etcd 3.7.5. `CLIENTS.md` says what of 3.7 is missing. What a client
+  sees:
+  - `KV.RangeStream` answers with a list in parts, all of one revision. The
+    `kube-apiserver` of Kubernetes 1.38 lists with it.
+  - A range with `keys_only` has no leases, except in the order of the values.
+  - Every user may ask for the status, over HTTP too, and everybody whether
+    authentication is enabled.
+  - The version is `3.7.5-cave`, and 3.7.0 in the status and in a snapshot, which
+    `etcdutl` 3.7 restores. Files of older versions of this crate are read as
+    before.
+- Answers that were not those of etcd: a limit without an order counts before
+  the values are sorted; what is alike in what it is sorted by keeps the order of
+  the keys; a transaction may delete all keys from one on and put some of them;
+  of a missing lease and a missing key the lease is named; `HashKV` after a
+  compaction; the revision with which the watch of a compacted revision ends;
+  the size of a server without keys is not 0, by which `etcdctl` divides.
+- What a client meets over HTTP, as over gRPC:
+  - 400 for a key without a name, for a transaction that changes a key twice, for
+    one with more than 128 operations and for one that reads too much
+    (`CLIENTS.md`).
+  - Where writes go through Raft: 501 for transactions, for leases, for `prev_kv`
+    and for keys and values that are no text. A delete says how many keys there
+    were, and its end may be any bytes.
+  - Keys and permissions are any bytes. The end of a permission that was granted
+    over HTTP before may be another one than was asked for: look at the
+    permissions once with `role/get`.
+  - The stream of a watch has a comment every 15 seconds.
+- Before going back to an older version of this server, take back the permissions
+  whose key or end is no text in UTF-8, or the older one cannot read the snapshot.
+- etcd's own clients work: `router_with_bridge` has the gRPC services of etcd
+  beside the HTTP routes. `CLIENTS.md` has the commands of `etcdctl` one
+  by one, and what is refused where writes go through Raft.
+  - Keys and values are any bytes.
+  - Ranges have a limit, an order and bounds for the revisions. Transactions
+    answer with what each operation did. Watches start at a revision, go on
+    until they are canceled and tell their progress. Leases are renewed over a
+    stream.
+  - `Maintenance` has the status, the alarms, the hash of the keys as etcd
+    computes it, and a snapshot in the format of etcd.
+  - The build takes `protoc`, as that of `cave-dns` does.
+- The keys and their history are kept as in etcd, for the HTTP routes too. What
+  a client sees: a transaction, a lease that ends and a delete are one revision,
+  and a delete of nothing is none; a compaction keeps what every key had in its
+  revision; a range at a revision that is still to come is refused with 400; a
+  store that was put back from a snapshot has nothing from before it.
+- The server chooses the number of a lease at random.
+- Envelopes (`kms`, `kms_v2`, `kms_chain`) have a new random key and nonce for
+  each value, and both the value and its key are sealed with AES-256-GCM. The
+  wire format of `kms_v2` is version 2, and envelopes from before are not
+  opened. `reset_dek_counter_for_test` and `reset_nonce_for_test` are gone.
 - A store from `snap_db::restore_into_store` is as it was saved: every key has
   its revisions and its version, and the next change comes after the revision of
   the snapshot. What is older than the snapshot counts as compacted. Before, the
@@ -15,7 +65,7 @@ the runtime hits `v1.0`.
   write, and every key; those from U+FFFF on were missing.
 - `KvStore` has functions for whoever repeats a log: `restore_key`,
   `restore_put`, `restore_deletion` and `continue_after`.
-- Signing in and permissions are those of etcd v3.6.10; `AUTH.md` has the rule
+- Signing in and permissions are those of etcd; `AUTH.md` has the rule
   of every route, the errors and what differs from etcd.
   - Authentication is enabled once there is a user `root` with the role `root`,
     and only the root role administers users, roles, members and maintenance.
@@ -54,7 +104,7 @@ the runtime hits `v1.0`.
 - Bytes in one request that are partly base-64 and partly plain text are refused
   with 400. A range may start at bytes that are no text.
 - The HTTP API takes a request without the fields that etcd lets a request
-  leave out (`rpc.proto` and `auth.proto` of etcd v3.6.10); most of them were
+  leave out (`rpc.proto` and `auth.proto` of etcd); most of them were
   required, and a request without them was answered with 422.
   - Optional now: `keys_only`, `count_only`, `value`, `prev_kv`, `physical`,
     `progress_notify`, `TTL`, `keys` (of a lease), `compare`, `success`,
