@@ -5,22 +5,19 @@
 //! Implements Argo Rollouts + Flagger-compatible endpoints for creating,
 //! querying, and controlling progressive delivery rollouts.
 
+use axum::response::Response;
 use axum::{
     Router,
     extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Json},
-    routing::{delete, get, post, put},
+    routing::{get, post},
 };
-use chrono::Utc;
+use cave_core::not_there::not_there;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::{
-    RolloutsState,
-    engine::{advance_canary, apply_canary_action, initial_status},
-    models::*,
-};
+use crate::{RolloutsState, models::*};
 
 // ── Router ────────────────────────────────────────────────────────────────────
 
@@ -82,27 +79,8 @@ async fn list_rollouts(
     Json(vec![])
 }
 
-async fn create_rollout(
-    State(_state): State<Arc<RolloutsState>>,
-    Json(req): Json<CreateRolloutRequest>,
-) -> impl IntoResponse {
-    let now = Utc::now();
-    let status = initial_status(&req.strategy);
-    let rollout = Rollout {
-        id: Uuid::new_v4(),
-        name: req.name,
-        namespace: req.namespace,
-        workload_ref: req.workload_ref,
-        strategy: req.strategy,
-        status,
-        traffic: req.traffic,
-        analysis: req.analysis,
-        notifications: req.notifications.unwrap_or_default(),
-        created_at: now,
-        updated_at: now,
-    };
-    // TODO: persist
-    (StatusCode::CREATED, Json(rollout))
+async fn create_rollout() -> Response {
+    not_there("Rollouts are not kept yet, and nothing moves traffic.")
 }
 
 async fn get_rollout(
@@ -113,21 +91,12 @@ async fn get_rollout(
     StatusCode::NOT_FOUND
 }
 
-async fn update_rollout(
-    State(_state): State<Arc<RolloutsState>>,
-    Path(rollout_id): Path<Uuid>,
-    Json(_req): Json<serde_json::Value>,
-) -> impl IntoResponse {
-    let _ = rollout_id;
-    StatusCode::OK
+async fn update_rollout() -> Response {
+    not_there("Rollouts are not kept yet, and nothing moves traffic.")
 }
 
-async fn delete_rollout(
-    State(_state): State<Arc<RolloutsState>>,
-    Path(rollout_id): Path<Uuid>,
-) -> StatusCode {
-    let _ = rollout_id;
-    StatusCode::NO_CONTENT
+async fn delete_rollout() -> Response {
+    not_there("Rollouts are not kept yet, and nothing moves traffic.")
 }
 
 async fn rollout_status(
@@ -139,15 +108,8 @@ async fn rollout_status(
 }
 
 /// POST /api/rollouts/{id}/action — promote, abort, pause, resume, retry
-async fn rollout_action(
-    State(_state): State<Arc<RolloutsState>>,
-    Path(rollout_id): Path<Uuid>,
-    Json(req): Json<RolloutActionRequest>,
-) -> impl IntoResponse {
-    let _ = rollout_id;
-    // TODO: load rollout from DB, call apply_canary_action / blue_green equivalent
-    let _ = req;
-    StatusCode::ACCEPTED
+async fn rollout_action() -> Response {
+    not_there("Rollouts are not kept yet, and nothing moves traffic.")
 }
 
 // ── Analysis Templates ────────────────────────────────────────────────────────
@@ -159,20 +121,8 @@ async fn list_analysis_templates(
     Json(vec![])
 }
 
-async fn create_analysis_template(
-    State(_state): State<Arc<RolloutsState>>,
-    Json(req): Json<CreateAnalysisTemplateRequest>,
-) -> impl IntoResponse {
-    let tmpl = AnalysisTemplate {
-        id: Uuid::new_v4(),
-        name: req.name,
-        namespace: req.namespace,
-        metrics: req.metrics,
-        dry_run_metrics: vec![],
-        args: req.args,
-        created_at: Utc::now(),
-    };
-    (StatusCode::CREATED, Json(tmpl))
+async fn create_analysis_template() -> Response {
+    not_there("Templates for the analysis of a rollout are not kept yet.")
 }
 
 async fn get_analysis_template(
@@ -183,12 +133,8 @@ async fn get_analysis_template(
     StatusCode::NOT_FOUND
 }
 
-async fn delete_analysis_template(
-    State(_state): State<Arc<RolloutsState>>,
-    Path(template_id): Path<Uuid>,
-) -> StatusCode {
-    let _ = template_id;
-    StatusCode::NO_CONTENT
+async fn delete_analysis_template() -> Response {
+    not_there("Templates for the analysis of a rollout are not kept yet.")
 }
 
 // ── Analysis Runs ─────────────────────────────────────────────────────────────

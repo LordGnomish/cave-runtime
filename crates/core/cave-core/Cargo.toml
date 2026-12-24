@@ -17,6 +17,14 @@ crc32fast = "1"
 # New keys (src/secret_key.rs).
 hex = { workspace = true }
 rand = { workspace = true }
+# The answer of a route whose feature is not there yet (src/not_there.rs).
+axum = { workspace = true, optional = true }
+tower = { workspace = true, optional = true, features = ["util"] }
+
+[features]
+http = ["dep:axum"]
+# Asks a router for such answers. For tests only.
+http-testing = ["http", "dep:tower"]
 
 [target.'cfg(unix)'.dependencies]
 # Whose files are ours (src/private_file.rs), and locks on folders
@@ -26,3 +34,4 @@ nix = { version = "0.29", features = ["fs", "user"] }
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"
+tokio = { workspace = true }
