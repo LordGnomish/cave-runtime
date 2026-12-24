@@ -243,7 +243,7 @@ class Versions(unittest.TestCase):
         ):
             with self.subTest(pin=pin):
                 tags = [pin, newest, *others]
-                self.assertEqual(max((v, t) for t in tags if (v := pins.version(t, pin, repo)))[1], newest)
+                self.assertEqual(max((v[0], t) for t in tags if (v := pins.version(t, pin, repo)))[1], newest)
 
 
 class Rules(unittest.TestCase):
