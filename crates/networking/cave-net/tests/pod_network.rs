@@ -160,7 +160,13 @@ async fn a_mapped_udp_port_follows_the_pod(node: &Node, family: Family) {
             node::leave_out("a_mapped_udp_port_follows_the_pod: the second pod was left out: the program conntrack is not installed");
         } else {
             // Within a second: the pod is ready when `attach` returns.
-            assert_eq!(ask_udp(&client, address, 5353).unwrap(), id);
+            let answer = ask_udp(&client, address, 5353);
+            assert_eq!(
+                answer.ok().as_deref(),
+                Some(id),
+                "{:?}",
+                net.warnings().await
+            );
         }
         net.detach(id).await.unwrap();
         assert!(ask_udp(&client, address, 5353).is_err());
