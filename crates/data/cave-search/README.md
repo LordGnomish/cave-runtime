@@ -38,7 +38,7 @@ Comprehensive unit tests cover index construction, query parsing, and ranking lo
 
 ## License
 
-Apache-2.0
+AGPL-3.0-or-later
 
 ## See also
 

@@ -38,7 +38,7 @@ Test coverage is currently minimal, focusing on unit tests for configuration par
 
 ## License
 
-Apache-2.0
+AGPL-3.0-or-later
 
 ## See also
 

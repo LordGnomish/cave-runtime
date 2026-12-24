@@ -38,7 +38,7 @@ Comprehensive unit tests cover individual handler logic and RBAC evaluation. Int
 
 ## License
 
-Apache-2.0
+AGPL-3.0-or-later
 
 ## See also
 

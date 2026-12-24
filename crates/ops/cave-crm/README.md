@@ -38,7 +38,7 @@ Unit tests cover all core business logic and data validation rules. Integration 
 
 ## License
 
-Apache-2.0
+AGPL-3.0-or-later
 
 ## See also
 

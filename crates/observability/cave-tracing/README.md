@@ -37,7 +37,7 @@ Comprehensive unit and integration tests cover sampling logic, batching delays, 
 
 ## License
 
-Apache-2.0
+AGPL-3.0-or-later
 
 ## See also
 

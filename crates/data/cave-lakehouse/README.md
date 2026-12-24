@@ -38,7 +38,7 @@ Comprehensive unit tests cover metadata parsing, schema evolution, and transacti
 
 ## License
 
-Apache-2.0
+AGPL-3.0-or-later
 
 ## See also
 

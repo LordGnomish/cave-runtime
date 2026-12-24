@@ -38,7 +38,7 @@ Unit tests cover serialization, deserialization, and validation logic for all pu
 
 ## License
 
-Apache-2.0
+AGPL-3.0-or-later
 
 ## See also
 

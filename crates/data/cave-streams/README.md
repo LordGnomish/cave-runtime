@@ -37,7 +37,7 @@ Unit tests cover protocol encoding and decoding logic extensively. Integration t
 
 ## License
 
-Apache-2.0
+AGPL-3.0-or-later
 
 ## See also
 

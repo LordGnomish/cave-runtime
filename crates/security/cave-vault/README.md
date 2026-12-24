@@ -8,7 +8,7 @@ This crate is in a pre-OSS-launch state, with API parity actively tracked agains
 
 ## Upstream
 
-- [openbao/openbao v2.5.3](https://github.com/openbao/openbao) — a fork of HashiCorp Vault, licensed under Apache-2.0 since v2.
+- [openbao/openbao v2.5.3](https://github.com/openbao/openbao) — a fork of HashiCorp Vault (License: MPL-2.0).
 
 ## Surface ported
 
@@ -35,7 +35,7 @@ This crate is in a pre-OSS-launch state, with API parity actively tracked agains
 
 ## License
 
-Apache-2.0 (matches upstream OpenBao/HashiCorp Vault licensing).
+AGPL-3.0-or-later (matches workspace policy).
 
 ## See also
 

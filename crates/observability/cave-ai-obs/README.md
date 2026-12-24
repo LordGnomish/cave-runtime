@@ -37,7 +37,7 @@ Unit tests cover context propagation and serialization correctness. Integration 
 
 ## License
 
-Apache-2.0
+AGPL-3.0-or-later
 
 ## See also
 
