@@ -22,6 +22,7 @@ pub fn list_node_scores(
     ctx: &RequestCtx,
 ) -> Result<Vec<NodeScoreRow>, SchedulerViewError> {
     let nodes = super::plugins::list_nodes(state, ctx)?;
+    only_in_examples!(state);
     Ok(nodes
         .into_iter()
         .enumerate()

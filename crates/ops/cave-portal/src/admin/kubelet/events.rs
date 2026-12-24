@@ -27,6 +27,7 @@ pub fn list_events(
     ctx: &RequestCtx,
 ) -> Result<Vec<EventRow>, KubeletViewError> {
     let pods = super::pods::list_pods(state, ctx)?;
+    only_in_examples!(state);
     let mut out: Vec<EventRow> = pods
         .iter()
         .enumerate()

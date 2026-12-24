@@ -50,7 +50,7 @@ pub fn starter_logql() -> &'static [(&'static str, &'static str)] {
 }
 
 pub(super) fn render_section(
-    _state: &AdminState,
+    state: &AdminState,
     ctx: &RequestCtx,
 ) -> Result<String, GrafanaViewError> {
     ctx.authorise(Permission::GrafanaRead)?;
@@ -84,17 +84,32 @@ pub(super) fn render_section(
   <ul class="text-sm space-y-1">{promql}</ul>
   <h3 class="text-md font-semibold mt-3 mb-1">Starter LogQL</h3>
   <ul class="text-sm space-y-1">{logql}</ul>
-  <form class="mt-3 flex flex-col gap-2 max-w-3xl">
-    <select class="border rounded px-2 py-1 w-48" name="datasource">
-      <option>prom-prod</option><option>loki-prod</option><option>tempo-prod</option>
-    </select>
-    <textarea class="border rounded px-2 py-2 font-mono text-sm h-24" placeholder="PromQL or LogQL…"></textarea>
-    <button type="button" class="px-3 py-1 rounded bg-blue-600 text-white w-fit" disabled>Run (offline)</button>
-  </form>
+  {editor}
 </section>"#,
         promql = promql_chips,
         logql = logql_chips,
+        editor = editor(&super::datasources::list_datasources(state, ctx)?),
     ))
+}
+
+/// Where a query is written, if there is something to ask.
+fn editor(sources: &[super::datasources::DatasourceRow]) -> String {
+    if sources.is_empty() {
+        return crate::admin::render::not_connected("A field for a query, and what can be asked,");
+    }
+    let options: String = sources
+        .iter()
+        .map(|s| format!("<option>{}</option>", escape(s.name)))
+        .collect();
+    format!(
+        r#"<form class="mt-3 flex flex-col gap-2 max-w-3xl">
+    <select class="border rounded px-2 py-1 w-48" name="datasource">
+      {options}
+    </select>
+    <textarea class="border rounded px-2 py-2 font-mono text-sm h-24" placeholder="PromQL or LogQL…"></textarea>
+    <button type="button" class="px-3 py-1 rounded bg-blue-600 text-white w-fit" disabled>Run (offline)</button>
+  </form>"#
+    )
 }
 
 #[cfg(test)]

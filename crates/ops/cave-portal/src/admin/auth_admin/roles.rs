@@ -4,9 +4,10 @@
 //! `/admin/auth/roles` — Realm roles + client roles + composite
 //! roles. Visual port of `js/apps/admin-ui/src/realm-roles/RealmRolesSection.tsx`.
 
-use super::{AuthAdminError, render_admin_nav, require_platform};
+use super::{AuthAdminError, not_connected, render_admin_nav, require_platform};
 use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_full, table_html};
+use crate::admin::state::AdminState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleRow {
@@ -65,8 +66,9 @@ pub fn seeded_roles() -> Vec<RoleRow> {
     ]
 }
 
-pub fn render(ctx: &RequestCtx) -> Result<String, AuthAdminError> {
+pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AuthAdminError> {
     require_platform(ctx)?;
+    only_in_examples!(state, not_connected(ctx, "/admin/auth/roles", "Roles"));
     let roles = seeded_roles();
     let rows: Vec<Vec<String>> = roles
         .iter()
@@ -145,13 +147,13 @@ mod tests {
     #[test]
     fn render_blocks_tenant_admin() {
         let ctx = RequestCtx::developer_as("acme", &[], Persona::TenantAdmin);
-        assert!(render(&ctx).is_err());
+        assert!(render(&AdminState::seeded(), &ctx).is_err());
     }
 
     #[test]
     fn render_emits_composite_marker_for_composite_role() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains(">composite<"));
         assert!(html.contains("platform_admin"));
     }
@@ -159,7 +161,7 @@ mod tests {
     #[test]
     fn render_includes_create_role_button() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("Create role"));
         assert!(html.contains("/admin/auth/roles/new"));
     }

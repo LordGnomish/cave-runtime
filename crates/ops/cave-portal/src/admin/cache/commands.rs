@@ -32,6 +32,7 @@ pub fn list_command_stats(
     ctx: &RequestCtx,
 ) -> Result<Vec<CommandStat>, CacheViewError> {
     let entries = super::keyspace::list_entries(state, ctx)?;
+    only_in_examples!(state);
     let n = entries.len() as u64;
     Ok(vec![
         CommandStat {
@@ -78,6 +79,7 @@ pub fn list_slowlog(
     ctx: &RequestCtx,
 ) -> Result<Vec<SlowlogRow>, CacheViewError> {
     let entries = super::keyspace::list_entries(state, ctx)?;
+    only_in_examples!(state);
     Ok(entries
         .iter()
         .enumerate()

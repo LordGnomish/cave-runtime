@@ -21,7 +21,7 @@ pub mod trigger_authentications;
 pub mod types;
 
 use crate::admin::permission::{Permission, RequestCtx};
-use crate::admin::render::{escape, page_shell_full, table};
+use crate::admin::render::{escape, page_shell_full, table, table_of_the_cluster};
 use crate::admin::state::{AdminState, KedaScaledObject, KedaScalerEvent, scope};
 use crate::admin::types::Cite;
 
@@ -153,11 +153,14 @@ pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, KedaViewEr
 <section class="mt-6"><h2 class="text-lg font-semibold mb-2">Scale events ({n_ev})</h2>{event_tbl}</section>"#,
         n_so = sos.len(),
         n_ev = events.len(),
-        so_tbl = table(
+        so_tbl = table_of_the_cluster(
+            state,
+            "ScaledObjects",
             &["name", "target", "min/current/max", "state", "triggers"],
             &so_rows
         ),
-        trigger_tbl = table(&["trigger", "count"], &trigger_rows),
+        trigger_tbl =
+            table_of_the_cluster(state, "ScaledObjects", &["trigger", "count"], &trigger_rows),
         event_tbl = table(
             &[
                 "when_unix",
