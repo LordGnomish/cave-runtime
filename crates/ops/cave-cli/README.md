@@ -8,7 +8,7 @@ This crate is currently in a pre-open-source-launch phase. Feature parity with t
 
 ## Upstream
 
-- [cave-runtime](https://github.com/cave-os/cave-runtime)
+- [cave-runtime](https://github.com/LordGnomish/cave-runtime)
 
 ## Surface ported
 
@@ -35,10 +35,9 @@ The crate includes comprehensive unit tests for argument parsing, configuration 
 
 ## License
 
-This project is licensed under the Apache License, Version 2.0. You may not use this file except in compliance with the License. A copy of the license is available in the root directory of the workspace.
+AGPL-3.0-or-later (matches workspace policy).
 
 ## See also
 
 - [cave-runtime](../cave-runtime)
-- [cave-core](../cave-core)
-- [cave-config](../cave-config)
+- [cave-core](../../core/cave-core)

@@ -62,6 +62,9 @@ fn what_is_at_another_port_or_address_does_not_get_it() {
 fn localhost_is_where_the_server_listens() {
     // Not every computer has IPv6.
     let Ok(at_v6) = Asked::on("[::1]:0", OK) else {
+        let line = "LEFT OUT sent::localhost_is_where_the_server_listens: there is no IPv6 here\n";
+        // To standard error itself: the harness keeps what a passing test prints.
+        std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
         return;
     };
     let port = at_v6.address.port();

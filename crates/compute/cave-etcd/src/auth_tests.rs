@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Signing in and permissions, seen through the HTTP API.
 //!
-//! Most of these tests are ported from etcd v3.6.10 (Apache-2.0,
+//! Most of these tests are ported from etcd (Apache-2.0,
 //! Copyright The etcd Authors); each names the test it comes from:
 //!   `server/auth/store_test.go`, `server/auth/range_perm_cache_test.go`,
 //!   `tests/common/auth_test.go`, `tests/common/maintenance_auth_test.go`,
@@ -887,6 +887,19 @@ async fn alarms_are_seen_by_users_and_ended_by_root() {
     ok(server.post(&root, path, alarm("Deactivate")).await);
 }
 
+/// `authMaintenanceServer.Status`: how the server is, for everyone who has
+/// signed in.
+#[tokio::test]
+async fn the_status_is_for_users() {
+    let server = Server::guarded().await;
+    let foo = server.foo().await;
+    for (method, path) in [("GET", "status"), ("POST", "v3/maintenance/status")] {
+        let ask = |token| server.send(token, method, path, json!({}));
+        refused(ask(NOBODY).await, USER_EMPTY);
+        ok(ask(&foo).await);
+    }
+}
+
 /// `TestAuthMemberList`: the members are for everyone who has signed in.
 #[tokio::test]
 async fn members_are_listed_for_users_and_changed_by_root() {
@@ -1317,12 +1330,14 @@ proptest! {
             let before = server.0.current_revision();
             let answer = server.post(&foo, "kv/txn", json!({"success": parts})).await;
             // `checkIntervals` in key.go comes first. A transaction within does
-            // not know what those behind it delete.
+            // not know what those behind it delete, and a delete of all keys from
+            // one on (`\0`) does not count (`NewStringAffineInterval`).
             let changes_twice = ops.iter().enumerate().any(|(i, put)| {
                 put.kind == 1 && ops.iter().enumerate().any(|(j, other)| match other.kind {
                     0 => false,
                     1 => j != i && other.span.key == put.span.key,
-                    _ => other.span.has(put.span.key())
+                    _ => other.span.end != Some(0)
+                        && other.span.has(put.span.key())
                         && !(put.nested && other.nested && j > i),
                 })
             });
@@ -2141,13 +2156,13 @@ async fn what_raft_does_not_carry_is_refused() {
     let bridge = Arc::new(RecordingBridge::leader());
     let put = json!({"Put": {"key": b("k"), "value": b("x")}});
     let no_text = json!({"key": b64::encode(&[0xff]), "value": ""});
-    let end = json!({"key": b("a"), "range_end": b64::encode(&[0xff])});
+    let from = json!({"key": b64::encode(&[0xff]), "range_end": b64::encode(&[0])});
     for (path, body) in [
         ("kv/txn", json!({ "success": [put] })),
         ("lease/grant", json!({"TTL": 60})),
         ("lease/revoke", json!({"ID": 1})),
         ("kv/put", no_text),
-        ("kv/deleterange", end),
+        ("kv/deleterange", from),
     ] {
         let (status, _) = server.bridged(&bridge, NOBODY, path, body).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}");

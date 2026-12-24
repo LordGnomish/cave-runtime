@@ -962,7 +962,7 @@ pub const TRACKED_PROJECTS: &[TrackedProject] = &[
     },
     TrackedProject {
         name: "Kamaji",
-        github_repo: "clastix-labs/kamaji",
+        github_repo: "clastix/kamaji",
         cave_module: "cave-kamaji",
         track_features: "TenantControlPlane CRD, multi-tenant Postgres+etcd backend, kine adapter, datastore lifecycle",
         check_frequency: "biweekly",
@@ -986,15 +986,6 @@ pub const TRACKED_PROJECTS: &[TrackedProject] = &[
         check_frequency: "weekly",
         category: "Kubernetes Core",
         phase: 1,
-    },
-    TrackedProject {
-        name: "Cave LLM Tracker",
-        github_repo: "cave-runtime/cave-llm-tracker",
-        cave_module: "cave-llm-tracker",
-        track_features: "HF/Ollama/LMSys/vLLM/llama.cpp/MLX-LM trending + license aggregation, daily verdicts",
-        check_frequency: "daily",
-        category: "ai",
-        phase: 2,
     },
     TrackedProject {
         name: "Ollama (local)",
@@ -1100,6 +1091,12 @@ mod tests {
             "Expected at least 55 tracked projects, got {}",
             TRACKED_PROJECTS.len()
         );
+    }
+
+    #[test]
+    fn this_project_is_not_among_them() {
+        let own = |project: &&TrackedProject| project.github_repo == "LordGnomish/cave-runtime";
+        assert_eq!(TRACKED_PROJECTS.iter().find(own).map(|p| p.name), None);
     }
 
     #[test]

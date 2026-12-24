@@ -15,6 +15,7 @@ set -euo pipefail
 
 [ $# -eq 1 ] || { echo "usage: $0 <image>" >&2; exit 2; }
 IMAGE=$1
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 for tool in docker curl; do
   command -v "$tool" >/dev/null || { echo "missing: $tool" >&2; exit 2; }
 done
@@ -33,21 +34,22 @@ fail() {
   exit 1
 }
 
-# start: a new container on the volume of this run, until it answers.
+# start: a new container on the volume of this run, until it answers. It has a
+# proxy that is not there, as Docker gives every container the one of its client.
 start() {
   docker run -d --name "$NAME" -v "$NAME:/var/lib/cave" -p 127.0.0.1::8080 \
-    --health-interval 1s "$IMAGE" >/dev/null
+    -e http_proxy=http://127.0.0.1:9 --health-interval 1s "$IMAGE" >/dev/null
   local address
   address=$(docker port "$NAME" 8080/tcp)
   for _ in $(seq 60); do
-    if curl -sf --noproxy '*' --max-time 5 -o /dev/null "http://$address/health"; then
-      echo "/health answers on $address"
+    if curl -sf --noproxy '*' --max-time 5 -o /dev/null "http://$address/healthz"; then
+      echo "/healthz answers on $address"
       return
     fi
     [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" = true ] || fail "the server has ended"
     sleep 0.5
   done
-  fail "/health does not answer on $address"
+  fail "/healthz does not answer on $address"
 }
 
 # stop: what `docker stop` does, and the container goes.
@@ -78,6 +80,16 @@ for _ in $(seq 30); do
 done
 [ "$health" = healthy ] || fail "docker says that it is $health"
 echo "docker says that it is healthy"
+
+# The line of the page that takes the token, for the container of this run.
+line='docker exec cave sh -c "until cat local-admin-127.0.0.1-8080.token 2>/dev/null; do sleep 0.2; done"'
+grep -qF -- "export CAVE_TOKEN=\$($line)" "$ROOT/docs/quickstart.md" || fail "docs/quickstart.md does not have this line: $line"
+token=$(bash -c "${line/exec cave/exec $NAME}")
+address=$(docker port "$NAME" 8080/tcp)
+ask() { curl -s --noproxy '*' --max-time 5 -o /dev/null -w '%{http_code}' "$@" "http://$address/api/v1/namespaces"; }
+answers="$(ask) $(echo "Authorization: Bearer $token" | ask -H @-)"
+[ "$answers" = "401 200" ] || fail "without the token and with it the server says $answers"
+echo "the server takes the token of the page"
 
 first=$(key) || fail "there is no jwt.key in the data folder"
 stop

@@ -113,15 +113,17 @@ something is still mounted there, nothing is deleted, and it is tried again.
 
 Most need nothing but Linux. Those with real containers need root and an OCI
 runtime. The ones in `node_real.rs` also need a kube-apiserver and an etcd, which
-they do not download:
+they do not download. `scripts/test_programs.sh` does, for them and for the
+comparisons of other crates:
 
 ```bash
-export CAVE_TEST_KUBE_APISERVER=/path/to/kube-apiserver
-export CAVE_TEST_ETCD=/path/to/etcd
+scripts/test_programs.sh ~/test-programs
+export CAVE_TEST_KUBE_APISERVER=~/test-programs/kube-apiserver
+export CAVE_TEST_ETCD=~/test-programs/etcd
 sudo -E cargo test -p cave-kubelet --test node_real
 ```
 
-What is missing is named in one line that begins with `LEFT OUT`. They were run
-with Kubernetes 1.36.0, etcd 3.6.5 and `runc` 1.5.3 on a computer with cgroups of
-version 1. With version 2 only the cgroups of the pods themselves were tried, and
-not the limits, because that computer has no controllers there.
+What is missing is named in one line that begins with `LEFT OUT`. The job "Real
+containers and networks" runs them with Kubernetes 1.38.0, etcd 3.7.5 and `runc`
+1.5.3 on Ubuntu 26.04, which has cgroups of version 2. They were also run on a
+computer with cgroups of version 1.

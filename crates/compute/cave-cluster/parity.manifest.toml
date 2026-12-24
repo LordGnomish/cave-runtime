@@ -46,16 +46,16 @@ url     = "https://github.com/kubernetes-sigs/cluster-api"
 #                                    cave-runtime responsibility, not per-crate)
 #   8. IPAM provider interface     → sub-component (delegated to cave-net IPAM module)
 #
-# fill_ratio = (83 + 1 + 8) / 92 = 1.0
-# honest_ratio = 83 / 92 = 0.9022 (real port baseline, not inflated)
-mapped_count   = 83
+# fill_ratio = (82 + 1 + 8) / 92 = 0.9891
+# honest_ratio = 82 / 92 = 0.8913 (real port baseline, not inflated)
+mapped_count   = 82
 partial_count  = 1
 skipped_count  = 8
-unmapped_count = 0
+unmapped_count = 1
 total          = 92
-fill_ratio     = 1.0    # (mapped + partial + skipped) / total = 92/92 — 8 upstream surface areas scope-cut per ADR-RUNTIME-PARITY-100-PCT-001 §5
-honest_ratio   = 0.9022
-adr_justified_ratio = 1.0
+fill_ratio     = 0.9891 # (mapped + partial + skipped) / total = 91/92 — 8 upstream surface areas scope-cut per ADR-RUNTIME-PARITY-100-PCT-001 §5
+honest_ratio   = 0.8913
+adr_justified_ratio = 0.9891
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source = "manifest"
 last_audit  = "2026-05-29"
@@ -111,9 +111,9 @@ local    = "src/addons.rs"
 upstream = "util/kubeconfig/kubeconfig.go"
 local    = "src/kubeconfig.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "util/etcd/etcd.go"
-local    = "src/etcd.rs"
+reason   = "Backups and restores of etcd were not carried out; their records said that they were. The file is gone, and the routes answer 501."
 
 [[files]]
 upstream = "internal/util/network/network.go"

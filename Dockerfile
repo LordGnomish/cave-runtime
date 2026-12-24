@@ -4,8 +4,8 @@
 #
 # scripts/image_smoke.sh tries it, and .github/workflows/image.yml does both.
 #
-# The Rust here is a current stable one, which the crates in Cargo.lock need.
-# `rust-version` in Cargo.toml is another thing: what our own code may use.
+# The Rust here is a current stable one. `rust-version` in Cargo.toml is the
+# oldest that is supported.
 
 FROM rust:1.100-alpine AS base
 # protoc for etcd-client; the rest for OpenSSL, which is linked into the program.
@@ -64,10 +64,11 @@ EXPOSE 8080
 # and `-e CAVE_BIND=127.0.0.1` counts, for one that only its pod may reach.
 ENV CAVE_BIND=0.0.0.0
 
-# /health answers without a token. It is asked on the default port; a container
-# that is started with another --port needs a check of its own.
+# /healthz answers without a token. It is asked on the default port; a container
+# that is started with another --port needs a check of its own. `-Y off`: not
+# through the proxy that Docker may give a container.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s \
-    CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+    CMD ["wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
 
 ENTRYPOINT ["cave-runtime"]
 CMD ["--config", "/etc/cave/cave-runtime.yaml"]

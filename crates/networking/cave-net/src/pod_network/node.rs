@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Attach, detach, list, and what happens at the start.
 
-use super::bridge::Bridge;
+use super::bridge::{self, Bridge};
 use super::cni::{self, Network, Record, Runner};
 use super::config::NodeNetworkConfig;
 use super::error::{NetworkError, Result};
@@ -14,7 +14,7 @@ use super::policy::{
 };
 use super::rules;
 use super::tools::Tools;
-use super::types::{check_id, Attachment, AttachmentState, Pod, PortProtocol, Provider};
+use super::types::{check_id, Attachment, AttachmentState, Pod, Provider};
 use ipnet::IpNet;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
@@ -67,6 +67,9 @@ struct Policies {
     path: PathBuf,
     state: Arc<ClusterState>,
     revision: u64,
+    /// Addresses of other nodes that another pod has now, or none. Their flows
+    /// end once the rules are loaded.
+    moved: Vec<IpAddr>,
 }
 
 /// The nodes somebody told us of, kept in a file for the same reason.
@@ -351,6 +354,7 @@ impl Inner {
             state: Arc::new(read_whole(&path)?.unwrap_or_default()),
             path,
             revision: 1,
+            moved: Vec::new(),
         };
         let path = config.data_dir.join(NODES_FILE);
         let nodes = Nodes {
@@ -385,9 +389,12 @@ impl Inner {
             removed: RwLock::new(false),
         };
         inner.bridge.check_owner(&inner.tools)?;
-        inner.remove_what_does_not_run(running)?;
+        let gone = inner.remove_what_does_not_run(running)?;
         inner.check_ranges_of_entries()?;
         inner.ensure_node()?;
+        // Until the rules were loaded those of the run before let others send
+        // to these pods.
+        bridge::forget_flows_of(&inner.tools, &gone);
         for warning in inner.warnings() {
             tracing::warn!("{warning}");
         }
@@ -566,7 +573,7 @@ impl Inner {
         // Whoever sends to a port that the pod no longer has goes elsewhere now.
         if let Some(had) = had.filter(|h| h.attachment.pod.ports != attachment.pod.ports) {
             self.bridge
-                .forget_flows_to_pod(&self.tools, &had.attachment)?;
+                .forget_flows_to_pod(&self.tools, &had.attachment);
         }
         self.bridge.forget_flows_to_ports(&self.tools, attachment)
     }
@@ -602,8 +609,8 @@ impl Inner {
             return self.cni.delete(&self.tools, entry, record);
         }
         self.bridge.unwire(&self.tools, &entry.attachment)?;
-        self.bridge
-            .forget_flows_to_pod(&self.tools, &entry.attachment)
+        bridge::forget_flows_of(&self.tools, &entry.attachment.pod_ips());
+        Ok(())
     }
 
     /// A pod that cannot go does not keep the others; the first error is the
@@ -627,8 +634,10 @@ impl Inner {
     /// next start.
     ///
     /// When one plugin does not answer at all, the others are not waited for.
-    fn remove_what_does_not_run(&self, running: &[String]) -> Result<()> {
+    /// The answer is the addresses of the bridge that are free now.
+    fn remove_what_does_not_run(&self, running: &[String]) -> Result<Vec<IpAddr>> {
         let mut hangs = false;
+        let mut free = Vec::new();
         for entry in self.ledger.entries() {
             let id = entry.id();
             let half_gone = entry.attachment.state == AttachmentState::Detaching;
@@ -653,10 +662,13 @@ impl Inner {
                     continue;
                 }
                 self.ledger.free(id)?;
+                if entry.is_on_bridge() {
+                    free.extend(entry.attachment.pod_ips());
+                }
                 tracing::info!(pod = %entry.attachment.pod.full_name(), id = %id, "removed what was left of a pod");
             }
         }
-        self.remove_unknown_ports()
+        self.remove_unknown_ports().map(|()| free)
     }
 
     fn remove_unknown_ports(&self) -> Result<()> {
@@ -762,7 +774,7 @@ impl Inner {
         let mut plan = Plan::new(&self.tools, &self.bridge, &cluster)?;
         {
             let mut nodes = lock(&self.nodes);
-            nodes.others = Arc::new(plan.others(&self.bridge));
+            nodes.others = Arc::new(plan.others(&self.bridge, &cluster));
             nodes.revision += 1;
         }
         self.load_rules()?;
@@ -883,6 +895,13 @@ impl Inner {
                     "write the policies to {}",
                     policies.path.display()
                 )))?;
+                let moved = state.addresses_that_moved(&policies.state);
+                // The pods here are looked after when they go.
+                let ranges = &self.bridge.ranges;
+                let is_here = |ip: &IpAddr| ranges.iter().any(|r| r.net().contains(ip));
+                policies
+                    .moved
+                    .extend(moved.into_iter().filter(|ip| !is_here(ip)));
                 policies.state = Arc::new(state);
                 policies.revision += 1;
             }
@@ -900,6 +919,11 @@ impl Inner {
             }
         }
         let mut problems = loaded.compiled.problems.clone();
+        drop((loaded, nodes));
+        let moved = std::mem::take(&mut lock(&self.policies).moved);
+        if self.needs_bridge() {
+            bridge::forget_flows_of(&self.tools, &moved);
+        }
         if self.network.is_some() {
             problems.push("the pods on this node have their network from CNI plugins, and only those can keep network policies".into());
         }
@@ -994,16 +1018,13 @@ impl Inner {
             Ok(chains) => warnings.extend(chains),
             Err(e) => warnings.push(format!("the firewall could not be looked at: {e}")),
         }
-        let has_udp_port = |a: &Attachment| {
-            let mut ports = a.pod.ports.iter();
-            ports.any(|p| p.protocol == PortProtocol::Udp)
-        };
-        if !self.tools.has_conntrack() && self.on_bridge().iter().any(has_udp_port) {
-            warnings.push(
-                "the program conntrack is not installed: a client that goes on sending datagrams to \
-                 a mapped port is not led to a pod that takes the place of another"
-                    .into(),
-            );
+        if let Some(problem) = self.tools.conntrack_problem() {
+            if !self.on_bridge().is_empty() {
+                warnings.push(format!(
+                    "flows of a pod that goes are not forgotten, and mapped ports for datagrams \
+                     and policies need that: {problem}"
+                ));
+            }
         }
         warnings
     }

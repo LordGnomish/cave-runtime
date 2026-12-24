@@ -4,7 +4,7 @@ Runtime forensics — Tetragon v1.7.0 deep-port (TracingPolicy + kernel hooks + 
 
 ## Status
 
-Tracked by `parity.manifest.toml`. Current fill ratio: **0.9583** (honest: 0.6818). Tier **D1**.
+Tracked by `parity.manifest.toml`. Current fill ratio: **0.9545** (honest: 0.6818). Tier **D1**.
 
 ## Upstream
 
@@ -19,7 +19,7 @@ the authoritative descriptions of what is in scope.
 
 ## License
 
-Apache-2.0 (matches workspace policy).
+AGPL-3.0-or-later (matches workspace policy).
 
 ## See also
 

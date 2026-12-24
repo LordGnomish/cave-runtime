@@ -379,9 +379,22 @@ impl Site {
             pods.push(agent.attach(node, &pod(&format!("p{}", agent.number))));
         }
         let mut site = Self { nodes, pods };
+        site.wait_for_addresses();
         let problems = site.introduce();
         assert_eq!(problems.is_empty(), tunnel != "never", "{problems:?}");
         site
+    }
+
+    /// While the kernel still looks whether somebody else has the link-local
+    /// address of an interface, it does not ask for neighbours there, and
+    /// what a node passes on over IPv6 waits.
+    fn wait_for_addresses(&self) {
+        node::wait_for_addresses();
+        for node in &self.nodes {
+            node::wait_until("the addresses can be used", || {
+                node.ip("addr").matches("tentative").count() == 0
+            });
+        }
     }
 
     /// Tells every node of all the others.
@@ -474,6 +487,8 @@ async fn everything_can_go_through_the_tunnel(node: &Node, family: Family) {
 
 async fn a_lot_of_data_fits_through_the_tunnel(node: &Node, family: Family) {
     let site = Site::new(node, "when needed");
+    // The way is measured, not how long it takes to find it.
+    site.all_reach_each_other(family);
     // What does not fit is told to the pod; it is not cut to pieces outside.
     let device = site.nodes[0].ip("-o link show dev cave0x");
     assert!(device.contains("mtu 1450"), "{device}");
@@ -722,6 +737,160 @@ async fn nothing_is_left_of_the_way_to_other_nodes(node: &Node) {
     assert!(!routes.contains("10.77."), "{routes}");
     let rules = try_run("ip", &["netns", "exec", "node1", "nft", "list", "ruleset"]).unwrap();
     assert_eq!(rules, "");
+}
+
+/// The port of the tunnel is for the nodes: a pod reaches it at the address of
+/// a pod, and nowhere else. On nodes that need no tunnel it is the same.
+async fn what_pods_send_to_the_port_of_the_tunnel(node: &Node, family: Family) {
+    let mut site = Site::new(node, "never");
+    let (from, to) = (&site.pods[0].ns, &site.nodes[1].ns);
+    let address = crate::of(family, &site.nodes[1].addresses);
+    let _servers = [
+        node::serve_udp(to, family, 8474, "node"),
+        node::serve_udp(to, family, 8475, "node"),
+        node::serve_udp(&site.pods[1].ns, family, 8474, "pod"),
+    ];
+    let client = in_ns(from, || node::udp_client(family));
+    assert_eq!(node::ask_udp(&client, address, 8475).unwrap(), "node");
+    let beside = site.nodes[0].attach(node, &pod("beside"));
+    let _beside = node::serve_udp(&beside.ns, family, 8474, "beside");
+    let (near, far) = (crate::of(family, &beside.ips), site.ip(1, family));
+    assert_eq!(node::ask_udp(&client, near, 8474).unwrap(), "beside");
+    assert_eq!(node::ask_udp(&client, far, 8474).unwrap(), "pod");
+    assert!(node::ask_udp(&client, address, 8474).is_err());
+
+    // Behind the address of a service, too.
+    let (keyword, service) = match family {
+        Family::V4 => ("ip", "192.0.2.10"),
+        Family::V6 => ("ip6", "2001:db8:99::10"),
+    };
+    let to = std::net::SocketAddr::new(address, 0).to_string();
+    let to = to.strip_suffix(":0").unwrap();
+    let rules = format!(
+        "table inet service {{ chain prerouting {{ type nat hook prerouting priority -110; \
+         {keyword} daddr {service} udp dport 53 dnat {keyword} to {to}:8474; \
+         {keyword} daddr {service} udp dport 54 dnat {keyword} to {to}:8475; }}; }}"
+    );
+    run("ip", &["netns", "exec", "node1", "nft", &rules]);
+    let service = service.parse().unwrap();
+    assert_eq!(node::ask_udp(&client, service, 54).unwrap(), "node");
+    assert!(node::ask_udp(&client, service, 53).is_err());
+
+    // The nodes themselves use it.
+    let client = in_ns(&site.nodes[0].ns, || node::udp_client(family));
+    assert_eq!(node::ask_udp(&client, address, 8474).unwrap(), "node");
+}
+
+/// A port of a node that `rules` lead elsewhere, as those of a service do.
+fn lead(on: &str, rules: &str) {
+    let table = format!(
+        "table inet service {{ chain prerouting {{ type nat hook prerouting priority -110; {rules} }}; \
+         chain postrouting {{ type nat hook postrouting priority 90; udp dport {{ 8474, 8475 }} masquerade; }}; }}"
+    );
+    run("ip", &["netns", "exec", on, "nft", &table]);
+}
+
+/// The same for what a service leads there: to the node of the pod itself,
+/// and by way of a port of another node.
+async fn services_do_not_lead_to_the_port_of_the_tunnel(node: &Node, family: Family) {
+    let site = Site::new(node, "never");
+    let (keyword, service) = match family {
+        Family::V4 => ("ip", "192.0.2.10"),
+        Family::V6 => ("ip6", "2001:db8:99::10"),
+    };
+    let own = crate::of(family, &site.nodes[0].addresses);
+    let to = match own {
+        IpAddr::V4(ip) => ip.to_string(),
+        IpAddr::V6(ip) => format!("[{ip}]"),
+    };
+    let _servers = [
+        node::serve_udp(&site.nodes[0].ns, family, 8474, "node"),
+        node::serve_udp(&site.nodes[0].ns, family, 8475, "node"),
+    ];
+    lead(
+        "node1",
+        &format!(
+            "{keyword} daddr {service} udp dport 53 dnat {keyword} to {to}:8474; \
+             {keyword} daddr {service} udp dport 54 dnat {keyword} to {to}:8475;"
+        ),
+    );
+    lead(
+        "node2",
+        &format!(
+            "udp dport 30053 dnat {keyword} to {to}:8474; udp dport 30054 dnat {keyword} to {to}:8475;"
+        ),
+    );
+    let client = in_ns(&site.pods[0].ns, || node::udp_client(family));
+    let service = service.parse().unwrap();
+    let other = crate::of(family, &site.nodes[1].addresses);
+    assert_eq!(node::ask_udp(&client, service, 54).unwrap(), "node");
+    assert_eq!(node::ask_udp(&client, other, 30054).unwrap(), "node");
+    assert!(node::ask_udp(&client, service, 53).is_err());
+    assert!(node::ask_udp(&client, other, 30053).is_err());
+}
+
+/// A client may have any port of its own, also this one; a node has another.
+async fn a_client_whose_port_is_that_of_the_tunnel(node: &Node, family: Family) {
+    let mut site = Site::new(node, "never");
+    let mut dns = pod("dns");
+    dns.ports.push(PortMapping {
+        host_ip: None,
+        host_port: 5353,
+        container_port: 53,
+        protocol: PortProtocol::Udp,
+    });
+    let dns = site.nodes[0].attach(node, &dns);
+    let _server = node::serve_udp(&dns.ns, family, 53, "dns");
+    let address = crate::of(family, &site.nodes[0].addresses);
+    let any = match family {
+        Family::V4 => "0.0.0.0",
+        Family::V6 => "::",
+    };
+    let bound = |port: u16| std::net::UdpSocket::bind((any, port)).unwrap();
+    for port in [8473, 8474] {
+        let client = in_ns(node.own_ns(), || bound(port));
+        let answer = node::ask_udp(&client, address, 5353);
+        assert_eq!(answer.expect("an answer"), "dns", "from {port}");
+    }
+    let client = in_ns(&site.nodes[1].ns, || bound(8474));
+    assert!(node::ask_udp(&client, address, 5353).is_err());
+}
+
+/// The address of a pod on another node goes to another pod: what the first
+/// one was allowed ends on this node, too.
+async fn flows_end_when_an_address_has_another_pod(node: &Node, family: Family) {
+    let mut site = Site::new(node, "never");
+    let state = |name: &str| -> ClusterState {
+        serde_json::from_value(json!({
+            "namespaces": [],
+            "pods": [
+                {"namespace": "default", "name": name, "labels": {"name": name}, "ips": site.pods[0].ips},
+                {"namespace": "default", "name": "p2", "labels": {"name": "p2"}, "ips": site.pods[1].ips},
+            ],
+            "policies": [{"metadata": {"namespace": "default", "name": "p"}, "spec": {
+                "podSelector": {"matchLabels": {"name": "p2"}},
+                "ingress": [{"from": [{"podSelector": {"matchLabels": {"name": "p1"}}}]}]}}],
+        }))
+        .unwrap()
+    };
+    let (first, second) = (state("p1"), state("next"));
+    let _server = node::serve_udp(&site.pods[1].ns, family, 53, "yes");
+    let client = in_ns(&site.pods[0].ns, || node::udp_client(family));
+    let address = site.ip(1, family);
+    site.nodes[1].tell(&Order::Policies(first.clone()));
+    assert_eq!(node::ask_udp(&client, address, 53).unwrap(), "yes");
+    // Nothing new, so it goes on.
+    site.nodes[1].tell(&Order::Policies(first));
+    assert_eq!(node::ask_udp(&client, address, 53).unwrap(), "yes");
+    site.nodes[1].tell(&Order::Policies(second));
+    assert!(node::ask_udp(&client, address, 53).is_err());
+}
+
+node_tests! { both families:
+    what_pods_send_to_the_port_of_the_tunnel,
+    services_do_not_lead_to_the_port_of_the_tunnel,
+    a_client_whose_port_is_that_of_the_tunnel,
+    flows_end_when_an_address_has_another_pod,
 }
 
 node_tests! { once:

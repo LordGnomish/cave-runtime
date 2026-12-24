@@ -151,7 +151,7 @@ impl Sessions {
         let open = self.open.get(name);
         if open.is_some_and(|session| session.is_of(realm, client_id)) {
             self.open.remove(name);
-            self.ended.retain(|_, until| *until > now);
+            self.ended.retain(|_, until| *until >= now);
             self.ended.insert(name.to_owned(), now + ACCESS_TOKEN_TTL);
         }
     }
@@ -296,6 +296,9 @@ impl KeycloakTokenService {
     pub fn decode_access_token(token: &str) -> Option<AccessTokenClaims> {
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_exp = true;
+        // The time is of the clock of this server. What was given back is on
+        // its list until then.
+        validation.leeway = 0;
         validation.set_audience(&["account"]);
         Self::read::<AccessTokenClaims>(token, &validation).filter(|claims| claims.typ == "Bearer")
     }
@@ -313,6 +316,7 @@ impl KeycloakTokenService {
     fn read_refresh_token(token: &str, has_to_be_good: bool) -> Option<RefreshTokenClaims> {
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_exp = has_to_be_good;
+        validation.leeway = 0;
         validation.set_required_spec_claims(&["sub", "exp"]);
         Self::read::<RefreshTokenClaims>(token, &validation)
             .filter(|claims| claims.typ == "Refresh")
@@ -1579,6 +1583,33 @@ mod tests {
         let other = with_another_signature(&expected);
         assert_ne!(other, expected);
         assert!(KeycloakTokenService::decode_refresh_token_raw(&other).is_none());
+    }
+
+    /// A token of a session is good in the second of its end still.
+    #[test]
+    fn an_ended_session_is_known_as_long_as_there_is_a_token_of_it() {
+        let session = || SessionEntry {
+            realm: "r".into(),
+            sub: "s".into(),
+            username: "u".into(),
+            email: None,
+            client_id: "c".into(),
+            scope: "openid".into(),
+            changes: 0,
+            refreshed: 0,
+            exp: i64::MAX,
+        };
+        let mut sessions = Sessions::default();
+        for (name, at, known) in [
+            ("one", 1000, 1),
+            ("two", 1000 + ACCESS_TOKEN_TTL, 2),
+            ("three", 1001 + ACCESS_TOKEN_TTL, 2),
+        ] {
+            sessions.open.insert(name.into(), session());
+            sessions.end("r", "c", name, at);
+            assert_eq!(sessions.ended.len(), known, "{name}");
+        }
+        assert!(!sessions.ended.contains_key("one"));
     }
 
     #[tokio::test]

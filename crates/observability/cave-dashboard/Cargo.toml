@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+cave-core = { path = "../../core/cave-core", features = ["http"] }
 
 axum        = { workspace = true }
 serde       = { workspace = true }
@@ -17,5 +18,11 @@ thiserror   = { workspace = true }
 reqwest     = { workspace = true }
 regex       = { workspace = true }
 
+# Who asks, as the server has read it from the token.
+cave-auth   = { path = "../../security/cave-auth" }
+
 [dev-dependencies]
+cave-core = { path = "../../core/cave-core", features = ["http-testing"] }
 proptest = "1"
+tokio = { workspace = true, features = ["full"] }
+tower = { workspace = true, features = ["util"] }

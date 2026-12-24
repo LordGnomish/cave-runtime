@@ -151,7 +151,7 @@ pub struct GithubFetcher {
 impl GithubFetcher {
     pub fn new(api_base: impl Into<String>, timeout_secs: u64, token: Option<String>) -> Self {
         let client = reqwest::Client::builder()
-            .user_agent("cave-runtime-tracker/0.1 (+https://github.com/cave-runtime)")
+            .user_agent("cave-runtime-tracker/0.1 (+https://github.com/LordGnomish/cave-runtime)")
             .timeout(std::time::Duration::from_secs(timeout_secs.max(1)))
             .build()
             .expect("reqwest client builds with static config");
@@ -896,7 +896,7 @@ pub fn default_registry() -> Vec<Upstream> {
 pub const CURATED_PINS: &[(&str, &str)] = &[
     ("kubernetes/kubernetes", "v1.36.0"),
     ("containerd/containerd", "v2.2.3"),
-    ("etcd-io/etcd", "v3.6.10"),
+    ("etcd-io/etcd", "v3.7.5"),
     ("clastix/kamaji", "v1.0.0"),
     ("kubevirt/kubevirt", "v1.8.2"),
     ("cilium/cilium", "v1.19.3"),

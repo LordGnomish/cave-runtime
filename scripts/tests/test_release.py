@@ -21,7 +21,7 @@ RELEASE = WORKFLOWS / "release.yml"
 SMOKE = WORKFLOWS / "smoke.yml"
 IMAGE = WORKFLOWS / "image.yml"
 PROGRAMS = ["cave-runtime", "cavectl"]
-BUILT = PROGRAMS + [f"{name}.cdx.json" for name in PROGRAMS]
+BUILT = PROGRAMS + [f"{name}.{kind}" for name in PROGRAMS for kind in ("cdx.json", "licenses.html")]
 
 
 def run(*command, cwd=REPO, **env):
@@ -181,6 +181,13 @@ class Draft(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIsNone(command)
 
+    def test_an_upload_that_fails_says_what_to_do(self):
+        program(self.folder / "bin" / "gh", "[ $1 = api ]")
+        path = f"{self.folder / 'bin'}:{os.environ['PATH']}"
+        result = run(SCRIPTS / "draft_release.sh", "v1.2.3", self.dist, PATH=path, GH_REPO="example/example")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("delete the draft", result.stderr)
+
     def test_a_missing_or_changed_file_ends_it(self):
         for name in self.files:
             path = self.dist / name
@@ -192,6 +199,30 @@ class Draft(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIsNone(command)
                 path.write_text(before)
+
+
+class ThreeNodes(unittest.TestCase):
+    """scripts/raft_3node_smoke.sh with a program that starts and does not answer"""
+
+    def test_a_failure_shows_what_the_nodes_wrote(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / "target").mkdir()
+            # `cluster init --data-dir <folder> ...` makes the authority, and the server ends.
+            server = """[ "$1" = cluster ] || { echo the reason; exit 1; }
+                mkdir -p "$4/pki" && touch "$4/pki/ca.crt" "$4/pki/ca.key\""""
+            program(folder / "target" / "debug" / "cave-runtime", server)
+            program(folder / "target" / "debug" / "cavectl", "exit 0")
+            result = run(
+                SCRIPTS / "raft_3node_smoke.sh",
+                cwd=folder,
+                SKIP_BUILD="1",
+                WAIT_SECONDS="1",
+                TMPROOT=str(folder / "nodes"),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stderr.count("the reason"), 3, result.stderr + result.stdout)
+            self.assertFalse((folder / "nodes").exists())
 
 
 class Skeleton(unittest.TestCase):
@@ -290,11 +321,39 @@ class Workflows(unittest.TestCase):
                 self.assertIn(f'"{script}"', paths)
 
     def test_one_release_at_a_time_for_a_tag(self):
-        # A pushed tag and one that somebody names are the same tag.
-        self.assertIn("group: release-${{ inputs.tag || github.ref_name }}\n", RELEASE.read_text())
+        # A pushed tag and a start by hand on that tag are the same tag.
+        self.assertIn("group: release-${{ github.ref_name }}\n", RELEASE.read_text())
+
+    def test_a_release_is_built_from_the_tag_that_it_runs_on(self):
+        # The attestation names the commit of the run, not one that is checked out later.
+        text = RELEASE.read_text()
+        self.assertNotIn("inputs", text)
+        self.assertNotRegex(text, r"\bref: ")
+        self.assertIn('test "$GITHUB_REF_TYPE" = tag', text)
 
     def test_the_image_names_the_port_that_the_server_has(self):
         self.assertEqual(re.findall(r"^EXPOSE (.*)", (REPO / "Dockerfile").read_text(), re.M), ["8080"])
+
+    def test_the_health_check_asks_the_server_itself(self):
+        # Docker gives every container the proxy that its client has.
+        command = re.search(r"^ +CMD (\[.*wget.*\])", (REPO / "Dockerfile").read_text(), re.M)
+        self.assertIn('"-Y", "off"', command.group(1))
+
+    def test_the_addresses_of_the_project_lead_to_its_repository(self):
+        other = "github.com/" + "cave-runtime"
+        found = run("git", "grep", "-lF", other, "--", ".", ":!docs/adr")
+        self.assertEqual(found.stdout.split(), [])
+        # The watchers put the address together from two values, or take the pair.
+        pair = r'org *= *"cave-runtime"|"cave-runtime/cave-[a-z-]*"'
+        found = run("git", "grep", "-lE", pair, "--", "*.toml", "*.json", "*/src/projects.rs", "docs/*.md")
+        self.assertEqual(found.stdout.split(), [])
+
+    def test_the_two_pages_name_decisions_that_are_there(self):
+        there = [path.name for path in (REPO / "docs" / "adr").iterdir()]
+        for path in (REPO / "README.md", REPO / "docs" / "quickstart.md"):
+            for name in set(re.findall(r"ADR-[A-Z]+(?:-[A-Z]+)*-\d+", path.read_text())):
+                with self.subTest(page=path.name, name=name):
+                    self.assertTrue(any(file.startswith(name) for file in there))
 
     def test_the_links_of_the_two_pages_lead_to_files(self):
         for path in (REPO / "README.md", REPO / "docs" / "quickstart.md"):
@@ -302,6 +361,22 @@ class Workflows(unittest.TestCase):
                 if not re.match(r"[a-z]+:|#", link):
                     with self.subTest(page=path.name, link=link):
                         self.assertTrue((path.parent / link.split("#")[0]).exists())
+
+    def test_every_program_with_tests_that_need_more_is_in_the_list(self):
+        """Those for root, and those with the programs of Kubernetes. cave-cri is
+        run whole; the others are a list in tests.yml, or in a trial it starts."""
+        lists = [WORKFLOWS / "tests.yml", *(REPO / "scripts" / "trial").glob("*.sh")]
+        listed = {name for path in lists for name in re.findall(r"--test (\w+)", path.read_text())}
+        found = set()
+        for path in REPO.glob("crates/*/*/tests/**/*.rs"):
+            crate, program = path.relative_to(REPO).parts[2], path.relative_to(REPO).parts[4]
+            text = path.read_text()
+            if crate == "cave-cri" or "fn root(" in text or program == "common":
+                continue  # or the helper that the programs ask
+            if re.search(r"needs::root\(|it needs root|\"netns\"|in_new_namespaces\(|programs_for\(\"|programs_for\(test|RealApi::start|ApiServer::shared", text):
+                found.add(program.removesuffix(".rs"))
+        self.assertGreaterEqual(found, {"node_real", "pod_network", "service_rules", "secret_key", "first_start", "cluster_dns", "many_pods"})
+        self.assertEqual(found - listed, set())
 
     def test_the_toolchain_can_build_the_lock_file(self):
         needed = rust_that_the_page_asks_for()

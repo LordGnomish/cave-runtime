@@ -18,6 +18,20 @@ pub enum Capability {
 }
 
 impl Capability {
+    /// As it is written in a policy.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Read => "read",
+            Self::Update => "update",
+            Self::Delete => "delete",
+            Self::List => "list",
+            Self::Sudo => "sudo",
+            Self::Deny => "deny",
+            Self::Patch => "patch",
+        }
+    }
+
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
             "create" => Some(Self::Create),
@@ -193,8 +207,19 @@ impl Policy {
         let min_wrap_re = regex::Regex::new(r#"min_wrapping_ttl\s*=\s*"?([0-9]+)([smhd]?)"?"#)
             .map_err(|e| VaultError::Internal(e.to_string()))?;
 
+        let comment_re = regex::Regex::new(r#"\bcomment\s*=\s*"[^"]*""#)
+            .map_err(|e| VaultError::Internal(e.to_string()))?;
+
         for (path, body) in extract_path_blocks(name, &stripped)? {
-            let body = body.as_str();
+            let body = comment_re.replace_all(&body, "");
+            let body = &*body;
+            for setting in settings(body) {
+                if !SETTINGS.contains(&setting) {
+                    return Err(VaultError::InvalidRequest(format!(
+                        "policy `{name}`: `{path}`: this server does not know `{setting}`"
+                    )));
+                }
+            }
             let mut capabilities = Vec::new();
             if let Some(cap_match) = cap_re.captures(body) {
                 for cap_str in split_csv_keep_quoted(&cap_match[1]) {
@@ -261,6 +286,27 @@ impl Policy {
             rules,
             raw: hcl.to_string(),
         })
+    }
+
+    /// Refuses a policy that this server would not keep as it is written, for
+    /// when somebody writes it.
+    pub fn refuse_what_is_not_kept(&self) -> VaultResult<()> {
+        for rule in &self.rules {
+            let reason = if rule.min_wrapping_ttl_seconds > 0 {
+                "this server does not wrap its answers, so there is no `min_wrapping_ttl`"
+            } else if rule.path.contains("{{") {
+                "this server fills in no templates"
+            } else if rule.path.contains("+*") {
+                "`+*` is not a pattern"
+            } else {
+                continue;
+            };
+            return Err(VaultError::InvalidRequest(format!(
+                "policy `{}`: `{}`: {reason}",
+                self.name, rule.path
+            )));
+        }
+        Ok(())
     }
 
     pub fn allows(&self, path: &str, cap: &Capability) -> bool {
@@ -440,6 +486,50 @@ impl PolicyStore {
             .filter_map(|name| self.policies.get(name));
         deciding(held.flat_map(|policy| &policy.rules), path, cap)
     }
+}
+
+/// What a rule can have.
+const SETTINGS: [&str; 5] = [
+    "allowed_parameters",
+    "capabilities",
+    "denied_parameters",
+    "min_wrapping_ttl",
+    "required_parameters",
+];
+
+/// The names in the body of a rule that have a value or a block, as they are
+/// written: with their quotation marks, if they have some.
+fn settings(body: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let (mut depth, mut start, mut in_text) = (0, None, false);
+    let mut last = None;
+    for (i, c) in body.char_indices() {
+        let is_part = in_text || c == '"' || c == '_' || c == '-' || c.is_alphanumeric();
+        if c == '"' {
+            in_text = !in_text;
+        }
+        if is_part {
+            start = start.or(Some(i));
+            continue;
+        }
+        if let Some(start) = start.take() {
+            last = Some(&body[start..i]);
+        }
+        let begins_a_value = matches!(c, '=' | '{');
+        if begins_a_value && depth == 0 {
+            // `name = {` has one name, and nothing is between the two signs.
+            found.extend(last.take());
+        }
+        match c {
+            '{' | '[' => depth += 1,
+            '}' | ']' => {
+                depth -= 1;
+                last = None;
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// Walk an HCL document and yield `(path, body)` for every

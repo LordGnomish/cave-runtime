@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `kong_http_requests_total` has its name: it was exported with `_total` twice.
+- A key of `key-auth` with `ttl: 0` has no end, as in Kong.
 - `key-auth`, `basic-auth`, `hmac-auth` and `oauth2` compare what a request
   shows with the credentials in the store, and say whose it is to the plugins
   after them and to the service, as `jwt` does. `anonymous` names a consumer

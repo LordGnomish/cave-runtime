@@ -16,7 +16,7 @@ Cloud quota endişesi olmadan, yerel LLM ile `cave-runtime` parity gap'lerini ka
 
 - macOS M2 Max 64 GB RAM (Linux 6.1+ desteklenir)
 - [Ollama](https://ollama.com) >= 0.3.0
-- Rust 1.85+
+- Rust 1.95+
 
 ```bash
 # Ollama kurulum (macOS)
@@ -119,8 +119,9 @@ cargo build --release -p cave-local-llm
 cp target/release/cave-local-llm-daemon ~/.cargo/bin/
 
 # Plist'i kopyala (path'leri kendi kullanıcı/workspace'ine göre düzenle)
-cp deploy/launchd/com.caveruntime.local-llm-daemon.plist \
-   ~/Library/LaunchAgents/
+# (launchd $HOME'u okumaz: kopyada klasör açık yazılır)
+sed "s|\$HOME|$HOME|g" deploy/launchd/com.caveruntime.local-llm-daemon.plist \
+   > ~/Library/LaunchAgents/com.caveruntime.local-llm-daemon.plist
 
 # Servisi yükle ve başlat
 launchctl load ~/Library/LaunchAgents/com.caveruntime.local-llm-daemon.plist

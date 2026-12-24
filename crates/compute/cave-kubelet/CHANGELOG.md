@@ -9,6 +9,7 @@ the runtime hits `v1.0`.
 
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
+- `CpuManager` gives a released CPU back to the NUMA node it belongs to.
 - A pod that is given to a node runs there. `node::run` is the kubelet, and
   `docs/pods.md` says what it needs, what works and what does not yet. The
   program `cave-kubelet` is there to try it out, and `cave-runtime --run-pods` has

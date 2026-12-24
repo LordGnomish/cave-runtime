@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
+use crate::scim_request::{NotRead, patched, user_in};
 use crate::tokens::TokenStore;
 
 // ─── Okta Authorization Server client ────────────────────────────────────────
@@ -353,6 +354,9 @@ pub struct ScimName {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScimEmail {
     pub value: String,
+    /// What it is for, like `work`
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
     pub primary: Option<bool>,
 }
 
@@ -393,8 +397,6 @@ impl ScimState {
 
 // ── SCIM handlers ─────────────────────────────────────────────────────────────
 
-#[allow(dead_code)]
-const SCIM_USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
 const SCIM_LIST_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
 
 async fn scim_list_users(State(state): State<Arc<ScimState>>) -> impl IntoResponse {
@@ -410,17 +412,41 @@ async fn scim_list_users(State(state): State<Arc<ScimState>>) -> impl IntoRespon
     (StatusCode::OK, Json(resp))
 }
 
+impl IntoResponse for NotRead {
+    fn into_response(self) -> axum::response::Response {
+        let Self(kind, detail) = self;
+        // A provider can take somebody for ended who is not. Nothing of what it
+        // has sent is in the line.
+        warn!(
+            kind,
+            detail, "SCIM: a request was refused, and nothing is changed"
+        );
+        let error = serde_json::json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+            "scimType": kind,
+            "detail": detail,
+            "status": "400",
+        });
+        (StatusCode::BAD_REQUEST, Json(error)).into_response()
+    }
+}
+
 async fn scim_create_user(
     State(state): State<Arc<ScimState>>,
-    Json(mut user): Json<ScimUser>,
-) -> impl IntoResponse {
+    Json(body): Json<serde_json::Value>,
+) -> axum::response::Response {
+    // `active` is not required (RFC 7643 section 8.7.1).
+    let mut user = match user_in(&body, true) {
+        Ok(user) => user,
+        Err(error) => return error.into_response(),
+    };
     let id = uuid::Uuid::new_v4().to_string();
     user.id = Some(id.clone());
 
     info!(scim_user = %user.user_name, "SCIM: user provisioned");
     state.users.write().await.insert(id.clone(), user.clone());
 
-    (StatusCode::CREATED, Json(user))
+    (StatusCode::CREATED, Json(user)).into_response()
 }
 
 async fn scim_get_user(
@@ -441,60 +467,34 @@ async fn scim_get_user(
 async fn scim_replace_user(
     State(state): State<Arc<ScimState>>,
     Path(id): Path<String>,
-    Json(mut user): Json<ScimUser>,
-) -> impl IntoResponse {
-    user.id = Some(id.clone());
-    let mut users = state.users.write().await;
-    if !user.active {
-        if let Err(answer) = end_tokens(&state, &id).await {
-            return answer;
-        }
-    }
-    users.insert(id, user.clone());
-    (StatusCode::OK, Json(user)).into_response()
-}
-
-/// What a PATCH request makes of `active` (RFC 7644 section 3.5.2), if it is
-/// about that. The names of attributes and, as some providers write them, of
-/// operations are the same in small and capital letters, and the value is
-/// `false` or the text of it. The error is a value that is neither.
-fn active_after(patch: &serde_json::Value) -> Result<Option<bool>, ()> {
-    use serde_json::Value;
-
-    let is_active = |name: &str| {
-        let name = name.rsplit(':').next().unwrap_or(name);
-        name.eq_ignore_ascii_case("active")
+    Json(body): Json<serde_json::Value>,
+) -> axum::response::Response {
+    let replaced = |before: Option<&ScimUser>| {
+        let user = user_in(&body, before.is_none_or(|user| user.active));
+        user.map(|user| ScimUser {
+            id: Some(id.clone()),
+            ..user
+        })
     };
-    let operations = patch.get("Operations").and_then(Value::as_array);
-    let mut after = None;
-    for operation in operations.into_iter().flatten() {
-        let op = operation.get("op").and_then(Value::as_str);
-        let op = op.unwrap_or_default();
-        // To add a value to an attribute that has one is to replace it.
-        if !op.eq_ignore_ascii_case("replace") && !op.eq_ignore_ascii_case("add") {
-            continue;
-        }
-        let value = operation.get("value");
-        let value = match operation.get("path").and_then(Value::as_str) {
-            Some(path) if is_active(path) => value.unwrap_or(&Value::Null),
-            Some(_) => continue,
-            None => {
-                let attributes = value.and_then(Value::as_object);
-                let mut attributes = attributes.into_iter().flatten();
-                match attributes.find(|(name, _)| is_active(name)) {
-                    Some((_, value)) => value,
-                    None => continue,
-                }
+    let user = replaced(state.users.read().await.get(&id));
+    match user {
+        Ok(user) if user.active => {}
+        // This can wait for another server, so nobody waits for the users then.
+        Ok(_) => {
+            if let Err(answer) = end_tokens(&state, &id).await {
+                return answer;
             }
-        };
-        after = Some(match value {
-            Value::Bool(active) => *active,
-            Value::String(text) if text.eq_ignore_ascii_case("false") => false,
-            Value::String(text) if text.eq_ignore_ascii_case("true") => true,
-            _ => return Err(()),
-        });
+        }
+        Err(error) => return error.into_response(),
     }
-    Ok(after)
+    let mut users = state.users.write().await;
+    // Another request can have changed the user meanwhile.
+    let user = match replaced(users.get(&id)) {
+        Ok(user) => user,
+        Err(error) => return error.into_response(),
+    };
+    users.insert(id.clone(), user.clone());
+    (StatusCode::OK, Json(user)).into_response()
 }
 
 /// Revokes the tokens of a user, if the ID is a `cave_uid`. The error is the
@@ -518,56 +518,59 @@ async fn scim_patch_user(
     State(state): State<Arc<ScimState>>,
     Path(id): Path<String>,
     Json(patch): Json<serde_json::Value>,
-) -> impl IntoResponse {
-    let mut users = state.users.write().await;
-    let Some(user) = users.get_mut(&id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "User not found" })),
-        )
-            .into_response();
+) -> axum::response::Response {
+    let Some(before) = state.users.read().await.get(&id).cloned() else {
+        return no_such_user();
     };
-
-    let Ok(after) = active_after(&patch) else {
-        let error = serde_json::json!({
-            "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
-            "scimType": "invalidValue",
-            "detail": "active is true or false",
-            "status": "400",
-        });
-        return (StatusCode::BAD_REQUEST, Json(error)).into_response();
+    let after = match patched(&before, &patch) {
+        Ok(after) => after,
+        Err(error) => return error.into_response(),
     };
-    let active = after.unwrap_or(user.active);
-    if !active {
+    // This can wait for another server, so nobody waits for the users then.
+    if !after.active {
         if let Err(answer) = end_tokens(&state, &id).await {
             return answer;
         }
+    }
+    let mut users = state.users.write().await;
+    let Some(user) = users.get_mut(&id) else {
+        return no_such_user();
+    };
+    // Another request can have changed the user meanwhile.
+    match patched(user, &patch) {
+        Ok(after) => *user = after,
+        Err(error) => return error.into_response(),
+    }
+    if !user.active {
         warn!(scim_user = %user.user_name, "SCIM: user deactivated — all PATs revoked");
     }
-    user.active = active;
-
     (StatusCode::OK, Json(user.clone())).into_response()
+}
+
+fn no_such_user() -> axum::response::Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({ "error": "User not found" })),
+    )
+        .into_response()
 }
 
 async fn scim_delete_user(
     State(state): State<Arc<ScimState>>,
     Path(id): Path<String>,
-) -> impl IntoResponse {
-    let mut users = state.users.write().await;
-    if users.contains_key(&id) {
-        if let Err(answer) = end_tokens(&state, &id).await {
-            return answer;
-        }
+) -> axum::response::Response {
+    if !state.users.read().await.contains_key(&id) {
+        return no_such_user();
     }
-    if let Some(user) = users.remove(&id) {
-        info!(scim_user = %user.user_name, "SCIM: user deprovisioned");
-        StatusCode::NO_CONTENT.into_response()
-    } else {
-        (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "User not found" })),
-        )
-            .into_response()
+    if let Err(answer) = end_tokens(&state, &id).await {
+        return answer;
+    }
+    match state.users.write().await.remove(&id) {
+        Some(user) => {
+            info!(scim_user = %user.user_name, "SCIM: user deprovisioned");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        None => no_such_user(),
     }
 }
 

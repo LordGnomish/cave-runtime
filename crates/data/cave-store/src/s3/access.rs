@@ -17,12 +17,13 @@ use super::policy::{self, BucketPolicy, Effect, PolicyContext};
 use super::sigv4::{self, Pairs, Payload, Refusal};
 use super::{presigned, routes};
 use crate::StoreState;
-use axum::body::{Body, Bytes};
-use axum::extract::{FromRequest, FromRequestParts, OriginalUri, RawPathParams, Request, State};
+use axum::body::{Body, Bytes, to_bytes};
+use axum::extract::{FromRequestParts, OriginalUri, RawPathParams, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
+use http_body_util::LengthLimitError;
 use std::sync::Arc;
 
 /// The access key id that goes with the key of the store.
@@ -32,6 +33,14 @@ pub const ACCESS_KEY: &str = "cave-access-key";
 /// it is from and has let it in.
 #[derive(Debug, Clone, Copy)]
 pub struct Admitted;
+
+/// The longest object in one request, and the longest part, in bytes: 64 MiB.
+/// It is in memory while it comes in.
+pub const LONGEST_OBJECT: usize = 64 << 20;
+/// The longest body of a request that is not about an object: 2 MiB.
+const LONGEST_SETTING: usize = 2 << 20;
+/// What signed pieces have beside the object.
+const AROUND_PIECES: usize = 1 << 20;
 
 const DENIED: Refusal = Refusal(
     StatusCode::FORBIDDEN,
@@ -58,25 +67,11 @@ pub async fn check(State(state): State<Arc<StoreState>>, request: Request, next:
     let path = request.uri().path().to_owned();
     match look(&state, request).await {
         Ok(request) => next.run(request).await,
-        Err(Looked::Refused(Refusal(status, code, message))) => {
-            routes::s3_error(status, code, message, &path)
-        }
-        Err(Looked::Answer(answer)) => answer,
+        Err(Refusal(status, code, message)) => routes::s3_error(status, code, message, &path),
     }
 }
 
-enum Looked {
-    Refused(Refusal),
-    Answer(Response),
-}
-
-impl From<Refusal> for Looked {
-    fn from(refusal: Refusal) -> Self {
-        Self::Refused(refusal)
-    }
-}
-
-async fn look(state: &StoreState, request: Request) -> Result<Request, Looked> {
+async fn look(state: &StoreState, request: Request) -> Result<Request, Refusal> {
     let (mut parts, body) = request.into_parts();
     // With what a router around this one has taken off.
     let original = parts.extensions.get::<OriginalUri>();
@@ -92,19 +87,19 @@ async fn look(state: &StoreState, request: Request) -> Result<Request, Looked> {
     ];
     if kinds.into_iter().filter(|kind| *kind).count() > 1 {
         let text = "the request has more than one signature";
-        return Err(Refusal(StatusCode::BAD_REQUEST, "InvalidRequest", text).into());
+        return Err(Refusal(StatusCode::BAD_REQUEST, "InvalidRequest", text));
     }
     let secret = state.s3_secret_key.as_bytes();
     if by_aws {
         let payload = sigv4::check(&parts, &uri, &pairs, ACCESS_KEY, secret)?;
-        return with_checked_body(parts, body, payload).await;
+        return with_body(parts, body, payload, names.key.is_some()).await;
     }
     if presigned::is_in_url(&pairs) {
         of_the_store(&parts, &pairs, &names, secret)?;
     } else if parts.extensions.get::<Admitted>().is_none() {
         for_everybody(state, &parts, &pairs, &names).await?;
     }
-    Ok(Request::from_parts(parts, body))
+    with_body(parts, body, Payload::Unsigned, names.key.is_some()).await
 }
 
 async fn names_of(parts: &mut Parts) -> Names {
@@ -121,20 +116,43 @@ async fn names_of(parts: &mut Parts) -> Names {
     names
 }
 
-/// Reads the body where the signature is over it, and gives the handler what
-/// was signed.
-async fn with_checked_body(
+/// Reads the body of a request that may do what it asks for, compares it with
+/// the signature, and gives the handler what was signed.
+async fn with_body(
     mut parts: Parts,
     body: Body,
     payload: Payload,
-) -> Result<Request, Looked> {
-    if let Payload::Unsigned = payload {
-        return Ok(Request::from_parts(parts, body));
+    is_about_object: bool,
+) -> Result<Request, Refusal> {
+    let longest = match is_about_object {
+        true => LONGEST_OBJECT,
+        false => LONGEST_SETTING,
+    };
+    let too_large = Refusal(
+        StatusCode::BAD_REQUEST,
+        "EntityTooLarge",
+        "the body is longer than 64 MiB, or than 2 MiB if it is not an object or a part of one",
+    );
+    let around = match payload {
+        Payload::Pieces(_) => AROUND_PIECES,
+        _ => 0,
+    };
+    let announced = parts.headers.get(header::CONTENT_LENGTH);
+    let announced = announced.and_then(|length| length.to_str().ok()?.parse::<usize>().ok());
+    if announced.is_some_and(|length| length > longest + around) {
+        return Err(too_large);
     }
-    // With the limit that there is for the handlers.
-    let request = Request::from_parts(parts.clone(), body);
-    let bytes = Bytes::from_request(request, &()).await;
-    let bytes = bytes.map_err(|reason| Looked::Answer(reason.into_response()))?;
+    let bytes =
+        to_bytes(body, longest + around).await.map_err(|e| {
+            match std::error::Error::source(&e).is_some_and(|e| e.is::<LengthLimitError>()) {
+                true => too_large,
+                false => Refusal(
+                    StatusCode::BAD_REQUEST,
+                    "IncompleteBody",
+                    "the body broke off",
+                ),
+            }
+        })?;
     let bytes = match payload {
         Payload::Sha256(hash) => {
             sigv4::check_hash(&bytes, &hash)?;
@@ -145,10 +163,13 @@ async fn with_checked_body(
             parts
                 .headers
                 .insert(header::CONTENT_LENGTH, joined.len().into());
-            joined.into()
+            Bytes::from(joined)
         }
         Payload::Unsigned => bytes,
     };
+    if bytes.len() > longest {
+        return Err(too_large);
+    }
     Ok(Request::from_parts(parts, bytes.into()))
 }
 

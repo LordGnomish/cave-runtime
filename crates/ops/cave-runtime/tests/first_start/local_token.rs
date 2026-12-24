@@ -4,6 +4,7 @@
 //! beside its key.
 
 use crate::address::address_for_others;
+use crate::browser::{Browser, location};
 use crate::server::{NEEDS_A_TOKEN, Server, permissive, program, program_on};
 use serde_json::Value;
 use std::fs;
@@ -113,11 +114,19 @@ fn the_file_is_named_for_the_address_and_the_port() {
     }
 }
 
+/// Says that a test is left out here. To standard error itself: the harness
+/// keeps to itself what a test that passes prints.
+fn left_out(test: &str, why: &str) {
+    let line = format!("LEFT OUT {test}: {why}\n");
+    std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
+}
+
 /// Whoever has the port on 127.0.0.1 is somebody else then.
 #[test]
 fn a_server_that_is_not_there_for_this_computer_writes_none() {
     let Some(ip) = address_for_others() else {
-        return;
+        let test = "local_token::a_server_that_is_not_there_for_this_computer_writes_none";
+        return left_out(test, "this computer has no address for others");
     };
     let home = TempDir::new().unwrap();
     let mut command = program(home.path());
@@ -190,7 +199,8 @@ fn a_folder_of_another_user_gets_none() {
     let folder = home.path().join(".cave");
     fs::create_dir(&folder).unwrap();
     if chown(&folder, Some(12345), None).is_err() {
-        return;
+        let test = "local_token::a_folder_of_another_user_gets_none";
+        return left_out(test, "it needs root");
     }
     let output = Server::refused(program(home.path()));
     for part in [folder.to_str().unwrap(), "12345", "CAVE_JWT_SECRET"] {
@@ -266,9 +276,7 @@ fn a_folder_that_takes_no_file_does_not_end_the_start() {
 fn no_secret_in_what_the_program_writes() {
     let home = TempDir::new().unwrap();
     let mut command = program(home.path());
-    command
-        .env("RUST_LOG", "trace")
-        .env("CAVE_DEV_MODE", "true");
+    command.env("RUST_LOG", "trace");
     let server = Server::start(command);
     let token = token(&server, home.path());
     let (start, signature) = token.rsplit_once('.').unwrap();
@@ -283,13 +291,16 @@ fn no_secret_in_what_the_program_writes() {
             answers += &server.get(path, Some(token)).1;
         }
     }
-    let login = "username=admin%40platform&password=admin";
-    let form = "Content-Type: application/x-www-form-urlencoded\r\n";
-    let (_, answer) = server.ask("POST", "/api/auth/login", form, login);
-    let (_, session) = answer.split_once("cave_session=").unwrap();
-    let (_, session) = session.split_once('.').unwrap();
-    let (_, session) = session.split_once('.').unwrap();
-    let (session, _) = session.split_once(';').unwrap();
+    let made = home.path().join(".cave/first-admin.password");
+    let made = fs::read_to_string(made).unwrap().trim_end().to_owned();
+    let chosen = "what the administrator has chosen";
+    let mut browser = Browser::new(&server);
+    let form = browser.sign_in_form("/");
+    let (_, answer) = form.send(&server, "admin", &made, Some(chosen));
+    browser.get(location(&answer));
+    let headers = browser.headers();
+    let cookies = browser.cookies;
+    assert_eq!(server.ask("GET", NEEDS_A_TOKEN, &headers, "").0, 200);
 
     let key = fs::read_to_string(home.path().join(".cave/jwt.key")).unwrap();
     let output = server.stop();
@@ -297,7 +308,10 @@ fn no_secret_in_what_the_program_writes() {
     for (name, secret) in [
         ("key", key.trim_end()),
         ("token", signature),
-        ("session", session),
+        ("session", &cookies["cave_session"]),
+        ("token of the page", &cookies["cave_csrf"]),
+        ("first password", &made),
+        ("password", chosen),
     ] {
         assert!(!output.contains(secret), "the {name} is in the output");
         assert!(!answers.contains(secret), "the {name} is in an answer");

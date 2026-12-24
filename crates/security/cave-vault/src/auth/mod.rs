@@ -5,6 +5,7 @@ pub mod cert;
 pub mod jwt;
 pub mod kubernetes;
 pub mod ldap;
+mod login;
 pub mod oidc;
 mod outside_token;
 pub mod token;

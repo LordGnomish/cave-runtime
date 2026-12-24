@@ -1,0 +1,154 @@
+name: Tests
+
+# Every test of the workspace, with the current stable Rust. The job "Test" in
+# ci.yml has 1.95, the oldest Rust that is supported.
+#
+#   workspace   all tests and the examples of the documentation, as the user of
+#               the machine.
+#   containers  the tests of cave-cri, which has real containers, as root and as
+#               that user: each has to run in one of the two. And as root those
+#               of other crates that need it (networks, pods, files of others) or
+#               the programs of Kubernetes. scripts/tests knows who they are.
+#
+# scripts/test_report.py says in the summary of the run what passed, failed, was
+# left out and was ignored, and why.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  # Without it the programs take a third of the disk, and nobody debugs them here.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CAVE_JWT_SECRET: ci-test-secret
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  workspace:
+    name: Workspace tests (stable)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tests
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - name: Build
+        run: cargo test --workspace --all-targets --locked --no-run
+      - name: Test
+        # A socket has a short path, and some tests make one below TMPDIR.
+        run: |
+          set -o pipefail
+          mkdir /tmp/t
+          TMPDIR=/tmp/t cargo test --workspace --all-targets --locked --no-fail-fast -- --show-output 2>&1 | tee tests.log
+      - name: Test developer mode
+        # No release is built with this feature, so nothing above has it.
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          TMPDIR=/tmp/t cargo test --locked --no-fail-fast -p cave-runtime --features developer-mode \
+            --bin cave-runtime --test sign_in --test first_start 2>&1 | tee developer.log
+      - name: Test the examples of the documentation
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          cargo test --workspace --doc --locked --no-fail-fast 2>&1 | tee doc.log
+      - name: Report
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          df -h /
+          scripts/test_report.py tests.log developer.log doc.log | tee -a "$GITHUB_STEP_SUMMARY"
+
+  containers:
+    name: Real containers and networks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TESTS: --locked --no-fail-fast -p cave-cri --tests
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tests
+          save-if: false
+      - name: What the tests need
+        # The machine has a runc of its own, which the package would replace.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            protobuf-compiler conntrack containernetworking-plugins iptables nftables
+          runc --version || sudo apt-get install -y --no-install-recommends runc
+      - name: The programs of Kubernetes, etcd and CoreDNS
+        uses: actions/cache@v6
+        with:
+          path: ~/test-programs
+          key: test-programs-${{ hashFiles('scripts/test_programs.sh') }}
+      - name: Fetch what of them is missing
+        run: scripts/test_programs.sh ~/test-programs
+      - name: As the user of the machine
+        run: |
+          set -o pipefail
+          cargo test $TESTS 2>&1 | tee user.log
+      - name: As root
+        if: ${{ !cancelled() }}
+        # cargo stays with the user, and starts each program of the tests with
+        # sudo. That passes no variable on that is not named after it; with CI a
+        # test knows that it may not fetch anything.
+        run: |
+          set -o pipefail
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env CI=true" cargo test $TESTS 2>&1 | tee root.log
+      - name: As root, the tests of other crates
+        if: ${{ !cancelled() }}
+        # CAVE_NET_TEST_ALL: what cave-net leaves out for want of something is a
+        # failure. The others name where the programs of the step above are.
+        run: |
+          set -o pipefail
+          P=$HOME/test-programs
+          variables="CI=true CAVE_NET_TEST_ALL=1 CAVE_TEST_PROGRAMS=$P CAVE_K8S_BIN=$P"
+          variables="$variables CAVE_TEST_KUBE_APISERVER=$P/kube-apiserver CAVE_TEST_ETCD=$P/etcd"
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env $variables" \
+            cargo test --locked --no-fail-fast \
+            -p cave-net --test pod_network -p cave-kube-proxy --test service_rules \
+            -p cave-kubelet --test node_real --test node_ports --test node_files \
+            -p cave-dns --test cluster_dns -p cave-scheduler --test compare_with_kubernetes \
+            -p cave-controller-manager --test many_pods \
+            -p cave-core --test secret_key -p cave-auth --test signing_key \
+            -p cave-runtime --test first_start -- --show-output 2>&1 | tee others.log
+      - name: One node, from the manifest to the answer
+        # The whole of it: a Deployment with a Service on cave-runtime alone.
+        if: ${{ !cancelled() }}
+        run: |
+          trial=scripts/trial/one_node.sh
+          if [ -x "$trial" ]; then
+            sudo env CI=true CAVE_TEST_KUBECTL="$HOME/test-programs/kubectl" "$trial"
+          else
+            echo "LEFT OUT one_node: $trial is not there" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Report
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          code=0
+          scripts/test_report.py --none-left-out user.log root.log | tee -a "$GITHUB_STEP_SUMMARY" || code=1
+          scripts/test_report.py \
+            --may-be-left-out a_kernel_without_ipv6_is_named \
+            --may-be-left-out without_the_rights_the_error_says_so \
+            others.log | tee -a "$GITHUB_STEP_SUMMARY" || code=1
+          exit "$code"

@@ -486,6 +486,37 @@ async fn a_token_that_its_client_gives_back_is_over() {
     assert!(realm.is_active(&another["access_token"]).await);
 }
 
+/// The server has set the time by its own clock, so there is nothing to add to
+/// it.
+#[tokio::test]
+async fn a_token_is_good_until_its_time_and_not_longer() {
+    let realm = Realm::new().await;
+    let tokens = realm.sign_in().await;
+    let now = chrono::Utc::now().timestamp();
+    let alice = realm.users.get_by_username("r", "alice").await;
+    let alice = alice.expect("alice").id;
+    let access = |exp: i64| {
+        let claims = json!({
+            "sub": alice, "iss": "http://localhost:8080/realms/r", "aud": "account",
+            "exp": exp, "iat": 0, "preferred_username": "alice", "typ": "Bearer",
+            "client_id": "app", "scope": "openid", "session_state": tokens["session_state"],
+        });
+        json!(crate::fixtures::realm_token(&claims.to_string()))
+    };
+    assert!(realm.is_active(&access(now + 60)).await);
+    assert!(!realm.is_active(&access(now - 30)).await);
+    let refresh = |exp: i64| {
+        let claims = json!({
+            "sub": alice, "iss": "http://localhost:8080/realms/r", "exp": exp, "iat": 0,
+            "typ": "Refresh", "session_state": tokens["session_state"], "scope": "openid",
+        });
+        json!(crate::fixtures::realm_token(&claims.to_string()))
+    };
+    let status = realm.refresh(&refresh(now - 30), APP).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(realm.refresh(&refresh(now + 60), APP).await, StatusCode::OK);
+}
+
 /// A refresh token of the session of `tokens`, whose time is over.
 fn long_over(tokens: &Value) -> String {
     crate::fixtures::realm_token(
@@ -564,10 +595,15 @@ async fn a_sign_in_with_the_password_of_before_ends_too() {
         record: Mutex<Option<String>>,
         /// Whoever has read a record waits here before going on with it.
         held: Mutex<()>,
+        /// Says that a record was read.
+        read: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     }
     impl PasswordRecords for Records {
         fn get(&self, _: &str, _: Uuid) -> std::io::Result<Option<String>> {
             let record = self.record.lock().expect("the record").clone();
+            if let Some(read) = &*self.read.lock().expect("somebody asks") {
+                let _ = read.send(());
+            }
             drop(self.held.lock().expect("a test that goes on"));
             Ok(record)
         }
@@ -611,10 +647,16 @@ async fn a_sign_in_with_the_password_of_before_ends_too() {
         }
     });
     is_locked.recv().expect("locked");
+    let (read, was_read) = std::sync::mpsc::channel();
+    *records.read.lock().expect("nobody has it") = Some(read);
     let service = realm.service.clone();
     let sign_in =
         tokio::spawn(async move { service.password_grant("r", "alice", "pw", "app").await });
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let limit = std::time::Duration::from_secs(20);
+    tokio::task::spawn_blocking(move || was_read.recv_timeout(limit))
+        .await
+        .expect("an answer")
+        .expect("the sign-in reads the record");
     realm
         .users
         .set_password("r", alice, "new")

@@ -70,9 +70,20 @@ fn steady_text(text: &str) -> String {
     out
 }
 
+/// Whether it is an age in days or years, as a table shows it: what is recorded
+/// gets older.
+fn is_long_age(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_digit())
+        && text.ends_with(['d', 'y'])
+        && text
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == 'y' || c == 'd')
+}
+
 /// `value` without what is different every time.
 fn steady(value: &Value) -> Value {
     match value {
+        Value::String(text) if is_long_age(text) => "<days>".into(),
         Value::String(text) => steady_text(text).into(),
         Value::Array(items) => items.iter().map(steady).collect(),
         Value::Object(fields) => {

@@ -113,10 +113,16 @@ WantedBy=multi-user.target
 ## How it is
 
 ```bash
-curl -s --noproxy '*' http://127.0.0.1:8080/health   # every part and its state
-curl -s --noproxy '*' http://127.0.0.1:8080/ready    # 200 when all parts are ready
-kubectl describe node                                # what the kubelet has measured
+ask() {
+  echo "Authorization: Bearer $(sudo cat /var/lib/cave/server/local-admin-127.0.0.1-8080.token)" |
+    curl -s --noproxy '*' -H @- "http://127.0.0.1:8080$1"
+}
+ask /health            # every part and its state
+ask /ready             # the same, with status 200 when all parts are ready
+kubectl describe node  # what the kubelet has measured
 ```
+
+Both need a token, and [Quickstart](../quickstart.md) says where it comes from.
 
 | Part | What it does | When it is not ready |
 | --- | --- | --- |
@@ -132,7 +138,7 @@ kubectl describe node                                # what the kubelet has meas
 Each part runs by itself. One that ends is an error in the log with its reason,
 and starts again after 1 second, then 2, 4 and so on up to a minute. The others
 go on meanwhile. Why a part is not ready is in the log, not in `/health`, which
-answers everybody.
+answers whoever has a token.
 
 Each part asks the apiserver with a name and rights of its own. The start puts
 the default roles of Kubernetes into the cluster, and two more,
@@ -200,8 +206,6 @@ nobody looks after it.
   [Pods](../pods.md#what-does-not-work-yet) and
   [Services and their names](../services-and-names.md#what-does-not-work-yet)
   list.
-- **Limits with cgroups of version 2**, which most distributions have today,
-  have not been tried: the computer at hand has no controllers there.
 - **AppArmor and SELinux** have not been tried.
 - **The certificates of the apiserver and of the administrator end a year after
   the cluster was made**, and nothing renews them yet.

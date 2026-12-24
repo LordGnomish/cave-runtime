@@ -6,7 +6,7 @@
 use crate::cni::{small_plugin, ADD, DEL};
 use crate::node::{self, ask, ask_udp, in_ns, node_tests, run, Family, Node};
 use crate::{ids, pod, pod_with_port, start};
-use cave_net::pod_network::{AttachmentState, NetworkError, NodeNetwork, PortProtocol};
+use cave_net::pod_network::{AttachmentState, NetworkError, NodeNetwork, Pod, PortProtocol};
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -237,6 +237,167 @@ async fn a_datagram_port_that_moves_takes_its_clients_along(node: &Node) {
     assert_eq!(ask_udp(&client, address, 5353).unwrap(), "b");
 }
 
+/// The next pod with an address begins without the flows of the one before,
+/// to it and from it, whatever ports were mapped.
+async fn flows_of_a_pod_that_goes_are_forgotten(node: &Node) {
+    if !node::installed("conntrack") {
+        node::leave_out("trouble::flows_of_a_pod_that_goes_are_forgotten: left out: the program conntrack is not installed");
+        return;
+    }
+    let mut config = node::config(&node.data_dir());
+    config.pod_cidrs = vec!["10.77.0.0/29".parse().unwrap()];
+    let net = NodeNetwork::open(config, &[]).await.unwrap();
+    let in_other = |id: &str| Pod::new(id, "other", id, id);
+    let (a, ips) = start(node, &net, &in_other("a")).await;
+    let (b, ips_b) = start(node, &net, &pod("b")).await;
+    let at_a = node::serve_udp(&a, Family::V4, 53, "a");
+    let at_b = node::serve_udp(&b, Family::V4, 53, "b");
+    let to_a = in_ns(&b, || node::udp_client(Family::V4));
+    let from_a = in_ns(&a, || std::net::UdpSocket::bind(("0.0.0.0", 4000)).unwrap());
+    assert_eq!(ask_udp(&to_a, ips[0], 53).unwrap(), "a");
+    assert_eq!(ask_udp(&from_a, ips_b[0], 53).unwrap(), "b");
+    // Now nothing is allowed there; what is open goes on.
+    let state = serde_json::json!({"namespaces": [], "pods": [], "policies": [{
+        "metadata": {"namespace": "other", "name": "none"},
+        "spec": {"podSelector": {}, "policyTypes": ["Ingress", "Egress"]},
+    }]});
+    let state = serde_json::from_value(state).unwrap();
+    net.apply_policies(state).await.unwrap();
+    assert_eq!(ask_udp(&to_a, ips[0], 53).unwrap(), "a");
+    assert_eq!(ask_udp(&from_a, ips_b[0], 53).unwrap(), "b");
+    drop((at_a, from_a));
+    net.detach("a").await.unwrap();
+    let mut next = None;
+    for n in 0..8 {
+        let id = format!("n{n}");
+        let (ns, new) = start(node, &net, &in_other(&id)).await;
+        if new == ips {
+            next = Some(ns);
+            break;
+        }
+        net.detach(&id).await.unwrap();
+    }
+    let next = next.expect("a pod with the address of the first");
+    let _servers = (node::serve_udp(&next, Family::V4, 53, "next"), at_b);
+    let from_next = in_ns(&next, || {
+        std::net::UdpSocket::bind(("0.0.0.0", 4000)).unwrap()
+    });
+    assert!(ask_udp(&to_a, ips[0], 53).is_err());
+    assert!(ask_udp(&from_next, ips_b[0], 53).is_err());
+}
+
+fn flows_with(address: std::net::IpAddr) -> usize {
+    let flows = run("conntrack", &["-L"]);
+    let word = format!("={address} ");
+    flows.lines().filter(|l| l.contains(&word)).count()
+}
+
+/// Flows end while they are looked through, and some versions of the program
+/// stop there. Whatever else is wrong with it, pods go.
+async fn conntrack_that_fails_keeps_no_pod(node: &Node) {
+    if !node::installed("conntrack") {
+        node::leave_out("trouble::conntrack_that_fails_keeps_no_pod: left out: the program conntrack is not installed");
+        return;
+    }
+    let dir = stand_in(
+        node,
+        "conntrack",
+        "say() { echo \"conntrack v1.4.7 (conntrack-tools): Operation failed: $1\" >&2; exit 1; }\n\
+         [ \"$1\" = -D ] || exec $real \"$@\"\n\
+         [ ! -e $dir/broken ] || say 'invalid parameters'\n\
+         [ ! -e $dir/hang ] || exec sleep 60\n\
+         echo x >> $dir/count\n\
+         [ $(($(wc -l < $dir/count) % 3)) = 0 ] || say \"such conntrack doesn't exist\"\n\
+         exec $real \"$@\"",
+    );
+    let mut config = node::config(&node.data_dir());
+    config.program_timeout = Duration::from_secs(2);
+    let net = NodeNetwork::open(config.clone(), &[]).await.unwrap();
+    let (b, _) = start(node, &net, &pod("b")).await;
+    let mut ips = Vec::new();
+    for id in ["a", "c", "d", "e"] {
+        let (ns, own) = start(node, &net, &pod(id)).await;
+        let _server = node::serve(&ns, Family::V4, 80);
+        let _udp = node::serve_udp(&ns, Family::V4, 53, id);
+        // TCP and datagrams alike.
+        ask(&b, own[0], 80).unwrap();
+        let client = in_ns(&b, || node::udp_client(Family::V4));
+        ask_udp(&client, own[0], 53).unwrap();
+        assert!(flows_with(own[0]) >= 2);
+        ips.push(own[0]);
+    }
+    net.detach("a").await.unwrap();
+    assert_eq!(flows_with(ips[0]), 0);
+    assert_eq!(net.warnings().await, Vec::<String>::new());
+
+    std::fs::write(dir.join("broken"), "").unwrap();
+    net.detach("c").await.unwrap();
+    let warnings = net.warnings().await;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("invalid parameters"), "{warnings:?}");
+    drop(net);
+    let net = NodeNetwork::open(config, &["b".into(), "d".into()]).await;
+    let net = net.unwrap();
+    assert_eq!(net.list().await.len(), 2);
+
+    std::fs::remove_file(dir.join("broken")).unwrap();
+    std::fs::write(dir.join("hang"), "").unwrap();
+    let begin = Instant::now();
+    net.detach("d").await.unwrap();
+    net.detach("b").await.unwrap();
+    assert!(begin.elapsed() < Duration::from_secs(4));
+}
+
+async fn a_missing_conntrack_is_named(node: &Node) {
+    // An empty place where the program is, on this node only.
+    for dir in ["/usr/sbin", "/usr/bin", "/sbin", "/bin"] {
+        let program = PathBuf::from(dir).join("conntrack");
+        if program.is_file() {
+            let program = program.to_str().unwrap();
+            run("mount", &["--bind", "/dev/null", program]);
+        }
+    }
+    let net = node.open(&[]).await;
+    assert_eq!(net.warnings().await, Vec::<String>::new());
+    start(node, &net, &pod("a")).await;
+    let warnings = net.warnings().await;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("conntrack"), "{warnings:?}");
+    net.detach("a").await.unwrap();
+}
+
+/// Somebody goes on sending to a pod that is not there after a restart.
+async fn a_start_leaves_no_flows_of_pods_that_are_gone(node: &Node) {
+    if !node::installed("conntrack") {
+        node::leave_out("trouble::a_start_leaves_no_flows_of_pods_that_are_gone: left out: the program conntrack is not installed");
+        return;
+    }
+    let net = node.open(&[]).await;
+    let (_, ips) = start(node, &net, &pod("a")).await;
+    let (b, _) = start(node, &net, &pod("b")).await;
+    let policy = json!({"namespaces": [], "pods": [], "policies": [{
+        "metadata": {"namespace": "other", "name": "none"}, "spec": {"podSelector": {}}}]});
+    let policy = serde_json::from_value(policy).unwrap();
+    net.apply_policies(policy).await.unwrap();
+    drop(net);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let net = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let client = in_ns(&b, || node::udp_client(Family::V4));
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = client.send_to(b"?", (ips[0], 53));
+            }
+        });
+        let runtime = tokio::runtime::Handle::current();
+        let net = tokio::task::block_in_place(|| runtime.block_on(node.open(&["b"])));
+        std::thread::sleep(Duration::from_millis(50));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        net
+    });
+    assert_eq!(flows_with(ips[0]), 0);
+    drop(net);
+}
+
 async fn a_firewall_that_rejects_at_the_end_is_named(node: &Node) {
     node::nft("table inet firewalld {\n chain filter_FORWARD {\n type filter hook forward priority 10; policy accept;\n ct state established accept\n iifname \"lo\" accept\n counter reject with icmpx type admin-prohibited\n }\n chain harmless {\n type filter hook forward priority 11; policy accept;\n tcp dport 23 drop\n }\n}\n");
     let net = node.open(&[]).await;
@@ -340,6 +501,10 @@ node_tests! { once:
     a_second_data_folder_does_not_take_the_bridge,
     a_bridge_that_was_deleted_gets_its_pods_back,
     a_datagram_port_that_moves_takes_its_clients_along,
+    flows_of_a_pod_that_goes_are_forgotten,
+    conntrack_that_fails_keeps_no_pod,
+    a_missing_conntrack_is_named,
+    a_start_leaves_no_flows_of_pods_that_are_gone,
     a_firewall_that_rejects_at_the_end_is_named,
     an_address_of_the_node_is_not_for_a_pod,
     a_hanging_program_is_tried_once_for_all_who_wait,

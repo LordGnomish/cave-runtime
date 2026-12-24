@@ -24,9 +24,11 @@ pub mod authz_request;
 pub mod ciba;
 pub(crate) mod client_auth;
 pub mod device_code;
+pub mod id_token;
 pub mod par;
 pub mod pkce;
 pub mod revoke;
+pub mod users;
 
 #[cfg(test)]
 pub mod tests;
@@ -38,6 +40,9 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
+
+use crate::somebody::Holder;
+use users::Users;
 
 use crate::keycloak::{
     client::ClientStore,
@@ -61,6 +66,8 @@ pub struct AuthorizationCode {
     pub nonce: Option<String>,
     pub code_challenge: Option<String>,
     pub code_challenge_method: Option<pkce::PkceMethod>,
+    /// Whose it is, if the realm has [`Users`] of its own that say it.
+    pub holder: Option<Holder>,
     pub exp_unix: i64,
 }
 
@@ -466,6 +473,18 @@ struct Revoked {
 /// How often the entries are looked through, in seconds.
 const TIDY_EVERY: i64 = 60;
 
+impl Revoked {
+    /// Takes out what does not matter any more, once a minute. A token is good
+    /// in the second of its end still.
+    fn tidy(&mut self, now: i64) {
+        // Both ways: a clock can be set back.
+        if (now - self.tidied).abs() >= TIDY_EVERY {
+            self.entries.retain(|_, until| *until >= now);
+            self.tidied = now;
+        }
+    }
+}
+
 fn key(parts: &[&str]) -> [u8; 32] {
     let mut hash = Sha256::new();
     for part in parts {
@@ -508,11 +527,7 @@ impl RevocationStore {
     async fn note(&self, entry: [u8; 32], until: i64) {
         let now = chrono::Utc::now().timestamp();
         let mut revoked = self.inner.write().await;
-        // Both ways: a clock can be set back.
-        if (now - revoked.tidied).abs() >= TIDY_EVERY {
-            revoked.entries.retain(|_, until| *until > now);
-            revoked.tidied = now;
-        }
+        revoked.tidy(now);
         revoked.entries.insert(entry, until);
     }
 
@@ -564,6 +579,8 @@ pub struct OAuthEndpointsState {
     pub devices: DeviceCodeStore,
     pub ciba: CibaStore,
     pub revocations: RevocationStore,
+    /// Who signs in, in the place of `users`.
+    pub(crate) others: Option<Arc<dyn Users>>,
 }
 
 impl OAuthEndpointsState {
@@ -577,7 +594,15 @@ impl OAuthEndpointsState {
             devices: DeviceCodeStore::new(),
             ciba: CibaStore::new(),
             revocations: RevocationStore::new(),
+            others: None,
         }
+    }
+
+    /// The people who sign in are those that `users` knows, and not the ones in
+    /// the store of the users.
+    pub fn with_users(mut self, users: Arc<dyn Users>) -> Self {
+        self.others = Some(users);
+        self
     }
 }
 
@@ -599,10 +624,7 @@ impl OAuthEndpointsState {
         password: &str,
     ) -> Result<Option<KeycloakUser>, Response> {
         let user = self.users.sign_in(realm, username, password).await;
-        user.map_err(|error| {
-            tracing::warn!(%error, "a sign-in was not checked");
-            come_again()
-        })
+        user.map_err(|_| come_again())
     }
 }
 
@@ -635,11 +657,19 @@ mod given_back_tests {
         let store = RevocationStore::new();
         let now = chrono::Utc::now().timestamp();
         store.note([1; 32], now - 1).await;
+        // A token is good in the second of its end still.
+        store.note([4; 32], now + 3).await;
         // The entries are looked through once a minute.
         store.note([2; 32], now + 100).await;
-        assert_eq!(store.len().await, 2);
-        store.inner.write().await.tidied = now - 61;
-        store.note([3; 32], now + 100).await;
-        assert_eq!(store.len().await, 2);
+        assert_eq!(store.len().await, 3);
+        let mut revoked = store.inner.write().await;
+        revoked.tidied = 0;
+        revoked.tidy(now + 3);
+        assert_eq!(revoked.entries.len(), 2);
+        // Within the same minute nothing is looked through.
+        revoked.tidy(now + 4);
+        assert_eq!(revoked.entries.len(), 2);
+        revoked.tidy(now + 3 + 60);
+        assert_eq!(revoked.entries.len(), 1);
     }
 }

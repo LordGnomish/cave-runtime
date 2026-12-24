@@ -295,7 +295,7 @@ P:musl
 V:1.2.4-r2
 A:x86_64
 L:MIT
-m:Timo Teräs <timo.teras@iki.fi>
+m:A Maintainer <maintainer@example.org>
 
 P:busybox
 V:1.36.1-r5
