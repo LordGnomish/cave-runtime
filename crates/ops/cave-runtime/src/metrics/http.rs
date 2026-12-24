@@ -9,9 +9,12 @@
 //! - `none` where there is no route,
 //! - `refused` when the front door has not let the request in, because then
 //!   anybody could make a series for each route without a token,
+//! - `preflight` when a browser asks what a page of another origin may do, which
+//!   the front door answers itself,
 //! - `other` from the [`MOST`]th combination of labels on. `code` is then the
 //!   class only, `5xx`.
 
+use crate::front_door::quiet::Quiet;
 use axum::extract::{MatchedPath, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
@@ -57,6 +60,8 @@ pub struct Requests {
     series: Arc<AtomicUsize>,
     seconds: Family<Route, Histogram>,
     in_flight: Gauge,
+    /// What the front door writes to the log about requests without a session.
+    pub quiet: Arc<Quiet>,
 }
 
 impl Requests {
@@ -66,6 +71,7 @@ impl Requests {
             series: Arc::default(),
             seconds: Family::new_with_constructor(|| Histogram::new(SECONDS)),
             in_flight: Gauge::default(),
+            quiet: Arc::default(),
         };
         registry.register(
             "cave_http_requests",
@@ -82,6 +88,11 @@ impl Requests {
             "cave_http_requests_in_flight",
             "Requests to the front door whose answer has not begun",
             requests.in_flight.clone(),
+        );
+        registry.register(
+            "cave_log_lines_folded",
+            "Requests without a session that the log counts in one line with others like them",
+            requests.quiet.folded.clone(),
         );
         requests
     }

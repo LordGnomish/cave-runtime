@@ -91,6 +91,17 @@ PARTS = {
                 "303 leads a browser to the sign-in.",
             ),
             panel(
+                "Requests that share a line of the log",
+                "reqps",
+                [
+                    (
+                        'rate(cave_log_lines_folded_total{job="$job"}[$__rate_interval])',
+                        "{{instance}}",
+                    )
+                ],
+                "Without a session, and like one of the last minute. The log has their number.",
+            ),
+            panel(
                 "Time to the answer",
                 "s",
                 [(quantile(q, "le"), name) for q, name in [(0.5, "p50"), (0.95, "p95"), (0.99, "p99")]],

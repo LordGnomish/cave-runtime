@@ -18,7 +18,9 @@ use cave_auth::jwt_middleware::JwtClaims;
 use cave_auth::signing_key::{SigningKey, in_folder};
 use chrono::Utc;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::sync::Once;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -1003,13 +1005,16 @@ async fn a_token_without_a_tenant_of_its_own_gets_no_logs() {
 
 // ── The lines of the log about somebody without a session ───────────────────
 
-/// What is written to the log while it is there, line by line.
-#[derive(Clone, Default)]
-struct Written(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+thread_local! {
+    /// What the test of this thread has written to the log.
+    static WRITTEN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
-impl std::io::Write for Written {
+struct Log;
+
+impl std::io::Write for Log {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend(bytes);
+        WRITTEN.with_borrow_mut(|written| written.extend(bytes));
         Ok(bytes.len())
     }
 
@@ -1018,20 +1023,23 @@ impl std::io::Write for Written {
     }
 }
 
-impl Written {
-    fn begin(&self) -> tracing::subscriber::DefaultGuard {
-        let to = self.clone();
-        let log = tracing_subscriber::fmt()
-            .json()
-            .with_writer(move || to.clone())
-            .finish();
-        tracing::subscriber::set_default(log)
+impl Log {
+    /// All threads have the same log: with one of its own for a thread, another
+    /// thread can decide for all that nobody reads a line.
+    fn begin() -> Self {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            let log = tracing_subscriber::fmt().json().with_writer(|| Self);
+            tracing::subscriber::set_global_default(log.finish()).unwrap();
+        });
+        tracing::callsite::rebuild_interest_cache();
+        WRITTEN.take();
+        Self
     }
 
     /// The lines since the last time, those about who has done what.
     fn take(&self) -> Vec<Value> {
-        let bytes = std::mem::take(&mut *self.0.lock().unwrap());
-        let text = String::from_utf8(bytes).unwrap();
+        let text = String::from_utf8(WRITTEN.take()).unwrap();
         let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
         lines
             .filter(|line: &Value| line["target"] == super::AUDIT)
@@ -1066,9 +1074,8 @@ async fn equal_requests_without_a_session_are_one_line_in_a_minute() {
         .route("/admin/vault", get(echo))
         .route("/auth/logout", post(echo));
     let app = before(modules, settings(&key, ""), &parts.http);
-    let ask = async |request| app.clone().oneshot(request).await.unwrap().status();
-    let log = Written::default();
-    let _log = log.begin();
+    let ask = async |request: Request<Body>| app.clone().oneshot(request).await.unwrap().status();
+    let log = Log::begin();
     for _ in 0..50 {
         let status = ask(from("192.0.2.1", "GET", "/admin/vault", None)).await;
         assert_eq!(status, 401);
@@ -1092,15 +1099,24 @@ async fn equal_requests_without_a_session_are_one_line_in_a_minute() {
     }
     assert_eq!(log.take().len(), 4);
 
+    // The same goes for what a page of another origin sends.
+    for _ in 0..3 {
+        let mut request = from("192.0.2.1", "POST", "/auth/logout", None);
+        let origin = "https://elsewhere.example.com".parse().unwrap();
+        request.headers_mut().insert("origin", origin);
+        assert_eq!(ask(request).await, 403);
+    }
+    assert_eq!(log.take().len(), 1);
+
     // When the minute is over the log says how many there were, without another
     // request, and the next one is a line again.
     a_minute().await;
     let mut more = log.take();
     more.sort_by_key(|line| line["again"].as_u64());
     let again: Vec<_> = more.iter().map(|line| line["again"].as_u64()).collect();
-    assert_eq!(again, [Some(1), Some(49)], "{more:#?}");
+    assert_eq!(again, [Some(1), Some(2), Some(49)], "{more:#?}");
     for name in ["message", "method", "route", "status", "why"] {
-        assert_eq!(more[1][name], first[0][name], "{name}");
+        assert_eq!(more[2][name], first[0][name], "{name}");
     }
     ask(from("192.0.2.1", "GET", "/admin/vault", None)).await;
     assert_eq!(log.take().len(), 1);
@@ -1113,8 +1129,7 @@ async fn equal_requests_without_a_session_are_one_line_in_a_minute() {
 async fn what_somebody_with_a_token_does_has_a_line_each_time() {
     let key = key();
     let app = door(&key, "");
-    let log = Written::default();
-    let _log = log.begin();
+    let log = Log::begin();
     let token = token(&key, "viewer", Some("acme"));
     for (method, path, expected) in [
         ("GET", "/admin/vault", 403),
@@ -1136,8 +1151,7 @@ async fn what_somebody_with_a_token_does_has_a_line_each_time() {
 #[tokio::test(start_paused = true)]
 async fn the_clients_with_a_line_of_their_own_have_a_limit() {
     let app = door(&key(), "");
-    let log = Written::default();
-    let _log = log.begin();
+    let log = Log::begin();
     let all = super::quiet::MOST + 200;
     for number in 0..all {
         let address = format!("198.18.{}.{}", number / 256, number % 256);

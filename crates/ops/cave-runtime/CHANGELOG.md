@@ -47,6 +47,10 @@ the runtime hits `v1.0`.
   knows them. Whether another node is heard does not depend on the clock of the
   computer. The question of a browser about another origin has the route
   `preflight`, and no longer `refused`.
+- Equal requests without a session are one line of the log in a minute, and a
+  second one says with `again` how many more there were. What somebody with a
+  session or a token does has a line each time, as before.
+  `cave_log_lines_folded_total` counts what has no line of its own.
 - **The pages of the administrator show no examples any more.** What stood in
   most tables below `/admin` was the same on every server and came from the
   source. They are empty until they are connected to the modules, and say so.

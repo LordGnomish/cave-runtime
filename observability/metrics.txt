@@ -6,6 +6,7 @@ cave_etcd_watch_lag_revisions | gauge |  |  | How many revisions the slowest cli
 cave_http_request_duration_seconds | histogram | route | 0.005,0.01,0.025,0.05,0.1,0.25,0.5,1,2.5,5,10,+Inf | Time from a request to the front door to the beginning of the answer.
 cave_http_requests_in_flight | gauge |  |  | Requests to the front door whose answer has not begun.
 cave_http_requests_total | counter | code,method,route |  | Requests to the front door, by method, pattern of the route and status; 499 is a client that has gone before the answer.
+cave_log_lines_folded_total | counter |  |  | Requests without a session that the log counts in one line with others like them.
 cave_password_checks_total | counter | result |  | Names and passwords that were sent, by what has come of them; nobody has looked at those with too_many and failed.
 cave_people | gauge |  |  | People who are kept, disabled ones too.
 cave_people_readable | gauge |  |  | Whether the server has its people and can read them: with 0 nobody signs in.

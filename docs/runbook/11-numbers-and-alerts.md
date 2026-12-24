@@ -54,6 +54,20 @@ question of a browser what a page of another origin may do, `none` where there i
 no route, and `other` when the server has more than 5000 of these series
 already. The status 499 is a client that has gone before there was an answer.
 
+## The lines about requests in the log
+
+A line of `cave_runtime::audit` says who has done what (`done`), or was not let
+do it (`refused`), and why. `gone` is a client that has not waited for the
+answer. For somebody with a session or a token there is one each time, and so
+there is for everything that was done.
+
+The others without a session have one line for the same client, route and answer
+in a minute. If there were more of them, a second line comes when the minute is
+over, with their number in `again`. So the number of requests is that of the
+lines and of `again` together, and `cave_log_lines_folded_total` counts what is
+in `again`. The log looks after 1000 such lines at once; the requests of more
+clients are counted together.
+
 ## Alerts
 
 ### CaveServerDown
