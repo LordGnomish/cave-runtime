@@ -893,7 +893,7 @@ mod exchange {
             &self,
             token: &str,
             _: SubjectTokenType,
-            _: chrono::DateTime<chrono::Utc>,
+            now: chrono::DateTime<chrono::Utc>,
         ) -> Result<VerifiedToken, String> {
             let claims = token.split('.').nth(1).ok_or("no claims")?;
             let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -904,6 +904,11 @@ mod exchange {
                 Ok(VerifiedToken {
                     subject: claims["sub"].as_str().unwrap_or_default().to_owned(),
                     issuer: None,
+                    expires_at: now + chrono::Duration::hours(1),
+                    issued_to: Some("app".into()),
+                    audience: vec![],
+                    bound_to: None,
+                    says_who_acts: false,
                 })
             } else {
                 Err("another signature".into())
@@ -934,6 +939,7 @@ mod exchange {
             audience: vec!["api".into()],
             resource: vec![],
             scope: vec![],
+            proven_key: None,
         }
     }
 
@@ -968,11 +974,16 @@ mod exchange {
                 &self,
                 token: &str,
                 _: SubjectTokenType,
-                _: chrono::DateTime<chrono::Utc>,
+                now: chrono::DateTime<chrono::Utc>,
             ) -> Result<VerifiedToken, String> {
                 Ok(VerifiedToken {
                     subject: format!("{}{token}", self.0),
                     issuer: Some("https://idp.example.com".into()),
+                    expires_at: now + chrono::Duration::hours(1),
+                    issued_to: Some("app".into()),
+                    audience: vec![],
+                    bound_to: None,
+                    says_who_acts: false,
                 })
             }
         }
@@ -1000,11 +1011,16 @@ mod exchange {
                 &self,
                 _: &str,
                 _: SubjectTokenType,
-                _: chrono::DateTime<chrono::Utc>,
+                now: chrono::DateTime<chrono::Utc>,
             ) -> Result<VerifiedToken, String> {
                 Ok(VerifiedToken {
                     subject: String::new(),
                     issuer: None,
+                    expires_at: now + chrono::Duration::hours(1),
+                    issued_to: Some("app".into()),
+                    audience: vec![],
+                    bound_to: None,
+                    says_who_acts: false,
                 })
             }
         }
