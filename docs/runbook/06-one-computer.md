@@ -118,7 +118,7 @@ ask() {
     curl -s --noproxy '*' -H @- "http://127.0.0.1:8080$1"
 }
 ask /health            # every part and its state
-ask /ready             # the same, with status 200 when all parts are ready
+ask /ready             # whether all parts are ready
 kubectl describe node  # what the kubelet has measured
 ```
 
