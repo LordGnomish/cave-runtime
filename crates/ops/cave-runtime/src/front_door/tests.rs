@@ -190,7 +190,8 @@ async fn every_line_of_the_table_is_about_a_route() {
 async fn a_page_for_a_tenant_opens_for_its_administrator() {
     let key = key();
     let folder = TempDir::new().unwrap();
-    let app = crate::modules(None, folder.path(), settings(&key, ""), &Parts::new()).await;
+    let (settings, local) = (settings(&key, ""), crate::Local::default());
+    let app = crate::modules(None, folder.path(), settings, &Parts::new(), &local).await;
     let app = app.unwrap();
     let bearer = format!("Bearer {}", token(&key, "tenant_admin", Some("acme")));
     let headers = [("authorization", bearer.as_str())];
@@ -645,7 +646,7 @@ async fn a_webhook_that_cannot_be_good_is_refused_before_its_body() {
     let key = key();
     let without_secret = Settings::new(key.clone(), None, "", String::new()).unwrap();
     let hook = Router::new().route("/api/deploy/webhook", post(echo));
-    let without_secret = before(hook, without_secret);
+    let without_secret = before(hook, without_secret, &Parts::new().http);
     let with_secret = door(&key, "");
     for (app, name, value, reads) in [
         (&with_secret, "x-gitlab-token", "another", false),

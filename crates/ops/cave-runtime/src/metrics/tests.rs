@@ -31,7 +31,7 @@ impl Server {
         let key = in_folder(folder.path()).unwrap().0;
         let parts = Parts::new();
         let modules = Router::new()
-            .route("/health", get(async || "ok"))
+            .route("/healthz", get(async || "ok"))
             .route("/api/tracker/issues/{id}", get(async || "an issue"))
             .route(
                 "/api/tracker/issues",
@@ -118,7 +118,7 @@ async fn the_client_says_which_format_it_wants() {
     const PROMETHEUS: &str = "text/plain; version=0.0.4; charset=utf-8";
     const OPEN: &str = "application/openmetrics-text; version=1.0.0; charset=utf-8";
     let server = Server::new();
-    server.ask("GET", "/health", "").await;
+    server.ask("GET", "/healthz", "").await;
     for (accept, expected) in [
         (None, PROMETHEUS),
         (Some("*/*"), PROMETHEUS),
@@ -158,7 +158,7 @@ async fn the_client_says_which_format_it_wants() {
         // The name of a counter has its end in one of the two only.
         let kind = "# TYPE cave_http_requests counter\n";
         assert_eq!(numbers.contains(kind), open, "{accept:?}");
-        let found = value(&numbers, &requests("GET", "/health", 200));
+        let found = value(&numbers, &requests("GET", "/healthz", 200));
         assert_eq!(found, Some(1.0), "{accept:?}");
     }
 }
@@ -345,7 +345,7 @@ fn names(numbers: &str) -> BTreeSet<String> {
 #[tokio::test]
 async fn every_name_is_in_the_list() {
     let server = Server::new();
-    server.ask("GET", "/health", "").await;
+    server.ask("GET", "/healthz", "").await;
     let (_, numbers) = server.numbers(None).await;
     let is = names(&numbers);
     let file = observability(LIST);
