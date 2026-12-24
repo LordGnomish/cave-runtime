@@ -340,8 +340,8 @@ class Upstreams:
         if go := re.fullmatch(r"v0\.0\.0-\d{14}-([0-9a-f]{7,40})", pin.version):
             if answer := get(f"{API}/repos/{pin.repo}/commits/{go[1]}", api=True):
                 return None, answer["sha"]
-        numbers = "".join(re.findall(r"\d+", pin.version))
-        near = [tag for tag in tags if numbers and "".join(re.findall(r"\d+", tag)) == numbers]
+        ours = re.findall(r"\d+", pin.version)
+        near = [tag for tag in tags if ours and re.findall(r"\d+", tag)[: len(ours)] == ours]
         hint = f"; near are {', '.join(f'`{tag}`' for tag in near[:3])}" if near else ""
         return f"there is no tag `{pin.tag or pin.version}`{hint}"
 
