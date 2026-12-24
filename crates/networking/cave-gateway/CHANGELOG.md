@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- TLS agrees on keys with `X25519MLKEM768` if the client can. The provider of
+  cryptography is the one of `cave_core::tls`.
 - `kong_http_requests_total` has its name: it was exported with `_total` twice.
 - A key of `key-auth` with `ttl: 0` has no end, as in Kong.
 - `key-auth`, `basic-auth`, `hmac-auth` and `oauth2` compare what a request

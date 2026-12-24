@@ -3161,6 +3161,8 @@ fn read_inline_or_stdin(arg: &str) -> anyhow::Result<String> {
 
 #[tokio::main]
 async fn main() {
+    // Before the first connection.
+    cave_core::tls::install();
     let cli = Cli::parse();
     if let Err(e) = run(cli).await {
         eprintln!("{}: {:#}", "error".red().bold(), e);

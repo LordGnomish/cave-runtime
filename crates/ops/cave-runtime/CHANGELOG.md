@@ -7,6 +7,11 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The ports of a cluster, 6443 and 2379, agree on keys with X25519 and ML-KEM-768
+  together (`X25519MLKEM768`). A client that cannot gets a classical group, so
+  nothing has to be changed. The nodes talk to each other the same way. What the
+  server fetches from elsewhere, an image for instance, still goes through the
+  TLS library of the computer. Certificates are as before.
 - **Requests that are not carried out say so.** Many routes of the modules for
   artifacts, deployments, rollouts, pipelines, feature flags, backups, clusters,
   runbooks, streams, dashboards and access requests answered success and did

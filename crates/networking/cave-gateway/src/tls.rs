@@ -7,9 +7,10 @@
 
 use crate::models::{Certificate, Sni};
 use crate::store::GatewayStore;
+use cave_core::tls::provider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::ClientHello;
-use rustls::{ServerConfig, ServerConnection};
+use rustls::{ConfigBuilder, ServerConfig, WantsVerifier};
 use rustls_pemfile::{certs, pkcs8_private_keys, rsa_private_keys};
 use std::collections::HashMap;
 use std::io::BufReader;
@@ -160,17 +161,24 @@ pub fn parse_certified_key(
         }
     };
 
-    let signing_key = rustls::crypto::ring::sign::any_supported_type(&private_key)
+    let signing_key = provider()
+        .key_provider
+        .load_private_key(private_key)
         .map_err(|e| format!("unsupported key type: {:?}", e))?;
 
     Ok(rustls::sign::CertifiedKey::new(cert_chain, signing_key))
 }
 
+/// A configuration with the cryptography that all connections have.
+fn builder() -> ConfigBuilder<ServerConfig, WantsVerifier> {
+    ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .expect("the provider has what TLS 1.2 and 1.3 need")
+}
+
 /// Build a TLS ServerConfig with the SNI resolver.
 pub fn build_server_config(resolver: Arc<SniCertResolver>) -> Arc<ServerConfig> {
-    let config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_cert_resolver(resolver);
+    let config = builder().with_no_client_auth().with_cert_resolver(resolver);
     Arc::new(config)
 }
 
@@ -192,11 +200,13 @@ pub fn build_mtls_server_config(
     let mut root_store = rustls::RootCertStore::empty();
     root_store.add(ca_cert)?;
 
-    let client_auth = rustls::server::WebPkiClientVerifier::builder(Arc::new(root_store))
-        .build()
-        .map_err(|e| format!("failed to build client verifier: {:?}", e))?;
+    let roots = Arc::new(root_store);
+    let client_auth =
+        rustls::server::WebPkiClientVerifier::builder_with_provider(roots, provider())
+            .build()
+            .map_err(|e| format!("failed to build client verifier: {:?}", e))?;
 
-    let config = ServerConfig::builder()
+    let config = builder()
         .with_client_cert_verifier(client_auth)
         .with_cert_resolver(resolver);
 
@@ -292,6 +302,9 @@ pub async fn acme_challenge_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustls::NamedGroup;
+    use rustls::crypto::SupportedKxGroup;
+    use rustls::crypto::aws_lc_rs::{self, kx_group};
 
     #[test]
     fn sni_resolver_exact_match() {
@@ -309,5 +322,57 @@ mod tests {
         assert_eq!(store.get("abc123"), Some("abc123.def456".to_string()));
         store.remove("abc123");
         assert!(store.get("abc123").is_none());
+    }
+
+    /// The group that a client with `groups` agrees on with `server`.
+    fn agreed(
+        server: Arc<ServerConfig>,
+        authority: &CertificateDer<'static>,
+        groups: &[&'static dyn SupportedKxGroup],
+    ) -> NamedGroup {
+        let provider = rustls::crypto::CryptoProvider {
+            kx_groups: groups.to_vec(),
+            ..aws_lc_rs::default_provider()
+        };
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(authority.clone()).unwrap();
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let name = "example.com".try_into().unwrap();
+        let mut client = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut server = rustls::ServerConnection::new(server).unwrap();
+        while client.is_handshaking() || server.is_handshaking() {
+            let mut wire = Vec::new();
+            client.write_tls(&mut wire).unwrap();
+            server.read_tls(&mut &wire[..]).unwrap();
+            server.process_new_packets().unwrap();
+            wire.clear();
+            server.write_tls(&mut wire).unwrap();
+            client.read_tls(&mut &wire[..]).unwrap();
+            client.process_new_packets().unwrap();
+        }
+        client.negotiated_key_exchange_group().unwrap().name()
+    }
+
+    #[test]
+    fn a_client_gets_the_hybrid_group_if_it_can() {
+        let made = rcgen::generate_simple_self_signed(["example.com".into()]).unwrap();
+        let (certificate, key) = (made.cert.pem(), made.key_pair.serialize_pem());
+        let resolver = SniCertResolver::new();
+        let names = ["example.com".to_owned()];
+        resolver.add_cert(&names, &certificate, &key).unwrap();
+        let ca = made.cert.der();
+        let config = || build_server_config(resolver.clone());
+        let hybrid = [kx_group::X25519MLKEM768, kx_group::X25519];
+        assert_eq!(agreed(config(), ca, &hybrid), NamedGroup::X25519MLKEM768);
+        let classical = agreed(config(), ca, &[kx_group::X25519]);
+        assert_eq!(classical, NamedGroup::X25519);
+        // Whatever our order says: a server goes by the ranking of rustls.
+        let two = [kx_group::X25519, kx_group::SECP384R1];
+        assert_eq!(agreed(config(), ca, &two), NamedGroup::secp384r1);
+        assert!(build_mtls_server_config(resolver.clone(), &certificate).is_ok());
     }
 }
