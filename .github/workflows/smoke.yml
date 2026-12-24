@@ -20,6 +20,7 @@ on:
       - "scripts/raft_3node_smoke.sh"
       - ".github/workflows/smoke.yml"
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     paths: *paths
   workflow_dispatch:
@@ -39,6 +40,8 @@ concurrency:
 jobs:
   smoke:
     name: Quickstart and three nodes
+    # A draft waits: see CONTRIBUTING.md.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
