@@ -455,22 +455,22 @@ file          = "../cave-scan-db/src/lib.rs"
 
 [[functions]]
 upstream_name = "db.PutVulnerability"
-local_name    = "SledStore::put_vuln"
+local_name    = "SqliteStore::put_vuln"
 file          = "../cave-scan-db/src/storage.rs"
 
 [[functions]]
 upstream_name = "db.GetVulnerability"
-local_name    = "SledStore::get_vuln"
+local_name    = "SqliteStore::get_vuln"
 file          = "../cave-scan-db/src/storage.rs"
 
 [[functions]]
 upstream_name = "db.PutAdvisory"
-local_name    = "SledStore::put_advisory"
+local_name    = "SqliteStore::put_advisory"
 file          = "../cave-scan-db/src/storage.rs"
 
 [[functions]]
 upstream_name = "db.GetAdvisories"
-local_name    = "SledStore::advisories_for_pkg"
+local_name    = "SqliteStore::advisories_for_pkg"
 file          = "../cave-scan-db/src/storage.rs"
 
 [[functions]]
@@ -707,7 +707,7 @@ reason   = "Architectural cut: live helm template render requires the helm Go bi
 
 [[skipped]]
 upstream = "trivy-db/pkg/db/bolt.go (compaction)"
-reason   = "Architectural cut: cave-scan uses sled for vuln-db persistence, which handles compaction internally — bbolt's manual compaction loop is N/A"
+reason   = "Architectural cut: cave-scan keeps the vuln-db in SQLite, which uses freed pages again by itself — bbolt's manual compaction loop is N/A"
 
 [[missings]]
 upstream = "trivy/pkg/version/<ecosystem>/*"

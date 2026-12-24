@@ -116,7 +116,6 @@ tokio-util = { version = "0.7", features = ["full"] }
 zstd = "0.13"
 # === S3 ===
 # Trivy port: vuln DB persistence + IaC HCL parsing + secret patterns
-sled = { version = "0.34", default-features = false }
 hcl-rs = "0.18"
 # === S3 end ===
 # Kerberos keytab parsing — big-endian binary frames per MIT krb5 kt_file.c
