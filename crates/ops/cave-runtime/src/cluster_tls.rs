@@ -18,8 +18,8 @@ use axum::middleware::AddExtension;
 use axum_server::accept::Accept;
 use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 use cave_apiserver::access::Identity;
+pub use cave_core::tls::provider;
 use rustls::RootCertStore;
-use rustls::crypto::{CryptoProvider, ring};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, UnixTime};
 use rustls::server::{NoServerSessionStorage, WebPkiClientVerifier};
 use std::future::Future;
@@ -101,17 +101,6 @@ fn certificates(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>> {
         bail!("there is no certificate in it");
     }
     Ok(found)
-}
-
-/// The cryptography of this process: ring, unless something was faster.
-pub fn provider() -> Arc<CryptoProvider> {
-    if CryptoProvider::get_default().is_none() {
-        // This fails only if somebody else has done it in the meantime.
-        let _ = ring::default_provider().install_default();
-    }
-    CryptoProvider::get_default()
-        .expect("there is one now")
-        .clone()
 }
 
 // ── The side of the server ───────────────────────────────────────────────────

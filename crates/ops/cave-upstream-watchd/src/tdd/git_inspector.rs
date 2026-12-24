@@ -58,7 +58,9 @@ pub enum GitError {
 pub trait GitInspector: Send + Sync {
     /// Return commits reachable from `branch` but not from `base`,
     /// oldest-first. Empty vec if branch is at or behind base. The files of
-    /// a merge commit are those it changes itself, not those it brings.
+    /// a merge commit are those it changes itself, not those it brings. Where
+    /// the branch had the same content as `base`, what was before is no work of
+    /// the branch any more: `base` has it already, as one commit perhaps.
     fn commits_between(&self, base: &str, branch: &str) -> Result<Vec<CommitInfo>, GitError>;
 
     /// Read a file as it exists at `sha`. Returns Ok(None) if the path
@@ -98,6 +100,35 @@ impl ShellGitInspector {
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
+
+    /// The newest merge commit of the branch that has the content of a commit of
+    /// `base`, if everything else of the branch comes after it. Work that comes
+    /// by another way may be older, and is new for `base` all the same.
+    fn same_as_base(&self, base: &str, branch: &str) -> Result<Option<String>, GitError> {
+        let range = format!("{base}..{branch}");
+        let merges = self.run(&["log", "--merges", "--topo-order", "--format=%H %T", &range])?;
+        for line in merges.lines() {
+            let Some((merge, tree)) = line.split_once(' ') else {
+                continue;
+            };
+            let Ok(joined) = self.run(&["merge-base", base, merge]) else {
+                continue; // They have nothing in common.
+            };
+            let of_base = self.run(&["log", "-1", "--format=%T", joined.trim()])?;
+            if of_base.trim() != tree {
+                continue;
+            }
+            let without = format!("^{merge}");
+            let path = format!("--ancestry-path={merge}");
+            let left = self.run(&["rev-list", "--count", &range, &without])?;
+            // Needs git 2.38.
+            let after = self.run(&["rev-list", "--count", &path, &range, &without])?;
+            if left == after {
+                return Ok(Some(merge.to_string()));
+            }
+        }
+        Ok(None)
+    }
 }
 
 impl GitInspector for ShellGitInspector {
@@ -105,7 +136,12 @@ impl GitInspector for ShellGitInspector {
         // `git log --reverse --pretty=format:'%H%x00%P%x00%s' base..branch`
         // %x00 = literal NUL separator so subjects with `|` survive.
         let range = format!("{}..{}", base, branch);
-        let log = self.run(&["log", "--reverse", "--pretty=format:%H%x00%P%x00%s", &range])?;
+        let mut args = vec!["log", "--reverse", "--pretty=format:%H%x00%P%x00%s", &range];
+        let same = self
+            .same_as_base(base, branch)?
+            .map(|sha| format!("^{sha}"));
+        args.extend(same.as_deref());
+        let log = self.run(&args)?;
 
         let mut commits = Vec::new();
         for line in log.lines() {

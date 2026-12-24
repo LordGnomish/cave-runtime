@@ -32,7 +32,7 @@ cave-scheduler = { path = "../../compute/cave-scheduler" }
 cave-controller-manager = { path = "../../compute/cave-controller-manager" }
 cave-cloud-controller-manager = { path = "../../compute/cave-cloud-controller-manager" }
 cave-cri = { path = "../../compute/cave-cri" }
-cave-core = { path = "../../core/cave-core" }
+cave-core = { path = "../../core/cave-core", features = ["tls"] }
 cave-kernel = { path = "../../core/cave-kernel" }
 cave-auth = { path = "../../security/cave-auth" }
 cave-upstream = { path = "../cave-upstream" }
@@ -150,7 +150,7 @@ base64 = { workspace = true }
 # The clock of the server of HTTP/2. In the workspace through axum-server.
 hyper-util = { version = "0.1", features = ["tokio"] }
 axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
-rustls = { version = "0.23", features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12"] }
 rustls-pemfile = "2"
 # Reads the name and the groups in the certificate of a client. rcgen has it
 # in the tree already.

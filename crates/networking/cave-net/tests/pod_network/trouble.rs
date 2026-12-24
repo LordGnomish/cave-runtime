@@ -6,7 +6,9 @@
 use crate::cni::{small_plugin, ADD, DEL};
 use crate::node::{self, ask, ask_udp, in_ns, node_tests, run, Family, Node};
 use crate::{ids, pod, pod_with_port, start};
-use cave_net::pod_network::{AttachmentState, NetworkError, NodeNetwork, Pod, PortProtocol};
+use cave_net::pod_network::{
+    AttachmentState, Connection, NetworkError, NodeNetwork, Pod, PodRef, PortProtocol,
+};
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -15,7 +17,7 @@ use std::time::{Duration, Instant};
 
 /// Puts a script in front of a program that the network runs. In the script
 /// `$real` is the program itself, and `$dir` a folder for its use.
-fn stand_in(node: &Node, program: &str, script: &str) -> PathBuf {
+pub(crate) fn stand_in(node: &Node, program: &str, script: &str) -> PathBuf {
     let dir = node.data_dir().join("front");
     std::fs::create_dir_all(&dir).unwrap();
     let path = std::env::var("PATH").unwrap();
@@ -139,8 +141,11 @@ async fn plugins_that_hang_do_not_keep_the_node_from_starting(node: &Node) {
 
 /// A program of an earlier run that hangs is ended in the end.
 async fn a_program_of_an_earlier_run_is_ended(node: &Node) {
-    let scripts = node.data_dir().join("scripts");
-    std::fs::create_dir_all(&scripts).unwrap();
+    drop(node.open(&[]).await);
+    let folders = std::fs::read_dir("/run/cave-net").unwrap();
+    let scripts: Vec<PathBuf> = folders.map(|f| f.unwrap().path()).collect();
+    assert_eq!(scripts.len(), 1, "{scripts:?}");
+    let scripts = &scripts[0];
     let script = std::fs::File::create(scripts.join("0")).unwrap();
     rustix::fs::flock(&script, rustix::fs::FlockOperation::LockExclusive).unwrap();
     let mut hanging = Command::new("sleep")
@@ -174,6 +179,256 @@ async fn a_full_disk_leaves_no_half_pod(node: &Node) {
     std::fs::remove_dir(&blocker).unwrap();
     net.detach("a").await.unwrap();
     assert!(net.list().await.is_empty());
+}
+
+/// Not one more byte: the rules change all the same, and only what has to be
+/// written waits for room.
+async fn a_disk_without_any_room(node: &Node) {
+    let disk = node.data_dir().join("disk");
+    std::fs::create_dir(&disk).unwrap();
+    let disk_path = disk.to_str().unwrap();
+    run(
+        "mount",
+        &["-t", "tmpfs", "-o", "size=256k", "none", disk_path],
+    );
+    let net = NodeNetwork::open(node::config(&disk), &[]).await.unwrap();
+    let web = pod_with_port("a", 8080, 80, PortProtocol::Tcp);
+    let (a, _) = start(node, &net, &web).await;
+    let (b, _) = start(node, &net, &pod("b")).await;
+    let _servers = [
+        node::serve(&a, Family::V4, 80),
+        node::serve(&b, Family::V4, 80),
+    ];
+    let address = node.address(Family::V4);
+    ask(node.outside(), address, 8080).unwrap();
+
+    let filler = disk.join("filler");
+    let mut file = std::fs::File::create(&filler).unwrap();
+    while std::io::Write::write(&mut file, &[0; 512]).is_ok_and(|n| n > 0) {}
+    // A new state counts, and it is said that it is not on the disk.
+    let state = |labels: serde_json::Value| -> cave_net::pod_network::ClusterState {
+        serde_json::from_value(json!({"namespaces": [], "pods": [], "policies": [{
+            "metadata": {"namespace": "default", "name": "p"},
+            "spec": {"podSelector": {"matchLabels": labels}}}]}))
+        .unwrap()
+    };
+    net.apply_policies(state(json!({}))).await.unwrap();
+    assert!(ask(node.outside(), address, 8080).is_err());
+    let warnings = net.warnings().await;
+    let named = |file: &str| warnings.iter().any(|w| w.contains(file));
+    assert!(named("policies.json"), "{warnings:?}");
+    // The pod goes as far as it can.
+    let _ = net.detach("a").await;
+    assert!(ask(node.outside(), address, 8080).is_err());
+    assert!(!run("ip", &["-n", "a", "-o", "link"]).contains("eth0"));
+
+    drop(file);
+    std::fs::remove_file(&filler).unwrap();
+    net.detach("a").await.unwrap();
+    // The same state once more is written now.
+    net.apply_policies(state(json!({}))).await.unwrap();
+    assert_eq!(net.warnings().await, Vec::<String>::new());
+    assert!(disk.join("policies.json").is_file());
+}
+
+async fn nodes_that_cannot_be_written_are_reached(node: &Node) {
+    let net = node.open(&[]).await;
+    let blocker = node.data_dir().join("nodes.json.new");
+    std::fs::create_dir(&blocker).unwrap();
+    let nodes = cluster("10.77.9.0/24");
+    assert_eq!(
+        net.apply_nodes(nodes.clone()).await.unwrap(),
+        Vec::<String>::new()
+    );
+    assert!(run("ip", &["route"]).contains("10.77.9.0/24 via 192.0.2.2"));
+    let warnings = net.warnings().await;
+    assert!(
+        warnings.iter().any(|w| w.contains("nodes.json")),
+        "{warnings:?}"
+    );
+    std::fs::remove_dir(&blocker).unwrap();
+    net.apply_nodes(nodes).await.unwrap();
+    assert_eq!(net.warnings().await, Vec::<String>::new());
+}
+
+/// Another node in the network of the uplink, with this pod range.
+fn cluster(range: &str) -> cave_net::pod_network::ClusterNodes {
+    serde_json::from_value(json!({"own": "here", "nodes": [
+        {"name": "here", "pod_cidrs": [], "addresses": ["192.0.2.1"]},
+        {"name": "there", "pod_cidrs": [range], "addresses": ["192.0.2.2"]},
+    ]}))
+    .unwrap()
+}
+
+/// Two networks on one node, each with a bridge of its own.
+async fn routes_of_another_network_stay(node: &Node) {
+    let first = node.open(&[]).await;
+    first.apply_nodes(cluster("10.77.9.0/24")).await.unwrap();
+    let mut config = node::config(&node.data_dir().join("second"));
+    config.bridge = "other0".into();
+    config.pod_cidrs = vec!["10.88.0.0/24".parse().unwrap()];
+    let second = NodeNetwork::open(config, &[]).await.unwrap();
+    second.apply_nodes(cluster("10.88.9.0/24")).await.unwrap();
+    let both = || {
+        let routes = run("ip", &["route"]);
+        ["10.77.9.0/24", "10.88.9.0/24"].map(|r| routes.contains(r))
+    };
+    assert_eq!(both(), [true, true]);
+    // The range of the first is not for the second.
+    let problems = second.apply_nodes(cluster("10.77.9.0/24")).await.unwrap();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(both(), [true, false]);
+    second.remove().await.unwrap();
+    assert_eq!(both(), [true, false]);
+    first.remove().await.unwrap();
+    assert_eq!(both(), [false, false]);
+}
+
+/// The answers are those of the rules that are loaded, also when loading them
+/// again fails, and those of the pod that runs.
+async fn check_after_a_repair_that_failed(node: &Node) {
+    let dir = stand_in(
+        node,
+        "nft",
+        "[ ! -e $dir/fail ] || exit 1\nexec $real \"$@\"",
+    );
+    let net = node.open(&[]).await;
+    start(node, &net, &pod("a")).await;
+    start(node, &net, &pod("b")).await;
+    let policy = json!({"namespaces": [], "pods": [], "policies": [{
+        "metadata": {"namespace": "default", "name": "none"}, "spec": {"podSelector": {}}}]});
+    let policy = serde_json::from_value(policy).unwrap();
+    net.apply_policies(policy).await.unwrap();
+    let of = |name: &str| PodRef {
+        namespace: "default".into(),
+        name: name.into(),
+    };
+    let question = || Connection {
+        from: of("a"),
+        to: of("b"),
+        protocol: PortProtocol::Tcp,
+        port: 80,
+    };
+    assert!(!net.check(question()).await.unwrap().allowed);
+    std::fs::write(dir.join("fail"), "").unwrap();
+    net.repair().await.unwrap_err();
+    assert!(!net.check(question()).await.unwrap().allowed);
+    // The sandbox of b could not go, and there is a new one.
+    net.detach("b").await.unwrap_err();
+    std::fs::remove_file(dir.join("fail")).unwrap();
+    let mut again = pod("b");
+    again.container_id = "b2".into();
+    start(node, &net, &again).await;
+    assert!(!net.check(question()).await.unwrap().allowed);
+}
+
+/// The bridge of a version that did not mark whose it is goes when the node
+/// has plugins now.
+async fn an_old_bridge_goes_when_plugins_come(node: &Node) {
+    drop(node.open(&[]).await);
+    run("ip", &["link", "set", "cave0", "alias", "cave-net"]);
+    small_plugin(node, ADD, DEL, json!({}));
+    let _net = node.open(&[]).await;
+    assert!(!run("ip", &["-o", "link"]).contains("cave0"));
+}
+
+/// A pod that knows the hardware address of another one still sends by way of
+/// the node, where the policies are.
+async fn frames_go_by_way_of_the_node(node: &Node) {
+    for file in ["bridge-nf-call-iptables", "bridge-nf-call-ip6tables"] {
+        let path = PathBuf::from("/proc/sys/net/bridge").join(file);
+        if path.exists() {
+            std::fs::write(path, "0").unwrap();
+        }
+    }
+    let net = node.open(&[]).await;
+    let (a, _) = start(node, &net, &pod("a")).await;
+    let (b, ips) = start(node, &net, &pod("b")).await;
+    let _server = node::serve(&b, Family::V4, 80);
+    ask(&a, ips[0], 80).unwrap();
+    let address = ips[0].to_string();
+    let link = run("ip", &["-n", "b", "-o", "link", "show", "dev", "eth0"]);
+    let mut words = link.split_whitespace();
+    words.find(|w| *w == "link/ether").unwrap();
+    let hardware = words.next().unwrap();
+    let whole = format!("{address}/32");
+    run("ip", &["-n", "a", "route", "add", &whole, "dev", "eth0"]);
+    run(
+        "ip",
+        &[
+            "-n",
+            "a",
+            "neigh",
+            "replace",
+            &address,
+            "lladdr",
+            hardware,
+            "dev",
+            "eth0",
+            "nud",
+            "permanent",
+        ],
+    );
+    let at_b = node::Sniffer::new(&b);
+    assert!(ask(&a, ips[0], 80).is_err());
+    assert_eq!(at_b.frames_with_port(80), 0);
+}
+
+/// What a pod sends itself by way of a mapped port is nobody else's business.
+async fn a_closed_pod_calls_its_own_port(node: &Node) {
+    let net = node.open(&[]).await;
+    let web = pod_with_port("a", 8080, 80, PortProtocol::Tcp);
+    let (a, _) = start(node, &net, &web).await;
+    let (b, _) = start(node, &net, &pod("b")).await;
+    let _server = node::serve(&a, Family::V4, 80);
+    let policy = json!({"namespaces": [], "pods": [], "policies": [{
+        "metadata": {"namespace": "default", "name": "none"},
+        "spec": {"podSelector": {}, "policyTypes": ["Ingress", "Egress"]}}]});
+    let policy = serde_json::from_value(policy).unwrap();
+    net.apply_policies(policy).await.unwrap();
+    let address = node.address(Family::V4);
+    ask(&a, address, 8080).unwrap();
+    assert!(ask(&b, address, 8080).is_err());
+}
+
+/// The kernel takes its time to say that an interface is up when there is much
+/// of that on the machine, and until then nothing goes through it.
+async fn a_pod_is_ready_when_attach_returns(node: &Node) {
+    let net = node.open(&[]).await;
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for n in 0..3 {
+            let stop = &stop;
+            scope.spawn(move || {
+                let (one, other) = (format!("load{n}"), format!("daol{n}"));
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let to = ["type", "veth", "peer", "name", &other];
+                    run(
+                        "ip",
+                        &[&["link", "add", "name", &one, "up"][..], &to].concat(),
+                    );
+                    run("ip", &["link", "set", &other, "up"]);
+                    run("ip", &["link", "del", &one]);
+                }
+            });
+        }
+        let runtime = tokio::runtime::Handle::current();
+        let mut late = Vec::new();
+        tokio::task::block_in_place(|| {
+            for n in 0..15 {
+                let id = format!("p{n}");
+                runtime.block_on(start(node, &net, &pod(&id)));
+                let links = run("ip", &["-o", "link"]);
+                let ours = links.lines().filter(|l| l.contains(" cave0"));
+                late.extend(ours.filter(|l| !l.contains("state UP")).map(String::from));
+                // The bridge has no pod for a moment, and goes down.
+                runtime.block_on(net.detach(&id)).unwrap();
+                node.drop_namespace(&id);
+            }
+        });
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(late, Vec::<String>::new());
+    });
 }
 
 async fn a_second_data_folder_does_not_take_the_bridge(node: &Node) {
@@ -421,6 +676,9 @@ async fn an_address_of_the_node_is_not_for_a_pod(node: &Node) {
     run("ip", &["addr", "del", "10.77.0.2/32", "dev", "eth0"]);
     // A route that only says where nothing is does not use the range.
     run("ip", &["route", "add", "unreachable", "10.0.0.0/8"]);
+    if node.has_ipv6() {
+        run("ip", &["-6", "route", "add", "unreachable", "fd00::/8"]);
+    }
     node.open(&[]).await;
 }
 
@@ -498,6 +756,14 @@ node_tests! { once:
     plugins_that_hang_do_not_keep_the_node_from_starting,
     a_program_of_an_earlier_run_is_ended,
     a_full_disk_leaves_no_half_pod,
+    a_disk_without_any_room,
+    nodes_that_cannot_be_written_are_reached,
+    routes_of_another_network_stay,
+    check_after_a_repair_that_failed,
+    an_old_bridge_goes_when_plugins_come,
+    frames_go_by_way_of_the_node,
+    a_closed_pod_calls_its_own_port,
+    a_pod_is_ready_when_attach_returns,
     a_second_data_folder_does_not_take_the_bridge,
     a_bridge_that_was_deleted_gets_its_pods_back,
     a_datagram_port_that_moves_takes_its_clients_along,

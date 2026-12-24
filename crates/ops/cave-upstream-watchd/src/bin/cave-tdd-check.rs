@@ -21,7 +21,7 @@
 //! the lighter-weight TDD-only signal that runs on every PR without
 //! requiring a baseline snapshot.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{ArgAction, Parser};
@@ -83,8 +83,16 @@ struct Args {
 struct Report<'a> {
     pass: bool,
     tests_pass: bool,
-    stub_count: u32,
+    stub_count: usize,
+    stubs: Vec<StubJson<'a>>,
     tdd: TddJson<'a>,
+}
+
+#[derive(Serialize)]
+struct StubJson<'a> {
+    path: &'a Path,
+    line: usize,
+    snippet: &'a str,
 }
 
 #[derive(Serialize)]
@@ -117,17 +125,18 @@ fn main() -> ExitCode {
         }
     };
 
-    let stub_count = if args.check_stubs {
+    let stubs = if args.check_stubs {
         match scan_stubs(&inspector, &args.base, &args.branch) {
-            Ok(s) => s.len() as u32,
+            Ok(s) => s,
             Err(e) => {
                 eprintln!("cave-tdd-check: stub scan error: {e}");
                 return ExitCode::from(2);
             }
         }
     } else {
-        0
+        Vec::new()
     };
+    let stub_count = stubs.len();
 
     let pass = tdd.is_pass() && stub_count == 0;
 
@@ -147,6 +156,14 @@ fn main() -> ExitCode {
             pass,
             tests_pass: tdd.green_proof,
             stub_count,
+            stubs: stubs
+                .iter()
+                .map(|s| StubJson {
+                    path: &s.path,
+                    line: s.line,
+                    snippet: &s.snippet,
+                })
+                .collect(),
             tdd: TddJson {
                 test_first: tdd.test_first,
                 red_proof: tdd.red_proof,
@@ -166,6 +183,9 @@ fn main() -> ExitCode {
                 stub_count,
                 if stub_count == 0 { "" } else { " (FAIL)" }
             );
+        }
+        for s in &stubs {
+            eprintln!("  ! {}:{}: {}", s.path.display(), s.line, s.snippet);
         }
         for v in &tdd.details.violations {
             eprintln!("  ! {v:?}");
