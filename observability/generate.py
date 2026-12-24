@@ -192,6 +192,228 @@ PARTS = {
             ),
         ],
     },
+    "cave-etcd": {
+        "title": "Cave / the stores of a cluster",
+        "about": "Raft, the logs and snapshots of etcd and of the apiserver, and their disk",
+        "panels": [
+            panel(
+                "Has a leader",
+                "short",
+                [
+                    ('etcd_server_has_leader{job="$job"}', "{{instance}}"),
+                    ('etcd_server_is_leader{job="$job"}', "{{instance}} leads"),
+                ],
+                "1 is yes. Without a leader no key of etcd can be changed.",
+            ),
+            panel(
+                "Changes of the leader",
+                "short",
+                [
+                    (
+                        'increase(etcd_server_leader_changes_seen_total{job="$job"}[$__rate_interval])',
+                        "{{instance}}",
+                    )
+                ],
+                "",
+            ),
+            panel(
+                "Other nodes that are heard",
+                "short",
+                [('etcd_network_active_peers{job="$job"}', "{{instance}}: node {{Remote}}")],
+                "1 is a node that has said within 5 s that it is there.",
+            ),
+            panel(
+                "Proposals",
+                "ops",
+                [
+                    (
+                        'rate(etcd_server_proposals_committed_total{job="$job"}[$__rate_interval])',
+                        "{{instance}} committed",
+                    ),
+                    (
+                        'rate(etcd_server_proposals_applied_total{job="$job"}[$__rate_interval])',
+                        "{{instance}} applied",
+                    ),
+                    (
+                        'rate(etcd_server_proposals_failed_total{job="$job"}[$__rate_interval])',
+                        "{{instance}} failed",
+                    ),
+                    ('etcd_server_proposals_pending{job="$job"}', "{{instance}} pending"),
+                ],
+                "Every change of etcd is a proposal in a cluster of several nodes.",
+            ),
+            panel(
+                "Time until a proposal is applied",
+                "s",
+                [
+                    (
+                        "histogram_quantile(0.99, sum by (instance, le) (rate("
+                        'cave_raft_commit_duration_seconds_bucket{job="$job"}[$__rate_interval])))',
+                        "{{instance}} p99",
+                    )
+                ],
+                "",
+            ),
+            panel(
+                "Term of Raft",
+                "short",
+                [('cave_raft_term{job="$job"}', "{{instance}}")],
+                "It is one more for each election.",
+            ),
+            panel(
+                "Time until a change is on the disk",
+                "s",
+                [
+                    (
+                        "histogram_quantile(0.99, sum by (instance, le) (rate("
+                        'etcd_disk_wal_fsync_duration_seconds_bucket{job="$job"}'
+                        "[$__rate_interval])))",
+                        "{{instance}} etcd p99",
+                    ),
+                    (
+                        "histogram_quantile(0.99, sum by (instance, le) (rate("
+                        'cave_apiserver_log_fsync_duration_seconds_bucket{job="$job"}'
+                        "[$__rate_interval])))",
+                        "{{instance}} apiserver p99",
+                    ),
+                ],
+                "Longer than 10 ms on a good disk means that something else uses it, too.",
+            ),
+            panel(
+                "Written to the log of etcd",
+                "Bps",
+                [
+                    (
+                        'rate(etcd_disk_wal_write_bytes_total{job="$job"}[$__rate_interval])',
+                        "{{instance}}",
+                    )
+                ],
+                "",
+            ),
+            panel(
+                "Size of the files",
+                "bytes",
+                [('cave_store_file_size_bytes{job="$job"}', "{{instance}} {{file}}")],
+                "The logs have every change since the cluster was made.",
+            ),
+            panel(
+                "Room on the disk",
+                "bytes",
+                [
+                    ('cave_data_folder_free_bytes{job="$job"}', "{{instance}} free"),
+                    ('cave_data_folder_size_bytes{job="$job"}', "{{instance}} size"),
+                ],
+                "The disk of the data folder.",
+            ),
+            panel(
+                "Age of the snapshots",
+                "s",
+                [
+                    (
+                        "time() - cave_store_file_modified_timestamp_seconds"
+                        '{job="$job",file=~".+/snapshot.+"}',
+                        "{{instance}} {{file}}",
+                    )
+                ],
+                "One is written every minute.",
+            ),
+            panel(
+                "Time until a certificate ends",
+                "s",
+                [
+                    (
+                        'cave_certificate_expiration_timestamp_seconds{job="$job"} - time()',
+                        "{{instance}} {{certificate}}",
+                    )
+                ],
+                "",
+            ),
+        ],
+        "alerts": [
+            alert(
+                "CaveNoLeader",
+                f'etcd_server_has_leader{{job="{JOB}"}} == 0',
+                "1m",
+                "critical",
+                "{{ $labels.instance }} has no leader",
+                "No key of etcd can be changed there.",
+            ),
+            alert(
+                "CaveNoMajority",
+                f'(sum by (job, instance) (etcd_network_active_peers{{job="{JOB}"}}) + 1)\n'
+                f'  <= (count by (job, instance) (etcd_network_active_peers{{job="{JOB}"}}) + 1) / 2',
+                "1m",
+                "critical",
+                "{{ $labels.instance }} hears less than half of the cluster",
+                "Nodes that are there, itself included: {{ $value }}. No change of etcd is carried out.",
+            ),
+            alert(
+                "CaveLeaderChanges",
+                f'increase(etcd_server_leader_changes_seen_total{{job="{JOB}"}}[15m]) >= 4',
+                "5m",
+                "warning",
+                "The leader changes again and again",
+                "{{ $labels.instance }} has seen {{ $value }} changes within 15 minutes.",
+            ),
+            alert(
+                "CaveNodeGone",
+                f'etcd_network_active_peers{{job="{JOB}"}} == 0',
+                "1m",
+                "warning",
+                "{{ $labels.instance }} does not hear node {{ $labels.Remote }}",
+                "With more than half of the nodes gone there is no leader any more.",
+            ),
+            alert(
+                "CaveProposalsFail",
+                f'increase(etcd_server_proposals_failed_total{{job="{JOB}"}}[15m]) > 5',
+                "0m",
+                "warning",
+                "{{ $labels.instance }} cannot carry out changes",
+                "{{ $value }} have failed within 15 minutes.",
+            ),
+            alert(
+                "CaveStoreNotWritten",
+                f'increase(cave_store_write_failures_total{{job="{JOB}"}}[10m]) > 0',
+                "0m",
+                "critical",
+                "{{ $labels.instance }} cannot write what changes in {{ $labels.store }}",
+                "It has it in memory, and in the next snapshot if that can be written.",
+            ),
+            alert(
+                "CaveDiskSlow",
+                "histogram_quantile(0.99, sum by (instance, le) "
+                f'(rate(etcd_disk_wal_fsync_duration_seconds_bucket{{job="{JOB}"}}[5m]))) > 0.5',
+                "10m",
+                "warning",
+                "The disk of {{ $labels.instance }} is slow",
+                "One change of 100 takes {{ $value }} s or longer until it is on the disk.",
+            ),
+            alert(
+                "CaveDiskAlmostFull",
+                f'cave_data_folder_free_bytes{{job="{JOB}"}} / cave_data_folder_size_bytes{{job="{JOB}"}} < 0.1',
+                "5m",
+                "warning",
+                "The disk of {{ $labels.instance }} is almost full",
+                "{{ $value | humanizePercentage }} of it is free.",
+            ),
+            alert(
+                "CaveSnapshotOld",
+                f'time() - cave_store_file_modified_timestamp_seconds{{job="{JOB}",file=~".+/snapshot.+"}} > 600',
+                "0m",
+                "warning",
+                "{{ $labels.instance }} writes no snapshots",
+                "{{ $labels.file }} is {{ $value | humanizeDuration }} old.",
+            ),
+            alert(
+                "CaveCertificateEnds",
+                f'cave_certificate_expiration_timestamp_seconds{{job="{JOB}"}} - time() < 21 * 24 * 3600',
+                "1h",
+                "warning",
+                "The certificate {{ $labels.certificate }} of {{ $labels.instance }} ends soon",
+                "It ends in {{ $value | humanizeDuration }}.",
+            ),
+        ],
+    },
 }
 
 

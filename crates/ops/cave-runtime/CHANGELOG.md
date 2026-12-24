@@ -34,6 +34,10 @@ the runtime hits `v1.0`.
   list of the controllers is that of those there are.
 - The log has the warnings and errors of every part, also when `RUST_LOG` is not
   set. Before, it had only what the server itself and its HTTP layer say.
+- `/metrics` has the stores of a cluster and Raft: whether there is a leader,
+  which nodes are heard, how long a change takes to be committed and to be on the
+  disk, what could not be written, the room on the disk, the age of the
+  snapshots, and when the certificates end. Ten alerts look at them.
 - **Requests that are not carried out say so.** Many routes of the modules for
   artifacts, deployments, rollouts, pipelines, feature flags, backups, clusters,
   runbooks, streams, dashboards and access requests answered success and did

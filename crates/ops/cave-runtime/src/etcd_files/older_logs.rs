@@ -79,7 +79,7 @@ fn these(kvs: &[(&str, &str)]) -> Values {
 
 async fn start(folder: &TempDir) -> (Arc<KvStore>, EtcdLog) {
     let (store, found) = restore(folder.path()).await.unwrap();
-    let log = EtcdLog::open(folder.path(), store.clone(), found).await;
+    let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default()).await;
     (store, log.unwrap())
 }
 
