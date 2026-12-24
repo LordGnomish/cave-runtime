@@ -116,6 +116,19 @@ page shows. No release is built with it:
 ```bash
 CAVE_DEV_MODE=true cargo run -p cave-runtime --features developer-mode
 cargo test -p cave-runtime --features developer-mode   # with its tests
+
+### A branch that goes on after its merge
+
+`main` gets a pull request as one commit, so the branch and `main` have the same
+work with different commits. Take the content of `main` as it is and keep the
+history of the branch; an ordinary push is enough then, and the TDD gate judges
+only what comes after:
+
+```bash
+git fetch origin
+git checkout --detach origin/main
+git merge -s ours origin/<branch>
+git checkout -B <branch>
 ```
 
 ## Pull-Request checklist
