@@ -4,7 +4,7 @@
 
 use crate::{ANOTHER, PASSWORD, key, people, somebody};
 use cave_auth::jwt_middleware::JwtClaims;
-use cave_auth::people::{Gate, Kind, MOST_SESSIONS, PEOPLE, People, SignedIn};
+use cave_auth::people::{Gate, Kind, MOST_SESSIONS, PEOPLE, People, SignedIn, Sliding};
 use cave_auth::registry_token::{self, Scope};
 use std::fs;
 use std::time::Duration;
@@ -220,4 +220,44 @@ async fn a_session_needs_the_people() {
     assert!(without.read(&token).is_err());
     fs::remove_file(folder.path().join(PEOPLE)).unwrap();
     assert!(gate.read(&token).is_err());
+}
+
+/// Whoever goes on working stays signed in, up to a time that does not move.
+#[tokio::test]
+async fn a_session_in_use_goes_on_until_its_longest_time() {
+    let (_folder, people, gate) = with_ada().await;
+    let began = chrono::Utc::now().timestamp();
+    let session = sign_in(&people, "ada").await;
+    let holder = &session.holder;
+    let hours = |idle, most| Sliding {
+        idle: HOUR * idle,
+        most: HOUR * most,
+    };
+    let ends = |of: &SignedIn| of.claims.exp as i64 - began;
+    let is_about = |seconds: i64, hours: i64| (0..=20).contains(&(seconds - hours * 3600));
+    assert!(is_about(ends(&session), 1));
+
+    assert!(people.is_due(holder, &hours(2, 24)));
+    let next = people.go_on(holder, hours(2, 24)).await.unwrap().unwrap();
+    assert!(is_about(ends(&next), 2), "{}", ends(&next));
+    assert_eq!(&next.holder, holder);
+    assert!(!people.is_due(holder, &hours(2, 24)), "it has just moved");
+    // The end is on the disk, and the token from before is good until its own.
+    let kept = people.sessions("ada").unwrap()[0].ends;
+    assert_eq!(kept, next.claims.exp as i64);
+    for one in [&session, &next] {
+        assert!(gate.read(&gate.token(one).unwrap()).is_ok());
+    }
+
+    let last = people.go_on(holder, hours(10, 3)).await.unwrap().unwrap();
+    assert!(is_about(ends(&last), 3), "{}", ends(&last));
+    assert!(!people.is_due(holder, &hours(10, 3)));
+    // It never ends earlier for that.
+    let same = people.go_on(holder, hours(1, 24)).await.unwrap().unwrap();
+    assert_eq!(same.claims.exp, last.claims.exp);
+
+    people.end(holder.session.unwrap()).await.unwrap();
+    assert!(!people.is_due(holder, &hours(20, 24)));
+    let over = people.go_on(holder, hours(20, 24)).await.unwrap();
+    assert!(over.is_none());
 }

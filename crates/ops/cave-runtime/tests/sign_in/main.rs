@@ -4,14 +4,18 @@
 //! its own, and asks it over HTTP as a browser, `docker` or `cavectl` does.
 #![cfg(unix)]
 
+#[path = "../first_start/browser.rs"]
+mod browser;
 mod docker;
 mod people;
+mod portal;
 #[path = "../first_start/server.rs"]
 #[allow(dead_code)]
 mod server;
 mod sessions;
 mod tries;
 
+use browser::{Browser, FORM, SignInForm, form, header, location};
 use serde_json::Value;
 use server::{Server, program};
 use std::fs;
@@ -21,15 +25,27 @@ use tempfile::TempDir;
 const TO_READ: &str = "/api/v1/namespaces";
 const PASSWORD: &str = "a long enough password";
 const ANOTHER: &str = "another password, as long";
-const FORM: &str = "Content-Type: application/x-www-form-urlencoded\r\n";
+const OF_THE_ADMINISTRATOR: &str = "what the administrator has chosen";
 const JSON: &str = "Content-Type: application/json\r\n";
 
-/// A server, and the password of the administrator it has made.
+/// A server whose administrator has signed in once, and their password.
 fn first_start() -> (TempDir, Server, String) {
     let home = TempDir::new().unwrap();
     let server = Server::start(program(home.path()));
-    let password = first_password(&home);
-    (home, server, password)
+    first_sign_in(&home, &server);
+    (home, server, OF_THE_ADMINISTRATOR.into())
+}
+
+/// The first administrator changes the password that the server has made.
+fn first_sign_in(home: &TempDir, server: &Server) {
+    let made = first_password(home);
+    let mut browser = Browser::new(server);
+    let form = browser.sign_in_form("/");
+    let (status, page) = form.send(server, "admin", &made, None);
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains(r#"name="new_password""#), "{page}");
+    let (status, answer) = form.send(server, "admin", &made, Some(OF_THE_ADMINISTRATOR));
+    assert_eq!(status, 302, "{answer}");
 }
 
 fn first_password(home: &TempDir) -> String {
@@ -37,32 +53,18 @@ fn first_password(home: &TempDir) -> String {
     fs::read_to_string(file).unwrap().trim_end().to_owned()
 }
 
-/// Fields of a form, written as a browser writes them.
-fn form(fields: &[(&str, &str)]) -> String {
-    let escaped = |text: &str| -> String {
-        let one = |byte: u8| match byte {
-            b if b.is_ascii_alphanumeric() => char::from(b).to_string(),
-            b => format!("%{b:02X}"),
-        };
-        text.bytes().map(one).collect()
-    };
-    let field = |(name, value): &(&str, &str)| format!("{name}={}", escaped(value));
-    fields.iter().map(field).collect::<Vec<_>>().join("&")
-}
-
 /// The answer to somebody who fills in the sign-in page.
 fn try_to_sign_in(server: &Server, name: &str, password: &str) -> (u16, String) {
-    let fields = form(&[("username", name), ("password", password)]);
-    server.ask("POST", "/api/auth/login", FORM, &fields)
+    Browser::new(server).sign_in("/", name, password)
 }
 
-/// The line that a browser sends after that.
+/// The headers of a browser that is signed in.
 fn sign_in(server: &Server, name: &str, password: &str) -> String {
-    let (status, answer) = try_to_sign_in(server, name, password);
-    assert_eq!(status, 303, "{answer}");
-    let (_, rest) = answer.split_once("cave_session=").unwrap();
-    let (token, _) = rest.split_once(';').unwrap();
-    format!("Cookie: cave_session={token}\r\n")
+    let mut browser = Browser::new(server);
+    let (status, answer) = browser.sign_in("/", name, password);
+    assert_eq!(status, 302, "{answer}");
+    assert!(browser.cookies.contains_key("cave_session"), "{answer}");
+    browser.headers()
 }
 
 fn status(server: &Server, path: &str, who: &str) -> u16 {

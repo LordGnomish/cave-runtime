@@ -10,14 +10,13 @@ fn whoever_signs_out_is_signed_out_at_the_server() {
     let (home, server, password) = first_start();
     let one = sign_in(&server, "admin", &password);
     let other = sign_in(&server, "admin", &password);
-    let (status, answer) = server.ask("POST", "/api/auth/logout", &one, "");
-    assert_eq!(status, 303, "{answer}");
+    let (status, answer) = server.ask("POST", "/auth/logout", &one, "");
+    assert_eq!(status, 302, "{answer}");
     assert!(answer.contains("cave_session=;") && answer.contains("Max-Age=0"));
     // The browser has kept it all the same.
     let ended = |server: &Server| {
         assert_eq!(crate::status(server, TO_READ, &one), 401);
-        let (_, answer) = server.ask("GET", "/api/auth/whoami", &one, "");
-        assert_eq!(json(&answer)["authenticated"], false);
+        assert_eq!(crate::status(server, "/api/auth/whoami", &one), 401);
         assert_eq!(crate::status(server, TO_READ, &other), 200);
     };
     ended(&server);
@@ -54,7 +53,7 @@ fn a_person_sees_their_sessions_and_ends_them() {
     // On all devices.
     let (status, answer) = server.ask("POST", "/account/sessions/revoke-all", &here, "");
     assert_eq!(status, 303);
-    assert!(answer.contains("location: /login"), "{answer}");
+    assert!(answer.contains("location: /auth/login"), "{answer}");
     for session in [&here, &third] {
         assert_eq!(crate::status(&server, TO_READ, session), 401);
     }
@@ -97,27 +96,4 @@ fn a_token_of_a_program_has_no_session() {
     }
     let (status, answer) = server.ask("GET", "/api/auth/sessions", &who, "");
     assert_eq!((status, json(&answer)), (200, serde_json::json!([])));
-}
-
-#[test]
-fn the_cookie_is_for_https_where_the_page_is() {
-    let home = TempDir::new().unwrap();
-    let mut command = program(home.path());
-    command.env("CAVE_ALLOWED_ORIGINS", "https://portal.example.com");
-    let server = Server::start(command);
-    let password = first_password(&home);
-    let fields = form(&[("username", "admin"), ("password", &password)]);
-    for (origin, secure) in [
-        ("", false),
-        ("Origin: https://portal.example.com\r\n", true),
-    ] {
-        let headers = format!("{FORM}{origin}");
-        let (status, answer) = server.ask("POST", "/api/auth/login", &headers, &fields);
-        assert_eq!(status, 303, "{answer}");
-        let cookie = answer.lines().find(|line| line.starts_with("set-cookie:"));
-        let cookie = cookie.unwrap();
-        assert!(cookie.contains("; HttpOnly"), "{cookie}");
-        assert!(cookie.contains("; SameSite=Lax"), "{cookie}");
-        assert_eq!(cookie.contains("; Secure"), secure, "{cookie}");
-    }
 }

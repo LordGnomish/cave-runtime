@@ -15,10 +15,9 @@ fn later_tries_wait_and_nobody_is_locked_out() {
     assert_eq!(server.ask("GET", "/service/token", &basic, "").0, 401);
     let change =
         r#"{"name":"admin","present":"something wrong","new":"another password, as long"}"#;
-    assert_eq!(
-        server.ask("POST", "/api/auth/password", JSON, change).0,
-        422
-    );
+    let cookie = sign_in(&server, "admin", &password);
+    let path = "/api/auth/password";
+    assert_eq!(admin(&server, &cookie, "POST", path, change).0, 422);
     assert_eq!(try_to_sign_in(&server, "admin", "something wrong").0, 401);
     let begun = Instant::now();
     assert_eq!(try_to_sign_in(&server, "admin", "something wrong").0, 401);
@@ -44,7 +43,7 @@ fn everybody_with_the_right_password_gets_in() {
         let status = tries.into_iter().map(|one| one.join().unwrap());
         status.collect::<Vec<_>>()
     });
-    assert_eq!(status, [303; 100]);
+    assert_eq!(status, [302; 100]);
     let begun = Instant::now();
     assert_eq!(try_to_sign_in(&server, "admin", "something wrong").0, 401);
     assert!(
@@ -57,9 +56,12 @@ fn everybody_with_the_right_password_gets_in() {
 #[test]
 fn a_browser_sees_the_sign_in_page_again() {
     let (_home, server, _) = first_start();
-    let fields = form(&[("username", "<b>ada"), ("password", "something wrong")]);
-    let headers = format!("{FORM}Accept: text/html,*/*;q=0.8\r\n");
-    let (status, page) = server.ask("POST", "/api/auth/login", &headers, &fields);
+    let program = Browser::new(&server).sign_in_form("/");
+    let browser = SignInForm {
+        address: program.address.clone(),
+        more: "Accept: text/html,*/*;q=0.8\r\n".into(),
+    };
+    let (status, page) = browser.send(&server, "<b>ada", "something wrong", None);
     assert_eq!(status, 401);
     assert!(page.contains("content-type: text/html"), "{page}");
     assert!(page.contains("The name or the password is not right"));
@@ -68,7 +70,7 @@ fn a_browser_sees_the_sign_in_page_again() {
     assert!(page.contains("form-action 'self'"), "{page}");
     assert!(!page.contains("sandbox") && !page.contains("ada"));
     // A program gets what it can read.
-    let (_, answer) = server.ask("POST", "/api/auth/login", FORM, &fields);
+    let (_, answer) = program.send(&server, "<b>ada", "something wrong", None);
     assert!(json(&answer)["error"].is_string());
 }
 
@@ -99,12 +101,13 @@ fn behind_a_proxy_everybody_has_their_own_address() {
         let mut command = program(home.path());
         command.env("CAVE_TRUSTED_PROXIES", proxies);
         let server = Server::start(command);
+        first_sign_in(&home, &server);
         let sent = |by: &str, password: &str| {
-            let fields = form(&[("username", "admin"), ("password", password)]);
-            let headers = format!("{FORM}X-Forwarded-For: {by}\r\n");
+            let mut browser = Browser::new(&server);
+            browser.more = format!("X-Forwarded-For: {by}\r\n");
             let begun = Instant::now();
-            let (status, answer) = server.ask("POST", "/api/auth/login", &headers, &fields);
-            (status, begun.elapsed(), answer)
+            let (status, _) = browser.sign_in("/", "admin", password);
+            (status, begun.elapsed(), browser.headers())
         };
         // The client can write something in front; the proxy adds the last ones.
         for made_up in ["198.51.100.1", "198.51.100.2", "x", "198.51.100.4"] {
@@ -112,17 +115,13 @@ fn behind_a_proxy_everybody_has_their_own_address() {
         }
         let (_, waited, _) = sent("203.0.113.1", "wrong");
         assert!(waited >= Duration::from_millis(1000), "{waited:?}");
-        let (status, waited, answer) = sent("203.0.113.2", &first_password(&home));
-        assert_eq!(status, 303);
+        let (status, waited, cookie) = sent("203.0.113.2", OF_THE_ADMINISTRATOR);
+        assert_eq!(status, 302);
         assert_eq!(waited < Duration::from_millis(1000), apart, "{waited:?}");
-        let (_, rest) = answer.split_once("cave_session=").unwrap();
-        let cookie = format!(
-            "Cookie: cave_session={}\r\n",
-            rest.split_once(';').unwrap().0
-        );
         let (_, sessions) = server.ask("GET", "/api/auth/sessions", &cookie, "");
         let from = if apart { "203.0.113.2" } else { "127.0.0.1" };
-        assert_eq!(json(&sessions)[0]["from"], from);
+        let sessions = json(&sessions);
+        assert_eq!(sessions.as_array().unwrap().last().unwrap()["from"], from);
     }
 }
 
@@ -144,8 +143,10 @@ fn nothing_that_was_typed_is_in_the_log() {
     let mut command = program(home.path());
     command.env("RUST_LOG", "trace");
     let server = Server::start(command);
-    let password = first_password(&home);
-    let cookie = sign_in(&server, "admin", &password);
+    let made = first_password(&home);
+    first_sign_in(&home, &server);
+    let password = OF_THE_ADMINISTRATOR;
+    let cookie = sign_in(&server, "admin", password);
     let typed = ["Typed-as-name", "Typed-as-password"];
     let [name, wrong] = typed;
     try_to_sign_in(&server, name, wrong);
@@ -155,12 +156,18 @@ fn nothing_that_was_typed_is_in_the_log() {
     let path = format!("/service/token?account={name}&service=cave-registry");
     server.ask("GET", &path, &headers, "");
     let change = serde_json::json!({ "name": name, "present": wrong, "new": wrong });
-    server.ask("POST", "/api/auth/password", JSON, &change.to_string());
+    admin(
+        &server,
+        &cookie,
+        "POST",
+        "/api/auth/password",
+        &change.to_string(),
+    );
     add(&server, &cookie, "ada", "viewer");
     let output = server.stop();
     assert!(output.contains("TRACE"));
     assert!(output.contains("a wrong try to sign in"));
-    for typed in [name, wrong, &basic, &password, PASSWORD] {
+    for typed in [name, wrong, &basic, &made, password, PASSWORD] {
         let line = output.lines().find(|line| line.contains(typed));
         assert!(line.is_none(), "{typed} is in {line:?}");
     }

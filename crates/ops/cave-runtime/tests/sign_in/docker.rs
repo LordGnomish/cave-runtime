@@ -76,20 +76,6 @@ fn a_sign_in_at_the_registry_ends_with_the_person() {
     over(&Server::start(program(home.path())));
 }
 
-/// Whoever gives the token of a session as the password is signed in for as
-/// long as that session.
-#[test]
-fn a_session_at_the_registry_ends_with_the_one_of_the_portal() {
-    let (_home, server, password) = first_start();
-    let cookie = sign_in(&server, "admin", &password);
-    let token = cookie.trim_end().split_once('=').unwrap().1;
-    let (_, answer) = login(&server, "any", token, "&offline_token=true");
-    let refresh = json(&answer)["refresh_token"].as_str().unwrap().to_owned();
-    assert_eq!(renew(&server, &refresh).0, 200);
-    server.ask("POST", "/api/auth/logout", &cookie, "");
-    assert_eq!(renew(&server, &refresh).0, 401);
-}
-
 /// What a person may do is what it is now, and not what it was at the sign-in.
 #[test]
 fn a_change_of_roles_counts_at_the_registry() {

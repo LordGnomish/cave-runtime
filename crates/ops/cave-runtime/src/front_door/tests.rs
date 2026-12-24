@@ -213,6 +213,41 @@ async fn a_page_for_a_tenant_opens_for_its_administrator() {
     );
 }
 
+/// Section 5 of `docs/adr/ADR-PORTAL-AUTH-001.md` has the first ones. The
+/// others are what these and `docker login` lead to: they look themselves at
+/// who asks, and give nothing to somebody who does not show it. A signed
+/// webhook and a signed request to the store are not in the table.
+#[tokio::test]
+async fn nothing_else_is_open_without_a_session() {
+    let section_5 = [
+        "GET /",
+        "GET /.well-known/openid-configuration",
+        "GET /auth/callback",
+        "GET /auth/login",
+        "GET /healthz",
+        "GET /readyz",
+        "POST /auth/logout",
+    ];
+    let of_the_realm = [
+        "GET /realms/{realm}/protocol/openid-connect/auth",
+        "GET /realms/{realm}/protocol/openid-connect/certs",
+        "POST /realms/{realm}/protocol/openid-connect/auth",
+        "POST /realms/{realm}/protocol/openid-connect/token",
+    ];
+    let of_the_registry = ["GET /service/token", "POST /service/token"];
+    let mut open = BTreeSet::new();
+    for (path, name) in all_routes().await {
+        for method in methods(&name) {
+            if decided(&method, &path) == Some(Access::Everybody) {
+                open.insert(format!("{method} {path}"));
+            }
+        }
+    }
+    let expected = [&section_5[..], &of_the_realm, &of_the_registry].concat();
+    let expected = expected.into_iter().map(str::to_owned).collect();
+    assert_eq!(open, expected);
+}
+
 // ── Requests ────────────────────────────────────────────────────────────────
 
 const HERE: &str = "127.0.0.1:8080";

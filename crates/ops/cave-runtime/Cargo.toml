@@ -17,6 +17,11 @@ license.workspace = true
 name = "cave-runtime"
 path = "src/main.rs"
 
+[features]
+# `CAVE_DEV_MODE`: two users with known passwords, and a token for whoever asks.
+# A release is built without it.
+developer-mode = []
+
 [dependencies]
 # Shared infrastructure
 cave-etcd = { path = "../../compute/cave-etcd" }
