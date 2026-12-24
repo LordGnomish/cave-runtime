@@ -3,15 +3,15 @@
 //! HTTP API routes for cave-deploy.
 
 use crate::{DeployState, appset::ApplicationSet, models::*, rbac::AppProject};
+use axum::response::Response;
 use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
     routing::{delete, get, post},
 };
-use chrono::Utc;
+use cave_core::not_there::not_there;
 use std::sync::Arc;
-use uuid::Uuid;
 
 pub fn create_router(state: Arc<DeployState>) -> Router {
     Router::new()
@@ -84,23 +84,8 @@ async fn list_applications(State(_state): State<Arc<DeployState>>) -> Json<serde
     Json(serde_json::json!({ "items": [], "total": 0 }))
 }
 
-async fn create_application(
-    State(_state): State<Arc<DeployState>>,
-    Json(spec): Json<ApplicationSpec>,
-) -> (StatusCode, Json<Application>) {
-    let app = Application {
-        id: Uuid::new_v4(),
-        name: format!("app-{}", Uuid::new_v4()),
-        namespace: "argocd".to_string(),
-        spec,
-        status: None,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
-        labels: Default::default(),
-        annotations: Default::default(),
-        tracking: ResourceTracking::default(),
-    };
-    (StatusCode::CREATED, Json(app))
+async fn create_application() -> Response {
+    not_there("Applications are not kept yet.")
 }
 
 async fn get_application(
@@ -113,96 +98,34 @@ async fn get_application(
     ))
 }
 
-async fn update_application(
-    State(_state): State<Arc<DeployState>>,
-    Path(_name): Path<String>,
-    Json(_spec): Json<ApplicationSpec>,
-) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "updated" }))
+async fn update_application() -> Response {
+    not_there("Applications are not kept yet.")
 }
 
-async fn delete_application(
-    State(_state): State<Arc<DeployState>>,
-    Path(_name): Path<String>,
-) -> StatusCode {
-    StatusCode::NO_CONTENT
+async fn delete_application() -> Response {
+    not_there("Applications are not kept yet.")
 }
 
 // ─── Sync operations ─────────────────────────────────────────────────────────
 
-#[derive(serde::Deserialize)]
-#[allow(dead_code)]
-struct SyncReq {
-    revision: Option<String>,
-    #[serde(default)]
-    dry_run: bool,
-    #[serde(default)]
-    prune: bool,
-    #[serde(default)]
-    force: bool,
+async fn sync_application() -> Response {
+    not_there("Nothing brings an application to a cluster yet.")
 }
 
-async fn sync_application(
-    State(_state): State<Arc<DeployState>>,
-    Path(name): Path<String>,
-    Json(req): Json<SyncReq>,
-) -> Json<serde_json::Value> {
-    tracing::info!(app = %name, revision = ?req.revision, dry_run = req.dry_run, "Sync requested");
-    Json(serde_json::json!({
-        "operation_id": Uuid::new_v4(),
-        "status": "running",
-        "dry_run": req.dry_run
-    }))
+async fn refresh_application() -> Response {
+    not_there("Nothing reads a repository of Git yet.")
 }
 
-async fn refresh_application(
-    State(_state): State<Arc<DeployState>>,
-    Path(name): Path<String>,
-) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "refresh triggered", "app": name }))
+async fn rollback_application() -> Response {
+    not_there("Nothing brings an application to a cluster yet.")
 }
 
-#[derive(serde::Deserialize)]
-#[allow(dead_code)]
-struct RollbackReq {
-    history_id: u64,
-    #[serde(default)]
-    prune: bool,
-    #[serde(default)]
-    dry_run: bool,
+async fn diff_application() -> Response {
+    not_there("Applications are not compared with a cluster yet.")
 }
 
-async fn rollback_application(
-    State(_state): State<Arc<DeployState>>,
-    Path(name): Path<String>,
-    Json(req): Json<RollbackReq>,
-) -> Json<serde_json::Value> {
-    tracing::info!(app = %name, history_id = req.history_id, "Rollback requested");
-    Json(serde_json::json!({
-        "operation_id": Uuid::new_v4(),
-        "status": "rollback initiated",
-        "history_id": req.history_id
-    }))
-}
-
-async fn diff_application(
-    State(_state): State<Arc<DeployState>>,
-    Path(name): Path<String>,
-) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "app": name,
-        "in_sync": true,
-        "diffs": [],
-        "normalized_desired": null,
-        "normalized_live": null
-    }))
-}
-
-async fn get_revision_history(
-    State(_state): State<Arc<DeployState>>,
-    Path(name): Path<String>,
-) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "app": name, "history": [] }))
+async fn get_revision_history() -> Response {
+    not_there("Nothing brings an application to a cluster yet, so there is no history.")
 }
 
 // ─── ApplicationSet ───────────────────────────────────────────────────────────
@@ -211,11 +134,8 @@ async fn list_appsets(State(_state): State<Arc<DeployState>>) -> Json<serde_json
     Json(serde_json::json!({ "items": [], "total": 0 }))
 }
 
-async fn create_appset(
-    State(_state): State<Arc<DeployState>>,
-    Json(appset): Json<ApplicationSet>,
-) -> (StatusCode, Json<ApplicationSet>) {
-    (StatusCode::CREATED, Json(appset))
+async fn create_appset() -> Response {
+    not_there("Sets of applications are not kept yet.")
 }
 
 async fn get_appset(
@@ -228,11 +148,8 @@ async fn get_appset(
     ))
 }
 
-async fn delete_appset(
-    State(_state): State<Arc<DeployState>>,
-    Path(_name): Path<String>,
-) -> StatusCode {
-    StatusCode::NO_CONTENT
+async fn delete_appset() -> Response {
+    not_there("Sets of applications are not kept yet.")
 }
 
 // ─── Projects ────────────────────────────────────────────────────────────────
@@ -241,11 +158,8 @@ async fn list_projects(State(_state): State<Arc<DeployState>>) -> Json<serde_jso
     Json(serde_json::json!({ "items": [] }))
 }
 
-async fn create_project(
-    State(_state): State<Arc<DeployState>>,
-    Json(project): Json<AppProject>,
-) -> (StatusCode, Json<AppProject>) {
-    (StatusCode::CREATED, Json(project))
+async fn create_project() -> Response {
+    not_there("Projects are not there yet.")
 }
 
 async fn get_project(
@@ -258,19 +172,12 @@ async fn get_project(
     ))
 }
 
-async fn update_project(
-    State(_state): State<Arc<DeployState>>,
-    Path(_name): Path<String>,
-    Json(_project): Json<AppProject>,
-) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "updated" }))
+async fn update_project() -> Response {
+    not_there("Projects are not there yet.")
 }
 
-async fn delete_project(
-    State(_state): State<Arc<DeployState>>,
-    Path(_name): Path<String>,
-) -> StatusCode {
-    StatusCode::NO_CONTENT
+async fn delete_project() -> Response {
+    not_there("Projects are not there yet.")
 }
 
 // ─── Repository credentials ──────────────────────────────────────────────────
@@ -279,15 +186,12 @@ async fn list_repos(State(_state): State<Arc<DeployState>>) -> Json<serde_json::
     Json(serde_json::json!({ "repos": [] }))
 }
 
-async fn add_repo(
-    State(_state): State<Arc<DeployState>>,
-    Json(cred): Json<RepositoryCredential>,
-) -> (StatusCode, Json<RepositoryCredential>) {
-    (StatusCode::CREATED, Json(cred))
+async fn add_repo() -> Response {
+    not_there("Repositories and their credentials are not kept yet.")
 }
 
-async fn remove_repo(State(_state): State<Arc<DeployState>>, Path(_id): Path<Uuid>) -> StatusCode {
-    StatusCode::NO_CONTENT
+async fn remove_repo() -> Response {
+    not_there("Repositories and their credentials are not kept yet.")
 }
 
 // ─── Notifications ────────────────────────────────────────────────────────────
@@ -296,11 +200,8 @@ async fn list_notifications(State(_state): State<Arc<DeployState>>) -> Json<serd
     Json(serde_json::json!({ "notifications": [] }))
 }
 
-async fn create_notification(
-    State(_state): State<Arc<DeployState>>,
-    Json(notif): Json<NotificationConfig>,
-) -> (StatusCode, Json<NotificationConfig>) {
-    (StatusCode::CREATED, Json(notif))
+async fn create_notification() -> Response {
+    not_there("Notifications are not kept yet, and nobody is told of anything.")
 }
 
 // ─── SSO ─────────────────────────────────────────────────────────────────────
@@ -309,19 +210,12 @@ async fn get_sso_config(State(_state): State<Arc<DeployState>>) -> Json<serde_js
     Json(serde_json::json!({ "configured": false }))
 }
 
-async fn update_sso_config(
-    State(_state): State<Arc<DeployState>>,
-    Json(config): Json<SSOConfig>,
-) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "updated", "provider": format!("{:?}", config.provider) }))
+async fn update_sso_config() -> Response {
+    not_there("Sign-in for this module cannot be set yet.")
 }
 
 // ─── Webhook ─────────────────────────────────────────────────────────────────
 
-async fn handle_webhook(
-    State(_state): State<Arc<DeployState>>,
-    Json(_payload): Json<serde_json::Value>,
-) -> Json<serde_json::Value> {
-    tracing::info!("Git webhook received");
-    Json(serde_json::json!({ "status": "received", "refresh_triggered": true }))
+async fn handle_webhook() -> Response {
+    not_there("Nothing reads a repository of Git yet.")
 }
