@@ -101,7 +101,10 @@ the ADR is merged:
 5. RED → GREEN as above.
 6. Regenerate `docs/parity/parity-index.json` via
    `python3 scripts/build-parity-index.py`.
-7. Update [NOTICE](NOTICE) with the new upstream attribution if needed.
+7. A project that no crate has followed yet goes into
+   `packaging/upstreams.toml` with its licence and copyright. Then run
+   `python3 scripts/attribution.py`, which writes the lists in
+   [NOTICE](NOTICE) and `docs/upstream-attribution.md`.
 
 ## Pull-Request checklist
 

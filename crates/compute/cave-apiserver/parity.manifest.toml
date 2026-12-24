@@ -42,6 +42,14 @@ repo       = "kubernetes"
 version    = "v1.36.0"
 source_sha = "v1.36.0"
 
+# Who owns which field of an object: src/api/field_set.rs and managed_fields.rs.
+[[secondary_upstreams]]
+org        = "kubernetes-sigs"
+repo       = "structured-merge-diff"
+version    = "v6.3.0"
+source_sha = "v6.3.0"
+license    = "Apache-2.0"
+
 [parity]
 # Package-level inventory (see [[mapped]]/[[skipped]]/[[unmapped]] below):
 #   fill_ratio = (mapped + skipped) / total

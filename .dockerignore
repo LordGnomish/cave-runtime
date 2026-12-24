@@ -5,6 +5,9 @@
 !Cargo.toml
 !Cargo.lock
 !cave-runtime.yaml
+!LICENSE
+!LICENSES
+!NOTICE
 !crates
 !tools
 !docs/parity/parity-index.json
