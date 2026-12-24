@@ -15,6 +15,8 @@
 //! A browser has a cookie, and a change that comes with one has the token of the
 //! page as well (`crate::sign_in::session`).
 //!
+//! Everything is counted, also what is refused ([`crate::metrics::http`]).
+//!
 //! What a handler gets has the `JwtClaims` of whoever asks in its
 //! extensions, if there is anybody, and for a person the `Holder` with the
 //! session.
@@ -31,6 +33,7 @@ mod tests;
 
 pub use origin::{Allowed, host};
 
+use crate::metrics::http::{self, Requests};
 use crate::sign_in::{Address, SignIn, portal, session};
 use axum::Router;
 use axum::body::Body;
@@ -119,15 +122,20 @@ impl Settings {
 }
 
 /// Puts the front door before `modules`.
-pub fn before(modules: Router, settings: Settings) -> Router {
+pub fn before(modules: Router, settings: Settings, requests: &Requests) -> Router {
     let settings = Arc::new(settings);
     let cors = settings.origins().cors();
     modules
         .merge(registry::router(settings.clone()))
+        .layer(middleware::from_fn(http::reached))
         .layer(middleware::from_fn_with_state(settings.clone(), who))
         .layer(cors)
         .layer(middleware::from_fn_with_state(settings, origin::look))
         .layer(middleware::map_response(origin::headers))
+        .layer(middleware::from_fn_with_state(
+            requests.clone(),
+            http::measure,
+        ))
 }
 
 /// Lets a request through if whoever sends it may use the route.

@@ -39,6 +39,7 @@ mod cluster_tests;
 mod cluster_tls;
 mod etcd_files;
 mod front_door;
+mod metrics;
 mod portal;
 mod raft_apply;
 mod raft_command;
@@ -152,7 +153,8 @@ async fn main() -> anyhow::Result<()> {
     // Before the modules, because they need room there too.
     let files = temporary_files(&std::env::temp_dir())?;
     let data_folder = cli.data_dir.as_deref();
-    let app = modules(data_folder, files.path(), settings).await?;
+    let metrics = metrics::Parts::new();
+    let app = modules(data_folder, files.path(), settings, &metrics).await?;
     serve(cli, app, signing_key, data_dir, dev_mode, files).await
 }
 
@@ -194,6 +196,7 @@ async fn modules(
     data_dir: Option<&std::path::Path>,
     temporary_files: &std::path::Path,
     front_door: front_door::Settings,
+    metrics: &metrics::Parts,
 ) -> anyhow::Result<Router> {
     // Phase 1 states
     let net_state = cave_net::new_state();
@@ -496,6 +499,7 @@ async fn modules(
         .merge(portal::router())
         // The people of the server
         .merge(sign_in::router(front_door.sign_in())?)
+        .merge(metrics.page.router())
         // Custom 404 for unmatched routes — styled HTML page for browser
         // navigation (e.g. a stale `/portal/<gone>` bookmark), JSON for
         // `/api/*` clients. Wrapped by `api_no_cache_layer` below so the
@@ -505,7 +509,7 @@ async fn modules(
     // A token for whoever asks. It is in no release.
     #[cfg(feature = "developer-mode")]
     let app = app.merge(cave_auth::auth_routes::for_developers());
-    let app = front_door::before(app, front_door)
+    let app = front_door::before(app, front_door, &metrics.http)
         // Middleware
         .layer(axum::middleware::from_fn(api_no_cache_layer))
         // The path without the rest of the address, which can have a name or

@@ -276,7 +276,8 @@ cargo run -p cave-runtime
 # → http://127.0.0.1:8080/api/...    API surface, with a token as in section 1
 ```
 
-There is no `/metrics` for Prometheus yet.
+The numbers for Prometheus are at `/metrics`, for the administrator:
+[docs/runbook/11-numbers-and-alerts.md](runbook/11-numbers-and-alerts.md).
 
 Smoke-test the control plane:
 
