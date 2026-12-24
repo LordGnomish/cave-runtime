@@ -47,5 +47,3 @@ cave-core = { path = "../../core/cave-core", features = ["tls"] }
 http = "1"
 tower = { workspace = true, features = ["util"] }
 
-[features]
-live-integration = []

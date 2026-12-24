@@ -9,11 +9,11 @@
 
 #[cfg(test)]
 mod cycle_1778757314_a2 {
-    use cave_acme::AcmeServer;
+
     use cave_acme::MODULE_NAME;
-    use cave_acme::account::{Account, AccountStatus, ExternalAccountBinding, Jwk};
-    use cave_acme::challenge::{Challenge, ChallengeStatus, ChallengeType};
-    use cave_acme::error::{AcmeError, AcmeResult};
+    use cave_acme::account::{AccountStatus, Jwk};
+    use cave_acme::challenge::{Challenge, ChallengeStatus};
+
     use cave_acme::order::{
         Authorization, AuthzStatus, Identifier, IdentifierType, Order, OrderStatus,
     };
@@ -179,19 +179,5 @@ mod cycle_1778757314_a2 {
             IdentifierType::Ip => {}
             _ => panic!("Expected Ip identifier type"),
         }
-    }
-
-    #[test]
-    #[ignore = "impl pending"]
-    fn test_acme_server_type_exists_20231027_100013() {
-        // Just verify the type is accessible and can be referenced
-        let _: Option<AcmeServer> = None;
-    }
-
-    #[test]
-    #[ignore = "impl pending"]
-    fn test_acme_result_type_exists_20231027_100014() {
-        // Just verify the type alias is accessible
-        let _: Option<AcmeResult<()>> = None;
     }
 }
