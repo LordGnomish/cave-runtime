@@ -1113,7 +1113,9 @@ deletes it, that of an `etcdctl lock` too.
 
 An end by SIGTERM keeps everything. After a `kill -9` two things can be missing:
 the last objects of the apiserver, which answers before it writes, and what has
-changed in the users and roles of etcd since the last snapshot.
+changed in the users and roles of etcd since the last snapshot. A third can be
+there in part: a transaction in etcd, or a delete of several keys, that was being
+written and has no answer yet.
 
 A copy of these files is a backup, also one that is made while the cluster runs.
 

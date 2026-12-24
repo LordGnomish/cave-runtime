@@ -29,7 +29,7 @@ parts, leases, compactions and hashes.
 | `watch` with `--prefix`, `--rev`, `--prev-kv`, `--progress-notify`, and `progress` | as in etcd |
 | `lease grant`, `revoke`, `timetolive`, `list`, `keep-alive` | as in etcd, until a restart: see below |
 | `lock`, `elect` | as in etcd: the client makes them out of leases and transactions |
-| `compact` | as in etcd |
+| `compact` | as in etcd. `compact 0` is taken every time and changes nothing; etcd takes it once |
 | `defrag` | answered; there are no pages to free, the keys are in memory |
 | `endpoint health` | as in etcd |
 | `endpoint status` | as in etcd, but the raft term is always 1, the raft index is the revision, and there is no quota |
@@ -71,6 +71,10 @@ well, with the same objects and versions.
 Every key is there with its bytes, its revisions and its version. The leases are
 not: a key that had one has none any more and stays until somebody deletes it.
 That is so for the lock of `etcdctl lock` and for the events of Kubernetes.
+
+A transaction or a delete of several keys that was being written when the server
+was killed, and so has no answer, can be there in part. A key that it deletes and
+puts again can be gone then.
 
 ## Several nodes
 
