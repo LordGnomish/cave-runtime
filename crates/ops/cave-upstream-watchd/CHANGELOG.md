@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The TDD gate judges a branch that lives on after its work is on `main` as one
+  commit by what came after the two had the same content.
 - The repository of this project is not among the ones that are watched.
 - The tests of the queue for `claude` bring a program of their own and need
   none on the computer. They also check the order in which it is looked for.
