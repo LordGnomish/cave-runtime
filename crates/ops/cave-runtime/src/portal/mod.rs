@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Portal-facing handlers for cave-runtime.
 //!
-//! Provides the user-facing surface: persona login (Keycloak / dev mode),
+//! Provides the user-facing surface: persona login (who is signed in),
 //! upstream tracker (ADR-aware), ADR browser, and attribution dashboard.
 //!
 //! All handlers live in this module so the runtime binary stays focused on
@@ -12,6 +12,8 @@ pub mod adr;
 pub mod artifacts;
 pub mod attribution;
 pub mod auth;
+#[cfg(feature = "developer-mode")]
+pub mod developers;
 pub mod upstream;
 
 use axum::Router;
@@ -32,6 +34,30 @@ pub fn workspace_root() -> std::path::PathBuf {
     std::env::var("CAVE_WORKSPACE_ROOT")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::path::PathBuf::from("."))
+}
+
+/// A link is a `GET`, and that signs nobody out.
+#[cfg(test)]
+#[test]
+fn every_page_signs_out_with_a_form() {
+    const PATH: &str = "/auth/logout\"";
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut pages = vec![
+        folder.join("portal_index.html"),
+        folder.join("portal_error.html"),
+    ];
+    let templates = std::fs::read_dir(folder.join("portal/templates")).unwrap();
+    pages.extend(templates.map(|entry| entry.unwrap().path()));
+    let mut forms = 0;
+    for page in pages {
+        let text = std::fs::read_to_string(&page).unwrap();
+        for (at, _) in text.match_indices("/auth/logout") {
+            let form = text[..at].ends_with("method=\"post\" action=\"");
+            assert!(form && text[at..].starts_with(PATH), "{}", page.display());
+            forms += 1;
+        }
+    }
+    assert_eq!(forms, 2);
 }
 
 /// Process-wide test-only mutex that the

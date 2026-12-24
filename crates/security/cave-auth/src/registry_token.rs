@@ -15,6 +15,7 @@
 use crate::access::Access;
 use crate::jwt_middleware::JwtClaims;
 use crate::signing_key::{SigningKey, SigningKeyError};
+use crate::somebody::{Holder, Somebody};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -23,9 +24,10 @@ use std::fmt;
 /// The name of the registry in `service` and in the audience of its tokens.
 pub const SERVICE: &str = "cave-registry";
 const REFRESH: &str = "cave-registry-refresh";
-/// How long a token is good for, in seconds. The client asks for the next one.
-pub const LIFETIME: i64 = 5 * 60;
-/// How long somebody stays signed in, in seconds.
+/// How long a token is good for at most, in seconds. The client asks for the
+/// next one.
+const LIFETIME: i64 = 5 * 60;
+/// How long somebody stays signed in at most, in seconds.
 const REFRESH_LIFETIME: i64 = 12 * 60 * 60;
 
 /// Something in the registry and what is done with it, `type:name:actions`.
@@ -113,6 +115,8 @@ struct RegistryClaims {
     iat: i64,
     exp: i64,
     access: Vec<Scope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holder: Option<Holder>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -122,57 +126,89 @@ struct RefreshClaims {
     iat: i64,
     exp: i64,
     roles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holder: Option<Holder>,
 }
 
-/// A token for what somebody with `claims` may do of `scopes`, good from
+/// When something ends that is good for `lifetime` from `now` on: not after
+/// what somebody has signed in with, which `claims` are of.
+fn end(claims: &JwtClaims, lifetime: i64, now: i64) -> i64 {
+    let sign_in = i64::try_from(claims.exp).unwrap_or(i64::MAX);
+    sign_in.min(now + lifetime)
+}
+
+/// How many seconds a token is good for that [`issue`] makes for `claims`.
+pub fn lifetime(claims: &JwtClaims, now: i64) -> i64 {
+    end(claims, LIFETIME, now) - now
+}
+
+/// A token for what `who` may do of `scopes`, good from
 /// `now` on.
 pub fn issue(
     key: &SigningKey,
-    claims: &JwtClaims,
+    who: &Somebody,
     scopes: Vec<Scope>,
     now: i64,
 ) -> Result<String, SigningKeyError> {
+    let claims = &who.claims;
     let scopes = scopes.into_iter().map(|scope| scope.for_somebody(claims));
     key.sign(&RegistryClaims {
         sub: claims.sub.clone(),
         aud: SERVICE.into(),
         iat: now,
-        exp: now + LIFETIME,
+        exp: end(claims, LIFETIME, now),
         access: scopes.filter(|scope| !scope.actions.is_empty()).collect(),
+        holder: who.holder.clone(),
     })
 }
 
-/// What a client keeps in the place of the password.
+/// What a client keeps in the place of the password. One that is made for
+/// another one ends with that one.
 pub fn issue_refresh(
     key: &SigningKey,
-    claims: &JwtClaims,
+    who: &Somebody,
     now: i64,
 ) -> Result<String, SigningKeyError> {
+    let claims = &who.claims;
     key.sign(&RefreshClaims {
         sub: claims.sub.clone(),
         aud: REFRESH.into(),
         iat: now,
-        exp: now + REFRESH_LIFETIME,
+        exp: end(claims, REFRESH_LIFETIME, now),
         roles: claims.roles.clone(),
+        holder: who.holder.clone(),
     })
 }
 
-/// Who a refresh token is for.
-pub fn read_refresh(key: &SigningKey, token: &str) -> Option<JwtClaims> {
+/// Who a refresh token is for, as it was when it was made: whether that is so
+/// still, [`crate::people::Gate::refresh`] knows.
+pub fn read_refresh(key: &SigningKey, token: &str) -> Option<Somebody> {
     let refresh: RefreshClaims = read(key, token, REFRESH)?;
-    Some(JwtClaims {
+    let claims = JwtClaims {
         sub: refresh.sub,
         email: String::new(),
         roles: refresh.roles,
         tenant_id: None,
         exp: refresh.exp as usize,
+    };
+    Some(Somebody {
+        claims,
+        holder: refresh.holder,
     })
 }
 
 /// Whether `token` is one of the registry, and if so, whether it is for all of
-/// `wanted`.
-pub fn allows(key: &SigningKey, token: &str, wanted: &[Scope]) -> Option<bool> {
+/// `wanted`. One of a person counts if `is_good` says so of the holder.
+pub fn allows(
+    key: &SigningKey,
+    token: &str,
+    wanted: &[Scope],
+    is_good: impl Fn(&Holder) -> bool,
+) -> Option<bool> {
     let claims: RegistryClaims = read(key, token, SERVICE)?;
+    if !claims.holder.as_ref().is_none_or(is_good) {
+        return None;
+    }
     let is_in = |wanted| claims.access.iter().any(|scope| scope.has(wanted));
     Some(wanted.iter().all(is_in))
 }
@@ -203,14 +239,21 @@ mod tests {
         in_folder(folder.path()).unwrap().0
     }
 
-    fn somebody(role: &str) -> JwtClaims {
-        JwtClaims {
+    fn allows(key: &SigningKey, token: &str, wanted: &[Scope]) -> Option<bool> {
+        super::allows(key, token, wanted, |_| {
+            panic!("no token here is of a person")
+        })
+    }
+
+    fn somebody(role: &str) -> Somebody {
+        let claims = JwtClaims {
             sub: "somebody".into(),
             email: "somebody@example.com".into(),
             roles: vec![role.into()],
             tenant_id: None,
             exp: Utc::now().timestamp() as usize + 60,
-        }
+        };
+        claims.into()
     }
 
     #[test]
@@ -254,7 +297,7 @@ mod tests {
         let key = key();
         let admin = somebody("platform_admin");
         let now = Utc::now().timestamp();
-        let session = key.sign(&admin).unwrap();
+        let session = key.sign(&admin.claims).unwrap();
         let refresh = issue_refresh(&key, &admin, now).unwrap();
         let token = issue(&key, &admin, vec![Scope::catalog()], now).unwrap();
         for other in [&session, &refresh] {
@@ -267,8 +310,38 @@ mod tests {
             assert!(read_token(key.as_str(), other).is_err());
         }
         assert!(read_token(key.as_str(), &session).is_ok());
-        assert_eq!(read_refresh(&key, &refresh).unwrap().roles, admin.roles);
+        assert_eq!(
+            read_refresh(&key, &refresh).unwrap().claims.roles,
+            admin.claims.roles
+        );
         assert_eq!(allows(&key, &token, &[Scope::catalog()]), Some(true));
+    }
+
+    /// Somebody who signs in with a token is signed in for as long as that.
+    #[test]
+    fn nothing_outlives_the_sign_in() {
+        let key = key();
+        let now = Utc::now().timestamp();
+        let mut admin = somebody("platform_admin");
+        for (left, token_left, refresh_left) in [
+            (2, 2, 2),
+            (LIFETIME + 1, LIFETIME, LIFETIME + 1),
+            (2 * REFRESH_LIFETIME, LIFETIME, REFRESH_LIFETIME),
+        ] {
+            admin.claims.exp = (now + left) as usize;
+            let ends = |token: &str, audience| -> i64 {
+                let claims: serde_json::Value = read(&key, token, audience).unwrap();
+                claims["exp"].as_i64().unwrap() - now
+            };
+            let token = issue(&key, &admin, vec![], now).unwrap();
+            assert_eq!(ends(&token, SERVICE), token_left);
+            let refresh = issue_refresh(&key, &admin, now).unwrap();
+            assert_eq!(ends(&refresh, REFRESH), refresh_left);
+            // The next one is not good for longer.
+            let again = read_refresh(&key, &refresh).unwrap();
+            let refresh = issue_refresh(&key, &again, now + 1).unwrap();
+            assert_eq!(ends(&refresh, REFRESH), refresh_left);
+        }
     }
 
     #[test]

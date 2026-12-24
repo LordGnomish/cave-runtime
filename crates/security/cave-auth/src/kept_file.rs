@@ -14,7 +14,7 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
@@ -136,22 +136,38 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> KeptFile<T> {
     /// the lock, so with it every draft is one of those. If somebody else has
     /// it, the next start does this.
     pub(crate) fn remove_drafts(&self, name: &str) -> Result<(), KeptError> {
-        let removed = self.try_alone().and_then(|alone| {
-            if alone.is_none() {
-                return Ok(());
-            }
+        let drafts = || -> io::Result<Vec<PathBuf>> {
+            let mut found = vec![];
             for entry in fs::read_dir(&self.folder)? {
                 let entry = entry?;
                 let file = entry.file_name();
                 let end = file.to_str().and_then(|file| file.strip_prefix(name));
                 let end = end.and_then(|end| end.strip_prefix('.'));
                 if end.is_some_and(is_draft) && entry.file_type()?.is_file() {
-                    fs::remove_file(entry.path())?;
+                    found.push(entry.path());
                 }
+            }
+            Ok(found)
+        };
+        // Without one there is no reason to ask for the lock.
+        let removed = drafts().and_then(|found| {
+            if found.is_empty() {
+                return Ok(());
+            }
+            let Some(_alone) = self.try_alone()? else {
+                return Ok(());
+            };
+            for draft in drafts()? {
+                fs::remove_file(draft)?;
             }
             Ok(())
         });
         removed.map_err(|e| self.not_kept(e))
+    }
+
+    /// The folder with the file.
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
     }
 
     #[cfg(test)]
@@ -305,36 +321,52 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> KeptFile<T> {
     /// Waits until nobody else changes something. The lock ends with the value,
     /// and with the process.
     fn alone(&self, longest: Duration) -> io::Result<Flock<File>> {
+        // Another thread asks: on some network drives nobody answers, and then
+        // the question itself takes as long as it likes. The thread ends with
+        // the time, or when there is an answer, and gives back what it gets
+        // when nobody waits any more.
+        let lock = self.lock.clone();
         let until = Instant::now() + longest;
-        loop {
-            if let Some(alone) = self.try_alone()? {
-                return Ok(alone);
+        let (got, wait) = mpsc::channel();
+        std::thread::Builder::new().spawn(move || {
+            loop {
+                match try_lock(&lock).transpose() {
+                    Some(answer) => {
+                        let _ = got.send(answer);
+                        return;
+                    }
+                    None if Instant::now() >= until => return,
+                    None => std::thread::sleep(Duration::from_millis(10)),
+                }
             }
-            if Instant::now() >= until {
-                let why = format!(
-                    "another server has had the lock {} for {} seconds",
-                    self.lock.display(),
-                    longest.as_secs()
-                );
-                return Err(io::Error::new(ErrorKind::TimedOut, why));
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        })?;
+        wait.recv_timeout(longest).unwrap_or_else(|_| {
+            let why = format!(
+                "another server has had the lock {} for {} seconds",
+                self.lock.display(),
+                longest.as_secs()
+            );
+            Err(io::Error::new(ErrorKind::TimedOut, why))
+        })
     }
 
     /// The lock, if nobody has it.
     fn try_alone(&self) -> io::Result<Option<Flock<File>>> {
-        let opened = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&self.lock)?;
-        match Flock::lock(opened, FlockArg::LockExclusiveNonblock) {
-            Ok(lock) => Ok(Some(lock)),
-            Err((_, Errno::EWOULDBLOCK)) => Ok(None),
-            Err((_, e)) => Err(e.into()),
-        }
+        try_lock(&self.lock)
+    }
+}
+
+fn try_lock(lock: &Path) -> io::Result<Option<Flock<File>>> {
+    let opened = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(lock)?;
+    match Flock::lock(opened, FlockArg::LockExclusiveNonblock) {
+        Ok(lock) => Ok(Some(lock)),
+        Err((_, Errno::EWOULDBLOCK)) => Ok(None),
+        Err((_, e)) => Err(e.into()),
     }
 }
 
@@ -390,6 +422,20 @@ fn read<T: DeserializeOwned>(file: &Path) -> Result<(Mark, T), NotRead> {
 mod tests {
     use super::*;
     use crate::log_lines::Lines;
+
+    #[test]
+    fn the_wait_for_the_lock_has_an_end() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let file = KeptFile::<Vec<u8>>::in_folder(folder.path(), "some").unwrap();
+        let alone = file.alone(LONGEST_WAIT).unwrap();
+        let refused = file.alone(Duration::from_millis(50)).unwrap_err();
+        assert!(refused.to_string().contains("some.lock"), "{refused}");
+        drop(alone);
+        // Whoever has given up does not get it later and keep it.
+        for _ in 0..3 {
+            drop(file.alone(LONGEST_WAIT).unwrap());
+        }
+    }
 
     /// Somebody repairs what was outside of the file, and the file is the same.
     /// Here one thread has the rights of another user, if root asks for it.
