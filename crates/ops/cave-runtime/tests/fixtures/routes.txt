@@ -1989,6 +1989,7 @@ PUT /connectors/{name}/resume | writes | PlatformAdmin
 GET /connectors/{name}/status | reads | PlatformAdmin
 GET /connectors/{name}/tasks | reads | PlatformAdmin
 POST /connectors/{name}/tasks/{task_id}/restart | runs | PlatformAdmin
+GET /favicon.ico | reads | Everybody
 GET /federate | reads | Reader
 GET /health | reads | SignedIn
 GET /healthz | reads | Everybody

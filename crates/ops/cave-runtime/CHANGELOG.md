@@ -67,6 +67,7 @@ the runtime hits `v1.0`.
   portal asks for another one first.
 - A form of a page that is older than the session, after a sign-in in another
   tab, is there once more to be sent. One with a password leads back to its page.
+- `/favicon.ico` is 204 for everybody, and no refusal in the log any more.
 - An answer of the realm says with `iss` whose it is (RFC 9207), and the portal
   looks at it.
 - A page of the portal has its window to itself

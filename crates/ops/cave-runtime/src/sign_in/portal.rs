@@ -51,6 +51,8 @@ const PORTAL: &str = "portal";
 pub const LOGIN: &str = "/auth/login";
 pub const CALLBACK: &str = "/auth/callback";
 pub const LOGOUT: &str = "/auth/logout";
+/// What a browser asks for by itself.
+pub const ICON: &str = "/favicon.ico";
 
 /// What the browser keeps between the steps 1 and 3. The name ends with `state`:
 /// each tab can begin a sign-in, and one does not take the place of another. It
@@ -163,6 +165,7 @@ pub fn router(server: Arc<SignIn>) -> anyhow::Result<Router> {
         .route(LOGIN, get(login))
         .route(CALLBACK, get(callback))
         .route(LOGOUT, post(logout))
+        .route(ICON, get(no_icon))
         .route("/.well-known/openid-configuration", get(discovery))
         .route("/realms/{realm}/protocol/openid-connect/certs", get(certs))
         .route("/realms/{realm}/protocol/openid-connect/token", post(token))
@@ -418,6 +421,12 @@ async fn callback(
     session::put(&realm.server.cookies, &session, &mut answer);
     forget(&begun.state, &mut answer);
     answer
+}
+
+/// The portal has none. A browser asks again after a day.
+async fn no_icon() -> Response {
+    let kept = [(header::CACHE_CONTROL, "max-age=86400")];
+    (StatusCode::NO_CONTENT, kept).into_response()
 }
 
 /// Ends the session, which is the one of the realm as well: the realm keeps

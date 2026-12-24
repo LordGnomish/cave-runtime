@@ -88,6 +88,7 @@ pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
     ("GET", portal::LOGIN, Everybody),
     ("GET", portal::CALLBACK, Everybody),
     ("POST", portal::LOGOUT, Everybody),
+    ("GET", portal::ICON, Everybody),
     ("GET", "/healthz", Everybody),
     ("GET", "/readyz", Everybody),
     ("GET", "/.well-known/openid-configuration", Everybody),
