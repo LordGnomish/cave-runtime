@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+use super::login::may_give;
 use crate::VaultState;
 use crate::error::{VaultError, VaultResult};
 use crate::response::VaultResponse;
@@ -80,7 +81,6 @@ pub async fn create_role(
     Json(body): Json<CreateRoleRequest>,
 ) -> Result<VaultResponse, VaultError> {
     let _token = extract_token(&headers)?;
-    let mut store = state.cert_store.write().await;
     let role = CertRole {
         name: role_name.clone(),
         certificate: body.certificate,
@@ -104,6 +104,8 @@ pub async fn create_role(
             .unwrap_or_else(|| vec!["default".to_string()]),
         display_name: body.display_name.unwrap_or_else(|| role_name.clone()),
     };
+    may_give(&state, &headers, &role.token_policies).await?;
+    let mut store = state.cert_store.write().await;
     store.roles.insert(role_name, role);
     Ok(VaultResponse::new())
 }

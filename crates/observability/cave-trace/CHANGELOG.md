@@ -7,6 +7,7 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The 404 for a trace names the tenant that was asked, and `X-Scope-OrgID`.
 - A trace is known by its tenant and its ID, and every look-up is made for a
   tenant: the trace by its ID, and the names and values of tags as well.
   Whoever reads for the whole platform names the tenant in `X-Scope-OrgID`.

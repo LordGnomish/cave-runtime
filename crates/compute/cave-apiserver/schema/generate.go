@@ -30,7 +30,10 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -243,6 +246,8 @@ func main() {
 		appsv1.ReplicaSet{}, batchv1.Job{}, batchv1.CronJob{}, networkingv1.Ingress{},
 		networkingv1.NetworkPolicy{}, storagev1.StorageClass{}, rbacv1.Role{}, rbacv1.ClusterRole{},
 		rbacv1.RoleBinding{}, rbacv1.ClusterRoleBinding{}, autoscalingv1.Scale{}, policyv1.Eviction{},
+		corev1.ReplicationController{}, appsv1.ControllerRevision{}, coordinationv1.Lease{},
+		discoveryv1.EndpointSlice{}, eventsv1.Event{}, policyv1.PodDisruptionBudget{}, storagev1.CSINode{},
 		authenticationv1.TokenRequest{}, metav1.DeleteOptions{}, metav1.Status{},
 	} {
 		add(reflect.TypeOf(object))
