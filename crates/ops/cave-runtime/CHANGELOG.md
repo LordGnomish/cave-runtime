@@ -7,6 +7,13 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The vault: who may write logins, how long a token lasts, and which settings
+  are refused has changed. The changelog of cave-vault begins with what an
+  operator has to change.
+- Whoever has a token with a reserved name for the tenant hears that the name is
+  reserved, and not that the role is not enough.
+- The registry hears who writes, for its limits, and ends uploads that nobody
+  goes on with.
 - The ports of a cluster have the kinds that the controllers, the scheduler and
   a kubelet ask for. What a node writes to its own object and to the status of
   its pods has the limits of `NodeRestriction`.
@@ -28,6 +35,7 @@ the runtime hits `v1.0`.
   `cave-runtime-<id>`, in the folder for temporary files (`TMPDIR`), which needs
   the room for them. The server removes its folder when it ends, and a start
   removes those of servers that were killed.
+  The files of the S3 store are there as well.
 - `/api/erp/recruitment`, `/api/gateway/logs` and one robot account of a project
   are for the administrator of the platform.
 - A request to `/s3` can be signed for the store instead of having a token: with

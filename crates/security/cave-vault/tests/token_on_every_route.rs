@@ -4,103 +4,12 @@
 //! handler runs, its policies decide what it may do, and what somebody has
 //! put in to be kept is not in the answers about it.
 
-use axum::Router;
-use axum::body::Body;
-use axum::extract::ConnectInfo;
-use axum::http::{Method, Request};
-use cave_vault::VaultState;
+mod common;
+
 use cave_vault::core::Policy;
 use cave_vault::token::CreateTokenParams;
-use serde_json::{Value, json};
-use std::net::SocketAddr;
-use std::sync::Arc;
-use tower::ServiceExt;
-
-struct Vault {
-    state: Arc<VaultState>,
-    app: Router,
-    root: String,
-}
-
-impl Vault {
-    /// An initialised, open vault.
-    async fn open() -> Self {
-        let state = VaultState::new();
-        let app = cave_vault::router(state.clone());
-        let mut vault = Vault {
-            state,
-            app,
-            root: String::new(),
-        };
-        let shares = json!({"secret_shares": 3, "secret_threshold": 2});
-        let (status, made) = vault.ask("POST", "sys/init", "", shares).await;
-        assert_eq!(status, 200);
-        vault.root = made["data"]["root_token"].as_str().unwrap().to_owned();
-        for share in made["data"]["keys"].as_array().unwrap().iter().take(2) {
-            let status = vault.status("POST", "sys/unseal", "", json!({"key": share}));
-            assert_eq!(status.await, 200);
-        }
-        vault
-    }
-
-    async fn ask_from(
-        &self,
-        from: Option<&str>,
-        method: &str,
-        path: &str,
-        token: &str,
-        body: Value,
-    ) -> (u16, Value) {
-        let mut request = Request::builder()
-            .method(Method::from_bytes(method.as_bytes()).unwrap())
-            .uri(format!("/v1/{path}"))
-            .header("content-type", "application/json");
-        if !token.is_empty() {
-            request = request.header("x-vault-token", token);
-        }
-        if let Some(from) = from {
-            let address: SocketAddr = from.parse().unwrap();
-            request = request.extension(ConnectInfo(address));
-        }
-        let request = request.body(Body::from(body.to_string())).unwrap();
-        let answer = self.app.clone().oneshot(request).await.unwrap();
-        let status = answer.status().as_u16();
-        let bytes = axum::body::to_bytes(answer.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        (status, body)
-    }
-
-    async fn ask(&self, method: &str, path: &str, token: &str, body: Value) -> (u16, Value) {
-        self.ask_from(None, method, path, token, body).await
-    }
-
-    async fn status(&self, method: &str, path: &str, token: &str, body: Value) -> u16 {
-        self.ask(method, path, token, body).await.0
-    }
-
-    /// A token whose only policy is `hcl`.
-    async fn with_policy(&self, name: &str, hcl: &str) -> String {
-        let policy = Policy::parse(name, hcl).unwrap();
-        self.state.policy_store.write().await.put(policy);
-        self.with_policies(&[name]).await
-    }
-
-    async fn with_policies(&self, names: &[&str]) -> String {
-        self.token(CreateTokenParams {
-            policies: Some(names.iter().map(|name| (*name).to_owned()).collect()),
-            no_default_policy: Some(true),
-            ..Default::default()
-        })
-        .await
-    }
-
-    async fn token(&self, params: CreateTokenParams) -> String {
-        let mut tokens = self.state.token_store.write().await;
-        tokens.create(&params, None).unwrap().id
-    }
-}
+use common::Vault;
+use serde_json::json;
 
 /// The routes of the vault, from the list of all routes of the server.
 fn routes() -> Vec<(String, String)> {

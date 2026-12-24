@@ -129,6 +129,12 @@ pub fn tenant_from_headers(headers: &axum::http::HeaderMap) -> String {
         .unwrap_or_else(|| DEFAULT_TENANT.into())
 }
 
+/// The text for a trace that `tenant` does not have. It can be there in another
+/// one, which whoever asks has not named.
+pub fn no_trace_in(tenant: &str) -> String {
+    format!("the tenant `{tenant}` has no such trace (X-Scope-OrgID names another one)")
+}
+
 // ─── Tests ─────────────────────────────────────────────────────────────────
 
 #[cfg(test)]

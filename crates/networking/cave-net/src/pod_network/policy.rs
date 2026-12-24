@@ -259,6 +259,16 @@ enum Direction {
     Egress,
 }
 
+impl Direction {
+    /// Where a packet names the peer of the pod.
+    fn peer_side(self) -> &'static str {
+        match self {
+            Self::Ingress => "saddr",
+            Self::Egress => "daddr",
+        }
+    }
+}
+
 /// A pod whose policies are kept here.
 #[derive(Debug, Clone)]
 pub(crate) struct LocalPod {
@@ -463,6 +473,7 @@ impl Compiled {
     /// empty already; it must not get through because nothing was found.
     pub(crate) fn write(&self, text: &mut String, bridge: &str, local: &[IpAddr]) {
         let mut sets = Sets::default();
+        let mut exceptions = Exceptions::default();
         let mut chains = String::new();
         for (n, (direction, _)) in self.groups.iter().enumerate() {
             let _ = writeln!(chains, "	chain policy_{n} {{");
@@ -473,14 +484,21 @@ impl Compiled {
             let mut written = BTreeSet::new();
             for rule in self.rules(n) {
                 for line in rule.lines(*direction, &mut sets) {
+                    let line = match rule.exceptions(*direction) {
+                        Some(returns) => {
+                            format!("{line}jump {}", exceptions.name(returns, verdict))
+                        }
+                        None => format!("{line}{verdict}"),
+                    };
                     // Policies often say the same.
                     if written.insert(line.clone()) {
-                        let _ = writeln!(chains, "		{line}{verdict}");
+                        let _ = writeln!(chains, "		{line}");
                     }
                 }
             }
             chains.push_str("		drop\n	}\n");
         }
+        exceptions.write(&mut chains);
         for (name, kind, elements) in sets.all() {
             let _ = writeln!(
                 text,
@@ -574,13 +592,23 @@ impl Rule {
         peer && port
     }
 
-    /// What the rule asks of a packet, as nftables has it: a line for each
-    /// family it needs.
-    fn lines(&self, direction: Direction, sets: &mut Sets) -> Vec<String> {
-        let side = match direction {
-            Direction::Ingress => "saddr",
-            Direction::Egress => "daddr",
+    /// The lines for the peers that a block leaves out, if it does.
+    fn exceptions(&self, direction: Direction) -> Option<String> {
+        let Peer::Block { except, .. } = &self.peer else {
+            return None;
         };
+        let side = direction.peer_side();
+        let line = |net: &IpNet| {
+            let family = if net.addr().is_ipv4() { "ip" } else { "ip6" };
+            format!("		{family} {side} {net} return\n")
+        };
+        (!except.is_empty()).then(|| except.iter().map(line).collect())
+    }
+
+    /// What the rule asks of a packet, as nftables has it: a line for each
+    /// family it needs. The exceptions of a block come after it.
+    fn lines(&self, direction: Direction, sets: &mut Sets) -> Vec<String> {
+        let side = direction.peer_side();
         let mut lines = Vec::new();
         for (family, ipv4) in [("ip", true), ("ip6", false)] {
             let kind = if ipv4 { "ipv4_addr" } else { "ipv6_addr" };
@@ -600,18 +628,10 @@ impl Rule {
                     format!("{family} {side} @{} ", sets.name(kind, &own.join(", ")))
                 }
                 Peer::Block { net, .. } if net.addr().is_ipv4() != ipv4 => continue,
-                Peer::Block { net, except } => {
-                    let mut text = if net.prefix_len() == 0 {
-                        format!("meta nfproto {nfproto} ")
-                    } else {
-                        format!("{family} {side} {net} ")
-                    };
-                    if !except.is_empty() {
-                        let except: Vec<String> = except.iter().map(|e| e.to_string()).collect();
-                        let _ = write!(text, "{family} {side} != {{ {} }} ", except.join(", "));
-                    }
-                    text
+                Peer::Block { net, .. } if net.prefix_len() == 0 => {
+                    format!("meta nfproto {nfproto} ")
                 }
+                Peer::Block { net, .. } => format!("{family} {side} {net} "),
             };
             let port = match &self.port {
                 Port::Any => String::new(),
@@ -646,6 +666,28 @@ impl Rule {
             }
         }
         lines
+    }
+}
+
+/// Chains that let through what no exception of a block returns, by what they
+/// say. A rule has room for some forty comparisons only, a chain for any number.
+#[derive(Default)]
+struct Exceptions(BTreeMap<(String, &'static str), usize>);
+
+impl Exceptions {
+    fn name(&mut self, returns: String, verdict: &'static str) -> String {
+        let next = self.0.len();
+        let number = self.0.entry((returns, verdict)).or_insert(next);
+        format!("block_{number}")
+    }
+
+    fn write(&self, text: &mut String) {
+        for ((returns, verdict), number) in &self.0 {
+            let _ = write!(
+                text,
+                "	chain block_{number} {{\n{returns}		{verdict}\n	}}\n"
+            );
+        }
     }
 }
 
