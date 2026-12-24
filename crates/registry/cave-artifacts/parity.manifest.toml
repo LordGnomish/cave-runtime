@@ -392,17 +392,16 @@ local    = "src/pulp/reclaim.rs"
 [[functions]]
 upstream_name = "RepositoryViewSet.create"
 local_name    = "create_repository"
-file          = "src/pulp/routes.rs"
+file          = "src/pulp/repository.rs"
 
 [[functions]]
 upstream_name = "RepositoryViewSet.list"
 local_name    = "list_repositories"
 file          = "src/pulp/routes.rs"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "RepositoryViewSet.modify"
-local_name    = "modify_repository"
-file          = "src/pulp/routes.rs"
+reason        = "repositories are not kept yet; the route answers 501"
 
 [[functions]]
 upstream_name = "RepositoryVersion.create"

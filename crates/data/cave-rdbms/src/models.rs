@@ -45,8 +45,3 @@ pub struct ColumnInfo {
     pub not_null: bool,
     pub primary_key: bool,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExplainResponse {
-    pub plan: String,
-}

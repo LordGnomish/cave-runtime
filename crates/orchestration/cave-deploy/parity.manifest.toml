@@ -171,20 +171,20 @@ name = "in-memory-store"
 upstream = "controller/state.go (app cache) + pkg/apiclient/application/application_service.go"
 note = "Arc<RwLock> over Applications + ApplicationSets + AppProjects + RevisionHistory append + rollback_to_history_id; src/store.rs."
 
-[[mapped]]
+[[unmapped]]
 name = "http-api-surface"
 upstream = "server/application/application.go + server/applicationset/applicationset.go + server/project/project.go + server/repocreds/repocreds.go + server/notification/notification.go + server/settings/settings.go"
-note = "17 HTTP endpoints under /api/deploy/* (apps + sync + rollback + diff + history + appsets + projects + repos + notifications + sso + webhook + health); src/routes.rs."
+note = "the routes under /api/deploy/* keep nothing and bring nothing to a cluster yet; those that would answer 501; src/routes.rs."
 
 [[mapped]]
 name = "notification-engine-mvp"
 upstream = "notification_controller/controller.go + notifications-engine/pkg/services/{slack,webhook}.go"
 note = "NotificationEngine fires subscribed Slack + generic-Webhook destinations on 5 triggers (OnSyncSucceeded/Failed/Deployed/HealthDegraded/SyncRunning + Custom); Email/MSTeams/PagerDuty are log-only stubs delegated to cave-notify; src/notifications.rs."
 
-[[mapped]]
+[[unmapped]]
 name = "git-webhook-receiver"
 upstream = "server/webhook/webhook.go"
-note = "POST /api/deploy/webhook accepts a generic JSON push payload and signals refresh; deep provider parsing (GitHub/GitLab/Bitbucket secret verification) deferred to cave-portal-api; src/routes.rs::handle_webhook."
+note = "POST /api/deploy/webhook answers 501: nothing reads a repository of Git yet; src/routes.rs::handle_webhook."
 
 [[mapped]]
 name = "sso-config-model"

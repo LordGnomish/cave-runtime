@@ -143,10 +143,10 @@ name = "store-crud"
 upstream = "controller/state.go (rollout in-memory cache)"
 note = "In-memory CRUD store with id-keyed retrieval; src/store.rs."
 
-[[mapped]]
+[[unmapped]]
 name = "http-api-surface"
 upstream = "server/server.go (Rollout REST endpoints)"
-note = "axum router /api/rollouts {list,get,promote,abort,pause,resume,retry,restart} — 8 endpoints; src/routes.rs."
+note = "the routes under /api/rollouts keep and move nothing yet; those that would answer 501; src/routes.rs."
 
 [[scope_cuts]]
 group = "cave-portal-ui"

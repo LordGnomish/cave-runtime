@@ -11,6 +11,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
+use cave_core::not_there::not_there;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -188,13 +189,8 @@ async fn server_info(State(state): State<Arc<RdbmsState>>) -> impl IntoResponse 
     })
 }
 
-async fn explain(
-    State(_state): State<Arc<RdbmsState>>,
-    Json(req): Json<ExecRequest>,
-) -> impl IntoResponse {
-    Json(ExplainResponse {
-        plan: format!("PLAN: {}", req.sql),
-    })
+async fn explain() -> axum::response::Response {
+    not_there("Plans of statements are not shown yet.")
 }
 
 #[cfg(test)]

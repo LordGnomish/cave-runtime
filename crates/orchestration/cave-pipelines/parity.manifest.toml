@@ -121,10 +121,10 @@ upstream_pkg = "pkg/migrate/jenkins.go"
 local_files  = ["src/jenkins.rs"]
 note         = "Jenkinsfile importer — pipeline/stage/step parser, to_pipeline_spec conversion to Tekton Pipeline CRD"
 
-[[mapped]]
+[[partial]]
 upstream_pkg = "pkg/apis/pipeline/v1/routes.go"
 local_files  = ["src/routes.rs"]
-note         = "HTTP routes — Pipeline/Task/PipelineRun/TaskRun CRUD, logs streaming, catalog, event-listeners, Jenkins import"
+note         = "HTTP routes — the catalogue is shown; keeping and running pipelines and tasks, triggers and the import of a Jenkinsfile answer 501"
 
 [[mapped]]
 upstream_pkg = "pkg/pod/entrypoint.go"
