@@ -21,7 +21,7 @@ pub struct TrackedProject {
     pub phase: u8,
 }
 
-/// All 66 upstream projects tracked by cave-runtime.
+/// All upstream projects tracked by cave-runtime.
 pub const TRACKED_PROJECTS: &[TrackedProject] = &[
     // ============================================================
     // KUBERNETES CORE (reimplemented as cave-* crates)

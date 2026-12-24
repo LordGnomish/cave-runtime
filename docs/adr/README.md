@@ -87,6 +87,7 @@ Accepted by the autopilot; see [ADR lifecycle](#adr-lifecycle).
 | [ADR-RUNTIME-DATA-ON-DISK-001](ADR-RUNTIME-DATA-ON-DISK-001.md) | The files, and what an update does with them |
 | [ADR-RUNTIME-RELEASE-001](ADR-RUNTIME-RELEASE-001.md) | What a release has, the image, and no installer yet |
 | [ADR-RUNTIME-REVIEWS-001](ADR-RUNTIME-REVIEWS-001.md) | How the autopilot's pull requests are read and merged |
+| [ADR-RUNTIME-METRICS-001](ADR-RUNTIME-METRICS-001.md) | One address for the numbers of the program |
 
 ### Only the owner can write these
 

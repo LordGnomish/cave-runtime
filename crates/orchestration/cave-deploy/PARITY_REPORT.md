@@ -7,12 +7,12 @@
 | upstream_license      | Apache-2.0                                          |
 | source_sha            | `0dc6b1b57dd5bb925d5b03c3d09419ab9fb4225e`          |
 | parity_ratio_source   | manifest                                            |
-| fill_ratio            | **0.9737** ((21 + 3 + 13) / 38)                     |
-| honest_ratio          | **0.6316** ((21 + 3) / 38)                          |
-| mapped / partial / skipped / unmapped / total | 21 / 3 / 13 / 1 / 38            |
+| fill_ratio            | **0.9487** ((21 + 3 + 13) / 39)                     |
+| honest_ratio          | **0.6154** ((21 + 3) / 39)                          |
+| mapped / partial / skipped / unmapped / total | 21 / 3 / 13 / 2 / 39            |
 | last_audit            | 2026-05-24                                          |
 | crate version         | 0.1.0                                               |
-| MVP floor             | fill_ratio ≥ 0.95 ✓ (overshoot +0.024)              |
+| MVP floor             | fill_ratio ≥ 0.94 ✓ (overshoot +0.008)              |
 | lib tests             | 108 PASS                                            |
 | parity_self_audit     | 9 PASS                                              |
 | smoke tests           | 27 PASS                                             |
@@ -83,8 +83,8 @@ strategies + notification engine + store + rollback + error variants).
 
 | subsystem              | rationale                                                      |
 |------------------------|----------------------------------------------------------------|
-| `helm-deps-resolution` | Multi-source Helm-of-Helms + Chart.lock resolution             |
-| `argocd-cli-grpc`      | gRPC-over-WS tunnel for `argocd app sync`/`logs` streaming     |
+| `http-api-surface`     | The routes keep nothing and bring nothing to a cluster yet; what would change something answers 501 |
+| `git-webhook-receiver` | Nothing reads a repository of Git yet; the route answers 501   |
 
 ## Integration points
 

@@ -49,7 +49,7 @@ pub mod proxy;
 pub mod store;
 pub mod tls;
 
-use axum::{Router, routing::any};
+use axum::{Extension, Router, routing::any};
 use handler::{GatewayHandlerState, proxy_handler};
 use plugins::PluginChain;
 use proxy::ProxyEngine;
@@ -118,7 +118,8 @@ pub fn proxy_router(state: Arc<GatewayState>) -> Router {
 
 /// Build the Admin API router (Kong-compatible management plane).
 pub fn admin_router(state: Arc<GatewayState>) -> Router {
-    Router::new().nest("/admin/v1", admin::admin_router(state.store.clone()))
+    let admin = admin::admin_router(state.store.clone()).layer(Extension(state.proxy.clone()));
+    Router::new().nest("/admin/v1", admin)
     // Kong-style: also mount at root for compat
     // removed: root nest breaks axum 0.8
     // .nest("", admin::admin_router(state.store.clone()))

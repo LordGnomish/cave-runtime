@@ -61,22 +61,22 @@ impl MeshMetrics {
         let faults_injected_total = Family::<ServiceLabels, Counter>::default();
 
         registry.register(
-            "cave_mesh_requests_total",
+            "cave_mesh_requests",
             "Total requests routed through the CAVE mesh",
             request_total.clone(),
         );
         registry.register(
-            "cave_mesh_errors_total",
+            "cave_mesh_errors",
             "Total 5xx errors in the CAVE mesh",
             error_total.clone(),
         );
         registry.register(
-            "cave_mesh_request_duration_ms_total",
+            "cave_mesh_request_duration_ms",
             "Cumulative request duration in milliseconds",
             request_duration_ms_total.clone(),
         );
         registry.register(
-            "cave_mesh_bytes_total",
+            "cave_mesh_bytes",
             "Total bytes transferred through the CAVE mesh",
             bytes_total.clone(),
         );
@@ -86,17 +86,17 @@ impl MeshMetrics {
             active_connections.clone(),
         );
         registry.register(
-            "cave_mesh_circuit_trips_total",
+            "cave_mesh_circuit_trips",
             "Total circuit breaker trips",
             circuit_trips_total.clone(),
         );
         registry.register(
-            "cave_mesh_rate_limited_total",
+            "cave_mesh_rate_limited",
             "Total requests rejected by rate limiting",
             rate_limited_total.clone(),
         );
         registry.register(
-            "cave_mesh_faults_injected_total",
+            "cave_mesh_faults_injected",
             "Total fault injections applied",
             faults_injected_total.clone(),
         );

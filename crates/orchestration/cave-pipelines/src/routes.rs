@@ -240,8 +240,36 @@ async fn create_event_listener() -> Response {
 
 // ─── Jenkins import ──────────────────────────────────────────────────────────
 
-async fn import_jenkinsfile() -> Response {
-    not_there("Pipelines are not kept yet, so none is made of a Jenkinsfile.")
+#[derive(serde::Deserialize)]
+struct JenkinsfileImport {
+    content: String,
+    pipeline_name: Option<String>,
+}
+
+/// Gives the pipeline that the file describes. It is not kept: pipelines are
+/// not yet.
+async fn import_jenkinsfile(
+    Json(req): Json<JenkinsfileImport>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    match crate::jenkins::parse_jenkinsfile(&req.content) {
+        Ok(file) if file.stages.is_empty() => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({ "error": "no stage was found in the file" })),
+        ),
+        Ok(file) => {
+            let pipeline = serde_json::json!({
+                "kept": false,
+                "message": "This is the converted file. Pipelines are not kept yet.",
+                "name": req.pipeline_name,
+                "spec": crate::jenkins::to_pipeline_spec(&file),
+            });
+            (StatusCode::OK, Json(pipeline))
+        }
+        Err(e) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        ),
+    }
 }
 
 // ─── Build status ────────────────────────────────────────────────────────────

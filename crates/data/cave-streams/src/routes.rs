@@ -106,12 +106,13 @@ async fn health(State((s, _)): State<AppState>) -> Json<serde_json::Value> {
         "status": "ok",
         "upstreams": ["apache-kafka", "apache-pulsar"],
         "kafka": {
-            "port": crate::KAFKA_PORT,
+            // Kafka clients reach `server`, which nothing starts here.
+            "listening": false,
             "topics": kafka_topics,
             "consumer_groups": kafka_groups,
         },
         "pulsar": {
-            "port": crate::PULSAR_PORT,
+            "listening": false,
             "tenants": pulsar_tenants,
         },
     }))
@@ -318,20 +319,9 @@ async fn restart_task(
     }
 }
 
-async fn list_plugins(State((_, connect)): State<AppState>) -> Json<Vec<serde_json::Value>> {
-    Json(
-        connect
-            .list_plugins()
-            .into_iter()
-            .map(|p| {
-                json!({
-                    "class": p.class,
-                    "type": p.plugin_type,
-                    "version": p.version,
-                })
-            })
-            .collect(),
-    )
+/// None: no connector runs here.
+async fn list_plugins() -> Json<Vec<serde_json::Value>> {
+    Json(vec![])
 }
 
 // ── Broker management handlers ────────────────────────────────────────────────
@@ -428,21 +418,8 @@ async fn list_acls(State((s, _)): State<AppState>) -> Json<Vec<serde_json::Value
     )
 }
 
-async fn create_acl(
-    State((s, _)): State<AppState>,
-    Json(body): Json<serde_json::Value>,
-) -> impl IntoResponse {
-    let acl = crate::acl::AclBinding {
-        resource_type: crate::acl::ResourceType::Topic,
-        resource_name: body["resource_name"].as_str().unwrap_or("").to_string(),
-        pattern_type: crate::acl::PatternType::Literal,
-        principal: body["principal"].as_str().unwrap_or("").to_string(),
-        host: "*".into(),
-        operation: crate::acl::Operation::Read,
-        permission: crate::acl::PermissionType::Allow,
-    };
-    s.broker.acls.create_acl(acl);
-    StatusCode::CREATED
+async fn create_acl() -> Response {
+    not_there("Rules for access to topics are not there yet.")
 }
 
 async fn list_quotas(State((s, _)): State<AppState>) -> Json<Vec<serde_json::Value>> {

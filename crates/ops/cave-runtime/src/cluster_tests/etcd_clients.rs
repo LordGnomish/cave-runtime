@@ -2,12 +2,15 @@
 // Copyright 2026 Cave Runtime contributors
 //! A client of etcd at the port of etcd.
 
-use super::{Running, who::tls};
+use super::{Running, new_cluster, who::tls};
+use crate::cluster_tls::{Authority as Known, Doorkeeper, WithoutCertificate, server};
+use axum_server::accept::Accept;
 use etcd_client::{
     Client, Compare, CompareOp, Error, EventType, PutOptions, Txn, TxnOp, WatchOptions,
 };
 use hyper_util::rt::TokioIo;
 use std::sync::Arc;
+use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{Duration, timeout};
@@ -75,17 +78,22 @@ async fn a_client_of_etcd_is_at_home_at_the_port_of_etcd() {
 /// has the first one, which takes a client 40 ms.
 #[tokio::test]
 async fn an_answer_does_not_wait_for_the_client() {
-    let cluster = Running::new().await;
-    let mut etcd = client(&cluster, &cluster.certificate_of("admin")).await;
-    etcd.put("a", vec![b'x'; 2000], None).await.unwrap();
-    let mut times = Vec::new();
-    for _ in 0..41 {
-        let asked = std::time::Instant::now();
-        assert_eq!(etcd.get("a", None).await.unwrap().kvs().len(), 1);
-        times.push(asked.elapsed());
-    }
-    times.sort();
-    assert!(times[20] < Duration::from_millis(35), "{times:?}");
+    let folder = TempDir::new().unwrap();
+    new_cluster(folder.path());
+    let known = Known::read(folder.path()).unwrap();
+    let nobody = WithoutCertificate::Nobody;
+    let tls = server(folder.path(), "apiserver", &known, nobody).unwrap();
+    let door = Doorkeeper::new(tls, Duration::from_secs(1));
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (accepted, _) = listener.accept().unwrap();
+    // The same connection, to be asked about it later.
+    let connection = accepted.try_clone().unwrap();
+    assert!(!connection.nodelay().unwrap());
+    accepted.set_nonblocking(true).unwrap();
+    let _handshake = door.accept(TcpStream::from_std(accepted).unwrap(), ());
+    assert!(connection.nodelay().unwrap());
 }
 
 /// What stands in front of the port stands in front of this too.

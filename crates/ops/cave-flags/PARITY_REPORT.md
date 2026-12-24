@@ -25,18 +25,19 @@ Implemented:
 - Variant overrides (context-keyed exact-match, takes precedence over weights)
 - Per-environment enable/disable + per-env strategies/variants
 - Projects with default-strategy bootstrap
-- Client SDK protocol (`/api/client/features{,/{name}}`, `/api/client/metrics`,
-  `/api/client/register`)
+- Client SDK protocol: `/api/client/features{,/{name}}`. What clients count and
+  which clients there are is not kept; `/api/client/metrics` and
+  `/api/client/register` answer 404
 - Frontend SDK protocol (`/api/frontend{,/features{,/{name}}}`) — server-evaluated
-- Admin REST: features, environments, strategies, variants, tags, projects,
-  api-tokens, context-fields
+- Admin REST: features, environments, strategies, variants, tags,
+  context-fields. Projects and api-tokens are shown; changing them, banners and
+  change requests answer 501
 - Postgres schema across two migrations: features / environments /
   feature_environments / strategies / variants / segments / tags + tokens /
   metrics / client_applications / context_fields / banners / change_requests /
   impression_events
 - Unleash v2 wire envelope (`UnleashFeaturesResponse` / `UnleashToggle` /
   `UnleashStrategy`) so existing SDKs round-trip cleanly
-- Client application + instance registry
 - Impression-data flag on every toggle (events persist; see below)
 
 ## Inventory measurement
@@ -47,27 +48,28 @@ subsystem counts once.
 
 | Bucket   | Count | Examples                                                                              |
 |----------|------:|---------------------------------------------------------------------------------------|
-| Mapped   |    30 | strategies (9), constraints (16 operators), segments, variants + overrides,          |
-|          |       | environments, projects, murmur3 hash, client API (features/metrics/register),         |
-|          |       | frontend API, admin CRUD (features/envs/strategies/variants/tags/projects/            |
-|          |       | api-tokens/context-fields), Postgres schema, Unleash v2 wire envelope,                |
-|          |       | client-instance registry, impression-data flag, **stale-detector job**,               |
+| Mapped   |    26 | strategies (9), constraints (16 operators), segments, variants + overrides,          |
+|          |       | environments, projects, murmur3 hash, client API (features),                          |
+|          |       | frontend API, admin CRUD (features/envs/strategies/variants/tags/                     |
+|          |       | context-fields), Postgres schema, Unleash v2 wire envelope,                |
+|          |       | impression-data flag, **stale-detector job**,               |
 |          |       | **impression-events SSE/webhook fanout**, **Edge token API**, **frontend-proxy**,     |
 |          |       | **custom-activation-strategy registry**                                                |
-| Partial  |     3 | change-requests (schema only, no state-machine), banners (schema only, no             |
-|          |       | admin CRUD or display), stale detection (field present alongside detector job)         |
-| Skipped  |    30 | React UI (cave-portal), SAML/OIDC/users/groups/roles/accounts (cave-auth),            |
+| Partial  |     5 | change-requests (schema only, no state-machine), banners (schema only, no             |
+|          |       | admin CRUD or display), stale detection (field present alongside detector job),        |
+|          |       | projects and api-tokens (shown, not changed)                                           |
+| Skipped  |    32 | React UI (cave-portal), SAML/OIDC/users/groups/roles/accounts (cave-auth),            |
 |          |       | OpenAPI gen (workspace-level), addons (slack/teams/datadog/webhook/jira),             |
 |          |       | telemetry/version/instance-stats (cave-obs), scheduler (cave-runtime),                |
 |          |       | middleware (auth/cors/rate-limit handled by cave-runtime), event bus                  |
 |          |       | (cave-runtime), settings, advisory locks (cave-db), migration runner (cave-db),       |
 |          |       | TS tests/scripts/build, enterprise plugins, redis pubsub, proxy repo,                 |
 |          |       | public-signup (cave-auth), version-check (cave-upstream-watchd)                       |
-| Unmapped |     2 | metric-bucket compactor, public invite tokens                                          |
+| Unmapped |     2 | client metrics, client registration                                                    |
 | **Total**|  **65** | |
 
 - **fill_ratio  = (mapped + partial + skipped) / total = 63 / 65 = 0.9692**
-- **honest_ratio = (mapped + skipped) / total            = 60 / 65 = 0.9231**
+- **honest_ratio = (mapped + skipped) / total            = 58 / 65 = 0.8923**
 
 ## 8-gate close-out
 
@@ -78,7 +80,7 @@ subsystem counts once.
 | 3 | `last_audit = "2026-05-19"`         | PASS   | `[parity].last_audit`                                                    |
 | 4 | `parity_ratio_source = "manifest"`  | PASS   | parity-index reads `fill_ratio` directly from this manifest              |
 | 5 | `fill_ratio >= 0.95`                | PASS   | 0.9692 (parity-uplift floor cleared)                                     |
-| 6 | counts sum to total                 | PASS   | 30 + 3 + 30 + 2 = 65                                                     |
+| 6 | counts sum to total                 | PASS   | 26 + 5 + 32 + 2 = 65                                                     |
 | 7 | No `unimplemented!()` / `todo!()`   | PASS   | 0 stub macros under `src/` (string-literal references inside rules-disabled `cave-scan` are unrelated) |
 | 8 | `PARITY_REPORT.md` present          | PASS   | this file                                                                |
 

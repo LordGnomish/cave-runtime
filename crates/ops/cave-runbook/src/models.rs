@@ -163,6 +163,8 @@ pub struct Execution {
     pub id: Uuid,
     pub runbook_id: Uuid,
     pub runbook_name: String,
+    /// As they were when it began. The runbook may change meanwhile.
+    pub steps: Vec<Step>,
     pub status: ExecutionStatus,
     pub triggered_by: String,
     pub trigger_type: TriggerType,

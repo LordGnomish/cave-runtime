@@ -13,7 +13,7 @@ use tower::ServiceExt;
 async fn a_kubeconfig_has_no_credential_that_nobody_has_issued() {
     let state = Arc::new(ClusterState::default());
     // No route makes a cluster yet; the store can know one.
-    let request = r#"{"name": "one", "kubernetes_version": "1.30", "region": "eu-west-1"}"#;
+    let request = r#"{"name": "one", "kubernetes_version": "1.38", "region": "eu-west-1"}"#;
     let request = serde_json::from_str(request).unwrap();
     let id = state.store.create(request, "test").unwrap().id.to_string();
     let app = router(state);

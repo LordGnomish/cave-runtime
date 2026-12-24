@@ -15,9 +15,8 @@ use super::error::NexusError;
 use super::format::FormatRegistry;
 use super::models::{
     Asset, BlobRef, CleanupCriteria, CleanupPolicy, Component, ComponentCoord,
-    CreateCleanupPolicyRequest, CreateRepositoryRequest, CreateRoutingRuleRequest, ErrorBody,
-    Format, Repository, RepositoryType, RoutingDecision, RoutingRule, UpdateRepositoryRequest,
-    WritePolicy,
+    CreateCleanupPolicyRequest, CreateRepositoryRequest, ErrorBody, Format, Repository,
+    RepositoryType, RoutingDecision, RoutingRule, UpdateRepositoryRequest, WritePolicy,
 };
 use super::routing;
 use super::store::{NexusStore, sha256_hex};
@@ -29,6 +28,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
+use cave_core::not_there::not_there;
 use chrono::Utc;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -170,6 +170,14 @@ async fn create_repository(
     State(state): State<Arc<NexusState>>,
     Json(req): Json<CreateRepositoryRequest>,
 ) -> Response {
+    let missing = match req.repo_type {
+        RepositoryType::Hosted { .. } => None,
+        RepositoryType::Proxy { .. } => Some("Nothing is fetched from another repository yet."),
+        RepositoryType::Group { .. } => Some("Repositories are not looked through together yet."),
+    };
+    if let Some(sentence) = missing {
+        return not_there(sentence);
+    }
     let now = Utc::now();
     let repo = Repository {
         id: Uuid::new_v4(),
@@ -392,19 +400,8 @@ async fn list_routing_rules(State(state): State<Arc<NexusState>>) -> Json<Vec<Ro
     Json(state.store.list_routing_rules())
 }
 
-async fn create_routing_rule(
-    State(state): State<Arc<NexusState>>,
-    Json(req): Json<CreateRoutingRuleRequest>,
-) -> Response {
-    let rule = RoutingRule {
-        id: Uuid::new_v4(),
-        name: req.name,
-        mode: req.mode,
-        matchers: req.matchers,
-        created_at: Utc::now(),
-    };
-    let stored = state.store.create_routing_rule(rule);
-    (StatusCode::CREATED, Json(stored)).into_response()
+async fn create_routing_rule() -> Response {
+    not_there("Rules for paths are not there yet.")
 }
 
 async fn get_routing_rule(
@@ -463,6 +460,9 @@ async fn upload_raw(
         Ok(r) => r,
         Err(e) => return map_err(e),
     };
+    if !repo.online {
+        return offline(&name);
+    }
     let write_policy = match repo.repo_type {
         RepositoryType::Hosted { write_policy } => write_policy,
         _ => {
@@ -537,6 +537,11 @@ async fn download_raw(
     State(state): State<Arc<NexusState>>,
     Path((name, path)): Path<(String, String)>,
 ) -> Response {
+    match state.store.get_repository(&name) {
+        Ok(repo) if !repo.online => return offline(&name),
+        Ok(_) => {}
+        Err(e) => return map_err(e),
+    }
     let asset = match state.store.get_asset_by_path(&name, &path) {
         Ok(a) => a,
         Err(e) => return map_err(e),
@@ -564,6 +569,11 @@ async fn delete_raw(
     State(state): State<Arc<NexusState>>,
     Path((name, path)): Path<(String, String)>,
 ) -> Response {
+    match state.store.get_repository(&name) {
+        Ok(repo) if !repo.online => return offline(&name),
+        Ok(_) => {}
+        Err(e) => return map_err(e),
+    }
     let asset = match state.store.get_asset_by_path(&name, &path) {
         Ok(a) => a,
         Err(e) => return map_err(e),
@@ -572,6 +582,11 @@ async fn delete_raw(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => map_err(e),
     }
+}
+
+fn offline(name: &str) -> Response {
+    let body = ErrorBody::new("offline", format!("the repository {name} is offline"));
+    (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────

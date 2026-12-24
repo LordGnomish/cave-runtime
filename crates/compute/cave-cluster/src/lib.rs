@@ -12,7 +12,6 @@
 pub mod addons;
 pub mod cluster;
 pub mod error;
-pub mod health;
 pub mod kubeconfig;
 pub mod network;
 pub mod nodepool;

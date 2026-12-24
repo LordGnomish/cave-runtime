@@ -5,6 +5,7 @@ Run from the root of the repository:
     python3 -m unittest discover -s scripts/tests
 """
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -76,6 +77,32 @@ class Counts(unittest.TestCase):
             if len(manifest.get("unmapped", [])) > counted:
                 wrong.add(path.parent.name)
         self.assertEqual(wrong, self.KNOWN)
+
+
+def same_path(asked, listed):
+    """An `{id}` of either side fits everything."""
+    a, b = asked.split("/"), listed.split("/")
+    return len(a) == len(b) and all(x == y or "{" in x + y for x, y in zip(a, b))
+
+
+class Surfaces(unittest.TestCase):
+    ROUTES = REPO / "crates/ops/cave-runtime/tests/fixtures/routes.txt"
+
+    def test_a_path_that_carries_nothing_out_is_no_surface(self):
+        served = [line.split()[:2] for line in self.ROUTES.read_text().splitlines() if line.strip()]
+        wrong = []
+        for test in REPO.glob("crates/*/*/tests/not_there.rs"):
+            manifest = test.parents[1] / "parity.manifest.toml"
+            if not manifest.exists():
+                continue
+            refused = re.findall(r"^ *([A-Z]+) (/\S+)$", test.read_text(), re.M)
+            for surface in tomllib.loads(manifest.read_text()).get("surfaces", []):
+                path = surface["local_path"]
+                methods = {method for method, route in served if same_path(path, route)}
+                left = methods - {method for method, asked in refused if same_path(asked, path)}
+                if methods and not left:
+                    wrong.append(f"{test.parents[1].name}: {path}")
+        self.assertEqual(wrong, [])
 
 
 if __name__ == "__main__":

@@ -6,8 +6,8 @@
 //! Uses reqwest for HTTP upstream calls.
 //! WebSocket upgrade is performed via tokio-tungstenite.
 
-use crate::circuit_breaker::CircuitBreakerRegistry;
-use crate::health::HealthRegistry;
+use crate::circuit_breaker::{CbState, CircuitBreakerRegistry};
+use crate::health::{HealthRegistry, HealthStatus};
 use crate::lb::{Balancer, Endpoint};
 use crate::models::{LbAlgorithm, Protocol, Service, Target, Upstream};
 use crate::plugins::PluginChain;
@@ -65,6 +65,19 @@ impl ProxyEngine {
             .or_insert_with(|| Arc::new(Balancer::new(&upstream.algorithm)))
             .value()
             .clone()
+    }
+
+    /// How a target is, in the words of Kong. Only a target that the proxy
+    /// leaves out is unhealthy, and only one that somebody has looked at healthy.
+    pub fn health_of(&self, upstream_id: Uuid, target_id: Uuid) -> &'static str {
+        if self.circuit_breakers.get_state(target_id) == CbState::Open {
+            return "UNHEALTHY";
+        }
+        match self.health.status(upstream_id, target_id) {
+            HealthStatus::Healthy => "HEALTHY",
+            HealthStatus::Unhealthy => "UNHEALTHY",
+            HealthStatus::Unknown => "HEALTHCHECKS_OFF",
+        }
     }
 
     /// Pick a healthy endpoint from the upstream's targets.

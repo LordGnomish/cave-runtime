@@ -31,11 +31,21 @@ pub mod testing {
 
     /// Status and body of one request. `{}` is the body, as JSON.
     pub async fn ask(router: &Router, method: &str, path: &str) -> (StatusCode, serde_json::Value) {
+        send(router, method, path, serde_json::json!({})).await
+    }
+
+    /// The same with a body.
+    pub async fn send(
+        router: &Router,
+        method: &str,
+        path: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
         let request = Request::builder()
             .method(method)
             .uri(path)
             .header("content-type", "application/json")
-            .body(Body::from("{}"))
+            .body(Body::from(body.to_string()))
             .expect("a request");
         let answer = router.clone().oneshot(request).await.expect("an answer");
         let status = answer.status();

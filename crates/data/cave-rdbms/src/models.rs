@@ -25,8 +25,6 @@ pub struct HealthResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerInfo {
-    pub server_version: String,
-    pub uptime: u64,
     pub databases: usize,
     pub tables_count: usize,
 }

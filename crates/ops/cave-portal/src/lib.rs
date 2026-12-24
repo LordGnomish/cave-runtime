@@ -29,6 +29,8 @@ pub struct PortalState {
     pub services: RwLock<Vec<models::Service>>,
     /// Parity reports collected from each module, keyed by module name.
     pub parity_cache: RwLock<HashMap<String, ParityReport>>,
+    /// The modules of the server around the portal, by name.
+    pub served: RwLock<serde_json::Map<String, serde_json::Value>>,
 }
 
 impl Default for PortalState {
@@ -36,6 +38,7 @@ impl Default for PortalState {
         Self {
             services: RwLock::new(Vec::new()),
             parity_cache: RwLock::new(HashMap::new()),
+            served: Default::default(),
         }
     }
 }

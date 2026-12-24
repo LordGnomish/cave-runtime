@@ -91,6 +91,10 @@ All 8 gates: **PASS**.
 | Kafka Connect REST API (workers, connectors, tasks, topics, validation) | `connect_worker/rest.rs` | semantic |
 | Kafka Connect WorkerSinkTask + WorkerSourceTask polling loop | `connect_worker/{worker_sink_task,worker_source_task}.rs` | semantic |
 
+The table is about the code of the crate. The server uses less of it: nothing
+listens for clients of Kafka or Pulsar, and registering a schema, asking for
+compatibility, making a connector and ACLs answer 501.
+
 Behavioral parity (selected wire-faithful tests): see
 `tests/upstream_port*.rs` (15 + 16 + 16 + 31 = 78 cases ported
 verbatim from Kafka 4.2.0 test suite) + `tests/connect_smt_extended.rs`

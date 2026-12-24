@@ -280,7 +280,7 @@ mod tests {
     fn create_req(name: &str) -> CreateClusterRequest {
         CreateClusterRequest {
             name: name.to_string(),
-            kubernetes_version: "1.29".to_string(),
+            kubernetes_version: "1.37".to_string(),
             region: "eu-west-1".to_string(),
             network: None,
             tags: HashMap::new(),
@@ -322,10 +322,10 @@ mod tests {
         let s = store();
         s.create(create_req("upgrade-me"), "alice").unwrap();
         // Not before it runs.
-        assert!(s.upgrade("upgrade-me", "1.30").is_err());
+        assert!(s.upgrade("upgrade-me", "1.38").is_err());
         s.set_status("upgrade-me", ClusterStatus::Running).unwrap();
-        let upgraded = s.upgrade("upgrade-me", "1.30").unwrap();
-        assert_eq!(upgraded.spec.kubernetes_version, "1.30");
+        let upgraded = s.upgrade("upgrade-me", "1.38").unwrap();
+        assert_eq!(upgraded.spec.kubernetes_version, "1.38");
         assert_eq!(upgraded.status, ClusterStatus::Upgrading);
     }
 

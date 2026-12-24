@@ -39,12 +39,16 @@ mod cluster_tests;
 mod cluster_tls;
 mod etcd_files;
 mod front_door;
+mod metrics;
 mod portal;
 mod raft_apply;
 mod raft_command;
 mod raft_core;
 mod raft_driver;
 mod raft_transport;
+mod served;
+#[cfg(test)]
+mod served_tests;
 mod sign_in;
 mod stop;
 
@@ -152,7 +156,8 @@ async fn main() -> anyhow::Result<()> {
     // Before the modules, because they need room there too.
     let files = temporary_files(&std::env::temp_dir())?;
     let data_folder = cli.data_dir.as_deref();
-    let app = modules(data_folder, files.path(), settings).await?;
+    let metrics = metrics::Parts::new();
+    let app = modules(data_folder, files.path(), settings, &metrics).await?;
     serve(cli, app, signing_key, data_dir, dev_mode, files).await
 }
 
@@ -194,6 +199,7 @@ async fn modules(
     data_dir: Option<&std::path::Path>,
     temporary_files: &std::path::Path,
     front_door: front_door::Settings,
+    metrics: &metrics::Parts,
 ) -> anyhow::Result<Router> {
     // Phase 1 states
     let net_state = cave_net::new_state();
@@ -333,6 +339,8 @@ async fn modules(
         );
     }
 
+    *portal_state.served.write().await = served::states();
+
     let app = Router::new()
         // Portal UI
         .route("/", get(portal))
@@ -352,7 +360,7 @@ async fn modules(
         // can fetch the live blob without going through the compliance
         // dashboard's HTML view.
         .route("/api/parity", get(api_parity))
-        // cave-cache is a standalone RESP server — surface a small admin health here.
+        // cave-cache is a program of its own; this says that it does not run here.
         .route("/api/cache/health", get(api_cache_health))
         // controller-manager + cloud-controller-manager admin (in-tree library crates,
         // surfaced as inline endpoints — no separate axum router needed).
@@ -496,6 +504,7 @@ async fn modules(
         .merge(portal::router())
         // The people of the server
         .merge(sign_in::router(front_door.sign_in())?)
+        .merge(metrics.page.router())
         // Custom 404 for unmatched routes — styled HTML page for browser
         // navigation (e.g. a stale `/portal/<gone>` bookmark), JSON for
         // `/api/*` clients. Wrapped by `api_no_cache_layer` below so the
@@ -505,7 +514,7 @@ async fn modules(
     // A token for whoever asks. It is in no release.
     #[cfg(feature = "developer-mode")]
     let app = app.merge(cave_auth::auth_routes::for_developers());
-    let app = front_door::before(app, front_door)
+    let app = front_door::before(app, front_door, &metrics.http)
         // Middleware
         .layer(axum::middleware::from_fn(api_no_cache_layer))
         // The path without the rest of the address, which can have a name or
@@ -724,35 +733,7 @@ async fn livez() -> &'static str {
 }
 
 async fn api_modules() -> axum::Json<serde_json::Value> {
-    let phase1 = [
-        "secrets",
-        "lint",
-        "docs",
-        "status",
-        "changelog",
-        "certs",
-        "portal",
-    ];
-    let modules = cave_upstream::TRACKED_PROJECTS
-        .iter()
-        .map(|p| {
-            let live = phase1.contains(&p.cave_module.trim_start_matches("cave-"));
-            serde_json::json!({
-                "id": p.cave_module.trim_start_matches("cave-"),
-                "crate": p.cave_module,
-                "upstream": p.name,
-                "github": p.github_repo,
-                "status": if live { "healthy" } else { "pending" },
-                "track_features": p.track_features,
-                "check_frequency": p.check_frequency,
-            })
-        })
-        .collect::<Vec<_>>();
-
-    axum::Json(serde_json::json!({
-        "total": modules.len(),
-        "modules": modules,
-    }))
+    axum::Json(served::list())
 }
 
 async fn api_controller_manager_health() -> axum::Json<serde_json::Value> {
@@ -873,40 +854,29 @@ async fn api_parity() -> axum::response::Response {
         .into_response()
 }
 
+/// The cache is a program of its own that speaks RESP. Nothing here starts it.
 async fn api_cache_health() -> axum::Json<serde_json::Value> {
-    // cave-cache runs out-of-process as a RESP3 server.
-    // This admin endpoint reports its in-tree presence and default port.
-    let cfg = cave_cache::Config::default();
     axum::Json(serde_json::json!({
-        "status": "healthy",
+        "status": "not running",
         "module": "cave-cache",
         "protocol": "RESP3 / RESP2",
-        "bind": cfg.bind,
-        "default_port": cfg.port,
-        "default_databases": cfg.databases,
     }))
 }
 
 async fn api_health() -> axum::Json<serde_json::Value> {
+    let mut modules = served::states();
+    let controllers = serde_json::json!({
+        "controller-manager":      { "status": "healthy", "endpoint": "/api/portal/controller-manager/health" },
+        "cloud-controller-manager":{ "status": "healthy", "endpoint": "/api/portal/cloud-controller-manager/health" },
+        "cache":   { "status": "not running", "endpoint": "/api/cache/health" },
+    });
+    modules.extend(controllers.as_object().cloned().unwrap_or_default());
     axum::Json(serde_json::json!({
         "runtime": {
             "status": "healthy",
             "version": env!("CARGO_PKG_VERSION"),
         },
-        "modules": {
-            "secrets": { "status": "healthy", "endpoint": "/api/secrets/health" },
-            "lint":    { "status": "healthy", "endpoint": "/api/lint/health" },
-            "docs":    { "status": "healthy", "endpoint": "/api/docs/health" },
-            "status":  { "status": "healthy", "endpoint": "/api/status/health" },
-            "changelog":{ "status": "healthy", "endpoint": "/api/changelog/health" },
-            "certs":   { "status": "healthy", "endpoint": "/api/certs/health" },
-            "portal":  { "status": "healthy", "endpoint": "/api/portal/health" },
-            "controller-manager":      { "status": "healthy", "endpoint": "/api/portal/controller-manager/health" },
-            "cloud-controller-manager":{ "status": "healthy", "endpoint": "/api/portal/cloud-controller-manager/health" },
-            "pg":      { "status": "healthy", "endpoint": "/api/pg/health" },
-            "docdb":   { "status": "healthy", "endpoint": "/api/docdb/health" },
-            "cache":   { "status": "healthy", "endpoint": "/api/cache/health" },
-        },
+        "modules": modules,
         "upstream_tracked": cave_upstream::TRACKED_PROJECTS.len(),
     }))
 }
