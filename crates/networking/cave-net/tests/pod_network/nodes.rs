@@ -726,11 +726,9 @@ async fn without_a_tunnel_the_near_nodes_are_reached(node: &Node) {
     one.open("when needed", &["p1"]);
     let all: Vec<NodeInfo> = site.nodes.iter().map(Agent::info).collect();
     let problems = site.nodes[0].know(&all);
-    assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(
-        problems[0].contains("node3") && problems[0].contains("cave0x"),
-        "{problems:?}"
-    );
+    let is_far = |p: &String| p.contains("node3") && p.contains("cave0x");
+    assert_eq!(problems.len(), ranges(3).len(), "{problems:?}");
+    assert!(problems.iter().all(is_far), "{problems:?}");
     let _server = node::serve(&site.pods[1].ns, Family::V4, 80);
     ask(&site.pods[0].ns, site.ip(1, Family::V4), 80).unwrap();
 }

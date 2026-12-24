@@ -433,9 +433,11 @@ async fn a_pod_sends_only_from_its_own_addresses(node: &Node, family: Family) {
         add.push("nodad");
     }
     run("ip", &add);
+    // On another port: the end of the connection above may still be on its way.
+    let _other = node::serve(&b, family, 81);
     let at_b = Sniffer::new(&b);
-    assert!(node::ask_from(&a, Some(extra.parse().unwrap()), b_ip, 80).is_err());
-    assert_eq!(at_b.frames_with_port(80), 0, "nothing of it arrives");
+    assert!(node::ask_from(&a, Some(extra.parse().unwrap()), b_ip, 81).is_err());
+    assert_eq!(at_b.frames_with_port(81), 0, "nothing of it arrives");
     let own = Some(of(family, &a_ips));
     node::ask_from(&a, own, b_ip, 80).unwrap();
 
