@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `cave-tdd-check --tested <crates>` puts into the report whose tests have run;
+  an empty list says that there was nothing to test.
 - The TDD gate refuses an `#[ignore]` that is new. One that `main` has for the
   same test in the same file stays as it is.
 - The TDD gate looks for the stubs that rule 4 of README.md names, `todo!()` and
