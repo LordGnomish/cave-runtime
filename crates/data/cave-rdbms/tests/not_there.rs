@@ -6,10 +6,13 @@ use cave_core::not_there::testing::all_say_not_there;
 use std::sync::Arc;
 
 #[tokio::test]
-async fn a_plan_is_not_made_up() {
+async fn no_result_and_no_plan_is_made_up() {
     all_say_not_there(
         cave_rdbms::router(Arc::new(cave_rdbms::routes::RdbmsState::default())),
-        "POST /api/rdbms/explain",
+        "
+        POST /api/rdbms/exec
+        POST /api/rdbms/explain
+        ",
     )
     .await;
 }

@@ -156,20 +156,8 @@ async fn table_rows(
         .into_response()
 }
 
-async fn exec(
-    State(state): State<Arc<RdbmsState>>,
-    Json(_req): Json<ExecRequest>,
-) -> impl IntoResponse {
-    let start = std::time::Instant::now();
-    let _database = state.engine.get_database().await;
-
-    // Stub response
-    Json(ExecResponse {
-        columns: vec!["result".to_string()],
-        rows: vec![],
-        row_count: 0,
-        elapsed_ms: start.elapsed().as_millis() as u64,
-    })
+async fn exec() -> axum::response::Response {
+    not_there("Statements that come over HTTP are not carried out yet.")
 }
 
 async fn server_port() -> impl IntoResponse {

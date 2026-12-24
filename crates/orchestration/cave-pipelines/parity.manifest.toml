@@ -19,13 +19,13 @@ url     = "https://github.com/tektoncd/pipeline"
 # 2026-05-30 Wave-3 honest uplift — honest_ratio 0.6316 → 0.6842
 #   Source count methodology:
 #     total          = upstream surface areas = 19
-#     mapped         = 12  (all implemented src/ modules)
-#     partial        = 1   (Tekton Dashboard / portal_ui)
+#     mapped         = 11  (all implemented src/ modules but the routes)
+#     partial        = 2   (Tekton Dashboard / portal_ui, and the routes)
 #     skipped        = 6   (ADR-RUNTIME-PARITY-100-PCT-001 §5 scope-cuts)
 #     unmapped_count = 0
 #
-#   fill_ratio  = (12 + 1 + 6) / 19 = 1.0
-#   honest_ratio = (12 + 1) / 19  = 0.6842
+#   fill_ratio  = (11 + 2 + 6) / 19 = 1.0
+#   honest_ratio = (11 + 2) / 19  = 0.6842
 #
 #   Wave-3 (2026-05-30) honest conversion (strict TDD, RED→GREEN):
 #     * pkg/pod/ skip → mapped: ported the PURE step-sequencing core of
@@ -54,8 +54,8 @@ fill_ratio          = 1.0
 honest_ratio        = 0.6842
 adr_justified_ratio = 1.0
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
-mapped_count        = 12
-partial_count       = 1
+mapped_count        = 11
+partial_count       = 2
 skipped_count       = 6
 unmapped_count      = 0
 total               = 19

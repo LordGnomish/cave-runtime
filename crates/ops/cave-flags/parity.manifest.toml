@@ -30,14 +30,14 @@ source_root = "src"
 # partial subsystems have data-model coverage but no runtime flow yet, skipped
 # subsystems are handed off to a sibling crate by architectural decision, and
 # unmapped subsystems are honest gaps deferred to a later sprint.
-mapped_count          = 30
-partial_count         = 3
+mapped_count          = 27
+partial_count         = 4
 skipped_count         = 32
-unmapped_count        = 0
+unmapped_count        = 2
 total                 = 65
-fill_ratio            = 1.0      # (mapped + partial + skipped) / total = 65/65 — 2 P2/P3 deferrals formalised as out-of-launch-scope per ADR-RUNTIME-PARITY-100-PCT-001 §5
-honest_ratio          = 0.9538   # (mapped + skipped) / total           = 62/65
-adr_justified_ratio   = 1.0      # 32 skipped scope_cut to siblings (cave-portal/cave-auth/cave-noti/cave-metrics) = out-of-scope-subsystem; 3 partial = out-of-launch-scope.
+fill_ratio            = 0.9692   # (mapped + partial + skipped) / total = 63/65 — 2 P2/P3 deferrals formalised as out-of-launch-scope per ADR-RUNTIME-PARITY-100-PCT-001 §5
+honest_ratio          = 0.9077   # (mapped + skipped) / total           = 59/65
+adr_justified_ratio   = 0.9692   # 32 skipped scope_cut to siblings (cave-portal/cave-auth/cave-noti/cave-metrics) = out-of-scope-subsystem; 3 partial = out-of-launch-scope.
 adr_justification     = "ADR-RUNTIME-PARITY-100-PCT-001"
 parity_ratio_source   = "manifest"
 last_audit            = "2026-05-28"

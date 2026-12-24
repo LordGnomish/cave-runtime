@@ -14,24 +14,24 @@ source_sha = "838d4e792be666ec11bd0c80331e0c5511b5010e"
 
 [parity]
 parity_ratio_source = "manifest"
-fill_ratio          = 1.0
-honest_ratio        = 0.7097
-adr_justified_ratio = 1.0      # 9 scope_cuts (8 originals + pod-event-stream → parallel-track cave-controller-manager Informer/EventBroadcaster) + 9 skipped (8 originals + 1 formalized 2026-05-28) all ADR-justified
+fill_ratio          = 0.9677
+honest_ratio        = 0.6774
+adr_justified_ratio = 0.9677   # 9 scope_cuts (8 originals + pod-event-stream → parallel-track cave-controller-manager Informer/EventBroadcaster) + 9 skipped (8 originals + 1 formalized 2026-05-28) all ADR-justified
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 last_audit          = "2026-05-28"
 infra_only          = false
-mapped_count        = 22
+mapped_count        = 21
 partial_count       = 0
 skipped_count       = 9
-unmapped_count      = 0
+unmapped_count      = 1
 total               = 31
 
 # 2026-05-24 close-out — claude/cave-rollouts-close-2026-05-24:
 #   * 10 src/ modules (~2 800 LOC), 42 lib + 9 self-audit PASS.
-#   * fill_ratio  = (mapped + partial + skipped) / total = (22 + 0 + 8) / 31 = 0.9677.
-#   * honest_ratio = (mapped + partial) / total          = 22 / 31           = 0.7097.
+#   * fill_ratio  = (mapped + partial + skipped) / total = (21 + 0 + 9) / 31 = 0.9677.
+#   * honest_ratio = (mapped + partial) / total          = 21 / 31           = 0.6774.
 #   * source_sha pinned to v1.9.0 commit 838d4e792be666ec11bd0c80331e0c5511b5010e.
-#   * 1 unmapped (pod-event-stream — live kubernetes watch) honestly Phase 2.
+#   * 1 unmapped: the routes, which keep and move nothing yet.
 
 [module]
 name        = "cave-rollouts"
