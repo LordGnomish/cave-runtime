@@ -19,7 +19,9 @@ the runtime hits `v1.0`.
   for at most twice the largest body. An answer names at most 100 mistakes, and
   the warnings about unknown fields have at most 4 KiB. The changes that are
   kept for watches have at most 64 MiB together.
-- What belongs to a deleted object goes with it, however long the chain is.
+- What belongs to a deleted object goes with it, however long the chain is. It
+  stays if it has another owner, also when the object is deleted in the
+  foreground.
 - An update or an apply that makes an object takes the right to create it, on
   the ports of a cluster (`Access::no_create`).
 - `ObjectCheck::examine` gets the type of the body and reads it with the same

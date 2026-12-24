@@ -148,6 +148,59 @@ async fn a_long_chain_of_owners_goes_with_its_first_one() {
     }
 }
 
+/// The time grows with their number and not with its square.
+#[tokio::test]
+async fn many_go_with_one_owner() {
+    const MANY: usize = 8000;
+    let server = Server::new();
+    let kind = by_kind("ConfigMap").unwrap();
+    for policy in ["Background", "Foreground"] {
+        let uid = server.create(MAPS, map("owner")).await["metadata"]["uid"].take();
+        for i in 0..MANY {
+            let below = json!({
+                "apiVersion": "v1", "kind": "ConfigMap",
+                "metadata": {
+                    "name": format!("m{i}"), "namespace": "default",
+                    "uid": format!("00000000-0000-0000-0000-{i:012}"),
+                    "ownerReferences": [{
+                        "apiVersion": "v1", "kind": "ConfigMap", "name": "owner", "uid": uid,
+                    }],
+                },
+            });
+            let created = server
+                .store
+                .create_object(kind, below, false, |_, _| Ok(()));
+            created.unwrap();
+        }
+        let one = format!("{MAPS}/owner?propagationPolicy={policy}");
+        let (code, answer) = server.send("DELETE", &one, JSON, &json!({})).await;
+        assert_eq!(code, 200, "{answer}");
+        assert_eq!(server.store.count("ConfigMap"), 0, "{policy}");
+    }
+}
+
+/// An owner that waits for something else is looked at once, however often it is
+/// named.
+#[tokio::test]
+async fn an_owner_is_looked_at_once() {
+    let server = Server::new();
+    let mut owner = map("owner");
+    owner["metadata"]["finalizers"] = json!(["example.com/hold"]);
+    let data = (0..20_000).map(|i| (format!("k{i}"), "x".into()));
+    owner["data"] = data.collect::<serde_json::Map<_, _>>().into();
+    let uid = server.create(MAPS, owner).await["metadata"]["uid"].take();
+    let named = json!({ "apiVersion": "v1", "kind": "ConfigMap", "name": "owner", "uid": uid });
+    let mut below = map("below");
+    below["metadata"]["ownerReferences"] = vec![named; 8000].into();
+    server.create(MAPS, below).await;
+    for name in ["owner", "below"] {
+        let one = format!("{MAPS}/{name}");
+        let (code, answer) = server.send("DELETE", &one, JSON, &json!({})).await;
+        assert_eq!(code, 200, "{answer}");
+    }
+    assert_eq!(server.store.count("ConfigMap"), 1, "the owner is held");
+}
+
 #[tokio::test]
 async fn an_answer_does_not_name_every_mistake() {
     let server = Server::new();

@@ -939,6 +939,10 @@ fn a_node_makes_its_own_objects_with_an_update_too() {
         ("/api/v1/nodes/n1".into(), true),
         ("/api/v1/nodes/n2".into(), false),
         ("/api/v1/nodes/n1/status".into(), false),
+        ("/apis/storage.k8s.io/v1/csinodes/n1".into(), true),
+        ("/apis/storage.k8s.io/v1/csinodes/n2".into(), false),
+        ("/api/v1/namespaces/default/events/started".into(), true),
+        ("/api/v1/namespaces/default/pods/n1".into(), false),
         ("/api/v1/namespaces/default/services/n1".into(), false),
     ] {
         for method in [Method::PUT, Method::PATCH] {

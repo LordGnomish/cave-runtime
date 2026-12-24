@@ -455,6 +455,50 @@ async fn an_orphan_stays_and_belongs_to_nobody() {
     );
 }
 
+/// Of a kind that the server does not have, too: nobody can say that it is gone
+/// (`attemptToDeleteItem` in pkg/controller/garbagecollector/garbagecollector.go
+/// of kubernetes/kubernetes v1.34.0).
+#[tokio::test]
+async fn what_has_another_owner_stays() {
+    for policy in ["Background", "Foreground"] {
+        let server = Server::start().await;
+        let owner = server.create(MAPS, map("owner", Value::Null)).await;
+        let other = server.create(MAPS, map("other", Value::Null)).await;
+        let below = server.create(MAPS, owned("below", &owner, json!({}))).await;
+        let reference =
+            |to: &Value| owned("", to, json!({}))["metadata"]["ownerReferences"][0].clone();
+        let mut widget = reference(&other);
+        widget["apiVersion"] = json!("example.com/v1");
+        widget["kind"] = json!("Widget");
+        let stay = [
+            ("shared", [reference(&owner), reference(&other)]),
+            ("foreign", [reference(&owner), widget]),
+            ("lower", [reference(&below), reference(&other)]),
+        ];
+        for (name, owners) in &stay {
+            let mut object = map(name, Value::Null);
+            object["metadata"]["ownerReferences"] = json!(owners);
+            server.create(MAPS, object).await;
+        }
+        let path = format!("{MAPS}/owner?propagationPolicy={policy}");
+        server.send("DELETE", &path, Value::Null).await;
+        for gone in ["owner", "below"] {
+            assert!(
+                !server.exists(&format!("{MAPS}/{gone}")).await,
+                "{policy}: {gone}"
+            );
+        }
+        for (name, [_, second]) in stay {
+            let (code, object) = server
+                .send("GET", &format!("{MAPS}/{name}"), Value::Null)
+                .await;
+            assert_eq!(code, 200, "{policy}: {name}");
+            assert_eq!(object["metadata"]["ownerReferences"], json!([second]));
+            assert!(object["metadata"].get("deletionTimestamp").is_none());
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_owner_in_the_foreground_waits_for_what_belongs_to_it() {
     let server = Server::start().await;
@@ -475,6 +519,9 @@ async fn an_owner_in_the_foreground_waits_for_what_belongs_to_it() {
         .send("GET", &format!("{MAPS}/slow"), Value::Null)
         .await;
     assert!(slow["metadata"]["deletionTimestamp"].is_string(), "{slow}");
+    // What a controller still creates for it goes, too.
+    server.create(MAPS, owned("late", &owner, json!({}))).await;
+    server.gone(&format!("{MAPS}/late")).await;
     assert!(server.exists(&format!("{MAPS}/owner")).await);
 
     let done = json!({ "metadata": { "finalizers": null } });

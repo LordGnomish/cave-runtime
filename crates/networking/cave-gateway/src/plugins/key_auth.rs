@@ -176,8 +176,10 @@ impl KeyAuthPlugin {
         self.store
             .key_auth_credential(&key)
             .filter(|known| {
+                // 0 is no end, as in Kong.
                 !known
                     .ttl
+                    .filter(|ttl| *ttl > 0)
                     .is_some_and(|ttl| consumer::has_ended(known.created_at, ttl))
             })
             .and_then(|known| {

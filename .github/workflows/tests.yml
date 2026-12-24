@@ -1,8 +1,7 @@
 name: Tests
 
 # Every test of the workspace, with the current stable Rust. The job "Test" in
-# ci.yml is pinned to 1.85, the oldest Rust that our own code may need; crates in
-# Cargo.lock need a newer one.
+# ci.yml has 1.95, the oldest Rust that is supported.
 #
 #   workspace   all tests and the examples of the documentation, as the user of
 #               the machine.
@@ -141,5 +140,8 @@ jobs:
           set -o pipefail
           code=0
           scripts/test_report.py --none-left-out user.log root.log | tee -a "$GITHUB_STEP_SUMMARY" || code=1
-          scripts/test_report.py others.log | tee -a "$GITHUB_STEP_SUMMARY" || code=1
+          scripts/test_report.py \
+            --may-be-left-out a_kernel_without_ipv6_is_named \
+            --may-be-left-out without_the_rights_the_error_says_so \
+            others.log | tee -a "$GITHUB_STEP_SUMMARY" || code=1
           exit "$code"

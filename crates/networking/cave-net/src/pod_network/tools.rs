@@ -13,7 +13,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 #[derive(Debug)]
@@ -26,7 +26,19 @@ pub(crate) struct Tools {
     timeout: Duration,
     scripts: PathBuf,
     next_script: AtomicU64,
+    conntrack_trouble: Mutex<Option<Trouble>>,
 }
+
+/// Why `conntrack` did not do its work the last time.
+#[derive(Debug)]
+struct Trouble {
+    message: String,
+    /// It gave no answer, so it is left alone until then.
+    not_before: Option<Instant>,
+}
+
+/// For how long a `conntrack` that gave no answer is not tried again.
+const LEFT_ALONE: Duration = Duration::from_secs(60);
 
 impl Tools {
     pub(crate) fn find(data_dir: &Path, timeout: Duration) -> Result<Self> {
@@ -41,6 +53,7 @@ impl Tools {
             timeout,
             scripts,
             next_script: AtomicU64::new(0),
+            conntrack_trouble: Mutex::default(),
         };
         tools.wait_for_programs_of_an_earlier_run()?;
         Ok(tools)
@@ -138,33 +151,70 @@ impl Tools {
         })
     }
 
-    pub(crate) fn has_conntrack(&self) -> bool {
-        self.conntrack.is_some()
+    /// Why flows are not forgotten, if they are not.
+    pub(crate) fn conntrack_problem(&self) -> Option<String> {
+        if self.conntrack.is_none() {
+            return Some("the program conntrack is not installed".into());
+        }
+        let trouble = self.conntrack_trouble();
+        trouble.as_ref().map(|t| t.message.clone())
     }
 
-    /// Makes the kernel forget the datagram flows that match. Without the
-    /// program nothing happens; `has_conntrack` tells.
-    pub(crate) fn forget_flows(&self, filter: &[&str]) -> Result<()> {
+    fn conntrack_trouble(&self) -> std::sync::MutexGuard<'_, Option<Trouble>> {
+        let trouble = self.conntrack_trouble.lock();
+        trouble.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Makes the kernel forget the flows that match. What keeps it from that
+    /// is no reason for a pod to stay; `conntrack_problem` tells it.
+    pub(crate) fn forget_flows(&self, filter: &[&str]) {
         let Some(program) = &self.conntrack else {
-            return Ok(());
+            return;
         };
-        let args: Vec<&str> = ["-D", "-p", "udp"].iter().chain(filter).copied().collect();
-        match self.run(program, &args) {
-            // This is how it says that there was no such flow.
-            Err(NetworkError::Program { message, .. })
-                if message.contains("0 flow entries have been deleted") =>
-            {
-                Ok(())
-            }
-            other => other.map(drop),
+        let waits = |t: &Trouble| t.not_before.is_some_and(|until| Instant::now() < until);
+        if self.conntrack_trouble().as_ref().is_some_and(waits) {
+            return;
         }
+        let args: Vec<&str> = ["-D"].iter().chain(filter).copied().collect();
+        let start = Instant::now();
+        let error = loop {
+            // It prints every flow it deletes, which can be a lot.
+            let mut command = Command::new(program);
+            command.args(&args).env("LC_ALL", "C").stdin(Stdio::null());
+            command.stdout(Stdio::null());
+            match output_within(&mut command, self.timeout) {
+                Ok(output) if output.status.success() => break None,
+                Ok(output) => {
+                    let said = String::from_utf8_lossy(&output.stderr);
+                    // Versions before 1.4.8 stop at a flow that has ended
+                    // since they made their list.
+                    if said.contains("such conntrack doesn't exist")
+                        && start.elapsed() < self.timeout
+                    {
+                        continue;
+                    }
+                    // This is how it says that there was no such flow.
+                    if said.contains("0 flow entries have been deleted") {
+                        break None;
+                    }
+                    break Some(failure(program, &args, &output, ""));
+                }
+                Err(error) => break Some(error.about(&describe(program, &args))),
+            }
+        };
+        let hangs = matches!(error, Some(NetworkError::ProgramTimeout { .. }));
+        let trouble = error.map(|error| Trouble {
+            message: error.to_string(),
+            not_before: hangs.then(|| Instant::now() + LEFT_ALONE),
+        });
+        *self.conntrack_trouble() = trouble;
     }
 
     fn run(&self, program: &Path, args: &[&str]) -> Result<String> {
         let mut command = Command::new(program);
         command.args(args).env("LC_ALL", "C").stdin(Stdio::null());
-        let output =
-            output_within(command, self.timeout).map_err(|e| e.about(&describe(program, args)))?;
+        let output = output_within(command.stdout(Stdio::piped()), self.timeout)
+            .map_err(|e| e.about(&describe(program, args)))?;
         if output.status.success() {
             return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
         }
@@ -208,7 +258,8 @@ impl Tools {
             .map_err(NetworkError::io(format!("write {}", path.display())))
             .and_then(|file| {
                 command.stdin(file);
-                output_within(command, self.timeout).map_err(|e| e.about(what))
+                output_within(command.stdout(Stdio::piped()), self.timeout)
+                    .map_err(|e| e.about(what))
             });
         let _ = std::fs::remove_file(&path);
         result
@@ -296,9 +347,11 @@ fn end_readers_of(path: &Path) {
 
 /// Runs a program to its end, or stops it, and all it has started, when that
 /// takes too long.
-fn output_within(mut command: Command, timeout: Duration) -> std::result::Result<Output, RunError> {
+fn output_within(
+    command: &mut Command,
+    timeout: Duration,
+) -> std::result::Result<Output, RunError> {
     let child = command
-        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()

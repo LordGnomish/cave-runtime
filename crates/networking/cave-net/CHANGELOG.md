@@ -20,6 +20,9 @@ the runtime hits `v1.0`.
 - Network policies (networking.k8s.io/v1) are kept for the pods of a node, from
   a state of the cluster that somebody tells; `POST /api/net/check` answers from
   the rules that are loaded. All packets of pods go through the node.
+- The UDP port of the tunnel is for the nodes, an `ipBlock` is written as the
+  ranges that its exceptions leave, and the flows of a pod that goes are
+  forgotten on every node. A `conntrack` that fails keeps no pod from going.
 - The routes say what is so: `GET /api/net/pods` lists the pods of that network
   (503 while it is not running), and nobody gets an address over HTTP any
   more. The model of policies looks at peers, ports, egress and every policy, and its addresses

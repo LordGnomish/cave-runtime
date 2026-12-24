@@ -1,6 +1,6 @@
 # cave-rdbms
 
-PostgreSQL-wire-protocol compatible SQL database — pure Rust, Apache-2.0
+PostgreSQL-wire-protocol compatible SQL database — pure Rust, AGPL-3.0-or-later
 
 ## Status
 
@@ -19,7 +19,7 @@ the authoritative descriptions of what is in scope.
 
 ## License
 
-Apache-2.0 (matches workspace policy).
+AGPL-3.0-or-later (matches workspace policy).
 
 ## See also
 

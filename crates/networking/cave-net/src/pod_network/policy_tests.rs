@@ -337,3 +337,53 @@ fn a_pod_reaches_itself() {
     assert!(compiled.lets_through(&packet(0, 0)));
     assert!(!compiled.lets_through(&packet(1, 0)));
 }
+
+/// A block with exceptions is written as the ranges that are left of it.
+#[test]
+fn what_is_left_of_a_block_is_written_as_ranges() {
+    let written = |cidr: &str, except: &[&str], ip: &str| {
+        let mut both = String::new();
+        for (direction, peers) in [("ingress", "from"), ("egress", "to")] {
+            let state = one_policy(
+                json!({"podSelector": {}, "policyTypes": ["Ingress", "Egress"], direction: [{peers: [
+                {"ipBlock": {"cidr": cidr, "except": except}}]}]}),
+            );
+            let mut text = String::new();
+            let local: Vec<IpAddr> = vec![ip.parse().unwrap()];
+            Compiled::new(&state, &everywhere(&state)).write(&mut text, "cave0", &local);
+            both.push_str(&text);
+        }
+        assert!(!both.contains("!= {"), "{both}");
+        both
+    };
+    let twice = |text: &str, ranges: &str| {
+        let line = format!("elements = {{ {ranges} }}");
+        assert_eq!(text.matches(&line).count(), 2, "{ranges} in {text}");
+    };
+    let v4 = |except: &[&str]| written("10.0.0.0/8", except, "10.0.0.10");
+    twice(
+        &v4(&["10.2.0.0/16", "10.0.0.0/16", "10.2.3.0/24", "10.9.9.9/32"]),
+        "10.1.0.0-10.1.255.255, 10.3.0.0-10.9.9.8, 10.9.9.10-10.255.255.255",
+    );
+    twice(&v4(&["10.128.0.0/9"]), "10.0.0.0-10.127.255.255");
+    twice(
+        &written(
+            "0.0.0.0/0",
+            &["10.0.0.1/32", "255.255.255.255/32"],
+            "10.0.0.10",
+        ),
+        "0.0.0.0-10.0.0.0, 10.0.0.2-255.255.255.254",
+    );
+    twice(
+        &written("::/0", &["fd00::/8"], "fd77::2"),
+        "::-fcff:ffff:ffff:ffff:ffff:ffff:ffff:ffff, fe00::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+    );
+    // One address that is left alone, and nothing at all.
+    twice(
+        &written("10.0.0.0/31", &["10.0.0.0/32"], "10.0.0.10"),
+        "10.0.0.1",
+    );
+    for nothing in [v4(&["10.0.0.0/8"]), v4(&["10.0.0.0/9", "10.128.0.0/9"])] {
+        assert!(!nothing.contains("pods_"), "{nothing}");
+    }
+}

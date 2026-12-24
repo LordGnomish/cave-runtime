@@ -634,7 +634,7 @@ impl ResourceStore {
         if foreground {
             let below = state.dependents(&object);
             let work = below.into_iter().rev();
-            let work = work.map(|key| Work::Delete(key, how.propagation)).collect();
+            let work = work.map(|key| Work::Look(key, how.propagation)).collect();
             self.follow(&mut state, work, now);
         }
         // The deletions may have been the last thing it waited for.
@@ -751,7 +751,7 @@ impl ResourceStore {
         last
     }
 
-    /// Whether an object names an owner that is not there.
+    /// Whether an object names an owner that is not there or does not stay.
     pub fn misses_an_owner(&self, object: &Value) -> bool {
         let count = items(object, &["metadata", "ownerReferences"]).len();
         count > 0
@@ -772,22 +772,32 @@ impl ResourceStore {
         let mut state = self.write();
         let there = state.object(&key);
         if there.is_some_and(|there| text(&there, &["metadata", "uid"]) == place("uid")) {
-            let mut work = Vec::new();
-            self.see_to_owners(&mut state, key, &mut work);
-            self.follow(&mut state, work, now);
+            self.follow(
+                &mut state,
+                vec![Work::Look(key, Propagation::Background)],
+                now,
+            );
         }
     }
 
-    /// Takes the owners that are gone from an object, or notes in `work` that
-    /// it goes if there is no other one.
-    fn see_to_owners(&self, state: &mut State, key: ResourceKey, work: &mut Vec<Work>) {
+    /// Takes the owners that do not stay from an object, or notes in `work`
+    /// that it goes if there is no other one.
+    fn see_to_owners(
+        &self,
+        state: &mut State,
+        key: ResourceKey,
+        propagation: Propagation,
+        work: &mut Vec<Work>,
+    ) {
         let Some(object) = state.object(&key) else {
             return;
         };
         match state.owners_left(&object) {
-            None => work.push(Work::Delete(key, Propagation::Background)),
+            None => work.push(Work::Delete(key, propagation)),
             Some(left) if left.len() < items(&object, &["metadata", "ownerReferences"]).len() => {
                 self.set_owners(state, &object, left);
+                // One of them may have waited for nothing else.
+                work.push(Work::Finish(object));
             }
             Some(_) => {}
         }
@@ -801,9 +811,11 @@ impl ResourceStore {
                 Work::Collect(deleted) => {
                     let dependents = state.dependents(&deleted);
                     work.push(Work::Finish(deleted));
-                    for key in dependents.into_iter().rev() {
-                        self.see_to_owners(state, key, &mut work);
-                    }
+                    let look = |key| Work::Look(key, Propagation::Background);
+                    work.extend(dependents.into_iter().rev().map(look));
+                }
+                Work::Look(key, propagation) => {
+                    self.see_to_owners(state, key, propagation, &mut work);
                 }
                 Work::Delete(key, propagation) => {
                     self.delete_marked(state, &key, propagation, now, &mut work);
@@ -813,10 +825,13 @@ impl ResourceStore {
                         let Some(waits) = state.object(&key).filter(|it| is_marked(it)) else {
                             continue;
                         };
-                        let mut last = Value::clone(&waits);
-                        if state.dependents(&waits).is_empty() {
-                            remove_finalizer(&mut last, FOREGROUND);
+                        // Most of them wait for more, and are not copied.
+                        let more = |one: &Value| one != FOREGROUND || state.has_dependents(&waits);
+                        if items(&waits, &["metadata", "finalizers"]).iter().any(more) {
+                            continue;
                         }
+                        let mut last = Value::clone(&waits);
+                        remove_finalizer(&mut last, FOREGROUND);
                         if !is_finished(&last, state) {
                             continue;
                         }
@@ -868,7 +883,7 @@ impl ResourceStore {
         } else if changed {
             self.commit(state, WatchEventType::Modified, resource);
             let below = below.into_iter().rev();
-            work.extend(below.map(|key| Work::Delete(key, propagation)));
+            work.extend(below.map(|key| Work::Look(key, propagation)));
         }
     }
 
@@ -1055,16 +1070,19 @@ impl State {
         }
     }
 
-    /// The references of an object to owners that are not gone, `None` if all
-    /// of them are.
+    /// The references of an object to owners that stay, `None` if none of them
+    /// does. One that is deleted in the foreground does not: it only waits until
+    /// nothing names it (`classifyReferences` in `pkg/controller/garbagecollector/
+    /// garbagecollector.go`).
     fn owners_left(&self, object: &Value) -> Option<Vec<Value>> {
         let namespace = text(object, &["metadata", "namespace"]);
         let owners = items(object, &["metadata", "ownerReferences"]);
-        let left: Vec<Value> = owners
-            .iter()
-            .filter(|one| !matches!(self.owner(one, namespace), Owner::Gone))
-            .cloned()
-            .collect();
+        let stays = |one: &&Value| match self.owner(one, namespace) {
+            Owner::There(key) => !self.object(&key).is_some_and(|it| is_in_foreground(&it)),
+            Owner::Gone => false,
+            Owner::Unknown => true,
+        };
+        let left: Vec<Value> = owners.iter().filter(stays).cloned().collect();
         (!left.is_empty() || owners.is_empty()).then_some(left)
     }
 
@@ -1127,16 +1145,25 @@ impl State {
         self.index.namespaces.contains_key(namespace)
     }
 
+    fn dependents(&self, owner: &Value) -> Vec<ResourceKey> {
+        self.naming(owner).cloned().collect()
+    }
+
+    /// Whether there are any. It does not look at all of them.
+    fn has_dependents(&self, owner: &Value) -> bool {
+        self.naming(owner).next().is_some()
+    }
+
     /// The objects that name `owner` as an owner. The uid alone does not make
     /// it one: the namespace, the kind and the name have to be right, too.
-    fn dependents(&self, owner: &Value) -> Vec<ResourceKey> {
+    fn naming<'a>(&'a self, owner: &'a Value) -> impl Iterator<Item = &'a ResourceKey> {
         let of_owner = |field: &str| text(owner, &["metadata", field]);
         let (uid, name) = (of_owner("uid"), of_owner("name"));
         let namespace = of_owner("namespace");
         let kind = text(owner, &["kind"]);
         let group = group_of(text(owner, &["apiVersion"]));
-        let names_it = |key: &ResourceKey| {
-            let Some(stored) = self.resources.get(key) else {
+        let names_it = move |key: &&ResourceKey| {
+            let Some(stored) = self.resources.get(*key) else {
                 return false;
             };
             (namespace.is_empty() || namespace == key.1)
@@ -1150,11 +1177,12 @@ impl State {
                     })
         };
         let owned = self.index.owned.get(uid).into_iter().flatten();
-        owned.filter(|key| names_it(key)).cloned().collect()
+        owned.filter(names_it)
     }
 
-    /// The owners of an object and its namespace.
-    fn waiting_for(&self, object: &Value) -> Vec<ResourceKey> {
+    /// The owners of an object and its namespace, each of them once: an object
+    /// can name the same owner many times.
+    fn waiting_for(&self, object: &Value) -> BTreeSet<ResourceKey> {
         let namespace = text(object, &["metadata", "namespace"]);
         items(object, &["metadata", "ownerReferences"])
             .iter()
@@ -1184,6 +1212,8 @@ fn group_of(api_version: &str) -> &str {
 enum Work {
     /// Deletes what belonged to a deleted object and to nobody else.
     Collect(Arc<Value>),
+    /// Deletes an object if none of its owners stays.
+    Look(ResourceKey, Propagation),
     Delete(ResourceKey, Propagation),
     /// Deletes the owners in the foreground and the namespace that waited for
     /// nothing but a deleted object.
@@ -1473,6 +1503,12 @@ fn remove_finalizer(object: &mut Value, name: &str) {
 
 fn is_marked(object: &Value) -> bool {
     at(object, &["metadata", "deletionTimestamp"]).is_some()
+}
+
+/// Whether an object goes after everything that belongs to it.
+fn is_in_foreground(object: &Value) -> bool {
+    let finalizers = items(object, &["metadata", "finalizers"]);
+    is_marked(object) && finalizers.iter().any(|name| name == FOREGROUND)
 }
 
 /// Whether a namespace has a finalizer in its spec that somebody else takes

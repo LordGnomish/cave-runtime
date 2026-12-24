@@ -12,6 +12,7 @@ use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use cave_apiserver::access::{Access, Decision, Identity};
+use cave_apiserver::api::body::content_type;
 use cave_controller_manager::run::{ControllerManagerConfig, run_as};
 use cave_scheduler::client::leader::LeaderConfig;
 use cave_scheduler::run::SchedulerConfig;
@@ -67,10 +68,13 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         server.refused.lock().unwrap().push(line.clone());
         answer
     };
-    match server
-        .access
-        .decide(who.as_ref(), request.method(), request.uri())
-    {
+    let access = &server.access;
+    let decision = access.decide(who.as_ref(), request.method(), request.uri());
+    let no_create = |who| access.no_create(who, request.method(), request.uri());
+    if let Some(answer) = who.as_ref().and_then(no_create) {
+        request.extensions_mut().insert(answer);
+    }
+    match decision {
         Decision::Allowed => next.run(request).await,
         Decision::AllowedTo(node) => {
             request.extensions_mut().insert(node);
@@ -80,9 +84,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         Decision::AllowedFor(check) => {
             let (head, body) = request.into_parts();
             let body = to_bytes(body, 4 << 20).await.unwrap();
-            let form = head.headers.get("content-type");
-            let form = form.and_then(|form| form.to_str().ok()).unwrap_or("");
-            match check.examine(form, &body) {
+            match check.examine(content_type(&head.headers), &body) {
                 Ok(()) => next.run(Request::from_parts(head, Body::from(body))).await,
                 Err(refusal) => refuse(refusal.into_response()),
             }

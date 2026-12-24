@@ -31,6 +31,25 @@ pub struct ClusterState {
     pub policies: Vec<NetworkPolicy>,
 }
 
+impl ClusterState {
+    /// The addresses that a pod had in the state before and has no more.
+    /// Without policies it does not matter whose they are.
+    pub(crate) fn addresses_that_moved(&self, before: &Self) -> Vec<IpAddr> {
+        if self.policies.is_empty() && before.policies.is_empty() {
+            return Vec::new();
+        }
+        let owners = |state| -> BTreeMap<IpAddr, (&str, &str)> {
+            let pods = with_own_address(state);
+            pods.flat_map(|p| p.ips.iter().map(move |ip| (*ip, (&*p.namespace, &*p.name))))
+                .collect()
+        };
+        let now = owners(self);
+        let mut moved = owners(before);
+        moved.retain(|ip, owner| now.get(ip) != Some(owner));
+        moved.into_keys().collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NamespaceInfo {
     pub name: String,
@@ -257,6 +276,16 @@ impl NetworkPolicySpec {
 enum Direction {
     Ingress,
     Egress,
+}
+
+impl Direction {
+    /// Where a packet names the peer of the pod.
+    fn peer_side(self) -> &'static str {
+        match self {
+            Self::Ingress => "saddr",
+            Self::Egress => "daddr",
+        }
+    }
 }
 
 /// A pod whose policies are kept here.
@@ -577,10 +606,7 @@ impl Rule {
     /// What the rule asks of a packet, as nftables has it: a line for each
     /// family it needs.
     fn lines(&self, direction: Direction, sets: &mut Sets) -> Vec<String> {
-        let side = match direction {
-            Direction::Ingress => "saddr",
-            Direction::Egress => "daddr",
-        };
+        let side = direction.peer_side();
         let mut lines = Vec::new();
         for (family, ipv4) in [("ip", true), ("ip6", false)] {
             let kind = if ipv4 { "ipv4_addr" } else { "ipv6_addr" };
@@ -600,18 +626,18 @@ impl Rule {
                     format!("{family} {side} @{} ", sets.name(kind, &own.join(", ")))
                 }
                 Peer::Block { net, .. } if net.addr().is_ipv4() != ipv4 => continue,
-                Peer::Block { net, except } => {
-                    let mut text = if net.prefix_len() == 0 {
-                        format!("meta nfproto {nfproto} ")
-                    } else {
-                        format!("{family} {side} {net} ")
-                    };
-                    if !except.is_empty() {
-                        let except: Vec<String> = except.iter().map(|e| e.to_string()).collect();
-                        let _ = write!(text, "{family} {side} != {{ {} }} ", except.join(", "));
+                Peer::Block { net, except } if !except.is_empty() => {
+                    let left = left_of(net, except);
+                    if left.is_empty() {
+                        continue;
                     }
-                    text
+                    let set = sets.name(&format!("{kind}; flags interval"), &left.join(", "));
+                    format!("{family} {side} @{set} ")
                 }
+                Peer::Block { net, .. } if net.prefix_len() == 0 => {
+                    format!("meta nfproto {nfproto} ")
+                }
+                Peer::Block { net, .. } => format!("{family} {side} {net} "),
             };
             let port = match &self.port {
                 Port::Any => String::new(),
@@ -647,6 +673,54 @@ impl Rule {
         }
         lines
     }
+}
+
+/// The ranges of addresses that are left of a block without its exceptions, in
+/// their order. Written like this, one lookup is enough for any number of
+/// exceptions, and a lookup that finds nothing lets nothing through.
+fn left_of(net: &IpNet, except: &[IpNet]) -> Vec<String> {
+    let number = |ip: IpAddr| match ip {
+        IpAddr::V4(ip) => u128::from(u32::from(ip)),
+        IpAddr::V6(ip) => u128::from(ip),
+    };
+    let address = |number: u128| match net {
+        // Every number is between two addresses of the block.
+        IpNet::V4(_) => IpAddr::from((number as u32).to_be_bytes()),
+        IpNet::V6(_) => IpAddr::from(number.to_be_bytes()),
+    };
+    let mut ranges = Vec::new();
+    let mut add = |first: u128, last: u128| {
+        let (first, last) = (address(first), address(last));
+        ranges.push(if first == last {
+            first.to_string()
+        } else {
+            format!("{first}-{last}")
+        });
+    };
+    let end = number(net.broadcast());
+    let mut gone: Vec<(u128, u128)> = except
+        .iter()
+        .map(|e| (number(e.network()), number(e.broadcast())))
+        .collect();
+    gone.sort_unstable();
+    let mut next = number(net.network());
+    for (first, last) in gone {
+        if last < next {
+            continue;
+        }
+        if first > end {
+            break;
+        }
+        if first > next {
+            add(next, first - 1);
+        }
+        if last >= end {
+            return ranges;
+        }
+        next = last + 1;
+    }
+    add(next, end);
+    ranges
 }
 
 /// Sets of addresses by what is in them; many rules mean the same pods.
