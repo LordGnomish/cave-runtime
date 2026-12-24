@@ -1,8 +1,29 @@
+cave_apiserver_log_fsync_duration_seconds | histogram |  | Time until a change in the store of the apiserver is on the disk.
+cave_certificate_expiration_timestamp_seconds | gauge | certificate | When a certificate of the cluster ends, since unix epoch in seconds.
+cave_data_folder_free_bytes | gauge |  | Room on the disk of the data folder that the server can use.
+cave_data_folder_size_bytes | gauge |  | Size of the disk of the data folder.
 cave_http_request_duration_seconds | histogram | route | Time from a request to the front door to the beginning of the answer.
 cave_http_requests_in_flight | gauge |  | Requests to the front door whose answer has not begun.
 cave_http_requests_total | counter | code,method,route | Requests to the front door, by method, pattern of the route and status; 499 is a client that has gone before the answer.
+cave_raft_commit_duration_seconds | histogram |  | Time from a proposal at this node until it is applied here.
+cave_raft_log_entries | gauge |  | Entries in the log of Raft, which has all since the cluster was made.
+cave_raft_term | gauge |  | The term of Raft.
 cave_runtime_build_info | gauge | version | The version of the program.
 cave_runtime_tasks | gauge |  | Tasks of the program that have not ended.
+cave_store_file_modified_timestamp_seconds | gauge | file | When a file in the data folder was written last, since unix epoch in seconds.
+cave_store_file_size_bytes | gauge | file | Size of a file in the data folder.
+cave_store_write_failures_total | counter | store | How often something that has changed could not be written to the log of its store.
+etcd_disk_wal_fsync_duration_seconds | histogram |  | The latency distributions of fsync called by WAL.
+etcd_disk_wal_write_bytes_total | gauge |  | Total number of bytes written in WAL.
+etcd_disk_wal_write_duration_seconds | histogram |  | The latency distributions of write called by WAL.
+etcd_network_active_peers | gauge | Local,Remote | The current number of active peer connections.
+etcd_server_has_leader | gauge |  | Whether or not a leader exists. 1 is existence, 0 is not.
+etcd_server_is_leader | gauge |  | Whether or not this member is a leader. 1 if is, 0 otherwise.
+etcd_server_leader_changes_seen_total | counter |  | The number of leader changes seen.
+etcd_server_proposals_applied_total | gauge |  | The total number of consensus proposals applied.
+etcd_server_proposals_committed_total | gauge |  | The total number of consensus proposals committed.
+etcd_server_proposals_failed_total | counter |  | The total number of failed proposals seen.
+etcd_server_proposals_pending | gauge |  | The current number of pending proposals to commit.
 process_cpu_seconds_total | counter |  | Total user and system CPU time spent in seconds.
 process_max_fds | gauge |  | Maximum number of open file descriptors.
 process_open_fds | gauge |  | Number of open file descriptors.

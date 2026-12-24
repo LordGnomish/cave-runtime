@@ -237,6 +237,7 @@ async fn main() -> anyhow::Result<()> {
         node,
         cluster,
         local,
+        page: metrics.page,
     };
     serve(cli, app, started, signing_key, data_dir, dev_mode, files).await
 }
@@ -247,6 +248,8 @@ struct Started {
     node: Option<String>,
     cluster: Option<ClusterRuntime>,
     local: Local,
+    /// The page of numbers, which gets those of the cluster.
+    page: metrics::Page,
 }
 
 /// What the parts of a node have in common with the routes.
@@ -732,6 +735,7 @@ async fn serve(
         node,
         cluster,
         local,
+        page,
     } = started;
     let mut opened = None;
     match &cluster {
@@ -741,6 +745,7 @@ async fn serve(
                 data_dir = %cluster.data_dir.display(),
                 "production-mode cluster detected — starting dedicated TLS listeners"
             );
+            page.add(cluster.numbers.part.clone());
             let ports = cluster.clone().open_ports().await;
             let ports = ports.context("the cluster does not start")?;
             info!(apiserver = %ports.apiserver, etcd = %ports.etcd, "the ports of the cluster are open");
