@@ -288,6 +288,41 @@ async fn a_login_gives_a_token_that_ends_when_its_user_says() {
     }
 }
 
+/// A program that only renews goes on for a month.
+#[tokio::test]
+async fn a_login_without_settings_gives_a_token_for_up_to_32_days() {
+    let vault = Vault::open().await;
+    let user = json!({"password": "one"});
+    let made = vault.status("POST", "auth/userpass/users/a", &vault.root, user);
+    assert_eq!(made.await, 200);
+    let (_, made) = vault.sign_in("a", "one").await;
+    let token = made["auth"]["client_token"].as_str().unwrap();
+    let half_an_hour = chrono::Duration::minutes(30);
+    let mut renewals = 0;
+    let status = loop {
+        {
+            let mut tokens = vault.state.token_store.write().await;
+            let mut token = tokens.lookup(token).unwrap().clone();
+            token.created_at -= half_an_hour;
+            token.expires_at = token.expires_at.map(|end| end - half_an_hour);
+            tokens.insert_direct(token);
+        }
+        let renew = json!({"increment": "1h"});
+        let status = vault.status("POST", "auth/token/renew-self", token, renew);
+        match status.await {
+            200 => renewals += 1,
+            status => break status,
+        }
+        let tokens = vault.state.token_store.read().await;
+        if tokens.lookup(token).unwrap().remaining_ttl() < 1800 {
+            break 403;
+        }
+    };
+    assert_eq!(status, 403);
+    // 32 days have 1536 half hours, and the last one is not a whole one.
+    assert!((1534..=1536).contains(&renewals), "{renewals}");
+}
+
 #[tokio::test]
 async fn a_role_with_a_period_gives_tokens_with_it() {
     let vault = Vault::open().await;
