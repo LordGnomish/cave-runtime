@@ -11,6 +11,7 @@ use axum::{
     response::IntoResponse,
     routing::{delete, get, post},
 };
+use cave_auth::{access::Role, jwt_middleware::JwtClaims};
 use cave_core::not_there::not_there;
 use chrono::Utc;
 use serde::Deserialize;
@@ -38,13 +39,12 @@ pub struct CreateRunbookRequest {
 #[derive(Deserialize)]
 pub struct ExecuteRequest {
     pub runbook_id: Uuid,
-    pub triggered_by: Option<String>,
     pub parameters: Option<HashMap<String, serde_json::Value>>,
 }
 
+/// Who decides is not in it: that is who is signed in.
 #[derive(Deserialize)]
 pub struct ApprovalDecisionRequest {
-    pub decided_by: String,
     pub reason: Option<String>,
 }
 
@@ -238,6 +238,7 @@ async fn list_steps(
 
 async fn execute_runbook(
     State(state): State<Arc<RunbookState>>,
+    who: JwtClaims,
     Json(req): Json<ExecuteRequest>,
 ) -> Response {
     let runbook = {
@@ -283,11 +284,10 @@ async fn execute_runbook(
         ));
     }
 
-    let triggered_by = req.triggered_by.unwrap_or_else(|| "api".to_string());
     let parameters = req.parameters.unwrap_or_default();
 
     let mut execution =
-        crate::engine::create_execution(&runbook, &triggered_by, TriggerType::Manual, parameters);
+        crate::engine::create_execution(&runbook, &who.sub, TriggerType::Manual, parameters);
 
     crate::engine::run_execution(&mut execution);
 
@@ -455,6 +455,26 @@ async fn get_approval(
     }
 }
 
+/// Whether somebody on the list is who is signed in. `role:platform-admin` on
+/// it is everybody with that role, by any of its names.
+fn is_on(approvers: &[String], who: &JwtClaims) -> bool {
+    let has = |role: Role| who.roles.iter().any(|r| Role::named(r) == Some(role));
+    approvers
+        .iter()
+        .any(|approver| match approver.strip_prefix("role:") {
+            Some(role) => Role::named(role).is_some_and(has),
+            None => *approver == who.sub,
+        })
+}
+
+fn not_on_the_list() -> (StatusCode, Json<serde_json::Value>) {
+    let why = "you are not among the approvers of this step";
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({ "error": why })),
+    )
+}
+
 fn conflict(why: &str) -> (StatusCode, Json<serde_json::Value>) {
     let body = serde_json::json!({ "error": why });
     (StatusCode::CONFLICT, Json(body))
@@ -462,13 +482,17 @@ fn conflict(why: &str) -> (StatusCode, Json<serde_json::Value>) {
 
 async fn approve_request(
     State(state): State<Arc<RunbookState>>,
+    who: JwtClaims,
     Path(id): Path<Uuid>,
-    Json(req): Json<ApprovalDecisionRequest>,
+    Json(_): Json<ApprovalDecisionRequest>,
 ) -> impl IntoResponse {
     let mut guard = state.store.write().await;
     let store = &mut *guard;
     let (execution_id, step_id) = match store.approval_requests.get_mut(&id) {
         Some(ar) => {
+            if !is_on(&ar.approvers, &who) {
+                return not_on_the_list();
+            }
             if ar.status != ApprovalStatus::Pending {
                 return (
                     StatusCode::CONFLICT,
@@ -491,7 +515,7 @@ async fn approve_request(
                 None => return conflict("the execution does not wait for an approval"),
             }
             ar.status = ApprovalStatus::Approved;
-            ar.approved_by = Some(req.decided_by.clone());
+            ar.approved_by = Some(who.sub.clone());
             ar.responded_at = Some(Utc::now());
             (ar.execution_id, ar.step_id.clone())
         }
@@ -515,7 +539,7 @@ async fn approve_request(
             sr.logs.push(format!(
                 "[{}] Approved by {}",
                 Utc::now().to_rfc3339(),
-                req.decided_by
+                who.sub
             ));
         }
         if execution.status == ExecutionStatus::WaitingForApproval {
@@ -529,12 +553,13 @@ async fn approve_request(
 
     (
         StatusCode::OK,
-        Json(serde_json::json!({ "status": "approved", "decided_by": req.decided_by })),
+        Json(serde_json::json!({ "status": "approved", "decided_by": who.sub })),
     )
 }
 
 async fn reject_request(
     State(state): State<Arc<RunbookState>>,
+    who: JwtClaims,
     Path(id): Path<Uuid>,
     Json(req): Json<ApprovalDecisionRequest>,
 ) -> impl IntoResponse {
@@ -542,6 +567,9 @@ async fn reject_request(
     let store = &mut *guard;
     let execution_id = match store.approval_requests.get_mut(&id) {
         Some(ar) => {
+            if !is_on(&ar.approvers, &who) {
+                return not_on_the_list();
+            }
             if ar.status != ApprovalStatus::Pending {
                 return (
                     StatusCode::CONFLICT,
@@ -553,7 +581,7 @@ async fn reject_request(
                 return conflict("the execution does not wait for an approval");
             }
             ar.status = ApprovalStatus::Rejected;
-            ar.rejected_by = Some(req.decided_by.clone());
+            ar.rejected_by = Some(who.sub.clone());
             ar.responded_at = Some(Utc::now());
             ar.execution_id
         }
@@ -573,7 +601,7 @@ async fn reject_request(
     (
         StatusCode::OK,
         Json(
-            serde_json::json!({ "status": "rejected", "decided_by": req.decided_by, "reason": req.reason }),
+            serde_json::json!({ "status": "rejected", "decided_by": who.sub, "reason": req.reason }),
         ),
     )
 }
