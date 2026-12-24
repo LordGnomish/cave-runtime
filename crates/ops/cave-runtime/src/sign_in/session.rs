@@ -8,7 +8,8 @@
 //!   [`CSRF_FIELD`] of a form. A page of another site cannot read it.
 //!   It belongs to one session: another one's does not count.
 //!
-//! Both are for `https` and for pages of the same site only. They are good for
+//! The prefix `__Host-` (RFC 6265bis, section 4.1.3.2) keeps other hosts of the
+//! domain from setting them. Both are for `https` and for pages of the same site only. They are good for
 //! [`HOW_LONG`]: while somebody uses the session its end moves, and the browser
 //! gets the cookies again.
 
@@ -23,9 +24,10 @@ use cave_auth::people::{Holder, Kind, SignedIn, Sliding};
 use chrono::Utc;
 use serde_json::json;
 use std::time::Duration;
+use uuid::Uuid;
 
-pub const SESSION: &str = "cave_session";
-pub const CSRF: &str = "cave_csrf";
+pub const SESSION: &str = "__Host-cave_session";
+pub const CSRF: &str = "__Host-cave_csrf";
 pub const CSRF_HEADER: &str = "x-csrf-token";
 pub const CSRF_FIELD: &str = "csrf_token";
 
@@ -45,6 +47,8 @@ pub struct Begun {
     pub token: String,
     /// What the token of its pages belongs to.
     pub key: String,
+    /// Developer mode keeps none.
+    pub session: Option<Uuid>,
 }
 
 impl Begun {
@@ -56,6 +60,7 @@ impl Begun {
     fn of(server: &SignIn, signed_in: SignedIn) -> Result<Self, Refused> {
         Ok(Self {
             token: server.gate.token(&signed_in).map_err(not_issued)?,
+            session: signed_in.holder.session,
             key: key_of(&signed_in.claims, Some(&signed_in.holder)),
             claims: signed_in.claims,
         })
@@ -144,7 +149,8 @@ pub fn cookies_in(headers: &HeaderMap) -> Vec<(&str, &str)> {
 }
 
 /// The value of a cookie. With two of a name there is none: a browser sends
-/// the cookie of another host of the same site as well.
+/// one of another host of the same site as well, where it does not know the
+/// prefix.
 pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let all = cookies_in(headers).into_iter();
     let mut found = all.filter(|(of, _)| *of == name);
@@ -167,7 +173,7 @@ pub async fn from_own_page(
     let is_right = |sent: &str| sent == kept && keys.is_page_token(key, sent);
     let no = || {
         let error = "a change from a browser needs the token of the page: the value of the cookie \
-                     cave_csrf in the header X-CSRF-Token, or in the field csrf_token of the form";
+                     __Host-cave_csrf in the header X-CSRF-Token, or in the field csrf_token of the form";
         Err(refused(StatusCode::FORBIDDEN, error))
     };
     if let Some(sent) = headers.get(CSRF_HEADER) {
@@ -304,13 +310,13 @@ mod tests {
     #[test]
     fn a_cookie_that_is_there_twice_is_none() {
         let mut headers = HeaderMap::new();
-        let line = "a=1; cave_session=x=y;b=2; b=3";
+        let line = "a=1; __Host-cave_session=x=y;b=2; b=3";
         headers.append(header::COOKIE, HeaderValue::from_static(line));
-        assert_eq!(cookie(&headers, "cave_session"), Some("x=y"));
+        assert_eq!(cookie(&headers, SESSION), Some("x=y"));
         assert_eq!(cookie(&headers, "b"), None);
         assert_eq!(cookie(&headers, "session"), None);
-        let more = HeaderValue::from_static("cave_session=z");
+        let more = HeaderValue::from_static("__Host-cave_session=z");
         headers.append(header::COOKIE, more);
-        assert_eq!(cookie(&headers, "cave_session"), None);
+        assert_eq!(cookie(&headers, SESSION), None);
     }
 }

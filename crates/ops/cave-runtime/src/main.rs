@@ -19,6 +19,7 @@ use cave_core::temporary_folder::{self, TemporaryFolder};
 use clap::{Parser, Subcommand};
 use cluster_runtime::ClusterRuntime;
 use futures::future::join_all;
+use prometheus_client::registry::Registry;
 use socket2::SockRef;
 use std::convert::Infallible;
 use std::future::{IntoFuture, pending};
@@ -112,6 +113,9 @@ enum Command {
     },
 }
 
+/// What the log has without `RUST_LOG`.
+const LOG: &str = "cave_runtime=info,cave_auth=warn,tower_http=info";
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // First of all: this program is also the monitor of every container.
@@ -119,8 +123,7 @@ async fn main() -> anyhow::Result<()> {
 
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "cave_runtime=info,tower_http=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| LOG.into()),
         )
         .json()
         .init();
@@ -514,6 +517,9 @@ async fn modules(
     // A token for whoever asks. It is in no release.
     #[cfg(feature = "developer-mode")]
     let app = app.merge(cave_auth::auth_routes::for_developers());
+    let mut of_people = Registry::default();
+    front_door.sign_in().register(&mut of_people);
+    metrics.page.add(Arc::new(of_people));
     let app = front_door::before(app, front_door, &metrics.http)
         // Middleware
         .layer(axum::middleware::from_fn(api_no_cache_layer))
