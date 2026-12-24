@@ -62,7 +62,10 @@ etcd-client = "0.20"
 futures = "0.3"
 
 [dev-dependencies]
+# A certificate for the tests of src/server/dot.rs.
+rcgen = { version = "0.13", features = ["pem"] }
 proptest = "1"
+tempfile = "3"
 # With a clock that tests can move.
 tokio    = { workspace = true, features = ["test-util"] }
 # The canned etcd of `tests/pin_etcd.rs` speaks gRPC, which is HTTP/2 with

@@ -292,6 +292,9 @@ pub async fn acme_challenge_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustls::NamedGroup;
+    use rustls::crypto::SupportedKxGroup;
+    use rustls::crypto::aws_lc_rs::{self, kx_group};
 
     #[test]
     fn sni_resolver_exact_match() {
@@ -309,5 +312,54 @@ mod tests {
         assert_eq!(store.get("abc123"), Some("abc123.def456".to_string()));
         store.remove("abc123");
         assert!(store.get("abc123").is_none());
+    }
+
+    /// The group that a client with `groups` agrees on with `server`.
+    fn agreed(
+        server: Arc<ServerConfig>,
+        authority: &CertificateDer<'static>,
+        groups: &[&'static dyn SupportedKxGroup],
+    ) -> NamedGroup {
+        let provider = rustls::crypto::CryptoProvider {
+            kx_groups: groups.to_vec(),
+            ..aws_lc_rs::default_provider()
+        };
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(authority.clone()).unwrap();
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let name = "example.com".try_into().unwrap();
+        let mut client = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut server = rustls::ServerConnection::new(server).unwrap();
+        while client.is_handshaking() || server.is_handshaking() {
+            let mut wire = Vec::new();
+            client.write_tls(&mut wire).unwrap();
+            server.read_tls(&mut &wire[..]).unwrap();
+            server.process_new_packets().unwrap();
+            wire.clear();
+            server.write_tls(&mut wire).unwrap();
+            client.read_tls(&mut &wire[..]).unwrap();
+            client.process_new_packets().unwrap();
+        }
+        client.negotiated_key_exchange_group().unwrap().name()
+    }
+
+    #[test]
+    fn a_client_gets_the_hybrid_group_if_it_can() {
+        let made = rcgen::generate_simple_self_signed(["example.com".into()]).unwrap();
+        let (certificate, key) = (made.cert.pem(), made.key_pair.serialize_pem());
+        let resolver = SniCertResolver::new();
+        let names = ["example.com".to_owned()];
+        resolver.add_cert(&names, &certificate, &key).unwrap();
+        let ca = made.cert.der();
+        let config = || build_server_config(resolver.clone());
+        let hybrid = [kx_group::X25519MLKEM768, kx_group::X25519];
+        assert_eq!(agreed(config(), ca, &hybrid), NamedGroup::X25519MLKEM768);
+        let classical = agreed(config(), ca, &[kx_group::X25519]);
+        assert_eq!(classical, NamedGroup::X25519);
+        assert!(build_mtls_server_config(resolver.clone(), &certificate).is_ok());
     }
 }

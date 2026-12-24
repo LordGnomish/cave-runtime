@@ -49,6 +49,8 @@ async-trait = "0.1"
 futures = "0.3"
 
 [dev-dependencies]
+# A certificate for the tests of src/tls.rs.
+rcgen = { version = "0.13", features = ["pem"] }
 tower = { workspace = true, features = ["util"] }
 proptest = "1"
 ring = { workspace = true }
