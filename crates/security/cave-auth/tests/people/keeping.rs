@@ -125,6 +125,27 @@ async fn what_cannot_be_is_refused_with_the_reason() {
         (with(&|p| p.roles = vec!["root".into()]), "root"),
         (with(&|p| p.roles = vec!["tenant_admin".into()]), "tenant"),
         (with(&|p| p.tenant = Some("a b".into())), "tenant"),
+        (
+            with(&|p| {
+                p.roles = vec!["tenant_admin".into()];
+                p.tenant = Some("default".into());
+            }),
+            "default",
+        ),
+        (with(&|p| p.tenant = Some("anonymous".into())), "anonymous"),
+        (with(&|p| p.tenant = Some("fake".into())), "fake"),
+        (
+            with(&|p| p.password = "QWERTY123456789".into()),
+            "many people",
+        ),
+        (
+            with(&|p| p.password = "secret.secret.secret.".into()),
+            "again",
+        ),
+        (
+            with(&|p| p.password = "aaaaaaaaaaaaaaaaaaaa".into()),
+            "again",
+        ),
         (with(&|p| p.password = "fourteen chars".into()), "15"),
         (with(&|p| p.password = "ADA-ada-ADA-ada".into()), "name"),
     ] {
@@ -142,23 +163,28 @@ async fn what_cannot_be_is_refused_with_the_reason() {
 async fn a_password_has_one_form_when_it_is_judged() {
     let folder = TempDir::new().unwrap();
     let people = people(&folder).await;
-    let apart = "e\u{301}".repeat(14);
-    assert_eq!(apart.chars().count(), 28);
-    let short = NewPerson {
-        password: apart.clone(),
+    // Fifteen letters with an accent, as one character each and as two.
+    let accents = ['\u{300}', '\u{301}', '\u{302}'];
+    let letters = |letters: &str| -> String {
+        let one = |(at, letter): (usize, char)| [letter, accents[at / 5]];
+        letters.chars().enumerate().flat_map(one).collect()
+    };
+    let (short, present) = (letters("aeiouaeiouaeio"), letters("aeiouaeiouaeiou"));
+    let other_spelling = "\u{e0}\u{e8}\u{ec}\u{f2}\u{f9}\u{e1}\u{e9}\u{ed}\u{f3}\u{fa}\u{e2}\u{ea}\u{ee}\u{f4}\u{fb}";
+    assert_eq!(
+        (short.chars().count(), other_spelling.chars().count()),
+        (28, 15)
+    );
+    let with = |password: &str| NewPerson {
+        password: password.into(),
         ..somebody("ada", "viewer")
     };
-    let refused = people.add(short).await;
-    assert!(matches!(refused, Err(PeopleError::Invalid(_))));
-    let long = NewPerson {
-        password: format!("{apart}e\u{301}"),
-        ..somebody("ada", "viewer")
-    };
-    people.add(long).await.unwrap();
-    let other_spelling = "\u{e9}".repeat(15);
-    let present = format!("{apart}e\u{301}");
-    let same = people.change_own_password("ada", &present, &other_spelling);
-    assert!(matches!(same.await, Err(PeopleError::Invalid(_))));
+    let refused = people.add(with(&short)).await.unwrap_err();
+    assert!(refused.to_string().contains("15"), "{refused}");
+    people.add(with(&present)).await.unwrap();
+    let same = people.change_own_password("ada", &present, other_spelling);
+    let same = same.await.unwrap_err();
+    assert!(same.to_string().contains("the present one"), "{same}");
 }
 
 /// Too many at once is no wrong password.
@@ -223,6 +249,41 @@ async fn the_next_start_removes_what_a_change_has_left() {
         assert!(folder.path().join(name).exists(), "{name}");
     }
     assert!(folder.path().join(PEOPLE).exists());
+}
+
+/// Somebody can write a person into the log one day.
+#[test]
+fn a_new_person_does_not_show_the_password() {
+    let shown = format!("{:?}", somebody("ada", "viewer"));
+    assert!(
+        shown.contains("ada") && !shown.contains(PASSWORD),
+        "{shown}"
+    );
+}
+
+/// One change at a time waits for the lock of another server, so that there is
+/// room to look at passwords meanwhile.
+#[tokio::test]
+async fn others_are_looked_at_while_changes_wait() {
+    use nix::fcntl::{Flock, FlockArg};
+    let folder = TempDir::new().unwrap();
+    let people = people(&folder).await;
+    let lock = fs::File::create(folder.path().join("people.lock")).unwrap();
+    let lock = Flock::lock(lock, FlockArg::LockExclusive).unwrap();
+    let changes: Vec<_> = (0..600)
+        .map(|_| {
+            let people = people.clone();
+            tokio::spawn(async move { people.end(uuid::Uuid::new_v4()).await.is_ok() })
+        })
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let looked = people.sign_in("admin", PASSWORD);
+    let looked = tokio::time::timeout(std::time::Duration::from_secs(5), looked).await;
+    assert!(looked.expect("there is room").unwrap().is_none());
+    drop(lock);
+    for change in changes {
+        assert!(change.await.unwrap());
+    }
 }
 
 /// Without one, nobody could add another.

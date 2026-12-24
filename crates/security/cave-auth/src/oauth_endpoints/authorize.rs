@@ -47,11 +47,19 @@ use super::{
     authz_request::{
         AuthzError, AuthzRequest, ResponseKind, ValidatedAuthzRequest, require_challenge, validate,
     },
+    pkce::PkceMethod,
     users::{Attempt, Checked},
 };
 
 const PAR_URI_PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
 const AUTH_CODE_TTL: i64 = 60;
+
+impl AuthorizationCode {
+    /// When the person signed in: it is issued with that.
+    pub fn signed_in(&self) -> i64 {
+        self.exp_unix - AUTH_CODE_TTL
+    }
+}
 
 #[derive(Debug, Deserialize)]
 pub struct AuthorizeQuery {
@@ -153,6 +161,16 @@ async fn check(
         ));
     }
     require_challenge(&client, &validated).map_err(|e| answer(e, &req))?;
+    // A realm of today's clients: the challenge goes through the browser, and
+    // `plain` is the verifier itself (RFC 9700 section 2.1.1).
+    let is_plain = matches!(validated.challenge, Some((_, PkceMethod::Plain)));
+    if state.others.is_some() && is_plain {
+        return Err(error_redirect(
+            "invalid_request",
+            "code_challenge_method has to be S256",
+            &validated.raw,
+        ));
+    }
     // There is no session to resume, so without a prompt nobody is signed
     // in.
     let prompt = validated.raw.prompt.as_deref().unwrap_or_default();
@@ -427,11 +445,8 @@ pub async fn authorize_post(
             client_id: validated.raw.client_id.clone(),
             user_sub,
             redirect_uri: validated.raw.redirect_uri.clone(),
-            scope: validated
-                .raw
-                .scope
-                .clone()
-                .unwrap_or_else(|| "openid".into()),
+            // `openid` has to be asked for (OpenID Connect Core section 3.1.2.1).
+            scope: validated.raw.scope.clone().unwrap_or_default(),
             state: validated.raw.state.clone(),
             nonce: validated.raw.nonce.clone(),
             code_challenge: validated.challenge.as_ref().map(|(c, _)| c.clone()),

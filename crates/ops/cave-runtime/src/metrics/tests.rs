@@ -5,11 +5,13 @@ use super::process::linux::{Stat, limit};
 use super::*;
 use crate::cluster::init;
 use crate::cluster_runtime::ClusterRuntime;
-use crate::front_door::{self, Settings};
+use crate::front_door::{self, Allowed, Settings};
+use crate::sign_in::SignIn;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::routing::post;
 use cave_auth::jwt_middleware::JwtClaims;
+use cave_auth::people::People;
 use cave_auth::signing_key::{SigningKey, in_folder};
 use cave_metrics::promql::ast::Expr;
 use cave_metrics::promql::parse;
@@ -29,6 +31,10 @@ struct Server {
 
 impl Server {
     fn new() -> Self {
+        Self::with(None)
+    }
+
+    fn with(people: Option<People>) -> Self {
         let folder = TempDir::new().unwrap();
         let key = in_folder(folder.path()).unwrap().0;
         let parts = Parts::new();
@@ -42,6 +48,10 @@ impl Server {
             .route("/api/tracker/slow", get(std::future::pending::<()>))
             .route("/api/tracker/broken", get(broken))
             .merge(parts.page.router());
+        let mut of_people = Registry::default();
+        let sign_in = SignIn::new(key.clone(), people, Allowed::default());
+        sign_in.register(&mut of_people);
+        parts.page.add(Arc::new(of_people));
         let settings = Settings::for_tests(key.clone());
         let app = front_door::before(modules, settings, &parts.http);
         Self { key, app }
@@ -353,7 +363,9 @@ fn names(numbers: &str) -> BTreeSet<String> {
 ///   says what has come in its place.
 #[tokio::test]
 async fn every_name_is_in_the_list() {
-    let server = Server::new();
+    let folder = TempDir::new().unwrap();
+    let (people, _) = People::open(folder.path()).await.unwrap();
+    let server = Server::with(Some(people));
     server.ask("GET", "/healthz", "").await;
     let (_, mut numbers) = server.numbers(None).await;
     // A node of two, which has all that a node which is alone has, and more.

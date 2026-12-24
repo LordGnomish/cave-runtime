@@ -33,6 +33,7 @@ pub use gate::Gate;
 pub use kept::{FIRST_SIGN_IN, Kind, MOST_SESSIONS, PEOPLE, Session};
 pub use rules::LEAST_CHARACTERS;
 
+use crate::checks::OnceAMinute;
 use crate::jwt_middleware::JwtClaims;
 pub use crate::kept_file::KeptError;
 use crate::passwords::{Cost, PasswordError, PasswordRecords, Passwords, one_form};
@@ -42,6 +43,7 @@ use kept::{Keeper, Kept, Person};
 use rand::{RngCore, rngs::OsRng};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -86,7 +88,7 @@ impl From<PasswordError> for PeopleError {
 }
 
 /// Somebody who is added.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct NewPerson {
     pub name: String,
     /// Can be empty.
@@ -95,6 +97,26 @@ pub struct NewPerson {
     /// The tenant that the roles that begin with `tenant` are for.
     pub tenant: Option<String>,
     pub password: String,
+}
+
+impl fmt::Debug for NewPerson {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewPerson")
+            .field("name", &self.name)
+            .field("email", &self.email)
+            .field("roles", &self.roles)
+            .field("tenant", &self.tenant)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How many there are, for whoever watches the server.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Numbers {
+    pub people: usize,
+    /// The sessions that go on.
+    pub portal: usize,
+    pub registry: usize,
 }
 
 /// What is known of a person, without the password.
@@ -160,6 +182,11 @@ pub struct People {
     keeper: Arc<Keeper>,
     passwords: Passwords,
     maker: Maker,
+    /// When the log last had that nobody is signed in.
+    said: Arc<OnceAMinute>,
+    /// One change at a time. Each of them can wait for another server, and would
+    /// take a thread for that from those who look at passwords.
+    turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl People {
@@ -172,6 +199,8 @@ impl People {
         let passwords = passwords?;
         let people = Self {
             maker: Maker::beside(&passwords),
+            said: Arc::default(),
+            turn: Arc::default(),
             passwords,
             keeper,
         };
@@ -235,6 +264,20 @@ impl People {
         Ok(kept.people.iter().map(about).collect())
     }
 
+    pub fn numbers(&self) -> Result<Numbers, PeopleError> {
+        let kept = self.keeper.now()?;
+        let now = Utc::now().timestamp();
+        let of = |kind| {
+            let goes_on = |session: &&Session| session.kind == kind && session.ends > now;
+            kept.sessions.iter().filter(goes_on).count()
+        };
+        Ok(Numbers {
+            people: kept.people.len(),
+            portal: of(Kind::Portal),
+            registry: of(Kind::Registry),
+        })
+    }
+
     /// The sessions of a person that go on.
     pub fn sessions(&self, name: &str) -> Result<Vec<Session>, PeopleError> {
         let kept = self.keeper.now()?;
@@ -281,8 +324,8 @@ impl People {
         let id = self.id(name)?;
         rules::password(name, password)?;
         let record = self.maker.record(password).await?;
-        let keeper = self.keeper.clone();
-        apart(move || keeper.set_record(id, &record, None)).await
+        self.in_turn(move |keeper| keeper.set_record(id, &record, None))
+            .await
     }
 
     /// Sets the password of somebody who has the present one.
@@ -292,18 +335,28 @@ impl People {
         present: &str,
         password: &str,
     ) -> Result<(), PeopleError> {
-        let Some(signed_in) = self.sign_in(name, present).await? else {
-            return Err(PeopleError::Wrong);
-        };
+        let signed_in = self.sign_in(name, present).await?;
+        let signed_in = signed_in.ok_or(PeopleError::Wrong)?;
+        self.replace_password(&signed_in, present, password).await
+    }
+
+    /// Sets the password of somebody whose present one was right, unless the
+    /// person has changed since.
+    pub async fn replace_password(
+        &self,
+        signed_in: &SignedIn,
+        present: &str,
+        password: &str,
+    ) -> Result<(), PeopleError> {
         if one_form(present) == one_form(password) {
             let why = "the new password is the present one";
             return Err(PeopleError::Invalid(why.into()));
         }
-        rules::password(name, password)?;
+        rules::password(&signed_in.claims.sub, password)?;
         let record = self.maker.record(password).await?;
-        let (keeper, holder) = (self.keeper.clone(), signed_in.holder);
-        // Not if the person has changed since the present one was right.
-        apart(move || keeper.set_record(holder.person, &record, Some(holder.changes))).await
+        let holder = signed_in.holder.clone();
+        self.in_turn(move |keeper| keeper.set_record(holder.person, &record, Some(holder.changes)))
+            .await
     }
 
     pub async fn set_roles(
@@ -368,7 +421,11 @@ impl People {
         let kept = self.keeper.now()?;
         let person = kept.named(name);
         let id = person.map_or(Uuid::nil(), |person| person.id);
-        let right = self.passwords.check(REALM, id, password).await?;
+        let right = self.passwords.check(REALM, id, password).await;
+        if let Err(error @ PasswordError::Busy) = &right {
+            self.passwords.write_to_log(error);
+        }
+        let right = right?;
         let person = person.filter(|person| right && !person.disabled);
         let until = Utc::now().timestamp() + WITHOUT_SESSION;
         Ok(person.map(|person| SignedIn {
@@ -495,7 +552,12 @@ impl People {
     pub fn now(&self, holder: &Holder, until: i64) -> Option<JwtClaims> {
         let kept = self.keeper.now();
         let kept = kept
-            .map_err(|error| tracing::error!(%error, "nobody is signed in"))
+            .map_err(|error| {
+                // Every request asks.
+                if self.said.is_time() {
+                    tracing::error!(%error, "nobody is signed in");
+                }
+            })
             .ok()?;
         still(&kept, holder).map(|person| claims(person, until))
     }
@@ -510,8 +572,25 @@ impl People {
         &self,
         work: impl FnOnce(&mut Kept) -> Result<T, PeopleError> + Send + 'static,
     ) -> Result<T, PeopleError> {
+        self.in_turn(move |keeper| keeper.change(work)).await
+    }
+
+    /// Lets `work` change something when those before it are done. It goes on to
+    /// its end also when whoever has asked for it is gone.
+    async fn in_turn<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Keeper) -> Result<T, PeopleError> + Send + 'static,
+    ) -> Result<T, PeopleError> {
+        let turn = self.turn.clone().lock_owned();
+        // As long as for the lock on the file.
+        let turn = tokio::time::timeout(Duration::from_secs(10), turn).await;
+        let turn = turn.map_err(|_| PeopleError::NotDone("others have waited before it".into()))?;
         let keeper = self.keeper.clone();
-        apart(move || keeper.change(work)).await
+        apart(move || {
+            let _turn = turn;
+            work(&keeper)
+        })
+        .await
     }
 }
 
