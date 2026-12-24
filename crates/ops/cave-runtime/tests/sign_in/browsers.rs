@@ -118,6 +118,30 @@ fn a_code_that_comes_twice_ends_what_it_has_begun() {
     assert_eq!(status(&server, TO_READ, &session), 401);
 }
 
+/// The data folder is busy, so the first answer takes a while.
+#[test]
+fn a_code_that_comes_twice_at_once_begins_nothing() {
+    let (home, server, password) = first_start();
+    let mut browser = Browser::new(&server);
+    let form = browser.sign_in_form("/");
+    let (_, answer) = form.send(&server, "admin", &password, None);
+    let back = location(&answer).to_owned();
+    let headers = browser.headers();
+    let lock = fs::File::create(home.path().join(".cave/people.lock")).unwrap();
+    lock.lock().unwrap();
+    let send = || server.ask("GET", &back, &headers, "");
+    let (first, answer) = std::thread::scope(|scope| {
+        let first = scope.spawn(send);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!first.is_finished());
+        assert_eq!(send().0, 400);
+        lock.unlock().unwrap();
+        first.join().unwrap()
+    });
+    assert_eq!(first, 400, "{answer}");
+    assert!(!answer.contains("__Host-cave_session"), "{answer}");
+}
+
 /// Somebody opens the file with the people to others while the server runs.
 #[test]
 fn the_log_says_why_nobody_is_signed_in() {
