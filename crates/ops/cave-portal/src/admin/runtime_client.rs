@@ -3,15 +3,13 @@
 //! Portal → real cave-runtime data source.
 //!
 //! The admin dashboard was originally backed by `AdminState::seeded()`
-//! fixtures so it could be unit-tested without a cluster. This module
-//! introduces the seam where a live cave-runtime process can supply real
-//! data instead.
+//! examples, which only its tests have now. This module is the seam where
+//! a live cave-runtime process supplies real data.
 //!
 //! Two implementations of [`RuntimeClient`]:
 //!
 //! * [`MockClient`] — wraps an `Arc<AdminState>`; the materialiser is a
-//!   no-op (the in-memory fixtures are already loaded by `seeded()`).
-//!   This preserves the existing development workflow byte-for-byte.
+//!   no-op: the state keeps what it has.
 //! * [`ApiserverClient`] — talks to `cave-apiserver` over HTTPS, using a
 //!   reqwest client built from a kubeconfig file. The CA cert from the
 //!   kubeconfig's `certificate-authority-data` is pinned into the
@@ -52,6 +50,41 @@ pub enum RuntimeError {
     },
     #[error("resource {resource:?} is not wired against the live apiserver yet")]
     NotWired { resource: &'static str },
+}
+
+/// What came of the last question to the apiserver for a kind of object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    /// The portal has what the cluster has.
+    Given,
+    /// The portal may not read it.
+    Refused,
+    /// The apiserver has no such kind.
+    Unknown,
+    /// None, or one that cannot be read.
+    Missing,
+}
+
+impl Answer {
+    pub fn of<T>(result: &Result<T, RuntimeError>) -> Self {
+        use reqwest::StatusCode as Code;
+        match result {
+            Ok(_) => Self::Given,
+            Err(RuntimeError::Status(Code::UNAUTHORIZED | Code::FORBIDDEN)) => Self::Refused,
+            Err(RuntimeError::Status(Code::NOT_FOUND)) => Self::Unknown,
+            Err(_) => Self::Missing,
+        }
+    }
+
+    /// Why a page has no `what` after it.
+    pub fn why(self, what: &str) -> String {
+        match self {
+            Self::Given => format!("The cluster has no {what} of this tenant."),
+            Self::Refused => format!("The apiserver does not let the portal read {what}."),
+            Self::Unknown => format!("The apiserver does not know {what}."),
+            Self::Missing => format!("The apiserver does not answer when it is asked for {what}."),
+        }
+    }
 }
 
 /// kubeconfig parser errors. Kept distinct from `RuntimeError` so callers
@@ -106,9 +139,9 @@ pub trait RuntimeClient: Send + Sync + std::fmt::Debug {
 
 // ── MockClient ────────────────────────────────────────────────────────────────
 
-/// Fixture-backed client. The materialise methods on `AdminState` use
+/// A client that asks nobody. The materialise methods on `AdminState` use
 /// this when no live `ApiserverClient` is configured — calling them is a
-/// no-op (the seeded fixtures are already in `state.kubelet_pods` etc.),
+/// no-op: the state keeps what it has,
 /// but the trait shape stays uniform so handler code is the same in
 /// both modes.
 #[derive(Debug)]
@@ -383,7 +416,6 @@ impl RuntimeClient for ApiserverClient {
     ) -> Result<Vec<NetEndpoint>, RuntimeError> {
         let list: EndpointsList = self.get_json("/api/v1/endpoints").await?;
         let mut out = Vec::new();
-        let mut next_identity: u64 = 1;
         for e in list.items {
             let namespace = e.metadata.namespace.unwrap_or_default();
             for subset in e.subsets.unwrap_or_default() {
@@ -391,22 +423,20 @@ impl RuntimeClient for ApiserverClient {
                 for addr in ready_addrs {
                     out.push(NetEndpoint {
                         tenant: tenant.clone(),
-                        identity: next_identity,
+                        identity: NetEndpoint::NOBODY_KNOWS,
                         namespace: namespace.clone(),
                         ip: addr.ip,
                         ready: true,
                     });
-                    next_identity += 1;
                 }
                 for addr in subset.not_ready_addresses.unwrap_or_default() {
                     out.push(NetEndpoint {
                         tenant: tenant.clone(),
-                        identity: next_identity,
+                        identity: NetEndpoint::NOBODY_KNOWS,
                         namespace: namespace.clone(),
                         ip: addr.ip,
                         ready: false,
                     });
-                    next_identity += 1;
                 }
             }
         }
@@ -474,9 +504,10 @@ impl RuntimeClient for ApiserverClient {
 fn pod_phase_to_status(phase: Option<&str>) -> &'static str {
     match phase {
         Some("Running") => "Running",
-        Some("Pending") => "Pending",
         Some("Failed") => "Failed",
-        _ => "Pending",
+        Some("Succeeded") => "Succeeded",
+        Some("Pending") | None => "Pending",
+        Some(_) => "Unknown",
     }
 }
 
@@ -739,11 +770,11 @@ pub enum WireOutcome {
     /// `<data_dir>/kubeconfig/admin.kubeconfig` exists; an
     /// `ApiserverClient` was built from it and installed.
     Wired,
-    /// Data dir or kubeconfig is absent; the dashboard falls back to
-    /// seeded fixtures. Backward-compatible dev path.
+    /// Data dir or kubeconfig is absent: there is no cluster to ask, and the
+    /// pages stay empty.
     NoDataDir,
-    /// Kubeconfig is present but malformed. The dashboard still works
-    /// (fixture fallback) but operators should investigate.
+    /// Kubeconfig is present but malformed. The pages stay empty, and
+    /// operators should investigate.
     KubeconfigBroken,
 }
 
@@ -775,7 +806,7 @@ pub fn probe_data_dir_for_runtime(
             tracing::warn!(
                 kubeconfig = %kc.display(),
                 error = %e,
-                "kubeconfig probe failed — Portal will use seeded fixtures",
+                "kubeconfig probe failed — the pages about the cluster stay empty",
             );
             WireOutcome::KubeconfigBroken
         }
@@ -886,6 +917,22 @@ mod tests {
         assert_eq!(eps.iter().filter(|e| e.ready).count(), 2);
         assert_eq!(eps.iter().filter(|e| !e.ready).count(), 1);
         assert!(eps.iter().all(|e| e.namespace == "prod"));
+        assert!(eps.iter().all(|e| e.identity == NetEndpoint::NOBODY_KNOWS));
+    }
+
+    #[test]
+    fn a_pod_has_the_phase_that_the_apiserver_says() {
+        for (phase, status) in [
+            (Some("Running"), "Running"),
+            (Some("Succeeded"), "Succeeded"),
+            (Some("Failed"), "Failed"),
+            (Some("Unknown"), "Unknown"),
+            (Some("Pending"), "Pending"),
+            // It has not been looked at yet.
+            (None, "Pending"),
+        ] {
+            assert_eq!(pod_phase_to_status(phase), status, "{phase:?}");
+        }
     }
 
     #[tokio::test]
@@ -1108,6 +1155,29 @@ mod tests {
             pods.iter()
                 .any(|p| p.tenant == acme && p.pod_name == "acme-pod")
         );
+    }
+
+    /// One looks at the pods again and again, and nobody asks for those of the
+    /// other.
+    #[tokio::test]
+    async fn the_rows_of_another_tenant_do_not_pile_up() {
+        use crate::admin::state::AdminState;
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/api/v1/pods");
+            then.status(200).body(
+                r#"{"items":[{"metadata":{"name":"web-0","labels":{"cave.io/tenant":"other"}}}]}"#,
+            );
+        });
+        let state = AdminState::empty();
+        state.set_runtime_client(Arc::new(ApiserverClient::test_against(server.base_url())));
+        for _ in 0..3 {
+            state.materialise_kubelet_pods(&tenant()).await.unwrap();
+        }
+        assert_eq!(state.kubelet_pods.read().unwrap().len(), 0);
+        let other = TenantId::new("other").unwrap();
+        state.materialise_kubelet_pods(&other).await.unwrap();
+        assert_eq!(state.kubelet_pods.read().unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -45,6 +45,7 @@ pub struct ScalerMetricsRow {
 
 pub fn rows(state: &AdminState, ctx: &RequestCtx) -> Result<Vec<ScalerMetricsRow>, Error> {
     ctx.authorise(Permission::KedaMetricsRead)?;
+    only_in_examples!(state);
     let sos: Vec<KedaScaledObjectDetail> = scope(
         &state.keda_scaled_object_details.read().unwrap(),
         &ctx.tenant,
@@ -115,9 +116,8 @@ pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, Error> {
 {tbl}
 <p class="mt-3 text-xs text-gray-500">Series mirror upstream Grafana dashboard 17265:
 <code>keda_scaler_metrics_value</code>, <code>keda_scaler_errors_total</code>,
-<code>keda_scaler_metrics_latency_seconds_bucket</code>. Sourced from the
-admin store fixtures today; the parallel RuntimeClient session swaps these
-for live cave-metrics queries when it lands.</p>"#,
+<code>keda_scaler_metrics_latency_seconds_bucket</code>. cave-metrics is not
+asked for them yet.</p>"#,
         n = rows.len(),
         tbl = table(
             &[
