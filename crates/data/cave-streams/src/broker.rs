@@ -764,6 +764,29 @@ mod tests {
     }
 
     #[test]
+    fn a_partition_over_its_size_loses_the_oldest_only() {
+        let mut log = PartitionLog::new(
+            0,
+            TopicConfig {
+                retention_bytes: 25,
+                ..Default::default()
+            },
+        );
+        for n in 0..5u8 {
+            let data = Bytes::from(vec![n; 10]);
+            log.append(data, -1, 0, 0, false, Codec::None).unwrap();
+        }
+        // As in Kafka, what stays is at least as much as the limit.
+        let left: Vec<i64> = log.batches.iter().map(|b| b.base_offset).collect();
+        assert_eq!(left, [2, 3, 4]);
+        assert_eq!((log.log_start_offset(), log.log_end_offset()), (2, 5));
+        // One that is larger than the limit alone is there until the next comes.
+        let data = Bytes::from(vec![9; 100]);
+        log.append(data, -1, 0, 0, false, Codec::None).unwrap();
+        assert_eq!((log.log_start_offset(), log.batches.len()), (5, 1));
+    }
+
+    #[test]
     fn offset_commit_and_fetch() {
         let b = broker();
         b.commit_offset("my-group", "topic", 0, 42);

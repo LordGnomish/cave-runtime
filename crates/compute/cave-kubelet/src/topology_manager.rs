@@ -428,6 +428,19 @@ mod tests {
     }
 
     #[test]
+    fn a_released_cpu_goes_back_to_its_own_node() {
+        let layout = [(0, vec![0, 1]), (1, vec![2, 3])];
+        let mut manager = CpuManager::new(&layout);
+        let pod = Uuid::new_v4();
+        let cpus = manager
+            .allocate_exclusive(pod, "a", 3, Some(&hint(0b10, true)))
+            .unwrap();
+        assert_eq!(cpus, [2, 3, 0]);
+        manager.release(pod, "a").unwrap();
+        assert_eq!(manager.per_node, CpuManager::new(&layout).per_node);
+    }
+
+    #[test]
     fn cpu_manager_release_returns_to_pool() {
         let mut m = CpuManager::new(&[(0, vec![0, 1, 2, 3])]);
         let pod = Uuid::new_v4();
