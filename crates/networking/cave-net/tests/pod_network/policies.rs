@@ -514,7 +514,36 @@ async fn datagrams_obey_policies(node: &Node, family: Family) {
     assert!(ask_udp(&client, address, 53).is_err());
 }
 
+/// More exceptions than one rule of nftables has room for.
+async fn a_block_with_many_exceptions(node: &Node, family: Family) {
+    let mut c = Cluster::new(node, family).await;
+    let (all, one, others) = match family {
+        Family::V4 => ("0.0.0.0/0", 32, "198.51.100."),
+        Family::V6 => ("::/0", 128, "2001:db8::"),
+    };
+    let mut except: Vec<String> = (1..=200).map(|n| format!("{others}{n}/{one}")).collect();
+    except.push(format!("{}/{one}", c.ip("x/b")));
+    let block = json!([{"ipBlock": {"cidr": all, "except": except}}]);
+    let spec = |rules: &str, peers: &str| {
+        json!({"podSelector": {"matchLabels": {"pod": "a"}}, "policyTypes": [rules],
+               rules.to_lowercase(): [{peers: block, "ports": [{"port": 80}]}]})
+    };
+    c.apply(vec![("in", spec("Ingress", "from"))]).await;
+    c.expect("many exceptions, ingress", 80, |from, to| {
+        to != "x/a" || from != "x/b"
+    })
+    .await;
+    c.expect("the port with them", 81, |_, to| to != "x/a")
+        .await;
+    c.apply(vec![("out", spec("Egress", "to"))]).await;
+    c.expect("many exceptions, egress", 80, |from, to| {
+        from != "x/a" || to != "x/b"
+    })
+    .await;
+}
+
 node_tests! { both families:
+    a_block_with_many_exceptions,
     upstream_cases_of_ingress,
     upstream_cases_of_labels_that_change,
     upstream_cases_of_egress,
