@@ -57,6 +57,7 @@ pub mod middleware;
 pub mod oauth_endpoints;
 pub mod oid4vc;
 pub mod okta;
+pub mod outside;
 pub mod pace;
 pub mod passwords;
 #[cfg(unix)]

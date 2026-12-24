@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `outside::Provider` is a provider elsewhere that people sign in at, from its
+  document to the account.
 - `people::People::link` gives a person an account at a provider elsewhere, by its
   issuer and its subject; `with_account` finds the person, and `unlink` ends the
   sessions as well.

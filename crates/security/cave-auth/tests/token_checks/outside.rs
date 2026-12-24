@@ -222,6 +222,36 @@ async fn a_provider_that_says_no_is_not_quoted() {
     assert!(!error.contains("internal detail"), "{error}");
 }
 
+/// The secret and the code stay with the endpoint that the document names.
+#[tokio::test]
+async fn an_endpoint_leads_nowhere_else() {
+    let elsewhere = plain().await;
+    let to = format!("{}/token", elsewhere.issuer);
+    let leads = post(async move || axum::response::Redirect::temporary(&to));
+    let endpoint = crate::serve(Router::new().route("/token", leads)).await;
+    let document = json!({"token_endpoint": format!("{endpoint}/token")});
+    let fake = Fake::start(document, json!({}), json!({})).await;
+    assert!(fake.redeem(None).await.is_err());
+    assert!(elsewhere.got.lock().expect("what it has got").is_empty());
+}
+
+/// Everybody who wants to sign in would wait for it.
+#[tokio::test]
+async fn a_provider_without_a_document_is_not_asked_every_time() {
+    let asked = Arc::new(Mutex::new(0));
+    let count = asked.clone();
+    let none = Router::new().fallback(move || {
+        *count.lock().expect("a number") += 1;
+        async { StatusCode::NOT_FOUND }
+    });
+    let issuer = crate::serve(none).await;
+    let provider = Provider::new(&issuer, CLIENT, None).expect("the settings are right");
+    for _ in 0..3 {
+        assert!(provider.address(CALLBACK, "s", "n", "c").await.is_err());
+    }
+    assert_eq!(*asked.lock().expect("a number"), 1);
+}
+
 /// The secret and the code go there.
 #[test]
 fn a_provider_has_https_or_is_at_this_computer() {
