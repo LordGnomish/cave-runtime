@@ -32,7 +32,7 @@
 org        = "backstage"
 repo       = "backstage"
 version    = "v1.50.3"
-source_sha = "v1.50.3"
+source_sha = "3e08f45c2b916b811b0f7fb88c8041e59d0a0895"
 name       = "Backstage"
 license    = "Apache-2.0"
 language   = "TypeScript"
@@ -721,38 +721,6 @@ upstream_path = "/adr"
 local_path    = "/admin/adr"
 
 # ── [[tests]] — upstream Cypress / RTL → local Rust integration ──────────────
-
-[[tests]]
-upstream_test = "SessionsList.test.tsx"
-local_test    = "list_filters_to_owner"          # crates/cave-portal/src/admin/auth/mod.rs
-
-[[tests]]
-upstream_test = "WebAuthnCredentials.test.tsx"
-local_test    = "webauthn_lists_registered_credentials_per_user"  # tests/admin_auth_phase3.rs
-
-[[tests]]
-upstream_test = "AuthenticationFlows.test.tsx"
-local_test    = "flows_lists_authentication_flows"                # tests/admin_auth_phase3.rs
-
-[[tests]]
-upstream_test = "IdentityProviders.test.tsx"
-local_test    = "idp_lists_identity_provider_instances"           # tests/admin_auth_phase3.rs
-
-[[tests]]
-upstream_test = "ConnectWorkerOverview.test.tsx"
-local_test    = "render_main_view_contains_tab_anchors"           # tests/admin_streams_connect.rs
-
-[[tests]]
-upstream_test = "PermissionAuthorize.test.tsx"
-local_test    = "list_refuses_without_perm"      # crates/cave-portal/src/admin/auth/mod.rs
-
-[[tests]]
-upstream_test = "ExplorePage.test.tsx"
-local_test    = "render_includes_realm_chips_and_upstream_link"   # crates/cave-portal/src/admin/auth/mod.rs
-
-[[tests]]
-upstream_test = "AnnouncementsCard.test.tsx"
-local_test    = "render_excludes_evil_row"       # crates/cave-portal/src/admin/auth/mod.rs
 
 # ── [[functions]] — illustrative function-level mappings (not exhaustive) ────
 

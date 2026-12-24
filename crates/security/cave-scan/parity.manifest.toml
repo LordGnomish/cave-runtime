@@ -20,6 +20,7 @@ source_sha = { sonarqube = "v10.4.1", trivy = "v0.70.0" }
 org     = "aquasecurity"
 repo    = "trivy"
 version = "v0.70.0"
+source_sha = "8a3177aedf7ee0864920eb1852eef031cd3742b8"
 purpose = "Vulnerability / IaC / secrets / license scanning packets — see [parity_s2..s4]"
 
 [parity]
@@ -757,7 +758,7 @@ notes      = "S3-port-only parity ratio; merge with global parity table after S1
 org     = "aquasecurity"
 repo    = "trivy"
 version = "v0.70.0"
-sha     = "8a3177a"
+sha     = "8a3177aedf7ee0864920eb1852eef031cd3742b8"
 name    = "Trivy"
 license = "Apache-2.0"
 language= "Go"

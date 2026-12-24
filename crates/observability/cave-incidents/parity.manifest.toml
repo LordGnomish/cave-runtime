@@ -14,7 +14,7 @@
 org        = "grafana"
 repo       = "oncall"
 version    = "v1.10.0"
-source_sha = "d7c4a3b2e5f1c8a9b6e3d7c4a3b2e5f1c8a9b6e3"   # v1.10.0 tag (grafana/oncall)
+source_sha = "73a073d3d1467a39be228304eb5b809f29033965"
 name       = "Grafana OnCall"
 license    = "AGPL-3.0"
 language   = "Python"

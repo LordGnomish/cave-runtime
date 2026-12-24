@@ -25,7 +25,7 @@ org        = "apache"
 repo       = "iceberg-rust"
 version    = "0.4.0"
 license    = "Apache-2.0"
-source_sha = "0.4.0"  # crate version tag
+source_sha = "d93e5e822ebfa2b2ff654f86102489e55a8dc422"
 
 [parity]
 # 2026-05-19 — Charter v2 paperwork scaffold. cave-lakehouse is a
@@ -58,6 +58,7 @@ target_tests = 30        # qwen-pump B-prime target (#[test] count in tests/qwen
 org     = "apache"
 repo    = "iceberg-rust"
 version = "0.4.0"
+source_sha = "d93e5e822ebfa2b2ff654f86102489e55a8dc422"
 role    = "primary-table-format"
 notes   = "Table format — partition layout, snapshot isolation, time-travel."
 
@@ -65,6 +66,7 @@ notes   = "Table format — partition layout, snapshot isolation, time-travel."
 org     = "apache"
 repo    = "datafusion"
 version = "44.0.0"
+source_sha = "3cc3fca31e6edc2d953e663bfd7f856bcb70d8c4"
 role    = "primary-engine"
 notes   = "Query engine — SQL planner, DataFrame, vectorized executor."
 
@@ -72,6 +74,7 @@ notes   = "Query engine — SQL planner, DataFrame, vectorized executor."
 org     = "delta-io"
 repo    = "delta-rs"
 version = "0.18.0"
+tag     = "rust-v0.18.0"
 role    = "optional-table-format"
 notes   = "Optional second table format. Iceberg is the primary; Delta is opt-in for Databricks-aligned workflows."
 
@@ -79,6 +82,7 @@ notes   = "Optional second table format. Iceberg is the primary; Delta is opt-in
 org     = "apache"
 repo    = "hudi-rs"
 version = "0.2.0"
+tag     = "release-0.2.0"
 role    = "optional-table-format"
 notes   = "Optional third table format. Defer concrete impl until Iceberg + Delta are 100% parity."
 
@@ -86,6 +90,7 @@ notes   = "Optional third table format. Defer concrete impl until Iceberg + Delt
 org     = "apache"
 repo    = "arrow-rs"
 version = "53.0.0"
+source_sha = "ffd216d57469a33303c0d2ec9b974fd25cc0e0f9"
 role    = "io-substrate"
 notes   = "Parquet columnar IO + Arrow in-memory representation."
 
