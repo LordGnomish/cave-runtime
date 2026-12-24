@@ -76,6 +76,23 @@ fn a_sign_in_at_the_registry_ends_with_the_person() {
     over(&Server::start(program(home.path())));
 }
 
+/// The server has made it, and it is in a file: the page asks for another one.
+#[test]
+fn the_first_password_is_for_the_page_only() {
+    let home = TempDir::new().unwrap();
+    let server = Server::start(program(home.path()));
+    let made = first_password(&home);
+    for more in ["", "&offline_token=true"] {
+        let (status, answer) = login(&server, "admin", &made, more);
+        assert_eq!(status, 403, "{answer}");
+        let error = &json(&answer)["errors"][0];
+        assert_eq!(error["code"], "DENIED");
+        assert!(error["message"].as_str().unwrap().contains("portal"));
+    }
+    first_sign_in(&home, &server);
+    assert_eq!(login(&server, "admin", OF_THE_ADMINISTRATOR, "").0, 200);
+}
+
 /// What a person may do is what it is now, and not what it was at the sign-in.
 #[test]
 fn a_change_of_roles_counts_at_the_registry() {
