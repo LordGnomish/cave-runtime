@@ -18,7 +18,7 @@ use cave_kubelet::node::measure::{Disk, Memory};
 use cave_kubelet::node::nodeobject::{conditions, Health};
 use cave_kubelet::node::pods::Parts;
 use cave_kubelet::node::run::run_with;
-use cave_kubelet::node::server::ServerConfig;
+use cave_kubelet::node::server::{Listen, ServerConfig};
 use fake::{Fake, FakeImages, FakeNetwork};
 use serde_json::{json, Value};
 use small::Small;
@@ -149,10 +149,20 @@ impl Kubelet {
     }
 
     fn start_with(small: &Small, shown: Option<Arc<cave_kubelet::agent::KubeletState>>) -> Self {
+        Self::start_at(small, shown, "192.0.2.10", |address| Listen::At(address))
+    }
+
+    /// The same on a node with the address `node`.
+    fn start_at(
+        small: &Small,
+        shown: Option<Arc<cave_kubelet::agent::KubeletState>>,
+        node: &str,
+        listen: impl Fn(std::net::SocketAddr) -> Listen,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let engine = Fake::new(Clock::of_computer());
         let mut config = NodeConfig::new("n1", dir.path());
-        config.host_ips = vec!["192.0.2.10".parse().unwrap()];
+        config.host_ips = vec![node.parse().unwrap()];
         config.capacity = [("cpu", 4000), ("memory", 8 << 30), ("pods", 110)]
             .map(|(name, amount)| (name.to_string(), amount))
             .into();
@@ -162,7 +172,7 @@ impl Kubelet {
         let address = listener.local_addr().unwrap();
         drop(listener);
         config.server = Some(ServerConfig {
-            address,
+            listen: listen(address),
             certificate: None,
             client_ca: None,
         });
@@ -267,6 +277,37 @@ async fn the_port_leaves_room_for_the_pods() {
         assert!(end.await.expect("it is still open").is_err());
     }
     kubelet.end().await;
+}
+
+/// The port is open where the others of the cluster look for it, and nowhere
+/// else.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_port_is_open_at_the_address_of_the_node_alone() {
+    let small = Small::start().await;
+    let node = "127.0.0.2";
+    let kubelet = Kubelet::start_at(&small, None, node, |address| Listen::AtNode(address.port()));
+    let port = kubelet.address.port();
+    let connects = |ip: &str| std::net::TcpStream::connect((ip, port)).is_ok();
+    until("the port is open", || connects(node)).await;
+    assert!(!connects("127.0.0.1"));
+    until("the node says which", || {
+        let node = small.get(NODE).unwrap_or_default();
+        node["status"]["daemonEndpoints"]["kubeletEndpoint"]["Port"] == port
+    })
+    .await;
+    kubelet.end().await;
+}
+
+/// A port that somebody else has is an error, as it is for a given address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_port_of_the_node_that_is_taken_ends_the_kubelet() {
+    let small = Small::start().await;
+    let taken = std::net::TcpListener::bind("127.0.0.2:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let kubelet = Kubelet::start_at(&small, None, "127.0.0.2", |_| Listen::AtNode(port));
+    let ended = tokio::time::timeout(Duration::from_secs(10), kubelet.task).await;
+    let why = ended.expect("it goes on").unwrap().unwrap_err();
+    assert!(why.contains(&format!("127.0.0.2:{port}")), "{why}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

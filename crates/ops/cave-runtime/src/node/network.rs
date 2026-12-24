@@ -255,6 +255,25 @@ mod tests {
     use super::*;
     use cave_kubelet::node::runtime::HostPort;
 
+    /// The network is the one of this program, also on a computer that has a
+    /// file of another one, and the log says that there is such a file.
+    #[test]
+    fn a_file_of_another_network_is_not_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let range = "10.42.0.0/24".parse().unwrap();
+        let config = config_of(&dir.path().join("network"), vec![range]);
+        assert!(config.cni_conf_dir.starts_with(dir.path()));
+
+        let usual = dir.path().join("net.d");
+        assert_eq!(networks_of_others(&usual), Vec::<String>::new());
+        std::fs::create_dir(&usual).unwrap();
+        for name in ["87-podman.conflist", "readme.txt", "10-other.conf"] {
+            std::fs::write(usual.join(name), "{}").unwrap();
+        }
+        let found = networks_of_others(&usual);
+        assert_eq!(found, ["10-other.conf", "87-podman.conflist"]);
+    }
+
     #[test]
     fn a_pod_keeps_its_ports_and_has_the_id_of_its_sandbox() {
         let port = |protocol: &str| HostPort {

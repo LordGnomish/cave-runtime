@@ -469,6 +469,11 @@ async fn a_pod_for_this_node_runs_and_outlives_the_server() {
     world.until("the node has its address", |s| {
         addresses(s).contains("192.0.2.10").then_some(())
     });
+    let kubelet = |ip: &str| std::net::TcpStream::connect((ip, 10250)).is_ok();
+    world.until("the port of the kubelet", |_| {
+        kubelet("192.0.2.10").then_some(())
+    });
+    assert!(!kubelet("127.0.0.1"));
     let port = json!({"ports": [{"containerPort": 80, "hostPort": 8088}]});
     world.apply(&[world.pod("web", port)]);
     world.until_ready_pods("web", 1);

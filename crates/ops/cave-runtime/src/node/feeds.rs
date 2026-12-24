@@ -292,6 +292,71 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
+    struct Told(tokio::sync::mpsc::UnboundedReceiver<u32>);
+
+    impl Source for Told {
+        type State = u32;
+        async fn next(&mut self) -> Option<u32> {
+            self.0.recv().await
+        }
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never: {what}");
+    }
+
+    /// Ready means that the last state is in force, and not an older one.
+    #[tokio::test]
+    async fn a_state_that_cannot_be_loaded_is_not_ready() {
+        let board = crate::parts::Board::default();
+        let mut parts = crate::parts::Parts::new(board.clone());
+        let (tell, told) = tokio::sync::mpsc::unbounded_channel();
+        let told = Arc::new(Mutex::new(Some(Told(told))));
+        // It takes states below 10, and any when there is room.
+        let has_room = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let in_force = Arc::new(Mutex::new(0));
+        let (room, now) = (has_room.clone(), in_force.clone());
+        parts.begin("policies", move |run| {
+            let source = lock(&told).take().unwrap();
+            let (room, now) = (room.clone(), now.clone());
+            keep_in_force(source, run, move |state| {
+                let is_taken = state < 10 || room.load(std::sync::atomic::Ordering::SeqCst);
+                if is_taken {
+                    *lock(&now) = state;
+                }
+                let why = NetworkError::Internal("the disk has no room".into());
+                std::future::ready(if is_taken { Ok(Vec::new()) } else { Err(why) })
+            })
+        });
+        let state = || board.all()[0].state.clone();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!board.is_ready(), "nothing was told yet");
+        tell.send(1).unwrap();
+        until("the first is in force", || board.is_ready()).await;
+        tell.send(11).unwrap();
+        until("it is said", || !board.is_ready()).await;
+        assert!(state().why().contains("no room"), "{:?}", state());
+        assert_eq!(*lock(&in_force), 1);
+        // It is tried again without anything new.
+        has_room.store(true, std::sync::atomic::Ordering::SeqCst);
+        until("the second is in force", || board.is_ready()).await;
+        assert_eq!(*lock(&in_force), 11);
+        // One that is newer takes the place of one that cannot be loaded.
+        has_room.store(false, std::sync::atomic::Ordering::SeqCst);
+        tell.send(12).unwrap();
+        until("it is said again", || !board.is_ready()).await;
+        tell.send(3).unwrap();
+        until("the newest is in force", || board.is_ready()).await;
+        assert_eq!(*lock(&in_force), 3);
+        parts.stop().await;
+    }
+
     #[test]
     fn a_pod_is_known_by_its_labels_addresses_and_ports() {
         let pod = pod_of(&read(json!({

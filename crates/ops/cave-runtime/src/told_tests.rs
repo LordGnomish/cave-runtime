@@ -137,3 +137,27 @@ fn the_log_has_the_warnings_of_every_part() {
     let has = ["not applied", "no rules", "begins", "looked"].map(|text| log.contains(text));
     assert_eq!(has, [true, true, true, false], "{log}");
 }
+
+/// In developer mode everybody who asks gets a token of an administrator, and
+/// one of those can run a pod.
+#[test]
+fn developer_mode_and_pods_do_not_go_together() {
+    let options = |run_pods| crate::NodeOptions {
+        run_pods,
+        node_name: Some("one".into()),
+        pod_cidr: "10.42.0.0/24".parse().unwrap(),
+        cluster_cidr: "10.42.0.0/16".parse().unwrap(),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let why = crate::node_to_be(&options(true), Some(dir.path()), true).unwrap_err();
+    let why = why.to_string();
+    assert!(
+        why.contains("CAVE_DEV_MODE") && why.contains("--run-pods"),
+        "{why}"
+    );
+    assert!(!dir.path().join("cluster.json").exists());
+    assert_eq!(
+        crate::node_to_be(&options(false), Some(dir.path()), true).unwrap(),
+        None
+    );
+}
