@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+cave-core = { path = "../../core/cave-core", features = ["http"] }
 cave-kernel = { path = "../../core/cave-kernel" }
 
 # Async runtime
@@ -49,6 +50,7 @@ async-trait = "0.1"
 futures = "0.3"
 
 [dev-dependencies]
+cave-core = { path = "../../core/cave-core", features = ["http-testing"] }
 tower = { workspace = true, features = ["util"] }
 proptest = "1"
 ring = { workspace = true }
