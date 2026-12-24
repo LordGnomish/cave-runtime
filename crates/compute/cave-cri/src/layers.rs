@@ -23,14 +23,21 @@ use crate::files::Folder;
 use crate::models::{OciImage, OciLayer};
 use crate::paths::private_dir;
 use crate::rootfs::{overlay_lower_dirs, unpack_layer};
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 /// Next to the folder `fs` of a layer that hides everything below it.
 const HIDES_LOWER: &str = "hides-lower";
 /// How a layer is called while it is being unpacked.
 const UNFINISHED: &str = ".new-";
+/// So many layers are unpacked at once. Each takes memory for what its
+/// decompression looks back at, up to 128 MiB with zstd, so the number does
+/// not grow with the number of processors. containerd has the same one when
+/// it unpacks an image for a container (`unpackImage` in
+/// internal/cri/opts/container.go, v2.4.4).
+const AT_ONCE: usize = 3;
 
 /// One unpacked layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,14 +60,67 @@ fn chain_id(below: Option<&Digest>, diff_id: &Digest) -> Digest {
     }
 }
 
+/// Whose turn it is to unpack a layer: no layer is unpacked twice at the same
+/// time, and no more than [`AT_ONCE`] are.
+#[derive(Debug, Default)]
+struct Turns {
+    /// The layers that are being unpacked.
+    taken: Mutex<HashSet<Digest>>,
+    given_back: Condvar,
+}
+
+impl Turns {
+    /// The turn to unpack the layer `id`. If somebody else unpacks it, this
+    /// waits for them; `None` says that it `is_there` now. If it is not, they
+    /// could not unpack it, and it is the turn of whoever comes next.
+    fn take(&self, id: &Digest, is_there: impl Fn() -> bool) -> Option<Turn<'_>> {
+        let mut taken = self.taken();
+        loop {
+            if !taken.contains(id) {
+                if is_there() {
+                    return None;
+                }
+                if taken.len() < AT_ONCE {
+                    taken.insert(id.clone());
+                    let id = id.clone();
+                    return Some(Turn { turns: self, id });
+                }
+            }
+            taken = self
+                .given_back
+                .wait(taken)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Nobody holds this lock for longer than it takes to change the set, so
+    /// a thread that has panicked with it has left nothing half done.
+    fn taken(&self) -> MutexGuard<'_, HashSet<Digest>> {
+        self.taken.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A turn that somebody has. It is given back when it is dropped, also by a
+/// thread that panics.
+struct Turn<'a> {
+    turns: &'a Turns,
+    id: Digest,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.turns.taken().remove(&self.id);
+        // Everybody, because each waits for something else.
+        self.turns.given_back.notify_all();
+    }
+}
+
 /// The unpacked layers below one folder.
 #[derive(Debug)]
 pub struct LayerStore {
     layers: PathBuf,
     names: PathBuf,
-    /// Held while something is unpacked, so that two containers of a new
-    /// image do not both do it.
-    unpacking: Mutex<()>,
+    turns: Turns,
 }
 
 impl LayerStore {
@@ -69,12 +129,13 @@ impl LayerStore {
         Self {
             layers: root.join("layers"),
             names: root.join("l"),
-            unpacking: Mutex::new(()),
+            turns: Turns::default(),
         }
     }
 
     /// The layers of `image`, base first. What is not there yet is unpacked
-    /// from the blobs of the image, which needs root.
+    /// from the blobs of the image, which needs root. A layer that is being
+    /// unpacked for another image is waited for.
     pub fn prepare(&self, image: &OciImage) -> CriResult<Vec<UnpackedLayer>> {
         let diff_ids = &image.config.diff_ids;
         if diff_ids.len() != image.layers.len() {
@@ -105,14 +166,8 @@ impl LayerStore {
         below: &[UnpackedLayer],
     ) -> CriResult<UnpackedLayer> {
         let place = self.layers.join(id.algorithm().as_str()).join(id.hex());
-        if !place.exists() {
-            let _only_one = self
-                .unpacking
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if !place.exists() {
-                self.unpack(&place, diff_id, layer, below)?;
-            }
+        if let Some(_turn) = self.turns.take(id, || place.exists()) {
+            self.unpack(&place, diff_id, layer, below)?;
         }
         Ok(UnpackedLayer {
             folder: self.short_name(id)?,
@@ -278,5 +333,32 @@ impl LayerStore {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nobody waits for a thread that has panicked. That images wait for each
+    /// other as they should is in `tests/layer_store.rs`.
+    #[test]
+    fn a_thread_that_panics_gives_its_turn_back() {
+        let turns = Turns::default();
+        let id = Digest::compute(DigestAlgorithm::Sha256, b"a layer");
+        let is_missing = || false;
+
+        let ended = std::thread::scope(|scope| {
+            let unpack = || {
+                let _turn = turns.take(&id, is_missing).unwrap();
+                panic!("in the middle of a layer");
+            };
+            scope.spawn(unpack).join()
+        });
+
+        assert!(ended.is_err());
+        assert!(turns.taken().is_empty());
+        assert!(turns.take(&id, is_missing).is_some());
+        assert!(turns.take(&id, || true).is_none());
     }
 }
