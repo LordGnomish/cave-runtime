@@ -31,3 +31,14 @@ async fn a_subject_that_nobody_registered_has_no_versions() {
     let (status, _) = ask(&router, "GET", "/subjects/orders/versions").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// Nothing in the server listens for the clients of Kafka and Pulsar.
+#[tokio::test]
+async fn no_port_is_named_that_nobody_opened() {
+    let router = router(Arc::new(StreamsState::default()));
+    let (_, told) = ask(&router, "GET", "/api/streams/health").await;
+    assert_eq!(told["kafka"]["listening"], false);
+    assert_eq!(told["pulsar"]["listening"], false);
+    assert!(told["kafka"].get("port").is_none(), "{told}");
+    assert!(told["pulsar"].get("port").is_none(), "{told}");
+}

@@ -44,6 +44,9 @@ mod raft_command;
 mod raft_core;
 mod raft_driver;
 mod raft_transport;
+mod served;
+#[cfg(test)]
+mod served_tests;
 mod stop;
 
 static PORTAL_HTML: &str = include_str!("portal_index.html");

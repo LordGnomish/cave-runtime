@@ -103,3 +103,16 @@ async fn harbor_does_not_promise_scans_and_notifications() {
     assert_eq!(info["with_trivy"], false);
     assert_eq!(info["notification_enable"], false);
 }
+
+/// It has no database, no Redis and no workers.
+#[tokio::test]
+async fn pulp_is_connected_to_nothing() {
+    let router = pulp::router(Arc::new(pulp::ArtifactsState::default()));
+    let (status, told) = ask(&router, "GET", "/pulp/api/v3/status/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(told["database_connection"]["connected"], false);
+    assert_eq!(told["redis_connection"]["connected"], false);
+    for list in ["online_workers", "online_content_apps"] {
+        assert_eq!(told[list], serde_json::json!([]), "{list}");
+    }
+}
