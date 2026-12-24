@@ -31,7 +31,7 @@ use cave_auth::keycloak::realm::{RealmRequest, RealmStore};
 use cave_auth::keycloak::user::UserStore;
 use cave_auth::oauth_endpoints::id_token::{IdTokens, about};
 use cave_auth::oauth_endpoints::{
-    AuthorizationCode, CodeRedemption, OAuthEndpointsState, authorize,
+    AuthorizationCode, CodeRedemption, Issuer, OAuthEndpointsState, authorize,
 };
 use cave_auth::oidc::{AuthorizationRequest, PkceVerifier};
 use cave_auth::people::Holder;
@@ -172,8 +172,15 @@ pub fn router(server: Arc<SignIn>) -> anyhow::Result<Router> {
 
 /// The realm leads a browser back to the address where it is: the portal is at
 /// no other one.
-async fn back_to_here(State(server): State<Arc<SignIn>>, request: Request, next: Next) -> Response {
+async fn back_to_here(
+    State(server): State<Arc<SignIn>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let here = origin(&server, request.uri(), request.headers());
+    if let Some(here) = &here {
+        request.extensions_mut().insert(Issuer(here.clone()));
+    }
     let here = here.map(|here| format!("{here}{CALLBACK}?"));
     let answer = next.run(request).await;
     let to = answer.headers().get(header::LOCATION);
@@ -355,6 +362,9 @@ struct Answered {
     code: String,
     #[serde(default)]
     state: String,
+    /// Whose answer it is (RFC 9207).
+    #[serde(default)]
+    iss: String,
 }
 
 async fn callback(
@@ -373,7 +383,7 @@ async fn callback(
         let text = "This browser has not begun this sign-in, or it was too long ago.";
         said(status, "The sign-in begins again", text)
     };
-    let Some(begun) = begun else {
+    let Some(begun) = begun.filter(|begun| begun.origin == answered.iss) else {
         return again(StatusCode::BAD_REQUEST);
     };
     let callback = format!("{}{CALLBACK}", begun.origin);

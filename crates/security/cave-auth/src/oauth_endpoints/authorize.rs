@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Source: keycloak/keycloak@v22.0.0 services/.../oidc/endpoints/AuthorizationEndpoint.java
+// Source: keycloak/keycloak@26.8.4 services/.../oidc/endpoints/AuthorizationEndpoint.java
 //
 //! The `GET/POST /realms/{realm}/protocol/openid-connect/auth` endpoint.
 //!
@@ -13,7 +13,8 @@
 //!   `sign_in.html` sends; the real upstream allows any registered
 //!   `AuthenticationFlow` here. Whoever has to change the password first
 //!   does it on the same page
-//! - redirect-back with `code`+`state`
+//! - redirect-back with `code`+`state`, and with `iss` (RFC 9207) where the
+//!   server knows its address ([`super::Issuer`])
 //!
 //! Both methods check the same things in the same order: realm, pushed
 //! request, client, redirect address, and then the parameters. Nothing is
@@ -29,8 +30,9 @@
 
 use axum::{
     Json, Router,
-    extract::{Form, Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    extract::{Form, Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
@@ -43,7 +45,7 @@ use crate::address::Address;
 use crate::somebody::Holder;
 
 use super::{
-    AuthorizationCode, OAuthEndpointsState,
+    AuthorizationCode, Issuer, OAuthEndpointsState,
     authz_request::{
         AuthzError, AuthzRequest, ResponseKind, ValidatedAuthzRequest, require_challenge, validate,
     },
@@ -414,6 +416,9 @@ pub async fn authorize_post(
     if let Some(v) = form.get("prompt") {
         q.prompt = Some(v.clone());
     }
+    if let Some(v) = form.get("response_mode") {
+        q.response_mode = Some(v.clone());
+    }
     // The form has an empty field for a parameter that was not there.
     if let Some(v) = form.get("code_challenge").filter(|v| !v.is_empty()) {
         q.code_challenge = Some(v.clone());
@@ -484,10 +489,33 @@ fn html_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// The parameters that an answer adds to the address of the client, and those
+/// of the other flows (`RedirectUtils.FORBIDDEN_OIDC_PARAMS`).
+const OF_THE_ANSWER: [&str; 11] = [
+    "code",
+    "id_token",
+    "access_token",
+    "token_type",
+    "expires_in",
+    "state",
+    "iss",
+    "error",
+    "error_description",
+    "session_state",
+    "response",
+];
+
 fn client_allows_redirect(allow: &[String], r: &str) -> bool {
-    // Keycloak v22: exact match only for OIDC (relaxed match was dropped),
-    // except that an address of this computer can have any port
-    // (`RedirectUtils`, RFC 8252 section 7.3).
+    let query = r.split_once('?').map_or("", |(_, query)| query);
+    let is_of_the_answer =
+        |name: &str| OF_THE_ANSWER.iter().any(|of| of.eq_ignore_ascii_case(name));
+    let fields = serde_urlencoded::from_str::<Vec<(String, String)>>(query);
+    let is_plain = fields.is_ok_and(|all| !all.iter().any(|(name, _)| is_of_the_answer(name)));
+    if r.contains('#') || !is_plain {
+        return false;
+    }
+    // Exactly as it is registered, except that an address of this computer can
+    // have any port (`RedirectUtils`, RFC 8252 section 7.3).
     let without_port = without_loopback_port(r);
     allow
         .iter()
@@ -528,12 +556,35 @@ fn error_redirect(error: &'static str, desc: &str, req: &AuthzRequest) -> Respon
     Redirect::to(&url).into_response()
 }
 
+/// Says in an answer to the client from which realm it is, and that no cache
+/// keeps it.
+async fn says_from_whom(request: Request, next: Next) -> Response {
+    let issuer = request.extensions().get::<Issuer>().cloned();
+    let mut answer = next.run(request).await;
+    // Every address that this endpoint leads to is one of a client, and has at
+    // least one parameter.
+    let headers = answer.headers_mut();
+    let Some(to) = headers.get(header::LOCATION) else {
+        return answer;
+    };
+    if let (Some(Issuer(issuer)), Ok(to)) = (issuer, to.to_str()) {
+        let to = format!("{to}&iss={}", urlencoding::encode(&issuer));
+        if let Ok(to) = to.parse() {
+            headers.insert(header::LOCATION, to);
+        }
+    }
+    let not_kept = HeaderValue::from_static("no-store");
+    headers.insert(header::CACHE_CONTROL, not_kept);
+    answer
+}
+
 pub fn router(state: OAuthEndpointsState) -> Router {
     Router::new()
         .route(
             "/realms/{realm}/protocol/openid-connect/auth",
             get(authorize_get).post(authorize_post),
         )
+        .layer(middleware::from_fn(says_from_whom))
         .with_state(state)
 }
 
@@ -545,7 +596,7 @@ mod tests {
         realm::{RealmRequest, RealmStore},
         user::{CreateUserRequest, UserStore},
     };
-    use axum::{body::Body, http::Request};
+    use axum::body::Body;
     use tower::ServiceExt;
 
     async fn setup() -> (Router, OAuthEndpointsState) {

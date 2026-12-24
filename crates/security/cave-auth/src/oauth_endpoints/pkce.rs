@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Source: keycloak/keycloak@v22.0.0 services/.../oidc/utils/PkceUtils.java
+// Source: keycloak/keycloak@26.8.4 services/.../oidc/utils/PkceUtils.java
 //
 //! PKCE (RFC 7636) — code_challenge / code_verifier validation.
 //!
@@ -7,10 +7,11 @@
 //! method. Validation rules:
 //! - verifier length: 43..=128 characters (RFC 7636 §4.1)
 //! - verifier chars: unreserved set `ALPHA / DIGIT / "-" / "." / "_" / "~"`
+//! - the names of the methods are compared as they are written
 //! - challenge for `S256`: BASE64URL(SHA-256(verifier)), no padding
 //!
-//! Used by `authorize.rs` (to store the challenge) and `token_endpoint`
-//! (to verify the verifier on `code` exchange).
+//! Used by `authorize.rs` (to store the challenge) and by
+//! `AuthorizationCodeStore::redeem` (to verify the verifier).
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
@@ -25,8 +26,8 @@ pub enum PkceMethod {
 impl PkceMethod {
     pub fn parse(s: &str) -> Result<Self, &'static str> {
         match s {
-            "plain" | "PLAIN" => Ok(Self::Plain),
-            "S256" | "s256" => Ok(Self::S256),
+            "plain" => Ok(Self::Plain),
+            "S256" => Ok(Self::S256),
             _ => Err("invalid_request"),
         }
     }
