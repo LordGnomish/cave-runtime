@@ -47,6 +47,10 @@ class Names(unittest.TestCase):
         found = self.names("server/mvcc/kvstore_test.go", GO)
         self.assertEqual(found, {("", "TestPut"), ("Suite", "TestOfASuite"), ("", "TestCommented")})
 
+    def test_go_with_ginkgo(self):
+        text = 'var _ = Describe("a", func() {\n\tIt("starts", func() {})\n\tPIt("waits", f)\n\tEntry("one", 1),\n\tExit("no")\n})\n'
+        self.assertEqual(self.names("tests/vm_test.go", text), {("", "starts"), ("", "waits"), ("", "one")})
+
     def test_go_outside_of_a_test_file_has_none(self):
         self.assertEqual(self.names("server/mvcc/kvstore.go", GO), set())
 
