@@ -804,10 +804,6 @@ mod tests {
 
     /// Propose path is reachable repeatedly through the kernel adapter — the
     /// adapter's mpsc-based wiring does not leak resources across calls.
-    /// (Note: the cave-ha single-node `read_index` path is known to block on
-    /// quorum-ack accounting and is exercised in cave-ha's multi-node
-    /// integration tests rather than here. The kernel adapter's `read_index`
-    /// implementation itself is a one-line forward + error map.)
     #[tokio::test(flavor = "multi_thread")]
     async fn kernel_handle_propose_repeated_calls_advance_index() {
         let sm: Arc<dyn StateMachine> = Arc::new(NoopStateMachine);

@@ -257,11 +257,15 @@ impl Watches {
             come_to = revision;
             if compacted != 0 {
                 self.watches.remove(&id);
-                let answer = pb::WatchResponse {
+                let mut answer = pb::WatchResponse {
                     canceled: true,
                     compact_revision: compacted as i64,
                     ..self.about(id, revision)
                 };
+                // `syncWatchers` names no revision here.
+                if let Some(header) = &mut answer.header {
+                    header.revision = 0;
+                }
                 self.send(answer).await?;
                 return Ok(come_to);
             }

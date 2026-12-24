@@ -182,11 +182,6 @@ async fn test_batched_proposals() {
 }
 
 /// ReadIndex returns a log index that is safe for linearizable reads.
-///
-/// Hangs deterministically — ReadIndex never completes on a single-node
-/// cluster because the heartbeat round-trip used for quorum confirmation
-/// never lands. Tracking via the Raft kernel ReadIndex path.
-#[ignore = "hangs on single-node cluster — ReadIndex quorum confirmation never lands"]
 #[tokio::test]
 async fn test_read_index() {
     let (handles, _, _net) = spawn_cluster_kv(1).await;

@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! What a request does to the keys.
 //!
-//! It is what etcd v3.6.10 does (`server/etcdserver/txn/txn.go` and
+//! It is what etcd does (`server/etcdserver/txn` and
 //! `server/storage/mvcc/kvstore_txn.go`, Apache-2.0), on etcd's own messages.
 //! The requests of the HTTP routes are turned into them. One request is one
 //! revision, however many keys it changes, and none if it changes nothing.
@@ -101,13 +101,30 @@ pub(crate) fn range(
     now: u64,
     req: &pb::RangeRequest,
 ) -> EtcdResult<pb::RangeResponse> {
-    let (kvs, mut resp) = found(keys, now, req)?;
-    let copy = if req.keys_only {
-        without_value
-    } else {
-        key_value
+    execute_range(keys, now, req, true)
+}
+
+/// Without `with_total`, the keys behind the limit are not counted.
+fn execute_range(
+    keys: &Mvcc,
+    now: u64,
+    req: &pb::RangeRequest,
+    with_total: bool,
+) -> EtcdResult<pb::RangeResponse> {
+    let (kvs, mut resp) = found(keys, now, req, with_total)?;
+    let copy = |kv: &Arc<KeyValue>| match req.keys_only {
+        true => pb::KeyValue {
+            // `FastKeysOnly`: the index of etcd does not have the leases, and it
+            // looks further only to sort by value.
+            lease: match req.sort_target() {
+                pb::range_request::SortTarget::Value => kv.lease.unwrap_or(0),
+                _ => 0,
+            },
+            ..without_value(kv)
+        },
+        false => key_value(kv),
     };
-    resp.kvs = kvs.into_iter().map(|kv| copy(kv)).collect();
+    resp.kvs = kvs.into_iter().map(copy).collect();
     Ok(resp)
 }
 
@@ -116,6 +133,7 @@ fn found<'a>(
     keys: &'a Mvcc,
     now: u64,
     req: &'a pb::RangeRequest,
+    with_total: bool,
 ) -> EtcdResult<(Vec<&'a Arc<KeyValue>>, pb::RangeResponse)> {
     let revision = revision_of(keys, now, req)?;
     let wanted = Keys::new(&req.key, &req.range_end);
@@ -137,13 +155,18 @@ fn found<'a>(
     let revisions = |least: i64, most: i64, revision: u64| {
         (least == 0 || number(revision) >= least) && (most == 0 || number(revision) <= most)
     };
-    // The first ones are enough where the order is the one they come in.
-    let enough = limit.filter(|_| req.sort_order == 0 && req.sort_target == 0);
+    // The first ones are enough where nobody asked for another order
+    // (`rangeLimit`). They are sorted if the target is not the key.
+    let enough = limit.filter(|_| is_default_ordering(req) && !has_revision_filters(req));
     let mut kvs: Vec<&Arc<KeyValue>> = Vec::new();
     for kv in found {
+        let has_enough = enough.is_some_and(|limit| kvs.len() > limit);
+        if has_enough && !with_total {
+            break;
+        }
         // The filters do not change the count (`rr.Count`).
         resp.count += 1;
-        if enough.is_none_or(|limit| kvs.len() <= limit)
+        if !has_enough
             && revisions(req.min_mod_revision, req.max_mod_revision, kv.mod_revision)
             && revisions(
                 req.min_create_revision,
@@ -162,18 +185,121 @@ fn found<'a>(
     Ok((kvs, resp))
 }
 
-/// Another target than the key is sorted upwards if nothing is said.
+/// `IsDefaultOrdering`.
+pub(crate) fn is_default_ordering(req: &pb::RangeRequest) -> bool {
+    use pb::range_request::{SortOrder, SortTarget};
+    match req.sort_order() {
+        SortOrder::None => true,
+        SortOrder::Ascend => req.sort_target() == SortTarget::Key,
+        SortOrder::Descend => false,
+    }
+}
+
+/// `HasRevisionFilters`.
+pub(crate) fn has_revision_filters(req: &pb::RangeRequest) -> bool {
+    let bounds = [
+        req.min_mod_revision,
+        req.max_mod_revision,
+        req.min_create_revision,
+        req.max_create_revision,
+    ];
+    bounds.iter().any(|bound| *bound != 0)
+}
+
+/// `EtcdServer.rangeStream`: a list in parts, each read on its own.
+pub(crate) struct Parts {
+    /// What the next part is of.
+    req: pb::RangeRequest,
+    /// The most keys there may be in all parts.
+    most: i64,
+    so_far: i64,
+    /// The last revision when the list began, 0 before.
+    began_in: i64,
+}
+
+impl Parts {
+    /// `initialStreamChunkLimit`.
+    const FIRST: i64 = 10;
+
+    pub fn new(mut req: pb::RangeRequest) -> Self {
+        let most = if req.limit == 0 { i64::MAX } else { req.limit };
+        req.limit = most.min(Self::FIRST);
+        Self {
+            req,
+            most,
+            so_far: 0,
+            began_in: 0,
+        }
+    }
+
+    /// Reads a part of about `size` bytes, and says whether it is the last one.
+    /// Only that one has a header, and the count of the whole range.
+    pub fn next(&mut self, keys: &Mvcc, size: usize) -> EtcdResult<(pb::RangeResponse, bool)> {
+        let now = keys.revision;
+        let part = execute_range(keys, now, &self.req, false)?;
+        if self.req.count_only {
+            return Ok((part, true));
+        }
+        if self.began_in == 0 {
+            // What is written later is not in the list.
+            self.began_in = number(now);
+            if self.req.revision == 0 {
+                self.req.revision = self.began_in;
+            }
+        }
+        self.so_far += part.kvs.len() as i64;
+        let last = part.kvs.last().filter(|_| part.more);
+        let behind = last.map(|kv| [kv.key.as_slice(), b"\0"].concat());
+        let read = part.encoded_len();
+        let mut part = pb::RangeResponse {
+            kvs: part.kvs,
+            ..Default::default()
+        };
+        let is_last = behind.is_none() || self.so_far == self.most;
+        if is_last {
+            part.header = at_revision(self.began_in.unsigned_abs());
+            part.count = self.so_far;
+        }
+        let Some(behind) = behind else {
+            return Ok((part, true));
+        };
+        self.req.key = behind;
+        if is_last {
+            part.more = true;
+            let rest = pb::RangeRequest {
+                count_only: true,
+                ..self.req.clone()
+            };
+            part.count += execute_range(keys, now, &rest, false)?.count;
+            return Ok((part, true));
+        }
+        // `adjustChunkLimit`: half or double where the size is far off.
+        let limit = match read {
+            read if read < size / 2 => self.req.limit * 2,
+            read if read > size * 2 => self.req.limit / 2,
+            _ => self.req.limit,
+        };
+        self.req.limit = limit.max(1).min(self.most - self.so_far);
+        Ok((part, false))
+    }
+}
+
+/// Another target than the key is sorted upwards if nothing is said. Where two
+/// are alike, the order of the keys remains.
 fn sort(kvs: &mut [&Arc<KeyValue>], req: &pb::RangeRequest) {
     use pb::range_request::{SortOrder, SortTarget};
-    match req.sort_target() {
-        SortTarget::Key => {}
-        SortTarget::Version => kvs.sort_by_key(|kv| kv.version),
-        SortTarget::Create => kvs.sort_by_key(|kv| kv.create_revision),
-        SortTarget::Mod => kvs.sort_by_key(|kv| kv.mod_revision),
-        SortTarget::Value => kvs.sort_by(|a, b| a.value.cmp(&b.value)),
-    }
-    if req.sort_order() == SortOrder::Descend {
-        kvs.reverse();
+    let compare = |a: &KeyValue, b: &KeyValue| match req.sort_target() {
+        SortTarget::Key => a.key.cmp(&b.key),
+        SortTarget::Version => a.version.cmp(&b.version),
+        SortTarget::Create => a.create_revision.cmp(&b.create_revision),
+        SortTarget::Mod => a.mod_revision.cmp(&b.mod_revision),
+        SortTarget::Value => a.value.cmp(&b.value),
+    };
+    match (req.sort_order(), req.sort_target()) {
+        // They come in this order.
+        (SortOrder::None | SortOrder::Ascend, SortTarget::Key) => {}
+        (SortOrder::Descend, _) => kvs.sort_by(|a, b| compare(b, a)),
+        _ => kvs.sort_by(|a, b| compare(a, b)),
     }
 }
 
@@ -365,12 +491,13 @@ impl<'a> Change<'a> {
     /// `checkPut`: a put to a lease needs the lease, and one that keeps
     /// something needs the key.
     pub fn check_put(&self, req: &pb::PutRequest) -> EtcdResult<()> {
+        self.store.lease_is_there(req.lease)?;
         if (req.ignore_value || req.ignore_lease) && self.keys.get(&req.key).is_none() {
             return Err(EtcdError::KeyNotFound(
                 String::from_utf8_lossy(&req.key).into_owned(),
             ));
         }
-        self.store.lease_is_there(req.lease)
+        Ok(())
     }
 
     pub fn put(&mut self, req: &pb::PutRequest) -> pb::PutResponse {
@@ -474,7 +601,7 @@ impl<'a> Change<'a> {
         puts: &[&pb::PutRequest],
         budget: &mut Budget,
     ) -> EtcdResult<()> {
-        let (kvs, resp) = found(&self.keys, self.before, req)?;
+        let (kvs, resp) = found(&self.keys, self.before, req, true)?;
         budget.spend(resp.count.unsigned_abs() * Budget::LOOK)?;
         let size = |key: &[u8], value: &[u8]| match (req.count_only, req.keys_only) {
             (true, _) => 0,

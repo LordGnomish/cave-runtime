@@ -1,6 +1,7 @@
 # Users, roles and permissions of cave-etcd
 
-What the server does now, next to etcd v3.6.10. The decisions are made in
+What the server does now, next to etcd in the version that
+`parity.manifest.toml` names. The decisions are made in
 `src/auth.rs`, by `Judge`; the rule of a route is in the list of routes in
 `src/routes.rs`. A test (`every_route_has_a_decision_and_keeps_to_it`) walks
 that list, and fails where a route is missing here or does not keep to its rule.
@@ -18,7 +19,7 @@ as in etcd. A user with the root role may do everything. The rule is
 | Route | Rule | What etcd asks for | Where, or a note |
 |---|---|---|---|
 | `GET /api/etcd/health` | open | `/health`: nothing | — |
-| `GET /api/etcd/status` | root | `Maintenance.Status`: root | `maintenance.go` |
+| `GET /api/etcd/status` | signed in | `Maintenance.Status`: signed in | `maintenance.go` |
 | `POST /api/etcd/v3/kv/range` | by request | read the range | `IsRangePermitted` |
 | `POST /api/etcd/v3/kv/put` | by request | write the key; write every key of the lease; read the key for `prev_kv` | `authApplierV3.Put` |
 | `POST /api/etcd/v3/kv/deleterange` | by request | write the range; read it for `prev_kv` | `authApplierV3.DeleteRange` |
@@ -47,7 +48,7 @@ as in etcd. A user with the root role may do everything. The rule is
 | `POST /api/etcd/v3/auth/role/list` | root | root | `needAdminPermission` |
 | `POST /api/etcd/v3/auth/role/grant` | root | root | `needAdminPermission` |
 | `POST /api/etcd/v3/auth/role/revoke` | root | root | `needAdminPermission` |
-| `POST /api/etcd/v3/maintenance/status` | root | root | `authMaintenanceServer` |
+| `POST /api/etcd/v3/maintenance/status` | signed in | signed in | `authMaintenanceServer` |
 | `POST /api/etcd/v3/maintenance/alarm` | by request | signed in to list, root to change | `authMaintenanceServer.Alarm` |
 | `POST /api/etcd/v3/maintenance/defragment` | root | root | `authMaintenanceServer` |
 | `POST /api/etcd/v3/maintenance/hash` | root | root | `authMaintenanceServer` |
@@ -64,8 +65,9 @@ as in etcd. A user with the root role may do everything. The rule is
 | `GET /api/etcd/parity` | open | no such call | figures about this crate |
 
 The gRPC services on port 2379 ask the same `Judge` the same questions; the call
-is the one in the third column. `HashKV`, `MoveLeader`, `Downgrade` and
-`AuthStatus`, which have no route, are for root. The token is in the metadata,
+is the one in the third column. `HashKV`, `MoveLeader` and `Downgrade`, which
+have no route, are for root. `AuthStatus` is for everybody, and `RangeStream`
+asks for what a range does, again for every part. The token is in the metadata,
 as `token` or as `authorization`.
 
 ## Signing in

@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 // ── What a request may leave out ───────────────────────────────────────────
 //
 // etcd's requests are proto3 messages (`api/etcdserverpb/rpc.proto` and
-// `api/authpb/auth.proto` of etcd v3.6.10, Apache-2.0): a field that is left
+// `api/authpb/auth.proto` of etcd, Apache-2.0): a field that is left
 // out has the default value of its type. The request types below take the same
 // fields as optional, except where etcd refuses the default (a put without a
 // key, a new member without an address) and where taking it would do harm; the
@@ -811,10 +811,10 @@ pub struct AuthRoleRevokePermissionResponse {
     pub header: ResponseHeader,
 }
 
-// ── v3.6: Raft membership / joint consensus ────────────────────────────────
+// ── Raft membership / joint consensus ────────────────────────────────
 
 /// `MemberPromote` request — promotes a learner to a voting member.
-/// Mirrors etcd v3.6 `etcdserverpb.MemberPromoteRequest`.
+/// Mirrors etcd `etcdserverpb.MemberPromoteRequest`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemberPromoteRequest {
     #[serde(rename = "ID")]
@@ -871,10 +871,10 @@ pub struct LeaveJointResponse {
     pub members: Vec<Member>,
 }
 
-// ── v3.6: Snapshot stream ─────────────────────────────────────────────────
+// ── Snapshot stream ─────────────────────────────────────────────────
 
 /// A single chunk of a snapshot stream.
-/// Mirrors etcd v3.6 `etcdserverpb.SnapshotResponse` (which is a stream).
+/// Mirrors etcd `etcdserverpb.SnapshotResponse` (which is a stream).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotChunk {
     pub header: ResponseHeader,
@@ -898,18 +898,18 @@ pub struct SnapshotMeta {
     pub lease_count: usize,
 }
 
-// ── v3.6: Watch progress / cancel ─────────────────────────────────────────
+// ── Watch progress / cancel ─────────────────────────────────────────
 
 /// A non-data event sent to a watch with `progress_notify=true`.
 /// Mirrors `WatchResponse` with `Created=false, Canceled=false, Events=nil`
-/// in etcd v3.6 — only the header advances.
+/// in etcd — only the header advances.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchProgressEvent {
     pub header: ResponseHeader,
     pub watch_id: i64,
 }
 
-// ── v3.6 deeper-002: Raft / read-consistency types ────────────────────────
+// ── deeper-002: Raft / read-consistency types ────────────────────────
 
 /// Raft node role.  Mirrors etcd's `raft.StateType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -967,7 +967,7 @@ pub struct LearnerReadiness {
 }
 
 /// Defragment-status snapshot returned alongside the existing
-/// `DefragmentResponse`.  Mirrors etcd v3.6 `etcdctl defrag --status`.
+/// `DefragmentResponse`.  Mirrors etcd `etcdctl defrag --status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefragmentStatus {
     pub bytes_before: u64,

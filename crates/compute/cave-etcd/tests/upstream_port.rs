@@ -3,7 +3,7 @@
 //! Line-by-line ports of upstream etcd tests, cross-referenced from
 //! `parity.manifest.toml`'s `[[upstream_test]]` block.
 //!
-//! Upstream: etcd-io/etcd @ v3.6.10
+//! Upstream: etcd-io/etcd
 //!   * server/storage/mvcc/kvstore_test.go
 //!   * server/storage/mvcc/kv_test.go
 //!   * server/etcdserver/txn/txn_test.go
