@@ -7,19 +7,19 @@
 	<key>Disabled</key>
 	<false/>
 	<key>WorkingDirectory</key>
-	<string>/tmp/rt-ref-61476</string>
+	<string>$HOME</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>HOME</key>
-		<string>/tmp/rt-ref-61476</string>
+		<string>$HOME</string>
 		<key>PATH</key>
-		<string>/tmp/rt-ref-61476/.cargo/bin:/tmp/rt-ref-61476/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+		<string>$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
 		<key>TZ</key>
 		<string>Europe/Berlin</string>
 	</dict>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/tmp/rt-ref-61476/.local/bin/cave-runtime-tracker</string>
+		<string>$HOME/.local/bin/cave-runtime-tracker</string>
 		<string>serve</string>
 		<string>--port</string>
 		<string>9103</string>
@@ -33,8 +33,8 @@
 	<key>Nice</key>
 	<integer>10</integer>
 	<key>StandardOutPath</key>
-	<string>/tmp/rt-ref-61476/Library/Application Support/cave-runtime/runtime-tracker-metrics.log</string>
+	<string>$HOME/Library/Application Support/cave-runtime/runtime-tracker-metrics.log</string>
 	<key>StandardErrorPath</key>
-	<string>/tmp/rt-ref-61476/Library/Application Support/cave-runtime/runtime-tracker-metrics.err</string>
+	<string>$HOME/Library/Application Support/cave-runtime/runtime-tracker-metrics.err</string>
 </dict>
 </plist>

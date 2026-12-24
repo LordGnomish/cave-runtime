@@ -8,7 +8,7 @@
   collision and only activates when manually loaded.
 
   Created:    2026-05-19 (A+C path — Hermes Agent adoption)
-  Owner:      Burak (btartan@gmail.com)
+  Owner:      see AUTHORS
   ADR:        docs/adr/ADR-026_Hermes_Agent_Adoption.md
   Bridge:     ~/Code/cave-runtime/scripts/hermes-pump-bridge.sh
               (chmod 644 — not executable until Burak chmod +x)
@@ -21,7 +21,10 @@
     2. Remove the <key>Disabled</key><true/> pair below, OR run:
          /bin/launchctl bootout gui/$UID/com.cave.hermes-orchestrator 2>/dev/null
          /bin/launchctl enable  gui/$UID/com.cave.hermes-orchestrator
-    3. /bin/launchctl bootstrap gui/$UID \
+    3. Copy it with the home folder written out, launchd does not read $HOME:
+         sed "s|\$HOME|$HOME|g" scripts/com.cave.hermes-orchestrator.plist \
+           > ~/Library/LaunchAgents/com.cave.hermes-orchestrator.plist
+    4. /bin/launchctl bootstrap gui/$UID \
          ~/Library/LaunchAgents/com.cave.hermes-orchestrator.plist
 
   Uninstall:
@@ -69,12 +72,12 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>/Users/gnomish/Code/cave-runtime/scripts/hermes-pump-bridge.sh</string>
+    <string>$HOME/Code/cave-runtime/scripts/hermes-pump-bridge.sh</string>
     <string>orchestrate</string>
   </array>
 
   <key>WorkingDirectory</key>
-  <string>/Users/gnomish/Code/cave-runtime</string>
+  <string>$HOME/Code/cave-runtime</string>
 
   <key>EnvironmentVariables</key>
   <dict>
@@ -85,12 +88,12 @@
     <!-- Hermes home / config — explicit so cron / non-login launchd env
          doesn't fall back to root or empty. -->
     <key>HERMES_HOME</key>
-    <string>/Users/gnomish/.hermes</string>
+    <string>$HOME/.hermes</string>
 
     <!-- PATH must include ~/.local/bin so `hermes` resolves, plus Homebrew
          arm64 (/opt/homebrew/bin) for ripgrep/ffmpeg shipped via brew. -->
     <key>PATH</key>
-    <string>/Users/gnomish/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
 
     <!-- Tier-2 placeholder: Burak fills this in ~/.hermes/.env (or via
          macOS keychain + Hermes auth). Hermes reads .env automatically.
@@ -98,10 +101,10 @@
   </dict>
 
   <key>StandardOutPath</key>
-  <string>/Users/gnomish/Library/Application Support/cave-runtime/hermes-orchestrator/orch.log</string>
+  <string>$HOME/Library/Application Support/cave-runtime/hermes-orchestrator/orch.log</string>
 
   <key>StandardErrorPath</key>
-  <string>/Users/gnomish/Library/Application Support/cave-runtime/hermes-orchestrator/orch.err</string>
+  <string>$HOME/Library/Application Support/cave-runtime/hermes-orchestrator/orch.err</string>
 
   <!-- Lower priority — orchestrator should yield to the active pump and
        to the LLM daemon serving foreground work. -->

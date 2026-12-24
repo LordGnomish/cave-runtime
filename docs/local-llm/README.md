@@ -119,8 +119,9 @@ cargo build --release -p cave-local-llm
 cp target/release/cave-local-llm-daemon ~/.cargo/bin/
 
 # Plist'i kopyala (path'leri kendi kullanıcı/workspace'ine göre düzenle)
-cp deploy/launchd/com.caveruntime.local-llm-daemon.plist \
-   ~/Library/LaunchAgents/
+# (launchd $HOME'u okumaz: kopyada klasör açık yazılır)
+sed "s|\$HOME|$HOME|g" deploy/launchd/com.caveruntime.local-llm-daemon.plist \
+   > ~/Library/LaunchAgents/com.caveruntime.local-llm-daemon.plist
 
 # Servisi yükle ve başlat
 launchctl load ~/Library/LaunchAgents/com.caveruntime.local-llm-daemon.plist

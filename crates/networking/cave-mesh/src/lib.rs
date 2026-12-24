@@ -1264,6 +1264,18 @@ mod tests {
     }
 
     #[test]
+    fn a_counter_has_the_name_that_is_written_down() {
+        let m = MeshMetrics::new();
+        m.record_request("src", "dst", "GET", 503, 1024, 55);
+        m.record_circuit_trip("payments");
+        m.record_rate_limited("payments");
+        m.record_fault_injected("payments");
+        let output = m.export();
+        assert!(output.contains("\ncave_mesh_requests_total{"), "{output}");
+        assert!(!output.contains("_total_total"), "{output}");
+    }
+
+    #[test]
     fn metrics_circuit_trip_counter() {
         let m = MeshMetrics::new();
         m.record_circuit_trip("payments");
