@@ -73,10 +73,6 @@ ignore = [
     # paste 1.0.15 — unmaintained. Pure proc-macro; transitive via many
     # crates. No CVE, no upstream replacement gained traction yet.
     "RUSTSEC-2024-0436",
-    # rustls-pemfile 2.2.0 — unmaintained. Upstream says migrate to
-    # rustls-pki-types PemObject. kube-client + axum-server pull it in;
-    # waiting on upstream migration. No CVE.
-    "RUSTSEC-2025-0134",
     # chrono 0.4 — unmaintained since September 2026; no weakness is reported.
     # 96 of our crates use it, in about 6000 places, and so do postgres-types
     # and cel-interpreter. Its successor is jiff, which kube has moved to; it

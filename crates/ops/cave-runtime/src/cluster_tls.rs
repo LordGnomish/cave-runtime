@@ -20,6 +20,7 @@ use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 use cave_apiserver::access::Identity;
 pub use cave_core::tls::provider;
 use rustls::RootCertStore;
+use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, UnixTime};
 use rustls::server::{NoServerSessionStorage, WebPkiClientVerifier};
 use std::future::Future;
@@ -96,7 +97,7 @@ impl Authority {
 
 /// The certificates in a PEM text, at least one.
 fn certificates(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>> {
-    let found = rustls_pemfile::certs(&mut &*pem).collect::<io::Result<Vec<_>>>()?;
+    let found = CertificateDer::pem_slice_iter(pem).collect::<Result<Vec<_>, _>>()?;
     if found.is_empty() {
         bail!("there is no certificate in it");
     }
@@ -129,7 +130,7 @@ pub fn server(
     let (certificate, key) = (file("crt"), file("key"));
     let chain = certificates(&read(&certificate)?)
         .with_context(|| format!("cannot use {}", certificate.display()))?;
-    let secret = rustls_pemfile::pkcs8_private_keys(&mut &*read(&key)?)
+    let secret = PrivatePkcs8KeyDer::pem_slice_iter(&read(&key)?)
         .next()
         .transpose()?
         .ok_or_else(|| anyhow!("no PKCS#8 private key found in {}", key.display()))?;

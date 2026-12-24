@@ -7,8 +7,6 @@
 ignore = [
     # paste 1.0.15 — unmaintained proc-macro. No upstream replacement yet.
     "RUSTSEC-2024-0436",
-    # rustls-pemfile 2.2.0 — unmaintained, upstream migration pending.
-    "RUSTSEC-2025-0134",
     # chrono 0.4 — unmaintained, jiff takes its place crate by crate.
     "RUSTSEC-2026-0543",
 ]

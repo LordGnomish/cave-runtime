@@ -6,6 +6,7 @@
 use super::programs::{APISERVER, ETCD, Running, get};
 use k8s_openapi::api::rbac::v1::{ClusterRole, ClusterRoleBinding, PolicyRule};
 use kube::api::{Api, PostParams};
+use rustls::pki_types::pem::PemObject as _;
 use serde_json::json;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -164,7 +165,7 @@ impl RealApi {
 
     fn config(&self, account: usize) -> Result<kube::Config, String> {
         let pem = std::fs::read(self.certificate_file()).map_err(|e| e.to_string())?;
-        let certificates: Vec<Vec<u8>> = rustls_pemfile::certs(&mut pem.as_slice())
+        let certificates: Vec<Vec<u8>> = rustls::pki_types::CertificateDer::pem_slice_iter(&pem)
             .map(|c| c.map(|c| c.to_vec()))
             .collect::<Result<_, _>>()
             .map_err(|e| e.to_string())?;

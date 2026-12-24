@@ -25,7 +25,7 @@ thiserror      = { workspace = true }
 tracing        = { workspace = true }
 ring           = { workspace = true }
 rand           = { workspace = true }
-rustls-pemfile = "2"
+rustls-pki-types = { version = "1", features = ["std"] }
 
 [dev-dependencies]
 proptest = "1"
