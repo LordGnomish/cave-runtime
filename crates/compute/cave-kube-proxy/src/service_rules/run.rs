@@ -32,6 +32,8 @@ use tracing::{debug, error, info, warn};
 const GATHER: Duration = Duration::from_millis(20);
 /// When rules were refused, they are tried again after this time.
 const TRY_AGAIN: Duration = Duration::from_secs(1);
+/// Connections for `/ready` that one client can have.
+const READY_CONNECTIONS: usize = 100;
 /// The longest time between two tries to reach the apiserver.
 const LONGEST_PAUSE: Duration = Duration::from_secs(5);
 /// Kubernetes leaves these to others: services with a proxy of their own, and
@@ -101,7 +103,7 @@ pub async fn run(
     if let Some(address) = config.http_listen {
         let listener = TcpListener::bind(address).await;
         let listener = listener.map_err(|source| Error::Listen { address, source })?;
-        let room = Room::new();
+        let room = Room::new(READY_CONNECTIONS);
         let shared = Arc::clone(&shared);
         tasks.spawn(serve(listener, room, move |path| {
             let is_ready = shared.ready.load(Ordering::Relaxed);
@@ -216,6 +218,8 @@ struct Keeper<'a> {
     nft: &'a Nft,
     /// What this run loaded last; nothing after a failure.
     loaded: Option<Loaded>,
+    /// Whether there is news that is not loaded.
+    is_behind: bool,
     /// Chains that are empty and can be deleted.
     left_over: BTreeSet<String>,
     /// Services that `nft` does not take, and what it was asked about each.
@@ -234,11 +238,12 @@ impl<'a> Keeper<'a> {
             config,
             nft,
             loaded: None,
+            is_behind: false,
             left_over: BTreeSet::new(),
             left_out: BTreeMap::new(),
             said: BTreeSet::new(),
             flows: Flows::new(config.program_timeout),
-            health: HealthPorts::new(),
+            health: HealthPorts::new(config),
             halt: watch::Sender::new(false),
         }
     }
@@ -246,11 +251,13 @@ impl<'a> Keeper<'a> {
     /// Loads what is new. With `look` it first looks whether the rules are
     /// still there.
     async fn keep(&mut self, shared: &Shared, changed: bool, look: bool) -> Result<(), Error> {
+        // News that could not be used is still there the next time.
+        self.is_behind |= changed;
         if look {
-            self.look().await;
+            self.look().await?;
         }
         let ask_again = look && !self.left_out.is_empty();
-        if !changed && self.loaded.is_some() && !self.health.has_failed() && !ask_again {
+        if !self.is_behind && self.loaded.is_some() && !self.health.has_failed() && !ask_again {
             return Ok(());
         }
         self.look_at_left_out(shared, look).await;
@@ -284,6 +291,7 @@ impl<'a> Keeper<'a> {
         }
         self.health.set(&new.health, self.config).await;
         self.loaded = Some(Loaded { plan: new, fixed });
+        self.is_behind = false;
         Ok(())
     }
 
@@ -329,12 +337,14 @@ impl<'a> Keeper<'a> {
             }
             match self.check(&script).await {
                 Ok(()) => info!(service = ?key, "there are rules for this service again"),
-                Err(error) => {
+                Err(error @ Error::Refused { .. }) => {
                     if is_new {
                         error!(service = ?key, %error, "there are still no rules for this service");
                     }
                     self.left_out.insert(key, script);
                 }
+                // This says nothing about the service.
+                Err(_) => drop(self.left_out.insert(key, before)),
             }
         }
     }
@@ -379,14 +389,22 @@ impl<'a> Keeper<'a> {
 
     /// Compares the chains that are always there with what they were. If
     /// they are not the same, everything is loaded again.
-    async fn look(&mut self) {
+    async fn look(&mut self) -> Result<(), Error> {
         self.delete_left_over().await;
-        let Some(loaded) = &self.loaded else { return };
-        let now = self.fixed_chains().await;
-        if now.as_ref().ok() != Some(&loaded.fixed) {
+        let Some(loaded) = &self.loaded else {
+            return Ok(());
+        };
+        let is_same = match self.fixed_chains().await {
+            Ok(now) => now == loaded.fixed,
+            // One of them is gone.
+            Err(Error::Refused { .. }) => false,
+            Err(error) => return Err(error),
+        };
+        if !is_same {
             warn!("somebody changed the rules for services; loading them again");
             self.loaded = None;
         }
+        Ok(())
     }
 
     async fn step(&mut self, old: &Table, new: &Table) -> Result<(), Error> {

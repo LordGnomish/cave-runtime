@@ -4,7 +4,7 @@
 
 use super::answer::{Decision, Records, Zone};
 use super::config::{ClusterDnsConfig, Limits};
-use super::http::{Room, serve, state};
+use super::http::{Door, Room, Trouble, serve, state};
 use super::names::Names;
 use super::outside::Outside;
 use super::places::{Place, Places};
@@ -21,15 +21,18 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 /// No question is as long as this. Longer datagrams are cut by the kernel
 /// and refused.
 const LONGEST_QUESTION: usize = 4096;
 /// How many questions of one connection are worked on at a time.
 const AT_A_TIME: usize = 32;
-/// How long to wait when the system has no more sockets or memory.
-const BREATHER: Duration = Duration::from_secs(1);
+/// How long to wait when a datagram cannot be received. The next one can be
+/// there already.
+const BREATHER: Duration = Duration::from_millis(50);
+/// Connections for `/ready` that one client can have.
+const READY_CONNECTIONS: usize = 100;
 
 struct Server {
     zone: Zone,
@@ -125,7 +128,7 @@ impl ClusterDns {
         }
         if let Some(listener) = self.http {
             let server = Arc::clone(&self.server);
-            tasks.spawn(serve(listener, Room::new(), move |path| {
+            tasks.spawn(serve(listener, Room::new(READY_CONNECTIONS), move |path| {
                 state(
                     path,
                     server.is_ready(),
@@ -308,19 +311,40 @@ struct Waiting {
     place: Option<Place>,
 }
 
+/// Where datagrams come from.
+trait Receive {
+    async fn next(&self, buffer: &mut [u8]) -> std::io::Result<(usize, SocketAddr)>;
+}
+
+impl Receive for UdpSocket {
+    async fn next(&self, buffer: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+        self.recv_from(buffer).await
+    }
+}
+
+async fn receive(
+    socket: &impl Receive,
+    buffer: &mut [u8],
+    trouble: &mut Trouble,
+) -> (usize, SocketAddr) {
+    loop {
+        match socket.next(buffer).await {
+            Ok(received) => {
+                trouble.is_over();
+                return received;
+            }
+            Err(error) => trouble.rest(&error, "cannot receive").await,
+        }
+    }
+}
+
 async fn serve_udp(server: Arc<Server>, socket: Arc<UdpSocket>) {
     let mut buffer = vec![0; LONGEST_QUESTION];
     let mut waiting = JoinSet::new();
+    let mut trouble = Trouble::new(BREATHER);
     loop {
         while waiting.try_join_next().is_some() {}
-        let (size, client) = match socket.recv_from(&mut buffer).await {
-            Ok(received) => received,
-            Err(error) => {
-                warn!(%error, "cannot receive");
-                tokio::time::sleep(BREATHER).await;
-                continue;
-            }
-        };
+        let (size, client) = receive(&*socket, &mut buffer, &mut trouble).await;
         match server.first_step(&buffer[..size], client, true) {
             None => {}
             // A client that is gone is not our trouble.
@@ -338,23 +362,17 @@ async fn serve_udp(server: Arc<Server>, socket: Arc<UdpSocket>) {
 
 async fn serve_tcp(server: Arc<Server>, listener: TcpListener) {
     let mut connections = JoinSet::new();
+    let mut door = Door::new(listener);
     loop {
         while connections.try_join_next().is_some() {}
-        match listener.accept().await {
-            Ok((stream, client)) => {
-                // Without a place the connection ends here.
-                if let Some(place) = server.connections.take(client.ip()) {
-                    let server = Arc::clone(&server);
-                    connections.spawn(async move {
-                        serve_connection(server, stream, client).await;
-                        drop(place);
-                    });
-                }
-            }
-            Err(error) => {
-                warn!(%error, "cannot accept");
-                tokio::time::sleep(BREATHER).await;
-            }
+        let (stream, client) = door.next().await;
+        // Without a place the connection ends here.
+        if let Some(place) = server.connections.take(client.ip()) {
+            let server = Arc::clone(&server);
+            connections.spawn(async move {
+                serve_connection(server, stream, client).await;
+                drop(place);
+            });
         }
     }
 }

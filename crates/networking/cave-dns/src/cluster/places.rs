@@ -2,6 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Counts what is held, in all and by each client.
 
+use super::http::client_of;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -9,7 +10,27 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 #[derive(Debug, Default)]
 struct Taken {
     all: usize,
-    by_client: HashMap<IpAddr, usize>,
+    by_holder: HashMap<Holder, usize>,
+}
+
+/// An address, and for IPv6 also its network of 64 bits. One computer can
+/// have all addresses of such a network, but it can also be that of all pods
+/// of a node, so it has more than an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Holder {
+    Address(IpAddr),
+    Network(IpAddr),
+}
+
+const ADDRESSES_OF_A_NETWORK: usize = 2;
+
+fn holders(client: IpAddr) -> impl Iterator<Item = (Holder, usize)> {
+    let client = client.to_canonical();
+    let network = Holder::Network(client_of(client));
+    let network = client
+        .is_ipv6()
+        .then_some((network, ADDRESSES_OF_A_NETWORK));
+    std::iter::once((Holder::Address(client), 1)).chain(network)
 }
 
 #[derive(Debug)]
@@ -46,12 +67,17 @@ impl Places {
 
     pub(super) fn take_many(self: &Arc<Self>, client: IpAddr, size: usize) -> Option<Place> {
         let mut taken = self.taken();
-        let of_client = taken.by_client.get(&client).copied().unwrap_or(0);
-        if taken.all + size > self.all || of_client + size > self.of_a_client {
+        let is_free = |(holder, times): (Holder, usize)| {
+            let held = taken.by_holder.get(&holder).copied().unwrap_or(0);
+            held + size <= times * self.of_a_client
+        };
+        if taken.all + size > self.all || !holders(client).all(is_free) {
             return None;
         }
         taken.all += size;
-        taken.by_client.insert(client, of_client + size);
+        for (holder, _) in holders(client) {
+            *taken.by_holder.entry(holder).or_insert(0) += size;
+        }
         Some(Place {
             places: Arc::clone(self),
             client,
@@ -64,10 +90,12 @@ impl Drop for Place {
     fn drop(&mut self) {
         let mut taken = self.places.taken();
         taken.all -= self.size;
-        if let Some(count) = taken.by_client.get_mut(&self.client) {
-            *count -= self.size;
-            if *count == 0 {
-                taken.by_client.remove(&self.client);
+        for (holder, _) in holders(self.client) {
+            if let Some(count) = taken.by_holder.get_mut(&holder) {
+                *count -= self.size;
+                if *count == 0 {
+                    taken.by_holder.remove(&holder);
+                }
             }
         }
     }

@@ -26,6 +26,12 @@ pub struct ServiceRulesConfig {
     /// Held while the program runs and while an `nft` of it does, so that
     /// only one at a time changes the table.
     pub lock_file: PathBuf,
+    /// How many sockets there are for the health ports of services at most.
+    /// A port is one, or one for each address of the node in
+    /// `node_port_addresses`. The services of one namespace have at most half
+    /// of them. Twice as many connections can come on top, and each of all
+    /// these is an open file.
+    pub health_sockets: usize,
     /// Address for `/ready` and `/health`.
     pub http_listen: Option<SocketAddr>,
     /// Whether the table goes when the program is told to stop. Without it
@@ -47,6 +53,7 @@ impl ServiceRulesConfig {
             table: "cave_services".into(),
             masquerade_mark: 0x4000,
             lock_file: "/run/cave-services.lock".into(),
+            health_sockets: 200,
             http_listen: None,
             remove_at_stop: false,
             check_every: Duration::from_secs(10),

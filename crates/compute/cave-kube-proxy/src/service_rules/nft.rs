@@ -106,14 +106,13 @@ impl Nft {
             return Ok(output);
         }
         let said = String::from_utf8_lossy(&output.stderr);
-        // A program that was killed did not refuse anything, and neither did
-        // a kernel without memory.
-        let is_trouble = |text: &&str| said.contains(text);
+        // With 1 it ends when rules are refused; other numbers, a signal and a
+        // kernel without memory say nothing about the rules.
         let trouble = ["Cannot allocate memory", "No buffer space available"];
-        let trouble = trouble.iter().find(|text| is_trouble(text));
-        if output.status.code().is_none() || trouble.is_some() {
-            let what = trouble.map_or(output.status.to_string(), |text| text.to_string());
-            let source = std::io::Error::other(what);
+        let is_trouble = trouble.iter().any(|text| said.contains(text));
+        if output.status.code() != Some(1) || is_trouble {
+            let what = said.lines().next().unwrap_or("no reason given");
+            let source = std::io::Error::other(format!("{}: {}", output.status, what.trim()));
             return Err(Error::Start { source });
         }
         Err(Error::Refused {
@@ -173,7 +172,8 @@ impl Nft {
 /// How long a program can take: `limit`, and as much again for every megabyte
 /// of its script.
 fn time_for(limit: Duration, script: usize) -> Duration {
-    limit.mul_f64(1.0 + script as f64 / f64::from(1 << 20))
+    let seconds = limit.as_secs_f64() * (1.0 + script as f64 / f64::from(1 << 20));
+    Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
 }
 
 /// Only this user can open the file: whoever has it open can take the lock.

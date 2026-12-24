@@ -15,14 +15,12 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tracing::warn;
 
-/// How many ports are open at a time; each is an open file.
-const MOST_PORTS: usize = 200;
-
 struct Port {
     number: u16,
     count: Arc<AtomicUsize>,
     /// The servers end when this goes away.
     servers: JoinSet<()>,
+    sockets: usize,
 }
 
 pub(super) struct HealthPorts {
@@ -34,9 +32,10 @@ pub(super) struct HealthPorts {
 }
 
 impl HealthPorts {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(config: &ServiceRulesConfig) -> Self {
         Self {
-            room: Room::new(),
+            // A balancer can ask all ports at the same moment.
+            room: Room::new(config.health_sockets),
             open: BTreeMap::new(),
             failed: BTreeMap::new(),
         }
@@ -55,14 +54,23 @@ impl HealthPorts {
             is_wanted(key, port.number) && port.servers.try_join_next().is_none()
         });
         self.failed.retain(|key, number| is_wanted(key, *number));
+        let addresses = addresses(config);
+        let mut new = Vec::new();
+        let mut before = BTreeMap::new();
         for (key, (number, count)) in wanted {
-            if let Some(port) = self.open.get(key) {
-                port.count.store(*count, Ordering::Relaxed);
-                continue;
+            let turn = before.entry(&key.0).or_insert(0);
+            *turn += 1;
+            match self.open.get(key) {
+                Some(port) => port.count.store(*count, Ordering::Relaxed),
+                None => new.push((*turn, key, number, count)),
             }
+        }
+        // One of each namespace, then the second of each, and so on.
+        new.sort();
+        for (_, key, number, count) in new {
             // Those that are open stay so when there are more.
-            let port = match self.open.len() < MOST_PORTS {
-                true => open(key, *number, *count, config, &self.room).await,
+            let port = match self.has_room(&key.0, addresses.len(), config) {
+                true => open(key, *number, *count, &addresses, &self.room).await,
                 false => Err(std::io::Error::other("too many health ports are open")),
             };
             match port {
@@ -79,6 +87,16 @@ impl HealthPorts {
         }
     }
 
+    /// Whether a service of the namespace can have so many sockets more.
+    fn has_room(&self, namespace: &str, more: usize, config: &ServiceRulesConfig) -> bool {
+        let (mut all, mut own) = (more, more);
+        for (key, port) in &self.open {
+            all += port.sockets;
+            own += if key.0 == namespace { port.sockets } else { 0 };
+        }
+        all <= config.health_sockets && own <= config.health_sockets / 2
+    }
+
     pub(super) async fn close(&mut self) {
         for port in self.open.values_mut() {
             port.servers.shutdown().await;
@@ -91,31 +109,35 @@ impl HealthPorts {
     }
 }
 
+/// The addresses for which a health port has a socket each. The unspecified
+/// one is for all.
+fn addresses(config: &ServiceRulesConfig) -> Vec<IpAddr> {
+    let only = &config.node_port_addresses;
+    if only.is_empty() {
+        return vec![Ipv6Addr::UNSPECIFIED.into()];
+    }
+    let is_wanted = |ip: &IpAddr| only.iter().any(|net| net.contains(ip));
+    addresses_of_node().into_iter().filter(is_wanted).collect()
+}
+
 async fn open(
     key: &Key,
     number: u16,
     count: usize,
-    config: &ServiceRulesConfig,
+    addresses: &[IpAddr],
     room: &Arc<Room>,
 ) -> std::io::Result<Port> {
-    let only = &config.node_port_addresses;
     let mut listeners = Vec::new();
-    if only.is_empty() {
+    for ip in addresses {
         // One socket for both families where there are two.
-        let any: IpAddr = Ipv6Addr::UNSPECIFIED.into();
-        let listener = match TcpListener::bind((any, number)).await {
-            Err(e) if e.kind() != std::io::ErrorKind::AddrInUse => {
-                TcpListener::bind((Ipv4Addr::UNSPECIFIED, number)).await
+        listeners.push(match TcpListener::bind((*ip, number)).await {
+            Err(e) if ip.is_unspecified() && e.kind() != std::io::ErrorKind::AddrInUse => {
+                TcpListener::bind((Ipv4Addr::UNSPECIFIED, number)).await?
             }
-            other => other,
-        };
-        listeners.push(listener?);
+            other => other?,
+        });
     }
-    for ip in addresses_of_node() {
-        if only.iter().any(|net| net.contains(&ip)) {
-            listeners.push(TcpListener::bind((ip, number)).await?);
-        }
-    }
+    let sockets = listeners.len();
     let count = Arc::new(AtomicUsize::new(count));
     let mut servers = JoinSet::new();
     for listener in listeners {
@@ -127,6 +149,7 @@ async fn open(
         number,
         count,
         servers,
+        sockets,
     })
 }
 

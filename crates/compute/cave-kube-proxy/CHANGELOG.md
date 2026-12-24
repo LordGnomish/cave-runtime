@@ -7,6 +7,10 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `service_rules`: only the end of `nft` with 1 is a refusal. A look at the rules
+  that cannot be done is tried again and changes nothing. Connections to the
+  health ports do not wait for a place; the oldest makes room. The number of
+  sockets for health ports is `health_sockets`, and a namespace has at most half.
 - `cave_kube_proxy::service_rules`: the addresses of services on a node, with
   nftables. `run(client, config, stop)` watches services, EndpointSlices and
   the node, and keeps one table up to date; `clean_up` removes it. See

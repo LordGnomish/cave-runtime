@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `cluster`: the addresses of an IPv6 network of 64 bits have a part of the
+  connections and the questions together. After an error with a datagram the next
+  one is answered at once.
 - `cave_dns::cluster`: a DNS server for the names of services (Kubernetes
   DNS-Based Service Discovery 1.1.0). `run(client, config, stop)` watches
   namespaces, services and EndpointSlices, answers over UDP and TCP, and asks

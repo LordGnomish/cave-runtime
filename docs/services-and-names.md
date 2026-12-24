@@ -131,7 +131,8 @@ everything, give the servers of the network in `upstream`.
 ### Limits
 
 A client is an address. It can have 40 of 200 connections, and 64 of 256
-questions that wait for a name server outside. A connection has 10 seconds for the
+questions that wait for a name server outside. Over IPv6 all addresses of a
+network of 64 bits together can have twice as much. A connection has 10 seconds for the
 next question, and it ends when the client leaves more than 4 MB of answers lying.
 All of this can be changed in `limits`. Every connection and every question that
 waits is an open file of the process: allow it more files than that, and more than
@@ -178,11 +179,17 @@ above that the service goes on without. A service whose rules `nft` does not tak
 is left out, an error names it, and the others work. It is tried again when it
 changes and every 10 seconds.
 
-At most 200 health ports are open at a time; those that are open stay so, and a
-warning names the others. All of them together talk to 64 clients at a time, 8 of
-them with the same address, and 192 more connections can wait for up to two
-seconds. A connection has 5 seconds for its question. Each port and each
-connection is an open file, so the process needs some 500 besides its own.
+The health ports have at most 200 sockets (`health_sockets`). A port is one
+socket, or one for each address of the node in `node_port_addresses`. The services
+of one namespace have at most half of them, and at a start every namespace gets
+its first port before one gets a second. Ports that are open stay so, and a
+warning names the others.
+
+A client, which is an address or a network of 64 bits of IPv6, can have 200
+connections to all health ports together, and all clients 400. When there are
+more, the oldest of the client that has the most ends. A connection has 5 seconds
+for its question. Every socket and every connection is an open file, so the process
+needs some 600 besides its own.
 
 ### What is on the node
 

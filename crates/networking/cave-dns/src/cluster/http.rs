@@ -4,25 +4,16 @@
 //! there are and how long each takes.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tracing::warn;
 
-/// How many connections are talked to at a time, over all ports that share a
-/// room, and how many of them can be of one client.
-const PLACES: usize = 64;
-const PLACES_OF_A_CLIENT: usize = 8;
-/// How many more can wait for a place, and for how long. A balancer can ask
-/// for many services at the same moment.
-const WAITING: usize = 192;
-const WAITING_OF_A_CLIENT: usize = 96;
-const WAIT: Duration = Duration::from_secs(2);
 /// From the first byte of the question to the last of the answer.
 const TIME: Duration = Duration::from_secs(5);
 const LONGEST_QUESTION: usize = 4096;
@@ -32,124 +23,121 @@ const BREATHER: Duration = Duration::from_secs(1);
 /// Status, more lines for the head, and the body.
 pub(super) type Answer = (u16, String, String);
 
-struct Client {
-    places: Arc<Semaphore>,
-    /// Its connections, with and without a place.
-    all: usize,
-    waiting: usize,
+/// Who counts as one client: an address, or for IPv6 a network of 64 bits,
+/// as one computer can have all addresses of it.
+pub(super) fn client_of(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64).into(),
+        ip => ip,
+    }
+}
+
+struct Seat {
+    number: u64,
+    client: IpAddr,
+    end: Arc<Notify>,
 }
 
 #[derive(Default)]
-struct Guests {
-    waiting: usize,
-    clients: HashMap<IpAddr, Client>,
+struct Seats {
+    next: u64,
+    /// In the order in which they came.
+    taken: Vec<Seat>,
 }
 
-/// The connections of all ports that share it.
+/// The connections of all ports that share it. When there are too many, one
+/// that is there for long makes room for the next.
 pub(super) struct Room {
-    places: Arc<Semaphore>,
-    guests: Mutex<Guests>,
+    of_a_client: usize,
+    seats: Mutex<Seats>,
 }
 
 /// A connection in the room.
 struct Guest {
     room: Arc<Room>,
-    client: IpAddr,
-    is_waiting: bool,
-    places: Arc<Semaphore>,
-    /// Its place among those of the client, and among all.
-    place: Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
+    number: u64,
+    /// Told when it has to make room.
+    end: Arc<Notify>,
 }
 
 impl Room {
-    pub(super) fn new() -> Arc<Self> {
+    /// Room for so many connections of a client, and for twice as many of all.
+    pub(super) fn new(of_a_client: usize) -> Arc<Self> {
         Arc::new(Self {
-            places: Arc::new(Semaphore::new(PLACES)),
-            guests: Mutex::default(),
+            of_a_client,
+            seats: Mutex::default(),
         })
     }
 
-    fn guests(&self) -> MutexGuard<'_, Guests> {
-        self.guests.lock().unwrap_or_else(PoisonError::into_inner)
+    fn seats(&self) -> MutexGuard<'_, Seats> {
+        self.seats.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    #[cfg(test)]
-    fn is_empty(&self) -> bool {
-        self.guests().clients.is_empty()
-    }
-
-    /// Lets a connection in, at a place if there is one. Nothing when too
-    /// many wait already.
-    fn enter(self: &Arc<Self>, client: IpAddr) -> Option<Guest> {
-        let mut guests = self.guests();
-        let Guests { waiting, clients } = &mut *guests;
-        let own = clients.entry(client).or_insert_with(|| Client {
-            places: Arc::new(Semaphore::new(PLACES_OF_A_CLIENT)),
-            all: 0,
-            waiting: 0,
-        });
-        let places = Arc::clone(&own.places);
-        let first = Arc::clone(&places).try_acquire_owned().ok();
-        let place = first.zip(Arc::clone(&self.places).try_acquire_owned().ok());
-        let is_waiting = place.is_none();
-        if is_waiting && (*waiting >= WAITING || own.waiting >= WAITING_OF_A_CLIENT) {
-            // With all places of the room taken it can be its first one.
-            if own.all == 0 {
-                clients.remove(&client);
-            }
-            return None;
+    fn enter(self: &Arc<Self>, client: IpAddr) -> Guest {
+        let mut seats = self.seats();
+        let mut counts = HashMap::new();
+        for seat in &seats.taken {
+            *counts.entry(seat.client).or_insert(0) += 1;
         }
-        own.all += 1;
-        own.waiting += usize::from(is_waiting);
-        *waiting += usize::from(is_waiting);
-        Some(Guest {
-            room: Arc::clone(self),
+        let own = counts.get(&client).copied().unwrap_or(0);
+        let from = if own >= self.of_a_client {
+            Some(client)
+        } else if seats.taken.len() >= 2 * self.of_a_client {
+            // One of the client that has the most.
+            let most = counts.values().copied().max();
+            let has_most = |seat: &&Seat| counts.get(&seat.client).copied() == most;
+            seats.taken.iter().find(has_most).map(|seat| seat.client)
+        } else {
+            None
+        };
+        if let Some(index) = seats.taken.iter().position(|s| Some(s.client) == from) {
+            seats.taken.remove(index).end.notify_one();
+        }
+        let (number, end) = (seats.next, Arc::new(Notify::new()));
+        seats.next += 1;
+        seats.taken.push(Seat {
+            number,
             client,
-            is_waiting,
-            places,
-            place,
-        })
-    }
-}
-
-impl Guest {
-    /// Waits for a place. Returns whether it has one.
-    async fn sit_down(&mut self) -> bool {
-        if self.place.is_none() {
-            // The client's own places first, so that it does not stand in
-            // line for the others more often than that.
-            let places = async {
-                let own = Arc::clone(&self.places).acquire_owned().await.ok()?;
-                let place = Arc::clone(&self.room.places).acquire_owned().await.ok()?;
-                Some((own, place))
-            };
-            self.place = timeout(WAIT, places).await.ok().flatten();
-        }
-        self.stop_waiting();
-        self.place.is_some()
-    }
-
-    fn stop_waiting(&mut self) {
-        if std::mem::take(&mut self.is_waiting) {
-            let mut guests = self.room.guests();
-            guests.waiting -= 1;
-            if let Some(own) = guests.clients.get_mut(&self.client) {
-                own.waiting -= 1;
-            }
+            end: Arc::clone(&end),
+        });
+        Guest {
+            room: Arc::clone(self),
+            number,
+            end,
         }
     }
 }
 
 impl Drop for Guest {
     fn drop(&mut self) {
-        self.stop_waiting();
-        let mut guests = self.room.guests();
-        if let Some(own) = guests.clients.get_mut(&self.client) {
-            own.all -= 1;
-            if own.all == 0 {
-                guests.clients.remove(&self.client);
-            }
+        let mut seats = self.room.seats();
+        seats.taken.retain(|seat| seat.number != self.number);
+    }
+}
+
+/// Pauses after errors that come again and again, and says so once.
+pub(super) struct Trouble {
+    pause: Duration,
+    is_said: bool,
+}
+
+impl Trouble {
+    pub(super) fn new(pause: Duration) -> Self {
+        Self {
+            pause,
+            is_said: false,
         }
+    }
+
+    pub(super) async fn rest(&mut self, error: &std::io::Error, what: &str) {
+        if !std::mem::replace(&mut self.is_said, true) {
+            warn!(%error, "{what}");
+        }
+        tokio::time::sleep(self.pause).await;
+    }
+
+    pub(super) fn is_over(&mut self) {
+        self.is_said = false;
     }
 }
 
@@ -164,36 +152,51 @@ impl Accept for TcpListener {
     }
 }
 
-/// Answers with what `answer` says about a path. Connections for which there
-/// is no room end at once.
+/// The connections of a port, also after times without files for them.
+pub(super) struct Door<L> {
+    listener: L,
+    trouble: Trouble,
+}
+
+impl<L: Accept> Door<L> {
+    pub(super) fn new(listener: L) -> Self {
+        Self {
+            listener,
+            trouble: Trouble::new(BREATHER),
+        }
+    }
+
+    pub(super) async fn next(&mut self) -> (TcpStream, SocketAddr) {
+        loop {
+            match self.listener.next().await {
+                Ok(accepted) => {
+                    self.trouble.is_over();
+                    return accepted;
+                }
+                Err(error) => self.trouble.rest(&error, "cannot accept").await,
+            }
+        }
+    }
+}
+
+/// Answers with what `answer` says about a path.
 pub(super) async fn serve<F>(listener: impl Accept, room: Arc<Room>, answer: F)
 where
     F: Fn(&str) -> Answer + Clone + Send + 'static,
 {
     // They end when this function does.
     let mut connections = JoinSet::new();
-    let mut in_trouble = false;
+    let mut door = Door::new(listener);
     loop {
         while connections.try_join_next().is_some() {}
-        let (stream, client) = match listener.next().await {
-            Ok(accepted) => accepted,
-            Err(error) => {
-                if !std::mem::replace(&mut in_trouble, true) {
-                    warn!(%error, "cannot accept");
-                }
-                tokio::time::sleep(BREATHER).await;
-                continue;
-            }
-        };
-        in_trouble = false;
-        let Some(mut guest) = room.enter(client.ip().to_canonical()) else {
-            continue;
-        };
+        let (stream, client) = door.next().await;
+        let guest = room.enter(client_of(client.ip()));
         let answer = answer.clone();
         connections.spawn(async move {
-            if guest.sit_down().await {
-                // Whether it works is the business of the client.
-                let _ = timeout(TIME, talk(stream, answer)).await;
+            // Whether it works is the business of the client.
+            tokio::select! {
+                _ = timeout(TIME, talk(stream, answer)) => {}
+                () = guest.end.notified() => {}
             }
         });
     }
