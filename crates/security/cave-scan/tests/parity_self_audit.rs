@@ -56,7 +56,7 @@ fn sonarqube_and_trivy_have_their_own_source_sha() {
     for (name, sha) in [
         (
             "sonarqube v10.4.1",
-            "b4b21d73b333be40b994dbbc4730efb54374dff7",
+            "edc71bbf870662c4c93623b51e7d098aeaf971b6",
         ),
         ("trivy v0.70.0", "8a3177aedf7ee0864920eb1852eef031cd3742b8"),
     ] {

@@ -13,7 +13,7 @@ name       = "SonarQube"
 license    = "LGPL-3.0"
 language   = "Java"
 url        = "https://github.com/SonarSource/sonarqube"
-source_sha = "b4b21d73b333be40b994dbbc4730efb54374dff7"
+source_sha = "edc71bbf870662c4c93623b51e7d098aeaf971b6"
 
 # ── Secondary upstream (cave-scan is dual-upstream — declared explicitly) ────
 
