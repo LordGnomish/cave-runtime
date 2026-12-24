@@ -114,12 +114,10 @@ impl Server {
     }
 
     /// Refuses what the nodes would not have alike.
-    fn of_one_node(&self, what: &str) -> Result<(), Status> {
+    fn of_one_node(&self, what: &'static str) -> Result<(), Status> {
         match self.bridge {
             None => Ok(()),
-            Some(_) => Err(Status::unimplemented(format!(
-                "cave-etcd: {what} not go through Raft yet, and this cluster has several nodes"
-            ))),
+            Some(_) => Err(EtcdError::OfOneNode(what).into()),
         }
     }
 }
@@ -157,6 +155,9 @@ fn fits(req: &impl Message) -> Result<(), EtcdError> {
 impl From<EtcdError> for Status {
     /// `togRPCError`.
     fn from(error: EtcdError) -> Self {
+        if matches!(error, EtcdError::OfOneNode(_)) {
+            return Self::unimplemented(error.to_string());
+        }
         match error.grpc() {
             Some((code, text)) => Self::new(Code::from_i32(code as i32), text),
             None => Self::unknown(error.to_string()),

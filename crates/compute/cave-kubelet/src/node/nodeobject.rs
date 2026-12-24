@@ -197,8 +197,9 @@ impl NodeObject {
             Value::Object(amounts.collect())
         };
         let host = measure::host_name();
-        let ips = config.host_ips.iter();
+        let ips = self.pods.shared().addresses.get();
         let mut addresses: Vec<Value> = ips
+            .iter()
             .map(|ip| json!({"type": "InternalIP", "address": ip.to_string()}))
             .collect();
         addresses.push(json!({"type": "Hostname", "address": host}));
@@ -331,16 +332,24 @@ impl NodeObject {
     pub async fn keep_lease(&self) {
         let seconds = self.pods.shared().parts.config.lease_seconds.max(4);
         let period = Duration::from_secs(seconds as u64) / 4;
+        // At the start the node itself is not there yet, so it begins short.
+        let first = Duration::from_secs(1);
+        let (mut pause, mut said) = (first, String::new());
         loop {
-            let pause = match self.renew(seconds).await {
-                Ok(()) => period,
-                Err(why) => {
-                    tracing::warn!("the lease of this node is not renewed: {why}");
-                    // At the start the node itself is not there yet.
-                    Duration::from_secs(1)
+            match self.renew(seconds).await {
+                Ok(()) => {
+                    (pause, said) = (first, String::new());
+                    tokio::time::sleep(period).await;
                 }
-            };
-            tokio::time::sleep(pause).await;
+                Err(why) => {
+                    if why != said {
+                        tracing::warn!("the lease of this node is not renewed: {why}");
+                        said = why;
+                    }
+                    tokio::time::sleep(pause).await;
+                    pause = (pause * 2).min(period);
+                }
+            }
         }
     }
 

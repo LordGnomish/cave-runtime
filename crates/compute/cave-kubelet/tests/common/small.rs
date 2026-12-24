@@ -22,6 +22,8 @@ struct Inner {
     version: u64,
     /// The calls that changed something: method and path.
     calls: Vec<(String, String)>,
+    /// Paths that begin so are not there at all.
+    unknown: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -64,6 +66,7 @@ impl Small {
             objects: BTreeMap::new(),
             version: 1,
             calls: vec![],
+            unknown: vec![],
         };
         let small = Self {
             url: format!("http://{}", listener.local_addr().unwrap()),
@@ -101,6 +104,11 @@ impl Small {
 
     pub fn calls(&self) -> Vec<(String, String)> {
         self.inner.lock().unwrap().calls.clone()
+    }
+
+    /// This apiserver has nothing at `path`.
+    pub fn has_no(&self, path: &str) {
+        self.inner.lock().unwrap().unknown.push(path.into());
     }
 
     pub fn put(&self, path: &str, mut object: Value) -> Value {
@@ -211,6 +219,10 @@ async fn answer(State(small): State<Small>, request: Request) -> Response {
         let message = format!("{object} not found");
         problem(StatusCode::NOT_FOUND, "NotFound", message)
     };
+    let unknown = small.inner.lock().unwrap().unknown.clone();
+    if unknown.iter().any(|start| path.starts_with(start)) {
+        return missing();
+    }
     let plural = [
         "pods",
         "services",

@@ -52,32 +52,8 @@ async fn a_kubelet_takes_its_pods_and_no_others() {
     let small = Small::start().await;
     small.put(POD, pod("n1"));
     small.put("/api/v1/namespaces/shop/pods/other", pod("n2"));
-    let dir = tempfile::tempdir().unwrap();
-    let engine = Fake::new(Clock::of_computer());
-    let mut config = NodeConfig::new("n1", dir.path());
-    config.host_ips = vec!["192.0.2.10".parse().unwrap()];
-    config.capacity = [("cpu", 4000), ("memory", 8 << 30), ("pods", 110)]
-        .map(|(name, amount)| (name.to_string(), amount))
-        .into();
-    config.node_status_period = Duration::from_millis(100);
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    config.server = Some(ServerConfig {
-        address,
-        certificate: None,
-        client_ca: None,
-    });
-    let parts = Parts {
-        config: Arc::new(config),
-        clock: Clock::of_computer(),
-        runtime: engine.clone(),
-        images: Arc::new(FakeImages::default()),
-        network: Arc::new(FakeNetwork::default()),
-        cluster: ApiCluster::new(small.client(), "n1"),
-    };
-    let stop = CancellationToken::new();
-    let kubelet = tokio::spawn(run_with(small.client(), parts, stop.clone()));
+    let kubelet = Kubelet::start(&small);
+    let (engine, address) = (kubelet.engine.clone(), kubelet.address);
 
     let phase = || small.get(POD).map(|pod| pod["status"]["phase"].clone());
     until("the pod runs", || phase() == Some(json!("Running"))).await;
@@ -155,8 +131,137 @@ async fn a_kubelet_takes_its_pods_and_no_others() {
     let calls = small.calls();
     assert!(calls.iter().all(|(_, path)| !path.contains("/pods/other")));
 
-    stop.cancel();
-    kubelet.await.unwrap().unwrap();
+    kubelet.end().await;
+}
+
+/// A kubelet with an engine of the test.
+struct Kubelet {
+    _dir: tempfile::TempDir,
+    engine: Arc<Fake>,
+    address: std::net::SocketAddr,
+    stop: CancellationToken,
+    task: tokio::task::JoinHandle<Result<(), String>>,
+}
+
+impl Kubelet {
+    fn start(small: &Small) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Fake::new(Clock::of_computer());
+        let mut config = NodeConfig::new("n1", dir.path());
+        config.host_ips = vec!["192.0.2.10".parse().unwrap()];
+        config.capacity = [("cpu", 4000), ("memory", 8 << 30), ("pods", 110)]
+            .map(|(name, amount)| (name.to_string(), amount))
+            .into();
+        config.node_status_period = Duration::from_millis(100);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        config.server = Some(ServerConfig {
+            address,
+            certificate: None,
+            client_ca: None,
+        });
+        let parts = Parts {
+            config: Arc::new(config),
+            clock: Clock::of_computer(),
+            runtime: engine.clone(),
+            images: Arc::new(FakeImages::default()),
+            network: Arc::new(FakeNetwork::default()),
+            cluster: ApiCluster::new(small.client(), "n1"),
+        };
+        let stop = CancellationToken::new();
+        Self {
+            _dir: dir,
+            engine,
+            address,
+            task: tokio::spawn(run_with(small.client(), parts, stop.clone())),
+            stop,
+        }
+    }
+
+    async fn end(self) {
+        self.stop.cancel();
+        self.task.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn where_there_are_no_leases_they_are_asked_for_less_and_less() {
+    let small = Small::start().await;
+    let leases = "/apis/coordination.k8s.io";
+    small.has_no(leases);
+    let kubelet = Kubelet::start(&small);
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let calls = small.calls().into_iter();
+    let tries = calls.filter(|(method, path)| method == "PATCH" && path.starts_with(leases));
+    // After one second, two more and four more.
+    let tries = tries.count();
+    assert!((3..=4).contains(&tries), "{tries}");
+    kubelet.end().await;
+}
+
+fn a_client() -> reqwest::Client {
+    let client = reqwest::Client::builder().no_proxy();
+    let client = client.danger_accept_invalid_certs(true);
+    client.build().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_port_leaves_room_for_the_pods() {
+    use tokio::io::AsyncReadExt;
+    let small = Small::start().await;
+    let kubelet = Kubelet::start(&small);
+    let pods = format!("https://{}/pods", kubelet.address);
+    until("the port is open", || {
+        std::net::TcpStream::connect(kubelet.address).is_ok()
+    })
+    .await;
+    // Those who said who they are stay.
+    let mut known = Vec::new();
+    for _ in 0..120 {
+        let client = a_client();
+        let answer = client.get(&pods).bearer_auth("i am admin").send().await;
+        assert_eq!(answer.unwrap().bytes().await.unwrap()[..1], b"{"[..]);
+        known.push(client);
+    }
+    // Of the others there are only some at a time, and only for a while.
+    let mut silent = Vec::new();
+    for _ in 0..300 {
+        silent.push(
+            tokio::net::TcpStream::connect(kubelet.address)
+                .await
+                .unwrap(),
+        );
+    }
+    let mut open = Vec::new();
+    for mut stream in silent {
+        let answer = stream.read_u8();
+        let answer = tokio::time::timeout(Duration::from_millis(20), answer).await;
+        if answer.is_err() {
+            open.push(stream);
+        }
+    }
+    assert!((1..=100).contains(&open.len()), "{}", open.len());
+    for client in &known {
+        let answer = client.get(&pods).bearer_auth("i am admin").send().await;
+        assert_eq!(answer.unwrap().status(), 200);
+    }
+    // One that never says who it is has only so long, also if it talks.
+    let begin = Instant::now();
+    let talks = a_client();
+    loop {
+        // The first ones make room soon.
+        match talks.get(&pods).bearer_auth("i am admin").send().await {
+            Ok(answer) => break assert_eq!(answer.status(), 200),
+            Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
+        assert!(begin.elapsed() < Duration::from_secs(20));
+    }
+    for mut stream in open {
+        let end = tokio::time::timeout(Duration::from_secs(12), stream.read_u8());
+        assert!(end.await.expect("it is still open").is_err());
+    }
+    kubelet.end().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -293,7 +398,22 @@ async fn the_same_event_again_is_counted_and_not_written_again() {
             .event(&of, true, "Failed", &format!("the try {n}"))
             .await;
     }
-    assert_eq!(events().len(), 25);
+    // Those that only counted are among the 25.
+    assert_eq!(events().len(), 23);
+}
+
+#[tokio::test]
+async fn an_event_that_repeats_is_not_written_every_time() {
+    let small = Small::start().await;
+    let cluster = ApiCluster::new(small.client(), "n1");
+    let mut of = pod("n1");
+    of["metadata"]["uid"] = json!("u-1");
+    let of = serde_json::from_value(of).unwrap();
+    for _ in 0..200 {
+        cluster.event(&of, true, "BackOff", "it waits").await;
+    }
+    assert_eq!(small.all(EVENTS).len(), 1);
+    assert_eq!(small.calls().len(), 25);
 }
 
 const EVENTS: &str = "/api/v1/namespaces/shop/events";

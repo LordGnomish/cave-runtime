@@ -326,16 +326,21 @@ mod tests {
         // Stand up a one-shot HTTP listener that returns 503 to anyone
         // who connects, then verify our gateway maps that into
         // PlannerRejected.
-        use tokio::io::AsyncWriteExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             if let Ok((mut sock, _)) = listener.accept().await {
+                let mut request = vec![0u8; 4096];
+                let _ = sock.read(&mut request).await;
                 let resp = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\n\r\nnope";
                 let _ = sock.write_all(resp).await;
                 let _ = sock.shutdown().await;
+                // Closed with something unread, the connection would be reset,
+                // and the answer with it.
+                let _ = tokio::io::copy(&mut sock, &mut tokio::io::sink()).await;
             }
         });
 

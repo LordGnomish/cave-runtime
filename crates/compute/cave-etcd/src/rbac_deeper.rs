@@ -26,7 +26,7 @@
 use crate::error::{EtcdError, EtcdResult};
 use crate::models::{
     AuthRoleAddRequest, AuthRoleGrantPermissionRequest, AuthUserAddRequest,
-    AuthUserGrantRoleRequest, PermType, Permission,
+    AuthUserGrantRoleRequest, Bytes, PermType, Permission,
 };
 use crate::store::KvStore;
 use std::collections::BTreeMap;
@@ -70,7 +70,7 @@ pub fn effective_permissions(store: &KvStore, username: &str) -> EtcdResult<Vec<
     let user = store.user_get(&crate::models::AuthUserGetRequest {
         name: username.to_string(),
     })?;
-    let mut by_key: BTreeMap<(String, Option<String>, String), Permission> = BTreeMap::new();
+    let mut by_key: BTreeMap<(Bytes, Option<Bytes>, String), Permission> = BTreeMap::new();
     for role_name in &user.roles {
         let role = store.role_get(&crate::models::AuthRoleGetRequest {
             role: role_name.clone(),
@@ -99,9 +99,9 @@ pub fn permission_matches_key(perm: &Permission, key: &[u8], desired: PermType) 
         return false;
     }
     match perm.range_end.as_deref() {
-        None => key == perm.key.as_bytes(),
-        Some("\0") => key >= perm.key.as_bytes(),
-        Some(end) => key >= perm.key.as_bytes() && key < end.as_bytes(),
+        None => key == &*perm.key,
+        Some(b"\0") => key >= &*perm.key,
+        Some(end) => key >= &*perm.key && key < end,
     }
 }
 
@@ -132,8 +132,8 @@ pub fn grant_role_permission(
             name: role.into(),
             perm: Permission {
                 perm_type,
-                key: key.into(),
-                range_end,
+                key: key.into().into(),
+                range_end: range_end.map(Bytes::from),
             },
         })
         .map(|_| ())
@@ -222,7 +222,7 @@ mod tests {
         let perm = Permission {
             perm_type: PermType::Read,
             key: dt(tenant_id, "a").into(),
-            range_end: Some(dt(tenant_id, "c")),
+            range_end: Some(dt(tenant_id, "c").into()),
         };
         assert!(permission_matches_key(
             &perm,

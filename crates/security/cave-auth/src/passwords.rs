@@ -94,7 +94,7 @@ pub enum PasswordError {
     Busy,
     #[error("there is no such user")]
     NoUser,
-    #[error("the password cannot be kept: {0}")]
+    #[error("the record of a password cannot be read or kept: {0}")]
     Records(#[from] io::Error),
     #[error("Argon2 does not take this cost: {0}")]
     Cost(String),
@@ -160,19 +160,9 @@ impl Passwords {
     /// parameters than the ones of today is made anew if it is.
     ///
     /// For a user without a record this takes as long as for a wrong password.
-    /// An error is for the log, and nobody signs in with one. [`Self::check`]
-    /// says when it is only that too many are waiting.
-    pub async fn is_right(&self, realm: &str, user: Uuid, password: &str) -> bool {
-        self.check(realm, user, password)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::error!(%error, "a password was not checked");
-                false
-            })
-    }
-
-    /// [`Self::is_right`], with [`PasswordError::Busy`] for whoever cannot wait
-    /// for the check.
+    /// An error is not an answer about the password: [`PasswordError::Busy`]
+    /// for whoever cannot wait, [`PasswordError::Records`] when the record
+    /// cannot be read.
     pub async fn check(
         &self,
         realm: &str,
@@ -185,7 +175,7 @@ impl Passwords {
         let (this, realm) = (self.clone(), realm.to_owned());
         let password = one_form(password);
         self.apart(move || this.compare(&realm, user, &password))
-            .await
+            .await?
     }
 
     pub async fn remove(&self, realm: &str, user: Uuid) -> Result<(), PasswordError> {
@@ -234,11 +224,8 @@ impl Passwords {
             .map_err(|e| PasswordError::Hash(e.to_string()))
     }
 
-    fn compare(&self, realm: &str, user: Uuid, password: &str) -> bool {
-        let stored = self.records.get(realm, user).unwrap_or_else(|error| {
-            tracing::error!(%realm, %user, %error, "the record of a password cannot be read");
-            None
-        });
+    fn compare(&self, realm: &str, user: Uuid, password: &str) -> Result<bool, PasswordError> {
+        let stored = self.records.get(realm, user)?;
         let record = stored.as_deref().and_then(|text| {
             let record = self.read(text);
             if record.is_none() {
@@ -249,15 +236,12 @@ impl Passwords {
         let Some((text, (record, cost))) = record else {
             // The time of a wrong password, and nothing else.
             let _ = self.record(password);
-            return false;
+            return Ok(false);
         };
         let right = match Argon2::default().verify_password(password.as_bytes(), &record) {
             Ok(()) => true,
             Err(argon2::password_hash::Error::PasswordInvalid) => false,
-            Err(error) => {
-                tracing::error!(%realm, %user, %error, "a password was not checked");
-                false
-            }
+            Err(error) => return Err(PasswordError::Hash(error.to_string())),
         };
         if right && cost != self.cost {
             let renewed = self
@@ -268,7 +252,7 @@ impl Passwords {
                 tracing::warn!(%realm, %user, %error, "the record of a password stays an old one");
             }
         }
-        right
+        Ok(right)
     }
 
     /// The record in `text`, if it is one that [`Self::record`] has made, now

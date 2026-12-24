@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The test of commands in a container works with BusyBox 1.37, whose `readlink`
+  takes one file.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 - Containers really run, apart from the computer, with an OCI runtime that has
@@ -22,6 +24,7 @@ the runtime hits `v1.0`.
     `monitor::run_if_requested()` first of all in its `main`.
   - Containers are found again after a restart, with their true state. An end
     that nobody saw is unknown and has no exit code.
+  - `wait` hears of an end also while the monitor of the container stands still.
   - `stop` uses the stop signal of the image and returns when the container has
     ended. `POST …/stop` and `…/kill` read `timeout` and `signal` from the
     request; before, they were always 10 and 15.

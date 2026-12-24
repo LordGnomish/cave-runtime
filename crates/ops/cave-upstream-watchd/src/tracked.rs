@@ -68,6 +68,9 @@ pub const HIGH_PRIORITY_MODULES: &[&str] = &[
     "cave-registry",
 ];
 
+/// The repository of this workspace, which its own crates name as theirs.
+const OWN_REPO: &str = "LordGnomish/cave-runtime";
+
 fn priority_for(cave_module: &str) -> Priority {
     if HIGH_PRIORITY_MODULES.iter().any(|m| *m == cave_module) {
         Priority::High
@@ -109,6 +112,9 @@ pub fn load_from_workspace(workspace_root: &Path) -> Result<Vec<TrackedProject>,
         let Some(repo) = parse_github_repo(&text) else {
             continue; // No upstream block / non-GitHub upstream — skip.
         };
+        if repo == OWN_REPO {
+            continue; // Our own releases are not something to port.
+        }
         let pin = parse_pinned_version(&text);
         out.push(TrackedProject {
             priority: priority_for(&cave_module),
@@ -243,6 +249,12 @@ infra_only = true
 "#,
         )
         .unwrap();
+
+        // cave-core — a crate of our own, whose upstream is this repository.
+        let core = crates.join("cave-core");
+        fs::create_dir_all(&core).unwrap();
+        let manifest = "[upstream]\norg = \"LordGnomish\"\nrepo = \"cave-runtime\"\n";
+        fs::write(core.join("parity.manifest.toml"), manifest).unwrap();
 
         // cave-skip — manifest missing.
         let skip = crates.join("cave-skip");
