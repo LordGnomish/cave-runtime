@@ -142,7 +142,7 @@ section "5. Email leakage"
 # AUTHORS is the one file where people give their address themselves.
 AUTHOR_MAILS=$(grep -oE '[^<>[:space:]]+@[^<>[:space:]]+' AUTHORS)
 
-EMAIL_HITS=$(rg -lF "$AUTHOR_MAILS" \
+EMAIL_HITS=$(rg -lF -f <(echo "$AUTHOR_MAILS") \
   --glob '!AUTHORS' \
   --glob '!target/**' \
   --glob '!.git/**' \
@@ -155,7 +155,7 @@ if [[ $EMAIL_HITS -gt 0 ]]; then
   note ""
   note "All hits:"
   printf '```\n' >> "$OUTPUT"
-  rg -cF "$AUTHOR_MAILS" \
+  rg -cF -f <(echo "$AUTHOR_MAILS") \
     --glob '!AUTHORS' \
     --glob '!target/**' \
     --glob '!.git/**' \
