@@ -2321,6 +2321,7 @@ name = "cave-runbook"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cave-auth",
  "cave-core",
  "chrono",
  "proptest",
