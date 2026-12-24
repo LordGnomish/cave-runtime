@@ -63,7 +63,8 @@ futures = "0.3"
 
 [dev-dependencies]
 proptest = "1"
-tokio    = { workspace = true }
+# With a clock that tests can move.
+tokio    = { workspace = true, features = ["test-util"] }
 # The canned etcd of `tests/pin_etcd.rs` speaks gRPC, which is HTTP/2 with
 # trailers; the clients of this crate bring the same version.
 h2       = "0.4"

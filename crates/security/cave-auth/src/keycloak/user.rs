@@ -250,7 +250,7 @@ impl UserStore {
 
     /// The user with this name and password, if the account is enabled. For a
     /// name that nobody has this takes as long as for a wrong password. The
-    /// error is no answer about the password. The user is as before the check,
+    /// error is no answer about the password, and is in the log. The user is as before the check,
     /// so [`KeycloakUser::changes`] belongs to the password that was right.
     pub async fn sign_in(
         &self,
@@ -260,7 +260,8 @@ impl UserStore {
     ) -> Result<Option<KeycloakUser>, PasswordError> {
         let user = self.get_by_username(realm_id, username).await;
         let id = user.as_ref().map_or(Uuid::nil(), |user| user.id);
-        let right = self.passwords.check(realm_id, id, password).await?;
+        let right = self.passwords.check(realm_id, id, password).await;
+        let right = right.inspect_err(|error| self.passwords.write_to_log(error))?;
         Ok(user.filter(|user| right && user.enabled))
     }
 

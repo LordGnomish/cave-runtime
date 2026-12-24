@@ -7,7 +7,7 @@ use super::cluster::{Cluster, Key, Tracked, key};
 use super::config::ServiceRulesConfig;
 use super::flows::Flows;
 use super::health::HealthPorts;
-use super::http::{ROOM, serve, state};
+use super::http::{Room, serve, state};
 use super::nft::Nft;
 use super::plan::{Plan, plan};
 use super::table::{FIXED_CHAINS, Table, fixed_names, has_fixed_rules, remove};
@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
@@ -101,7 +101,7 @@ pub async fn run(
     if let Some(address) = config.http_listen {
         let listener = TcpListener::bind(address).await;
         let listener = listener.map_err(|source| Error::Listen { address, source })?;
-        let room = Arc::new(Semaphore::new(ROOM));
+        let room = Room::new();
         let shared = Arc::clone(&shared);
         tasks.spawn(serve(listener, room, move |path| {
             let is_ready = shared.ready.load(Ordering::Relaxed);
@@ -128,7 +128,6 @@ pub async fn run(
     let mut next_look = Instant::now() + config.check_every;
     let mut rest = Instant::now();
     let end = loop {
-        // Only here it stops, so a change of the rules is never half done.
         let is_news = tokio::select! {
             end = stopped(stop.as_mut(), &mut tasks) => break end,
             () = async {
@@ -147,7 +146,21 @@ pub async fn run(
         let mut pause = config.check_every;
         if known {
             let changed = shared.cluster().take_changed();
-            let result = keeper.keep(&shared, changed, look).await;
+            let halt = keeper.halt.clone();
+            let result = {
+                let keep = keeper.keep(&shared, changed, look);
+                tokio::pin!(keep);
+                tokio::select! {
+                    result = &mut keep => result,
+                    end = stopped(stop.as_mut(), &mut tasks) => {
+                        // A search ends now, and a change of the rules as soon as
+                        // it is done.
+                        halt.send_replace(true);
+                        let _ = keep.await;
+                        break end;
+                    }
+                }
+            };
             shared.ready.store(result.is_ok(), Ordering::Relaxed);
             if let Err(error) = &result {
                 error!(%error, "the rules for services are not up to date");
@@ -168,10 +181,16 @@ pub async fn run(
     // The ports are free when this function returns.
     tasks.shutdown().await;
     keeper.health.close().await;
-    if config.remove_at_stop {
+    if goes_at_the_end(&config, &end) {
         nft.load(&remove(&config.table)).await?;
     }
     end
+}
+
+/// Whether the table goes. When the program did not want to end, services go
+/// on working until its next start.
+fn goes_at_the_end(config: &ServiceRulesConfig, end: &Result<(), Error>) -> bool {
+    config.remove_at_stop && end.is_ok()
 }
 
 /// Waits until `stop` is done, or until one of the tasks ends, which none
@@ -205,6 +224,8 @@ struct Keeper<'a> {
     said: BTreeSet<String>,
     flows: Flows,
     health: HealthPorts,
+    /// Set to true when a search for services has to end.
+    halt: watch::Sender<bool>,
 }
 
 impl<'a> Keeper<'a> {
@@ -218,6 +239,7 @@ impl<'a> Keeper<'a> {
             said: BTreeSet::new(),
             flows: Flows::new(config.program_timeout),
             health: HealthPorts::new(),
+            halt: watch::Sender::new(false),
         }
     }
 
@@ -227,10 +249,11 @@ impl<'a> Keeper<'a> {
         if look {
             self.look().await;
         }
-        if !changed && self.loaded.is_some() && !self.health.has_failed() {
+        let ask_again = look && !self.left_out.is_empty();
+        if !changed && self.loaded.is_some() && !self.health.has_failed() && !ask_again {
             return Ok(());
         }
-        self.look_at_left_out(shared).await;
+        self.look_at_left_out(shared, look).await;
         let mut new = self.plan(shared);
         let old = self.loaded.take();
         let stepped = match &old {
@@ -248,7 +271,7 @@ impl<'a> Keeper<'a> {
             None => match self.load(&new.table).await {
                 Ok(fixed) => fixed,
                 Err(error) => {
-                    if !self.leave_out(shared).await {
+                    if !self.leave_out(shared).await? {
                         return Err(error);
                     }
                     new = self.plan(shared);
@@ -284,27 +307,46 @@ impl<'a> Keeper<'a> {
         plan.table.whole(self.config)
     }
 
-    /// Looks again at the services that are left out and have changed.
-    async fn look_at_left_out(&mut self, shared: &Shared) {
+    /// Asks `nft` about a script, unless the program has to stop.
+    async fn check(&self, script: &str) -> Result<(), Error> {
+        let mut halt = self.halt.subscribe();
+        tokio::select! {
+            result = self.nft.check(script) => result,
+            _ = halt.wait_for(|halt| *halt) => Err(Error::Ended),
+        }
+    }
+
+    /// Looks again at the services that are left out: at those that have
+    /// changed, and with `all` at the others, too, as a refusal can have a
+    /// reason that passes.
+    async fn look_at_left_out(&mut self, shared: &Shared, all: bool) {
         for (key, before) in std::mem::take(&mut self.left_out) {
             let script = self.only(shared, std::slice::from_ref(&key));
-            if script == before {
+            let is_new = script != before;
+            if !is_new && !all {
                 self.left_out.insert(key, before);
-            } else if let Err(error) = self.nft.check(&script).await {
-                error!(service = ?key, %error, "there are still no rules for this service");
-                self.left_out.insert(key, script);
+                continue;
+            }
+            match self.check(&script).await {
+                Ok(()) => info!(service = ?key, "there are rules for this service again"),
+                Err(error) => {
+                    if is_new {
+                        error!(service = ?key, %error, "there are still no rules for this service");
+                    }
+                    self.left_out.insert(key, script);
+                }
             }
         }
     }
 
     /// Finds the services because of which the rules cannot be loaded, by
-    /// trying half of them at a time. Returns whether there are any.
-    async fn leave_out(&mut self, shared: &Shared) -> bool {
+    /// trying half of them at a time. Returns whether there are any. An error
+    /// that is not a refusal says nothing about a service; then all stays as
+    /// it is.
+    async fn leave_out(&mut self, shared: &Shared) -> Result<bool, Error> {
         // Without any service there is nothing to refuse, unless it is not
         // about them.
-        if self.nft.check(&self.only(shared, &[])).await.is_err() {
-            return false;
-        }
+        self.check(&self.only(shared, &[])).await?;
         let all: Vec<Key> = {
             let cluster = shared.cluster();
             let keys = cluster.services().map(|(key, _)| key);
@@ -312,22 +354,27 @@ impl<'a> Keeper<'a> {
             keys.filter(is_in).cloned().collect()
         };
         let mut parts = vec![all];
-        let mut found = false;
+        let mut found = Vec::new();
         while let Some(mut part) = parts.pop() {
             let script = self.only(shared, &part);
-            let Err(error) = self.nft.check(&script).await else {
-                continue;
+            let error = match self.check(&script).await {
+                Ok(()) => continue,
+                Err(error @ Error::Refused { .. }) => error,
+                Err(error) => return Err(error),
             };
             if part.len() > 1 {
                 parts.push(part.split_off(part.len() / 2));
                 parts.push(part);
             } else if let Some(key) = part.pop() {
-                error!(service = ?key, %error, "there are no rules for this service");
-                self.left_out.insert(key, script);
-                found = true;
+                found.push((key, script, error));
             }
         }
-        found
+        let is_any = !found.is_empty();
+        for (key, script, error) in found {
+            error!(service = ?key, %error, "there are no rules for this service");
+            self.left_out.insert(key, script);
+        }
+        Ok(is_any)
     }
 
     /// Compares the chains that are always there with what they were. If
@@ -368,7 +415,8 @@ impl<'a> Keeper<'a> {
                     self.left_over = new.left_over(&old);
                     return Ok(());
                 }
-                Err(error @ Error::Refused { .. }) => {
+                // With many services this takes longer than a new table.
+                Err(error @ (Error::Refused { .. } | Error::Timeout { .. })) => {
                     warn!(%error, "replacing the whole table");
                 }
                 Err(error) => return Err(error),
@@ -464,24 +512,59 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
-    /// A folder with a small `nft` that refuses every script about an address
-    /// that ends in `.66` and writes the others down.
-    fn small_nft(name: &str) -> (PathBuf, Nft) {
-        let folder = std::env::temp_dir().join(format!("cave-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let script = format!(
-            "#!/bin/sh\ncase \"$*\" in *list*) exit 1;; esac\nscript=$(cat)\n\
-             case \"$script\" in *.66*) echo 'Error: value too large' >&2; exit 1;; esac\n\
-             case \"$*\" in *-c*) ;; *) echo \"$script\" > {}/loaded;; esac\n",
-            folder.display()
-        );
-        let program = folder.join("nft");
-        std::fs::write(&program, script).unwrap();
-        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
-        let nft = Nft::with(program, &folder.join("lock"));
-        (folder, nft)
+    /// A folder with a small `nft`. It writes down its arguments, refuses
+    /// every script about an address that ends in `.66`, and keeps the others
+    /// as `loaded`. `first` comes before that and can use `$script`.
+    struct Small {
+        folder: PathBuf,
+        nft: Nft,
+    }
+
+    impl Small {
+        fn new(name: &str, first: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!("cave-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            let script = format!(
+                "#!/bin/sh\ncd {}\necho \"$*\" >> asked\nscript=$(cat)\n{first}\n\
+                 case \"$*\" in *list*) exit 1;; esac\n\
+                 case \"$script\" in *.66*) echo 'Error: too large' >&2; exit 1;; esac\n\
+                 case \"$*\" in *-c*) ;; *) echo \"$script\" > loaded;; esac\n",
+                folder.display()
+            );
+            let program = folder.join("nft");
+            std::fs::write(&program, script).unwrap();
+            std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+            // A program that another test starts at this moment has the file
+            // open until it runs, and as long it cannot be run itself.
+            let mut try_it = std::process::Command::new(&program);
+            try_it.arg("list").stdin(std::process::Stdio::null());
+            while let Err(error) = try_it.status() {
+                assert_eq!(error.kind(), std::io::ErrorKind::ExecutableFileBusy);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::fs::remove_file(folder.join("asked")).unwrap();
+            let nft = Nft::with(program, &folder.join("lock"));
+            Self { folder, nft }
+        }
+
+        fn read(&self, file: &str) -> String {
+            std::fs::read_to_string(self.folder.join(file)).unwrap_or_default()
+        }
+
+        fn write(&self, file: &str) {
+            std::fs::write(self.folder.join(file), "").unwrap();
+        }
+    }
+
+    impl Drop for Small {
+        fn drop(&mut self) {
+            for file in ["nft", "asked", "loaded", "lock", "trouble"] {
+                let _ = std::fs::remove_file(self.folder.join(file));
+            }
+            let _ = std::fs::remove_dir(&self.folder);
+        }
     }
 
     fn put(shared: &Shared, name: &str, ip: &str) {
@@ -493,24 +576,25 @@ mod tests {
         service.put(&mut shared.cluster());
     }
 
-    fn loaded(folder: &Path) -> String {
-        std::fs::read_to_string(folder.join("loaded")).unwrap_or_default()
+    fn shop(count: usize) -> Shared {
+        let shared = Shared::default();
+        for i in 1..=count {
+            put(&shared, &format!("s{i}"), &format!("192.0.2.{i}"));
+        }
+        shared
     }
 
     /// One service that nft does not take is left out, and the others work.
     #[tokio::test]
     async fn a_service_that_is_refused_stands_alone() {
-        let (folder, nft) = small_nft("alone");
+        let small = Small::new("alone", "");
         let config = ServiceRulesConfig::new("node-a");
-        let shared = Shared::default();
-        for i in 1..=20 {
-            put(&shared, &format!("s{i}"), &format!("192.0.2.{i}"));
-        }
+        let shared = shop(20);
         put(&shared, "s7", "192.0.2.66");
         put(&shared, "s15", "198.51.100.66");
-        let mut keeper = Keeper::new(&config, &nft);
+        let mut keeper = Keeper::new(&config, &small.nft);
         keeper.keep(&shared, true, false).await.unwrap();
-        let text = loaded(&folder);
+        let text = small.read("loaded");
         for i in (1..=20).filter(|i| ![7, 15].contains(i)) {
             assert!(text.contains(&format!("192.0.2.{i} . tcp . 80")), "{i}");
         }
@@ -519,16 +603,119 @@ mod tests {
         // It stays out while others change, and comes back when it is right.
         put(&shared, "s21", "192.0.2.21");
         keeper.keep(&shared, true, false).await.unwrap();
-        assert!(loaded(&folder).contains("192.0.2.21"));
+        assert!(small.read("loaded").contains("192.0.2.21"));
         assert_eq!(keeper.left_out.len(), 2);
         put(&shared, "s7", "192.0.2.77");
         keeper.keep(&shared, true, false).await.unwrap();
-        assert!(loaded(&folder).contains("192.0.2.77"));
+        assert!(small.read("loaded").contains("192.0.2.77"));
         assert_eq!(keeper.left_out.len(), 1);
-        for file in ["nft", "loaded", "lock"] {
-            std::fs::remove_file(folder.join(file)).unwrap();
-        }
-        std::fs::remove_dir(&folder).unwrap();
+    }
+
+    /// When nft does not work at all, that says nothing about a service.
+    #[tokio::test]
+    async fn trouble_with_nft_is_not_about_a_service() {
+        let kill = "case \"$*\" in *-c*) [ -e trouble ] && [ \"$script\" != \"${script#*all}\" ] \
+                    && kill -9 $$;; esac";
+        let kill = kill.replace("all}", "192.0.2.}");
+        let small = Small::new("trouble", &kill);
+        let config = ServiceRulesConfig::new("node-a");
+        let shared = shop(8);
+        put(&shared, "s3", "192.0.2.66");
+        let mut keeper = Keeper::new(&config, &small.nft);
+        small.write("trouble");
+        assert!(keeper.keep(&shared, true, false).await.is_err());
+        assert!(keeper.left_out.is_empty());
+        assert_eq!(small.read("loaded"), "", "the old rules stay");
+        std::fs::remove_file(small.folder.join("trouble")).unwrap();
+        keeper.keep(&shared, false, false).await.unwrap();
+        assert_eq!(keeper.left_out.len(), 1);
+        assert!(small.read("loaded").contains("192.0.2.8 "));
+    }
+
+    /// A refusal can have a reason that passes, so a look asks again.
+    #[tokio::test]
+    async fn a_service_comes_back_without_a_change() {
+        let refuse = "[ -e trouble ] && case \"$script\" in \
+                      *192.0.2.5\\ *) echo 'Error: no' >&2; exit 1;; esac";
+        let small = Small::new("back", refuse);
+        let config = ServiceRulesConfig::new("node-a");
+        let shared = shop(8);
+        let mut keeper = Keeper::new(&config, &small.nft);
+        small.write("trouble");
+        keeper.keep(&shared, true, false).await.unwrap();
+        assert_eq!(keeper.left_out.len(), 1);
+        std::fs::remove_file(small.folder.join("trouble")).unwrap();
+        keeper.keep(&shared, false, false).await.unwrap();
+        assert_eq!(keeper.left_out.len(), 1);
+        keeper.keep(&shared, false, true).await.unwrap();
+        assert!(keeper.left_out.is_empty());
+        assert!(small.read("loaded").contains("192.0.2.5 "));
+    }
+
+    /// What `nft` says about a table with one chain.
+    const THERE: &str = r#"case "$*" in *list\ chains*)
+        echo '{"nftables": [{"chain": {"table": "cave_services", "name": "x"}}]}'; exit 0;; esac"#;
+
+    #[tokio::test]
+    async fn a_change_that_takes_too_long_is_not_the_end() {
+        let slow = r#"case "$*" in *list*) ;; *)
+            case "$script" in *delete\ table*) ;; *) exec sleep 60;; esac;; esac"#;
+        let mut small = Small::new("slow", &format!("{THERE}\n{slow}"));
+        small.nft.limit = Duration::from_secs(1);
+        let config = ServiceRulesConfig::new("node-a");
+        let shared = shop(3);
+        let mut keeper = Keeper::new(&config, &small.nft);
+        keeper.keep(&shared, true, false).await.unwrap();
+        assert!(small.read("loaded").contains("192.0.2.3 "));
+        assert!(keeper.left_out.is_empty());
+    }
+
+    /// The clients of session affinity are not asked for.
+    #[tokio::test]
+    async fn the_start_asks_for_chains_and_its_own_sets() {
+        let small = Small::new("start", THERE);
+        let config = ServiceRulesConfig::new("node-a");
+        let mut keeper = Keeper::new(&config, &small.nft);
+        keeper.keep(&shop(1), true, false).await.unwrap();
+        let asked = small.read("asked");
+        let lists: Vec<&str> = asked.lines().filter(|l| l.starts_with("-j")).collect();
+        assert_eq!(lists.len(), 1 + fixed_names().concat().len(), "{asked}");
+        assert_eq!(lists[0], "-j list chains inet");
+        let one = |line: &&str| {
+            line.starts_with("-j list set inet ") || line.starts_with("-j list map inet ")
+        };
+        assert!(lists[1..].iter().all(one), "{asked}");
+    }
+
+    /// A stop does not wait for a search among many services.
+    #[tokio::test]
+    async fn a_stop_ends_a_search() {
+        let slow = r#"case "$*" in *-c*) exec sleep 60;; esac"#;
+        let small = Small::new("stop", slow);
+        let config = ServiceRulesConfig::new("node-a");
+        let shared = shop(3);
+        put(&shared, "s2", "192.0.2.66");
+        let mut keeper = Keeper::new(&config, &small.nft);
+        let halt = keeper.halt.clone();
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            halt.send_replace(true);
+        };
+        let both = async { tokio::join!(keeper.keep(&shared, true, false), stop) };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), both)
+            .await
+            .expect("it ends");
+        assert!(result.is_err());
+        assert!(keeper.left_out.is_empty());
+    }
+
+    #[test]
+    fn the_table_goes_only_at_a_stop() {
+        let mut config = ServiceRulesConfig::new("node-a");
+        assert!(!goes_at_the_end(&config, &Ok(())));
+        config.remove_at_stop = true;
+        assert!(goes_at_the_end(&config, &Ok(())));
+        assert!(!goes_at_the_end(&config, &Err(Error::Ended)));
     }
 
     #[tokio::test]

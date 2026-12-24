@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! Random lease-ID generator with collision retry, matching etcd v3.6.10
+//! Random lease-ID generator with collision retry, matching etcd
 //! `lease.lessor.assignNewLeaseID` semantics.
 //!
 //! etcd allocates lease IDs from a 63-bit random space; if a candidate
@@ -9,7 +9,7 @@
 //! from `(boot_token, monotonic_counter)` so tests can drive the same
 //! sequence reproducibly.
 //!
-//! Mirrors etcd v3.6.10 `server/lease/lessor.go#assignNewLeaseID`.
+//! Mirrors etcd `server/lease/lessor.go#assignNewLeaseID`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn test_lease_id_gen_next_is_positive() {
-        // cite: etcd v3.6.10 lessor#assignNewLeaseID (must be in 63-bit range)
+        // cite: etcd lessor#assignNewLeaseID (must be in 63-bit range)
         let _tenant_id = "lid-001";
         let g = LeaseIdGenerator::new(0xc0ffee);
         for _ in 0..100 {
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn test_lease_id_gen_distinct_values() {
-        // cite: etcd v3.6.10 splitmix64 produces distinct outputs
+        // cite: etcd splitmix64 produces distinct outputs
         let _tenant_id = "lid-002";
         let g = LeaseIdGenerator::new(42);
         let mut set: HashSet<i64> = HashSet::new();
@@ -137,7 +137,7 @@ mod tests {
 
     #[test]
     fn test_lease_id_gen_allocate_avoids_taken_ids() {
-        // cite: etcd v3.6.10 lessor#assignNewLeaseID retry loop
+        // cite: etcd lessor#assignNewLeaseID retry loop
         let _tenant_id = "lid-003";
         let g = LeaseIdGenerator::new(0xface);
         let blocked: HashSet<i64> = (1..=3).map(|n| g.next() & i64::MAX).collect();
@@ -150,7 +150,7 @@ mod tests {
 
     #[test]
     fn test_lease_id_gen_allocate_exhausts_after_retries() {
-        // cite: etcd v3.6.10 (retry budget cap)
+        // cite: etcd (retry budget cap)
         let _tenant_id = "lid-004";
         let g = LeaseIdGenerator::new(1);
         // Block every candidate.
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn test_lease_id_gen_collision_then_success() {
-        // cite: etcd v3.6.10 lessor (handles collision and retries)
+        // cite: etcd lessor (handles collision and retries)
         let _tenant_id = "lid-006";
         let g = LeaseIdGenerator::new(11);
         // Inject a known taken id, then a free one (LIFO via enqueue).

@@ -611,6 +611,44 @@ async fn ended_in_the_middle_and_two_at_once() {
     two.await.unwrap().unwrap();
 }
 
+/// Not two of them delete what belongs to a deleted object.
+#[tokio::test]
+async fn a_server_that_collects_is_left_to_it() {
+    let server = FakeServer::start().await;
+    server.say_that_it_collects();
+    let stop = CancellationToken::new();
+    tokio::spawn(run(server.client(), quick(), stop.clone()));
+    let r = Running { server, stop };
+    r.server
+        .create("namespaces", json!({"metadata": {"name": "old"}}));
+    r.server.create("deployments", deployment("web", 2, "a:1"));
+    r.server.create(
+        "poddisruptionbudgets",
+        json!({"metadata": {"name": "web"}, "spec": {"maxUnavailable": 1,
+            "selector": {"matchLabels": {"app": "web"}}}}),
+    );
+    r.until("it runs", || r.rolled_out("web")).await;
+    // This needs to know which resources there are.
+    r.until("the budget is counted", || {
+        r.get("poddisruptionbudgets", "web")["status"]["expectedPods"] == 2
+    })
+    .await;
+    r.server.delete("deployments", "default", "web", None);
+    r.server.delete("namespaces", "", "old", None);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        r.server.list("replicasets").len(),
+        1,
+        "that is up to the server"
+    );
+    assert_eq!(r.pods("web").len(), 2);
+    let seen = r.server.seen();
+    assert!(
+        seen.iter()
+            .all(|s| s.method != "DELETE" && s.subresource != "finalize")
+    );
+}
+
 // ── Jobs ──
 
 fn job(name: &str, spec: Value) -> Value {

@@ -4,7 +4,7 @@
 //! TLS client-cert (CN-based) auth, and root-role bootstrap.
 //!
 //! The base [`crate::store::KvStore`] handles user/role CRUD; this module
-//! layers the v3.6-era extras:
+//! layers the extras:
 //!
 //!   * **auth revision** monotonic counter — every Auth* RPC bumps it so
 //!     watchers can react to a permission change,
@@ -15,7 +15,7 @@
 //!   * **root role bootstrap** — auto-grant the `root` role full read/write
 //!     on `\x00..\xff` when first promoted.
 //!
-//! Mirrors etcd v3.6.10
+//! Mirrors etcd
 //!   `server/auth/store.go#authStore` (revision counter),
 //!   `server/auth/range_perm_cache.go` (interval cache),
 //!   `server/auth/store.go#AuthInfoFromTLS` (CN auth),

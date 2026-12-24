@@ -1,5 +1,6 @@
 # parity.manifest.toml — cave-ha
-# Upstream: etcd-io/etcd  https://github.com/etcd-io/etcd  pinned v3.5.13
+# Upstream: https://github.com/etcd-io/etcd, in the version under [upstream], and
+# https://github.com/etcd-io/raft v3.7.0, which that release uses
 #
 # Cave-ha re-implements etcd's Raft consensus core (server-side log,
 # membership, snapshot, read-index, leader transfer) plus the higher-level
@@ -9,7 +10,7 @@
 [upstream]
 org     = "etcd-io"
 repo    = "etcd"
-version = "v3.5.13"
+version = "v3.7.5"
 name    = "etcd"
 license = "Apache-2.0"
 language= "Go"
@@ -20,12 +21,13 @@ url     = "https://github.com/etcd-io/etcd"
 #
 # Counting model (ADR-RUNTIME-PARITY-100-PCT-001):
 #   mapped   = 94  (29 [[files]] + 22 [[functions]] + 31 [[tests]] + 12 [[surfaces]])
-#              All 94 entries are genuinely line-ported in src/.
-#   skipped  = 14  (etcd surfaces out of scope per §5 categories below)
+#              An entry names what the local file does the work of. It is no port
+#              line by line; README.md has what raft 3.7 does beyond it.
+#   skipped  = 11  (etcd surfaces out of scope per §5 categories below)
 #   unmapped = 0
-#   total    = 108
-#   fill_ratio = (94 + 0 + 14) / 108 = 1.0
-#   honest_ratio = 94 / 108 = 0.8704 (real baseline — no inflation)
+#   total    = 105
+#   fill_ratio = (94 + 0 + 11) / 105 = 1.0
+#   honest_ratio = 94 / 105 = 0.8952 (real baseline — no inflation)
 #
 # §5 scope-cut rationale per ADR-RUNTIME-PARITY-100-PCT-001:
 #   • CLI tooling        — etcdctl, etcd-dump-logs (partial), tools/ → cavectl
@@ -35,17 +37,21 @@ url     = "https://github.com/etcd-io/etcd"
 #   • Spec/API stubs     — grpc/swagger generated bindings → cave-apiserver wire surface
 #   • Contrib/scripts    — contrib/, third_party/ → CLI tooling
 #
+# 2026-12-23: etcd 3.7.5. Every path was looked up in that release and in
+# go.etcd.io/raft v3.7.0. Three skipped entries named folders that are not there
+# any more (client/v2, v2http) or were never there (third_party) and are gone.
+#
 mapped_count    = 94
 partial_count   = 0
-skipped_count   = 14
+skipped_count   = 11
 unmapped_count  = 0
-total           = 108
+total           = 105
 fill_ratio      = 1.0
-honest_ratio    = 0.8704  # 94/108 — real implementation baseline, no inflation
+honest_ratio    = 0.8952  # 94/105 — real implementation baseline, no inflation
 adr_justified_ratio  = 1.0
 adr_justification    = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source  = "manifest"
-last_audit  = "2026-05-29"
+last_audit  = "2026-12-23"
 infra_only  = false
 
 # ── Scope-cut entries (skipped) — 2026-05-29 reclassification ────────────────
@@ -62,32 +68,27 @@ category      = "client-library"
 reason        = "etcd gRPC client SDK v3. ADR §5 parallel-track: client-side library is consumed by callers of cave-ha, not part of the HA server implementation itself."
 
 [[skipped]]
-upstream_path = "client/v2/"
-category      = "client-library"
-reason        = "etcd HTTP/JSON client SDK v2. ADR §5 parallel-track: legacy v2 client; server is ported; client SDK is consumer-side."
-
-[[skipped]]
-upstream_path = "embed/"
+upstream_path = "server/embed/"
 category      = "orchestrator-handles"
 reason        = "etcd embeddable server API. ADR §5 orchestrator-handles: cave-runtime is the orchestrator that embeds/launches cave-ha as a library; the embed package's lifecycle wiring is covered by cave-runtime main."
 
 [[skipped]]
-upstream_path = "etcdmain/"
+upstream_path = "server/etcdmain/"
 category      = "orchestrator-handles"
 reason        = "etcd main binary entrypoint. ADR §5 orchestrator-handles: cave-runtime is the process entry point; cave-ha exposes RaftNode::spawn() as a library, not a standalone binary."
 
 [[skipped]]
-upstream_path = "proxy/"
+upstream_path = "server/proxy/"
 category      = "parallel-track"
 reason        = "etcd reverse proxy / grpc-proxy. ADR §5 parallel-track: proxy functionality is architecturally superseded by cave-gateway (Kong/Gravitee) per ADR-RUNTIME-STACK-001."
 
 [[skipped]]
-upstream_path = "auth/"
+upstream_path = "server/auth/"
 category      = "parallel-track"
 reason        = "etcd authentication subsystem (tokens, RBAC, password store). ADR §5 parallel-track: identity and AuthN/AuthZ are owned by cave-identity (SPIRE/Keycloak) per ADR-RUNTIME-STACK-001."
 
 [[skipped]]
-upstream_path = "lease/server"
+upstream_path = "server/lease/"
 category      = "parallel-track"
 reason        = "etcd lease renewal server (keepalive loop, expiry). ADR §5 parallel-track: lease lifecycle management for distributed locks is handled by cave-scheduler; cave-ha ports the lease health check (src/ha/health.rs) but not the full server-side lease store."
 
@@ -97,14 +98,9 @@ category      = "spec-stubs"
 reason        = "etcd gRPC server stubs (maintenance/kv/watch/cluster RPC wrappers). ADR §5 spec/UI: wire-format RPC surface is owned by cave-apiserver; cave-ha exposes internal HTTP routes (src/routes.rs) without duplicating gRPC bindings."
 
 [[skipped]]
-upstream_path = "server/etcdserver/api/grpc-gateway/"
+upstream_path = "api/etcdserverpb/gw/"
 category      = "spec-stubs"
 reason        = "gRPC-Gateway HTTP/JSON transcoding layer. ADR §5 spec/UI: HTTP↔gRPC bridging is owned by cave-gateway and cave-apiserver."
-
-[[skipped]]
-upstream_path = "server/etcdserver/api/v2http/"
-category      = "parallel-track"
-reason        = "etcd v2 HTTP API (v2 key/value + members endpoints). ADR §5 parallel-track: v2 API is architecturally superseded — cave-ha exposes the v3-equivalent surfaces (src/api/routes.rs + src/routes.rs)."
 
 [[skipped]]
 upstream_path = "contrib/"
@@ -116,10 +112,6 @@ upstream_path = "tools/"
 category      = "CLI"
 reason        = "etcd diagnostic tools (etcd-dump-logs core is mapped in src/dr/recovery.rs; remaining tools: etcd-dump-db, benchmark). ADR §5 CLI-tooling: benchmark and db-dump tooling belong to cavectl."
 
-[[skipped]]
-upstream_path = "third_party/"
-category      = "spec-stubs"
-reason        = "Vendored protobuf/gRPC spec files. ADR §5 spec/UI: proto definitions are consumed by cave-apiserver; cave-ha uses its own internal message types (src/raft/messages.rs)."
 [module]
 name        = "cave-ha"
 description = "High-availability + Raft consensus — etcd's raft package + server failover/DR primitives"
@@ -128,19 +120,19 @@ source_root = "src"
 # ── File mappings ────────────────────────────────────────────────────────────
 
 [[files]]
-upstream = "raft/node.go"
+upstream = "go.etcd.io/raft/v3/node.go"
 local    = "src/raft/node.rs"
 
 [[files]]
-upstream = "raft/raft.go"
+upstream = "go.etcd.io/raft/v3/raft.go"
 local    = "src/raft/state_machine.rs"
 
 [[files]]
-upstream = "raft/log.go"
+upstream = "go.etcd.io/raft/v3/log.go"
 local    = "src/raft/log.rs"
 
 [[files]]
-upstream = "raft/storage.go"
+upstream = "go.etcd.io/raft/v3/storage.go"
 local    = "src/storage/log_store.rs"
 
 [[files]]
@@ -148,51 +140,51 @@ upstream = "server/storage/wal/wal.go"
 local    = "src/storage/wal.rs"
 
 [[files]]
-upstream = "server/storage/snap/snapshotter.go"
+upstream = "server/etcdserver/api/snap/db.go"
 local    = "src/storage/snapshot_store.rs"
 
 [[files]]
-upstream = "raft/raft_paper_test.go"
+upstream = "go.etcd.io/raft/v3/raft_paper_test.go"
 local    = "src/raft/messages.rs"
 
 [[files]]
-upstream = "raft/types.go"
+upstream = "go.etcd.io/raft/v3/types.go"
 local    = "src/raft/types.rs"
 
 [[files]]
-upstream = "raft/membership.go"
+upstream = "go.etcd.io/raft/v3/confchange/confchange.go"
 local    = "src/raft/membership.rs"
 
 [[files]]
-upstream = "raft/read_only.go"
+upstream = "go.etcd.io/raft/v3/read_only.go"
 local    = "src/raft/read_only.rs"
 
 [[files]]
-upstream = "raft/rawnode.go"
+upstream = "go.etcd.io/raft/v3/rawnode.go"
 local    = "src/raft/kernel_bridge.rs"
 
 [[files]]
-upstream = "etcdserver/server.go"
+upstream = "server/etcdserver/server.go"
 local    = "src/lib.rs"
 
 [[files]]
-upstream = "etcdserver/api/membership/cluster.go"
+upstream = "server/etcdserver/api/membership/cluster.go"
 local    = "src/models.rs"
 
 [[files]]
-upstream = "etcdserver/api/v3rpc/maintenance.go"
+upstream = "server/etcdserver/api/v3rpc/maintenance.go"
 local    = "src/routes.rs"
 
 [[files]]
-upstream = "etcdserver/api/etcdhttp/health.go"
+upstream = "server/etcdserver/api/etcdhttp/health.go"
 local    = "src/health.rs"
 
 [[files]]
-upstream = "etcdserver/api/v2http/client.go"
+upstream = "server/etcdserver/api/v3rpc/member.go"
 local    = "src/api/routes.rs"
 
 [[files]]
-upstream = "raft/rafttest/network.go"
+upstream = "go.etcd.io/raft/v3/rafttest/network.go"
 local    = "src/transport/memory.rs"
 
 [[files]]
@@ -220,7 +212,7 @@ upstream = "server/etcdmain/config.go"
 local    = "src/config.rs"
 
 [[files]]
-upstream = "etcdserver/errors.go"
+upstream = "server/etcdserver/errors/errors.go"
 local    = "src/error.rs"
 
 [[files]]
@@ -228,7 +220,7 @@ upstream = "server/etcdserver/api/etcdhttp/metrics.go"
 local    = "src/metrics.rs"
 
 [[files]]
-upstream = "tools/etcd-dump-logs/etcd-dump-logs.go"
+upstream = "tools/etcd-dump-logs/main.go"
 local    = "src/dr/recovery.rs"
 
 [[files]]
@@ -549,7 +541,7 @@ local_path    = "/api/v1/ha/raft/state"
 
 [portal_ui]
 upstream_ui  = "(CRD-only)"
-upstream_url = "https://etcd.io/docs/v3.5/op-guide/"
+upstream_url = "https://etcd.io/docs/v3.7/op-guide/"
 status       = "scaffold"
 loc          = 75
 priority     = "P2"

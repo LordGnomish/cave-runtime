@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::time::Duration;
 
+#[allow(deprecated)]
 async fn client() -> Client {
     // All crates together have two TLS providers, and the client wants one named.
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -424,7 +425,7 @@ async fn a_scale_an_eviction_and_what_the_server_has() {
                 kinds.insert(resource.kind, resource.plural);
             }
         }
-        assert_eq!(kinds.len(), 26, "{kinds:?}");
+        assert_eq!(kinds.len(), 32, "{kinds:?}");
         assert_eq!(kinds["NetworkPolicy"], "networkpolicies");
     }
 }

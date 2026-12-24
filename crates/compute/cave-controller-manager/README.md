@@ -17,6 +17,12 @@ kube-controller-manager 1.36.
 - node life cycle, eviction by taints, pods that no kubelet will end
 - PodDisruptionBudget, ResourceQuota
 
+Not two of them delete the same: cave-apiserver sees to the dependents of a
+deleted object and to the content of a deleted namespace itself, in one step
+with the deletion, and says so in the header `cave-collects` of `/version`.
+Then the garbage collector and the namespace controller do not start. On
+another apiserver they do.
+
 `run::run_as(client, client_of, config, stop)` is the same with a client for
 each controller. `run::CONTROLLERS` are their names, which are those of their
 ServiceAccounts in `kube-system`; the bootstrap policy of Kubernetes gives each
@@ -39,7 +45,7 @@ to an apiserver. Nothing in `run` uses them.
 `cargo test -p cave-controller-manager` needs nothing but the workspace. With
 `CAVE_K8S_BIN=<directory>` two more things happen: the manifests in
 `tests/manifests` go to a server with the scheduler and the controllers of
-Kubernetes 1.36 and to one with ours, and the objects that result are compared;
+Kubernetes 1.38 and to one with ours, and the objects that result are compared;
 and a thousand pods are run on the real apiserver. Programs that are missing in
 the directory are fetched and checked.
 

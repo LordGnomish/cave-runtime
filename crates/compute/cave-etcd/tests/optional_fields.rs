@@ -3,7 +3,7 @@
 //! What a request to the etcd HTTP API may leave out.
 //!
 //! etcd's requests are proto3 messages: `api/etcdserverpb/rpc.proto` and
-//! `api/authpb/auth.proto` of etcd v3.6.10 (Apache-2.0), the release
+//! `api/authpb/auth.proto` of etcd (Apache-2.0), the release
 //! `parity.manifest.toml` names. A field that is not there has the default
 //! value of its type, and a field that carries that value is as good as not
 //! there. etcd refuses some requests for what they leave out, a put without a
