@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Three protocol files of etcd that nothing was built from are gone. Those of
+  `cave-etcd` are the ones in use.
 - An object in one request, and a part of one, has up to 64 MiB, and every other
   body up to 2 MiB. For more the answer is 400 with `EntityTooLarge`. Longer
   objects come in parts, as the clients of S3 send them by themselves.

@@ -66,9 +66,8 @@ vulnerability regardless of CVSS scoring heuristics.
 
 ### 2. Post-quantum-crypto regressions
 
-Cave is on a PQC migration path (see
-[ADR-GOLDEN-003](docs/adr/ADR-GOLDEN-003-no-backcompat-pqc.md)). Reports that
-identify:
+Cave is on a PQC migration path (the record GOLDEN-003, which is not in the
+repository). Reports that identify:
 
 - **Classical-only paths in new code** (RSA / ECDSA / Ed25519 without
   a PQC pair).
