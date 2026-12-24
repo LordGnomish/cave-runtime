@@ -379,9 +379,22 @@ impl Site {
             pods.push(agent.attach(node, &pod(&format!("p{}", agent.number))));
         }
         let mut site = Self { nodes, pods };
+        site.wait_for_addresses();
         let problems = site.introduce();
         assert_eq!(problems.is_empty(), tunnel != "never", "{problems:?}");
         site
+    }
+
+    /// While the kernel still looks whether somebody else has the link-local
+    /// address of an interface, it does not ask for neighbours there, and
+    /// what a node passes on over IPv6 waits.
+    fn wait_for_addresses(&self) {
+        node::wait_for_addresses();
+        for node in &self.nodes {
+            node::wait_until("the addresses can be used", || {
+                node.ip("addr").matches("tentative").count() == 0
+            });
+        }
     }
 
     /// Tells every node of all the others.
