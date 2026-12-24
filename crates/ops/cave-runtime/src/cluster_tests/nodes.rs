@@ -8,6 +8,7 @@ use crate::cluster::join;
 use crate::cluster_runtime::is_node_name;
 use rcgen::{CertificateParams, DnType, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose};
 use reqwest::Method;
+use rustls::pki_types::{CertificateDer, pem::PemObject as _};
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -102,10 +103,7 @@ async fn a_certificate_says_which_node_it_is_and_no_more() {
     assert_eq!(status, 200, "{signed}");
     let signed = signed["certificate"].as_str().unwrap();
 
-    let der = rustls_pemfile::certs(&mut signed.as_bytes())
-        .next()
-        .unwrap()
-        .unwrap();
+    let der = CertificateDer::from_pem_slice(signed.as_bytes()).unwrap();
     let (_, certificate) = X509Certificate::from_der(&der).unwrap();
     assert_eq!(
         certificate.subject().to_string(),

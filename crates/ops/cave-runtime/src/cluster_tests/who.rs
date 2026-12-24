@@ -10,6 +10,7 @@ use axum::routing::get as route;
 use rcgen::{ExtendedKeyUsagePurpose, IsCa};
 use reqwest::Method;
 use rustls::ClientConnection;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject as _};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
@@ -342,7 +343,9 @@ async fn a_connection_of_nobody_ends_by_itself() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let time = Duration::from_millis(300);
-    let server = axum_server::from_tcp(listener).acceptor(Doorkeeper::new(tls, time));
+    let server = axum_server::from_tcp(listener)
+        .unwrap()
+        .acceptor(Doorkeeper::new(tls, time));
     let routes = Router::new().route("/", route(|| async { "ok" }));
     tokio::spawn(server.serve(routes.into_make_service()));
 
@@ -401,7 +404,7 @@ pub(super) fn tls_with(
     identity: Option<&str>,
 ) -> Arc<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
-    for certificate in rustls_pemfile::certs(&mut &*ca) {
+    for certificate in CertificateDer::pem_slice_iter(ca) {
         roots.add(certificate.unwrap()).unwrap();
     }
     let config = rustls::ClientConfig::builder_with_provider(provider)
@@ -411,9 +414,8 @@ pub(super) fn tls_with(
     Arc::new(match identity {
         None => config.with_no_client_auth(),
         Some(pem) => {
-            let chain: Result<Vec<_>, _> = rustls_pemfile::certs(&mut pem.as_bytes()).collect();
-            let key = rustls_pemfile::private_key(&mut pem.as_bytes());
-            let key = key.unwrap().unwrap();
+            let chain: Result<Vec<_>, _> = CertificateDer::pem_slice_iter(pem.as_bytes()).collect();
+            let key = PrivateKeyDer::from_pem_slice(pem.as_bytes()).unwrap();
             config.with_client_auth_cert(chain.unwrap(), key).unwrap()
         }
     })

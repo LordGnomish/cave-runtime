@@ -149,9 +149,8 @@ reqwest = { workspace = true }
 base64 = { workspace = true }
 # The clock of the server of HTTP/2. In the workspace through axum-server.
 hyper-util = { version = "0.1", features = ["tokio"] }
-axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
+axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12"] }
-rustls-pemfile = "2"
 # Reads the name and the groups in the certificate of a client. rcgen has it
 # in the tree already.
 x509-parser = "0.16"

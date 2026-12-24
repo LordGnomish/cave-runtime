@@ -32,6 +32,6 @@ cave-dns = { path = "../../networking/cave-dns" }
 rustix = { version = "1", features = ["net", "thread"] }
 # For the apiservers in `cave-dns/tests/cluster_support`.
 cave-core = { path = "../../core/cave-core", features = ["tls"] }
-rustls-pemfile = "2"
+rustls = { version = "0.23", default-features = false, features = ["std"] }
 uuid = { workspace = true }
 tracing-subscriber = { workspace = true }

@@ -11,7 +11,6 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -233,7 +232,7 @@ impl QueueStore {
             .create(true)
             .truncate(false)
             .open(self.lock_path())?;
-        f.lock_exclusive()
+        f.lock()
             .map_err(|e| QueueError::LockFailed(e.to_string()))?;
         Ok(f)
     }

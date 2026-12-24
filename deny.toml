@@ -68,31 +68,17 @@ version = 2
 # OSS-launch hygiene focuses on the license gate first.
 yanked = "warn"
 # Each ignored advisory MUST carry a rationale comment. Reviewed
-# 2026-05-25 during sec-audit ray. Reassess at next quarterly bump.
+# 2026-12-24. Reassess at next quarterly bump.
 ignore = [
-    # instant — unmaintained, transitive via parking_lot_core/older deps.
-    # Upstream migration path is web-time; no direct cave-* usage.
-    "RUSTSEC-2024-0384",
-    # paste 1.0.15 — unmaintained. Pure proc-macro; transitive via many
-    # crates. No CVE, no upstream replacement gained traction yet.
+    # paste 1.0.15 — its author no longer maintains it and has archived it; no
+    # weakness is reported. It runs only while cel-interpreter 0.9 is built, the last one
+    # that asks for it, and goes with the step to cel.
     "RUSTSEC-2024-0436",
-    # backoff — unmaintained. We use it via transitive deps only;
-    # exponential-backoff retry logic, no security surface.
-    "RUSTSEC-2025-0012",
-    # async-std — discontinued. Transitive only; cave-* code is tokio.
-    "RUSTSEC-2025-0052",
-    # fxhash — unmaintained. Non-cryptographic hash; transitive.
-    "RUSTSEC-2025-0057",
-    # rustls-pemfile 2.2.0 — unmaintained. Upstream says migrate to
-    # rustls-pki-types PemObject. kube-client + axum-server pull it in;
-    # waiting on upstream migration. No CVE.
-    "RUSTSEC-2025-0134",
-    # buf-* — IterMut soundness issue in a transitive dep. Not exercised
-    # by cave-* code paths (we don't construct the unsound iterator).
-    "RUSTSEC-2026-0002",
-    # Buf::new()/default() NULL deref soundness. Transitive only; our
-    # call sites never deref a freshly-constructed empty Buf.
-    "RUSTSEC-2026-0008",
+    # chrono 0.4 — unmaintained since September 2026; no weakness is reported.
+    # 96 of our crates use it, in about 6000 places, and so do postgres-types
+    # and cel-interpreter. Its successor is jiff, which kube has moved to; it
+    # comes crate by crate and not in one step.
+    "RUSTSEC-2026-0543",
 ]
 
 [sources]

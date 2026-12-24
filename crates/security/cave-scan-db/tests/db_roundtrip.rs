@@ -7,7 +7,7 @@ use cave_scan_db::sources::{
     FeedPackage, FeedRecord, almalinux, alpine, debian, ghsa, nvd, redhat,
 };
 use cave_scan_db::{
-    Advisory, IacRule, IacRuleDb, LangAdvisoryDb, OsAdvisoryDb, Severity, SledStore, VulnDb,
+    Advisory, IacRule, IacRuleDb, LangAdvisoryDb, OsAdvisoryDb, Severity, SqliteStore, VulnDb,
     Vulnerability,
 };
 
@@ -49,7 +49,7 @@ fn test_severity_parse_roundtrip() {
 
 #[test]
 fn test_store_put_get_vuln() {
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     let v = mk_vuln("CVE-2024-0001", Severity::High);
     s.put_vuln(&v).unwrap();
     let got = s.get_vuln("CVE-2024-0001").unwrap().unwrap();
@@ -60,7 +60,7 @@ fn test_store_put_get_vuln() {
 
 #[test]
 fn test_store_advisory_index() {
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     s.put_advisory(&mk_adv("CVE-2024-1", "debian:12", "openssl", "*", "3.0.11"))
         .unwrap();
     s.put_advisory(&mk_adv("CVE-2024-2", "debian:12", "openssl", "*", "3.0.12"))
@@ -77,7 +77,7 @@ fn test_store_advisory_index() {
 
 #[test]
 fn test_store_advisory_dedup_on_repeat_put() {
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     let a = mk_adv("CVE-X", "alpine:3.19", "musl", "*", "1.2.4");
     s.put_advisory(&a).unwrap();
     s.put_advisory(&a).unwrap();
@@ -89,7 +89,7 @@ fn test_store_advisory_dedup_on_repeat_put() {
 
 #[test]
 fn test_lang_advisory_lookup() {
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     s.put_advisory(&mk_adv("GHSA-aaaa", "npm", "lodash", "<4.17.21", "4.17.21"))
         .unwrap();
     let r = s.advisories_for_lang_pkg("npm", "lodash").unwrap();
@@ -99,7 +99,7 @@ fn test_lang_advisory_lookup() {
 
 #[test]
 fn test_iac_rule_storage() {
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     let r1 = IacRule {
         id: "AVD-AWS-0001".into(),
         provider: "terraform".into(),
@@ -165,7 +165,7 @@ fn test_purl_parse() {
 
 #[test]
 fn test_match_purl_e2e() {
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     s.put_advisory(&mk_adv("GHSA-1", "npm", "lodash", "<4.17.21", "4.17.21"))
         .unwrap();
     s.put_advisory(&mk_adv("GHSA-2", "npm", "lodash", "<4.17.10", "4.17.10"))
@@ -328,13 +328,13 @@ fn test_source_nvd_parse_with_cvss() {
 fn test_persistence_across_open() {
     let dir = tempfile::tempdir().unwrap();
     {
-        let s = SledStore::open(dir.path()).unwrap();
+        let s = SqliteStore::open(dir.path()).unwrap();
         s.put_vuln(&mk_vuln("CVE-PERSIST", Severity::High)).unwrap();
         s.put_advisory(&mk_adv("CVE-PERSIST", "alpine:3.19", "musl", "*", "1.2.5"))
             .unwrap();
         drop(s);
     }
-    let s = SledStore::open(dir.path()).unwrap();
+    let s = SqliteStore::open(dir.path()).unwrap();
     assert!(s.get_vuln("CVE-PERSIST").unwrap().is_some());
     let r = s.advisories_for_pkg("alpine:3.19", "musl").unwrap();
     assert_eq!(r.len(), 1);
@@ -342,7 +342,7 @@ fn test_persistence_across_open() {
 
 #[test]
 fn test_match_purl_unknown_ecosystem_returns_empty() {
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     let r = match_purl(&s, "pkg:nonsense/whatever@1.0.0").unwrap();
     assert!(r.is_empty());
 }
