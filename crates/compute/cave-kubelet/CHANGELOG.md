@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The provider of cryptography for TLS is the one of `cave_core::tls`, with the
+  same groups; `X25519` comes before `secp384r1` now.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 - A pod that is given to a node runs there. `node::run` is the kubelet, and

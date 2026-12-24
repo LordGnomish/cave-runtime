@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- TLS agrees on keys with `X25519MLKEM768` if the client can. The provider of
+  cryptography is the one of `cave_core::tls`.
 - A key of `key-auth` with `ttl: 0` has no end, as in Kong.
 - `key-auth`, `basic-auth`, `hmac-auth` and `oauth2` compare what a request
   shows with the credentials in the store, and say whose it is to the plugins

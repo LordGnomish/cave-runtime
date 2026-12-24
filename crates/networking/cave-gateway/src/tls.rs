@@ -7,9 +7,10 @@
 
 use crate::models::{Certificate, Sni};
 use crate::store::GatewayStore;
+use cave_core::tls::provider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::ClientHello;
-use rustls::{ServerConfig, ServerConnection};
+use rustls::{ConfigBuilder, ServerConfig, ServerConnection, WantsVerifier};
 use rustls_pemfile::{certs, pkcs8_private_keys, rsa_private_keys};
 use std::collections::HashMap;
 use std::io::BufReader;
@@ -160,17 +161,24 @@ pub fn parse_certified_key(
         }
     };
 
-    let signing_key = rustls::crypto::ring::sign::any_supported_type(&private_key)
+    let signing_key = provider()
+        .key_provider
+        .load_private_key(private_key)
         .map_err(|e| format!("unsupported key type: {:?}", e))?;
 
     Ok(rustls::sign::CertifiedKey::new(cert_chain, signing_key))
 }
 
+/// A configuration with the cryptography that all connections have.
+fn builder() -> ConfigBuilder<ServerConfig, WantsVerifier> {
+    ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .expect("the provider has what TLS 1.2 and 1.3 need")
+}
+
 /// Build a TLS ServerConfig with the SNI resolver.
 pub fn build_server_config(resolver: Arc<SniCertResolver>) -> Arc<ServerConfig> {
-    let config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_cert_resolver(resolver);
+    let config = builder().with_no_client_auth().with_cert_resolver(resolver);
     Arc::new(config)
 }
 
@@ -192,11 +200,13 @@ pub fn build_mtls_server_config(
     let mut root_store = rustls::RootCertStore::empty();
     root_store.add(ca_cert)?;
 
-    let client_auth = rustls::server::WebPkiClientVerifier::builder(Arc::new(root_store))
-        .build()
-        .map_err(|e| format!("failed to build client verifier: {:?}", e))?;
+    let roots = Arc::new(root_store);
+    let client_auth =
+        rustls::server::WebPkiClientVerifier::builder_with_provider(roots, provider())
+            .build()
+            .map_err(|e| format!("failed to build client verifier: {:?}", e))?;
 
-    let config = ServerConfig::builder()
+    let config = builder()
         .with_client_cert_verifier(client_auth)
         .with_cert_resolver(resolver);
 

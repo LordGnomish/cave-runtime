@@ -7,6 +7,7 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `cavectl` offers `X25519MLKEM768` first for the key exchange of TLS.
 - `cavectl get`, `describe`, `apply` and `delete` know leases, endpoint slices,
   disruption budgets, controller revisions, replication controllers, CSI nodes
   and the events of `events.k8s.io`.

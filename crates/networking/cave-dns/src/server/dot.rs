@@ -123,7 +123,9 @@ fn load_tls_config(cert_path: &str, key_path: &str) -> DnsResult<ServerConfig> {
         .next()
         .ok_or_else(|| DnsError::Tls("no private key found".into()))?;
 
-    let config = ServerConfig::builder()
+    let config = ServerConfig::builder_with_provider(cave_core::tls::provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| DnsError::Tls(e.to_string()))?
         .with_no_client_auth()
         .with_single_cert(
             certs_der

@@ -110,6 +110,8 @@ enum Command {
 async fn main() -> anyhow::Result<()> {
     // First of all: this program is also the monitor of every container.
     cave_cri::monitor::run_if_requested();
+    // Before the first connection.
+    cave_core::tls::install();
 
     tracing_subscriber::fmt()
         .with_env_filter(
