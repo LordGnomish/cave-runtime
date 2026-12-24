@@ -15,7 +15,6 @@
 //! HTML escaping route is preserved.
 
 use crate::admin::permission::Persona;
-use crate::admin::render::escape;
 use serde::Serialize;
 
 /// One command in the palette.
@@ -164,6 +163,11 @@ pub fn command_palette_modal(items: &[CommandItem]) -> String {
     var form = document.createElement('form');
     form.method = 'post';
     form.action = to;
+    var token = document.createElement('input');
+    token.type = 'hidden';
+    token.name = 'csrf_token';
+    token.value = (document.cookie.match(/(?:^|; )__Host-cave_csrf=([^;]*)/) || [])[1] || '';
+    form.appendChild(token);
     document.body.appendChild(form);
     form.submit();
   }}
@@ -202,7 +206,8 @@ pub fn command_palette_modal(items: &[CommandItem]) -> String {
 }})();
 </script>
 <!-- /command palette -->"##,
-        items_json = escape(&items_json),
+        // The text of a script element ends with `</script>` and nothing else.
+        items_json = items_json.replace('<', "\\u003c"),
     )
 }
 
@@ -293,6 +298,22 @@ mod tests {
         assert!(html.contains(r#"id="cave-cmdk-data""#));
         assert!(html.contains("KEDA"));
         assert!(html.contains("/admin/keda"));
+    }
+
+    /// A browser reads what is in a script element as it stands: HTML's way of
+    /// writing a quotation mark means nothing there.
+    #[test]
+    fn the_script_can_read_the_commands() {
+        let label = r#"</script><b>"Ä" & more"#;
+        let html = command_palette_modal(&[CommandItem::nav(label, "/a?b=1&c=2")]);
+        let (_, data) = html.split_once(r#"id="cave-cmdk-data""#).unwrap();
+        let (_, data) = data.split_once('>').unwrap();
+        let (data, _) = data.split_once("</script>").unwrap();
+        let data: serde_json::Value = serde_json::from_str(data).expect("JSON");
+        assert_eq!(data[0]["label"], label);
+        assert_eq!(data[0]["href"], "/a?b=1&c=2");
+        // What it sends has the token of the page.
+        assert!(html.contains("csrf_token") && html.contains("__Host-cave_csrf"));
     }
 
     #[test]

@@ -111,7 +111,7 @@ a{color:#93c5fd;text-decoration:none}a:hover{text-decoration:underline}
 <script>
 const el=id=>document.getElementById(id);
 const esc=s=>(s??'').toString().replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const api=(p,o={})=>fetch(p,{headers:{'content-type':'application/json','x-csrf-token':(document.cookie.match(/(?:^|; )cave_csrf=([^;]*)/)||[])[1]||''},...o}).then(r=>r.ok?r.json():Promise.reject(r.status));
+const api=(p,o={})=>fetch(p,{headers:{'content-type':'application/json','x-csrf-token':(document.cookie.match(/(?:^|; )__Host-cave_csrf=([^;]*)/)||[])[1]||''},...o}).then(r=>r.ok?r.json():Promise.reject(r.status));
 
 let current={projects:[],activeProjectId:null,lastResultId:null};
 

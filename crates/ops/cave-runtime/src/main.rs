@@ -112,6 +112,9 @@ enum Command {
     },
 }
 
+/// What the log has without `RUST_LOG`.
+const LOG: &str = "cave_runtime=info,cave_auth=warn,tower_http=info";
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // First of all: this program is also the monitor of every container.
@@ -119,8 +122,7 @@ async fn main() -> anyhow::Result<()> {
 
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "cave_runtime=info,tower_http=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| LOG.into()),
         )
         .json()
         .init();

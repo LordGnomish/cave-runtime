@@ -29,7 +29,7 @@ http-testing = ["http", "dep:tower"]
 [target.'cfg(unix)'.dependencies]
 # Whose files are ours (src/private_file.rs), and locks on folders
 # (src/temporary_folder.rs). In the workspace through cave-cri.
-nix = { version = "0.29", features = ["fs", "user"] }
+nix = { version = "0.32", features = ["fs", "user"] }
 
 [dev-dependencies]
 proptest = "1"
