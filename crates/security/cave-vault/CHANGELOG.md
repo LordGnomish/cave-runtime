@@ -7,19 +7,37 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The vault has everything in memory: after every start, that of an update as
+  well, it is empty and has to be initialised.
+
+  What an operator has to change:
+  - Whoever writes logins (users, roles, groups, passwords, and the keys of
+    `jwt`, `oidc` and `kubernetes`) needs the policies that these give, or
+    `sudo` on `auth/token/create`. Otherwise the answer is 403, and with
+    `RUST_LOG=cave_vault=debug` the log says which policy was missing.
+  - No login gives `root`. A user or a role with it gets 400: give it a policy
+    with the paths that it needs.
+  - A program that only renews its token signs in again after `token_max_ttl`,
+    or after 32 days without one. An approle with a `period` has no such end.
+  - Revoking a token, the root token as well, ends the tokens that it has made.
+    Those from `auth/token/create-orphan` go on, and those of logins too.
+  - Settings that this server does not have are refused: with 400 in a policy
+    (`min_wrapping_ttl`, `max_wrapping_ttl`, `pagination_limit`, `expiration`,
+    `mfa_methods`, `control_group`, templates, `+*`), and with 422 in a user of
+    `userpass` or a role of `approle` (`token_num_uses`, `password_hash` and
+    others). Take them out of what you write.
 - Whoever writes a user, a role or a group of a login gives it policies that
   their own token has. Others need `sudo` on `auth/token/create`, as a new token
   does. That goes for the password of a user as well, for the `role_id` of an
   approle, and for the keys of `jwt`, `oidc` and `kubernetes`, by the policies of
   the roles there are. No login gives `root`: it is refused with 400.
 - Passwords of `userpass` are kept as Argon2id records (`cave_auth::passwords`).
-  A record from before is made anew at the next good sign-in. An empty password
-  and one of more than 1024 octets are refused, and 503 asks to come again when
-  too many are being checked.
+  An empty password and one of more than 1024 octets are refused, and 503 asks to
+  come again when too many are being checked.
 - A token ends `explicit_max_ttl` or `token_max_ttl` after it was made, however
-  often it is renewed; without one, after eight times its `ttl`; and after 32
-  days at the latest, as in OpenBao. One with a period is renewed by it. The
-  logins give their tokens `token_max_ttl` and the `period` of an approle.
+  often it is renewed, and after 32 days without one or at the latest, as in
+  OpenBao. One with a period is renewed by it. The logins give their tokens
+  `token_max_ttl` and the `period` of an approle.
 - A token ends with its parent, also when that ends by its time, and
   `revoke-self` takes the children along. After `revoke-orphan` they go on
   without a parent.
@@ -29,8 +47,7 @@ the runtime hits `v1.0`.
   allows in `ttl`, `num_uses` and `cidr_list`, and is not found any more when it
   has ended.
 - A policy that this server cannot keep is refused when it is written:
-  `min_wrapping_ttl`, templates, `+*`, and settings it does not know. What was
-  stored before stays as it is.
+  `min_wrapping_ttl`, templates, `+*`, and settings it does not know.
 - A refusal is one line in the log at the level `debug`, with the path, the
   policies and what was missing.
 - Users of `userpass` and roles of `approle` refuse settings that they do not
@@ -50,8 +67,7 @@ the runtime hits `v1.0`.
   `auth/token/create-orphan` and `auth/token/revoke-orphan` need `sudo` too.
 - Of all policies of a token the rule with the closest path decides, `deny`
   first. `+` stands for one name anywhere in a path. The parameters that a
-  rule names are compared with the body. A rule with `min_wrapping_ttl` lets
-  nothing through, because this server does not wrap its answers.
+  rule names are compared with the body.
 - A policy with an unknown capability, with something that is not a `path`
   block, or with values for a parameter is refused when it is written. The
   policy `default` has `cubbyhole/*` and `sys/wrapping/*`.

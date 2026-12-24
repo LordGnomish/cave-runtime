@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The vault: who may write logins, how long a token lasts, and which settings
+  are refused has changed. The changelog of cave-vault begins with what an
+  operator has to change.
 - Whoever has a token with a reserved name for the tenant hears that the name is
   reserved, and not that the role is not enough.
 - The registry hears who writes, for its limits, and ends uploads that nobody

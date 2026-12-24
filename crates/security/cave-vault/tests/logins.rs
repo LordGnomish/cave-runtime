@@ -5,7 +5,6 @@
 
 mod common;
 
-use cave_vault::auth::userpass::UserpassEntry;
 use common::Vault;
 use serde_json::{Value, json};
 
@@ -201,38 +200,6 @@ async fn a_password_is_kept_as_an_argon2id_record() {
         let status = vault.status("POST", "auth/userpass/users/c", &vault.root, body);
         assert_eq!(status.await, 400);
     }
-}
-
-#[tokio::test]
-async fn an_earlier_record_is_made_anew_at_a_good_sign_in() {
-    let vault = Vault::open().await;
-    let digest = ring::digest::digest(&ring::digest::SHA256, b"one");
-    let earlier = hex::encode(digest.as_ref());
-    let entry = UserpassEntry {
-        username: "a".into(),
-        password_hash: earlier.clone(),
-        policies: vec!["web".into()],
-        token_ttl: 60,
-        token_max_ttl: 0,
-        token_bound_cidrs: Vec::new(),
-    };
-    vault
-        .state
-        .userpass_store
-        .write()
-        .await
-        .users
-        .insert("a".into(), entry);
-    for wrong in ["two", &earlier, &"x".repeat(1025)] {
-        assert_eq!(vault.sign_in("a", wrong).await.0, 403);
-        assert_eq!(stored(&vault, "a").await, earlier);
-    }
-    assert_eq!(vault.sign_in("a", "one").await.0, 200);
-    let renewed = stored(&vault, "a").await;
-    assert!(renewed.starts_with("$argon2id$"), "{renewed}");
-    assert_eq!(vault.sign_in("a", "one").await.0, 200);
-    assert_eq!(vault.sign_in("a", "two").await.0, 403);
-    assert_eq!(stored(&vault, "a").await, renewed);
 }
 
 /// A setting that is not known is not left out without a word.

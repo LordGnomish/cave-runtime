@@ -12,7 +12,6 @@ use axum::{
     routing::{delete, get, post},
 };
 use cave_auth::passwords::{self, Cost, PasswordError, PasswordRecords, Passwords};
-use ring::digest;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
@@ -27,12 +26,6 @@ fn extract_token(headers: &HeaderMap) -> VaultResult<String> {
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string())
         .ok_or(VaultError::BadToken)
-}
-
-/// What was kept of a password before there were records: a SHA-256 digest.
-fn earlier_record(password: &str) -> String {
-    let digest = digest::digest(&digest::SHA256, password.as_bytes());
-    hex::encode(digest.as_ref())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,29 +125,9 @@ impl UserPasswords {
             .ok_or_else(|| VaultError::Internal("the record of the password is gone".into()))
     }
 
-    /// Whether `password` is the one of `user`. An earlier record is made anew
-    /// if it is. For a user that is not there it takes as long.
+    /// Whether `password` is the one of `user`. For a user that is not there it
+    /// takes as long.
     async fn is_right(&self, user: &str, password: &str) -> VaultResult<bool> {
-        let known = {
-            let store = self.records.store.read().await;
-            store.users.get(user).map(|user| user.password_hash.clone())
-        };
-        if let Some(earlier) = known.filter(|record| !record.starts_with('$')) {
-            // It costs as much as every other check, also for a wrong one.
-            let new = self.record(password).await?;
-            let given = earlier_record(password);
-            let is_right = given.len() == earlier.len()
-                && given
-                    .bytes()
-                    .zip(earlier.bytes())
-                    .fold(0, |sum, (a, b)| sum | (a ^ b))
-                    == 0;
-            if is_right {
-                let mut store = self.records.store.write().await;
-                store.replace_record(user, &earlier, &new);
-            }
-            return Ok(is_right);
-        }
         let checked = self.passwords.check(user, Uuid::nil(), password).await;
         checked.map_err(|e| match e {
             PasswordError::Busy => VaultError::Busy(e.to_string()),

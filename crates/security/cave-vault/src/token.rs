@@ -293,7 +293,7 @@ impl TokenStore {
             .into_iter()
             .flatten()
             .min()
-            .unwrap_or_else(|| ttl_secs.saturating_mul(8))
+            .unwrap_or(LONGEST_TTL)
             .min(LONGEST_TTL);
         let ttl_secs = ttl_secs.min(max_ttl_secs);
         let period = positive(&params.period).map(|time| time.min(LONGEST_TTL));
