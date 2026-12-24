@@ -145,10 +145,32 @@ impl LayerStore {
             std::fs::rename(&new, place)?;
             Ok(())
         })();
-        if done.is_err() {
+        done.map_err(|e| {
+            let e = self.with_missing_inodes(e);
             std::fs::remove_dir_all(&new).ok();
-        }
-        done
+            e
+        })
+    }
+
+    /// The error of a layer that is still where it was unpacked. A disk
+    /// without inodes says that it is full, while it has room for bytes; and
+    /// nobody can see later that they were all taken, because those of the
+    /// layer are free again.
+    fn with_missing_inodes(&self, e: CriError) -> CriError {
+        let is_full = std::io::Error::from(nix::errno::Errno::ENOSPC).to_string();
+        let taken = match rustix::fs::statvfs(&self.layers) {
+            Ok(disk) if disk.f_favail == 0 => disk.f_files,
+            _ => 0,
+        };
+        let why = match e {
+            // Some file systems do not count them, and have 0 of 0.
+            e if taken == 0 || !e.to_string().contains(&is_full) => return e,
+            CriError::Rootfs(why) => why,
+            e => e.to_string(),
+        };
+        CriError::Rootfs(format!(
+            "{why}: all {taken} inodes of the disk are taken, and every file needs one"
+        ))
     }
 
     /// The short name of the layer `id`: a link with as many digits of the

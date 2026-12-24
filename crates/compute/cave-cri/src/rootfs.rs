@@ -26,6 +26,7 @@ use std::path::{Component, Path, PathBuf};
 
 /// One layer may have this many bytes when it is unpacked. The compressed
 /// size says little: the same byte again and again needs next to nothing.
+/// Its hard links may copy as many again from the layers below.
 const MAX_UNPACKED_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
 /// Assemble the root file system of a container in `container_dir`, a
@@ -144,6 +145,8 @@ fn overlay_options(lower_dirs: &[PathBuf], upper: &Path, work: &Path) -> String 
 #[derive(Debug, Default)]
 pub(crate) struct Unpacked {
     folders: BTreeMap<Box<Path>, Notes>,
+    /// The bytes that hard links have copied from layers below.
+    copied: u64,
 }
 
 /// What is noted about one folder.
@@ -251,13 +254,17 @@ fn finish_layer(layer_root: &Path, unpacked: &Unpacked) -> CriResult<bool> {
         CriError::Rootfs(format!("{name:?} of the layer cannot be marked: {e}"))
     };
     for (path, notes) in &unpacked.folders {
+        let entry = |name: &OsStr| path.join(name);
         let folder = path
             .strip_prefix(layer_root)
             .map_err(std::io::Error::other)
             .and_then(|name| top.below(name))
-            .map_err(|e| failed(path, e))?;
+            .map_err(|e| match notes.whiteouts.first() {
+                Some(name) => failed(&entry(name), e),
+                None => failed(path, e),
+            })?;
         for name in &notes.whiteouts {
-            delete(&folder, name).map_err(|e| failed(&path.join(&**name), e))?;
+            delete(&folder, name).map_err(|e| failed(&entry(name), e))?;
         }
         if notes.opaque {
             mark(&folder).map_err(|e| failed(path, e))?;
@@ -467,7 +474,7 @@ fn unpack_members<R: Read>(
                 .map_err(|e| failed(&entry_path, e))?
                 .ok_or_else(|| rejected(&entry_path, "a hard link has to name an entry"))?;
             let target = below_the_top(&target);
-            hard_link(layer_root, target, &place, &unpacked, lower, keep_owner)
+            hard_link(layer_root, target, &place, &mut unpacked, lower, keep_owner)
                 .map_err(|why| rejected(&entry_path, why))?;
             // It has what the entry has: owner, mode, time, attributes.
             continue;
@@ -521,12 +528,12 @@ fn below_the_top(name: &Path) -> &Path {
 ///
 /// If only a layer below has the entry, `place` gets a copy. That is what
 /// the container would see: overlayfs copies an entry before it gets another
-/// name.
+/// name. The archive says nothing about how large that is, so it is counted.
 fn hard_link(
     layer_root: &Path,
     target: &Path,
     place: &Path,
-    unpacked: &Unpacked,
+    unpacked: &mut Unpacked,
     lower: &[PathBuf],
     keep_owner: bool,
 ) -> Result<(), String> {
@@ -544,6 +551,14 @@ fn hard_link(
             let below = source.strip_prefix(layer_root).unwrap_or(target);
             match shown_below(lower, below) {
                 Some((from, meta)) if !meta.is_dir() && !unpacked.deletes(&source) => {
+                    // The holes of a file count as well: a copy fills them.
+                    unpacked.copied = unpacked.copied.saturating_add(meta.len());
+                    if unpacked.copied > MAX_UNPACKED_BYTES {
+                        return Err(refused(&format_args!(
+                            "the layer copies more than {MAX_UNPACKED_BYTES} bytes \
+                             from the layers below"
+                        )));
+                    }
                     copy_entry(&from, &meta, place, keep_owner).map_err(|e| refused(&e))
                 }
                 _ => Err(refused(&"there is no such entry, nor in a layer below")),
