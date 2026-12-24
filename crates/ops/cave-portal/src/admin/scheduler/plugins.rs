@@ -93,10 +93,11 @@ pub struct PluginRow {
 }
 
 pub fn list_plugins(
-    _state: &AdminState,
+    state: &AdminState,
     ctx: &RequestCtx,
 ) -> Result<Vec<PluginRow>, SchedulerViewError> {
     ctx.authorise(Permission::SchedulerRead)?;
+    only_in_examples!(state);
     Ok(vec![
         // PreFilter
         PluginRow {

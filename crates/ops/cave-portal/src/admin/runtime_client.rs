@@ -3,15 +3,13 @@
 //! Portal → real cave-runtime data source.
 //!
 //! The admin dashboard was originally backed by `AdminState::seeded()`
-//! fixtures so it could be unit-tested without a cluster. This module
-//! introduces the seam where a live cave-runtime process can supply real
-//! data instead.
+//! examples, which only its tests have now. This module is the seam where
+//! a live cave-runtime process supplies real data.
 //!
 //! Two implementations of [`RuntimeClient`]:
 //!
 //! * [`MockClient`] — wraps an `Arc<AdminState>`; the materialiser is a
-//!   no-op (the in-memory fixtures are already loaded by `seeded()`).
-//!   This preserves the existing development workflow byte-for-byte.
+//!   no-op: the state keeps what it has.
 //! * [`ApiserverClient`] — talks to `cave-apiserver` over HTTPS, using a
 //!   reqwest client built from a kubeconfig file. The CA cert from the
 //!   kubeconfig's `certificate-authority-data` is pinned into the
@@ -106,9 +104,9 @@ pub trait RuntimeClient: Send + Sync + std::fmt::Debug {
 
 // ── MockClient ────────────────────────────────────────────────────────────────
 
-/// Fixture-backed client. The materialise methods on `AdminState` use
+/// A client that asks nobody. The materialise methods on `AdminState` use
 /// this when no live `ApiserverClient` is configured — calling them is a
-/// no-op (the seeded fixtures are already in `state.kubelet_pods` etc.),
+/// no-op: the state keeps what it has,
 /// but the trait shape stays uniform so handler code is the same in
 /// both modes.
 #[derive(Debug)]

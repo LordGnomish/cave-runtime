@@ -6,9 +6,12 @@
 //! `js/apps/account-ui/src/account-security/SigningIn.tsx` →
 //! `CredentialsListRow` and `js/apps/account-ui/src/account-security/SetUpAuthentication.tsx`.
 
-use super::{AccountError, account_chrome::render_account_nav, require_account_user};
+use super::{
+    AccountError, account_chrome::render_account_nav, not_connected, require_account_user,
+};
 use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_full, table_html};
+use crate::admin::state::AdminState;
 
 /// One credential row as shown in Keycloak's credentials list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,8 +64,16 @@ pub fn list_credentials(ctx: &RequestCtx) -> Vec<CredentialRow> {
     out
 }
 
-pub fn render(ctx: &RequestCtx) -> Result<String, AccountError> {
+pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AccountError> {
     require_account_user(ctx)?;
+    only_in_examples!(
+        state,
+        not_connected(
+            ctx,
+            "/account/two-factor",
+            "Your passkeys and codes for signing in"
+        )
+    );
     let creds = list_credentials(ctx);
     let table_rows: Vec<Vec<String>> = creds
         .iter()
@@ -154,12 +165,12 @@ mod tests {
     #[test]
     fn render_blocks_anonymous() {
         let ctx = RequestCtx::developer_as("acme", &[], Persona::Anonymous);
-        assert!(render(&ctx).is_err());
+        assert!(render(&AdminState::seeded(), &ctx).is_err());
     }
 
     #[test]
     fn render_offers_three_setup_actions() {
-        let html = render(&user_ctx()).unwrap();
+        let html = render(&AdminState::seeded(), &user_ctx()).unwrap();
         assert!(html.contains("Set up authenticator app"));
         assert!(html.contains("Register passkey"));
         assert!(html.contains("Generate recovery codes"));
@@ -167,7 +178,7 @@ mod tests {
 
     #[test]
     fn render_lists_existing_credential_with_remove_button() {
-        let html = render(&user_ctx()).unwrap();
+        let html = render(&AdminState::seeded(), &user_ctx()).unwrap();
         assert!(html.contains("WebAuthn / Passkey"));
         assert!(html.contains("Remove"));
         assert!(html.contains("/account/two-factor/wa-acme/delete"));

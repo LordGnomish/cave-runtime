@@ -7,6 +7,13 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **The pages of a new server are empty.** Users, clusters, rules and figures that
+  were examples from the source are gone from every server; only the tests of
+  this crate have them (feature `examples`). A table without rows says what would
+  stand there, and that the pages are not connected to the modules yet. Settings
+  that no route keeps are not offered.
+- `AdminState::default()` is empty. `account::profile`, `two_factor`,
+  `applications` and the pages of `auth_admin` take the state.
 - The pages sign out with `POST /auth/logout`, and send the token of the page
   with what they change.
 - Whoever has the roles `tenant_admin` and `platform_admin` gets the pages of

@@ -49,6 +49,7 @@ pub fn list_namespaces(
     ctx: &RequestCtx,
 ) -> Result<Vec<NamespaceRow>, K8sDashboardViewError> {
     let workloads = super::workloads::list_workloads(state, ctx)?;
+    only_in_examples!(state);
     let total_pods = workloads.iter().filter(|w| !w.pod_name.is_empty()).count() as u32;
     Ok(vec![
         NamespaceRow {

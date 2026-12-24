@@ -90,6 +90,15 @@ impl ClusterSnapshot {
                 )
             })
             .collect();
+        let node_rows = match self.nodes.is_empty() {
+            true => super::render::nothing(&["node", "addr", "state", "last_seen", "conns"]),
+            false => node_rows,
+        };
+        // Before the first message of Raft there is nothing to be behind of.
+        let pct = match self.commit_index {
+            0 => "—".to_string(),
+            _ => format!("{pct}%"),
+        };
         let leader = self
             .leader_id
             .map(|i| i.to_string())
@@ -99,7 +108,7 @@ impl ClusterSnapshot {
   <div class="bg-white rounded shadow p-3"><div class="text-xs text-gray-500">term</div><div class="text-2xl font-bold">{term}</div></div>
   <div class="bg-white rounded shadow p-3"><div class="text-xs text-gray-500">leader</div><div class="text-2xl font-bold">{leader}</div></div>
   <div class="bg-white rounded shadow p-3"><div class="text-xs text-gray-500">commit / applied</div><div class="text-2xl font-bold">{commit} / {applied}</div></div>
-  <div class="bg-white rounded shadow p-3"><div class="text-xs text-gray-500">apply progress</div><div class="text-2xl font-bold">{pct}%</div></div>
+  <div class="bg-white rounded shadow p-3"><div class="text-xs text-gray-500">apply progress</div><div class="text-2xl font-bold">{pct}</div></div>
 </div>
 <div class="mt-4 bg-white rounded shadow"><table class="w-full text-sm"><thead class="bg-gray-100"><tr><th class="px-3 py-2 text-left">node</th><th class="px-3 py-2 text-left">addr</th><th class="px-3 py-2 text-center">state</th><th class="px-3 py-2 text-right">last_seen</th><th class="px-3 py-2 text-right">conns</th></tr></thead><tbody>{rows}</tbody></table></div>"#,
             term = self.term,

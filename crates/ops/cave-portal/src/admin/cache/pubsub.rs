@@ -20,6 +20,7 @@ pub fn list_channels(
     ctx: &RequestCtx,
 ) -> Result<Vec<ChannelRow>, CacheViewError> {
     ctx.authorise(Permission::CacheRead)?;
+    only_in_examples!(state);
     // Synthesise channels per namespace.
     let entries = super::keyspace::list_entries(state, ctx)?;
     let mut seen = std::collections::BTreeSet::new();

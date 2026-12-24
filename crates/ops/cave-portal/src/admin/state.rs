@@ -1085,6 +1085,8 @@ pub struct ActivityEntry {
 
 #[derive(Debug)]
 pub struct AdminState {
+    /// See [`AdminState::is_seeded`].
+    seeded: bool,
     /// Real-runtime data source set at startup (one-shot via
     /// `set_runtime_client`). When `None`, admin views read directly
     /// from the seeded `RwLock<Vec<T>>` fixtures below — the legacy
@@ -1217,7 +1219,7 @@ pub struct AdminState {
 
 impl Default for AdminState {
     fn default() -> Self {
-        Self::seeded()
+        Self::empty()
     }
 }
 
@@ -1281,6 +1283,7 @@ impl AdminState {
     /// own fixtures.
     pub fn empty() -> Self {
         Self {
+            seeded: false,
             runtime_client: OnceLock::new(),
             etcd_kv: RwLock::new(Vec::new()),
             etcd_leases: RwLock::new(Vec::new()),
@@ -1400,10 +1403,20 @@ impl AdminState {
         }
     }
 
+    /// Whether these are the examples of the tests. A server never has them.
+    pub fn is_seeded(&self) -> bool {
+        // Always false without them, so that the compiler can leave them out.
+        cfg!(any(test, feature = "examples")) && self.seeded
+    }
+
     /// Seeded state — every collection has rows for `acme` *and* a foreign
     /// `evil` tenant so cross-tenant tests can verify the filter.
+    #[cfg(any(test, feature = "examples"))]
     pub fn seeded() -> Self {
-        let s = Self::empty();
+        let s = Self {
+            seeded: true,
+            ..Self::empty()
+        };
         let acme = TenantId::new("acme").expect("test fixture");
         let evil = TenantId::new("evil").expect("test fixture");
         s.etcd_kv.write().unwrap().extend([
@@ -3652,6 +3665,7 @@ pub fn tally_by_kind(rows: &[ActivityEntry], tenant: &TenantId) -> BTreeMap<&'st
 /// Seed rich KEDA fixtures (ScaledObject detail, ScaledJobs, TriggerAuth).
 /// Kept in a free function rather than inline in `seeded()` so the file
 /// stays scannable.
+#[cfg(any(test, feature = "examples"))]
 fn seed_keda_rich(s: &AdminState, acme: &TenantId, evil: &TenantId) {
     use crate::admin::keda::types::*;
     s.keda_scaled_object_details
