@@ -1,6 +1,6 @@
 # cave-chat — Fresh-implementation coverage audit
 
-- **Crate:** cave-chat (`/Users/gnomish/Code/cave-runtime-main/crates/ops/cave-chat`)
+- **Crate:** cave-chat (`$HOME/Code/cave-runtime-main/crates/ops/cave-chat`)
 - **Upstream:** danny-avila/LibreChat — https://github.com/danny-avila/LibreChat
 - **Upstream tag/SHA:** v0.7.6 / `9b118d42de3f99e9c8c85d0beb46d4ae5fd74a4c`
 - **Upstream license:** MIT (line-port compatible with AGPL-3.0-or-later)

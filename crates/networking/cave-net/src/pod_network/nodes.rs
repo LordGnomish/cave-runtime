@@ -80,6 +80,8 @@ enum Hop {
 pub(crate) struct Others {
     /// Pods go there with their own addresses.
     pub(crate) ranges: Vec<IpNet>,
+    /// Of all nodes, also those that have no way.
+    pub(crate) addresses: BTreeSet<IpAddr>,
     pub(crate) tunnel: Option<TunnelRules>,
 }
 
@@ -222,7 +224,7 @@ impl Plan {
         })
     }
 
-    pub(crate) fn others(&self, bridge: &Bridge) -> Others {
+    pub(crate) fn others(&self, bridge: &Bridge, cluster: &ClusterNodes) -> Others {
         let mut nodes = BTreeSet::new();
         let mut ranges = Vec::new();
         for (_, way) in &self.ways {
@@ -233,6 +235,11 @@ impl Plan {
         }
         Others {
             ranges: self.ways.iter().map(|(_, w)| w.range).collect(),
+            addresses: cluster
+                .nodes
+                .iter()
+                .flat_map(|n| n.addresses.iter().copied())
+                .collect(),
             tunnel: (!nodes.is_empty()).then(|| TunnelRules {
                 device: tunnel_name(&bridge.name),
                 port: bridge.tunnel_port,

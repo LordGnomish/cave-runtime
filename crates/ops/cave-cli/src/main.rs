@@ -55,6 +55,11 @@ use cavectl::client::Format;
 
 #[derive(Subcommand)]
 enum Commands {
+    /// The people who can sign in to the server, their roles and passwords
+    User {
+        #[command(subcommand)]
+        cmd: cavectl::native::user::UserCmd,
+    },
     /// Feature flag management (Unleash replacement)
     Flags {
         #[command(subcommand)]
@@ -3243,6 +3248,8 @@ async fn run(cli: Cli) -> Result<()> {
     let k = Kube(&c);
 
     match cli.command {
+        Commands::User { cmd } => cavectl::native::user::dispatch(&c, cmd).await,
+
         // ── Flags ─────────────────────────────────────────────────────────────
         Commands::Flags { cmd } => match cmd {
             FlagsCmd::List => c.get("/api/flags").await,

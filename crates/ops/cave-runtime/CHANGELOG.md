@@ -12,6 +12,103 @@ the runtime hits `v1.0`.
   nothing has to be changed. The nodes talk to each other the same way. What the
   server fetches from elsewhere, an image for instance, still goes through the
   TLS library of the computer. Certificates are as before.
+- **Requests that are not carried out say so.** Many routes of the modules for
+  artifacts, deployments, rollouts, pipelines, feature flags, backups, clusters,
+  runbooks, streams, dashboards and access requests answered success and did
+  nothing. They answer 501 now, with a sentence that says what is not there yet.
+  A script that went on after such a success stops there now. **Nothing was
+  lost:** what those routes took was never kept. Whoever relied on a backup, a
+  schedule or a quota from there has none, and never had.
+  - Metrics and registrations of Unleash clients get 404. Flags are answered as
+    before.
+  - A runbook with commands, HTTP calls, Kubernetes actions, messages, waiting
+    or conditions does not start. Before, it said that everything was done.
+- The first page and `/api/modules` have the modules from the program. `served`
+  says whether this server has the routes of a module, in place of `status`;
+  `/api/health` and `/api/portal/health/all` say `served` for `healthy`.
+  `/api/cache/health` says `not running`.
+- `GET /admin/v1/upstreams/{upstream}/health` says `HEALTHCHECKS_OFF` for a
+  target that nobody has looked at, and `UNHEALTHY` for one that the proxy
+  leaves out.
+- **The server has numbers for Prometheus** at `/metrics` on port 8080, for the
+  administrator of the platform: requests, errors and times for each route of the
+  front door, and memory, open files, processor and start of the process. The
+  names are in `observability/metrics.txt`; how Prometheus reads them, and what
+  to do about each alert, is in `docs/runbook/11-numbers-and-alerts.md`.
+- The dashboards and alerts in `observability/` are those that the numbers of the
+  server can fill. The other 90 pairs asked for names that nothing had, and are
+  gone. The page `/admin/compliance` shows that of each crate.
+- **People sign in with a name and a password.** The first start with this makes the
+  administrator `admin` and writes the password into `first-admin.password` in
+  the data folder, a file that only the user reads whom the server runs as. It
+  goes away at the first sign-in, which asks for another password.
+  - **The portal signs in with OpenID Connect**, an authorization code and PKCE,
+    as `docs/adr/ADR-PORTAL-AUTH-001.md` says: a page without a session leads to
+    `/auth/login`, that to the realm `cave-runtime` of the server itself, whose
+    form has the name and the password, and back over `/auth/callback` to the page
+    that was asked for. `/login`, `/api/auth/login` and `/api/auth/logout` are
+    gone; signing out is `POST /auth/logout`.
+  - The realm has `/.well-known/openid-configuration` and, below
+    `/realms/cave-runtime/protocol/openid-connect`, `auth`, `token` and `certs`.
+    The portal is its one client.
+  - **The cookie of the session is encrypted** (ChaCha20-Poly1305), `HttpOnly`,
+    `Secure` and `SameSite=Strict`. So a browser signs in with `https`, for which
+    `CAVE_ALLOWED_ORIGINS` names the address, or at the computer of the server.
+    Whoever comes by plain `http` from elsewhere gets a page that says so.
+  - A change from a browser needs the token of the page, the value of the cookie
+    `cave_csrf`, in the header `X-CSRF-Token` or in the field `csrf_token`. The
+    server puts the field into every form of its pages. A request with a token in
+    `Authorization` needs none.
+  - **Fewer paths answer without a session or a token.** `/health`, `/ready`,
+    `/livez`, `/api/health`, `/api/modules`, `/api/portal/health`, the parity
+    figures, `/api/auth/whoami`, `/api/auth/password` and
+    `/.well-known/acme-challenge/{token}` need one now. `/healthz` and `/readyz`
+    are for programs that ask whether the server is there, and the image asks
+    `/healthz`.
+  - **Developer mode is a cargo feature**, `developer-mode`, that no release is
+    built with. A program without it does not start with `CAVE_DEV_MODE=true`.
+  - The log has a line `cave_runtime::audit` for what somebody with a session or a
+    token changes, and for what their roles do not allow. The image registry,
+    requests that are signed for the store, and webhooks are not in it yet.
+  - `/admin/people` in the portal and `cavectl user` add and remove people, set
+    their roles, tenant and password, and disable them. They are in
+    `people.json` in the data folder, passwords as Argon2id. A password has 15
+    characters or more, of any kind. There is always one administrator.
+  - Everybody changes their own password at `/account/password` or with
+    `cavectl user passwd NAME --own`.
+  - A session ends at the server: when somebody signs out, there or on all
+    devices (`/account/sessions`), and all of a person when their password or
+    roles change, or they are disabled or removed. It stays ended after a
+    restart. A session at the portal ends when nobody uses it for eight hours,
+    and after 24 hours in any case.
+  - `docker login` takes the name and the password of a person. That is a
+    session as well, for twelve hours, and ends with the others.
+  - After three wrong tries the next ones from the same address wait, up to
+    eight seconds, and after a hundred from everywhere all of them, up to two.
+    They are looked at a few at once, one after the other; a change of a
+    password for which there is no room gets 503.
+    `CAVE_TRUSTED_PROXIES` names the proxies in front of the server,
+    addresses or networks with commas between them: for a request from one of
+    them the address is the one it has added to `X-Forwarded-For`.
+  - Every server has people and sessions of its own, also in a cluster: whoever
+    signs in at one is not signed in at the others. Servers that share a data
+    folder share them.
+  - The lines of `RUST_LOG=debug` about a request have its path without the
+    query.
+  - A server that cannot trust or read `people.json` starts without it, says so
+    in the log, and nobody signs in with a password. It makes no new
+    administrator.
+- The server has no `/scim/v2/Users` any more. It had a list of its own, in memory,
+  and nobody from it could sign in (ADR-RUNTIME-AUTH-INTERFACE-001, point 7).
+- A sign-in at the registry ends with the token it began with, however often it
+  is renewed. With `local-admin-127.0.0.1-8080.token` as the password that is
+  two minutes at most, and a push that takes longer breaks off; before, it was
+  twelve hours. For more, sign in as a person with the role `developer`, who
+  stays signed in for twelve hours.
+- The pages below `/admin/auth/` are for the administrator of the platform in
+  the list of the routes as well. `/admin/auth` is for the one of a tenant too.
+- A webhook with a wrong `X-Gitlab-Token`, or one that comes while there is no
+  `CAVE_WEBHOOK_SECRET`, is refused before its body is read.
 - The vault: who may write logins, how long a token lasts, and which settings
   are refused has changed. The changelog of cave-vault begins with what an
   operator has to change.
@@ -19,6 +116,9 @@ the runtime hits `v1.0`.
   reserved, and not that the role is not enough.
 - The registry hears who writes, for its limits, and ends uploads that nobody
   goes on with.
+- On the ports of a cluster an update or an apply that makes an object takes the
+  right to create it, and roles and bindings can be written in YAML and
+  protobuf.
 - The ports of a cluster have the kinds that the controllers, the scheduler and
   a kubelet ask for. What a node writes to its own object and to the status of
   its pods has the limits of `NodeRestriction`.
@@ -47,11 +147,21 @@ the runtime hits `v1.0`.
   AWS signature version 4, or as a URL from `/s3/presign`. The store checks it.
 - A cluster has the last value of every key of its etcd after a restart, after a
   `kill -9` as well. Before, a restart could bring an older value of a key back,
-  or a key that was deleted. The first start goes through the whole log once, and
-  the last values are there again. **Make a copy of the data folder before that
-  start:** where the log of the older version is not whole, older values can come
-  back. When that is so is in `docs/runbook/04-kubernetes-infrastructure.md`,
-  section 4.13.
+  or a key that was deleted. **Make a copy of the data folder before the first
+  start of this version.** That start goes through the whole log once, and the last
+  values are there again. More is in
+  `docs/runbook/04-kubernetes-infrastructure.md`, section 4.13.
+  - The log of an older version can have a part of a record in its middle, after a
+    full disk or a power cut, and it can lack changes that the snapshot has. The
+    first start leaves the one out and takes the others from the snapshot, for
+    etcd and for the apiserver. If a key is different afterwards from what it was
+    in the snapshot, that stays as `snapshot.bin.kept-1` or
+    `snapshot.json.kept-1`, and a line names it.
+  - What a start cuts off the end of a log stays as `wal.log.cut-1`.
+  - The log of etcd gets the changes of a moment with more than 4096 of them, or
+    with a full disk, afterwards. If somebody empties it while the server runs, it
+    goes on and gets every key. Before, it was filled with zeros, and what came
+    behind them could not be read.
   - The revisions and versions of the keys go on where they were. They began
     anew at every start, and they decided what was repeated from the log.
   - 2379 answers a change when it is on the disk, and with a 500 that says so if
@@ -60,7 +170,12 @@ the runtime hits `v1.0`.
     once.
   - `etcd/wal.log` has a mark in front of every snapshot. It says from where on
     the revisions of the log can be compared. What an older version has written
-    behind it is repeated in its order. An older version can read the log.
+    behind it is repeated in its order.
+  - What a transaction or a delete of several keys has changed is one record in
+    the log. After a `kill -9` or a power failure it is there as a whole or not
+    at all. An older version can read the other records and passes these over, so
+    end the server with SIGTERM before going back to one: the snapshot has
+    everything then.
   - A snapshot that cannot be read ends the start, that of etcd and that of the
     apiserver. The message names the file and what to do. Before, the cluster
     went on without what was in it.

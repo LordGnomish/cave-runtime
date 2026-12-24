@@ -68,6 +68,12 @@ fn default_startup_smoke() -> bool {
     true
 }
 
+/// The home folder of the account that runs the program; `/tmp` if the
+/// environment does not say, as for the logs and the LaunchAgent.
+pub(crate) fn home_dir() -> PathBuf {
+    std::env::var_os("HOME").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
+}
+
 impl Default for AutopilotConfig {
     fn default() -> Self {
         Self::for_instance("cave-runtime")
@@ -77,17 +83,17 @@ impl Default for AutopilotConfig {
 impl AutopilotConfig {
     /// Build the default config for a named instance. The name only labels
     /// the instance: every name gets the same defaults, and they point at
-    /// this repository. Anything else comes from a config file.
+    /// this repository, looked for at `Code/cave-runtime` in the home folder.
+    /// Anything else comes from a config file.
     pub fn for_instance(instance: &str) -> Self {
         let port = 9101u16;
-        let repo = "/Users/gnomish/Code/cave-runtime";
-        let tracker = "/Users/gnomish/Code/cave-runtime/docs/parity/parity-index.json";
+        let repo = home_dir().join("Code/cave-runtime");
         Self {
             instance: instance.to_string(),
-            repo_root: PathBuf::from(repo),
-            tracker_state_path: PathBuf::from(tracker),
-            worktree_root: PathBuf::from(format!("{repo}/.autopilot/worktrees")),
-            report_dir: PathBuf::from(format!("{repo}/docs/audit")),
+            tracker_state_path: repo.join("docs/parity/parity-index.json"),
+            worktree_root: repo.join(".autopilot/worktrees"),
+            report_dir: repo.join("docs/audit"),
+            repo_root: repo,
             metrics_port: port,
             ollama_url: "http://localhost:11434".to_string(),
             model_l1_router: "mellum2:12b-moe".to_string(),
@@ -191,17 +197,14 @@ mod tests {
     #[test]
     fn the_defaults_point_at_this_repository_only() {
         let c = AutopilotConfig::default();
+        let repo = home_dir().join("Code/cave-runtime");
         for path in [
             &c.repo_root,
             &c.tracker_state_path,
             &c.worktree_root,
             &c.report_dir,
         ] {
-            assert!(
-                path.starts_with("/Users/gnomish/Code/cave-runtime"),
-                "{}",
-                path.display()
-            );
+            assert!(path.starts_with(&repo), "{}", path.display());
         }
     }
 

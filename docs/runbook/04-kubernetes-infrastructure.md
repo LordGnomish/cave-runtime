@@ -1109,42 +1109,102 @@ deletes it, that of an `etcdctl lock` too.
 |---|---|
 | `etcd/snapshot.bin` | every key, and the users and roles of etcd; written at every start, every minute and at the end |
 | `etcd/wal.log` | every change of a key. It grows, and nothing makes it shorter |
-| `apiserver/snapshot.json`, `apiserver/wal.log` | the same for the objects of the apiserver |
+| `apiserver/snapshot.json`, `apiserver/wal.log` | the same for the objects of the apiserver. If more than 4096 changes wait at once, this log lacks some; the next snapshot has them |
+| `*.kept-1`, `*.kept-2` … | a snapshot that a start has gone through the whole log over, if anything in it was different afterwards |
+| `*.cut-1`, `*.cut-2` … | what a start has cut off the end of a log because it was no whole record |
+
+Nothing reads or removes the last two. A line with `WARN` names each of them when
+it is written.
 
 An end by SIGTERM keeps everything. After a `kill -9` two things can be missing:
 the last objects of the apiserver, which answers before it writes, and what has
-changed in the users and roles of etcd since the last snapshot.
+changed in the users and roles of etcd since the last snapshot. A transaction in
+etcd, or a delete of several keys, that was being written and has no answer yet is
+there as a whole or not at all.
 
 A copy of these files is a backup, also one that is made while the cluster runs.
 
 A snapshot that cannot be read ends the start, and the message names the file.
 Put the one from a backup in its place, or move it away: the next start then
-takes every change from the log. Users and roles are in the snapshot alone.
+takes what the log has. That is every change of a key in etcd since the first
+start with this version, and before that all that the older version has written
+there. Users and roles are in the snapshot alone.
 
-**Before an update, stop the server and make a copy of the data folder.** Up to
-this version a restart could bring an older value of a key back, or a key that
-was deleted. The first start of the new version goes through the whole log once,
-in its order, and the last values are there again. The same happens if somebody
-has gone back to an older version in between. One from before etcd had users and
-roles does not keep those.
+If the log of etcd takes too much space, stop the server, make a copy of the
+folder, remove `etcd/wal.log` and start the server. If somebody empties the file
+while the server runs, the log goes on at its end and gets every key there is.
 
-**Before going back to an older version**, take back the permissions of etcd whose
+### Before an update, and after it
+
+**Stop the server and make a copy of the data folder before the first start of a
+new version.** With the copy the older version can be started again as it was.
+
+```bash
+cp -a /var/lib/cave /var/lib/cave.before-the-update
+```
+
+If the control plane has several nodes, every one of them has a folder of its own:
+stop all of them, copy each folder, and start all of them with the new version.
+Nodes of v0.1 cannot be updated one after the other.
+
+Up to this version a restart could bring an older value of a key back, or a key
+that was deleted. The first start of the new version goes through the whole log of
+etcd once, in its order, and the last values are there again. The same happens if
+somebody has gone back to an older version in between, and with the log of the
+apiserver if its snapshot is from v0.1. One from before etcd had users and roles
+does not keep those.
+
+The log of an older version is not always whole, and the first start looks at that:
+
+- After the disk was full, or the power has failed, it can have a part of a record
+  in its middle. That part is left out, and everything behind it counts. A line
+  says `something in it that is no whole record`.
+- If more than 4096 changes were waiting, or the disk was full, it lacks changes;
+  the older version has a line `WAL subscriber lagged` then. What the snapshot has
+  and the log lacks comes from the snapshot. For etcd the revisions say what is
+  newer. For the apiserver nothing does if the log contradicts itself, and then an
+  object in a state that only the snapshot has stays that way, also one that was
+  deleted right before the older version ended. A line with `WARN` says how many
+  keys or objects are as in the snapshot.
+
+If anything is different afterwards from what the snapshot had, the snapshot stays
+beside the new one, and this line says how many keys it is about:
+
+```text
+WARN the whole log of etcd was repeated over a snapshot, and some keys are different
+     from what they were in it; it is kept  keys=2 kept=…/etcd/snapshot.bin.kept-1
+```
+
+That is what one expects after an older version has lost changes at a restart: the
+log has them, and its snapshot does not. Look at the keys all the same, because a
+deletion that is missing in the log cannot always be recognised, and such a key is
+back. After a `kill -9` of the older version the snapshot can also have an older
+value than the log, and nothing says so. To see what the snapshot had, make
+another copy of the copy from before the update, and start the older version with
+it on other ports; or compare the two:
+
+```bash
+strings -n 3 etcd/snapshot.bin.kept-1 | less
+jq '.[] | {kind, name: .metadata.name}' apiserver/snapshot.json.kept-1
+```
+
+Write a key that is wrong again, or delete it, at the ports of the running cluster.
+To take all of the kept snapshot instead of what the log says, stop the server, move
+`wal.log` away, give the kept file the name of the snapshot, and start again. When
+nobody misses anything, the kept files can be removed.
+
+**Before going back to an older version**, stop the server with SIGTERM and wait
+until it has ended. In the log a transaction, or a delete of several keys, is one
+record since 2026-12-24, and an older version passes that over. It has the changes
+from the snapshot, which is written at the end.
+
+Also take back the permissions of etcd whose
 key or end is no text in UTF-8, for example the end that `--prefix` makes of a
 word in Cyrillic (`etcdctl role get`, `etcdctl role revoke-permission`). A version
 from before 2026-12-23 cannot read a snapshot with such a permission and does not
 start. Do not move the snapshot away then: the users and roles are in it alone,
 and without them everyone with a certificate for etcd may do everything. Start the
 new version again and take the permissions back.
-
-The log of an older version is not always whole, and that start does not notice
-it yet. Older values can then come back, and the snapshot that had the newer ones
-is written over:
-
-- after the disk was full, or the power has failed, while that version wrote;
-- after its log had a line with `WAL subscriber lagged - events lost`.
-
-In both cases the copy has the newer values, in `etcd/snapshot.bin`. The older
-version shows them when it is started with the copy.
 
 ### A cluster from before the ports asked for a certificate
 
@@ -1191,6 +1251,7 @@ As the Kubernetes ecosystem matures—particularly with features like Karpenter,
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
+| 2.5 | 2026-12-23 | Platform Team | §4.13: a copy before an update, what the first start does, and which files it keeps |
 | 2.4 | 2026-12-23 | Platform Team | §4.13: before going back to an older version |
 | 2.3 | 2026-12-23 | Platform Team | §4.13: what is there after a restart and after an update |
 | 2.2 | 2026-12-23 | Platform Team | Added §4.13, a cluster of `cave-runtime` and who may use its ports |
