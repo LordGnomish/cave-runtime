@@ -540,6 +540,23 @@
       }
     },
     {
+      "name": "a bound token of another client with a proof",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "bound",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "proof": true
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
       "name": "a bound token without a proof",
       "client": "bound",
       "request": {

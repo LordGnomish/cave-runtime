@@ -82,6 +82,7 @@ CASES = [
     ),
     ("an actor without its type", "front", "req", {"actor_token": "own"}),
     ("a bound token of another client", "bound", "req", {}),
+    ("a bound token of another client with a proof", "bound", "req", {"proof": True}),
     ("a bound token without a proof", "bound", "bound", {}),
     ("a bound token with a proof", "bound", "bound", {"proof": True}),
 ]
