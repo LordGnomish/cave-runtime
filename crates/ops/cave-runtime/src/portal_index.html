@@ -983,7 +983,7 @@ async function submitScaffold(){
   const res=document.getElementById('scaffresult');
   res.style.display='none';
   try{
-    const token=(document.cookie.match(/(?:^|; )cave_csrf=([^;]*)/)||[])[1]||'';
+    const token=(document.cookie.match(/(?:^|; )__Host-cave_csrf=([^;]*)/)||[])[1]||'';
     const r=await fetch('/api/portal/scaffold',{
       method:'POST',
       headers:{'Content-Type':'application/json','X-CSRF-Token':token},

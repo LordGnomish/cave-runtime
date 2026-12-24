@@ -19,7 +19,7 @@ mod pages;
 pub mod portal;
 pub mod session;
 
-use crate::front_door::Allowed;
+use crate::front_door::{AUDIT, Allowed};
 use async_trait::async_trait;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
@@ -124,7 +124,12 @@ impl SignIn {
         let begun = people.begin(signed_in, kind, lifetime, &from.text()).await;
         match begun {
             // The person has changed a moment ago.
-            Ok(session) => session.ok_or(Refused::Wrong),
+            Ok(session) => {
+                let session = session.ok_or(Refused::Wrong)?;
+                let (by, from) = (&session.claims.sub, from.text());
+                tracing::info!(target: AUDIT, %by, %from, ?kind, "signed in");
+                Ok(session)
+            }
             Err(error) => {
                 tracing::error!(%error, "nobody can sign in");
                 Err(Refused::Failed)

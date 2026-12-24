@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `AuthorizationCodeStore::has_begun` and `begun_by` keep for ten minutes which
+  session a code has begun. A realm with `with_users` takes `S256` only. The
+  scope of a code is empty when none was asked for.
 - The authorization endpoint has a real page, `sign_in.html`, without a script.
   `OAuthEndpointsState::with_users` gives a realm other users than those of
   `UserStore`; one of them can have to change the password first. A redirect

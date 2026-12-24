@@ -52,6 +52,7 @@ pub fn is_part(route: &str) -> bool {
 pub async fn enter(
     settings: &Settings,
     token: Option<String>,
+    by: &mut Option<String>,
     request: Request,
     next: Next,
 ) -> Response {
@@ -78,6 +79,7 @@ pub async fn enter(
                         registry_token::subject(settings.gate().key(), token).unwrap_or_default()
                     }
                 };
+                *by = Some(writer.clone());
                 request.extensions_mut().insert(Writer(writer));
                 return next.run(request).await;
             }

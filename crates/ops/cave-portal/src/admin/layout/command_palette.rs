@@ -15,7 +15,6 @@
 //! HTML escaping route is preserved.
 
 use crate::admin::permission::Persona;
-use crate::admin::render::escape;
 use serde::Serialize;
 
 /// One command in the palette.
@@ -164,6 +163,11 @@ pub fn command_palette_modal(items: &[CommandItem]) -> String {
     var form = document.createElement('form');
     form.method = 'post';
     form.action = to;
+    var token = document.createElement('input');
+    token.type = 'hidden';
+    token.name = 'csrf_token';
+    token.value = (document.cookie.match(/(?:^|; )__Host-cave_csrf=([^;]*)/) || [])[1] || '';
+    form.appendChild(token);
     document.body.appendChild(form);
     form.submit();
   }}
@@ -202,7 +206,8 @@ pub fn command_palette_modal(items: &[CommandItem]) -> String {
 }})();
 </script>
 <!-- /command palette -->"##,
-        items_json = escape(&items_json),
+        // The text of a script element ends with `</script>` and nothing else.
+        items_json = items_json.replace('<', "\\u003c"),
     )
 }
 

@@ -33,6 +33,7 @@ pub use gate::Gate;
 pub use kept::{FIRST_SIGN_IN, Kind, MOST_SESSIONS, PEOPLE, Session};
 pub use rules::LEAST_CHARACTERS;
 
+use crate::checks::OnceAMinute;
 use crate::jwt_middleware::JwtClaims;
 pub use crate::kept_file::KeptError;
 use crate::passwords::{Cost, PasswordError, PasswordRecords, Passwords, one_form};
@@ -181,6 +182,8 @@ pub struct People {
     keeper: Arc<Keeper>,
     passwords: Passwords,
     maker: Maker,
+    /// When the log last had that nobody is signed in.
+    said: Arc<OnceAMinute>,
     /// One change at a time. Each of them can wait for another server, and would
     /// take a thread for that from those who look at passwords.
     turn: Arc<tokio::sync::Mutex<()>>,
@@ -196,6 +199,7 @@ impl People {
         let passwords = passwords?;
         let people = Self {
             maker: Maker::beside(&passwords),
+            said: Arc::default(),
             turn: Arc::default(),
             passwords,
             keeper,
@@ -417,7 +421,11 @@ impl People {
         let kept = self.keeper.now()?;
         let person = kept.named(name);
         let id = person.map_or(Uuid::nil(), |person| person.id);
-        let right = self.passwords.check(REALM, id, password).await?;
+        let right = self.passwords.check(REALM, id, password).await;
+        if let Err(error @ PasswordError::Busy) = &right {
+            self.passwords.write_to_log(error);
+        }
+        let right = right?;
         let person = person.filter(|person| right && !person.disabled);
         let until = Utc::now().timestamp() + WITHOUT_SESSION;
         Ok(person.map(|person| SignedIn {
@@ -544,7 +552,12 @@ impl People {
     pub fn now(&self, holder: &Holder, until: i64) -> Option<JwtClaims> {
         let kept = self.keeper.now();
         let kept = kept
-            .map_err(|error| tracing::error!(%error, "nobody is signed in"))
+            .map_err(|error| {
+                // Every request asks.
+                if self.said.is_time() {
+                    tracing::error!(%error, "nobody is signed in");
+                }
+            })
             .ok()?;
         still(&kept, holder).map(|person| claims(person, until))
     }
