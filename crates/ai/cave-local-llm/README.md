@@ -41,6 +41,5 @@ AGPL-3.0-or-later
 
 ## See also
 
-- [cave-runtime](../cave-runtime)
+- [cave-runtime](../../ops/cave-runtime)
 - [cave-local-llm](../cave-local-llm)
-- [cave-oss-stack](../cave-oss-stack)

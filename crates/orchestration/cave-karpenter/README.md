@@ -42,5 +42,4 @@ AGPL-3.0-or-later
 
 ## See also
 
-- [cave-runtime](../cave-runtime)
-- [cave-control-plane](../cave-control-plane)
+- [cave-runtime](../../ops/cave-runtime)

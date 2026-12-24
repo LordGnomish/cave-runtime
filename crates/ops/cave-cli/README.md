@@ -8,7 +8,7 @@ This crate is currently in a pre-open-source-launch phase. Feature parity with t
 
 ## Upstream
 
-- [cave-runtime](https://github.com/cave-os/cave-runtime)
+- [cave-runtime](https://github.com/LordGnomish/cave-runtime)
 
 ## Surface ported
 
@@ -40,5 +40,4 @@ AGPL-3.0-or-later (matches workspace policy).
 ## See also
 
 - [cave-runtime](../cave-runtime)
-- [cave-core](../cave-core)
-- [cave-config](../cave-config)
+- [cave-core](../../core/cave-core)

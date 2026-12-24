@@ -40,4 +40,4 @@ AGPL-3.0-or-later (matches workspace policy).
 ## See also
 
 - [../cave-pki](../cave-pki) — Standalone PKI implementation (subset of cave-vault PKI engine).
-- [../cave-permission](../cave-permission) — Casbin-based authorization system (orthogonal to vault policy ACLs).
+- [cave-permission](../../ops/cave-permission) — Casbin-based authorization system (orthogonal to vault policy ACLs).

@@ -43,5 +43,3 @@ AGPL-3.0-or-later
 ## See also
 
 - [cave-runtime](../cave-runtime)
-- [cave-portal-core](../cave-portal-core)
-- [cave-telemetry](../cave-telemetry)

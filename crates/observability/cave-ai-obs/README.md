@@ -41,6 +41,4 @@ AGPL-3.0-or-later
 
 ## See also
 
-- [../cave-runtime](../cave-runtime)
-- [../cave-ai-core](../cave-ai-core)
-- [../cave-logging](../cave-logging)
+- [cave-runtime](../../ops/cave-runtime)

@@ -8,7 +8,7 @@ This crate is currently in the pre-open-source-launch phase. Feature parity with
 
 ## Upstream
 
-- [cave-search upstream](https://github.com/cave-os/cave-search)
+- [manticoresoftware/manticoresearch](https://github.com/manticoresoftware/manticoresearch), tracked at the version in `parity.manifest.toml`.
 
 ## Surface ported
 
@@ -39,9 +39,3 @@ Comprehensive unit tests cover index construction, query parsing, and ranking lo
 ## License
 
 AGPL-3.0-or-later
-
-## See also
-
-- [../cave-index](../cave-index)
-- [../cave-query](../cave-query)
-- [../cave-storage](../cave-storage)

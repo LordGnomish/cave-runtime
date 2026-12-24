@@ -42,6 +42,4 @@ AGPL-3.0-or-later
 
 ## See also
 
-- [cave-core](../cave-core)
-- [cave-network](../cave-network)
-- [cave-storage](../cave-storage)
+- [cave-core](../../core/cave-core)

@@ -43,5 +43,4 @@ AGPL-3.0-or-later
 ## See also
 
 - [../cave-artifacts](../cave-artifacts)
-- [../cave-runtime](../cave-runtime)
-- [../cave-config](../cave-config)
+- [cave-runtime](../../ops/cave-runtime)
