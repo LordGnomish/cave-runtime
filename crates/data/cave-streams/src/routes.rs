@@ -106,12 +106,13 @@ async fn health(State((s, _)): State<AppState>) -> Json<serde_json::Value> {
         "status": "ok",
         "upstreams": ["apache-kafka", "apache-pulsar"],
         "kafka": {
-            "port": crate::KAFKA_PORT,
+            // Kafka clients reach `server`, which nothing starts here.
+            "listening": false,
             "topics": kafka_topics,
             "consumer_groups": kafka_groups,
         },
         "pulsar": {
-            "port": crate::PULSAR_PORT,
+            "listening": false,
             "tenants": pulsar_tenants,
         },
     }))

@@ -95,9 +95,9 @@ local    = "src/provisioner.rs"
 upstream = "internal/controllers/cluster/cluster_controller_phases.go"
 local    = "src/upgrade.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "internal/webhooks/cluster.go"
-local    = "src/health.rs"
+reason   = "The health of a cluster was made up from its record; nobody asks a cluster. The file is gone, and the route answers 501."
 
 [[files]]
 upstream = "internal/runtime/cluster/cluster_routes.go"
@@ -224,10 +224,9 @@ upstream_name = "AddonNamespace"
 local_name    = "addon_namespace"
 file          = "src/addons.rs"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "CheckClusterHealth"
-local_name    = "check_cluster_health"
-file          = "src/health.rs"
+reason        = "nobody asks a cluster how it is"
 
 [[functions]]
 upstream_name = "CheckEndpoint"

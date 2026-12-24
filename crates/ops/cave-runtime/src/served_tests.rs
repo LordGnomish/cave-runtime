@@ -15,7 +15,9 @@ const ROUTES: &str = include_str!("../tests/fixtures/routes.txt");
 fn crates_in_the_router() -> BTreeSet<String> {
     let merged = MAIN.split(".merge(cave_").skip(1);
     let names = merged.map(|rest| rest.split("::").next().expect("a name"));
-    names.map(|name| format!("cave-{}", name.replace('_', "-"))).collect()
+    names
+        .map(|name| format!("cave-{}", name.replace('_', "-")))
+        .collect()
 }
 
 #[test]
@@ -70,7 +72,10 @@ async fn the_cache_does_not_run_here() {
     let cache = api_cache_health().await.0;
     assert_eq!(cache["status"], "not running");
     assert!(cache.get("default_port").is_none(), "{cache}");
-    assert_eq!(api_health().await.0["modules"]["cache"]["status"], "not running");
+    assert_eq!(
+        api_health().await.0["modules"]["cache"]["status"],
+        "not running"
+    );
 }
 
 #[tokio::test]
