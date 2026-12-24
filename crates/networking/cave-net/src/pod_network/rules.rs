@@ -20,6 +20,7 @@ pub(crate) struct RuleSettings<'a> {
     pub(crate) masquerade: bool,
     pub(crate) no_masquerade_to: &'a [IpNet],
     pub(crate) others: &'a Others,
+    pub(crate) tunnel_port: u16,
 }
 
 pub(crate) fn table_name(bridge: &str) -> String {
@@ -271,6 +272,7 @@ fn routed(
     }
     text.push_str("	}\n");
     strangers(text, settings);
+    for_nodes(text, settings);
     let local: Vec<IpAddr> = attachments.iter().flat_map(|a| a.pod_ips()).collect();
     policies.write(text, bridge, &local);
     // Every packet between pods leaves by the interface it came in by, and the
@@ -297,7 +299,7 @@ fn strangers(text: &mut String, settings: &RuleSettings<'_>) {
         let family = family(range.is_ipv4());
         let _ = writeln!(
             text,
-            "		iifname != {{ \"{bridge}\", \"lo\" }} {family} saddr {range} drop"
+            "		iifname != \"{bridge}\" iifname != \"lo\" {family} saddr {range} drop"
         );
     }
     if let Some(tunnel) = &settings.others.tunnel {
@@ -329,6 +331,30 @@ fn strangers(text: &mut String, settings: &RuleSettings<'_>) {
         let _ = writeln!(text, "		iifname \"{}\" drop", tunnel.device);
     }
     text.push_str("	}\n");
+}
+
+/// The port of the tunnel is for the nodes. What a pod sends there goes to
+/// pods only, also on a node that has no tunnel itself. In the forward chain
+/// the address behind a service is known.
+fn for_nodes(text: &mut String, settings: &RuleSettings<'_>) {
+    text.push_str("	chain tunnel_port {\n");
+    let own = settings.ranges.iter().map(|r| r.to_string());
+    let others = settings.others.ranges.iter().map(|r| r.to_string());
+    for range in own.chain(others) {
+        let family = family(!range.contains(':'));
+        let _ = writeln!(text, "		{family} daddr {range} accept");
+    }
+    let _ = write!(
+        text,
+        "		drop
+	}}
+	chain for_nodes {{
+		type filter hook forward priority -1; policy accept;
+		iifname \"{}\" udp dport {} jump tunnel_port
+	}}
+",
+        settings.bridge, settings.tunnel_port
+    );
 }
 
 fn port_rules(text: &mut String, attachment: &Attachment, ip: IpAddr) {
@@ -464,6 +490,7 @@ mod tests {
             masquerade: true,
             no_masquerade_to,
             others: &Others::default(),
+            tunnel_port: 8474,
         };
         load(&settings, attachments, &Compiled::default())
     }

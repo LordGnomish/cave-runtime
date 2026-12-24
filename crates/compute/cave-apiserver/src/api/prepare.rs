@@ -84,6 +84,7 @@ pub fn for_create(object: &mut Value, kind: &Kind, namespace: &str, now: DateTim
     } else {
         metadata.remove("namespace");
     }
+    drop_fields(object, kind);
     match kind.kind {
         "Pod" => {
             let class = qos_class(object);
@@ -113,6 +114,25 @@ pub fn for_create(object: &mut Value, kind: &Kind, namespace: &str, now: DateTim
             name_the_pods_of_a_job(object, &uid);
         }
         _ if kind.status => set(object, &["status"], None),
+        _ => {}
+    }
+}
+
+/// Takes away what an object cannot have here: the fields of a feature that
+/// Kubernetes 1.34 has switched off, and those that only older versions wrote.
+fn drop_fields(object: &mut Value, kind: &Kind) {
+    match kind.kind {
+        "Lease" => {
+            for field in ["strategy", "preferredHolder"] {
+                set(object, &["spec", field], None);
+            }
+        }
+        "EndpointSlice" => {
+            let endpoints = object.get_mut("endpoints").and_then(Value::as_array_mut);
+            for endpoint in endpoints.into_iter().flatten() {
+                set(endpoint, &["deprecatedTopology"], None);
+            }
+        }
         _ => {}
     }
 }
@@ -161,8 +181,8 @@ fn name_the_pods_of_a_job(object: &mut Value, uid: &str) {
     }
 }
 
-/// Takes from `new` what an update of the object itself cannot change.
-pub fn for_update(old: &Value, new: &mut Value, kind: &Kind) {
+/// Takes from `new` what no write can change.
+fn keep_metadata(old: &Value, new: &mut Value) {
     let kept = [
         "uid",
         "creationTimestamp",
@@ -178,9 +198,15 @@ pub fn for_update(old: &Value, new: &mut Value, kind: &Kind) {
         let value = at(old, &["metadata", field]).cloned();
         set(new, &["metadata", field], value);
     }
+}
+
+/// Takes from `new` what an update of the object itself cannot change.
+pub fn for_update(old: &Value, new: &mut Value, kind: &Kind) {
+    keep_metadata(old, new);
     if kind.status {
         set(new, &["status"], old.get("status").cloned());
     }
+    drop_fields(new, kind);
     match kind.kind {
         "DaemonSet" => {
             let path = [
@@ -210,15 +236,37 @@ pub fn for_update(old: &Value, new: &mut Value, kind: &Kind) {
     }
 }
 
-/// The object that a write to its status makes of `old`.
-pub fn for_status(old: &Value, new: &Value, now: DateTime<Utc>) -> Value {
+/// The metadata that a write to the status of such an object cannot change:
+/// `PrepareForUpdate` of the status strategies in pkg/registry of
+/// kubernetes/kubernetes v1.34.0.
+pub fn not_with_status(kind: &Kind) -> &'static [&'static str] {
+    match kind.kind {
+        "Deployment" => &["labels"],
+        "Pod" => &["ownerReferences"],
+        _ => &[],
+    }
+}
+
+/// The object that a write to its status makes of `old`. Its metadata can come
+/// along: the deployment controller notes the revision like this.
+pub fn for_status(old: &Value, new: &Value, kind: &Kind, now: DateTime<Utc>) -> Value {
     let mut out = old.clone();
     set(&mut out, &["status"], new.get("status").cloned());
-    set(
-        &mut out,
-        &["metadata", "managedFields"],
-        at(new, &["metadata", "managedFields"]).cloned(),
-    );
+    set(&mut out, &["metadata"], new.get("metadata").cloned());
+    keep_metadata(old, &mut out);
+    for field in not_with_status(kind) {
+        let value = at(old, &["metadata", field]).cloned();
+        set(&mut out, &["metadata", field], value);
+    }
+    if kind.kind == "Pod" {
+        for field in ["qosClass", "observedGeneration"] {
+            // An old kubelet does not send them.
+            let path = ["status", field];
+            if at(&out, &path).is_none_or(|value| *value == json!("") || *value == json!(0)) {
+                set(&mut out, &path, at(old, &path).cloned());
+            }
+        }
+    }
     let phase = |object: &Value| text(object, &["status", "phase"]).to_string();
     if text(old, &["kind"]) == "PersistentVolume" && phase(old) != phase(&out) {
         set(

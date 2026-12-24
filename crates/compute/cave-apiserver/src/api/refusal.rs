@@ -8,7 +8,7 @@ use super::kinds::Kind;
 use super::managed_fields::{conflict_message, Conflict, Refused};
 use super::validate::Errors;
 use crate::error::ApiError;
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Map, Value};
@@ -178,6 +178,35 @@ impl Refusal {
         Self::new(StatusCode::GONE, "Expired", message)
     }
 
+    /// A pod that its disruption budget does not let go now. `why` is what the
+    /// budget says, and `retry` after how many seconds to ask again.
+    fn too_many_disruptions(why: String, retry: Option<u64>) -> Self {
+        let mut details = json!({ "causes": [{ "reason": "DisruptionBudget", "message": why }] });
+        if let Some(seconds) = retry {
+            details["retryAfterSeconds"] = seconds.into();
+        }
+        Self {
+            details: Some(details),
+            ..Self::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "TooManyRequests",
+                "Cannot evict pod as it would violate the pod's disruption budget.",
+            )
+        }
+    }
+
+    pub fn budget_is_processed(name: &str) -> Self {
+        let why = format!("The disruption budget {name} is still being processed by the server.");
+        Self::too_many_disruptions(why, Some(10))
+    }
+
+    pub fn budget_is_spent(name: &str, healthy: i64, desired: i64) -> Self {
+        let why = format!(
+            "The disruption budget {name} needs {desired} healthy pods and has {healthy} currently"
+        );
+        Self::too_many_disruptions(why, None)
+    }
+
     pub fn too_large_version(asked: u64, current: u64) -> Self {
         Self {
             details: Some(json!({
@@ -193,7 +222,13 @@ impl Refusal {
     }
 
     pub fn invalid(kind: &Kind, name: &str, errors: Errors) -> Self {
-        Self::invalid_kind(kind.kind, kind.group, name, errors)
+        // An event is one of the core group, wherever it was sent to.
+        let group = if kind.group == super::events::GROUP {
+            ""
+        } else {
+            kind.group
+        };
+        Self::invalid_kind(kind.kind, group, name, errors)
     }
 
     pub fn invalid_kind(kind: &str, group: &str, name: &str, errors: Errors) -> Self {
@@ -312,6 +347,13 @@ impl Refusal {
 
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
-        (self.code, Json(self.status())).into_response()
+        let mut response = (self.code, Json(self.status())).into_response();
+        let retry = self.details.as_ref().map(|d| &d["retryAfterSeconds"]);
+        if let Some(seconds) = retry.and_then(Value::as_u64) {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, seconds.into());
+        }
+        response
     }
 }

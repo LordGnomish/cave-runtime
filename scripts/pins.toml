@@ -1,0 +1,63 @@
+# Which pinned versions have to be current, for scripts/pins.py. The job
+# "Upstream Tracker" is red when one of them has been behind by a minor version
+# or more for longer than 14 days. All others are in its table only.
+#
+# An exception ends on its day:
+#
+#   [[exception]]
+#   crate = "cave-example"
+#   reason = "why it waits"
+#   until = 2027-01-31
+
+# What `cave-runtime` does itself when it runs a cluster or a pod, and what
+# decides who may do something. Its other routers are pages and records.
+[[required]]
+crate = "cave-apiserver"
+reason = "clients of Kubernetes speak to it"
+
+[[required]]
+crate = "cave-controller-manager"
+reason = "makes the objects that others expect from Kubernetes"
+
+[[required]]
+crate = "cave-scheduler"
+reason = "gives pods to nodes as Kubernetes does"
+
+[[required]]
+crate = "cave-kubelet"
+reason = "runs the pods of a node"
+
+[[required]]
+crate = "cave-kube-proxy"
+reason = "makes the addresses of services"
+
+[[required]]
+crate = "cave-etcd"
+reason = "clients of etcd speak to it, and it keeps the state of a cluster"
+
+[[required]]
+crate = "cave-cri"
+reason = "pulls images and runs containers"
+
+[[required]]
+crate = "cave-net"
+reason = "gives pods their network and its policies"
+
+[[required]]
+crate = "cave-dns"
+reason = "answers for the names of services"
+
+[[required]]
+crate = "cave-auth"
+reason = "signs people in and checks their tokens"
+
+[[required]]
+crate = "cave-vault"
+reason = "keeps secrets"
+
+[[constant]]
+name = "the version that the API server says"
+file = "crates/compute/cave-apiserver/src/api/discovery.rs"
+pattern = 'pub const VERSION: &str = "(.*)"'
+repo = "kubernetes/kubernetes"
+reason = "clients choose what they send by it"

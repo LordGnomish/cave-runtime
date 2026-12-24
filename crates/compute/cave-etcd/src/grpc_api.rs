@@ -5,7 +5,7 @@
 //! `TxnRequest` builder over the existing flat shape in
 //! [`crate::models`].
 //!
-//! Mirrors etcd v3.6.10
+//! Mirrors etcd
 //!   `api/etcdserverpb/rpc.proto` (`RangeRequest.SortOrder`,
 //!   `SortTarget`, `count_only`, `keys_only`)
 //!   `api/etcdserverpb/rpc.proto` (`PutRequest.prev_kv`,
@@ -197,11 +197,11 @@ impl TxnBuilder {
     }
 }
 
-/// Maximum number of operations etcd v3.6.10 allows per transaction.
+/// Maximum number of operations etcd allows per transaction.
 /// Mirrors `etcdserver.maxTxnOps` (default 128).
 pub const MAX_TXN_OPS: usize = 128;
 
-/// Validate a `TxnRequest` against the v3.6.10 invariants:
+/// Validate a `TxnRequest` against the invariants:
 ///   * `compare`, `success`, and `failure` together stay within
 ///     `MAX_TXN_OPS` ops, and
 ///   * a transaction must not contain duplicate Put-after-Put on the
@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn test_sort_kvs_none_is_noop() {
-        // cite: etcd v3.6.10 api/etcdserverpb/rpc.proto SortOrder.NONE
+        // cite: etcd api/etcdserverpb/rpc.proto SortOrder.NONE
         let _tenant_id = "grpc-001";
         let mut kvs = vec![
             make_kv("c", "1", 1, 1, 1),
@@ -296,7 +296,7 @@ mod tests {
 
     #[test]
     fn test_sort_kvs_ascend_by_key() {
-        // cite: etcd v3.6.10 SortOrder.ASCEND on SortTarget.KEY
+        // cite: etcd SortOrder.ASCEND on SortTarget.KEY
         let _tenant_id = "grpc-002";
         let mut kvs = vec![
             make_kv("c", "1", 1, 1, 1),
@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn test_sort_kvs_descend_by_key() {
-        // cite: etcd v3.6.10 SortOrder.DESCEND
+        // cite: etcd SortOrder.DESCEND
         let _tenant_id = "grpc-003";
         let mut kvs = vec![
             make_kv("a", "1", 1, 1, 1),
@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn test_sort_kvs_by_version() {
-        // cite: etcd v3.6.10 SortTarget.VERSION
+        // cite: etcd SortTarget.VERSION
         let _tenant_id = "grpc-004";
         let mut kvs = vec![
             make_kv("a", "1", 5, 1, 1),
@@ -344,7 +344,7 @@ mod tests {
 
     #[test]
     fn test_sort_kvs_by_mod_revision() {
-        // cite: etcd v3.6.10 SortTarget.MOD
+        // cite: etcd SortTarget.MOD
         let _tenant_id = "grpc-005";
         let mut kvs = vec![
             make_kv("a", "1", 1, 1, 99),
@@ -360,7 +360,7 @@ mod tests {
 
     #[test]
     fn test_range_sorted_applies_sort() {
-        // cite: etcd v3.6.10 server/.../v3rpc/key.go Range with sort_order
+        // cite: etcd server/.../v3rpc/key.go Range with sort_order
         let tenant_id = "grpc-006";
         let store = KvStore::new();
         for k in ["c", "a", "b"] {
@@ -385,7 +385,7 @@ mod tests {
 
     #[test]
     fn test_txn_builder_builds_compare_when_value() {
-        // cite: etcd v3.6.10 api/etcdserverpb/rpc.proto Compare.Value
+        // cite: etcd api/etcdserverpb/rpc.proto Compare.Value
         let tenant_id = "grpc-007";
         let req = TxnBuilder::new()
             .when_value(&dt(tenant_id, "k"), CompareResult::Equal, "v")
@@ -399,7 +399,7 @@ mod tests {
 
     #[test]
     fn test_txn_builder_then_delete_else_delete() {
-        // cite: etcd v3.6.10 RequestOp.DeleteRange
+        // cite: etcd RequestOp.DeleteRange
         let tenant_id = "grpc-008";
         let req = TxnBuilder::new()
             .when_version(&dt(tenant_id, "k"), CompareResult::Greater, 0)
@@ -418,7 +418,7 @@ mod tests {
 
     #[test]
     fn test_txn_builder_compare_create_and_mod() {
-        // cite: etcd v3.6.10 CompareTarget.CREATE and CompareTarget.MOD
+        // cite: etcd CompareTarget.CREATE and CompareTarget.MOD
         let tenant_id = "grpc-009";
         let req = TxnBuilder::new()
             .when_create(&dt(tenant_id, "k"), CompareResult::Equal, 0)
@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn test_validate_txn_rejects_too_many_ops() {
-        // cite: etcd v3.6.10 etcdserver.maxTxnOps (default 128)
+        // cite: etcd etcdserver.maxTxnOps (default 128)
         let _tenant_id = "grpc-010";
         let mut req = TxnRequest {
             compare: vec![],
@@ -451,7 +451,7 @@ mod tests {
 
     #[test]
     fn test_validate_txn_rejects_duplicate_key_in_branch() {
-        // cite: etcd v3.6.10 ErrTxnDuplicateKey
+        // cite: etcd ErrTxnDuplicateKey
         let tenant_id = "grpc-011";
         let req = TxnBuilder::new()
             .then_put(&dt(tenant_id, "k"), "v1")
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn test_validate_txn_allows_distinct_keys_per_branch() {
-        // cite: etcd v3.6.10 (distinct keys are fine across branches)
+        // cite: etcd (distinct keys are fine across branches)
         let tenant_id = "grpc-012";
         let req = TxnBuilder::new()
             .then_put(&dt(tenant_id, "k1"), "v1")

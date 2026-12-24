@@ -11,6 +11,8 @@
 use serde_json::{Map, Value};
 
 const RECORDED: &str = include_str!("kubernetes/recorded.json");
+/// The same for the kinds of the controllers, by `record_controllers.py`.
+const CONTROLLERS: &str = include_str!("kubernetes/recorded_controllers.json");
 
 /// Kubernetes warns that this kind has a successor, which is missing here.
 const DEPRECATED: &str = "v1 Endpoints is deprecated";
@@ -68,9 +70,20 @@ fn steady_text(text: &str) -> String {
     out
 }
 
+/// Whether it is an age in days or years, as a table shows it: what is recorded
+/// gets older.
+fn is_long_age(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_digit())
+        && text.ends_with(['d', 'y'])
+        && text
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == 'y' || c == 'd')
+}
+
 /// `value` without what is different every time.
 fn steady(value: &Value) -> Value {
     match value {
+        Value::String(text) if is_long_age(text) => "<days>".into(),
         Value::String(text) => steady_text(text).into(),
         Value::Array(items) => items.iter().map(steady).collect(),
         Value::Object(fields) => {
@@ -135,6 +148,15 @@ fn differences(path: &str, theirs: &Value, ours: &Value, out: &mut Vec<String>) 
 
 #[tokio::test]
 async fn the_answers_are_the_ones_of_kubernetes() {
+    compare(RECORDED).await;
+}
+
+#[tokio::test]
+async fn the_answers_about_the_kinds_of_the_controllers_are_the_ones_of_kubernetes() {
+    compare(CONTROLLERS).await;
+}
+
+async fn compare(recorded: &str) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let app = cave_apiserver::router(cave_apiserver::new_state())
@@ -142,7 +164,7 @@ async fn the_answers_are_the_ones_of_kubernetes() {
     tokio::spawn(async move { axum::serve(listener, app).await });
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
-    let steps: Vec<Value> = serde_json::from_str(RECORDED).unwrap();
+    let steps: Vec<Value> = serde_json::from_str(recorded).unwrap();
     let mut wrong = Vec::new();
     for step in &steps {
         let text = |field: &str| step[field].as_str();

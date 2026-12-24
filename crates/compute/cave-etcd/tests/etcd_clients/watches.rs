@@ -154,6 +154,8 @@ async fn a_watch_of_what_is_compacted_ends_and_says_so() {
     let ended = stream.next().await;
     assert_eq!((ended.watch_id, ended.canceled), (created.watch_id, true));
     assert_eq!((ended.compact_revision, ended.events.len()), (4, 0));
+    // The end of such a watch names no revision (`syncWatchers`).
+    assert_eq!(revision(&ended.header), 0);
     // The revision of the compaction itself is still there.
     let created = stream.create(from(4)).await;
     assert_eq!(created.watch_id, 1);

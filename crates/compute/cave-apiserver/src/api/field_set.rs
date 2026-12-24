@@ -110,11 +110,21 @@ impl Set {
         out
     }
 
-    /// Without what is at or below this field of the object.
-    pub fn without(mut self, name: &str) -> Self {
+    /// Without what is at or below the field that this path leads to.
+    pub fn without(mut self, path: &[&str]) -> Self {
+        let [name, rest @ ..] = path else {
+            return Self::default();
+        };
         let element = field(name);
-        self.members.remove(&element);
-        self.children.remove(&element);
+        if rest.is_empty() {
+            self.members.remove(&element);
+        }
+        if let Some(below) = self.children.remove(&element) {
+            let below = below.without(rest);
+            if !below.is_empty() {
+                self.children.insert(element, below);
+            }
+        }
         self
     }
 

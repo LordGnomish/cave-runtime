@@ -17,7 +17,8 @@ use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::io::{ErrorKind, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant};
 use tempfile::{NamedTempFile, TempPath};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -43,6 +44,15 @@ struct ManifestIndex {
 
 /// The longest layer, in bytes: 10 GiB.
 pub const LARGEST_LAYER: u64 = 10 << 30;
+/// What one writer can have under way, in bytes: 50 GiB, five of the longest
+/// layers. `docker push` sends five at once.
+pub const LARGEST_UNDER_WAY: u64 = 5 * LARGEST_LAYER;
+/// How many uploads one writer can have under way.
+const MOST_UPLOADS: usize = 1000;
+/// How long the next piece of a body can take.
+const PATIENCE: Duration = Duration::from_secs(5 * 60);
+/// How long an upload waits for its next part before it ends.
+pub const LONGEST_IDLE: Duration = Duration::from_secs(60 * 60);
 
 /// The content of a blob: what the server has fetched or made itself is in
 /// memory, and what a client has pushed in a file.
@@ -72,6 +82,83 @@ struct Upload {
     /// Of what is in the file.
     hash: Sha256,
     length: u64,
+    /// The same length, as a part of what the writer has under way.
+    share: Share,
+    /// When the last part had come in.
+    touched: Instant,
+}
+
+/// What each writer has under way.
+#[derive(Default)]
+struct UnderWay {
+    uploads: usize,
+    bytes: u64,
+}
+
+type AllUnderWay = Arc<std::sync::Mutex<HashMap<String, UnderWay>>>;
+
+/// What one upload is of that. It goes with the upload, however that ends.
+struct Share {
+    all: AllUnderWay,
+    writer: String,
+    bytes: u64,
+}
+
+impl Share {
+    /// Of a new upload, if the writer can have one more.
+    fn new(all: &AllUnderWay, writer: &str, most: usize) -> Option<Self> {
+        let mut known = all.lock().unwrap_or_else(PoisonError::into_inner);
+        let of_writer = known.entry(writer.to_owned()).or_default();
+        if of_writer.uploads >= most {
+            return None;
+        }
+        of_writer.uploads += 1;
+        Some(Self {
+            all: all.clone(),
+            writer: writer.to_owned(),
+            bytes: 0,
+        })
+    }
+
+    /// Says whether the writer can have `more` bytes, and counts them if so.
+    fn grow(&mut self, more: u64, largest: u64) -> bool {
+        let mut known = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        let of_writer = known.entry(self.writer.clone()).or_default();
+        if of_writer.bytes + more > largest {
+            return false;
+        }
+        of_writer.bytes += more;
+        self.bytes += more;
+        true
+    }
+
+    fn shrink_to(&mut self, bytes: u64) {
+        let mut known = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(of_writer) = known.get_mut(&self.writer) {
+            of_writer.bytes -= self.bytes - bytes;
+        }
+        self.bytes = bytes;
+    }
+}
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        self.shrink_to(0);
+        let mut known = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(of_writer) = known.get_mut(&self.writer) {
+            of_writer.uploads -= 1;
+            if of_writer.uploads == 0 {
+                known.remove(&self.writer);
+            }
+        }
+    }
+}
+
+/// How much there can be.
+#[derive(Clone, Copy)]
+struct Limits {
+    layer: u64,
+    under_way: u64,
 }
 
 /// Why a part of a layer is not taken. The upload is as it was before it, and
@@ -82,6 +169,8 @@ pub enum UploadError {
     Unknown,
     #[error("the layer is longer than {0} bytes")]
     TooLong(u64),
+    #[error("the uploads that you have under way are {MOST_UPLOADS}, or have {0} bytes")]
+    TooMuch(u64),
     #[error("the body broke off")]
     BrokenOff,
     #[error("digest mismatch")]
@@ -96,14 +185,19 @@ impl Upload {
         &mut self,
         file: &mut File,
         mut body: impl Stream<Item = Result<Bytes, E>> + Unpin,
-        longest: u64,
+        limits: Limits,
     ) -> Result<(), UploadError> {
-        while let Some(piece) = body.next().await {
+        let mut next = async || tokio::time::timeout(PATIENCE, body.next()).await;
+        while let Some(piece) = next().await.map_err(|_| UploadError::BrokenOff)? {
             let piece = piece.map_err(|_| UploadError::BrokenOff)?;
-            self.length += piece.len() as u64;
-            if self.length > longest {
-                return Err(UploadError::TooLong(longest));
+            let more = piece.len() as u64;
+            if self.length + more > limits.layer {
+                return Err(UploadError::TooLong(limits.layer));
             }
+            if !self.share.grow(more, limits.under_way) {
+                return Err(UploadError::TooMuch(limits.under_way));
+            }
+            self.length += more;
             self.hash.update(&piece);
             file.write_all(&piece).await?;
         }
@@ -115,7 +209,7 @@ impl Upload {
         &mut self,
         body: impl Stream<Item = Result<Bytes, E>> + Unpin,
         folder: &Path,
-        longest: u64,
+        limits: Limits,
     ) -> Result<(), UploadError> {
         let (mut file, path) = match self.file.take() {
             Some(file) => file,
@@ -125,15 +219,17 @@ impl Upload {
             }
         };
         let (hash, length) = (self.hash.clone(), self.length);
-        let result = self.append(&mut file, body, longest).await;
+        let result = self.append(&mut file, body, limits).await;
         if result.is_err() {
             (self.hash, self.length) = (hash, length);
+            self.share.shrink_to(length);
             // What is still on its way to the file has to arrive first.
             let _ = file.flush().await;
             file.set_len(length).await?;
             file.seek(SeekFrom::Start(length)).await?;
         }
         self.file = Some((file, path));
+        self.touched = Instant::now();
         result
     }
 }
@@ -157,7 +253,8 @@ fn new_file(folder: &Path) -> std::io::Result<NamedTempFile> {
 pub struct RegistryStorage {
     /// For the files of the layers.
     folder: PathBuf,
-    longest: u64,
+    limits: Limits,
+    under_way: AllUnderWay,
     blobs: RwLock<HashMap<String, Blob>>,
     blob_refs: RwLock<HashMap<String, HashSet<String>>>,
     manifests: RwLock<ManifestIndex>,
@@ -179,13 +276,23 @@ impl RegistryStorage {
     pub fn new(folder: PathBuf, longest: u64) -> Self {
         Self {
             folder,
-            longest,
+            limits: Limits {
+                layer: longest,
+                under_way: LARGEST_UNDER_WAY,
+            },
+            under_way: AllUnderWay::default(),
             blobs: RwLock::new(HashMap::new()),
             blob_refs: RwLock::new(HashMap::new()),
             manifests: RwLock::new(ManifestIndex::default()),
             uploads: RwLock::new(HashMap::new()),
             aliases: RwLock::new(HashMap::new()),
         }
+    }
+
+    /// With another limit for what one writer has under way, in bytes.
+    pub fn with_under_way(mut self, largest: u64) -> Self {
+        self.limits.under_way = largest;
+        self
     }
 }
 
@@ -342,12 +449,42 @@ impl RegistryStorage {
 
     // ── Upload sessions ───────────────────────────────────────────────────────
 
+    /// Begins an upload of the server itself. For one of a client there is
+    /// [`Self::begin_upload`].
     pub async fn start_upload(&self, repo: &str) -> String {
+        let share = Share::new(&self.under_way, "", usize::MAX);
+        self.begin(repo, share.expect("there is no limit")).await
+    }
+
+    /// Begins an upload of `writer`, who has to have room for it.
+    pub async fn begin_upload(&self, repo: &str, writer: &str) -> Result<String, UploadError> {
+        let share = Share::new(&self.under_way, writer, MOST_UPLOADS);
+        let share = share.ok_or(UploadError::TooMuch(self.limits.under_way))?;
+        Ok(self.begin(repo, share).await)
+    }
+
+    /// Ends the uploads that have had no new part for `longest`, with their
+    /// files, and says how many. One whose part is coming in stays.
+    pub async fn end_idle_uploads(&self, longest: Duration) -> usize {
+        let mut uploads = self.uploads.write().await;
+        let before = uploads.len();
+        uploads.retain(|_, slot| match slot.try_lock() {
+            Ok(upload) => upload
+                .as_ref()
+                .is_some_and(|upload| upload.touched.elapsed() < longest),
+            Err(_) => true,
+        });
+        before - uploads.len()
+    }
+
+    async fn begin(&self, repo: &str, share: Share) -> String {
         let upload = Upload {
             repository: repo.to_string(),
             file: None,
             hash: Sha256::new(),
             length: 0,
+            share,
+            touched: Instant::now(),
         };
         let uuid = Uuid::new_v4().to_string();
         let upload = Arc::new(Mutex::new(Some(upload)));
@@ -372,7 +509,7 @@ impl RegistryStorage {
         // It is put back when the body has ended. A request that is given up
         // before leaves a file nobody knows the content of.
         let mut upload = slot.take().ok_or(UploadError::Unknown)?;
-        let result = upload.append_all(body, &self.folder, self.longest).await;
+        let result = upload.append_all(body, &self.folder, self.limits).await;
         let length = upload.length;
         if !matches!(result, Err(UploadError::Storage(_))) {
             *slot = Some(upload);

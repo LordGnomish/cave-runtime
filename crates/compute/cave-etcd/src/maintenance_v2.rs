@@ -3,7 +3,7 @@
 //! Maintenance API extensions — full `StatusResponse`, `AlarmList`, and
 //! revision-bounded `Hash`.
 //!
-//! Mirrors etcd v3.6.10
+//! Mirrors etcd
 //!   `api/etcdserverpb/rpc.proto` (StatusResponse — adds dbSizeInUse,
 //!     isLearner, raftAppliedIndex, errors[]),
 //!   `server/etcdserver/api/v3rpc/maintenance.go#Status`,
@@ -16,7 +16,7 @@ use crate::cluster_status::MemberStatus;
 
 // ── Full StatusResponse ──────────────────────────────────────────────────
 
-/// Full `StatusResponse` per etcd v3.6 rpc.proto.  Returned by
+/// Full `StatusResponse` per etcd rpc.proto.  Returned by
 /// `Maintenance.Status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FullStatus {
