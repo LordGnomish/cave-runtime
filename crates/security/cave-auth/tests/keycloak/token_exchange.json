@@ -597,6 +597,32 @@
         "bound": true,
         "act": false
       }
+    },
+    {
+      "name": "a token that is bound to nothing, with a proof",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "proof": true
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "DPoP",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": false,
+        "bound": true,
+        "act": false
+      }
     }
   ]
 }

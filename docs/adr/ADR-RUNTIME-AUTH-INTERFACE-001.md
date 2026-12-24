@@ -104,8 +104,9 @@ follow it.
   cave-dashboard with #83.
 - `signing_key`, `local_token`, `registry_token` and `webhook_signature`: for
   cave-runtime.
-- `okta::scim_router` with `tokens::TokenStore`, `auth_routes`, `admin_idp` and
-  `admin_flows`: routes that cave-runtime serves.
+- `auth_routes`, `admin_idp` and `admin_flows`: routes that cave-runtime serves.
+  Until #83 `okta::scim_router` with `tokens::TokenStore` was one of them; it is
+  one again when SCIM changes the list of the people (point 7).
 - `auth_middleware::AuthContext`, `rbac::BindingScope` and `rbac::RoleBinding`:
   for cave-artifacts.
 - `passwords`: for cave-vault with #96.
@@ -115,9 +116,9 @@ follow it.
 
 New names in the first four are `access::is_tenant` and
 `registry_token::subject` (#96), and `okta::ScimEmail::kind`, which is `type` in
-SCIM (#99). #83 changes what `jwt_middleware::token_of` and `auth_routes` do,
-and its changelog says how. `private_file` is a module of cave-core that
-cave-auth passes on.
+SCIM (#99). #83 changes what `jwt_middleware::token_of`, `auth_routes` and
+`registry_token` do, and its changelog says how. `private_file` is a module of
+cave-core that cave-auth passes on.
 
 ## Alternatives considered
 

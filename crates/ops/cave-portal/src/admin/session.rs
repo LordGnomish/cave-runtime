@@ -83,6 +83,21 @@ fn context(claims: &JwtClaims, asked: Option<&str>) -> Result<RequestCtx, Respon
     })
 }
 
+/// The context for a page about whoever is signed in, with any role or none.
+/// Nothing is granted with it.
+pub fn of_whoever_is_signed_in(claims: &JwtClaims) -> RequestCtx {
+    let own = claims.tenant_id.as_deref().map(TenantId::new);
+    let tenant = own.and_then(Result::ok).unwrap_or_else(TenantId::system);
+    RequestCtx {
+        principal: claims.sub.clone(),
+        tenant_grants: [tenant.as_str().to_owned()].into(),
+        tenant,
+        has_webauthn: false,
+        permissions: Default::default(),
+        persona: Persona::from_roles(&claims.roles),
+    }
+}
+
 /// What is about the platform as a whole, and not about one tenant.
 fn is_for_the_platform(permission: Permission) -> bool {
     matches!(

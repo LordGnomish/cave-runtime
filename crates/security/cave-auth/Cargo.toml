@@ -96,7 +96,7 @@ dashmap   = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 # The lock on a file that two servers can change (src/kept_file.rs).
-nix = { version = "0.29", features = ["fs"] }
+nix = { version = "0.29", features = ["fs", "user"] }
 
 [features]
 # `kerberos-gssapi` is opt-in (not default). Even on Linux it requires the system
@@ -111,6 +111,9 @@ kerberos-integration-tests = ["kerberos-gssapi"]
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"
+futures = { workspace = true }
+# A clock that a test can stop.
+tokio = { workspace = true, features = ["test-util"] }
 urlencoding = "2"
 # Operating system RNG of the `rand_core` 0.10 generation: RSA key generation
 # in tests (`rsa` 0.10). Already in the lock file through `rsa`.

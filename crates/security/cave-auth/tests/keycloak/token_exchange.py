@@ -85,6 +85,7 @@ CASES = [
     ("a bound token of another client with a proof", "bound", "req", {"proof": True}),
     ("a bound token without a proof", "bound", "bound", {}),
     ("a bound token with a proof", "bound", "bound", {"proof": True}),
+    ("a token that is bound to nothing, with a proof", "front", "req", {"proof": True}),
 ]
 
 

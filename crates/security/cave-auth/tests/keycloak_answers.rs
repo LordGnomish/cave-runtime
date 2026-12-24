@@ -263,7 +263,7 @@ fn token_exchange_with_keys_and_assertions() {
     let answer = of(exchange(&token, AccessToken, None, None, Some(Jwt)));
     assert_eq!(answer, refused);
     let answer = of(exchange(&token, AccessToken, Some(key()), None, Some(Jwt)));
-    assert_eq!(answer, Ok(("Bearer".into(), 60, None)));
+    assert_eq!(answer, Ok(("DPoP".into(), 60, Some(key()))));
 }
 
 /// Each reason is about a case that there is.

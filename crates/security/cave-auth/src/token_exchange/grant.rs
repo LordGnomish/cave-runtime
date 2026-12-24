@@ -88,7 +88,8 @@ pub struct ExchangedClaims {
     pub exp: i64,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act: Option<ActorClaim>,
-    /// The key of the subject token, which this one is bound to as well
+    /// The key of the subject token, which this one is bound to as well, or the
+    /// one of the proof of DPoP that came with the request
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub cnf: Option<KeyBinding>,
 }
@@ -328,7 +329,11 @@ impl TokenExchanger {
         let exp = (now + Duration::seconds(self.default_lifespan_seconds)).min(subject.expires_at);
         let exp = exp.timestamp();
         let is_id_token = requested_type == SubjectTokenType::IdToken;
-        let token_type = match &subject.bound_to {
+        // Whoever sends a proof of DPoP gets a token for that key. With a
+        // certificate it is up to the client, and nobody has asked for it here.
+        let is_of_dpop = |key: &KeyBinding| matches!(key, KeyBinding::Jkt(_));
+        let bound_to = (subject.bound_to).or(req.proven_key.filter(is_of_dpop));
+        let token_type = match &bound_to {
             // It is no token for a request (section 2.2.1).
             _ if is_id_token => "N_A",
             Some(KeyBinding::Jkt(_)) => "DPoP",
@@ -351,7 +356,7 @@ impl TokenExchanger {
             iat,
             exp,
             act,
-            cnf: subject.bound_to.filter(|_| !is_id_token),
+            cnf: bound_to.filter(|_| !is_id_token),
         };
 
         let access_token = serialise_for_response(&claims);
