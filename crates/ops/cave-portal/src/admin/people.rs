@@ -165,6 +165,7 @@ mod tests {
             roles: vec!["tenant-admin".into()],
             tenant: Some("acme".into()),
             disabled: true,
+            account: None,
             added: 0,
             sessions: 2,
         }

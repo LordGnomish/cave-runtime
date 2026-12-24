@@ -49,10 +49,22 @@ pub struct Person {
     /// [`FIRST_SIGN_IN`].
     #[serde(default)]
     pub has_first_password: bool,
+    /// Whoever signs in with this account is the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<Account>,
     /// In seconds since 1970, like the times below.
     pub added: i64,
     /// Goes up with every change that ends the sessions.
     pub changes: u64,
+}
+
+/// An account at a provider elsewhere: only both together name somebody
+/// (OpenID Connect Core 1.0, section 5.7). A mail address or a name does not,
+/// it can become somebody else's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub issuer: String,
+    pub subject: String,
 }
 
 /// What a session is for.
@@ -89,6 +101,11 @@ impl Kept {
 
     pub fn with_id(&self, id: Uuid) -> Option<&Person> {
         self.people.iter().find(|person| person.id == id)
+    }
+
+    pub fn with_account(&self, account: &Account) -> Option<&Person> {
+        let is = |person: &&Person| person.account.as_ref() == Some(account);
+        self.people.iter().find(is)
     }
 
     /// The session, if its time is not over.

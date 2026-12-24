@@ -310,7 +310,9 @@ impl From<PeopleError> for Problem {
     fn from(error: PeopleError) -> Self {
         let status = match &error {
             PeopleError::NoSuchPerson => StatusCode::NOT_FOUND,
-            PeopleError::NameTaken | PeopleError::LastAdministrator => StatusCode::CONFLICT,
+            PeopleError::NameTaken | PeopleError::AccountTaken | PeopleError::LastAdministrator => {
+                StatusCode::CONFLICT
+            }
             PeopleError::Invalid(_) => StatusCode::BAD_REQUEST,
             // Not 401: whoever asks can have a good session.
             PeopleError::Wrong => StatusCode::UNPROCESSABLE_ENTITY,
