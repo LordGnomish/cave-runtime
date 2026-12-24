@@ -116,6 +116,48 @@ fn a_code_is_for_the_browser_that_has_begun() {
     assert!(!again.cookies.contains_key("cave_session"));
 }
 
+/// The realm leads back to the address where the browser is.
+#[test]
+fn the_way_back_is_to_the_same_address() {
+    let (_home, server, password) = first_start();
+    let form = Browser::new(&server).sign_in_form("/");
+    let port = server.address.port();
+    let address = form.address.replace(&format!("%3A{port}%2F"), "%3A1%2F");
+    assert_ne!(address, form.address);
+    let (status, answer) = SignInForm { address, ..form }.send(&server, "admin", &password, None);
+    assert_eq!(status, 400, "{answer}");
+    assert!(!answer.contains("code="), "{answer}");
+}
+
+/// Several tabs wait for a sign-in, after a night for example, and somebody
+/// fills in any of them.
+#[test]
+fn a_sign_in_in_one_tab_leaves_the_others_alone() {
+    let (_home, server, password) = first_start();
+    let mut browser = Browser::new(&server);
+    let pages = ["/admin/vault", "/admin/people", "/admin/etcd"];
+    let forms = pages.map(|page| browser.sign_in_form(page));
+    for (page, form) in pages.into_iter().zip(forms) {
+        let (_, answer) = form.send(&server, "admin", &password, None);
+        let (status, answer) = browser.get(location(&answer));
+        assert_eq!((status, location(&answer)), (302, page), "{answer}");
+    }
+    let begun = |browser: &Browser| {
+        let all = browser.cookies.iter();
+        let all = all.filter(|(name, _)| name.starts_with("cave_sign_in_"));
+        all.map(|(name, value)| name.len() + value.len()).sum()
+    };
+    assert_eq!(begun(&browser), 0);
+    // What a browser keeps of those that nobody ends has an end, and the newest
+    // one is good.
+    let mut other = Browser::new(&server);
+    let forms: Vec<_> = (0..20).map(|_| other.sign_in_form("/")).collect();
+    let size: usize = begun(&other);
+    assert!((1024..=4096).contains(&size), "{size}");
+    let (_, answer) = forms[19].send(&server, "admin", &password, None);
+    assert_eq!(other.get(location(&answer)).0, 302);
+}
+
 #[test]
 fn the_cookie_is_encrypted_and_for_this_site_only() {
     let (_home, server, password) = first_start();
@@ -291,9 +333,10 @@ fn where_a_browser_keeps_no_cookie_the_page_says_so() {
     ] {
         let (status, answer) = begin(&host);
         assert_eq!(status, 302, "{host}: {answer}");
-        let line = cookie_line(&answer, "cave_sign_in");
-        assert!(line.contains("; Secure"), "{line}");
         let to = header(&answer, "location").unwrap();
+        let name = format!("cave_sign_in_{}", parameter(to, "state"));
+        let line = cookie_line(&answer, &name);
+        assert!(line.contains("; Secure"), "{line}");
         let scheme = if host.starts_with("portal") {
             "https"
         } else {

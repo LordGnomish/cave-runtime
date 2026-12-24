@@ -18,9 +18,10 @@
 use super::session::{self, cookie};
 use super::{Address, Refused, SignIn};
 use crate::front_door::host;
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::{Form, Path, Query, Request, State};
 use axum::http::uri::Uri;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
@@ -38,7 +39,9 @@ use chrono::Utc;
 use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::fmt::Display;
 use std::sync::Arc;
+use uuid::Uuid;
 
 const REALM: &str = "cave-runtime";
 /// The portal, as a client of the realm. It has no secret: everything it has is
@@ -49,8 +52,15 @@ pub const LOGIN: &str = "/auth/login";
 pub const CALLBACK: &str = "/auth/callback";
 pub const LOGOUT: &str = "/auth/logout";
 
-/// What the browser keeps between the steps 1 and 3.
-const BEGUN: &str = "cave_sign_in";
+/// What the browser keeps between the steps 1 and 3. The name ends with `state`:
+/// each tab can begin a sign-in, and one does not take the place of another.
+const BEGUN: &str = "cave_sign_in_";
+/// How much of that it keeps, in bytes. The oldest goes for a new one: a proxy
+/// takes no more than some thousand in a line.
+const ROOM: usize = 4 * 1024;
+/// The longest address of a page that somebody comes back to. A browser takes no
+/// cookie with more than 4096 bytes.
+const LONGEST_PAGE: usize = 2 * 1024;
 /// How long somebody can take to sign in.
 const TIME_TO_SIGN_IN: i64 = 60 * 60;
 
@@ -109,6 +119,7 @@ fn realm(server: &Arc<SignIn>) -> anyhow::Result<OAuthEndpointsState> {
 
 pub fn router(server: Arc<SignIn>) -> anyhow::Result<Router> {
     let endpoints = realm(&server)?;
+    let back = middleware::from_fn_with_state(server.clone(), back_to_here);
     let realm = Realm {
         id_tokens: Arc::new(IdTokens::new(server.gate.key())),
         endpoints: endpoints.clone(),
@@ -122,7 +133,21 @@ pub fn router(server: Arc<SignIn>) -> anyhow::Result<Router> {
         .route("/realms/{realm}/protocol/openid-connect/certs", get(certs))
         .route("/realms/{realm}/protocol/openid-connect/token", post(token))
         .with_state(realm);
-    Ok(own.merge(authorize::router(endpoints)))
+    Ok(own.merge(authorize::router(endpoints).layer(back)))
+}
+
+/// The realm leads a browser back to the address where it is: the portal is at
+/// no other one.
+async fn back_to_here(State(server): State<Arc<SignIn>>, request: Request, next: Next) -> Response {
+    let here = origin(&server, request.uri(), request.headers());
+    let here = here.map(|here| format!("{here}{CALLBACK}?"));
+    let answer = next.run(request).await;
+    let to = answer.headers().get(header::LOCATION);
+    let to = to.map(|to| to.to_str().unwrap_or_default());
+    match to.is_none_or(|to| here.is_some_and(|here| to.starts_with(&here))) {
+        true => answer,
+        false => (StatusCode::BAD_REQUEST, "redirect_uri not allowed").into_response(),
+    }
 }
 
 /// The scheme, the host and the port the browser has for this server, if it
@@ -169,6 +194,7 @@ fn is_a_page_here(page: &str) -> bool {
     let is_part_of = |path: &str| page.starts_with(path);
     page.starts_with('/')
         && !page.starts_with("//")
+        && page.len() <= LONGEST_PAGE
         && page.bytes().all(is_plain)
         && !is_part_of("/auth/")
         && !is_part_of("/realms/")
@@ -212,6 +238,12 @@ struct Asked {
     page: Option<String>,
 }
 
+/// Takes out of the browser what it keeps for the sign-in with `state`.
+fn forget(state: impl Display, answer: &mut Response) {
+    let over = format!("{BEGUN}{state}=; Path=/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
+    session::add_cookie(answer, &over);
+}
+
 async fn login(
     State(realm): State<Realm>,
     claims: Option<Extension<JwtClaims>>,
@@ -240,16 +272,28 @@ async fn login(
         page,
         until: now + TIME_TO_SIGN_IN,
     };
-    let begun = json!(begun).to_string();
-    let value = realm.server.cookies.seal(BEGUN, &begun, now);
+    let name = format!("{BEGUN}{}", begun.state);
+    let value = json!(begun).to_string();
+    let value = realm.server.cookies.seal(&name, &value, now);
     let mut answer = found(&format!(
         "{origin}/realms/{REALM}/protocol/openid-connect/auth?{query}"
     ));
     // `Lax`: a realm elsewhere leads back to the callback from its own site.
     let begun = format!(
-        "{BEGUN}={value}; Path=/auth; HttpOnly; Secure; SameSite=Lax; Max-Age={TIME_TO_SIGN_IN}"
+        "{name}={value}; Path=/auth; HttpOnly; Secure; SameSite=Lax; Max-Age={TIME_TO_SIGN_IN}"
     );
     session::add_cookie(&mut answer, &begun);
+    let mut kept = begun.len();
+    // A browser sends the oldest first (RFC 6265, section 5.4).
+    for (name, value) in session::cookies_in(&headers).into_iter().rev() {
+        let state = name.strip_prefix(BEGUN).map(Uuid::parse_str);
+        if let Some(Ok(state)) = state {
+            kept += name.len() + value.len();
+            if kept > ROOM {
+                forget(state, &mut answer);
+            }
+        }
+    }
     answer
 }
 
@@ -268,8 +312,9 @@ async fn callback(
     Query(answered): Query<Answered>,
 ) -> Response {
     let now = Utc::now().timestamp();
-    let begun = cookie(&headers, BEGUN)
-        .and_then(|value| realm.server.cookies.open(BEGUN, value, now))
+    let name = format!("{BEGUN}{}", answered.state);
+    let begun = cookie(&headers, &name)
+        .and_then(|value| realm.server.cookies.open(&name, value, now))
         .and_then(|text| serde_json::from_str::<Begun>(&text).ok())
         .filter(|begun| begun.until > now && begun.state == answered.state);
     let again = |status| {
@@ -306,8 +351,7 @@ async fn callback(
     let page = begun.page.unwrap_or_else(|| own_page(&session.claims));
     let mut answer = found(&page);
     session::put(&realm.server.cookies, &session, &mut answer);
-    let over = format!("{BEGUN}=; Path=/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
-    session::add_cookie(&mut answer, &over);
+    forget(&begun.state, &mut answer);
     answer
 }
 
@@ -481,6 +525,7 @@ mod tests {
             "/auth/login",
             "/auth/callback?code=1",
             "/realms/x",
+            &format!("/{}", "x".repeat(LONGEST_PAGE)),
         ] {
             assert!(!is_a_page_here(page), "{page}");
         }

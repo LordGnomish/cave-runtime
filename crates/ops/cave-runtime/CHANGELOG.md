@@ -36,8 +36,9 @@ the runtime hits `v1.0`.
     `/healthz`.
   - **Developer mode is a cargo feature**, `developer-mode`, that no release is
     built with. A program without it does not start with `CAVE_DEV_MODE=true`.
-  - The log has a line `cave_runtime::audit` for everything that somebody changes,
-    and for what they may not do.
+  - The log has a line `cave_runtime::audit` for what somebody with a session or a
+    token changes, and for what their roles do not allow. The image registry,
+    requests that are signed for the store, and webhooks are not in it yet.
   - `/admin/people` in the portal and `cavectl user` add and remove people, set
     their roles, tenant and password, and disable them. They are in
     `people.json` in the data folder, passwords as Argon2id. A password has 15
@@ -84,6 +85,9 @@ the runtime hits `v1.0`.
   reserved, and not that the role is not enough.
 - The registry hears who writes, for its limits, and ends uploads that nobody
   goes on with.
+- On the ports of a cluster an update or an apply that makes an object takes the
+  right to create it, and roles and bindings can be written in YAML and
+  protobuf.
 - The ports of a cluster have the kinds that the controllers, the scheduler and
   a kubelet ask for. What a node writes to its own object and to the status of
   its pods has the limits of `NodeRestriction`.

@@ -132,16 +132,22 @@ pub async fn go_on(server: &SignIn, holder: &Holder, answer: &mut Response) {
     }
 }
 
-/// The value of a cookie. With two of a name there is none: a browser sends
-/// the cookie of another host of the same site as well.
-pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+/// The names and the values of all cookies, as the browser sends them.
+pub fn cookies_in(headers: &HeaderMap) -> Vec<(&str, &str)> {
     let all = headers.get_all(header::COOKIE).iter();
     let pairs = all
         .filter_map(|line| line.to_str().ok())
         .flat_map(|line| line.split(';'));
-    let mut found = pairs
+    pairs
         .filter_map(|pair| pair.trim().split_once('='))
-        .filter(|(of, _)| *of == name);
+        .collect()
+}
+
+/// The value of a cookie. With two of a name there is none: a browser sends
+/// the cookie of another host of the same site as well.
+pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let all = cookies_in(headers).into_iter();
+    let mut found = all.filter(|(of, _)| *of == name);
     let (_, value) = found.next()?;
     found.next().is_none().then_some(value)
 }

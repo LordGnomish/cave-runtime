@@ -26,7 +26,7 @@
 //! Authorization" and "Authenticating" in its documentation, and
 //! kubernetes/kubernetes v1.36.0 (Apache-2.0), where the comments name a file.
 
-use crate::api::kinds;
+use crate::api::{body, json, kinds};
 pub use crate::node_access::NodeWriter;
 use crate::node_access::{self, not_its_own_labels, May};
 use crate::rbac::{
@@ -347,7 +347,12 @@ fn verb(method: &Method, uri: &Uri, one_object: bool) -> Option<&'static str> {
 fn watches(uri: &Uri) -> Option<bool> {
     let Query(parameters) = Query::<Vec<(String, String)>>::try_from_uri(uri).ok()?;
     let watch = parameters.iter().find(|(name, _)| name == "watch");
-    Some(watch.is_some_and(|(_, value)| value != "0" && !value.eq_ignore_ascii_case("false")))
+    Some(is_on(watch.map(|(_, value)| value.as_str())))
+}
+
+/// Whether a parameter that is yes or no is on.
+pub(crate) fn is_on(value: Option<&str>) -> bool {
+    value.is_some_and(|value| value != "0" && !value.eq_ignore_ascii_case("false"))
 }
 
 /// Whether `list` has this request. HEAD is the route for GET, without the
@@ -382,6 +387,17 @@ pub enum Decision {
     AllowedTo(NodeWriter),
     /// It ends here, with this answer.
     Refused(Refusal),
+}
+
+/// The answer to a request that would make an object, see
+/// [`Access::no_create`].
+#[derive(Clone, Debug)]
+pub struct NoCreate(Refusal);
+
+impl IntoResponse for NoCreate {
+    fn into_response(self) -> Response {
+        self.0.into_response()
+    }
 }
 
 impl Access {
@@ -451,6 +467,34 @@ impl Access {
             what,
             check,
         })
+    }
+
+    /// Whether `who` may also make the object that an update or an apply is
+    /// about, in case that it is not there. The route gets the answer as an
+    /// extension of the request, because only it knows that. `None` if they may,
+    /// or if the request makes no object.
+    pub fn no_create(&self, who: &Identity, method: &Method, uri: &Uri) -> Option<NoCreate> {
+        if !matches!(*method, Method::PUT | Method::PATCH) || who.is_in(MASTERS) {
+            return None;
+        }
+        let Some(Asked::Resource(what)) = asked(method, uri) else {
+            return None;
+        };
+        let what = ResourceAttributes {
+            verb: "create".into(),
+            ..what
+        };
+        // The object that is made has the name in the address.
+        let its_own = who.node_name().is_some_and(|node| {
+            match node_access::decide(&self.store, node, &what, uri) {
+                May::Yes => true,
+                May::Named(_) => node == what.name && what.subresource.is_empty(),
+                May::No => false,
+            }
+        });
+        let what = Asked::Resource(what);
+        let may = its_own || self.rules_give(who, &what);
+        (!may).then(|| NoCreate(Refusal::to(who, &what)))
     }
 
     /// Whether one of the rules that `who` has at this moment gives it.
@@ -544,12 +588,12 @@ enum Check {
 }
 
 impl ObjectCheck {
-    /// Looks at the body of the request. It is read like the route reads it,
-    /// so what is looked at here is what is stored.
-    pub fn examine(&self, body: &[u8]) -> Result<(), Refusal> {
+    /// Looks at the body of the request, which has the type `form`. It is read
+    /// like the route reads it, so what is looked at here is what is stored.
+    pub fn examine(&self, form: &str, body: &[u8]) -> Result<(), Refusal> {
         match (&self.check, self.what.resource.as_str()) {
             (Check::Named(kind, node), _) => {
-                let object = read(body, kind)?;
+                let object = read(form, body, kind)?;
                 let sent = object.metadata();
                 let here = [&self.what.namespace, ""].contains(&&*sent.namespace);
                 if sent.name != *node || !here {
@@ -575,7 +619,7 @@ impl ObjectCheck {
                 let Some(kind) = kinds::by_plural(RBAC, resource) else {
                     return Err(self.refused_for(&self.what.name, ""));
                 };
-                let mut object = read(body, kind.kind)?;
+                let mut object = read(form, body, kind.kind)?;
                 if !kind.namespaced {
                     in_no_namespace(object.namespace(), kind.kind)?;
                 }
@@ -687,11 +731,16 @@ impl ObjectCheck {
 }
 
 /// Reads an object of the kind `kind` like the routes do it.
-fn read(body: &[u8], kind: &str) -> Result<Resource, Refusal> {
-    kinds::by_kind(kind)
-        .ok_or_else(|| format!("there is no kind {kind:?}"))
-        .and_then(|kind| Resource::from_body(body, kind))
-        .map_err(|e| Refusal::invalid(format!("the body: {e}")))
+fn read(form: &str, body: &[u8], kind: &str) -> Result<Resource, Refusal> {
+    let kind = kinds::by_kind(kind).ok_or_else(|| format!("there is no kind {kind:?}"));
+    let object = kind.and_then(|kind| {
+        let object = body::object(form, body, kind).map_err(|refusal| {
+            let status = refusal.status();
+            json::text(&status, &["message"]).to_string()
+        })?;
+        Resource::from_object(Arc::new(object))
+    });
+    object.map_err(|e| Refusal::invalid(format!("the body: {e}")))
 }
 
 /// The routes store it as it comes, and find it in no namespace only.
@@ -726,7 +775,7 @@ fn in_words(rules: &[PolicyRule]) -> String {
     };
     let mut words: Vec<String> = rules.iter().take(SHOWN).map(one).collect();
     if rules.len() > SHOWN {
-        words.push(format!("and {} more", rules.len() - SHOWN));
+        words.push("and more".into());
     }
     words.join(", ")
 }

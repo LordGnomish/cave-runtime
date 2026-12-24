@@ -2,7 +2,8 @@
 
 **Status:** Accepted
 **Note of 2026-12-24, about what is built:** the portal signs in as section 2
-says. These parts are not there yet, and the rules below stand as they are:
+says. These parts are not there or not so yet, and the rules below stand as they
+are:
 
 - Section 3, hybrid signatures: ID tokens are signed with Ed25519, and the token
   of a session with HS256. A browser never sees either: the portal redeems the
@@ -10,16 +11,29 @@ says. These parts are not there yet, and the rules below stand as they are:
   that read it.
 - Section 3, weekly cookie keys: the key is another one every week, and is made
   from the signing key of the server, which does not change by itself.
+- Section 3, TLS: the port of the portal has none of its own. A proxy in front of
+  it has the certificate, see `docs/quickstart.md`.
 - Section 2, refresh: there is no refresh token. The session slides while it is
   used, for eight hours each time and for 24 hours at most.
 - Section 1, external identity provider: the realm of the server is the only one.
+- Section 1, API keys and HTTP basic: a program gets the pages of the portal with
+  a token of the server in `Authorization`, also as the password of `Basic`.
 - Section 2, `/admin/parity`: there is no such page. The administrator lands on
-  `/`.
-- Section 4: the log has every change and every refusal; what only reads is not
-  in it.
+  `/`, the one of a tenant on `/t/{tenant}/dashboard`, and everybody else in a
+  tenant on `/`.
+- Section 4, policies: who may use which route is a table in the program
+  (`crates/ops/cave-runtime/src/front_door/table.rs`). It changes with a new
+  version, and not while the server runs. The roles are those of
+  `cave_auth::access`, `platform_admin` for example, and not `system:*`.
+- Section 4, audit: the log of the program has what somebody with a session or a
+  token changes, what their roles do not allow, and wrong tries to sign in. It has
+  no line for a sign-in that was right, for the image registry, for a request that
+  is signed for the store, for a webhook, for one without a session, or for what
+  only reads. The lines do not go to cave-metrics or cave-trace.
 - Section 5: the endpoints of the realm that the discovery document names, and
   `/service/token` of the image registry, answer without a session as well. They
-  look themselves at who asks. `/static/*` has no files yet.
+  look themselves at who asks, and so do a webhook with a signature and a request
+  that is signed for the store. `/static/*` has no files yet.
 - Section 6, SPIFFE between the parts of the platform: not there.
 
 **Date:** 2026-04-23

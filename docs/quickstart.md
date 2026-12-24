@@ -124,7 +124,9 @@ a proxy with a certificate in front, see `CAVE_ALLOWED_ORIGINS` below. Safari
 keeps it for `https` only.
 
 A change of the password or of the roles signs a person out everywhere, and so
-does `cavectl user sign-out`.
+does `cavectl user sign-out`. Whoever has forgotten theirs gets another one from
+the administrator. On the computer of the server that works for the
+administrator as well: `cavectl user passwd admin`.
 
 People and sessions belong to one data folder. Each server of a cluster has its
 own.
@@ -230,7 +232,9 @@ names that in `CAVE_ALLOWED_ORIGINS`; without it the browser cannot sign in.
 With a proxy in front of the server, `CAVE_TRUSTED_PROXIES` has its address,
 `192.0.2.1` or `192.0.2.0/24`. Then the server reads from `X-Forwarded-For` who
 asks. Without that everybody is at the address of the proxy, and waits when one
-of them has typed wrong passwords.
+of them has typed wrong passwords. The proxy passes `Host` on as the browser has
+sent it, because the sign-in leads back to that address. Some do that only when
+they are told, nginx with `proxy_set_header Host $http_host;`.
 
 The server is a registry for images too. Sign in with the name and the password
 of a person: with the role `developer` to push, with `viewer` to pull. It lasts
