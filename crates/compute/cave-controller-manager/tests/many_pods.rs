@@ -184,7 +184,7 @@ async fn a_thousand_pods_on_the_apiserver_of_kubernetes() {
         .await;
     }
     measure(
-        "kube-apiserver 1.36",
+        "kube-apiserver 1.38",
         s.client(),
         s.client_of("kcm"),
         s.client_of("sched"),

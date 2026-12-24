@@ -151,7 +151,7 @@ pub struct GithubFetcher {
 impl GithubFetcher {
     pub fn new(api_base: impl Into<String>, timeout_secs: u64, token: Option<String>) -> Self {
         let client = reqwest::Client::builder()
-            .user_agent("cave-runtime-tracker/0.1 (+https://github.com/cave-runtime)")
+            .user_agent("cave-runtime-tracker/0.1 (+https://github.com/LordGnomish/cave-runtime)")
             .timeout(std::time::Duration::from_secs(timeout_secs.max(1)))
             .build()
             .expect("reqwest client builds with static config");

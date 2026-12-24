@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- What a pod without a node is told are the words of kube-scheduler 1.38: no
+  more of claims, and which node others are asked to leave.
 - The scheduler runs: `run::run(client, config, stop)` watches pods and nodes
   of an apiserver, decides as the default profile of kube-scheduler 1.36 does,
   binds, writes the condition and the event with the counted reasons, and

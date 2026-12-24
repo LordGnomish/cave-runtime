@@ -376,6 +376,12 @@ impl RaftNode {
             return;
         }
         self.role = Role::PreCandidate;
+        // Who waits as long as this one asks at the same moment, and then both
+        // refuse each other. So the next try comes after another time.
+        self.election_timeout = randomized_timeout(
+            self.config.election_timeout_min,
+            self.config.election_timeout_max,
+        );
         self.pre_votes_received.clear();
         self.pre_votes_received.insert(self.id);
         self.metrics.elections_started.inc();
@@ -784,9 +790,21 @@ impl RaftNode {
             let _ = read.resp.send(Ok(read.index));
         }
         if success {
+            let committed = self.commit_index;
             self.maybe_advance_commit().await;
+            if self.commit_index > committed {
+                // The others learn at once what is committed.
+                self.broadcast_append_entries().await;
+            } else if self
+                .peers
+                .get(&from)
+                .is_some_and(|peer| peer.next_index <= self.log.last_index())
+            {
+                self.replicate_to(from).await;
+            }
+        } else {
+            self.replicate_to(from).await;
         }
-        self.replicate_to(from).await;
     }
 
     // ── Replication helpers ───────────────────────────────────────────────

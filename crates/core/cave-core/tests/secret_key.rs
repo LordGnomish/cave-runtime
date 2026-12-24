@@ -213,15 +213,23 @@ fn a_key_that_others_can_get_at_is_refused() {
     assert!(secret_key::in_file(&file).is_ok());
 }
 
+/// Says that a test is left out here. To standard error itself: the harness
+/// keeps to itself what a test that passes prints.
+fn left_out(test: &str, why: &str) {
+    let line = format!("LEFT OUT {test}: {why}\n");
+    std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
+}
+
 /// Only root can give a file away, and only root can then read it: for
 /// everybody else the permissions of the file already say no.
 #[test]
 fn a_key_of_another_user_is_refused() {
     let (_folder, file, _) = with_key();
-    if chown(&file, Some(12345), None).is_ok() {
-        let reason = refusal(&file);
-        assert!(reason.contains("12345"), "{reason}");
+    if chown(&file, Some(12345), None).is_err() {
+        return left_out("a_key_of_another_user_is_refused", "it needs root");
     }
+    let reason = refusal(&file);
+    assert!(reason.contains("12345"), "{reason}");
 }
 
 /// Whoever has the folder decides what is in it, whatever the permissions of a
@@ -232,7 +240,8 @@ fn a_key_in_a_folder_of_another_user_is_refused() {
     let empty = TempDir::new().unwrap();
     for folder in [with_key.path(), empty.path()] {
         if chown(folder, Some(12345), None).is_err() {
-            return;
+            let test = "a_key_in_a_folder_of_another_user_is_refused";
+            return left_out(test, "it needs root");
         }
         let before = names(folder);
         let reason = secret_key::in_file(&folder.join(NAME))
