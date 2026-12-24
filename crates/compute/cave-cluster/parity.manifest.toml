@@ -20,13 +20,9 @@ url     = "https://github.com/kubernetes-sigs/cluster-api"
 # Reclassified out-of-scope upstream Cluster API v1.6.0 surface to [[skipped]]
 # per ADR-RUNTIME-PARITY-100-PCT-001 §5.
 #
-# Mapped: 76 items (83 until 2026-12-24; seven are unmapped now, each with its reason)
-#   18 [[files]]     — all local src/*.rs files confirmed present and non-stub
-#   18 [[functions]] — key controller / utility fns confirmed in src/provisioner.rs,
-#                      src/rbac.rs, src/kubeconfig.rs, src/addons.rs,
-#                      src/version.rs
-#   32 [[tests]]     — test functions confirmed across src/*.rs modules
-#    8 [[surfaces]]  — HTTP routes confirmed in src/routes.rs
+# Mapped: 31 items (83 until 2026-12-24; 52 are unmapped now, each with its reason)
+#   11 [[files]], 12 [[functions]], 8 [[surfaces]]
+#   The 32 [[tests]] were in files that nobody compiled.
 #
 # Partial (1): portal_ui scaffold (status="scaffold", 75 LOC rendered pages)
 #
@@ -47,16 +43,16 @@ url     = "https://github.com/kubernetes-sigs/cluster-api"
 #                                    cave-runtime responsibility, not per-crate)
 #   8. IPAM provider interface     → sub-component (delegated to cave-net IPAM module)
 #
-# fill_ratio = (76 + 1 + 8) / 92 = 0.9239
-# honest_ratio = 76 / 92 = 0.8261 (real port baseline, not inflated)
-mapped_count   = 76
+# fill_ratio = (31 + 1 + 8) / 92 = 0.4348
+# honest_ratio = 31 / 92 = 0.3370 (real port baseline, not inflated)
+mapped_count   = 31
 partial_count  = 1
 skipped_count  = 8
-unmapped_count = 7
+unmapped_count = 52
 total          = 92
-fill_ratio     = 0.9239 # (mapped + partial + skipped) / total = 85/92 — 8 upstream surface areas scope-cut per ADR-RUNTIME-PARITY-100-PCT-001 §5
-honest_ratio   = 0.8261
-adr_justified_ratio = 0.9239
+fill_ratio     = 0.4348   # (mapped + partial + skipped) / total = 40/92
+honest_ratio   = 0.337   # mapped / total = 31/92
+adr_justified_ratio = 0.4348
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source = "manifest"
 last_audit  = "2026-12-24"
@@ -76,25 +72,25 @@ local    = "src/lib.rs"
 upstream = "api/v1beta1/cluster_types.go"
 local    = "src/cluster.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "api/v1beta1/machine_types.go"
-local    = "src/node.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[files]]
 upstream = "api/v1beta1/machinedeployment_types.go"
 local    = "src/nodepool.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "api/v1beta1/types.go"
-local    = "src/models.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[files]]
+[[unmapped]]
 upstream = "internal/controllers/cluster/cluster_controller.go"
-local    = "src/provisioner.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[files]]
+[[unmapped]]
 upstream = "internal/controllers/cluster/cluster_controller_phases.go"
-local    = "src/upgrade.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[unmapped]]
 upstream = "internal/webhooks/cluster.go"
@@ -120,25 +116,25 @@ reason   = "Backups and restores of etcd were not carried out; their records sai
 upstream = "internal/util/network/network.go"
 local    = "src/network.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "exp/runtime/topology/desiredstate.go"
-local    = "src/multi_cluster.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[files]]
 upstream = "internal/util/version/version.go"
 local    = "src/version.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "internal/runtime/k8sdistro.go"
-local    = "src/k8s_distro.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[files]]
 upstream = "exp/runtime/topology/tenant.go"
 local    = "src/tenant.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "exp/runtime/topology/tenant_namespace.go"
-local    = "src/tenant_ns.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[files]]
 upstream = "internal/util/rbac/rbac.go"
@@ -150,35 +146,29 @@ local    = "src/error.rs"
 
 # ── Function mappings ────────────────────────────────────────────────────────
 
-[[functions]]
+[[unmapped]]
 upstream_name = "Reconcile"
-local_name    = "provision_cluster"
-file          = "src/provisioner.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "ReconcileDelete"
-local_name    = "delete_cluster"
-file          = "src/provisioner.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "ReconcileUpgrade"
-local_name    = "upgrade_cluster"
-file          = "src/provisioner.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "ScaleMachineDeployment"
-local_name    = "scale_node_pool"
-file          = "src/provisioner.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "RotateCredentials"
-local_name    = "rotate_credentials"
-file          = "src/provisioner.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "ApplyClusterResourceSet"
-local_name    = "install_addons"
-file          = "src/provisioner.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[functions]]
 upstream_name = "DefaultBootstrap"
@@ -254,133 +244,133 @@ file          = "src/version.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestAddLogAndList"
-local_test    = "test_add_log_and_list_for_cluster"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestCompleteJobFailure"
-local_test    = "test_complete_job_failure"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestCompleteJobSuccess"
-local_test    = "test_complete_job_success"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestCompleteNodeProgress"
-local_test    = "test_complete_node_and_progress_percent"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestCreateJobRunning"
-local_test    = "test_create_job_running_status"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestCreatePlan"
-local_test    = "test_create_plan"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestDeregister"
-local_test    = "test_deregister"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestDrainNode"
-local_test    = "test_drain_node"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestFederatedOpSubmit"
-local_test    = "test_federated_op_submit_and_complete"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestGetByName"
-local_test    = "test_get_by_name"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestListConnectedOnly"
-local_test    = "test_list_connected_only_connected"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestListForTenant"
-local_test    = "test_list_for_tenant"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestNextBatchMaxUnavailable"
-local_test    = "test_next_batch_respects_max_unavailable"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestPauseAndResume"
-local_test    = "test_pause_and_resume"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestProvisionDuplicateFails"
-local_test    = "test_provision_duplicate_fails"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestProvisionNamespace"
-local_test    = "test_provision_namespace_active"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestQuotaExceeded"
-local_test    = "test_quota_exceeded"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestQuotaNotExceeded"
-local_test    = "test_quota_not_exceeded"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestRegisterCluster"
-local_test    = "test_register_cluster"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestStartMovesToInProgress"
-local_test    = "test_start_moves_to_in_progress"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestTerminateAlreadyTerminated"
-local_test    = "test_terminate_already_terminated_error"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestTerminateNamespace"
-local_test    = "test_terminate_namespace"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestUpdateQuota"
-local_test    = "test_update_quota"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestUpdateStatus"
-local_test    = "test_update_status"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestUpgradeCompletes"
-local_test    = "test_upgrade_completes_when_all_nodes_done"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestInstallCommandKubeadm"
-local_test    = "test_install_command_kubeadm"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestIsControlPlaneFalse"
-local_test    = "test_is_control_plane_false_for_worker"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestIsControlPlaneTrue"
-local_test    = "test_is_control_plane_true"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestIsSchedulableNotReady"
-local_test    = "test_is_schedulable_false_not_ready"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestIsSchedulableTaint"
-local_test    = "test_is_schedulable_false_with_taint"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestIsSchedulableReady"
-local_test    = "test_is_schedulable_ready_no_taints"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestNodeCreationDefaults"
-local_test    = "test_node_creation_defaults"
+reason = "the file was compiled by nobody and is gone"
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
 

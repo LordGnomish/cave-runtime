@@ -47,14 +47,14 @@ source_sha = "9866eba85aed1b0a66a77c8c6928a372edc5040f"
 
 [parity]
 parity_ratio_source = "manifest"
-fill_ratio          = 1.0
-honest_ratio        = 0.6316
+fill_ratio          = 1.0   # (mapped + partial + skipped) / total = 38/38
+honest_ratio        = 0.6316   # (mapped + partial) / total = 24/38
 adr_justified_ratio = 1.0      # 14 skipped (7 operational storage backends → cave-store Phase 3 / 3 standalone CLIs (ingester/remote-storage) + es-tooling → in-process / sampling-leader-election + jaeger-v2-otel binary out-of-launch / agent-grpc-forwarder → split-host deployment Phase 3 / storage-archival → cave-store Phase 3) + 4 scope_cuts (operational-storage-backends + standalone-cli-binaries + split-host-agent-collector + archival-second-writer — Phase 3 cave-store/cave-search/cave-streams integration) all categorical.
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
-last_audit          = "2026-05-30"
+last_audit          = "2026-12-24"
 infra_only          = false
-mapped_count        = 22
-partial_count       = 2
+mapped_count        = 21
+partial_count       = 3
 skipped_count       = 14
 unmapped_count      = 0
 total               = 38
@@ -113,7 +113,7 @@ note = "Service dependency graph extraction (caller→callee edges + call_count)
 [[mapped]]
 name = "collector-http-handler"
 upstream = "cmd/collector/app/handler.go"
-note = "Span ingestion handler routing into TraceStore::ingest_spans; src/collector.rs + src/routes/ingest.rs."
+note = "Span ingestion handler routing into TraceStore::ingest_spans; src/routes/ingest.rs."
 
 [[mapped]]
 name = "query-service"
@@ -153,7 +153,7 @@ note = "TenantRegistry with X-Scope-OrgID extraction + per-tenant store isolatio
 [[mapped]]
 name = "ingest-otlp-http"
 upstream = "cmd/collector/app/handler.go (OTLP receiver)"
-note = "OTLP HTTP/JSON ingestion (POST /v1/traces) + base64 trace/span IDs + resource attribute coercion; src/ingestion/otlp.rs + src/otlp.rs."
+note = "OTLP HTTP/JSON ingestion (POST /v1/traces) + base64 trace/span IDs + resource attribute coercion; src/ingestion/otlp.rs."
 
 [[mapped]]
 name = "ingest-jaeger-thrift-http"
@@ -190,10 +190,10 @@ name = "service-performance-monitoring"
 upstream = "internal/jptrace/processor/spanmetrics/spanmetrics.go"
 note = "SPM RED metrics (request rate / error rate / duration percentiles) per service/operation with sliding window aggregation; src/spm.rs::SpmRegistry."
 
-[[mapped]]
+[[partial]]
 name = "adjuster-anonymizer-pipeline"
 upstream = "model/adjuster/adjuster.go + cmd/anonymizer/app/anonymizer/anonymizer.go"
-note = "Adjuster pipeline (deduplicate / normalize spans) + PII anonymizer (hash/scrub user.* + http.url query params + db.statement values); src/analyzer.rs + src/correlation.rs + src/comparison.rs."
+note = "Adjuster pipeline (deduplicate / normalize spans); src/analyzer.rs + src/correlation.rs. Nothing takes personal data out of a trace."
 
 [[mapped]]
 name = "synthetic-trace-generator"
@@ -324,10 +324,6 @@ upstream = "cmd/all-in-one/main.go"
 local    = "src/lib.rs"
 
 [[files]]
-upstream = "model/span.go"
-local    = "src/models.rs"
-
-[[files]]
 upstream = "model/converter/json/process.go"
 local    = "src/types.rs"
 
@@ -346,16 +342,8 @@ local    = "src/error.rs"
 # Collector + analysis
 
 [[files]]
-upstream = "cmd/collector/app/handler.go"
-local    = "src/collector.rs"
-
-[[files]]
 upstream = "internal/storage/spanstore/composite/composite.go"
 local    = "src/analyzer.rs"
-
-[[files]]
-upstream = "cmd/anonymizer/app/anonymizer/anonymizer.go"
-local    = "src/comparison.rs"
 
 [[files]]
 upstream = "cmd/query/app/querysvc/query_service.go"
@@ -376,10 +364,6 @@ local    = "src/multi_tenant.rs"
 [[files]]
 upstream = "internal/jptrace/processor/spanmetrics/spanmetrics.go"
 local    = "src/spm.rs"
-
-[[files]]
-upstream = "model/converter/json/proto.go"
-local    = "src/otlp.rs"
 
 [[files]]
 upstream = "(Tempo-compat extension)"
@@ -434,26 +418,6 @@ upstream = "cmd/query/app/grpc_handler.go (Tempo-compat overlay)"
 local    = "src/routes/tempo.rs"
 
 # ── Function mappings ────────────────────────────────────────────────────────
-
-[[functions]]
-upstream_name = "ingestSpan"
-local_name    = "ingest_span"
-file          = "src/collector.rs"
-
-[[functions]]
-upstream_name = "BuildTrace"
-local_name    = "build_trace"
-file          = "src/collector.rs"
-
-[[functions]]
-upstream_name = "BuildTree"
-local_name    = "build_trace_tree"
-file          = "src/collector.rs"
-
-[[functions]]
-upstream_name = "CriticalPath"
-local_name    = "calculate_critical_path"
-file          = "src/collector.rs"
 
 [[functions]]
 upstream_name = "LatencyBreakdown"

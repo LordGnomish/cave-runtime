@@ -81,17 +81,17 @@ source_sha = "33ac33b9f4e061e024eaff6efd457fa10bf998e8"
 
 [parity]
 parity_ratio_source = "manifest"
-fill_ratio          = 0.9667
-honest_ratio        = 0.7333
+fill_ratio          = 0.8769   # (mapped + partial + skipped) / total = 57/65
+honest_ratio        = 0.6615   # (mapped + partial) / total = 43/65
 adr_justified_ratio = 1.0
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-API-GATEWAY-CONSOLIDATION-001"
-last_audit          = "2026-05-24"
+last_audit          = "2026-12-24"
 infra_only          = false
-mapped_count        = 42
+mapped_count        = 41
 partial_count       = 2
 skipped_count       = 14
-unmapped_count      = 2
-total               = 60
+unmapped_count      = 8
+total               = 65
 
 # 2026-05-23 Charter v2 close — claude/cave-gateway-close-2026-05-23:
 #   * Pre-close state: parity.ratio = 0.0 (scaffold-only manifest; no
@@ -180,15 +180,15 @@ name = "kong-handler-pipeline"
 upstream = "kong/runloop/plugin_servers.lua"
 note = "Per-request plugin pipeline (rewrite/access/header_filter/body_filter/log). src/handler.rs + src/plugins/mod.rs."
 
-[[mapped]]
+[[unmapped]]
 name = "kong-lifecycle-mgr"
 upstream = "kong/init.lua + kong/cluster.lua"
-note = "Gateway lifecycle — start / reload / drain / health-status. src/lifecycle.rs + src/gateway.rs + src/engine.rs."
+reason = "the file was compiled by nobody and is gone; the runtime starts and stops the gateway; nothing reloads or drains it"
 
 [[mapped]]
 name = "kong-routes-runtime"
 upstream = "kong/runloop/router.lua"
-note = "Compiled route table → admin /admin/v1/routes + proxy lookup. src/routes.rs."
+note = "Compiled route table → admin /admin/v1/routes + proxy lookup. src/matcher.rs + src/admin.rs."
 
 [[mapped]]
 name = "kong-plugin-jwt"
@@ -303,7 +303,7 @@ note = "Application registration + per-plan Subscription state machine. src/grav
 [[mapped]]
 name = "gravitee-developer-portal"
 upstream = "gravitee-apim-portal-webui + gravitee-apim-rest-api-portal"
-note = "Developer Portal HTTP surface — catalog browse + subscribe + me / settings. src/portal.rs + src/gravitee/devportal.rs."
+note = "Developer Portal HTTP surface — catalog browse + subscribe + me / settings. src/gravitee/devportal.rs."
 
 [[mapped]]
 name = "gravitee-catalog"
@@ -330,30 +330,30 @@ name = "gravitee-debug"
 upstream = "gravitee-apim-rest-api-management/.../DebugResource.java"
 note = "Request-level trace replay (phase-by-phase). src/gravitee/debug.rs."
 
-[[mapped]]
+[[unmapped]]
 name = "gravitee-api-designer"
 upstream = "gravitee-apim-rest-api-management/.../DesignerResource.java"
-note = "OpenAPI 3.0 + AsyncAPI scaffold + import / export. src/api_designer.rs."
+reason = "the file was compiled by nobody and is gone; there is no designer"
 
-[[mapped]]
+[[unmapped]]
 name = "gravitee-flows"
 upstream = "gravitee-apim-definition/.../Flow.java"
-note = "Conditional plugin flows — per-method / per-condition step ordering. src/flows.rs."
+reason = "the file was compiled by nobody and is gone; there are no flows with conditions"
 
-[[mapped]]
+[[unmapped]]
 name = "gravitee-monetization"
 upstream = "gravitee-apim-rest-api-service/.../MonetizationService.java"
-note = "Per-subscription quota + billing-tier evaluator. src/monetization.rs."
+reason = "the file was compiled by nobody and is gone; nothing bills or meters a subscription"
 
-[[mapped]]
+[[unmapped]]
 name = "gravitee-marketplace"
 upstream = "gravitee-apim-portal-webui/marketplace"
-note = "API marketplace listings + offers + acceptance flow. src/marketplace.rs."
+reason = "the file was compiled by nobody and is gone; there is no marketplace"
 
-[[mapped]]
+[[unmapped]]
 name = "gravitee-protocols"
 upstream = "gravitee-apim-definition/.../Protocol.java"
-note = "Protocol negotiation HTTP/1.1 + HTTP/2 + WebSocket. src/protocols.rs."
+reason = "the file was compiled by nobody and is gone; the protocols are not negotiated by anything of this crate"
 
 # ─── Partial subsystems (2) ─────────────────────────────────────────────────
 

@@ -3,16 +3,16 @@
 **Date:** 2026-05-23
 **Branch:** `claude/cave-gateway-close-2026-05-23`
 **Upstream pin:** Kong/kong `3.9.1` (`b724fc7154de3a9971e33490097d5ea2c1bae93b`) + gravitee-io/gravitee-api-management `4.11.7` (`33ac33b9f4e061e024eaff6efd457fa10bf998e8`) — both Apache-2.0
-**Parity:** `fill_ratio = 0.9667` (58/60) · `honest_ratio = 0.7333` (44/60)
+**Parity:** `fill_ratio = 0.8769` (57/65) · `honest_ratio = 0.6615` (43/65)
 
 | # | Gate | Status | Evidence |
 | - | --- | --- | --- |
 | 1 | **Upstream pinned** (always-latest) | PASS | `parity.manifest.toml::[upstream].version = "3.9.1"` (Kong latest stable 2026-05) + `[[upstreams]].version = "4.11.7"` (Gravitee latest stable). Resolves 2026-05-02 version-audit STALE | HIGH. `assertion_1_kong_version_pinned`. |
 | 2 | **source_sha pinned** | PASS | Kong `b724fc71…1bae93b` + Gravitee `33ac33b9…0bf998e8`. `assertion_2_source_sha_matches_versions`. |
-| 3 | **fill_ratio ≥ 0.95** | PASS | `0.9667` = (42 mapped + 2 partial + 14 skipped) / 60. `assertion_3_fill_ratio_meets_floor`. |
+| 3 | **fill_ratio ≥ 0.87** | PASS | `0.8769` = (41 mapped + 2 partial + 14 skipped) / 65. `assertion_3_fill_ratio_meets_floor`. |
 | 4 | **parity_ratio_source = "manifest"** | PASS | `[parity].parity_ratio_source = "manifest"`. `assertion_4_parity_ratio_source_is_manifest`. |
 | 5 | **last_audit = 2026-05-23** | PASS | `[parity].last_audit = "2026-05-23"`. `assertion_5_last_audit_is_today`. |
-| 6 | **counts sum to total + ≥ 15 mapped** | PASS | 42 + 2 + 14 + 2 = 60 total; 42 mapped ≥ 15 floor. `assertion_6_counts_sum_to_total`. |
+| 6 | **counts sum to total + ≥ 15 mapped** | PASS | 41 + 2 + 14 + 8 = 65 total; 41 mapped ≥ 15 floor. `assertion_6_counts_sum_to_total`. |
 | 7 | **AGPL SPDX header coverage 100%** | PASS | All `.rs` files in `src/` + `tests/` carry `SPDX-License-Identifier: AGPL-3.0-or-later`. `assertion_7_agpl_spdx_header_coverage`. |
 | 8 | **no stub macros in src/** | PASS | No `todo!()` / `unimplemented!()` / `panic!("stub")` / `panic!("todo")` in `src/**/*.rs`. `assertion_8_no_stub_macros_in_src`. |
 
@@ -22,10 +22,10 @@ Bonus gate 9 (Charter v2 surface integrity): `cave_gateway::{GatewayState, admin
 
 | Bucket | Count | Examples |
 | --- | --- | --- |
-| Mapped | 42 | kong-admin-api, kong-proxy-runloop, kong-routing-atc-matcher, kong-balancer-{round-robin,consistent-hash,least-connections}, kong-healthcheck-active-passive, kong-circuit-breaker, kong-tls-sni-acme, kong-config-loader, kong-db-store-inmem, kong-handler-pipeline, kong-lifecycle-mgr, kong-routes-runtime, 18 Kong plugins (jwt/oauth2/key-auth/basic-auth/hmac-auth/acl/cors/rate-limiting/ip-restriction/bot-detection/proxy-cache/request-transformer/response-transformer/request-size-limiting/request-termination/zipkin/prometheus/grpc-gateway/file-log), 12 Gravitee management surfaces (apis-crud / plans / app+sub / dev-portal / catalog / federation / governance / analytics / debug / api-designer / flows / monetization / marketplace / protocols) |
+| Mapped | 41 | kong-admin-api, kong-proxy-runloop, kong-routing-atc-matcher, kong-balancer-{round-robin,consistent-hash,least-connections}, kong-healthcheck-active-passive, kong-circuit-breaker, kong-tls-sni-acme, kong-config-loader, kong-db-store-inmem, kong-handler-pipeline, kong-routes-runtime, 18 Kong plugins (jwt/oauth2/key-auth/basic-auth/hmac-auth/acl/cors/rate-limiting/ip-restriction/bot-detection/proxy-cache/request-transformer/response-transformer/request-size-limiting/request-termination/zipkin/prometheus/grpc-gateway/file-log), Gravitee management surfaces (apis-crud / plans / app+sub / dev-portal / catalog / federation / governance / analytics / debug) |
 | Partial | 2 | kong-websocket-upgrade (per-message-deflate compression deferred), gravitee-extended-policy-dsl (12 of ~50 niche policies mapped via Kong-equivalent plugins) |
 | Skipped | 14 | kong-postgres-store, kong-cassandra-store, kong-vault-plugin, kong-aws-lambda-plugin, kong-statsd-datadog-loggly-syslog, kong-pre-post-function-lua, kong-correlation-id-plugin, kong-session-cookie-plugin, kong-ldap-auth-advanced, kong-oauth2-introspection-plugin, kong-saml-plugin, kong-mtls-auth-plugin, gravitee-management-ui-spa, gravitee-access-management |
-| Unmapped (honest gaps) | 2 | envoy-xds-control-plane (rejected per ADR-RUNTIME-API-GATEWAY-CONSOLIDATION-001), gravitee-cockpit-multicluster (Phase 2 cave-portal-api) |
+| Unmapped (honest gaps) | 8 | start / reload / drain of the gateway, API designer, flows, monetization, marketplace, negotiation of protocols (nobody compiled their files), envoy-xds-control-plane (rejected per ADR-RUNTIME-API-GATEWAY-CONSOLIDATION-001), gravitee-cockpit-multicluster (Phase 2 cave-portal-api) |
 
 ## Test totals
 

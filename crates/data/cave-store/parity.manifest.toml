@@ -68,43 +68,43 @@ notes    = "Full object lifecycle with content-type, user metadata, ETag computa
 [[mapped]]
 area     = "S3 bucket versioning"
 upstream = "cmd/bucket-versioning.go"
-local    = "src/versioning.rs + src/s3/store.rs + src/s3/types.rs"
+local    = "src/s3/store.rs + src/s3/types.rs"
 notes    = "Disabled/Enabled/Suspended states, per-put version ID generation (UUID), delete markers, historical version retrieval"
 
 [[mapped]]
 area     = "S3 multipart upload (init/upload-part/complete/abort/list)"
 upstream = "cmd/object-api-multipart.go + cmd/api-multipart-handlers.go"
-local    = "src/multipart.rs + src/s3/store.rs + src/s3/routes.rs"
+local    = "src/s3/store.rs + src/s3/routes.rs"
 notes    = "Full multipart flow: initiate → upload parts (WAL-backed, 5 MB min except last) → complete (assembly + ETag) → abort; list-parts"
 
 [[mapped]]
 area     = "S3 SSE encryption (SSE-S3 and SSE-C)"
 upstream = "cmd/encryption-v1.go + cmd/sse-kms.go"
-local    = "src/encryption.rs + src/s3/encryption.rs"
+local    = "src/s3/encryption.rs"
 notes    = "AES-256-GCM encrypt/decrypt with ring; SSE-S3 uses server root key with per-object HMAC-SHA256 derivation; SSE-C uses customer base64 key; key rotation supported"
 
 [[mapped]]
 area     = "S3 lifecycle rules (expiry/transitions/abort-incomplete-multipart)"
 upstream = "cmd/bucket-lifecycle.go + cmd/bucket-lifecycle-handlers.go"
-local    = "src/lifecycle.rs + src/s3/lifecycle.rs + src/s3/store.rs"
+local    = "src/s3/lifecycle.rs + src/s3/store.rs"
 notes    = "Rule evaluation: expiry by days/date, delete marker cleanup, storage class transitions, abort-incomplete-multipart-upload, background enforcer"
 
 [[mapped]]
 area     = "S3 bucket policy (IAM statement evaluation with glob matching)"
 upstream = "cmd/bucket-policy.go + cmd/bucket-policy-handlers.go"
-local    = "src/policy.rs + src/s3/policy.rs"
+local    = "src/s3/policy.rs"
 notes    = "Full IAM policy language subset: Allow/Deny effect, Principal (wildcard/*), Action/Resource glob, Deny overrides Allow; per-bucket policy CRUD"
 
 [[mapped]]
 area     = "S3 event notifications (queue/topic/lambda config + dispatch)"
 upstream = "cmd/bucket-notification.go + cmd/bucket-notification-handlers.go"
-local    = "src/notification.rs + src/s3/notification.rs"
+local    = "src/s3/notification.rs"
 notes    = "NotificationConfiguration with QueueConfig/TopicConfig/LambdaConfig; event matching with wildcard patterns (s3:ObjectCreated:*); broadcast to tokio channel"
 
 [[mapped]]
 area     = "S3 presigned URLs (HMAC-SHA256 sign + verify)"
 upstream = "cmd/postpolicyform.go + cmd/signature-v4.go"
-local    = "src/presigned.rs + src/s3/presigned.rs"
+local    = "src/s3/presigned.rs"
 notes    = "Canonical string (METHOD/bucket/key/expires/access_key), HMAC-SHA256 signature, URL generation with Cave1-HMAC-SHA256 scheme, expiry enforcement"
 
 [[mapped]]
@@ -122,13 +122,13 @@ notes    = "Member CRUD with learner promotion, cluster ID, peer/client URL mana
 [[mapped]]
 area     = "WAL persistence (write-ahead log, append, replay, compaction)"
 upstream = "cmd/data-update-tracker.go + cmd/format-erasure.go"
-local    = "src/wal.rs + src/store.rs"
+local    = "src/wal.rs"
 notes    = "JSON-serialised WalEntry enum covering all KV+S3 operations; async append with fsync; replay on startup to restore in-memory state; atomic WAL compaction via rename"
 
 [[mapped]]
 area     = "S3 object listing (ListObjectsV2 with prefix/delimiter/pagination/versions)"
 upstream = "cmd/object-api-listobjects.go"
-local    = "src/models.rs + src/s3/store.rs + src/s3/routes.rs"
+local    = "src/s3/store.rs + src/s3/routes.rs"
 notes    = "ListObjectsV2 with prefix filter, delimiter common-prefix grouping, max-keys pagination, is_truncated, continuation token; ListObjectVersions"
 
 # ── Skipped surfaces (ADR-justified) ──────────────────────────────────────────

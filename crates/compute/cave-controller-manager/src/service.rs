@@ -64,11 +64,6 @@ pub fn reconcile(
     Ok(Reconcile::NoOp)
 }
 
-/// Stub: cloud-provider-specific LB attribute reconciliation. Not implemented.
-pub fn sync_lb_attributes(_spec: &ServiceSpec) -> Result<Reconcile, ControllerError> {
-    unimplemented!("cloud LB attribute sync — see cloudprovider.LoadBalancer.UpdateLoadBalancer")
-}
-
 #[allow(dead_code)]
 const FILE_CITE: Cite = Cite::new("pkg/controller/service/controller.go", "Controller");
 

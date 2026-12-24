@@ -44,17 +44,17 @@ tests_passing   = 24
 #
 #   fill_ratio  (mapped + partial + skipped) / total: 0.0 → 1.0
 #   honest_ratio (mapped + partial) / total:                  0.65
-mapped_count       = 13
+mapped_count       = 12
 partial_count      = 0
 skipped_count      = 7
-unmapped_count     = 0
+unmapped_count     = 1
 total              = 20
-fill_ratio         = 1.0    # (13 + 0 + 7) / 20 — all gaps architecturally justified per ADR-RUNTIME-PARITY-100-PCT-001 §5
-honest_ratio       = 0.65   # 13/20 — genuinely implemented modules; preserved honestly
+fill_ratio         = 0.95   # (mapped + partial + skipped) / total = 19/20
+honest_ratio       = 0.6   # mapped / total = 12/20
 adr_justified_ratio = 1.0
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source = "manifest"
-last_audit         = "2026-05-29"
+last_audit         = "2026-12-24"
 infra_only         = false
 
 # ─── Mapped ──────────────────────────────────────────────────────────────────
@@ -114,10 +114,9 @@ upstream_pkg = "pkg/status/"
 local_files  = ["src/routes.rs", "src/models.rs"]
 note         = "Status reporting: FindingStatus (Pass/Fail/Warn/NotApplicable/Error/Manual) + compliance score in ComplianceReport."
 
-[[mapped]]
+[[unmapped]]
 upstream_pkg = "pkg/syncutil/"
-local_files  = ["src/store.rs", "src/engine.rs", "src/monitor.rs", "src/mapping.rs"]
-note         = "Store sync utility — these four src/ modules contain real Gatekeeper-parity code (assessment engine, monitor, module mappings, persistence) that is implemented but currently compiled only when imported directly."
+reason = "the file was compiled by nobody and is gone; the assessment, the monitor and the mappings were called by nobody"
 
 [[mapped]]
 upstream_pkg = "pkg/operations/"
@@ -173,10 +172,6 @@ upstream = "internal/checks.go"
 local    = "src/checks.rs"
 
 [[files]]
-upstream = "internal/engine.go"
-local    = "src/engine.rs"
-
-[[files]]
 upstream = "internal/evidence.go"
 local    = "src/evidence.rs"
 
@@ -189,16 +184,8 @@ upstream = "internal/lib.go"
 local    = "src/lib.rs"
 
 [[files]]
-upstream = "internal/mapping.go"
-local    = "src/mapping.rs"
-
-[[files]]
 upstream = "internal/models.go"
 local    = "src/models.rs"
-
-[[files]]
-upstream = "internal/monitor.go"
-local    = "src/monitor.rs"
 
 [[files]]
 upstream = "internal/policy.go"
@@ -211,10 +198,6 @@ local    = "src/reports.rs"
 [[files]]
 upstream = "internal/routes.go"
 local    = "src/routes.rs"
-
-[[files]]
-upstream = "internal/store.go"
-local    = "src/store.rs"
 
 [[functions]]
 upstream_name = "RecordEvent"
@@ -235,31 +218,6 @@ file          = "src/checks.rs"
 upstream_name = "RunAllChecks"
 local_name    = "run_all_checks"
 file          = "src/checks.rs"
-
-[[functions]]
-upstream_name = "AssessControl"
-local_name    = "assess_control"
-file          = "src/engine.rs"
-
-[[functions]]
-upstream_name = "CollectEvidence"
-local_name    = "collect_evidence"
-file          = "src/engine.rs"
-
-[[functions]]
-upstream_name = "GenerateReport"
-local_name    = "generate_report"
-file          = "src/engine.rs"
-
-[[functions]]
-upstream_name = "DetectGaps"
-local_name    = "detect_gaps"
-file          = "src/engine.rs"
-
-[[functions]]
-upstream_name = "ContinuousMonitoring"
-local_name    = "continuous_monitoring"
-file          = "src/engine.rs"
 
 [[functions]]
 upstream_name = "CreateManualEvidence"
@@ -307,31 +265,6 @@ local_name    = "router"
 file          = "src/lib.rs"
 
 [[functions]]
-upstream_name = "GetMappingsForControl"
-local_name    = "get_mappings_for_control"
-file          = "src/mapping.rs"
-
-[[functions]]
-upstream_name = "SeedControls"
-local_name    = "seed_controls"
-file          = "src/mapping.rs"
-
-[[functions]]
-upstream_name = "EffectivenessScore"
-local_name    = "effectiveness_score"
-file          = "src/monitor.rs"
-
-[[functions]]
-upstream_name = "IdentifyGaps"
-local_name    = "identify_gaps"
-file          = "src/monitor.rs"
-
-[[functions]]
-upstream_name = "ComplianceSummary"
-local_name    = "compliance_summary"
-file          = "src/monitor.rs"
-
-[[functions]]
 upstream_name = "CreateMapping"
 local_name    = "create_mapping"
 file          = "src/policy.rs"
@@ -351,95 +284,6 @@ upstream_name = "CreateRouter"
 local_name    = "create_router"
 file          = "src/routes.rs"
 
-[[functions]]
-upstream_name = "ListControls"
-local_name    = "list_controls"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "GetControl"
-local_name    = "get_control"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "ListAssessments"
-local_name    = "list_assessments"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "GetAssessmentForControl"
-local_name    = "get_assessment_for_control"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "UpsertAssessment"
-local_name    = "upsert_assessment"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "ListEvidence"
-local_name    = "list_evidence"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "AddEvidence"
-local_name    = "add_evidence"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "ListPolicies"
-local_name    = "list_policies"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "CreatePolicy"
-local_name    = "create_policy"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "AcknowledgePolicy"
-local_name    = "acknowledge_policy"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "ListRisks"
-local_name    = "list_risks"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "CreateRisk"
-local_name    = "create_risk"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "UpdateRisk"
-local_name    = "update_risk"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "ListVendors"
-local_name    = "list_vendors"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "CreateVendorAssessment"
-local_name    = "create_vendor_assessment"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "AppendAuditEvent"
-local_name    = "append_audit_event"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "GetAuditLog"
-local_name    = "get_audit_log"
-file          = "src/store.rs"
-
-[[functions]]
-upstream_name = "ComplianceSummary"
-local_name    = "compliance_summary"
-file          = "src/store.rs"
 
 [[surfaces]]
 kind          = "http"

@@ -42,17 +42,17 @@ url     = "https://github.com/etcd-io/etcd"
 # go.etcd.io/raft v3.7.0. Three skipped entries named folders that are not there
 # any more (client/v2, v2http) or were never there (third_party) and are gone.
 #
-mapped_count    = 94
+mapped_count    = 73
 partial_count   = 0
 skipped_count   = 11
-unmapped_count  = 0
+unmapped_count  = 21
 total           = 105
-fill_ratio      = 1.0
-honest_ratio    = 0.8952  # 94/105 — real implementation baseline, no inflation
+fill_ratio      = 0.8   # (mapped + partial + skipped) / total = 84/105
+honest_ratio    = 0.6952   # mapped / total = 73/105
 adr_justified_ratio  = 1.0
 adr_justification    = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source  = "manifest"
-last_audit  = "2026-12-23"
+last_audit  = "2026-12-24"
 infra_only  = false
 
 # ── Scope-cut entries (skipped) — 2026-05-29 reclassification ────────────────
@@ -96,7 +96,7 @@ reason        = "etcd lease renewal server (keepalive loop, expiry). ADR §5 par
 [[skipped]]
 upstream_path = "server/etcdserver/api/v3rpc/"
 category      = "spec-stubs"
-reason        = "etcd gRPC server stubs (maintenance/kv/watch/cluster RPC wrappers). ADR §5 spec/UI: wire-format RPC surface is owned by cave-apiserver; cave-ha exposes internal HTTP routes (src/routes.rs) without duplicating gRPC bindings."
+reason        = "etcd gRPC server stubs (maintenance/kv/watch/cluster RPC wrappers). ADR §5 spec/UI: wire-format RPC surface is owned by cave-apiserver; cave-ha exposes internal HTTP routes (src/api) without duplicating gRPC bindings."
 
 [[skipped]]
 upstream_path = "api/etcdserverpb/gw/"
@@ -168,17 +168,17 @@ local    = "src/raft/kernel_bridge.rs"
 upstream = "server/etcdserver/server.go"
 local    = "src/lib.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "server/etcdserver/api/membership/cluster.go"
-local    = "src/models.rs"
+reason = "the file was compiled by nobody and is gone; src/raft/membership.rs has an entry of its own"
 
 [[files]]
 upstream = "server/etcdserver/api/v3rpc/maintenance.go"
-local    = "src/routes.rs"
+local    = "src/api/mod.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "server/etcdserver/api/etcdhttp/health.go"
-local    = "src/health.rs"
+reason = "the file was compiled by nobody and is gone; src/ha/health.rs has an entry of its own"
 
 [[files]]
 upstream = "server/etcdserver/api/v3rpc/member.go"
@@ -196,17 +196,17 @@ local    = "src/transport/tcp.rs"
 upstream = "server/etcdserver/api/rafthttp/peer.go"
 local    = "src/transport/mod.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "server/etcdserver/server_test.go"
-local    = "src/failover.rs"
+reason = "the file was compiled by nobody and is gone; src/ha/failover.rs has an entry of its own"
 
-[[files]]
+[[unmapped]]
 upstream = "server/etcdserver/raft.go"
-local    = "src/replication.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[files]]
 upstream = "server/storage/backend/backend.go"
-local    = "src/snapshot.rs"
+local    = "src/raft/snapshot.rs"
 
 [[files]]
 upstream = "server/etcdmain/config.go"
@@ -278,65 +278,53 @@ upstream_name = "Stop"
 local_name    = "shutdown"
 file          = "src/raft/node.rs"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "checkQuorumActive"
-local_name    = "split_brain_protection"
-file          = "src/failover.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "campaignTransfer"
-local_name    = "trigger_failover"
-file          = "src/failover.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "transferLeader"
-local_name    = "graceful_handoff"
-file          = "src/failover.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "fenceLeader"
-local_name    = "fencing"
-file          = "src/failover.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "Health"
-local_name    = "cluster_health"
-file          = "src/health.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "checkLeader"
-local_name    = "quorum_check"
-file          = "src/health.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "checkPartition"
-local_name    = "network_partition_detection"
-file          = "src/health.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "ReplicateEntries"
-local_name    = "replicate_state"
-file          = "src/replication.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "syncReplicate"
-local_name    = "sync_replication"
-file          = "src/replication.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "asyncReplicate"
-local_name    = "async_replication"
-file          = "src/replication.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "DetectLag"
-local_name    = "detect_lag"
-file          = "src/replication.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "catchUp"
-local_name    = "catch_up"
-file          = "src/replication.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[functions]]
 upstream_name = "snapshotInitiate"
@@ -354,25 +342,25 @@ file          = "src/dr/recovery.rs"
 # partition) are real but live outside the calculator's scope. Those live in:
 #   tests/election_test.rs, tests/replication_test.rs, tests/partition_test.rs
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestSnapshotStore"
-local_test    = "test_snapshot_store_and_retrieve"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestSnapshotSize"
-local_test    = "test_snapshot_size_bytes"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestLogCompactionAfterSnapshot"
-local_test    = "test_log_compaction_after_snapshot"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestSnapshotPruning"
-local_test    = "test_snapshot_pruning"
+reason = "the file was compiled by nobody and is gone"
 
-[[tests]]
+[[unmapped]]
 upstream_test = "TestSnapshotOrdering"
-local_test    = "test_snapshot_ordering"
+reason = "the file was compiled by nobody and is gone"
 
 [[tests]]
 upstream_test = "TestQuorum"
