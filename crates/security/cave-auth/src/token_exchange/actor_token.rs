@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Source: keycloak/keycloak@v22.0.0 services/.../protocol/oidc/grants/TokenExchangeGrantType.java + RFC 8693 §2.1, §4.1
+// Source: keycloak/keycloak@26.8.4 services/.../protocol/oidc/tokenexchange/TokenExchangeDelegationProvider.java + RFC 8693 §2.1, §4.1, §4.4
 //
 //! `actor_token` (delegation) handling.
 //!
@@ -13,21 +13,42 @@ use thiserror::Error;
 use super::subject_token::{SubjectToken, SubjectTokenError, SubjectTokenType};
 
 /// The `act` claim per RFC 8693 §4.1.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActorClaim {
     pub sub: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub iss: Option<String>,
+    /// The client that the actor has to use, if the token has named one
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub client_id: Option<String>,
     /// If the actor was itself acting on behalf of someone, RFC 8693 says you
     /// MAY nest another `act` claim (§4.1 example with `act -> act`).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub act: Option<Box<ActorClaim>>,
 }
 
+/// The `may_act` claim of a token: who may act for its subject (RFC 8693
+/// section 4.4).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MayAct {
+    pub sub: String,
+    /// Another one than this server is nobody that it knows.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub iss: Option<String>,
+    /// The client that the token of the actor is of, and that asks
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub client_id: Option<String>,
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ActorTokenError {
     #[error("actor_token_type is required when actor_token is supplied")]
     TypeRequired,
+    #[error("an actor shows an access token, and gets one")]
+    NotAccessToken,
+    /// The reason is for the log.
+    #[error("the actor may not act for the subject: {0}")]
+    MayNotAct(&'static str),
     #[error("actor_token parse failed: {0}")]
     Parse(#[from] SubjectTokenError),
 }
@@ -46,6 +67,7 @@ pub fn parse_actor(
     Ok(ActorClaim {
         sub: parsed.subject,
         iss: parsed.issuer,
+        client_id: None,
         act: None,
     })
 }
@@ -106,11 +128,13 @@ mod tests {
         let outer = ActorClaim {
             sub: "frontend".into(),
             iss: None,
+            client_id: None,
             act: None,
         };
         let inner = ActorClaim {
             sub: "browser".into(),
             iss: None,
+            client_id: None,
             act: None,
         };
         let nested = nest_actor(outer, Some(inner));
@@ -122,6 +146,7 @@ mod tests {
         let outer = ActorClaim {
             sub: "frontend".into(),
             iss: None,
+            client_id: None,
             act: None,
         };
         let result = nest_actor(outer.clone(), None);
@@ -134,16 +159,19 @@ mod tests {
         let inner = ActorClaim {
             sub: "browser".into(),
             iss: None,
+            client_id: None,
             act: None,
         };
         let middle = ActorClaim {
             sub: "gateway".into(),
             iss: None,
+            client_id: None,
             act: Some(Box::new(inner)),
         };
         let outer = ActorClaim {
             sub: "rs".into(),
             iss: None,
+            client_id: None,
             act: Some(Box::new(middle)),
         };
         let json = serde_json::to_string(&outer).unwrap();

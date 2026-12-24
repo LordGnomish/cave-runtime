@@ -44,9 +44,12 @@ the runtime hits `v1.0`.
   token at the latest. An access token is exchanged by a client in its `aud`, or
   by the one it was issued to; one that is bound to a key by that one alone,
   with a proof, and the new token is bound to the same key. A proof with a token
-  that is bound to nothing binds the new one. A subject token is
-  an access token or an assertion, and has neither `act` nor `may_act`. An ID
-  token is for the client that asks, and a JWT cannot be asked for. A
+  that is bound to nothing binds the new one. A subject token is an access token
+  or an assertion. An ID token is for the client that asks, and a JWT cannot be
+  asked for. A client asks for the scopes that `ExchangePolicy::allow_scope` has
+  given it, and for `openid`. An actor is the one that `may_act` of the subject
+  token names, shows an access token for the client, and gets one; a subject
+  token that names an actor is exchanged by nobody else. A
   `SubjectTokenVerifier` says all this in `VerifiedToken`, the caller names the
   key in `ExchangeRequest::proven_key`, and `ExchangeError::answer` has the
   status and the code of the answer.

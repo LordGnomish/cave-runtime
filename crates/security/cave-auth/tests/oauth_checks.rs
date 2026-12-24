@@ -1061,7 +1061,7 @@ mod exchange {
         let exchanger = TokenExchanger::new("https://idp.example.com", 300)
             .with_verifier(Arc::new(Only("good")));
         let exchange = |audience: &[&str], resource: &[&str]| {
-            let mut request = request(token("alice", "good"), None);
+            let mut request = request(token("carol", "good"), None);
             request.audience = audience.iter().map(|&s| s.to_owned()).collect();
             request.resource = resource.iter().map(|&s| s.to_owned()).collect();
             exchanger.exchange(request, &policy(), chrono::Utc::now())
