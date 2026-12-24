@@ -80,7 +80,9 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         Decision::AllowedFor(check) => {
             let (head, body) = request.into_parts();
             let body = to_bytes(body, 4 << 20).await.unwrap();
-            match check.examine(&body) {
+            let form = head.headers.get("content-type");
+            let form = form.and_then(|form| form.to_str().ok()).unwrap_or("");
+            match check.examine(form, &body) {
                 Ok(()) => next.run(Request::from_parts(head, Body::from(body))).await,
                 Err(refusal) => refuse(refusal.into_response()),
             }
