@@ -340,7 +340,8 @@ struct Told {
     written: HashMap<String, (String, u64)>,
 }
 
-/// So many events about a pod at once, and then one more after each pause
+/// So many events about a pod at once, new ones and those that only count, and
+/// then one more after each pause
 /// (`client-go/tools/record/events_cache.go`).
 const EVENTS: u32 = 25;
 const EVENT_PAUSE: Duration = Duration::from_secs(300);
@@ -384,8 +385,15 @@ impl ApiCluster {
             since: Instant::now(),
             written: HashMap::new(),
         });
-        if let Some((name, count)) = told.written.get_mut(&key) {
+        let may_tell = told.may_tell();
+        if let Some((_, count)) = told.written.get_mut(&key) {
+            // The next one that is written has the whole count.
             *count += 1;
+        }
+        if !may_tell {
+            return Err("there are too many about this pod".into());
+        }
+        if let Some((name, count)) = told.written.get(&key) {
             let patch = serde_json::json!({"count": *count, "lastTimestamp": now});
             let name = name.clone();
             drop(all);
@@ -398,9 +406,6 @@ impl ApiCluster {
                 }
             }
             return done.map(drop).map_err(failed);
-        }
-        if !told.may_tell() {
-            return Err("there are too many about this pod".into());
         }
         let number = uuid::Uuid::new_v4().simple().to_string();
         let pod_name = about.name.clone().unwrap_or_default();

@@ -40,6 +40,7 @@ pub struct KubeconfigUser {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KubeconfigUserData {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     #[serde(
         rename = "client-certificate-data",
@@ -67,8 +68,13 @@ pub struct KubeconfigContextData {
 
 #[derive(Debug, Clone)]
 pub enum CredentialType {
+    /// The user brings one (`kubectl --token`, or an entry of their own).
+    None,
     ServiceAccountToken(String),
-    ClientCertificate { cert: String, key: String },
+    ClientCertificate {
+        cert: String,
+        key: String,
+    },
 }
 
 // ── Generator ─────────────────────────────────────────────────────────────────
@@ -80,6 +86,11 @@ pub fn generate(cluster: &Cluster, credential: CredentialType) -> ClusterResult<
     let context_name = cluster_name.clone();
 
     let user_data = match credential {
+        CredentialType::None => KubeconfigUserData {
+            token: None,
+            client_cert: None,
+            client_key: None,
+        },
         CredentialType::ServiceAccountToken(token) => KubeconfigUserData {
             token: Some(token),
             client_cert: None,
@@ -122,14 +133,6 @@ pub fn generate(cluster: &Cluster, credential: CredentialType) -> ClusterResult<
 pub fn to_yaml(kc: &Kubeconfig) -> ClusterResult<String> {
     serde_yaml::to_string(kc)
         .map_err(|e| crate::error::ClusterError::KubeconfigFailed(e.to_string()))
-}
-
-/// Generate a service account token (placeholder — real impl would call K8s API).
-pub fn generate_token(cluster: &Cluster, service_account: &str, namespace: &str) -> String {
-    format!(
-        "cave-token.{}.{}.{}.{}",
-        cluster.spec.name, service_account, namespace, cluster.id
-    )
 }
 
 #[cfg(test)]

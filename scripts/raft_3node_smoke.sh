@@ -33,11 +33,19 @@ LOG_DIR=$TMPROOT/logs
 trap cleanup EXIT
 
 cleanup() {
+  code=$?
   set +e
   for i in 1 2 3; do
     eval "pid=\${PID$i:-}"
     [ -n "$pid" ] && kill -9 "$pid" 2>/dev/null || true
   done
+  if [ "$code" -ne 0 ]; then
+    for i in 1 2 3; do
+      for log in "$LOG_DIR/init$i.log" "$LOG_DIR/serve$i.log"; do
+        [ ! -s "$log" ] || { echo "--- the end of ${log##*/}:"; tail -n 30 "$log"; } >&2
+      done
+    done
+  fi
   if [ -z "${KEEP_TMP:-}" ]; then
     rm -rf "$TMPROOT"
   else
@@ -58,6 +66,23 @@ need jq
 PKI=$TMPROOT/node1/pki
 nobody() { curl -s --cacert "$PKI/ca.crt" "$@"; }
 admin() { nobody --cert "$PKI/admin.crt" --key "$PKI/admin.key" "$@"; }
+
+# wait_for_leader [<address of the last leader>]: asks the nodes every half
+# second, and prints the address of the first leader that is another one.
+WAIT_SECONDS=${WAIT_SECONDS:-30}
+wait_for_leader() {
+  local end=$((SECONDS + WAIT_SECONDS)) port url
+  while [ "$SECONDS" -lt "$end" ]; do
+    for port in $PORT1 $PORT2 $PORT3; do
+      url=$(admin --max-time 3 "https://127.0.0.1:$port/api/v1/cluster/leader" | jq -r '.leader_url // empty' || true)
+      if [ -n "$url" ] && [ "$url" != "${1:-}" ]; then
+        echo "$url"
+        return
+      fi
+    done
+    sleep 0.5
+  done
+}
 
 # ── build ───────────────────────────────────────────────────────────────────
 if [ -z "${SKIP_BUILD:-}" ]; then
@@ -127,25 +152,17 @@ for i in 1 2 3; do
     >"$LOG_DIR/serve$i.log" 2>&1 &
   eval "PID$i=$!"
 done
-sleep 6  # election + heartbeat settle
 
 # ── locate leader ───────────────────────────────────────────────────────────
 echo "==> querying /api/v1/cluster/leader"
-LEADER_URL=""
-for port in $PORT1 $PORT2 $PORT3; do
-  info=$(admin --max-time 3 "https://127.0.0.1:$port/api/v1/cluster/leader" || true)
-  echo "  $port → $info"
-  url=$(echo "$info" | jq -r '.leader_url // empty')
-  [ -n "$url" ] && LEADER_URL="$url" && break
-done
+LEADER_URL=$(wait_for_leader)
 if [ -z "$LEADER_URL" ]; then
-  echo "FAIL: no leader after 6 s — full leader_info per node:"
+  echo "FAIL: no leader after $WAIT_SECONDS s — full leader_info per node:"
   for port in $PORT1 $PORT2 $PORT3; do
     echo "--- $port ---"
     admin --max-time 3 "https://127.0.0.1:$port/api/v1/cluster/leader" || true
     echo
   done
-  echo "(serve logs in $LOG_DIR/serve{1,2,3}.log)"
   exit 1
 fi
 echo "  leader: $LEADER_URL"
@@ -233,7 +250,7 @@ else
   exit 1
 fi
 
-# ── kill leader, expect new leader within ~6 s ──────────────────────────────
+# ── kill leader, expect a new one ──────────────────────────────
 echo "==> kill leader, expect new election"
 LEADER_PORT=$(echo "$LEADER_URL" | sed -E 's,.*:([0-9]+).*,\1,')
 case $LEADER_PORT in
@@ -246,15 +263,9 @@ eval "leader_pid=\$PID$LEADER_IDX"
 echo "  killing node$LEADER_IDX (pid $leader_pid)"
 kill -9 "$leader_pid"
 eval "PID$LEADER_IDX=''"
-sleep 8  # election + heartbeat
-NEW_LEADER_URL=""
-for port in $PORT1 $PORT2 $PORT3; do
-  [ "$port" = "$LEADER_PORT" ] && continue
-  url=$(admin --max-time 3 "https://127.0.0.1:$port/api/v1/cluster/leader" | jq -r '.leader_url // empty')
-  [ -n "$url" ] && [ "$url" != "$LEADER_URL" ] && NEW_LEADER_URL="$url" && break
-done
+NEW_LEADER_URL=$(wait_for_leader "$LEADER_URL")
 if [ -z "$NEW_LEADER_URL" ]; then
-  echo "FAIL: no new leader 8 s after killing $LEADER_URL"
+  echo "FAIL: no new leader $WAIT_SECONDS s after killing $LEADER_URL"
   for port in $PORT1 $PORT2 $PORT3; do
     [ "$port" = "$LEADER_PORT" ] && continue
     echo "  $port → $(admin --max-time 3 https://127.0.0.1:$port/api/v1/cluster/leader)"

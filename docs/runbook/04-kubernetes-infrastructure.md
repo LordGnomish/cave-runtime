@@ -991,6 +991,14 @@ cave-runtime cluster status --kubeconfig "$CAVE/kubeconfig/admin.kubeconfig"
 kubectl --kubeconfig "$CAVE/kubeconfig/admin.kubeconfig" get --raw /api/v1/nodes
 ```
 
+Port 2379 also takes etcd's own clients, with the same three files. Which of
+their commands work is in `crates/compute/cave-etcd/CLIENTS.md`:
+
+```bash
+etcdctl --endpoints=https://127.0.0.1:2379 --cacert="$CAVE/pki/ca.crt" \
+  --cert="$CAVE/pki/admin.crt" --key="$CAVE/pki/admin.key" endpoint status -w table
+```
+
 The host in the address has to be one that the certificate of the port names:
 the one after `--advertise-address`, or `localhost`. A check of the health of
 6443 needs no certificate, only the authority: `curl --cacert "$CAVE/pki/ca.crt"
@@ -1093,6 +1101,9 @@ given to the user of the program first.
 A cluster has the last value of every key in etcd after a restart, after a
 `kill -9` as well: 2379 answers a change when it is on the disk. If it cannot be
 written there, the answer is a 500 that says so.
+
+The leases of etcd are not on the disk: a key that had one stays until somebody
+deletes it, that of an `etcdctl lock` too.
 
 | File | What is in it |
 |---|---|

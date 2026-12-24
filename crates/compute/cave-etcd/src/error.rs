@@ -59,8 +59,31 @@ pub enum EtcdError {
     #[error("users and roles are kept by one node: authentication cannot be enabled in a cluster")]
     AuthOfOneNode,
 
+    /// The bridge takes plain puts and deletes of text; the text says what it
+    /// does not take.
+    #[error("cave-etcd: {0} not go through Raft yet, and this cluster has several nodes")]
+    OfOneNode(&'static str),
+
     #[error("too many requests")]
     TooManyRequests,
+
+    #[error("key is not provided")]
+    EmptyKey,
+
+    #[error("value is provided")]
+    ValueProvided,
+
+    #[error("lease is provided")]
+    LeaseProvided,
+
+    #[error("duplicate key given in txn request")]
+    DuplicateKey,
+
+    #[error("invalid sort option")]
+    InvalidSortOption,
+
+    #[error("request is too large")]
+    RequestTooLarge,
 
     /// Bytes in a request that cannot be read; the text says which.
     #[error("{0}")]
@@ -196,7 +219,7 @@ impl GrpcCode {
 }
 
 impl EtcdError {
-    /// Code and text of an error of users, permissions, leases and compacted
+    /// Code and text of an error of keys, users, permissions, leases and
     /// revisions, from `api/v3rpc/rpctypes/error.go` of etcd v3.6.10. The other
     /// errors have none of etcd's yet.
     pub fn grpc(&self) -> Option<(GrpcCode, &'static str)> {
@@ -249,6 +272,20 @@ impl EtcdError {
                 OutOfRange,
                 "etcdserver: mvcc: required revision is a future revision",
             ),
+            Self::EmptyKey => (InvalidArgument, "etcdserver: key is not provided"),
+            Self::KeyNotFound(_) => (InvalidArgument, "etcdserver: key not found"),
+            Self::ValueProvided => (InvalidArgument, "etcdserver: value is provided"),
+            Self::LeaseProvided => (InvalidArgument, "etcdserver: lease is provided"),
+            Self::TooManyTxnOps { .. } => (
+                InvalidArgument,
+                "etcdserver: too many operations in txn request",
+            ),
+            Self::DuplicateKey => (
+                InvalidArgument,
+                "etcdserver: duplicate key given in txn request",
+            ),
+            Self::InvalidSortOption => (InvalidArgument, "etcdserver: invalid sort option"),
+            Self::RequestTooLarge => (InvalidArgument, "etcdserver: request is too large"),
             // What etcd's gateway says there is about Go's decoder.
             Self::InvalidBytes(text) => (InvalidArgument, text),
             _ => return None,

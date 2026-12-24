@@ -5,10 +5,12 @@
 //! Each route is in [`routes`] with the rule for who may use it, and
 //! [`create_router`] puts that rule in front of its handler.
 
-use crate::auth::{Caller, Judge};
+use crate::auth::{end_of, Caller, Judge};
 use crate::b64;
 use crate::error::{EtcdError, EtcdResult};
+use crate::kv;
 use crate::models::*;
+use crate::pb::{self, request_op::Request as Op};
 use crate::raft_bridge::{RaftBridgeError, SharedRaftBridge};
 use crate::store::{KvStore, Writer};
 use axum::{
@@ -196,6 +198,7 @@ impl From<EtcdError> for ApiError {
     fn from(error: EtcdError) -> Self {
         let otherwise = match error {
             EtcdError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            EtcdError::OfOneNode(_) => StatusCode::NOT_IMPLEMENTED,
             EtcdError::MemberNotFound(_) | EtcdError::WatchNotFound(_) => StatusCode::NOT_FOUND,
             _ => StatusCode::BAD_REQUEST,
         };
@@ -257,7 +260,6 @@ struct Reading {
 }
 
 const NOT_BASE64: &str = "the key and the range_end of a permission are base-64 text";
-const NOT_TEXT: &str = "the key of a permission for one key is text in UTF-8";
 const HALF_BASE64: &str =
     "some bytes of the request are base-64 text and some are not: write all of them in base-64";
 
@@ -273,29 +275,16 @@ impl Reading {
         bytes.unwrap_or_else(|| text.as_bytes().to_vec())
     }
 
-    fn text(&mut self, text: &str) -> String {
-        String::from_utf8_lossy(&self.bytes(text)).into_owned()
-    }
-
-    /// The key and the end of a range. Without an end it is one key.
-    fn range(&mut self, key: &str, end: &Option<String>) -> (String, Option<String>) {
-        let Some(end) = end.as_ref().filter(|end| !end.is_empty()) else {
-            return (self.text(key), None);
-        };
-        let (key, end) = (self.bytes(key), self.bytes(end));
-        let (start, end) = (first_text_from(key), first_text_from(end));
-        match start {
-            Some(start) => (start, Some(end.unwrap_or_else(|| "\0".to_string()))),
-            // No text is behind that: a range that ends where it starts.
-            None => (char::MAX.to_string(), Some(char::MAX.to_string())),
-        }
+    /// The key and the end of a range. Without an end, that is empty.
+    fn range(&mut self, key: &str, end: &Option<String>) -> (Vec<u8>, Vec<u8>) {
+        (self.bytes(key), self.bytes(end.as_deref().unwrap_or("")))
     }
 }
 
 /// Decodes a request, which has to be written in one way.
-fn read<T>(req: T, decode: impl FnOnce(&mut Reading, T) -> T) -> EtcdResult<T> {
+fn read<T>(decode: impl FnOnce(&mut Reading) -> T) -> EtcdResult<T> {
     let mut reading = Reading::default();
-    let req = decode(&mut reading, req);
+    let req = decode(&mut reading);
     if reading.base64 && reading.plain {
         return Err(EtcdError::InvalidBytes(HALF_BASE64));
     }
@@ -304,86 +293,84 @@ fn read<T>(req: T, decode: impl FnOnce(&mut Reading, T) -> T) -> EtcdResult<T> {
 
 /// The key and the end of a permission, in base-64 only: read in another way it
 /// would be for other keys than it says.
-fn read_permission(key: &str, end: &Option<String>) -> EtcdResult<(String, Option<String>)> {
-    let mut reading = Reading::default();
-    let (text, end) = reading.range(key, end);
-    if reading.plain {
-        return Err(EtcdError::InvalidBytes(NOT_BASE64));
-    }
-    // There can be no such key here, and the text in its place is another one.
-    if end.is_none() && b64::decode(key) != text.as_bytes() {
-        return Err(EtcdError::InvalidBytes(NOT_TEXT));
-    }
-    Ok((text, end))
-}
-
-/// Decode base64 keys/values in PutRequest (etcd v3 API compat).
-fn decode_put_request(reading: &mut Reading, mut req: PutRequest) -> PutRequest {
-    req.key = reading.text(&req.key);
-    req.value = reading.text(&req.value);
-    req
-}
-
-/// Decode base64 key in RangeRequest.
-fn decode_range_request(reading: &mut Reading, mut req: RangeRequest) -> RangeRequest {
-    (req.key, req.range_end) = reading.range(&req.key, &req.range_end);
-    req
-}
-
-/// Decode base64 key in DeleteRangeRequest.
-fn decode_delete_request(reading: &mut Reading, mut req: DeleteRangeRequest) -> DeleteRangeRequest {
-    (req.key, req.range_end) = reading.range(&req.key, &req.range_end);
-    req
-}
-
-/// Decode base64 key in WatchCreateRequest.
-fn decode_watch_request(reading: &mut Reading, mut req: WatchCreateRequest) -> WatchCreateRequest {
-    (req.key, req.range_end) = reading.range(&req.key, &req.range_end);
-    if req.key.is_empty() {
-        // "\x00 is the smallest key" (watch.go).
-        req.key.push('\0');
-    }
-    req
-}
-
-/// Where a range starts or ends, as text.
-///
-/// Keys are text in this store, and the limits of a range need not be: the end
-/// of the prefix `п` (`d0 bf`) is `d0 c0`. The first text that does not sort
-/// before those bytes limits the same range, because UTF-8 sorts the way its
-/// characters do. `None` where every text sorts before them.
-fn first_text_from(limit: Vec<u8>) -> Option<String> {
-    let error = match String::from_utf8(limit) {
-        Ok(text) => return Some(text),
-        Err(error) => error,
+fn read_permission(key: &Bytes, end: &Option<Bytes>) -> EtcdResult<(Bytes, Option<Bytes>)> {
+    let decode = |text: &Bytes| {
+        let text = std::str::from_utf8(text).ok();
+        let bytes = text.and_then(b64::decode_strict).map(Bytes);
+        bytes.ok_or(EtcdError::InvalidBytes(NOT_BASE64))
     };
-    let (text, rest) = error.as_bytes().split_at(error.utf8_error().valid_up_to());
-    let mut text = String::from_utf8_lossy(text).into_owned();
-    let mut next = first_char_after(rest);
-    loop {
-        if let Some(next) = next {
-            text.push(next);
-            return Some(text);
-        }
-        // Nothing with this beginning sorts after it; a later beginning does.
-        next = (text.pop()?..=char::MAX).nth(1);
+    let end = end.as_ref().filter(|end| !end.is_empty());
+    Ok((decode(key)?, end.map(decode).transpose()?))
+}
+
+fn put_of(reading: &mut Reading, req: &PutRequest) -> pb::PutRequest {
+    pb::PutRequest {
+        key: reading.bytes(&req.key),
+        value: reading.bytes(&req.value),
+        ..req.into()
     }
 }
 
-/// The first character whose UTF-8 sorts after `bytes`.
-fn first_char_after(bytes: &[u8]) -> Option<char> {
-    // The nth character: the numbers of the surrogates are none.
-    let nth = |n: u32| char::from_u32(if n < 0xd800 { n } else { n + 0x800 });
-    let (mut low, mut high) = (0, char::MAX as u32 + 1 - 0x800);
-    while low < high {
-        let middle = (low + high) / 2;
-        if nth(middle).is_some_and(|c| c.encode_utf8(&mut [0; 4]).as_bytes() > bytes) {
-            high = middle;
-        } else {
-            low = middle + 1;
-        }
+fn range_of(reading: &mut Reading, req: &RangeRequest) -> pb::RangeRequest {
+    let (key, range_end) = reading.range(&req.key, &req.range_end);
+    pb::RangeRequest {
+        key,
+        range_end,
+        ..req.into()
     }
-    nth(low)
+}
+
+fn delete_of(reading: &mut Reading, req: &DeleteRangeRequest) -> pb::DeleteRangeRequest {
+    let (key, range_end) = reading.range(&req.key, &req.range_end);
+    pb::DeleteRangeRequest {
+        key,
+        range_end,
+        ..req.into()
+    }
+}
+
+/// A transaction, and those within.
+fn txn_of(reading: &mut Reading, req: &TxnRequest) -> pb::TxnRequest {
+    let compares = req.compare.iter().map(|compare| {
+        let (key, range_end) = reading.range(&compare.key, &compare.range_end);
+        let mut read = pb::Compare {
+            key,
+            range_end,
+            ..compare.into()
+        };
+        // It is read also where another target makes it of no use.
+        let bytes = reading.bytes(compare.value.as_deref().unwrap_or(""));
+        if let Some(pb::compare::TargetUnion::Value(value)) = &mut read.target_union {
+            *value = bytes;
+        }
+        read
+    });
+    let compare = compares.collect();
+    let mut ops = |ops: &[RequestOp]| {
+        let ops = ops.iter().map(|op| {
+            let request = match op {
+                RequestOp::Put(req) => Op::RequestPut(put_of(reading, req)),
+                RequestOp::Range(req) => Op::RequestRange(range_of(reading, req)),
+                RequestOp::DeleteRange(req) => Op::RequestDeleteRange(delete_of(reading, req)),
+                RequestOp::Txn(req) => Op::RequestTxn(txn_of(reading, req)),
+            };
+            pb::RequestOp {
+                request: Some(request),
+            }
+        });
+        ops.collect()
+    };
+    pb::TxnRequest {
+        compare,
+        success: ops(&req.success),
+        failure: ops(&req.failure),
+    }
+}
+
+/// What a bridge takes, which is text.
+fn text(bytes: Vec<u8>) -> EtcdResult<String> {
+    let what = "keys and values that are no text in UTF-8 do";
+    String::from_utf8(bytes).map_err(|_| EtcdError::OfOneNode(what))
 }
 
 /// Encode KeyValue fields to base64 for response.
@@ -392,34 +379,10 @@ fn encode_kv(kv: &mut KeyValue) {
     kv.value = b64::encode(&kv.value).into_bytes();
 }
 
-/// Decode base64 in a transaction, and in those within.
-fn decode_txn_request(reading: &mut Reading, mut req: TxnRequest) -> TxnRequest {
-    for compare in &mut req.compare {
-        (compare.key, compare.range_end) = reading.range(&compare.key, &compare.range_end);
-        compare.value = compare.value.as_deref().map(|value| reading.text(value));
-    }
-    let mut decode = |ops: Vec<RequestOp>| {
-        let ops = ops.into_iter();
-        ops.map(|op| decode_request_op(reading, op)).collect()
-    };
-    req.success = decode(req.success);
-    req.failure = decode(req.failure);
-    req
-}
-
-fn decode_request_op(reading: &mut Reading, op: RequestOp) -> RequestOp {
-    match op {
-        RequestOp::Put(req) => RequestOp::Put(decode_put_request(reading, req)),
-        RequestOp::Range(req) => RequestOp::Range(decode_range_request(reading, req)),
-        RequestOp::DeleteRange(req) => RequestOp::DeleteRange(decode_delete_request(reading, req)),
-        RequestOp::Txn(req) => RequestOp::Txn(decode_txn_request(reading, req)),
-    }
-}
-
-/// Encode the keys of a permission, which are text here.
+/// Encode the keys of a permission.
 fn encode_permission(mut perm: Permission) -> Permission {
-    perm.key = b64::encode(perm.key.as_bytes());
-    perm.range_end = perm.range_end.map(|end| b64::encode(end.as_bytes()));
+    perm.key = b64::encode(&perm.key).into();
+    perm.range_end = perm.range_end.map(|end| b64::encode(&end).into());
     perm
 }
 
@@ -446,14 +409,22 @@ async fn kv_range(
     caller: Caller,
     Json(req): Json<RangeRequest>,
 ) -> Result<Response, ApiError> {
-    let req = read(req, decode_range_request)?;
-    let range = |store: &KvStore| store.range(&req);
-    match store.read_as(&caller, |judge| judge.range(&req), range) {
+    let req = read(|reading| range_of(reading, &req))?;
+    let range = |store: &KvStore| store.range_of(&req);
+    match store.read_as(&caller, |judge| judge.kv_range(&req), range) {
         Ok(mut resp) => {
             resp.kvs.iter_mut().for_each(encode_kv);
             Ok(Json(resp).into_response())
         }
         Err(e) => Err(e.into()),
+    }
+}
+
+/// Refuses what the nodes would not have alike.
+fn of_one_node(bridge: &Option<Extension<SharedRaftBridge>>, what: &'static str) -> EtcdResult<()> {
+    match bridge {
+        None => Ok(()),
+        Some(_) => Err(EtcdError::OfOneNode(what)),
     }
 }
 
@@ -505,7 +476,7 @@ async fn kv_put(
         let message = "ignore_value and ignore_lease are not supported";
         return (StatusCode::BAD_REQUEST, message).into_response();
     }
-    let req = match read(body.request, decode_put_request) {
+    let req = match read(|reading| put_of(reading, &body.request)) {
         Ok(req) => req,
         Err(e) => return ApiError::from(e).into_response(),
     };
@@ -513,33 +484,20 @@ async fn kv_put(
     // The apply daemon writes the key into the local KvStore on commit;
     // by the time the bridge returns Ok, this node has the entry.
     if let Some(Extension(b)) = bridge {
-        let lease = |store: &KvStore| store.lease_is_there(&req);
-        if let Err(e) = store.read_as(&caller, |judge| judge.put(&req), lease) {
+        let lease = |store: &KvStore| store.lease_is_there(req.lease);
+        if let Err(e) = store.read_as(&caller, |judge| judge.kv_put(&req), lease) {
             return ApiError::from(e).into_response();
         }
-        match b
-            .propose_put(req.key.clone(), req.value.clone(), req.lease)
-            .await
-        {
+        let (key, value) = match (text(req.key), text(req.value)) {
+            (Ok(key), Ok(value)) => (key, value),
+            (Err(e), _) | (_, Err(e)) => return ApiError::from(e).into_response(),
+        };
+        let lease = Some(req.lease).filter(|lease| *lease != 0);
+        match b.propose_put(key, value, lease).await {
             Ok(()) => {
                 // The bridge has already applied through the daemon.
-                // Re-read the row so the response carries the same
-                // shape as the direct path (header.revision +
-                // prev_kv encoded when available).
-                let range = RangeRequest {
-                    key: req.key.clone(),
-                    range_end: None,
-                    limit: None,
-                    revision: None,
-                    keys_only: false,
-                    count_only: false,
-                };
-                let header = match store.range(&range) {
-                    Ok(r) => r.header,
-                    Err(_) => ResponseHeader::default(),
-                };
                 let resp = PutResponse {
-                    header,
+                    header: store.header(),
                     prev_kv: None,
                 };
                 return Json(resp).into_response();
@@ -548,8 +506,8 @@ async fn kv_put(
         }
     }
     // Single-node mode (no bridge installed): direct apply.
-    let put = |writer: &Writer| writer.put_checked(&req);
-    let mut resp = match store.write_as(&caller, |judge| judge.put(&req), put) {
+    let put = |writer: &Writer| writer.put_of(&req);
+    let mut resp = match store.write_as(&caller, |judge| judge.kv_put(&req), put) {
         Ok(resp) => resp,
         Err(e) => return ApiError::from(e).into_response(),
     };
@@ -565,20 +523,22 @@ async fn kv_delete_range(
     caller: Caller,
     Json(req): Json<DeleteRangeRequest>,
 ) -> Response {
-    let req = match read(req, decode_delete_request) {
+    let req = match read(|reading| delete_of(reading, &req)) {
         Ok(req) => req,
         Err(e) => return ApiError::from(e).into_response(),
     };
-    let decide = |judge: &Judge| judge.delete_range(&req);
+    let decide = |judge: &Judge| judge.kv_delete_range(&req);
     // Multi-node Raft mode: propose-and-wait through the bridge.
     if let Some(Extension(b)) = bridge {
         if let Err(e) = store.read_as(&caller, decide, |_| Ok(())) {
             return ApiError::from(e).into_response();
         }
-        match b
-            .propose_delete(req.key.clone(), req.range_end.clone())
-            .await
-        {
+        let end = Some(req.range_end).filter(|end| !end.is_empty());
+        let (key, end) = match (text(req.key), end.map(text).transpose()) {
+            (Ok(key), Ok(end)) => (key, end),
+            (Err(e), _) | (_, Err(e)) => return ApiError::from(e).into_response(),
+        };
+        match b.propose_delete(key, end).await {
             Ok(()) => {
                 // The bridge has already applied through the daemon;
                 // return an empty response shaped like the direct
@@ -595,7 +555,7 @@ async fn kv_delete_range(
         }
     }
     // Single-node mode: direct apply.
-    let delete = |writer: &Writer| Ok(writer.delete_range(&req));
+    let delete = |writer: &Writer| writer.delete_of(&req);
     let mut resp = match store.write_as(&caller, decide, delete) {
         Ok(resp) => resp,
         Err(e) => return ApiError::from(e).into_response(),
@@ -608,12 +568,15 @@ async fn kv_delete_range(
 
 async fn kv_txn(
     State(store): State<Arc<KvStore>>,
+    bridge: Option<Extension<SharedRaftBridge>>,
     caller: Caller,
     Json(req): Json<TxnRequest>,
 ) -> Answer<TxnResponse> {
-    let req = read(req, decode_txn_request)?;
-    let txn = |writer: &Writer| writer.txn_checked(&req);
-    answer(store.write_as(&caller, |judge| judge.txn(&req), txn))
+    of_one_node(&bridge, "transactions do")?;
+    let req = read(|reading| txn_of(reading, &req))?;
+    kv::check_txn(&req)?;
+    let txn = |writer: &Writer| writer.txn_of(&req);
+    answer(store.write_as(&caller, |judge| judge.kv_txn(&req), txn))
 }
 
 async fn kv_compaction(
@@ -632,10 +595,14 @@ async fn watch_create(
     caller: Caller,
     Json(req): Json<WatchCreateRequest>,
 ) -> Answer<WatchResponse> {
-    let req = read(req, decode_watch_request)?;
-    let end = req.range_end.as_deref().map(str::as_bytes);
-    let create = |writer: &Writer| Ok(writer.store().watch_create(&req));
-    let decide = |judge: &Judge| judge.read(req.key.as_bytes(), end);
+    let (mut key, end) = read(|reading| reading.range(&req.key, &req.range_end))?;
+    if key.is_empty() {
+        // "\x00 is the smallest key" (watch.go).
+        key.push(0);
+    }
+    let end = end_of(&end);
+    let create = |writer: &Writer| Ok(writer.store().watch_of(&key, end, &req));
+    let decide = |judge: &Judge| judge.read(&key, end);
     answer(store.write_as(&caller, decide, create))
 }
 
@@ -754,9 +721,11 @@ fn canceled(watch_id: Option<i64>, error: &EtcdError) -> Event {
 
 async fn lease_grant(
     State(store): State<Arc<KvStore>>,
+    bridge: Option<Extension<SharedRaftBridge>>,
     caller: Caller,
     Json(req): Json<LeaseGrantRequest>,
 ) -> Answer<LeaseGrantResponse> {
+    of_one_node(&bridge, "leases do")?;
     let grant = |writer: &Writer| writer.lease_grant(&req);
     answer(store.write_as(&caller, |judge| judge.signed_in(), grant))
 }
@@ -769,9 +738,11 @@ struct LeaseRevokeReq {
 
 async fn lease_revoke(
     State(store): State<Arc<KvStore>>,
+    bridge: Option<Extension<SharedRaftBridge>>,
     caller: Caller,
     Json(req): Json<LeaseRevokeReq>,
 ) -> Answer<serde_json::Value> {
+    of_one_node(&bridge, "leases do")?;
     let revoke = |writer: &Writer| writer.lease_revoke(req.id);
     let done = store.write_as(&caller, |judge| judge.write_lease(req.id), revoke);
     answer(done.map(|()| serde_json::json!({"header": {}})))

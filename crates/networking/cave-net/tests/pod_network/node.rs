@@ -83,7 +83,9 @@ pub(crate) use node_tests;
 
 /// One line on the real standard error, which the test harness does not hide.
 pub fn say(line: &str) {
-    let _ = writeln!(io::stderr(), "pod_network: {line}");
+    // In one piece: other tests write at the same time.
+    let line = format!("pod_network: {line}\n");
+    let _ = io::stderr().write_all(line.as_bytes());
 }
 
 /// Says that a part was left out because the machine does not allow it. Where
@@ -544,8 +546,22 @@ pub fn ask(ns: &Path, address: IpAddr, port: u16) -> io::Result<String> {
 }
 
 pub fn ask_from(ns: &Path, from: Option<IpAddr>, address: IpAddr, port: u16) -> io::Result<String> {
-    let stream = in_ns(ns, || connect(from, address, port))?;
-    stream.set_read_timeout(Some(PATIENCE))?;
+    read_answer(
+        in_ns(ns, || connect(from, address, port, PATIENCE))?,
+        PATIENCE,
+    )
+}
+
+/// The same with less patience, for many tries at once.
+pub fn try_ask(ns: &Path, address: IpAddr, port: u16, patience: Duration) -> io::Result<String> {
+    read_answer(
+        in_ns(ns, || connect(None, address, port, patience))?,
+        PATIENCE,
+    )
+}
+
+fn read_answer(stream: TcpStream, patience: Duration) -> io::Result<String> {
+    stream.set_read_timeout(Some(patience))?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
     match line.trim_end() {
@@ -554,10 +570,15 @@ pub fn ask_from(ns: &Path, from: Option<IpAddr>, address: IpAddr, port: u16) -> 
     }
 }
 
-fn connect(from: Option<IpAddr>, address: IpAddr, port: u16) -> io::Result<TcpStream> {
+fn connect(
+    from: Option<IpAddr>,
+    address: IpAddr,
+    port: u16,
+    patience: Duration,
+) -> io::Result<TcpStream> {
     let to = SocketAddr::new(address, port);
     let Some(from) = from else {
-        return TcpStream::connect_timeout(&to, PATIENCE);
+        return TcpStream::connect_timeout(&to, patience);
     };
     // The standard library cannot choose the address a connection comes from.
     use rustix::event::{poll, PollFd, PollFlags, Timespec};
@@ -573,7 +594,7 @@ fn connect(from: Option<IpAddr>, address: IpAddr, port: u16) -> io::Result<TcpSt
         Ok(()) | Err(rustix::io::Errno::INPROGRESS) => {}
         Err(e) => return Err(e.into()),
     }
-    let patience = Timespec::try_from(PATIENCE).unwrap();
+    let patience = Timespec::try_from(patience).unwrap();
     if poll(&mut [PollFd::new(&socket, PollFlags::OUT)], Some(&patience))? == 0 {
         return Err(io::ErrorKind::TimedOut.into());
     }
@@ -586,7 +607,7 @@ fn connect(from: Option<IpAddr>, address: IpAddr, port: u16) -> io::Result<TcpSt
 pub struct OpenConnection(BufReader<TcpStream>);
 
 pub fn keep_open(ns: &Path, address: IpAddr, port: u16) -> OpenConnection {
-    let stream = in_ns(ns, || connect(None, address, port)).unwrap();
+    let stream = in_ns(ns, || connect(None, address, port, PATIENCE)).unwrap();
     stream.set_read_timeout(Some(PATIENCE)).unwrap();
     let mut reader = BufReader::new(stream);
     reader.read_line(&mut String::new()).unwrap();
@@ -620,6 +641,24 @@ impl Sniffer {
             )
             .unwrap()
         }))
+    }
+
+    /// How many messages about a better way have come so far.
+    pub fn redirects(&self) -> usize {
+        std::thread::sleep(Duration::from_millis(100));
+        let mut count = 0;
+        let mut frame = [0u8; 2048];
+        while let Ok((_, length)) = rustix::net::recv(&self.0, &mut frame, RecvFlags::empty()) {
+            let frame = &frame[..length.min(2048)];
+            let ipv4 = frame.get(12..14) == Some(&[0x08, 0x00])
+                && frame.get(23) == Some(&1)
+                && frame.get(34) == Some(&5);
+            let ipv6 = frame.get(12..14) == Some(&[0x86, 0xdd])
+                && frame.get(20) == Some(&58)
+                && frame.get(54) == Some(&137);
+            count += usize::from(ipv4 || ipv6);
+        }
+        count
     }
 
     /// How many TCP frames from or to this port have come so far.
@@ -687,4 +726,31 @@ pub fn send_icmpv6(ns: &Path, to: Ipv6Addr, message: &[u8]) {
         let flags = rustix::net::SendFlags::empty();
         rustix::net::sendto(&socket, message, flags, &to).unwrap();
     });
+}
+
+/// Reads and forgets everything it is sent.
+pub fn sink(ns: &Path, family: Family, port: u16) -> Server {
+    let listener = in_ns(ns, || TcpListener::bind((family.any(), port)).unwrap());
+    listener.set_nonblocking(true).unwrap();
+    Server::start(move || match listener.accept() {
+        Ok((mut stream, _)) => {
+            stream.set_nonblocking(false).unwrap();
+            let mut buffer = vec![0; 1 << 18];
+            while stream.read(&mut buffer).is_ok_and(|n| n > 0) {}
+        }
+        Err(_) => std::thread::sleep(Duration::from_millis(2)),
+    })
+}
+
+/// Gbit/s over one connection for a second.
+pub fn throughput(ns: &Path, address: IpAddr, port: u16) -> f64 {
+    let mut stream = in_ns(ns, || connect(None, address, port, PATIENCE)).unwrap();
+    let block = vec![0u8; 1 << 18];
+    let start = Instant::now();
+    let mut sent = 0usize;
+    while start.elapsed() < Duration::from_secs(1) {
+        stream.write_all(&block).unwrap();
+        sent += block.len();
+    }
+    sent as f64 * 8.0 / 1e9 / start.elapsed().as_secs_f64()
 }

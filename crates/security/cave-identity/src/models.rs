@@ -188,7 +188,8 @@ pub struct JwtSvidClaims {
     pub sub: String,
     pub aud: Vec<String>,
     pub exp: i64,
-    pub iat: i64,
+    /// Not every token says when it was issued.
+    pub iat: Option<i64>,
 }
 
 /// Agent attestation record — `pkg/server/datastore.AttestedNode`.

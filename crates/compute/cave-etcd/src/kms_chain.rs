@@ -20,7 +20,8 @@
 //! Mirrors etcd v3.6.10 (`server/storage/datadir/encryption.go`) +
 //! Kubernetes EncryptionConfiguration v2 (KEP-3299 §6).
 
-use crate::kms::{InMemoryKmsProvider, KmsError, KmsProvider};
+use crate::kms::{new_dek, no_random, InMemoryKmsProvider, KmsError, KmsProvider};
+use crate::seal;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
@@ -115,7 +116,8 @@ pub enum ProviderKind {
     /// Plaintext passthrough — used to migrate existing data into an
     /// encrypted store without rewriting it.
     Identity,
-    /// AES-CBC fallback — etcd v3.6 `aescbc` provider.
+    /// The slot of the `aescbc` provider of etcd v3.6: a key from the
+    /// configuration. Values are sealed with AES-256-GCM here.
     AesCbc,
     /// KMSv2 envelope — wraps the upstream KmsProvider.
     KmsV2,
@@ -259,9 +261,10 @@ impl ProviderChain {
         let inner_ct = match p.kind {
             ProviderKind::Identity => combined_aad_identity_seal(plaintext, &combined_aad),
             ProviderKind::AesCbc | ProviderKind::KmsV2 => {
-                let dek = [0x42u8; 32];
+                let dek = new_dek()?;
                 let (kek_id, wrapped) = p.inner.wrap_dek(&dek)?;
-                let body = xor_seal(&dek, plaintext, &combined_aad);
+                let body =
+                    seal::seal_with_nonce(&dek, plaintext, &combined_aad).ok_or_else(no_random)?;
                 pack_kmsv2_inner(&kek_id, &wrapped, &body)
             }
         };
@@ -292,7 +295,8 @@ impl ProviderChain {
                     }
                     let mut dek = [0u8; 32];
                     dek.copy_from_slice(&dek_vec);
-                    xor_open(&dek, body, &combined_aad)?
+                    seal::open_with_nonce(&dek, body, &combined_aad)
+                        .ok_or_else(|| KmsError::Decrypt("auth fail".into()))?
                 }
             };
             self.decrypt_count.fetch_add(1, Ordering::SeqCst);
@@ -335,7 +339,7 @@ impl ProviderChain {
                         }
                     }
                     ProviderKind::AesCbc | ProviderKind::KmsV2 => {
-                        let dek = [0x42u8; 32];
+                        let dek = new_dek()?;
                         let (kid, wrapped) = p.inner.wrap_dek(&dek)?;
                         let raw = p.inner.unwrap_dek(&kid, &wrapped)?;
                         if raw.len() != 32 || raw != dek.as_slice() {
@@ -390,64 +394,10 @@ fn combine_aad(prefix: &[u8], suffix: &[u8]) -> Vec<u8> {
     out
 }
 
-const TAG_LEN: usize = 16;
+const TAG_LEN: usize = seal::TAG_LEN;
 
-fn fnv_byte(seed: u64, byte_idx: usize, data: &[u8]) -> u8 {
-    let mut h: u64 = 0xcbf29ce484222325 ^ seed ^ (byte_idx as u64).wrapping_mul(0x100000001b3);
-    for &b in data {
-        h = h.wrapping_mul(0x100000001b3).wrapping_add(b as u64);
-    }
-    (h ^ h.rotate_right(31)) as u8
-}
-
-fn xor_seal(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(plaintext.len() + TAG_LEN);
-    for (i, &b) in plaintext.iter().enumerate() {
-        out.push(b ^ fnv_byte(u64::from_be_bytes(key[..8].try_into().unwrap()), i, key));
-    }
-    let mut tag = [0u8; TAG_LEN];
-    for (i, slot) in tag.iter_mut().enumerate() {
-        let mut h: u64 = 0x9e3779b97f4a7c15 ^ (i as u64).wrapping_mul(0x100000001b3);
-        for &b in key.iter().chain(out.iter()).chain(aad.iter()) {
-            h = h.wrapping_mul(0x100000001b3).wrapping_add(b as u64);
-        }
-        *slot = (h ^ h.rotate_right(31)) as u8;
-    }
-    out.extend_from_slice(&tag);
-    out
-}
-
-fn xor_open(key: &[u8; 32], ct: &[u8], aad: &[u8]) -> Result<Vec<u8>, ChainError> {
-    if ct.len() < TAG_LEN {
-        return Err(ChainError::Provider(KmsError::Decrypt(
-            "ct too short".into(),
-        )));
-    }
-    let split = ct.len() - TAG_LEN;
-    let (body, tag) = (&ct[..split], &ct[split..]);
-    let mut want = [0u8; TAG_LEN];
-    for (i, slot) in want.iter_mut().enumerate() {
-        let mut h: u64 = 0x9e3779b97f4a7c15 ^ (i as u64).wrapping_mul(0x100000001b3);
-        for &b in key.iter().chain(body.iter()).chain(aad.iter()) {
-            h = h.wrapping_mul(0x100000001b3).wrapping_add(b as u64);
-        }
-        *slot = (h ^ h.rotate_right(31)) as u8;
-    }
-    let mut diff: u8 = 0;
-    for (a, b) in tag.iter().zip(want.iter()) {
-        diff |= a ^ b;
-    }
-    if diff != 0 {
-        return Err(ChainError::Provider(KmsError::Decrypt("auth fail".into())));
-    }
-    Ok(body
-        .iter()
-        .enumerate()
-        .map(|(i, &b)| b ^ fnv_byte(u64::from_be_bytes(key[..8].try_into().unwrap()), i, key))
-        .collect())
-}
-
-/// Identity provider: passthrough body + small AAD-bound mac so AAD
+/// Identity provider: passthrough body + small AAD-bound checksum (no key, so
+/// it finds mistakes and nothing else) so AAD
 /// changes still cause a decryption failure (matches Kubernetes'
 /// IdentityTransformer with WithFingerprint).
 fn combined_aad_identity_seal(plaintext: &[u8], aad: &[u8]) -> Vec<u8> {

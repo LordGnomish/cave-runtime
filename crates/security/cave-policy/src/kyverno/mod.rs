@@ -165,7 +165,9 @@ impl KyvernoEngine {
                         match image_verify::verify_images_rule(rule, resource, &context) {
                             Ok(image_results) => {
                                 for ir in &image_results {
-                                    if !ir.verified {
+                                    // Without an error the rule asked for
+                                    // nothing that is missing.
+                                    if let Some(error) = &ir.error {
                                         if spec.validation_failure_action
                                             == ValidationFailureAction::Enforce
                                         {
@@ -174,9 +176,7 @@ impl KyvernoEngine {
                                         result.violations.push(PolicyViolation {
                                             policy: policy_name.to_string(),
                                             rule: rule.name.clone(),
-                                            message: ir.error.clone().unwrap_or_else(|| {
-                                                format!("image {} not verified", ir.image)
-                                            }),
+                                            message: error.clone(),
                                             severity: None,
                                             resource: None,
                                         });

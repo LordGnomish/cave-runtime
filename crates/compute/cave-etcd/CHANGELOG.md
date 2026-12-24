@@ -7,6 +7,27 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- etcd's own clients work: `router_with_bridge` has the gRPC services of etcd
+  v3.6.10 beside the HTTP routes. `CLIENTS.md` has the commands of `etcdctl` one
+  by one, and what is refused where writes go through Raft.
+  - Keys and values are any bytes.
+  - Ranges have a limit, an order and bounds for the revisions. Transactions
+    answer with what each operation did. Watches start at a revision, go on
+    until they are canceled and tell their progress. Leases are renewed over a
+    stream.
+  - `Maintenance` has the status, the alarms, the hash of the keys as etcd
+    computes it, and a snapshot in the format of etcd.
+  - The build takes `protoc`, as that of `cave-dns` does.
+- The keys and their history are kept as in etcd, for the HTTP routes too. What
+  a client sees: a transaction, a lease that ends and a delete are one revision,
+  and a delete of nothing is none; a compaction keeps what every key had in its
+  revision; a range at a revision that is still to come is refused with 400; a
+  store that was put back from a snapshot has nothing from before it.
+- The server chooses the number of a lease at random.
+- Envelopes (`kms`, `kms_v2`, `kms_chain`) have a new random key and nonce for
+  each value, and both the value and its key are sealed with AES-256-GCM. The
+  wire format of `kms_v2` is version 2, and envelopes from before are not
+  opened. `reset_dek_counter_for_test` and `reset_nonce_for_test` are gone.
 - A store from `snap_db::restore_into_store` is as it was saved: every key has
   its revisions and its version, and the next change comes after the revision of
   the snapshot. What is older than the snapshot counts as compacted. Before, the

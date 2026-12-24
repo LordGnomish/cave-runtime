@@ -11,6 +11,10 @@ the runtime hits `v1.0`.
   nftables. `run(client, config, stop)` watches services, EndpointSlices and
   the node, and keeps one table up to date; `clean_up` removes it. See
   `docs/services-and-names.md`.
+- `service_rules`: a ClusterIP belongs to its service, there are limits for the
+  values of a service and for connections to health ports, a service that `nft`
+  does not take is left out alone, and `run` ends with an error when a part of it
+  ends.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

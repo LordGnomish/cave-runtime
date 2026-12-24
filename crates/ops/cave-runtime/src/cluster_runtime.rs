@@ -30,11 +30,13 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use axum_server::tls_rustls::RustlsConfig;
 use cave_apiserver::access::{Access, NODES};
+use hyper_util::rt::TokioTimer;
 use ring::{hmac, rand::SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tokio::fs;
 use tracing::{error, info, warn};
 
@@ -198,7 +200,7 @@ impl ClusterRuntime {
         // etcd is like one with `--client-cert-auth`. At the apiserver a new
         // node has no certificate yet, and neither has who looks after its
         // health.
-        let etcd_tls = tls("etcd", WithoutCertificate::Refused)?;
+        let etcd_tls = cluster_tls::with_http2(&tls("etcd", WithoutCertificate::Refused)?);
         let api_tls = tls("apiserver", WithoutCertificate::Nobody)?;
         let to_peers = self.client_for_peers()?;
 
@@ -213,11 +215,20 @@ impl ClusterRuntime {
             etcd: etcd.local_addr()?,
         };
 
+        let local = self.peer_registry.local_id;
+        self.etcd_store
+            .set_members(self.members_of_etcd(ports.etcd), local);
+
         // From here on every change of etcd is on the disk before its answer.
         // Whoever has the ports is the only one who writes these files.
         let found = self.etcd_found.clone();
         let etcd_log = EtcdLog::open(&self.data_dir, self.etcd_store.clone(), found).await?;
         let _ = self.etcd_log.set(etcd_log.clone());
+        // The keys of a lease go when its time is over. One node of several
+        // that did it would have other keys than the rest.
+        if self.manifest.peers.is_empty() {
+            cave_etcd::store::start_background_tasks(self.etcd_store.clone());
+        }
 
         // Multi-node mode: install a RaftBridge so write handlers
         // propose-and-wait through the Raft core. Single-node mode
@@ -329,9 +340,48 @@ impl ClusterRuntime {
         let etcd_routes = cluster_access::etcd(etcd_routes, &self.manifest.cluster_name);
         let access = Access::new(self.apiserver_store.clone());
         let api_routes = cluster_access::apiserver(self.routes_of_the_apiserver(), access);
-        serve("cave-etcd", etcd, etcd_tls, etcd_routes)?;
-        serve("cave-apiserver", api, api_tls, api_routes)?;
+        serve("cave-etcd", etcd, etcd_tls, Http2::OF_ETCD, etcd_routes)?;
+        serve(
+            "cave-apiserver",
+            api,
+            api_tls,
+            Http2::OF_THE_APISERVER,
+            api_routes,
+        )?;
         Ok(ports)
+    }
+
+    /// The members of etcd, with the addresses its clients find them at. The
+    /// port of this one can have been chosen by the system.
+    fn members_of_etcd(&self, own: SocketAddr) -> Vec<cave_etcd::models::Member> {
+        let member = |id, address: &str, port| {
+            let peer_url = ensure_https(address);
+            let host = peer_url
+                .rsplit_once(':')
+                .map_or(&*peer_url, |(host, _)| host);
+            cave_etcd::models::Member {
+                id,
+                name: format!("node-{id}"),
+                client_urls: vec![format!("{host}:{port}")],
+                peer_urls: vec![peer_url],
+                is_learner: false,
+            }
+        };
+        let local = &self.manifest.advertise_address;
+        let mut members = vec![member(self.peer_registry.local_id, local, own.port())];
+        for peer in &self.manifest.peers {
+            let Some((id, address)) = parse_peer_entry(peer) else {
+                continue;
+            };
+            let port = parse_advertise_port(&address).unwrap_or(APISERVER_PORT);
+            match id.parse() {
+                Ok(id) if members.iter().all(|m| m.id != id) => {
+                    members.push(member(id, &address, etcd_port(port)));
+                }
+                _ => {}
+            }
+        }
+        members
     }
 
     /// The routes on port 2379. `cluster_access` stands in front of them.
@@ -444,16 +494,53 @@ fn listen(address: SocketAddr) -> Result<TcpListener> {
     TcpListener::bind(address).with_context(|| format!("cannot listen on {address}"))
 }
 
+/// How a port speaks HTTP/2.
+struct Http2 {
+    /// How many streams a connection has at a time.
+    streams: u32,
+    /// Asks a client whether it is there, so often, and lets it go when it does
+    /// not answer for so long.
+    ping: Option<(Duration, Duration)>,
+}
+
+impl Http2 {
+    /// As in etcd, every watch of a client can be a stream of its own. etcd
+    /// waits for two hours before it asks (`--grpc-keepalive-interval`); its
+    /// clients do so more often themselves. The time for the answer is that of
+    /// etcd.
+    const OF_ETCD: Self = Self {
+        streams: u32::MAX,
+        ping: Some(match cfg!(test) {
+            true => (Duration::from_secs(1), Duration::from_secs(5)),
+            false => (Duration::from_secs(60), Duration::from_secs(20)),
+        }),
+    };
+
+    const OF_THE_APISERVER: Self = Self {
+        streams: 200,
+        ping: None,
+    };
+}
+
 /// Serves `routes` on `listener` for as long as the process runs, to those whom
 /// the TLS side lets in.
 fn serve(
     name: &'static str,
     listener: TcpListener,
     tls: RustlsConfig,
+    http2: Http2,
     routes: Router,
 ) -> Result<()> {
     info!(addr = %listener.local_addr()?, "{name} TLS listener starting");
-    let server = axum_server::from_tcp(listener).acceptor(Doorkeeper::new(tls, NOBODYS_TIME));
+    let mut server = axum_server::from_tcp(listener).acceptor(Doorkeeper::new(tls, NOBODYS_TIME));
+    let mut builder = server.http_builder().http2();
+    builder.max_concurrent_streams(http2.streams);
+    if let Some((interval, answer)) = http2.ping {
+        builder
+            .timer(TokioTimer::new())
+            .keep_alive_interval(interval)
+            .keep_alive_timeout(answer);
+    }
     tokio::spawn(async move {
         if let Err(e) = server.serve(routes.into_make_service()).await {
             error!(error = %e, "{name} TLS listener ended");

@@ -805,8 +805,8 @@ async fn a_command_runs_in_the_container() {
     let id = world.start(request, &image).await;
     world.until_line(id, "ready").await;
 
-    let script = "cat mark; id -u; echo $FROM_IMAGE$OF_THE_POD$HERE; readlink /proc/1/ns/net \
-                  /proc/self/ns/net; grep -E '^(NoNewPrivs|Seccomp):' /proc/self/status | tr -d '\\t'; \
+    let script = "cat mark; id -u; echo $FROM_IMAGE$OF_THE_POD$HERE; readlink /proc/1/ns/net; \
+                  readlink /proc/self/ns/net; grep -E '^(NoNewPrivs|Seccomp):' /proc/self/status | tr -d '\\t'; \
                   echo problem >&2; exit 4";
     let mut request = exec(&["sh", "-c", script]);
     request.env.insert("HERE".into(), "2".into());
@@ -1260,6 +1260,29 @@ async fn a_monitor_that_stands_still_holds_up_nobody_else() {
     );
     assert_eq!(running.status, ContainerStatus::Running);
 
+    let ended = whole_end(&world, id).await;
+    assert_eq!((ended.exit_code, ended.message), (Some(3), None));
+}
+
+/// Whoever waits for the end hears of it all the same.
+#[tokio::test]
+async fn an_end_is_heard_though_the_monitor_stands_still() {
+    let name = "an_end_is_heard_though_the_monitor_stands_still";
+    let Some(world) = World::new(name).await else {
+        return;
+    };
+    let (engine, image) = (world.engine(), world.shell().await);
+    let id = world.start(world.request(WAITS), &image).await;
+    world.until_line(id, "ready").await;
+    let monitor = monitor_of(engine.state(id).await.unwrap().pid.unwrap());
+
+    kill(monitor, Signal::SIGSTOP).unwrap();
+    let_go(&world, id).await;
+    let heard = tokio::time::timeout(LONG / 2, engine.wait(id)).await;
+    kill(monitor, Signal::SIGCONT).unwrap();
+
+    let heard = heard.expect("nobody hears of the end").unwrap();
+    assert_eq!(heard.status, ContainerStatus::Stopped);
     let ended = whole_end(&world, id).await;
     assert_eq!((ended.exit_code, ended.message), (Some(3), None));
 }

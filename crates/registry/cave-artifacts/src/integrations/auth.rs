@@ -208,9 +208,13 @@ impl HarborAuthBridge {
         project: &str,
         action: &str,
     ) -> bool {
+        let direct = format!("cave-artifacts:{action}");
+        // What is on the token is the limit for the bindings below as well.
+        if !ctx.is_within_limits(&direct) {
+            return false;
+        }
         // Honour cave-auth's explicit permission grant first (covers
         // platform-admin override; cave-auth seeds platform-admin with `*`).
-        let direct = format!("cave-artifacts:{action}");
         if ctx.has_permission(&direct) || ctx.has_permission("cave-artifacts:*") {
             return true;
         }
@@ -237,6 +241,7 @@ mod tests {
             groups: vec![],
             okta_claims: serde_json::json!({}),
             token_type: TokenType::Jwt,
+            limits: None,
         }
     }
 

@@ -23,4 +23,7 @@ done
 
 there=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name == env.TAG) | .html_url')
 [ -z "$there" ] || { echo "$TAG has a release: $there" >&2; exit 1; }
-gh release create "$TAG" --verify-tag --draft --generate-notes --title "Cave Runtime $TAG" "${files[@]}"
+gh release create "$TAG" --verify-tag --draft --generate-notes --title "Cave Runtime $TAG" "${files[@]}" || {
+  echo "$TAG may have a draft now that is not complete: delete the draft before this runs again" >&2
+  exit 1
+}

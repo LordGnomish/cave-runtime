@@ -115,7 +115,7 @@ The image is in no registry; Docker builds it, in about 20 minutes:
 ```bash
 docker build -t cave-runtime https://github.com/LordGnomish/cave-runtime.git
 docker run -d --name cave -p 127.0.0.1:8080:8080 -v cave:/var/lib/cave cave-runtime
-export CAVE_TOKEN=$(docker exec cave cat local-admin-127.0.0.1-8080.token)   # good for two minutes
+export CAVE_TOKEN=$(docker exec cave sh -c "until cat local-admin-127.0.0.1-8080.token 2>/dev/null; do sleep 0.2; done")   # good for two minutes
 ```
 
 The volume keeps `jwt.key`. `scripts/image_smoke.sh cave-runtime` tries an
@@ -215,7 +215,10 @@ Smoke-test the control plane:
 ```bash
 cavectl etcd put /demo/foo bar
 cavectl etcd watch /demo/ --prefix    # registers a watch and prints its id
-cavectl apiserver get pods -A         # empty: cavectl cannot create a pod yet
+cavectl apply -f docs/examples/hello-pod.yaml
+cavectl get pods -A                   # Pending until a node takes it
+cavectl describe pod hello -n hello
+cavectl delete -f docs/examples/hello-pod.yaml
 cavectl scheduler nodes
 ```
 
@@ -272,8 +275,7 @@ A production deployment typically uses:
 5. **Network:** plain TCP/IP between nodes; mesh dataplane is `cave-mesh`
    Ambient (no sidecar). Identity is SPIFFE via `cave-auth`.
 6. **TLS:** managed by `cave-certs` (ACME) and `cave-vault` (issuing CA).
-   PQC-hybrid handshake by default per
-   ADR-GOLDEN-003.
+   PQC-hybrid handshake by default.
 7. **Backup:** `cave-backup` runs scheduled snapshots; `cavectl` has no
    working command to restore one yet.
 8. **Observability:** built-in `cave-metrics` (Prometheus parity),

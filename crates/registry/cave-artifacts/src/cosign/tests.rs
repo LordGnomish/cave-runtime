@@ -4,14 +4,16 @@
 //! Cosign module unit + integration tests.
 //!
 //! Real ECDSA round-trip, real Ed25519 half of the hybrid composite
-//! (the ML-DSA half is a fixture — tests detect tampering by mutating
+//! (tests detect tampering by mutating
 //! the composite and asserting the right typed error fires).
 
 #![cfg(test)]
 
 use super::manifest::{SignatureIndex, build_payload, manifest_digest, signature_tag};
 use super::routes::{CosignState, router};
-use super::{Alg, CosignError, KeyPair, PublicKeyHandle, Signature, sign, verify};
+use super::{
+    Alg, CosignError, KeyPair, PublicKeyHandle, Signature, base64_decode, base64_std, sign, verify,
+};
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode},
@@ -153,17 +155,25 @@ fn alg_parse_round_trips_known_aliases() {
 }
 
 #[test]
-fn pqc_public_handle_exposes_seed_and_classical() {
+fn pqc_public_handle_has_the_public_halves_and_nothing_else() {
     let key = KeyPair::generate(Alg::MlDsa65);
+    let shown = serde_json::to_string(&key.public_handle().unwrap()).unwrap();
+    let KeyPair::MlDsa65 { hybrid, .. } = &key else {
+        panic!("wrong variant");
+    };
+    for private in [hybrid.pqc_key_seed, hybrid.classical.to_bytes()] {
+        assert!(!shown.contains(&base64_std(&private)[..40]));
+        assert!(!shown.contains(&hex::encode(private)));
+    }
     match key.public_handle().unwrap() {
         PublicKeyHandle::MlDsa65 {
             classical_b64,
-            pqc_seed_b64,
+            pqc_public_b64,
             expected_pqc_len,
             ..
         } => {
             assert!(!classical_b64.is_empty());
-            assert!(!pqc_seed_b64.is_empty());
+            assert_eq!(base64_decode(&pqc_public_b64).unwrap().len(), 1952);
             assert_eq!(expected_pqc_len, 3309);
         }
         PublicKeyHandle::EcdsaP256 { .. } => panic!("wrong variant"),
@@ -202,7 +212,7 @@ mod http {
         let algs = body["supported_algorithms"].as_array().unwrap();
         assert!(algs.iter().any(|v| v == "ecdsa-p256"));
         assert!(algs.iter().any(|v| v == "ml-dsa-65"));
-        assert_eq!(body["pqc_backend"], "fixture");
+        assert_eq!(body["pqc_backend"], "ml-dsa");
     }
 
     #[tokio::test]

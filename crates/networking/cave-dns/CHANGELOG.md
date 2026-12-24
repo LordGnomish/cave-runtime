@@ -12,6 +12,9 @@ the runtime hits `v1.0`.
   namespaces, services and EndpointSlices, answers over UDP and TCP, and asks
   the name servers of the node about other names. See
   `docs/services-and-names.md`.
+- `cluster`: limits for answers that wait, lower limits for connections and
+  questions, name servers without EDNS, and `run` ends with an error when a part
+  of it ends.
 - etcd client: `etcd-client` 0.13.0 -> 0.20.0, and with it the gRPC library
   `tonic` 0.11.0 -> 0.14.9. The old one was built on `h2` 0.3, which
   RUSTSEC-2026-0258 applies to and which has no patched release. 0.21 brings

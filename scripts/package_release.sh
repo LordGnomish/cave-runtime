@@ -4,8 +4,8 @@
 # Usage:
 #   scripts/package_release.sh <tag> <target> <folder of the build> <output folder>
 #
-# The folder of the build has the two programs and a list of the parts of each
-# (CycloneDX). The output is cave-runtime-<tag>-<target>.tar.gz and its SHA-256
+# The folder of the build has the two programs, and for each a list of its parts
+# (CycloneDX) and the texts of their licences. The output is cave-runtime-<tag>-<target>.tar.gz and its SHA-256
 # sum, in the form `sha256sum -c` and `shasum -c` read. Each file has to be
 # there and not be empty; otherwise it ends with 1 and writes nothing.
 
@@ -20,8 +20,8 @@ done
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 FILES=(
-  "$BUILT/cave-runtime" "$BUILT/cave-runtime.cdx.json"
-  "$BUILT/cavectl" "$BUILT/cavectl.cdx.json"
+  "$BUILT/cave-runtime" "$BUILT/cave-runtime.cdx.json" "$BUILT/cave-runtime.licenses.html"
+  "$BUILT/cavectl" "$BUILT/cavectl.cdx.json" "$BUILT/cavectl.licenses.html"
   "$ROOT/README.md" "$ROOT/LICENSE" "$ROOT/NOTICE"
 )
 for file in "${FILES[@]}"; do

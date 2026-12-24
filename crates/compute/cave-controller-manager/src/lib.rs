@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! cave-controller-manager — parity scaffold for `kube-controller-manager`.
+//! cave-controller-manager — the controllers of `kube-controller-manager`.
+//!
+//! [`run`] has the controllers that work with an apiserver, on the types of
+//! `k8s-openapi`. The other modules decide on types of their own, nothing in
+//! [`run`] uses them:
 //!
 //! Mirrors `k8s.io/kubernetes/pkg/controller` (pinned to
 //! [`types::UPSTREAM_VERSION`]). Each submodule provides:
@@ -27,6 +31,9 @@ pub mod types;
 /// `reconcile(spec, status, tenant)` decision function onto the shared kernel
 /// loop with bounded queue, configurable backoff, and cancellation support.
 pub mod runtime;
+
+/// The controllers as they run against an apiserver.
+pub mod run;
 
 pub mod cronjob;
 pub mod daemonset;

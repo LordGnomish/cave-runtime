@@ -6,6 +6,7 @@
 //! SPIFFE trust-bundle serialisation — the JWKS+x5c "spiffe.io bundle"
 //! profile.
 
+use crate::certificate;
 use crate::error::{IdentityError, Result};
 use crate::keys;
 use crate::models::{Bundle, JwtAuthority, TrustDomain, X509Authority};
@@ -61,13 +62,18 @@ const B64: base64::engine::general_purpose::GeneralPurpose =
 pub fn marshal(b: &Bundle) -> BundleDoc {
     let mut keys = Vec::new();
     for (i, x) in b.x509_authorities.iter().enumerate() {
+        let key = certificate::public_key(&x.asn1_der);
+        let point = key.as_deref().and_then(keys::coordinates);
+        let is_p256 = point.is_some();
         keys.push(JwkEntry {
-            kty: "RSA".to_string(),
+            // The certificates of another server may have RSA keys. Those are
+            // read from the certificate.
+            kty: if is_p256 { "EC" } else { "RSA" }.to_string(),
             key_use: "x509-svid".to_string(),
             kid: format!("x509-{}", i),
-            crv: None,
-            x: None,
-            y: None,
+            crv: is_p256.then(|| "P-256".to_string()),
+            x: point.map(|(x, _)| B64URL.encode(x)),
+            y: point.map(|(_, y)| B64URL.encode(y)),
             n: None,
             e: None,
             x5c: Some(vec![B64.encode(&x.asn1_der)]),

@@ -26,12 +26,13 @@ use crate::keycloak::{
     user::UserStore,
 };
 use crate::oauth_endpoints::client_auth::{InvalidClient, authenticate, with_secret};
+use crate::oauth_endpoints::{RevocationStore, come_again};
 use crate::signing_key::{self, SigningKeyError};
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const ACCESS_TOKEN_TTL: i64 = 300; // seconds
-const REFRESH_TOKEN_TTL: i64 = 1800; // seconds
+pub(crate) const REFRESH_TOKEN_TTL: i64 = 1800; // seconds
 
 // ─── Token response ──────────────────────────────────────────────────────────
 
@@ -81,6 +82,10 @@ pub struct AccessTokenClaims {
     pub client_id: Option<String>,
     pub scope: String,
     pub session_state: String,
+    /// [`crate::keycloak::user::KeycloakUser::changes`] when the session
+    /// began. A token of a client has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cave_changes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,36 +97,69 @@ pub struct RefreshTokenClaims {
     pub typ: String,
     pub session_state: String,
     pub scope: String,
+    /// The client it was issued to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub azp: Option<String>,
 }
 
 // ─── Session store ────────────────────────────────────────────────────────────
 
+/// A session has one name for its whole life. The `session_state` of a token is
+/// that name and the number of the refresh it comes from, `<name>.<number>`, so
+/// every token of a session names it, and one refresh token is good at a time.
 #[derive(Debug, Clone)]
 struct SessionEntry {
     realm: String,
     sub: String,
     username: String,
     email: Option<String>,
-    client_id: Option<String>,
+    client_id: String,
     scope: String,
+    /// The number of the password it began with.
+    changes: u64,
+    /// How often it was refreshed.
+    refreshed: u64,
+    /// When the refresh token ends, and the session with it.
     exp: i64,
-    /// The names this session had before, and until when there can be an
-    /// access token with each.
-    earlier: Vec<(String, i64)>,
 }
 
 impl SessionEntry {
     fn is_of(&self, realm: &str, client_id: &str) -> bool {
-        self.realm == realm && self.client_id.as_deref() == Some(client_id)
+        self.realm == realm && self.client_id == client_id
+    }
+}
+
+/// The name of the session in a `session_state`, and the number of the refresh.
+fn session_name(session_state: &str) -> (&str, Option<u64>) {
+    match session_state.rsplit_once('.') {
+        Some((name, number)) => (name, number.parse().ok()),
+        None => (session_state, None),
+    }
+}
+
+#[derive(Default)]
+struct Sessions {
+    open: HashMap<String, SessionEntry>,
+    /// The names of sessions that were ended, and until when there can be an
+    /// access token of each.
+    ended: HashMap<String, i64>,
+}
+
+impl Sessions {
+    /// Ends the session `name`, if it is one of this client.
+    fn end(&mut self, realm: &str, client_id: &str, name: &str, now: i64) {
+        let open = self.open.get(name);
+        if open.is_some_and(|session| session.is_of(realm, client_id)) {
+            self.open.remove(name);
+            self.ended.retain(|_, until| *until >= now);
+            self.ended.insert(name.to_owned(), now + ACCESS_TOKEN_TTL);
+        }
     }
 }
 
 #[derive(Clone, Default)]
 struct OidcSessionStore {
-    inner: Arc<RwLock<HashMap<String, SessionEntry>>>,
-    /// The names of sessions that have ended, and until when there can be an
-    /// access token with each.
-    ended: Arc<RwLock<HashMap<String, i64>>>,
+    inner: Arc<RwLock<Sessions>>,
 }
 
 impl OidcSessionStore {
@@ -129,40 +167,57 @@ impl OidcSessionStore {
         Self::default()
     }
 
-    async fn insert(&self, session_state: String, entry: SessionEntry) {
-        self.inner.write().await.insert(session_state, entry);
-    }
-
-    async fn get(&self, session_state: &str) -> Option<SessionEntry> {
-        self.inner.read().await.get(session_state).cloned()
-    }
-
-    /// Removes a session, so that one of several requests gets it.
-    async fn take(&self, session_state: &str) -> Option<SessionEntry> {
-        self.inner.write().await.remove(session_state)
-    }
-
-    /// Removes a session of this client.
-    async fn remove(&self, realm: &str, client_id: &str, session_state: &str) {
-        let mut sessions = self.inner.write().await;
-        if !sessions
-            .get(session_state)
-            .is_some_and(|session| session.is_of(realm, client_id))
-        {
-            return;
-        }
-        let Some(session) = sessions.remove(session_state) else {
-            return;
-        };
+    /// Opens a session and returns its first `session_state`. Those whose time
+    /// is over go.
+    async fn open(&self, session: SessionEntry) -> String {
         let now = Utc::now().timestamp();
-        let mut ended = self.ended.write().await;
-        ended.retain(|_, until| *until > now);
-        ended.insert(session_state.to_owned(), now + ACCESS_TOKEN_TTL);
-        ended.extend(session.earlier);
+        let name = Uuid::new_v4().to_string();
+        let mut sessions = self.inner.write().await;
+        sessions.open.retain(|_, session| session.exp > now);
+        let state = format!("{name}.{}", session.refreshed);
+        sessions.open.insert(name, session);
+        state
     }
 
-    async fn has_ended(&self, session_state: &str) -> bool {
-        self.ended.read().await.contains_key(session_state)
+    async fn get(&self, name: &str) -> Option<SessionEntry> {
+        self.inner.read().await.open.get(name).cloned()
+    }
+
+    /// Goes on with a session, for the refresh token with this `session_state`,
+    /// and returns the next one. A refresh token that comes a second time ends
+    /// the session: two have it, and one of them should not (RFC 9700 section
+    /// 4.14.2).
+    async fn refresh(
+        &self,
+        realm: &str,
+        client_id: &str,
+        session_state: &str,
+    ) -> Option<(SessionEntry, String)> {
+        let now = Utc::now().timestamp();
+        let (name, number) = session_name(session_state);
+        let mut sessions = self.inner.write().await;
+        let session = sessions
+            .open
+            .get_mut(name)
+            .filter(|session| session.is_of(realm, client_id) && session.exp > now)?;
+        if number != Some(session.refreshed) {
+            sessions.end(realm, client_id, name, now);
+            return None;
+        }
+        session.refreshed += 1;
+        session.exp = now + REFRESH_TOKEN_TTL;
+        Some((session.clone(), format!("{name}.{}", session.refreshed)))
+    }
+
+    /// Ends a session of this client.
+    async fn end(&self, realm: &str, client_id: &str, session_state: &str) {
+        let (name, _) = session_name(session_state);
+        let mut sessions = self.inner.write().await;
+        sessions.end(realm, client_id, name, Utc::now().timestamp());
+    }
+
+    async fn has_ended(&self, name: &str) -> bool {
+        self.inner.read().await.ended.contains_key(name)
     }
 }
 
@@ -174,6 +229,28 @@ pub struct KeycloakTokenService {
     users: UserStore,
     clients: ClientStore,
     sessions: OidcSessionStore,
+    revocations: RevocationStore,
+}
+
+/// What ends when a client gives a token back.
+pub(crate) enum GivenBack {
+    /// An access token, which would be good until then.
+    Token { until: i64 },
+    /// The session of a refresh token, which can go on longer than the token.
+    Session { name: String },
+}
+
+/// What `token` is, if this server has given it to this client.
+pub(crate) fn given_back(realm: &str, client_id: &str, token: &str) -> Option<GivenBack> {
+    let issuer = KeycloakTokenService::issuer(realm);
+    if let Some(claims) = KeycloakTokenService::decode_access_token(token) {
+        let is_ours = claims.iss == issuer && claims.client_id.as_deref() == Some(client_id);
+        return is_ours.then_some(GivenBack::Token { until: claims.exp });
+    }
+    let claims = KeycloakTokenService::refresh_token_of_any_time(token)?;
+    let is_ours = claims.iss == issuer && claims.azp.is_none_or(|azp| azp == client_id);
+    let (name, _) = session_name(&claims.session_state);
+    is_ours.then(|| GivenBack::Session { name: name.into() })
 }
 
 impl KeycloakTokenService {
@@ -183,7 +260,16 @@ impl KeycloakTokenService {
             users,
             clients,
             sessions: OidcSessionStore::new(),
+            revocations: RevocationStore::new(),
         }
+    }
+
+    /// Asks `revocations` about every token: the store of
+    /// [`crate::oauth_endpoints::OAuthEndpointsState`], whose endpoint takes
+    /// the tokens that clients give back.
+    pub fn with_revocations(mut self, revocations: RevocationStore) -> Self {
+        self.revocations = revocations;
+        self
     }
 
     fn issuer(realm: &str) -> String {
@@ -210,13 +296,27 @@ impl KeycloakTokenService {
     pub fn decode_access_token(token: &str) -> Option<AccessTokenClaims> {
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_exp = true;
+        // The time is of the clock of this server. What was given back is on
+        // its list until then.
+        validation.leeway = 0;
         validation.set_audience(&["account"]);
         Self::read::<AccessTokenClaims>(token, &validation).filter(|claims| claims.typ == "Bearer")
     }
 
     fn decode_refresh_token_raw(token: &str) -> Option<RefreshTokenClaims> {
+        Self::read_refresh_token(token, true)
+    }
+
+    /// A refresh token that this server has given out, also when its time is
+    /// over: for the end of its session, which can go on.
+    fn refresh_token_of_any_time(token: &str) -> Option<RefreshTokenClaims> {
+        Self::read_refresh_token(token, false)
+    }
+
+    fn read_refresh_token(token: &str, has_to_be_good: bool) -> Option<RefreshTokenClaims> {
         let mut validation = Validation::new(Algorithm::HS256);
-        validation.validate_exp = true;
+        validation.validate_exp = has_to_be_good;
+        validation.leeway = 0;
         validation.set_required_spec_claims(&["sub", "exp"]);
         Self::read::<RefreshTokenClaims>(token, &validation)
             .filter(|claims| claims.typ == "Refresh")
@@ -229,7 +329,8 @@ impl KeycloakTokenService {
         email: Option<&str>,
         client_id: Option<&str>,
         scope: &str,
-        session_state: &str,
+        // The name, and the number of the password it began with.
+        (session_state, changes): (&str, Option<u64>),
     ) -> Result<(String, String), &'static str> {
         let now = Utc::now().timestamp();
         let iss = Self::issuer(realm);
@@ -246,6 +347,7 @@ impl KeycloakTokenService {
             client_id: client_id.map(String::from),
             scope: scope.to_string(),
             session_state: session_state.to_string(),
+            cave_changes: changes,
         };
 
         let refresh_claims = RefreshTokenClaims {
@@ -256,6 +358,7 @@ impl KeycloakTokenService {
             typ: "Refresh".to_string(),
             session_state: session_state.to_string(),
             scope: scope.to_string(),
+            azp: client_id.map(String::from),
         };
 
         let access = Self::sign_access_token(&access_claims).map_err(|_| "sign_error")?;
@@ -290,10 +393,27 @@ impl KeycloakTokenService {
             .users
             .sign_in(realm, username, password)
             .await
+            .map_err(|error| {
+                tracing::warn!(%error, "a sign-in was not checked");
+                "busy"
+            })?
             .ok_or("invalid_credentials")?;
 
-        let session_state = Uuid::new_v4().to_string();
         let scope = "openid profile email";
+        let session_state = self
+            .sessions
+            .open(SessionEntry {
+                realm: realm.to_string(),
+                sub: user.id.to_string(),
+                username: username.to_string(),
+                email: user.email.clone(),
+                client_id: client_id.to_string(),
+                scope: scope.to_string(),
+                changes: user.changes,
+                refreshed: 0,
+                exp: Utc::now().timestamp() + REFRESH_TOKEN_TTL,
+            })
+            .await;
         let (access, refresh) = Self::make_token_pair(
             realm,
             &user.id.to_string(),
@@ -301,24 +421,8 @@ impl KeycloakTokenService {
             user.email.as_deref(),
             Some(client_id),
             scope,
-            &session_state,
+            (&session_state, Some(user.changes)),
         )?;
-
-        self.sessions
-            .insert(
-                session_state.clone(),
-                SessionEntry {
-                    realm: realm.to_string(),
-                    sub: user.id.to_string(),
-                    username: username.to_string(),
-                    email: user.email.clone(),
-                    client_id: Some(client_id.to_string()),
-                    scope: scope.to_string(),
-                    exp: Utc::now().timestamp() + REFRESH_TOKEN_TTL,
-                    earlier: Vec::new(),
-                },
-            )
-            .await;
 
         Ok(TokenResponse {
             access_token: access,
@@ -364,7 +468,7 @@ impl KeycloakTokenService {
             None,
             Some(client_id),
             scope,
-            &session_state,
+            (&session_state, None),
         )?;
 
         Ok(TokenResponse {
@@ -393,58 +497,39 @@ impl KeycloakTokenService {
         let claims =
             Self::decode_refresh_token_raw(refresh_token).ok_or("invalid_refresh_token")?;
 
-        let session = self
-            .sessions
-            .get(&claims.session_state)
-            .await
-            .ok_or("session_not_found")?;
+        let (name, _) = session_name(&claims.session_state);
+        let session = self.sessions.get(name).await.ok_or("session_not_found")?;
         if !session.is_of(realm, client_id) {
             return Err("session_of_another_client");
         }
-        let user = match session.sub.parse() {
-            Ok(id) => self.users.get(realm, id).await,
-            Err(_) => None,
-        };
-        if !user.is_some_and(|user| user.enabled) {
+        let revocations = &self.revocations;
+        if revocations
+            .is_over(realm, client_id, refresh_token, name)
+            .await
+        {
+            self.sessions
+                .end(realm, client_id, &claims.session_state)
+                .await;
+            return Err("session_not_found");
+        }
+        if !self.has_user(realm, &session.sub, session.changes).await {
             return Err("user_disabled");
         }
         // Of several requests at once, one goes on.
-        let session = self
+        let (session, session_state) = self
             .sessions
-            .take(&claims.session_state)
+            .refresh(realm, client_id, &claims.session_state)
             .await
             .ok_or("session_not_found")?;
-        let now = Utc::now().timestamp();
-        let mut earlier = session.earlier;
-        earlier.retain(|(_, until)| *until > now);
-        earlier.push((claims.session_state.clone(), now + ACCESS_TOKEN_TTL));
-
-        let new_session_state = Uuid::new_v4().to_string();
         let (access, refresh) = Self::make_token_pair(
             realm,
-            &claims.sub,
+            &session.sub,
             &session.username,
             session.email.as_deref(),
-            session.client_id.as_deref(),
+            Some(client_id),
             &session.scope,
-            &new_session_state,
+            (&session_state, Some(session.changes)),
         )?;
-
-        self.sessions
-            .insert(
-                new_session_state.clone(),
-                SessionEntry {
-                    realm: realm.to_string(),
-                    sub: claims.sub,
-                    username: session.username,
-                    email: session.email,
-                    client_id: session.client_id,
-                    scope: session.scope.clone(),
-                    exp: Utc::now().timestamp() + REFRESH_TOKEN_TTL,
-                    earlier,
-                },
-            )
-            .await;
 
         Ok(TokenResponse {
             access_token: access,
@@ -453,32 +538,51 @@ impl KeycloakTokenService {
             refresh_token: Some(refresh),
             refresh_expires_in: Some(REFRESH_TOKEN_TTL),
             scope: session.scope,
-            session_state: Some(new_session_state),
+            session_state: Some(session_state),
         })
     }
 
-    /// The claims of an access token of this realm that is good now: its
-    /// session has not ended, and neither its user nor its client is disabled.
-    /// One that is not known here is not a reason to refuse the token.
+    /// Whether there is a user with the ID `sub` who is enabled, and whose
+    /// password was changed so many times.
+    async fn has_user(&self, realm: &str, sub: &str, changes: u64) -> bool {
+        let Ok(id) = sub.parse() else {
+            return false;
+        };
+        let user = self.users.get(realm, id).await;
+        user.is_some_and(|user| user.enabled && user.changes == changes)
+    }
+
+    /// The claims of an access token of this realm that is good now: the realm
+    /// and the client are there and enabled, and the session has not ended. So
+    /// is the user, if it is not a token of the client itself.
     async fn active_token(&self, realm: &str, token: &str) -> Option<AccessTokenClaims> {
         let claims = Self::decode_access_token(token)?;
-        if claims.iss != Self::issuer(realm) || self.sessions.has_ended(&claims.session_state).await
-        {
+        if claims.iss != Self::issuer(realm) || !self.has_realm(realm).await {
             return None;
         }
-        if let Ok(id) = claims.sub.parse() {
-            let user = self.users.get(realm, id).await;
-            if user.is_some_and(|user| !user.enabled) {
+        let client = match &claims.client_id {
+            Some(id) => {
+                let client = self.clients.get_by_client_id(realm, id).await;
+                Some(client.filter(|client| client.enabled)?)
+            }
+            None => None,
+        };
+        let (name, _) = session_name(&claims.session_state);
+        if let Some(client) = &client {
+            let id = &client.client_id;
+            if self.revocations.is_over(realm, id, token, name).await {
                 return None;
             }
         }
-        if let Some(id) = &claims.client_id {
-            let client = self.clients.get_by_client_id(realm, id).await;
-            if client.is_some_and(|client| !client.enabled) {
-                return None;
-            }
+        if client.is_some_and(|client| client.id.to_string() == claims.sub) {
+            return Some(claims);
         }
-        Some(claims)
+        if self.sessions.has_ended(name).await {
+            return None;
+        }
+        let changes = claims.cave_changes.unwrap_or_default();
+        let good = self.has_user(realm, &claims.sub, changes).await;
+        good.then_some(claims)
     }
 
     /// What is known about a token (RFC 7662 section 2.2). The caller has
@@ -504,9 +608,10 @@ impl KeycloakTokenService {
         }
     }
 
-    /// Ends a session of this client. The caller has authenticated it.
+    /// Ends a session of this client, by the `session_state` of any token it
+    /// had. The caller has authenticated the client.
     pub async fn logout(&self, realm: &str, client_id: &str, session_state: &str) {
-        self.sessions.remove(realm, client_id, session_state).await;
+        self.sessions.end(realm, client_id, session_state).await;
     }
 
     /// Helper: issuer URL (pub for discovery).
@@ -577,6 +682,7 @@ pub async fn token_endpoint(
 
     match result {
         Ok(tokens) => (StatusCode::OK, Json(serde_json::to_value(tokens).unwrap())).into_response(),
+        Err("busy") => come_again(),
         Err("realm_not_found")
         | Err("invalid_credentials")
         | Err("invalid_client")
@@ -675,13 +781,14 @@ pub async fn logout_endpoint(
         Ok(client) => client,
         Err(refused) => return refused.into_response(),
     };
-    let session = form.session_state.or(form
+    let by_token = form
         .refresh_token
-        .as_ref()
-        .and_then(|rt| KeycloakTokenService::decode_refresh_token_raw(rt))
-        .map(|claims| claims.session_state));
-    if let Some(ss) = session {
-        svc.logout(&realm, &client.client_id, &ss).await;
+        .and_then(|token| KeycloakTokenService::refresh_token_of_any_time(&token))
+        .filter(|claims| claims.iss == KeycloakTokenService::issuer(&realm))
+        .map(|claims| claims.session_state);
+    // Either can be one of a session that goes on.
+    for session_state in form.session_state.into_iter().chain(by_token) {
+        svc.logout(&realm, &client.client_id, &session_state).await;
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -1399,6 +1506,7 @@ mod tests {
     #[test]
     fn signed_access_token_is_the_same_text_for_the_same_claims() {
         let claims = AccessTokenClaims {
+            cave_changes: None,
             sub: FIXED_SUB.to_string(),
             iss: KeycloakTokenService::issuer("myrealm"),
             aud: "account".to_string(),
@@ -1443,6 +1551,7 @@ mod tests {
     #[test]
     fn signed_refresh_token_is_the_same_text_for_the_same_claims() {
         let claims = RefreshTokenClaims {
+            azp: None,
             sub: FIXED_SUB.to_string(),
             iss: KeycloakTokenService::issuer("myrealm"),
             exp: FIXED_EXP,
@@ -1477,5 +1586,27 @@ mod tests {
         let other = with_another_signature(&expected);
         assert_ne!(other, expected);
         assert!(KeycloakTokenService::decode_refresh_token_raw(&other).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_time_is_over_goes_with_the_next_one() {
+        let store = OidcSessionStore::new();
+        let session = |exp: i64| SessionEntry {
+            realm: "r".into(),
+            sub: "s".into(),
+            username: "u".into(),
+            email: None,
+            client_id: "c".into(),
+            scope: "openid".into(),
+            changes: 0,
+            refreshed: 0,
+            exp: Utc::now().timestamp() + exp,
+        };
+        let over = store.open(session(0)).await;
+        let good = store.open(session(60)).await;
+        store.open(session(60)).await;
+        assert_eq!(store.inner.read().await.open.len(), 2);
+        assert!(store.get(session_name(&over).0).await.is_none());
+        assert!(store.get(session_name(&good).0).await.is_some());
     }
 }

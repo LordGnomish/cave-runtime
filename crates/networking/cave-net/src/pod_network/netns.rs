@@ -4,9 +4,9 @@
 
 use super::error::{NetworkError, Result};
 use rustix::thread::{move_into_link_name_space, LinkNameSpaceType};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 pub(crate) struct NetNs {
@@ -20,7 +20,13 @@ impl NetNs {
             path: path.into(),
             reason,
         };
-        let file = File::open(path).map_err(|e| bad(e.to_string()))?;
+        // Without waiting: to open a pipe would take until somebody writes to it.
+        let without_waiting = rustix::fs::OFlags::NONBLOCK.bits() as i32;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(without_waiting)
+            .open(path)
+            .map_err(|e| bad(e.to_string()))?;
         let identity = |file: &File| file.metadata().map(|m| (m.dev(), m.ino()));
         let own = File::open("/proc/thread-self/ns/net").map_err(|e| bad(e.to_string()))?;
         if identity(&file).map_err(|e| bad(e.to_string()))?
