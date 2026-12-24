@@ -48,7 +48,7 @@ pub(super) async fn output(command: &mut Command, limit: Duration) -> Result<Out
 pub(super) struct Nft {
     program: PathBuf,
     lock: File,
-    limit: Duration,
+    pub(super) limit: Duration,
 }
 
 impl Nft {
@@ -101,12 +101,23 @@ impl Nft {
         let file = prepare().map_err(|source| Error::Start { source })?;
         let mut command = Command::new(&self.program);
         command.args(args).stdin(file).stdout(stdout);
-        let output = output(&mut command, self.limit).await?;
+        let output = output(&mut command, time_for(self.limit, script.len())).await?;
         if output.status.success() {
             return Ok(output);
         }
+        let said = String::from_utf8_lossy(&output.stderr);
+        // A program that was killed did not refuse anything, and neither did
+        // a kernel without memory.
+        let is_trouble = |text: &&str| said.contains(text);
+        let trouble = ["Cannot allocate memory", "No buffer space available"];
+        let trouble = trouble.iter().find(|text| is_trouble(text));
+        if output.status.code().is_none() || trouble.is_some() {
+            let what = trouble.map_or(output.status.to_string(), |text| text.to_string());
+            let source = std::io::Error::other(what);
+            return Err(Error::Start { source });
+        }
         Err(Error::Refused {
-            message: explain(&String::from_utf8_lossy(&output.stderr), script),
+            message: explain(&said, script),
         })
     }
 
@@ -159,6 +170,12 @@ impl Nft {
     }
 }
 
+/// How long a program can take: `limit`, and as much again for every megabyte
+/// of its script.
+fn time_for(limit: Duration, script: usize) -> Duration {
+    limit.mul_f64(1.0 + script as f64 / f64::from(1 << 20))
+}
+
 /// Only this user can open the file: whoever has it open can take the lock.
 fn open_lock(path: &Path) -> std::io::Result<File> {
     let mut options = File::options();
@@ -188,6 +205,13 @@ fn explain(said: &str, script: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_script_has_more_time() {
+        let limit = Duration::from_secs(30);
+        assert_eq!(time_for(limit, 0), limit);
+        assert_eq!(time_for(limit, 3 << 20), 4 * limit);
+    }
 
     #[test]
     fn what_nft_says_is_put_next_to_the_line_it_is_about() {

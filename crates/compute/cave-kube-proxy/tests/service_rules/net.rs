@@ -300,6 +300,8 @@ impl Net {
 
 impl Drop for Net {
     fn drop(&mut self) {
+        // The lock file of the rules on this node.
+        let _ = std::fs::remove_file(format!("/run/{}.lock", self.name("rules")));
         let names = run("ip", &["netns", "list"], "").unwrap_or_default();
         for name in names.lines().filter_map(|l| l.split(' ').next()) {
             if name.starts_with(&self.prefix) {
