@@ -3,7 +3,7 @@
 //! Data models for the etcd-compatible key-value store.
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 // ── What a request may leave out ───────────────────────────────────────────
 //
@@ -30,6 +30,77 @@ where
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
+}
+
+/// The key or the end of a permission: bytes, written as the text they are, or
+/// in base-64 as `{"base64": "..."}` where they are none.
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Bytes(pub Vec<u8>);
+
+impl std::ops::Deref for Bytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "\"{}\"", self.0.escape_ascii())
+    }
+}
+
+impl From<&str> for Bytes {
+    fn from(text: &str) -> Self {
+        Self(text.as_bytes().to_vec())
+    }
+}
+
+impl From<String> for Bytes {
+    fn from(text: String) -> Self {
+        Self(text.into_bytes())
+    }
+}
+
+impl PartialEq<str> for Bytes {
+    fn eq(&self, text: &str) -> bool {
+        self.0 == text.as_bytes()
+    }
+}
+
+impl PartialEq<&str> for Bytes {
+    fn eq(&self, text: &&str) -> bool {
+        self == *text
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Written {
+    Text(String),
+    Base64 { base64: String },
+}
+
+impl Serialize for Bytes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let written = match std::str::from_utf8(&self.0) {
+            Ok(text) => return serializer.serialize_str(text),
+            Err(_) => crate::b64::encode(&self.0),
+        };
+        Written::Base64 { base64: written }.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Bytes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Written::deserialize(deserializer)? {
+            Written::Text(text) => Ok(text.into()),
+            Written::Base64 { base64 } => crate::b64::decode_strict(&base64)
+                .map(Self)
+                .ok_or_else(|| serde::de::Error::custom("these bytes are no base-64 text")),
+        }
+    }
 }
 
 /// A versioned key-value pair.
@@ -364,10 +435,10 @@ pub enum PermType {
 pub struct Permission {
     #[serde(default, alias = "permType")]
     pub perm_type: PermType,
-    pub key: String,
+    pub key: Bytes,
     /// The end of the range, which is not in it. `\0`: the range has no end.
     #[serde(default, deserialize_with = "unless_default", alias = "rangeEnd")]
-    pub range_end: Option<String>,
+    pub range_end: Option<Bytes>,
 }
 
 /// Auth user information.
@@ -728,10 +799,10 @@ pub struct AuthRoleGrantPermissionResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthRoleRevokePermissionRequest {
     pub role: String,
-    pub key: String,
+    pub key: Bytes,
     /// The end of the range, which is not in it. `\0`: the range has no end.
     #[serde(default, deserialize_with = "unless_default", alias = "rangeEnd")]
-    pub range_end: Option<String>,
+    pub range_end: Option<Bytes>,
 }
 
 /// Response to an auth role revoke permission request.

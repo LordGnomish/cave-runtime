@@ -71,7 +71,7 @@ first 12 chars from each crate's `parity.manifest.toml`.
 | `cave-policy` | 0.9615 | 0.5769 | — | C | open-policy-agent/opa | `v0.58.0` | `85f6d990d190` |
 | `cave-apiserver` | 0.9608 | 0.9412 | 1.0000 | 100 | kubernetes/kubernetes | `v1.28.0` | `v1.36.0` |
 | `cave-dns` | 0.9583 | 0.7500 | — | C | coredns/coredns | `v1.11.0` | `17fceec6d93f` |
-| `cave-forensics` | 0.9583 | 0.6818 | — | D1 | cilium/tetragon | `v1.0.0` | `1de2ed8ebea1` |
+| `cave-forensics` | 0.9545 | 0.6818 | — | D1 | cilium/tetragon | `v1.0.0` | `1de2ed8ebea1` |
 | `cave-logs` | 0.9583 | 0.8750 | 1.0000 | C | grafana/loki | `v2.9.0` | `—` |
 | `cave-workflows` | 0.9583 | 0.6667 | — | C | n8n-io/n8n | `v1.0.0` | `0ab1452144d8` |
 | `cave-etcd` | 0.9577 | 0.9296 | 0.9859 | 100 | etcd-io/etcd | `v3.5.13` | `v3.6.10` |

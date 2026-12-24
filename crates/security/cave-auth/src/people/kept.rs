@@ -141,7 +141,10 @@ impl Keeper {
     /// user is refused.
     pub fn in_folder(folder: &Path) -> Result<Self, PeopleError> {
         let kept = KeptFile::in_folder(folder, PEOPLE.trim_end_matches(".json"))?;
-        kept.remove_drafts(FIRST_SIGN_IN.trim_end_matches(".password"))?;
+        // For order only, so nobody has to wait for it.
+        if let Err(error) = kept.remove_drafts(FIRST_SIGN_IN.trim_end_matches(".password")) {
+            tracing::warn!(%error, "drafts were not removed");
+        }
         Ok(Self { kept })
     }
 
@@ -175,15 +178,19 @@ impl Keeper {
         &self,
         work: impl FnOnce(&mut Kept) -> Result<T, PeopleError>,
     ) -> Result<T, PeopleError> {
-        self.kept.change(|kept| {
+        let mut done = None;
+        let changed = self.kept.change(|kept| {
             if kept.people.is_empty() {
-                return (Err(self.is_gone()), false);
+                done = Some(Err(self.is_gone()));
+                return ((), false);
             }
-            let done = work(kept);
+            let worked = work(kept);
             kept.tidy();
-            let changed = done.is_ok();
-            (done, changed)
-        })?
+            let changed = worked.is_ok();
+            done = Some(worked);
+            ((), changed)
+        });
+        made(changed, done)
     }
 
     /// Makes the file for the first time, with what `first` gives, and says
@@ -192,18 +199,34 @@ impl Keeper {
         &self,
         first: impl FnOnce() -> Result<Kept, PeopleError>,
     ) -> Result<bool, PeopleError> {
-        self.kept.change(|kept| {
+        let mut done = None;
+        let changed = self.kept.change(|kept| {
             if !kept.people.is_empty() {
-                return (Ok(false), false);
+                done = Some(Ok(false));
+                return ((), false);
             }
-            match first() {
-                Ok(first) => {
-                    *kept = first;
-                    (Ok(true), true)
-                }
-                Err(error) => (Err(error), false),
-            }
-        })?
+            let first = first();
+            let changed = first.is_ok();
+            done = Some(first.map(|first| {
+                *kept = first;
+                true
+            }));
+            ((), changed)
+        });
+        made(changed, done)
+    }
+}
+
+/// What has become of a change. One that is maybe not on the disk yet is made
+/// all the same: everybody reads it from now on, and the log has the rest.
+fn made<T>(
+    changed: Result<(), KeptError>,
+    done: Option<Result<T, PeopleError>>,
+) -> Result<T, PeopleError> {
+    match (changed, done) {
+        (Ok(()) | Err(KeptError::NotSynced { .. }), Some(done)) => done,
+        (Err(error), _) => Err(error.into()),
+        (Ok(()), None) => Err(PeopleError::NotDone("nothing has changed it".into())),
     }
 }
 
@@ -269,5 +292,25 @@ impl Keeper {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_that_is_not_on_the_disk_yet_is_made() {
+        let error = |synced: bool| {
+            let (file, reason) = (PathBuf::new(), io::Error::other("full"));
+            match synced {
+                true => KeptError::NotKept { file, reason },
+                false => KeptError::NotSynced { file, reason },
+            }
+        };
+        assert!(matches!(made(Err(error(false)), Some(Ok(1))), Ok(1)));
+        assert!(made(Err(error(true)), Some(Ok(1))).is_err());
+        let no = || Some(Err::<u8, _>(PeopleError::NoSuchPerson));
+        assert!(matches!(made(Ok(()), no()), Err(PeopleError::NoSuchPerson)));
     }
 }

@@ -36,10 +36,10 @@ pub struct KeycloakUser {
     pub attributes: HashMap<String, Vec<String>>,
     /// Unix timestamp in milliseconds.
     pub created_timestamp: i64,
-    /// A session that began before this does not count any more. Unix
-    /// timestamp in microseconds, 0 for a user who has the first password.
+    /// How often the password was changed. A session is of the password it
+    /// began with, and ends with it. This has to be kept with the user.
     #[serde(default)]
-    pub not_before: i64,
+    pub changes: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -135,7 +135,7 @@ impl UserStore {
             enabled: req.enabled.unwrap_or(true),
             attributes: req.attributes.unwrap_or_default(),
             created_timestamp: chrono::Utc::now().timestamp_millis(),
-            not_before: 0,
+            changes: 0,
         };
         if let Err(taken) = self.put(user.clone()).await {
             self.forget_password(realm_id, id).await;
@@ -210,6 +210,17 @@ impl UserStore {
             .cloned()
     }
 
+    /// Whether `password` is the one of the user. An empty password is never
+    /// right.
+    pub async fn check_password(
+        &self,
+        realm_id: &str,
+        user_id: Uuid,
+        password: &str,
+    ) -> Result<bool, PasswordError> {
+        self.passwords.check(realm_id, user_id, password).await
+    }
+
     /// Sets another password for a user. The sessions from before end with
     /// that.
     pub async fn set_password(
@@ -230,7 +241,7 @@ impl UserStore {
             let mut store = this.inner.write().await;
             let user = store.get_mut(&(realm_id, user_id));
             let user = user.ok_or(PasswordError::NoUser)?;
-            user.not_before = chrono::Utc::now().timestamp_micros();
+            user.changes += 1;
             Ok(())
         });
         done.await
@@ -239,7 +250,8 @@ impl UserStore {
 
     /// The user with this name and password, if the account is enabled. For a
     /// name that nobody has this takes as long as for a wrong password. The
-    /// error is no answer about the password.
+    /// error is no answer about the password. The user is as before the check,
+    /// so [`KeycloakUser::changes`] belongs to the password that was right.
     pub async fn sign_in(
         &self,
         realm_id: &str,

@@ -403,3 +403,43 @@ async fn a_request_that_makes_no_sense_is_refused() {
     };
     ok(server.kv().txn(req).await);
 }
+
+/// Many operations in transactions within others, of which each has few.
+#[test]
+fn a_transaction_with_many_operations_is_looked_at_quickly() {
+    let key = |n: usize| (n as u32).to_be_bytes()[1..].to_vec();
+    let many = |ops: Vec<Op>| {
+        let mut ops: Vec<_> = ops.into_iter().map(op).collect();
+        while ops.len() > 25 {
+            let within = ops.chunks(25).map(|ops| {
+                op(Op::RequestTxn(pb::TxnRequest {
+                    success: ops.to_vec(),
+                    ..Default::default()
+                }))
+            });
+            ops = within.collect();
+        }
+        ops
+    };
+    let deletes = (0..50_000).map(|n| {
+        Op::RequestDeleteRange(pb::DeleteRangeRequest {
+            key: key(2 * n),
+            ..Default::default()
+        })
+    });
+    let puts = (0..50_000).map(|n| Op::RequestPut(put(key(2 * n + 1), "")));
+    // Every key that is put is looked for among those that are deleted.
+    let req = pb::TxnRequest {
+        success: [many(deletes.collect()), many(puts.collect())].concat(),
+        ..Default::default()
+    };
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let answer = runtime.block_on(async { Server::new().kv().txn(req).await });
+        let _ = done.send(answer);
+    });
+    let answer = answer.recv_timeout(std::time::Duration::from_secs(20));
+    let answer = ok(answer.expect("it does not take long"));
+    assert_eq!(revision(&answer.header), 2);
+}

@@ -782,12 +782,12 @@ impl Engine {
         let mut looked: Option<Instant> = None;
         loop {
             // One of the files is there soon after the end, as long as somebody
-            // is there to write it. The OCI runtime is only asked otherwise:
-            // that is a new process every time.
+            // writes it. The OCI runtime is only asked if the first process
+            // does not run any more: that is a new process every time.
             let ended = dir.join(files::ENDED).exists() || dir.join(files::EXIT).exists();
             let often = Duration::from_millis(500);
             let is_time = looked.is_none_or(|at| at.elapsed() > often);
-            if ended || (is_time && !monitor_lives(&dir)) {
+            if ended || (is_time && first_process(&dir).is_none()) {
                 let container = self.look(ready, &self.record(id)?, None).await?;
                 if container.status == ContainerStatus::Stopped {
                     return Ok(container);

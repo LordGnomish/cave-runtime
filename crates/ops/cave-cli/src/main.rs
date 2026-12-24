@@ -2950,33 +2950,6 @@ enum KubeletCmd {
     Status,
     /// List pods assigned to this kubelet
     Pods,
-    /// Assign a pod to the kubelet (admission)
-    Assign {
-        /// Pod UID
-        #[arg(long)]
-        uid: String,
-        /// Pod name
-        #[arg(long)]
-        name: String,
-        /// Namespace
-        #[arg(long, default_value = "default")]
-        namespace: String,
-    },
-    /// Start a pod by UID
-    Start {
-        /// Pod UID
-        uid: String,
-    },
-    /// Stop a pod by UID
-    Stop {
-        /// Pod UID
-        uid: String,
-    },
-    /// Remove a pod by UID
-    Remove {
-        /// Pod UID
-        uid: String,
-    },
     /// Liveness probe (/api/kubelet/health)
     Health,
 }
@@ -4441,26 +4414,6 @@ source_root = "src"
         Commands::Kubelet { cmd } => match cmd {
             KubeletCmd::Status => c.get("/api/kubelet/status").await,
             KubeletCmd::Pods => c.get("/api/kubelet/pods").await,
-            KubeletCmd::Assign { uid, name, namespace } => {
-                c.post(
-                    "/api/kubelet/pods",
-                    json!({
-                        "uid": uid,
-                        "name": name,
-                        "namespace": namespace,
-                    }),
-                )
-                .await
-            }
-            KubeletCmd::Start { uid } => {
-                c.post(&format!("/api/kubelet/pods/{uid}/start"), json!({})).await
-            }
-            KubeletCmd::Stop { uid } => {
-                c.post(&format!("/api/kubelet/pods/{uid}/stop"), json!({})).await
-            }
-            KubeletCmd::Remove { uid } => {
-                c.delete(&format!("/api/kubelet/pods/{uid}")).await
-            }
             KubeletCmd::Health => c.get("/api/kubelet/health").await,
         },
 

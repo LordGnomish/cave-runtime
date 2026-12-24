@@ -60,14 +60,17 @@ tokio::try_join!(
 ```
 
 - `stop` is any future. When it is done, the part ends.
+- A part that ends without that returns an error. `try_join!` then ends the other
+  one, too. If names are to go on without addresses, or the other way round, start
+  them as two tasks and start again the one that ended.
 - Both say over HTTP whether they are ready (`/ready`) and alive (`/health`),
   when `http_listen` is set. They are ready when they have known everything
   once. The rules have to be loaded as well.
 - When the apiserver is away, both go on with what they know and catch up
   within some seconds after it is back.
 
-A pod finds the names through its `/etc/resolv.conf`. The kubelet has to write
-it:
+A pod finds the names through its `/etc/resolv.conf`. The kubelet writes it when
+`cluster_dns` is set:
 
 ```text
 nameserver 10.42.0.1
@@ -127,7 +130,7 @@ everything, give the servers of the network in `upstream`.
 
 ### Limits
 
-A client is an address. It can have 100 of 200 connections, and 128 of 256
+A client is an address. It can have 40 of 200 connections, and 64 of 256
 questions that wait for a name server outside. A connection has 10 seconds for the
 next question, and it ends when the client leaves more than 4 MB of answers lying.
 All of this can be changed in `limits`. Every connection and every question that
@@ -172,10 +175,14 @@ port, the first one by name has it. A warning says so.
 
 Limits: 500 endpoints of a service, and 4000 of all, can have session affinity;
 above that the service goes on without. A service whose rules `nft` does not take
-is left out until it changes, an error names it, and the others work.
+is left out, an error names it, and the others work. It is tried again when it
+changes and every 10 seconds.
 
-Each health port is an open file, and so is each of the 64 connections that all of
-them can have together. A connection has 5 seconds for its question.
+At most 200 health ports are open at a time; those that are open stay so, and a
+warning names the others. All of them together talk to 64 clients at a time, 8 of
+them with the same address, and 192 more connections can wait for up to two
+seconds. A connection has 5 seconds for its question. Each port and each
+connection is an open file, so the process needs some 500 besides its own.
 
 ### What is on the node
 
@@ -203,8 +210,10 @@ The table stays when the program stops, so services go on working over a
 restart. `clean_up` removes it, and so does a stop with `remove_at_stop`. A lock
 (`/run/cave-services.lock`) keeps a second program from changing the same table.
 
-With a thousand services, the start took half a second and one change less than
-a twentieth, on a machine with four cores.
+Tried on a machine with four cores, with three endpoints for each service: with
+1,000 services a restart takes half a second, with 5,000 it takes 13 seconds, and
+one change less than half a second with both. The time of a start grows faster
+than the number of services; more than 5,000 are not tried.
 
 ### Next to a firewall
 
@@ -222,8 +231,7 @@ leaves both out.
 
 ## What does not work yet
 
-- **Wiring.** `cave-runtime` starts neither part, and nobody writes the
-  `resolv.conf` of the pods.
+- **Wiring.** `cave-runtime` starts neither part.
 - **Endpoints.** Both parts read EndpointSlices. Somebody has to make them from
   services and pods.
 - **Node ports on `localhost`.** From the node, use one of its other addresses.

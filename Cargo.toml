@@ -23,8 +23,8 @@ version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 authors = ["Cave Runtime Contributors"]
-homepage = "https://github.com/cave-runtime/cave-runtime"
-repository = "https://github.com/cave-runtime/cave-runtime"
+homepage = "https://github.com/LordGnomish/cave-runtime"
+repository = "https://github.com/LordGnomish/cave-runtime"
 rust-version = "1.85"
 
 [workspace.dependencies]
