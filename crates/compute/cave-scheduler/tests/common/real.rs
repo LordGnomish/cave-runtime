@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-pub const VERSION: &str = "v1.36.0";
-const ETCD: &str = "v3.6.5";
+pub const VERSION: &str = "v1.38.0";
+const ETCD: &str = "v3.7.3";
 
 /// The programs, or why they cannot be had.
 pub fn programs() -> Result<PathBuf, String> {
@@ -162,6 +162,10 @@ impl RealServer {
                 "127.0.0.1",
                 "--advertise-address",
                 "127.0.0.1",
+                // Its own address is not for others here, and 1.38 takes no
+                // loopback address for the endpoints of `kubernetes`.
+                "--endpoint-reconciler-type",
+                "none",
                 "--tls-cert-file",
                 &me.path("server.crt"),
                 "--tls-private-key-file",

@@ -59,11 +59,14 @@ the runtime hits `v1.0`.
 - `oauth_endpoints::revoke` keeps a token that this server has given to the
   client (RFC 7009 2.1). `RevocationStore::revoke` ends a token for every
   client; `revoke_for` has the realm and the client.
-- The SCIM routes read `active` in all forms of RFC 7644 3.5.1 and 3.5.2, and in
-  the ones that providers write; a value that is neither true nor false is 400.
+- The SCIM routes read `active` in the forms of RFC 7644 3.5.1 and 3.5.2, and in
+  the ones that providers write. A request that cannot be read is 400 with the
+  kind of 3.12, and a change that waits holds up no other request.
 - `rbac`: `is_allowed_for` and `is_allowed_on_resource_for`, which know the
   limits of a token, are the questions of the engine; the two that take only the
-  ID of a user are not public any more.
+  ID of a user are not public any more, and `effective_permissions` is gone.
+- A file of tokens that is refused is read once and is in the log once, until it
+  is another file. A realm token is good until its `exp`, with nothing added.
 - `IssuerKeys::new` makes the key of an issuer of credentials from a
   `cave_core::secret_key::SecretKey`, in the place of `IssuerKeys::test`.
 - `signing_key` gets the key in the data folder from

@@ -8,7 +8,7 @@ Tracked by `parity.manifest.toml`. Current fill ratio: **1.0000** (honest: 0.823
 
 ## Upstream
 
-- [clastix-labs/kamaji](https://github.com/clastix-labs/kamaji) (License: Apache-2.0), tracked at version `v1.0.0`.
+- [clastix/kamaji](https://github.com/clastix/kamaji) (License: Apache-2.0), tracked at version `v1.0.0`.
 
 
 ## Public surface

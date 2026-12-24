@@ -1,6 +1,6 @@
 # Cave Runtime
 
-[![License: AGPL v3+](https://img.shields.io/badge/License-AGPL_v3+-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
+[![License: AGPL v3+](https://img.shields.io/badge/License-AGPL_v3+-blue.svg)](LICENSE)
 [![Rust: 1.85+](https://img.shields.io/badge/Rust-1.85+-orange.svg)](https://www.rust-lang.org/)
 [![Charter: v2 8-gate](https://img.shields.io/badge/Charter-v2_8--gate-green.svg)](#charter-v2-8-gates-per-crate)
 [![Honest fill-ratio](https://img.shields.io/badge/parity-honest_measured-brightgreen.svg)](docs/parity/parity-index.json)
@@ -37,8 +37,7 @@ Because every upstream is reimplemented under one roof:
   zero user-visible downtime.
 
 **This is not a thin wrapper over existing projects.** It is a from-scratch
-Rust implementation that passes the upstream's own test vectors. See
-ADR-GOLDEN-001 for the rule.
+Rust implementation that passes the upstream's own test vectors.
 
 ## Charter (v2, 8 gates per crate)
 

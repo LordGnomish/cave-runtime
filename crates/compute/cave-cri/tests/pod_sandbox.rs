@@ -355,7 +355,7 @@ async fn removing_is_possible_twice_and_together_with_others() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_in_a_container_is_in_the_namespaces_of_the_pod() {
-    let Some(pods) = Pods::new("a_command_in_a_container_of_a_pod").await else {
+    let Some(pods) = Pods::new("a_command_in_a_container").await else {
         return;
     };
     let image = pods.world.shell().await;
