@@ -9,6 +9,7 @@ mod browser;
 mod browsers;
 mod docker;
 mod numbers;
+mod outside;
 mod people;
 mod portal;
 #[path = "../first_start/server.rs"]
