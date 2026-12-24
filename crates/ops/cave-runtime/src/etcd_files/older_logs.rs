@@ -171,6 +171,8 @@ async fn any_older_log_with_parts_of_records_is_read_to_its_end() {
     for number in 0..4000 {
         let (mut log, mut expected) = (Vec::new(), Values::new());
         let mut behind_a_part = false;
+        // Where something begins, and where the parts would end if they were whole.
+        let (mut begins, mut would_end) = (Vec::new(), Vec::new());
         for revision in 1..=3 + any.below(20) as u64 {
             let key = format!("key/{}", any.below(6));
             let value = "v".repeat(any.below(40));
@@ -179,8 +181,10 @@ async fn any_older_log_with_parts_of_records_is_read_to_its_end() {
                 true => put(revision, &key, &value),
                 false => delete(revision, &key),
             };
+            begins.push(log.len());
             behind_a_part = !behind_a_part && any.below(4) == 0;
             if behind_a_part {
+                would_end.push(log.len() + record.len());
                 log.extend(&record[..1 + any.below(record.len() - 1)]);
                 continue;
             }
@@ -191,8 +195,14 @@ async fn any_older_log_with_parts_of_records_is_read_to_its_end() {
             };
         }
         // Behind the last part there is a whole record.
+        begins.push(log.len());
         log.extend(put(99, "last", "x"));
+        begins.push(log.len());
         expected.insert("last".into(), "x".into());
+        // One that lacks as many bytes as the next records have passes for whole.
+        if would_end.iter().any(|end| begins.contains(end)) {
+            continue;
+        }
         let folder = a_folder(None, &log);
         let (store, found) = restore(folder.path()).await.unwrap();
         assert_eq!(values(&store), expected, "log {number}: {log:?}");
@@ -321,6 +331,201 @@ async fn a_value_that_only_the_snapshot_has_stays() {
     assert_eq!(kept(&folder, "snapshot.bin.kept"), [saved]);
 }
 
+/// The older program repeated old records at a start and gave them new numbers.
+/// So its snapshot can have an old value with a high one.
+#[tokio::test]
+async fn an_old_value_that_came_back_does_not_come_back_again() {
+    let mut log: Vec<Vec<u8>> = (2..=8).map(|n| put(n, "lease", &n.to_string())).collect();
+    log.extend([put(9, "config", "one"), put(10, "old", "x")]);
+    // The next run, from the numbers of the snapshot before it.
+    log.extend([put(5, "config", "two"), delete(6, "old")]);
+    let saved = snapshot(
+        7,
+        &[("lease", "8", 5), ("config", "one", 6), ("old", "x", 7)],
+    );
+    let folder = a_folder(Some(&saved), &log.concat());
+    let expected = these(&[("config", "two"), ("lease", "8")]);
+    a_start_has(&folder, &expected, "three runs").await;
+    assert_eq!(kept(&folder, "snapshot.bin.kept"), [saved]);
+}
+
+/// Up to 71d266fd a change took its number before it waited for the log, so two
+/// at once can stand there the other way round.
+#[tokio::test]
+async fn changes_that_overtake_each_other_are_of_one_run() {
+    let quiet = [("q1", 2), ("q2", 4), ("q3", 3), ("q4", 5)];
+    let burst = [("b1", 6), ("b2", 8), ("b3", 7)];
+    let mut log: Vec<_> = quiet.iter().map(|(key, at)| put(*at, key, "x")).collect();
+    log.extend(burst.iter().map(|(key, at)| put(*at, key, "first")));
+    let mut saved: Vec<_> = quiet.iter().map(|(key, at)| (*key, "x", *at)).collect();
+    saved.extend([("b1", "last", 9), ("b2", "last", 10), ("b3", "last", 11)]);
+    let saved = snapshot(11, &saved);
+    let folder = a_folder(Some(&saved), &log.concat());
+    let last = ["b1", "b2", "b3"].map(|key| (key, "last"));
+    let expected = these(&[&last[..], &quiet.map(|(key, _)| (key, "x"))].concat());
+    a_start_has(&folder, &expected, "overtaken").await;
+}
+
+/// The first start is cut off at any place after it has begun to write into the
+/// log and before its snapshot has its name.
+#[tokio::test]
+async fn a_first_start_that_is_cut_off_begins_again() {
+    let log = [put(3, "k", "1"), put(5, "k", "2")].concat();
+    let saved = snapshot(4, &[("a", "x", 2), ("k", "1", 3), ("b", "x", 4)]);
+    let folder = a_folder(Some(&saved), &log);
+    drop(start(&folder).await);
+    let written = fs::read(folder.path().join("etcd/wal.log")).unwrap();
+    assert!(written.len() > log.len());
+    let expected = these(&[("a", "x"), ("b", "x"), ("k", "2")]);
+    for end in log.len()..=written.len() {
+        let folder = a_folder(Some(&saved), &written[..end]);
+        a_start_has(&folder, &expected, &format!("cut off at {end}")).await;
+    }
+}
+
+/// The older program as it was: what it does at a start, and what it writes.
+#[derive(Default)]
+struct OlderProgram {
+    /// The revision and the keys of its last snapshot, with their revisions.
+    saved: Option<(u64, BTreeMap<String, (String, u64)>)>,
+    log: Vec<(u8, u64, String, String)>,
+    keys: BTreeMap<String, (String, u64)>,
+    revision: u64,
+    /// The last change of every key, whatever the program knows about it.
+    changed: BTreeMap<String, Option<String>>,
+}
+
+impl OlderProgram {
+    /// `restore_etcd_store`: puts every key again, and then all that has a
+    /// higher number than the snapshot.
+    fn start(&mut self) {
+        (self.keys, self.revision) = (BTreeMap::new(), 1);
+        let (revision, keys) = self.saved.clone().unwrap_or_default();
+        let mut keys: Vec<_> = keys.into_iter().collect();
+        keys.sort_by_key(|(_, (_, at))| *at);
+        for (key, (value, _)) in keys {
+            self.revision += 1;
+            self.keys.insert(key, (value, self.revision));
+        }
+        for (op, at, key, value) in &self.log {
+            if *at > revision {
+                self.revision += 1;
+                match *op {
+                    PUT => self
+                        .keys
+                        .insert(key.clone(), (value.clone(), self.revision)),
+                    _ => self.keys.remove(key),
+                };
+            }
+        }
+    }
+
+    fn change(&mut self, key: String, value: Option<String>, is_logged: bool) {
+        self.revision += 1;
+        let op = match &value {
+            Some(value) => {
+                let kv = (value.clone(), self.revision);
+                self.keys.insert(key.clone(), kv);
+                PUT
+            }
+            // It takes a number, and nobody is told.
+            None if self.keys.remove(&key).is_none() => return,
+            None => DELETE,
+        };
+        self.changed.insert(key.clone(), value.clone());
+        if is_logged {
+            let value = value.unwrap_or_default();
+            self.log.push((op, self.revision, key, value));
+        }
+    }
+
+    fn snapshot(&mut self) {
+        self.saved = Some((self.revision, self.keys.clone()));
+    }
+
+    /// Three to five runs that end by a signal, or by SIGKILL some time after
+    /// the last snapshot. Of those that lose changes, `loses` out of eight are
+    /// not in the log. Every change has a value of its own.
+    fn some_runs(any: &mut Numbers, loses: usize) -> Self {
+        let mut program = Self::default();
+        let mut value = 0;
+        for _ in 0..3 + any.below(3) {
+            program.start();
+            let first = program.log.len();
+            let changes = 1 + any.below(25);
+            let by_a_signal = any.below(2) == 0;
+            let snapshot_after = any.below(2 * changes);
+            for change in 0..changes {
+                value += 1;
+                let key = format!("key/{}", any.below(8));
+                let new = (any.below(4) > 0).then(|| value.to_string());
+                program.change(key, new, any.below(8) >= loses);
+                if change == snapshot_after {
+                    program.snapshot();
+                }
+            }
+            if by_a_signal {
+                program.snapshot();
+            }
+            // Two clients at once.
+            for at in first + 1..program.log.len() {
+                if any.below(8) == 0 && program.log[at - 1].2 != program.log[at].2 {
+                    program.log.swap(at - 1, at);
+                }
+            }
+        }
+        program
+    }
+
+    async fn after_the_update(&self) -> Values {
+        let log = self.log.iter();
+        let log: Vec<u8> = log
+            .flat_map(|(op, at, k, v)| older(*op, *at, k, v))
+            .collect();
+        let saved = self.saved.as_ref().map(|(revision, keys)| {
+            let kvs = keys.iter().map(|(k, (v, at))| (&k[..], &v[..], *at));
+            snapshot(*revision, &kvs.collect::<Vec<_>>())
+        });
+        let folder = a_folder(saved.as_deref(), &log);
+        values(&restore(folder.path()).await.unwrap().0)
+    }
+}
+
+#[tokio::test]
+async fn a_whole_older_log_has_the_last_value_of_every_key() {
+    let mut any = Numbers(711_266);
+    for number in 0..2000 {
+        let program = OlderProgram::some_runs(&mut any, 0);
+        let changed = program.changed.clone().into_iter();
+        let expected: Values = changed.filter_map(|(k, v)| Some((k, v?))).collect();
+        let found = program.after_the_update().await;
+        let (saved, log) = (&program.saved, &program.log);
+        assert_eq!(found, expected, "{number}: {saved:?}, {log:?}");
+    }
+}
+
+/// What the snapshot adds makes nothing worse than the log alone.
+#[tokio::test]
+async fn where_an_older_log_is_right_it_stays_so() {
+    let mut any = Numbers(711_267);
+    let (mut wrong, mut worse, mut by_log) = (0, 0, 0);
+    for _ in 0..2000 {
+        let program = OlderProgram::some_runs(&mut any, 2);
+        let found = program.after_the_update().await;
+        for (key, value) in &program.changed {
+            let last = program.log.iter().rev().find(|(_, _, of, _)| of == key);
+            let in_log = last.filter(|(op, ..)| *op == PUT).map(|(.., value)| value);
+            let is_wrong = found.get(key) != value.as_ref();
+            wrong += usize::from(is_wrong);
+            by_log += usize::from(in_log != value.as_ref());
+            worse += usize::from(is_wrong && in_log == value.as_ref());
+        }
+    }
+    println!("wrong {wrong}, by the log alone {by_log}, worse {worse}");
+    assert_eq!(worse, 0);
+    assert!(wrong * 2 < by_log, "{wrong} of {by_log}");
+}
+
 /// Two runs of the older program. The second one loses changes on the way to its
 /// log until it writes its last snapshot, and ends by SIGKILL some time later.
 #[tokio::test]
@@ -349,7 +554,7 @@ async fn whatever_an_older_log_lacks_every_key_has_its_last_value() {
                     losing ^ (any.below(4) == 0)
                 };
                 if any.below(4) > 0 || !now.contains_key(&key) {
-                    let value = any.below(4).to_string();
+                    let value = format!("{run}/{change}");
                     if !losing {
                         log.extend(put(revision, &key, &value));
                     }

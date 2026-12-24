@@ -1711,7 +1711,7 @@ mod apiserver_persist {
         /// A record as the program from before the store gave versions wrote it
         /// (d2a5a71a), for an object with this phase.
         fn old_record(op: u8, name: &str, phase: &str) -> Vec<u8> {
-            let object = serde_json::to_vec(&phased(name, phase)).unwrap();
+            let object = phased(name, phase).into_bytes();
             let mut record = (5 + object.len() as u32).to_le_bytes().to_vec();
             record.push(op);
             record.extend((object.len() as u32).to_le_bytes());
@@ -1719,12 +1719,19 @@ mod apiserver_persist {
             record
         }
 
-        fn phased(name: &str, phase: &str) -> Resource {
-            let mut namespace = serde_json::to_value(ns_resource(name)).unwrap();
-            namespace["metadata"]["uid"] = uuid::Uuid::nil().to_string().into();
-            namespace["metadata"]["creation_timestamp"] = "2026-12-01T00:00:00Z".into();
-            namespace["status"]["phase"] = phase.into();
-            serde_json::from_value(namespace).unwrap()
+        /// The JSON of that program, as in `tests/fixtures`.
+        fn phased(name: &str, phase: &str) -> String {
+            [
+                r#"{"kind":"Namespace","api_version":"v1","metadata":{"name":""#,
+                name,
+                r#"","namespace":"","uid":"00000000-0000-4000-8000-000000000421","#,
+                r#""resource_version":1,"creation_timestamp":"2026-12-23T07:00:00Z","#,
+                r#""labels":{},"annotations":{},"owner_references":[],"finalizers":[],"#,
+                r#""deletion_timestamp":null},"status":{"phase":""#,
+                phase,
+                r#""}}"#,
+            ]
+            .concat()
         }
 
         /// A folder with a snapshot in the old form, an array, and a log.
@@ -1732,8 +1739,8 @@ mod apiserver_persist {
             let tmp = tempfile::TempDir::new().unwrap();
             let dir = tmp.path().join("apiserver");
             std::fs::create_dir_all(&dir).unwrap();
-            let saved: Vec<Resource> = saved.iter().map(|(n, p)| phased(n, p)).collect();
-            let saved = serde_json::to_vec(&saved).unwrap();
+            let saved: Vec<String> = saved.iter().map(|(n, p)| phased(n, p)).collect();
+            let saved = format!("[{}]", saved.join(",")).into_bytes();
             std::fs::write(dir.join("snapshot.json"), &saved).unwrap();
             std::fs::write(dir.join("wal.log"), log).unwrap();
             (tmp, saved)
