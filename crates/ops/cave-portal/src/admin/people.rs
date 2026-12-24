@@ -171,6 +171,13 @@ mod tests {
     }
 
     #[test]
+    fn a_page_without_people_says_nothing_of_pages_that_are_not_connected() {
+        let html = page(&RequestCtx::developer("acme", &[]), &[], None);
+        assert!(!html.contains("not connected"));
+        assert!(html.contains("Nobody can sign in yet."));
+    }
+
+    #[test]
     fn every_role_on_the_page_is_one_of_the_server() {
         for (name, _) in ROLES {
             assert!(Role::named(name).is_some(), "{name}");

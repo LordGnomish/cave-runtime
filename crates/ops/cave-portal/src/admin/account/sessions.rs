@@ -142,6 +142,13 @@ mod tests {
     }
 
     #[test]
+    fn a_page_without_sessions_says_nothing_of_pages_that_are_not_connected() {
+        let html = page(&user_ctx(), &[]);
+        assert!(!html.contains("not connected"));
+        assert!(html.contains("You are signed in nowhere."));
+    }
+
+    #[test]
     fn render_blocks_anonymous() {
         let s = AdminState::seeded();
         let ctx = RequestCtx::developer_as("acme", &[], Persona::Anonymous);
