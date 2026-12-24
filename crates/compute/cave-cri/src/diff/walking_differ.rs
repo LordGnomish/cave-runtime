@@ -123,7 +123,7 @@ pub fn apply_uncompressed_tar(
                 // member's name is a symlink to it.
                 let dir = containment::contained_dir(root, &safe_rel)
                     .map_err(|why| refused(&path_in_tar, why))?;
-                fs::create_dir_all(&dir.path)?;
+                fs::create_dir_all(dir.path())?;
                 stats.dirs_created += 1;
             }
             EntryType::Symlink => {
@@ -166,14 +166,18 @@ fn refused(member: &Path, why: Refusal) -> ApplyError {
 /// stores a symlink as it is. It also refuses to follow a symlink out of
 /// `root`, but reports that as an I/O error like any other. The member's
 /// directory is therefore resolved here first, so that a member that would
-/// leave the target directory is reported as that.
+/// leave the target directory is reported as that. It is also created here:
+/// `tar` would look for each part of a long name, beginning with the last.
 fn unpack_member<R: Read>(
     entry: &mut Entry<'_, R>,
     root: &Path,
     rel_path: &Path,
     member: &Path,
 ) -> Result<(), ApplyError> {
-    containment::member_dir(root, rel_path).map_err(|why| refused(member, why))?;
+    let dir = containment::member_dir(root, rel_path).map_err(|why| refused(member, why))?;
+    if !dir.exists() {
+        fs::create_dir_all(dir.path())?;
+    }
     if entry.unpack_in(root)? {
         Ok(())
     } else {
@@ -216,7 +220,8 @@ fn apply_whiteout(
     if let WhiteoutKind::DeleteSibling(name) = kind {
         containment::check_whiteout_name(name)?;
     }
-    let dir = containment::whiteout_dir(root, rel_path, false)?;
+    let dir = containment::member_dir(root, rel_path)?;
+    let dir = dir.exists().then_some(dir.existing);
     match (kind, dir) {
         (WhiteoutKind::Opaque, Some(dir)) => {
             if let Ok(entries) = fs::read_dir(&dir) {
