@@ -66,33 +66,19 @@ pub fn pool_satisfies(pool: &NodePool, pod_reqs: &[(String, String)]) -> bool {
     true
 }
 
+/// Every requirement on the key has to hold. A pool without one takes any value.
 fn requirement_satisfies(reqs: &[Requirement], key: &str, value: &str) -> bool {
-    for r in reqs.iter().filter(|r| r.key == key) {
+    reqs.iter().filter(|r| r.key == key).all(|r| {
+        let listed = r.values.iter().any(|x| x == value);
+        let threshold = r.values.first().map_or(Ok(0), |s| s.parse::<i64>());
+        let numbers = value.parse::<i64>().ok().zip(threshold.ok());
         match r.operator {
-            RequirementOperator::In => return r.values.iter().any(|x| x == value),
-            RequirementOperator::NotIn => return !r.values.iter().any(|x| x == value),
-            RequirementOperator::Exists => return true,
-            RequirementOperator::DoesNotExist => return false,
-            RequirementOperator::Gt => {
-                if let (Ok(want), Ok(threshold)) = (
-                    value.parse::<i64>(),
-                    r.values.first().map(|s| s.parse::<i64>()).unwrap_or(Ok(0)),
-                ) {
-                    return want > threshold;
-                }
-                return false;
-            }
-            RequirementOperator::Lt => {
-                if let (Ok(want), Ok(threshold)) = (
-                    value.parse::<i64>(),
-                    r.values.first().map(|s| s.parse::<i64>()).unwrap_or(Ok(0)),
-                ) {
-                    return want < threshold;
-                }
-                return false;
-            }
+            RequirementOperator::In => listed,
+            RequirementOperator::NotIn => !listed,
+            RequirementOperator::Exists => true,
+            RequirementOperator::DoesNotExist => false,
+            RequirementOperator::Gt => numbers.is_some_and(|(value, limit)| value > limit),
+            RequirementOperator::Lt => numbers.is_some_and(|(value, limit)| value < limit),
         }
-    }
-    // No requirement on this key → pool is permissive.
-    true
+    })
 }

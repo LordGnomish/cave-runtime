@@ -4,9 +4,10 @@
 
 use crate::BackupState;
 use crate::models::{
-    BackupSpec, BackupStorageLocation, BslAccessMode, BslPhase, ExistingResourcePolicy,
-    FsBackupMethod, PluginInfo, ServerPhase, ServerStatus, StorageProvider, VolumeSnapshotLocation,
+    BackupStorageLocation, BslAccessMode, BslPhase, ServerPhase, ServerStatus, StorageProvider,
+    VolumeSnapshotLocation,
 };
+use axum::response::Response;
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -14,6 +15,7 @@ use axum::{
     response::IntoResponse,
     routing::{delete, get, post},
 };
+use cave_core::not_there::not_there;
 use chrono::Utc;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -23,33 +25,6 @@ use uuid::Uuid;
 // ---------------------------------------------------------------------------
 // Request types
 // ---------------------------------------------------------------------------
-
-#[derive(Deserialize)]
-pub struct CreateBackupRequest {
-    pub name: String,
-    pub spec: BackupSpec,
-}
-
-#[derive(Deserialize)]
-pub struct CreateRestoreRequest {
-    pub name: String,
-    pub backup_id: Uuid,
-    pub backup_name: String,
-    pub included_namespaces: Option<Vec<String>>,
-    pub excluded_namespaces: Option<Vec<String>>,
-    pub included_resources: Option<Vec<String>>,
-    pub excluded_resources: Option<Vec<String>>,
-    pub namespace_mappings: Option<HashMap<String, String>>,
-    pub restore_pvs: Option<bool>,
-    pub existing_resource_policy: Option<ExistingResourcePolicy>,
-}
-
-#[derive(Deserialize)]
-pub struct CreateScheduleRequest {
-    pub name: String,
-    pub cron_expression: String,
-    pub template: BackupSpec,
-}
 
 #[derive(Deserialize)]
 pub struct CreateBslRequest {
@@ -73,15 +48,6 @@ pub struct CreateVslRequest {
     pub credential_secret: Option<String>,
     pub config: Option<HashMap<String, String>>,
     pub is_default: Option<bool>,
-}
-
-#[derive(Deserialize)]
-pub struct CreateFsBackupRequest {
-    pub backup_id: Uuid,
-    pub method: FsBackupMethod,
-    pub namespace: String,
-    pub pod: String,
-    pub volume: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -148,16 +114,8 @@ pub fn create_router(state: Arc<BackupState>) -> Router {
 // Backup handlers
 // ---------------------------------------------------------------------------
 
-async fn create_backup(
-    State(state): State<Arc<BackupState>>,
-    Json(req): Json<CreateBackupRequest>,
-) -> Json<serde_json::Value> {
-    let backup = crate::engine::create_backup(req.name, req.spec);
-    let id = backup.id;
-    tracing::info!(backup_id = %id, "created backup");
-    let mut store = state.store.write().await;
-    store.backups.insert(id, backup.clone());
-    Json(serde_json::to_value(&backup).unwrap())
+async fn create_backup() -> Response {
+    not_there("Backups are not made yet.")
 }
 
 async fn list_backups(State(state): State<Arc<BackupState>>) -> Json<serde_json::Value> {
@@ -250,71 +208,16 @@ async fn backup_logs(
     }
 }
 
-async fn trigger_backup_gc(
-    State(state): State<Arc<BackupState>>,
-    Path(id): Path<Uuid>,
-) -> impl IntoResponse {
-    let mut store = state.store.write().await;
-    match store.backups.get_mut(&id) {
-        Some(b) => {
-            crate::gc::mark_deleting(b);
-            tracing::info!(backup_id = %id, "gc triggered for backup");
-            (
-                StatusCode::OK,
-                Json(serde_json::json!({"gc": "triggered", "id": id})),
-            )
-                .into_response()
-        }
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "backup not found"})),
-        )
-            .into_response(),
-    }
+async fn trigger_backup_gc() -> Response {
+    not_there("Backups are not made yet, so there is nothing to clean up.")
 }
 
 // ---------------------------------------------------------------------------
 // Restore handlers
 // ---------------------------------------------------------------------------
 
-async fn create_restore(
-    State(state): State<Arc<BackupState>>,
-    Json(req): Json<CreateRestoreRequest>,
-) -> impl IntoResponse {
-    // Verify the referenced backup exists
-    {
-        let store = state.store.read().await;
-        if !store.backups.contains_key(&req.backup_id) {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({"error": "referenced backup not found"})),
-            )
-                .into_response();
-        }
-    }
-
-    let restore = crate::engine::create_restore(
-        req.name,
-        req.backup_id,
-        req.backup_name,
-        req.restore_pvs.unwrap_or(true),
-        req.namespace_mappings.unwrap_or_default(),
-        req.included_namespaces.unwrap_or_default(),
-        req.excluded_namespaces.unwrap_or_default(),
-        req.included_resources.unwrap_or_default(),
-        req.excluded_resources.unwrap_or_default(),
-        req.existing_resource_policy
-            .unwrap_or(ExistingResourcePolicy::None),
-    );
-    let id = restore.id;
-    tracing::info!(restore_id = %id, "created restore");
-    let mut store = state.store.write().await;
-    store.restores.insert(id, restore.clone());
-    (
-        StatusCode::CREATED,
-        Json(serde_json::to_value(&restore).unwrap()),
-    )
-        .into_response()
+async fn create_restore() -> Response {
+    not_there("Backups are not made yet, so there is nothing to restore.")
 }
 
 async fn list_restores(State(state): State<Arc<BackupState>>) -> Json<serde_json::Value> {
@@ -357,41 +260,8 @@ async fn restore_logs(
 // Schedule handlers
 // ---------------------------------------------------------------------------
 
-async fn create_schedule(
-    State(state): State<Arc<BackupState>>,
-    Json(req): Json<CreateScheduleRequest>,
-) -> impl IntoResponse {
-    if !crate::schedule::validate_cron(&req.cron_expression) {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({
-                "error": "invalid cron expression",
-                "expression": req.cron_expression,
-            })),
-        )
-            .into_response();
-    }
-
-    let now = Utc::now();
-    let schedule = crate::models::Schedule {
-        id: Uuid::new_v4(),
-        name: req.name,
-        cron_expression: req.cron_expression,
-        template: req.template,
-        paused: false,
-        last_backup_at: None,
-        last_backup_phase: None,
-        created_at: now,
-    };
-    let id = schedule.id;
-    tracing::info!(schedule_id = %id, "created schedule");
-    let mut store = state.store.write().await;
-    store.schedules.insert(id, schedule.clone());
-    (
-        StatusCode::CREATED,
-        Json(serde_json::to_value(&schedule).unwrap()),
-    )
-        .into_response()
+async fn create_schedule() -> Response {
+    not_there("Backups are not made yet, so none is made by a schedule.")
 }
 
 async fn list_schedules(State(state): State<Arc<BackupState>>) -> Json<serde_json::Value> {
@@ -496,8 +366,9 @@ async fn create_storage_location(
         ca_bundle: None,
         insecure_skip_tls_verify: req.insecure_skip_tls_verify.unwrap_or(false),
         is_default: req.is_default.unwrap_or(false),
-        phase: BslPhase::Available,
-        last_validated_at: Some(now),
+        // Nobody has looked at it.
+        phase: BslPhase::Unavailable,
+        last_validated_at: None,
         created_at: now,
     };
 
@@ -599,38 +470,8 @@ async fn get_volume_snapshot_location(
 // Filesystem backup handlers
 // ---------------------------------------------------------------------------
 
-async fn create_fs_backup(
-    State(state): State<Arc<BackupState>>,
-    Json(req): Json<CreateFsBackupRequest>,
-) -> impl IntoResponse {
-    // Verify the referenced backup exists
-    {
-        let store = state.store.read().await;
-        if !store.backups.contains_key(&req.backup_id) {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({"error": "referenced backup not found"})),
-            )
-                .into_response();
-        }
-    }
-
-    let job = crate::filesystem::create_fs_backup_job(
-        req.backup_id,
-        req.method,
-        &req.namespace,
-        &req.pod,
-        &req.volume,
-    );
-    let id = job.id;
-    tracing::info!(fs_job_id = %id, "created fs backup job");
-    let mut store = state.store.write().await;
-    store.fs_backup_jobs.insert(id, job.clone());
-    (
-        StatusCode::CREATED,
-        Json(serde_json::to_value(&job).unwrap()),
-    )
-        .into_response()
+async fn create_fs_backup() -> Response {
+    not_there("Volumes are not backed up yet.")
 }
 
 async fn list_fs_backup(State(state): State<Arc<BackupState>>) -> Json<serde_json::Value> {
@@ -661,24 +502,9 @@ async fn get_fs_backup(
 async fn server_status(State(state): State<Arc<BackupState>>) -> Json<ServerStatus> {
     let store = state.store.read().await;
     Json(ServerStatus {
-        phase: ServerPhase::Available,
-        plugins: vec![
-            PluginInfo {
-                name: "velero-plugin-for-aws".into(),
-                kind: "ObjectStore".into(),
-                version: "1.10.0".into(),
-            },
-            PluginInfo {
-                name: "velero-plugin-for-gcp".into(),
-                kind: "ObjectStore".into(),
-                version: "1.10.0".into(),
-            },
-            PluginInfo {
-                name: "velero-plugin-for-csi".into(),
-                kind: "VolumeSnapshotter".into(),
-                version: "0.7.0".into(),
-            },
-        ],
+        // Nothing here makes a backup yet.
+        phase: ServerPhase::Unavailable,
+        plugins: vec![],
         storage_location_count: store.storage_locations.len(),
         server_version: "cave-backup/0.1.0".into(),
     })
@@ -699,6 +525,7 @@ async fn health() -> Json<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::BackupSpec;
     use axum::{
         body::Body,
         http::{Method, Request},
@@ -733,7 +560,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn server_status_returns_available() {
+    async fn server_status_says_that_nothing_makes_backups() {
         let app = create_router(test_state());
         let resp = app
             .oneshot(
@@ -747,48 +574,23 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let json = body_json(resp.into_body()).await;
-        assert_eq!(json["phase"], "available");
-        assert!(json["plugins"].as_array().unwrap().len() > 0);
+        assert_eq!(json["phase"], "unavailable");
+        assert_eq!(json["plugins"], serde_json::json!([]));
+    }
+
+    /// A backup as a store would have it. No route makes one yet.
+    async fn keep_a_backup(state: &BackupState) -> Uuid {
+        let backup = crate::engine::create_backup("kept".into(), BackupSpec::default());
+        let id = backup.id;
+        state.store.write().await.backups.insert(id, backup);
+        id
     }
 
     #[tokio::test]
-    async fn create_and_get_backup() {
-        let app = create_router(test_state());
-        let body = serde_json::json!({
-            "name": "test-backup",
-            "spec": {
-                "storage_location": "default",
-                "included_namespaces": ["default"],
-                "excluded_namespaces": [],
-                "included_resources": [],
-                "excluded_resources": [],
-                "label_selector": {},
-                "include_cluster_resources": false,
-                "ttl_hours": 24,
-                "hooks": [],
-                "default_volumes_to_fs_backup": false,
-            }
-        });
-
-        let create_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/backup/backups")
-                    .header("content-type", "application/json")
-                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(create_resp.status(), StatusCode::OK);
-        let created = body_json(create_resp.into_body()).await;
-        let id = created["id"].as_str().unwrap().to_string();
-        assert_eq!(created["phase"], "in_progress");
-
-        let get_resp = app
-            .clone()
+    async fn a_backup_in_the_store_is_shown() {
+        let state = test_state();
+        let id = keep_a_backup(&state).await;
+        let get_resp = create_router(state)
             .oneshot(
                 Request::builder()
                     .method(Method::GET)
@@ -800,7 +602,7 @@ mod tests {
             .unwrap();
         assert_eq!(get_resp.status(), StatusCode::OK);
         let fetched = body_json(get_resp.into_body()).await;
-        assert_eq!(fetched["id"], id);
+        assert_eq!(fetched["id"], id.to_string());
     }
 
     #[tokio::test]
@@ -837,47 +639,32 @@ mod tests {
         assert!(json.as_array().unwrap().is_empty());
     }
 
+    #[test]
+    fn an_expression_that_is_not_cron_is_not_valid() {
+        assert!(!crate::schedule::validate_cron("not-a-cron"));
+    }
+
     #[tokio::test]
-    async fn create_schedule_invalid_cron_returns_422() {
+    async fn a_storage_location_that_nobody_looked_at_is_not_available() {
         let app = create_router(test_state());
         let body = serde_json::json!({
-            "name": "bad-sched",
-            "cron_expression": "not-a-cron",
-            "template": BackupSpec::default(),
+            "name": "elsewhere", "provider": "s3", "bucket": "backups", "region": "eu-west-1",
         });
         let resp = app
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
-                    .uri("/api/backup/schedules")
-                    .header("content-type", "application/json")
-                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    }
-
-    #[tokio::test]
-    async fn list_storage_locations_includes_default() {
-        let app = create_router(test_state());
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
                     .uri("/api/backup/storage-locations")
-                    .body(Body::empty())
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::CREATED);
         let json = body_json(resp.into_body()).await;
-        let locations = json.as_array().unwrap();
-        assert_eq!(locations.len(), 1);
-        assert_eq!(locations[0]["name"], "default");
-        assert_eq!(locations[0]["is_default"], true);
+        assert_eq!(json["phase"], "unavailable");
+        assert!(json["last_validated_at"].is_null());
     }
 
     #[tokio::test]
@@ -885,25 +672,7 @@ mod tests {
         let state = test_state();
         let app = create_router(state.clone());
 
-        // Create
-        let body = serde_json::json!({
-            "name": "del-test",
-            "spec": BackupSpec::default(),
-        });
-        let create_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/backup/backups")
-                    .header("content-type", "application/json")
-                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let created = body_json(create_resp.into_body()).await;
-        let id = created["id"].as_str().unwrap().to_string();
+        let id = keep_a_backup(&state).await;
 
         // Delete
         let del_resp = app
@@ -936,28 +705,19 @@ mod tests {
     #[tokio::test]
     async fn pause_unpause_schedule() {
         let state = test_state();
+        let id = Uuid::new_v4();
+        let schedule = crate::models::Schedule {
+            id,
+            name: "nightly".into(),
+            cron_expression: "0 0 * * *".into(),
+            template: BackupSpec::default(),
+            paused: false,
+            last_backup_at: None,
+            last_backup_phase: None,
+            created_at: Utc::now(),
+        };
+        state.store.write().await.schedules.insert(id, schedule);
         let app = create_router(state.clone());
-
-        let body = serde_json::json!({
-            "name": "nightly",
-            "cron_expression": "0 0 * * *",
-            "template": BackupSpec::default(),
-        });
-        let create_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/backup/schedules")
-                    .header("content-type", "application/json")
-                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(create_resp.status(), StatusCode::CREATED);
-        let created = body_json(create_resp.into_body()).await;
-        let id = created["id"].as_str().unwrap().to_string();
 
         // Pause
         let pause_resp = app

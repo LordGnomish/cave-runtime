@@ -128,6 +128,10 @@ class Upstreams(unittest.TestCase):
         text = '[upstream]\norg="a"\nrepo="b"\nversion="v1"\nsource_sha="x"\n[[upstreams]]\norg="a"\nrepo="b"\nversion="v1"\n'
         self.assertEqual(self.pins(text), [("a/b", "v1", "x")])
 
+    def test_two_commits_for_one_version_are_two_pins(self):
+        table = 'org="a"\nrepo="b"\nversion="v1"\nsource_sha='
+        self.assertEqual(self.pins(f'[upstream]\n{table}"x"\n[[upstreams]]\n{table}"y"\n'), [("a/b", "v1", "x"), ("a/b", "v1", "y")])
+
 
 class World(unittest.TestCase):
     """The script itself, in a repository with one crate."""
@@ -152,6 +156,7 @@ class World(unittest.TestCase):
         self.files = {"server/mvcc/kvstore_test.go": GO, "server/mvcc/other_test.go": "func TestElsewhere(t *testing.T) {}"}
         self.licence = {"license": {"spdx_id": "Apache-2.0"}, "content": ""}
         self.asked = []
+        self.breaks_off = ""  # in the middle of the answers with this in their path
         world = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -166,6 +171,9 @@ class World(unittest.TestCase):
                 else:
                     status, body = 404, b"{}"
                 self.send_response(status)
+                if world.breaks_off and world.breaks_off in self.path:
+                    self.send_header("Content-Length", str(len(body)))
+                    body = body[: len(body) // 2]
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -327,6 +335,16 @@ class World(unittest.TestCase):
         self.write("TestPut")
         self.env["UPSTREAM_ARCHIVES"] = "http://127.0.0.1:9"
         self.assertEqual(self.run_script("tests").returncode, 2)
+
+    def test_an_answer_that_breaks_off_is_asked_for_again_and_is_not_good(self):
+        for path in ("/license", "/tar.gz/", "/commits/"):
+            with self.subTest(path=path):
+                self.write("TestPut", version=f"v0.0.0-20260218021500-{self.commit[:12]}")
+                self.breaks_off, self.asked = path, []
+                result = self.run_script("tests")
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("not asked", result.stdout)
+                self.assertEqual(len([asked for asked in self.asked if path in asked]), 3)
 
     def test_what_could_not_be_asked_is_counted_also_when_it_was_said_before(self):
         self.write("TestPut")

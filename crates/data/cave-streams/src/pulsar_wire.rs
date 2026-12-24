@@ -22,7 +22,7 @@
 use bytes::{Buf, BufMut, BytesMut};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 
 use crate::error::{StreamsError, StreamsResult};
 use crate::pulsar_topic::TopicName;
@@ -417,14 +417,10 @@ impl PulsarServer {
                 partition: prod.topic.partition.unwrap_or(0),
             });
         }
-        prod.last_sequence_id = s.sequence_id as i64;
-        let entry_id = session.next_entry_id.fetch_add(1, Ordering::SeqCst);
-        Ok(BaseCommand::SendReceipt(self.pulsar_build_send_receipt(
-            s.producer_id,
-            s.sequence_id,
-            entry_id,
-            prod.topic.partition.unwrap_or(-1),
-        )))
+        // A receipt says that the message is stored. It would be lost.
+        Err(StreamsError::NotThere(
+            "messages that come over the protocol of Pulsar are not stored",
+        ))
     }
 
     pub fn pulsar_build_send_receipt(
@@ -771,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn test_pulsar_send_returns_receipt() {
+    fn test_pulsar_send_has_no_receipt_without_a_store() {
         // cite: pulsar 4.2.0 ServerCnx.handleSend / Commands.newSendReceipt
         let tenant_id = "pwire-008";
         let srv = server();
@@ -786,25 +782,22 @@ mod tests {
             },
         )
         .unwrap();
-        let resp = srv
-            .pulsar_handle_send(
-                &mut session,
-                CommandSend {
-                    producer_id: 7,
-                    sequence_id: 0,
-                    num_messages: 1,
-                    payload: b"hello".to_vec(),
-                },
-            )
-            .unwrap();
-        match resp {
-            BaseCommand::SendReceipt(r) => {
-                assert_eq!(r.producer_id, 7);
-                assert_eq!(r.sequence_id, 0);
-                assert!(r.message_id.entry_id > 0);
-            }
-            other => panic!("expected SendReceipt, got {:?}", other.cmd_type()),
-        }
+        let resp = srv.pulsar_handle_send(
+            &mut session,
+            CommandSend {
+                producer_id: 7,
+                sequence_id: 0,
+                num_messages: 1,
+                payload: b"hello".to_vec(),
+            },
+        );
+        // No receipt: nobody could read the message again.
+        assert!(matches!(resp, Err(StreamsError::NotThere(_))), "{resp:?}");
+        // And it may be sent again to a server that stores it.
+        assert_eq!(session.producers[&7].last_sequence_id, -1);
+        let receipt = srv.pulsar_build_send_receipt(7, 0, 3, -1);
+        assert_eq!((receipt.producer_id, receipt.sequence_id), (7, 0));
+        assert_eq!(receipt.message_id.entry_id, 3);
     }
 
     #[test]
@@ -823,16 +816,7 @@ mod tests {
             },
         )
         .unwrap();
-        srv.pulsar_handle_send(
-            &mut session,
-            CommandSend {
-                producer_id: 1,
-                sequence_id: 5,
-                num_messages: 1,
-                payload: b"x".to_vec(),
-            },
-        )
-        .unwrap();
+        session.producers.get_mut(&1).unwrap().last_sequence_id = 5;
         // Resend with the same sequence_id — should error with DuplicateSeq.
         let err = srv.pulsar_handle_send(
             &mut session,
