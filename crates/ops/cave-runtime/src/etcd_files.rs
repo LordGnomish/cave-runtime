@@ -748,4 +748,142 @@ mod tests {
         assert_eq!(third.current_revision(), store.current_revision());
         EtcdLog::open(folder.path(), third, found).await.unwrap();
     }
+
+    // ── Whole revisions ──────────────────────────────────────────────────
+
+    fn put_request(key: &str, value: &str) -> cave_etcd::models::PutRequest {
+        cave_etcd::models::PutRequest {
+            key: key.into(),
+            value: value.into(),
+            lease: None,
+            prev_kv: false,
+        }
+    }
+
+    fn delete_request(key: &str, end: &str) -> cave_etcd::models::DeleteRangeRequest {
+        cave_etcd::models::DeleteRangeRequest {
+            key: key.into(),
+            range_end: Some(end.into()),
+            prev_kv: false,
+        }
+    }
+
+    /// The last thing that a cluster has done before it was killed.
+    struct LastRequest {
+        folder: tempfile::TempDir,
+        log: Vec<u8>,
+        /// Where what it has written begins.
+        begin: usize,
+        before: Vec<u8>,
+        after: Vec<u8>,
+    }
+
+    impl LastRequest {
+        async fn of(prepare: impl FnOnce(&KvStore), last: impl FnOnce(&KvStore)) -> Self {
+            let folder = tempfile::TempDir::new().unwrap();
+            let (store, found) = restore(folder.path()).await.unwrap();
+            let log = EtcdLog::open(folder.path(), store.clone(), found);
+            let log = log.await.unwrap();
+            let file = Files::of(folder.path()).log();
+            prepare(&store);
+            log.is_kept().await.unwrap();
+            let (begin, before) = (
+                std::fs::read(&file).unwrap().len(),
+                save_from_store(&store, 0),
+            );
+            last(&store);
+            log.is_kept().await.unwrap();
+            let after = save_from_store(&store, 0);
+            assert_ne!(after, before);
+            Self {
+                log: std::fs::read(&file).unwrap(),
+                folder,
+                begin,
+                before,
+                after,
+            }
+        }
+
+        /// What a start finds, with every revision, if only so much of the log
+        /// is there.
+        async fn cut_at(&self, length: usize) -> Vec<u8> {
+            let file = Files::of(self.folder.path()).log();
+            std::fs::write(file, &self.log[..length]).unwrap();
+            let (store, _) = restore(self.folder.path()).await.unwrap();
+            save_from_store(&store, 0)
+        }
+    }
+
+    /// The transaction deletes `c` and puts it again, so a part of it would be a
+    /// store without `c`, which there never was.
+    #[tokio::test]
+    async fn a_transaction_is_there_as_a_whole_or_not_at_all() {
+        use cave_etcd::models::{RequestOp, TxnRequest};
+        let prepare = |store: &KvStore| {
+            for key in ["a", "b", "c", "d"] {
+                store.put(&put_request(key, "before"));
+            }
+        };
+        let last = LastRequest::of(prepare, |store| {
+            let success = vec![
+                RequestOp::DeleteRange(delete_request("b", "\0")),
+                RequestOp::Put(put_request("c", "after")),
+                RequestOp::Put(put_request("e", "after")),
+            ];
+            let (compare, failure) = (Vec::new(), Vec::new());
+            store.txn(&TxnRequest {
+                compare,
+                success,
+                failure,
+            });
+        })
+        .await;
+        assert!(last.log.len() > last.begin + 40);
+        for length in last.begin..last.log.len() {
+            assert!(last.cut_at(length).await == last.before, "{length}");
+        }
+        assert!(last.cut_at(last.log.len()).await == last.after);
+    }
+
+    /// The same with more keys than the channel holds.
+    #[tokio::test]
+    async fn a_deletion_of_many_keys_is_there_as_a_whole_or_not_at_all() {
+        let prepare = |store: &KvStore| {
+            for n in 0..6000 {
+                store.put(&put_request(&format!("{n:04}"), "x"));
+            }
+        };
+        let last = LastRequest::of(prepare, |store| {
+            store.delete_range(&delete_request("0", "\0"));
+        })
+        .await;
+        let length = last.log.len();
+        let some = (last.begin..length).step_by((length - last.begin) / 20);
+        for length in some.chain([length - 1]) {
+            assert!(last.cut_at(length).await == last.before, "{length}");
+        }
+        assert!(last.cut_at(length).await == last.after);
+    }
+
+    /// Also when the log is repeated from its beginning, with new revisions.
+    #[tokio::test]
+    async fn a_transaction_that_is_repeated_is_one_revision() {
+        use cave_etcd::models::{RequestOp, TxnRequest};
+        let last = LastRequest::of(
+            |store| {
+                store.put(&put_request("a", "x"));
+            },
+            |store| {
+                let puts = ["b", "c"].map(|key| RequestOp::Put(put_request(key, "x")));
+                store.txn(&TxnRequest {
+                    compare: Vec::new(),
+                    success: puts.to_vec(),
+                    failure: Vec::new(),
+                });
+            },
+        )
+        .await;
+        let expected = ["a=x at 4", "b=x at 5", "c=x at 5", "then 6"];
+        assert_eq!(found(None, last.log).await, expected);
+    }
 }
