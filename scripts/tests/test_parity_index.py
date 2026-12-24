@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -61,6 +62,20 @@ class Check(unittest.TestCase):
             result = self.check()
             self.assertEqual(result.returncode, 1)
             self.assertIn("cave-etcd", result.stderr)
+
+
+class Counts(unittest.TestCase):
+    # These two were like that before this test, and wait for a recount.
+    KNOWN = {"cave-cache", "cave-container-scan"}
+
+    def test_what_a_manifest_lists_as_unmapped_is_counted_as_unmapped(self):
+        wrong = set()
+        for path in REPO.glob("crates/*/*/parity.manifest.toml"):
+            manifest = tomllib.loads(path.read_text())
+            counted = manifest.get("parity", {}).get("unmapped_count") or 0
+            if len(manifest.get("unmapped", [])) > counted:
+                wrong.add(path.parent.name)
+        self.assertEqual(wrong, self.KNOWN)
 
 
 if __name__ == "__main__":

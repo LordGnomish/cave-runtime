@@ -4,23 +4,21 @@
 
 use crate::ClusterState;
 use crate::addons::AddonManager;
-use crate::cluster::{CreateClusterRequest, UpgradeClusterRequest};
-use crate::etcd::EtcdBackupStore;
 use crate::kubeconfig::{CredentialType, generate, to_yaml};
-use crate::nodepool::{CreateNodePoolRequest, NodePoolStore};
+use crate::nodepool::NodePoolStore;
 use crate::tenant::TenantStore;
+use axum::response::Response;
 use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
     response::IntoResponse,
-    routing::{delete, get, post, put},
+    routing::{get, post},
 };
+use cave_core::not_there::not_there;
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::HashMap;
 use std::sync::Arc;
-use uuid::Uuid;
 
 type AppState = Arc<InnerState>;
 
@@ -28,7 +26,6 @@ struct InnerState {
     cluster: Arc<crate::ClusterState>,
     node_pools: Arc<NodePoolStore>,
     addons: Arc<AddonManager>,
-    etcd_store: Arc<EtcdBackupStore>,
     tenants: Arc<TenantStore>,
 }
 
@@ -37,7 +34,6 @@ pub fn create_router(state: Arc<ClusterState>) -> Router {
         cluster: Arc::clone(&state),
         node_pools: Arc::new(NodePoolStore::new()),
         addons: Arc::new(AddonManager::new()),
-        etcd_store: Arc::new(EtcdBackupStore::new("s3://cave-backups/etcd".into())),
         tenants: Arc::new(TenantStore::new()),
     });
 
@@ -85,7 +81,7 @@ pub fn create_router(state: Arc<ClusterState>) -> Router {
             get(get_addon).delete(uninstall_addon),
         )
         .route("/api/cluster/addons/available", get(available_addons))
-        // etcd backup/restore
+        // Backups
         .route(
             "/api/cluster/clusters/{name}/backups",
             get(list_backups).post(create_backup),
@@ -135,24 +131,8 @@ async fn list_clusters(State(s): State<AppState>) -> Json<Vec<serde_json::Value>
     )
 }
 
-async fn create_cluster(
-    State(s): State<AppState>,
-    Json(req): Json<CreateClusterRequest>,
-) -> impl IntoResponse {
-    match s.cluster.store.create(req, "api") {
-        Ok(c) => (
-            StatusCode::CREATED,
-            Json(json!({
-                "name": c.spec.name, "status": format!("{:?}", c.status), "id": c.id
-            })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response(),
-    }
+async fn create_cluster() -> Response {
+    not_there("Clusters are not made here yet.")
 }
 
 async fn get_cluster(State(s): State<AppState>, Path(name): Path<String>) -> impl IntoResponse {
@@ -166,28 +146,12 @@ async fn get_cluster(State(s): State<AppState>, Path(name): Path<String>) -> imp
     }
 }
 
-async fn delete_cluster(State(s): State<AppState>, Path(name): Path<String>) -> impl IntoResponse {
-    match s.cluster.store.delete(&name) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
-    }
+async fn delete_cluster() -> Response {
+    not_there("Clusters are not changed or removed here yet.")
 }
 
-async fn upgrade_cluster(
-    State(s): State<AppState>,
-    Path(name): Path<String>,
-    Json(req): Json<UpgradeClusterRequest>,
-) -> impl IntoResponse {
-    match s.cluster.store.upgrade(&name, &req.kubernetes_version) {
-        Ok(c) => {
-            Json(json!({"name": c.spec.name, "version": c.spec.kubernetes_version})).into_response()
-        }
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response(),
-    }
+async fn upgrade_cluster() -> Response {
+    not_there("Clusters are not changed or removed here yet.")
 }
 
 async fn cluster_health(State(s): State<AppState>, Path(name): Path<String>) -> impl IntoResponse {
@@ -228,41 +192,26 @@ async fn get_kubeconfig(State(s): State<AppState>, Path(name): Path<String>) -> 
 
 // ── Node pools ─────────────────────────────���─────────────────────────────���────
 
-async fn list_node_pools(
-    State(s): State<AppState>,
-    Path(name): Path<String>,
-) -> Json<Vec<serde_json::Value>> {
-    Json(
-        s.node_pools
-            .list(&name)
-            .into_iter()
-            .map(|p| {
-                json!({
-                    "name": p.name, "node_count": p.node_count,
-                    "vm_size": p.vm_size, "status": format!("{:?}", p.status),
-                })
+async fn list_node_pools(State(s): State<AppState>, Path(name): Path<String>) -> Response {
+    if s.cluster.store.get(&name).is_err() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let known: Vec<_> = s
+        .node_pools
+        .list(&name)
+        .into_iter()
+        .map(|p| {
+            json!({
+                "name": p.name, "node_count": p.node_count,
+                "vm_size": p.vm_size, "status": format!("{:?}", p.status),
             })
-            .collect(),
-    )
+        })
+        .collect();
+    Json(known).into_response()
 }
 
-async fn create_node_pool(
-    State(s): State<AppState>,
-    Path(name): Path<String>,
-    Json(req): Json<CreateNodePoolRequest>,
-) -> impl IntoResponse {
-    match s.node_pools.create(&name, req) {
-        Ok(p) => (
-            StatusCode::CREATED,
-            Json(json!({"name": p.name, "node_count": p.node_count})),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response(),
-    }
+async fn create_node_pool() -> Response {
+    not_there("Node pools are not made, changed or removed yet.")
 }
 
 async fn get_node_pool(
@@ -276,89 +225,36 @@ async fn get_node_pool(
     }
 }
 
-async fn delete_node_pool(
-    State(s): State<AppState>,
-    Path((cluster, pool)): Path<(String, String)>,
-) -> impl IntoResponse {
-    match s.node_pools.delete(&cluster, &pool) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response(),
-    }
+async fn delete_node_pool() -> Response {
+    not_there("Node pools are not made, changed or removed yet.")
 }
 
-#[derive(Deserialize)]
-struct ScaleRequest {
-    node_count: i32,
-}
-
-async fn scale_node_pool(
-    State(s): State<AppState>,
-    Path((cluster, pool)): Path<(String, String)>,
-    Json(req): Json<ScaleRequest>,
-) -> impl IntoResponse {
-    match s.node_pools.scale(&cluster, &pool, req.node_count) {
-        Ok(p) => Json(json!({"name": p.name, "node_count": p.node_count})).into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response(),
-    }
+async fn scale_node_pool() -> Response {
+    not_there("Node pools are not made, changed or removed yet.")
 }
 
 // ── Add-ons ───────────────────────────────────────────────────────────────────
 
-async fn list_addons(
-    State(s): State<AppState>,
-    Path(name): Path<String>,
-) -> Json<Vec<serde_json::Value>> {
-    Json(
-        s.addons
-            .list(&name)
-            .into_iter()
-            .map(|a| {
-                json!({
-                    "name": a.name, "version": a.current_version,
-                    "status": format!("{:?}", a.status), "namespace": a.namespace,
-                })
-            })
-            .collect(),
-    )
-}
-
-#[derive(Deserialize)]
-struct InstallAddonRequest {
-    name: String,
-    version: Option<String>,
-    config: Option<HashMap<String, String>>,
-}
-
-async fn install_addon(
-    State(s): State<AppState>,
-    Path(cluster): Path<String>,
-    Json(req): Json<InstallAddonRequest>,
-) -> impl IntoResponse {
-    match s.addons.install(
-        &cluster,
-        &req.name,
-        req.version,
-        req.config.unwrap_or_default(),
-    ) {
-        Ok(a) => (
-            StatusCode::CREATED,
-            Json(json!({"name": a.name, "version": a.current_version})),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response(),
+async fn list_addons(State(s): State<AppState>, Path(name): Path<String>) -> Response {
+    if s.cluster.store.get(&name).is_err() {
+        return StatusCode::NOT_FOUND.into_response();
     }
+    let known: Vec<_> = s
+        .addons
+        .list(&name)
+        .into_iter()
+        .map(|a| {
+            json!({
+                "name": a.name, "version": a.current_version,
+                "status": format!("{:?}", a.status), "namespace": a.namespace,
+            })
+        })
+        .collect();
+    Json(known).into_response()
+}
+
+async fn install_addon() -> Response {
+    not_there("Add-ons are not installed or removed yet.")
 }
 
 async fn get_addon(
@@ -371,14 +267,8 @@ async fn get_addon(
     }
 }
 
-async fn uninstall_addon(
-    State(s): State<AppState>,
-    Path((cluster, addon)): Path<(String, String)>,
-) -> impl IntoResponse {
-    match s.addons.uninstall(&cluster, &addon) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
-    }
+async fn uninstall_addon() -> Response {
+    not_there("Add-ons are not installed or removed yet.")
 }
 
 async fn available_addons() -> Json<Vec<serde_json::Value>> {
@@ -389,59 +279,20 @@ async fn available_addons() -> Json<Vec<serde_json::Value>> {
 
 // ── etcd backup/restore ───────────────────────────────────────────────────────
 
-async fn list_backups(
-    State(s): State<AppState>,
-    Path(name): Path<String>,
-) -> Json<Vec<serde_json::Value>> {
-    Json(
-        s.etcd_store
-            .list_backups(&name)
-            .into_iter()
-            .map(|b| {
-                json!({
-                    "id": b.id, "status": format!("{:?}", b.status),
-                    "size_bytes": b.size_bytes, "created_at": b.created_at,
-                })
-            })
-            .collect(),
-    )
+/// None: nothing backs a cluster up yet.
+async fn list_backups(State(s): State<AppState>, Path(name): Path<String>) -> Response {
+    if s.cluster.store.get(&name).is_err() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    Json(json!([])).into_response()
 }
 
-async fn create_backup(State(s): State<AppState>, Path(name): Path<String>) -> impl IntoResponse {
-    match s.cluster.store.get(&name) {
-        Ok(cluster) => {
-            match s
-                .etcd_store
-                .create_backup(&name, &cluster.spec.kubernetes_version)
-            {
-                Ok(b) => (
-                    StatusCode::CREATED,
-                    Json(json!({"id": b.id, "status": format!("{:?}", b.status)})),
-                )
-                    .into_response(),
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": e.to_string()})),
-                )
-                    .into_response(),
-            }
-        }
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
-    }
+async fn create_backup() -> Response {
+    not_there("Clusters are not backed up yet.")
 }
 
-async fn restore_backup(
-    State(s): State<AppState>,
-    Path((name, id)): Path<(String, Uuid)>,
-) -> impl IntoResponse {
-    match s.etcd_store.restore_from_backup(&name, id) {
-        Ok(r) => Json(json!({"id": r.id, "status": format!("{:?}", r.status)})).into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response(),
-    }
+async fn restore_backup() -> Response {
+    not_there("Clusters are not backed up yet, so there is nothing to restore.")
 }
 
 // ── Tenants ───────────────────���─────────────────────────────��─────────────────
@@ -496,24 +347,12 @@ async fn delete_tenant(State(s): State<AppState>, Path(id): Path<String>) -> imp
     }
 }
 
-async fn attach_tenant(
-    State(s): State<AppState>,
-    Path((tenant_id, cluster_name)): Path<(String, String)>,
-) -> impl IntoResponse {
-    match s.tenants.attach_to_cluster(&tenant_id, &cluster_name) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
-    }
+async fn attach_tenant() -> Response {
+    not_there("Tenants are not brought to clusters yet.")
 }
 
-async fn detach_tenant(
-    State(s): State<AppState>,
-    Path((tenant_id, cluster_name)): Path<(String, String)>,
-) -> impl IntoResponse {
-    match s.tenants.detach_from_cluster(&tenant_id, &cluster_name) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
-    }
+async fn detach_tenant() -> Response {
+    not_there("Tenants are not brought to clusters yet.")
 }
 
 async fn list_versions() -> Json<Vec<serde_json::Value>> {

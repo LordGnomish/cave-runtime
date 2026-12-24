@@ -46,148 +46,90 @@ pub fn create_execution(
     }
 }
 
-/// Simulate executing a step (in production this would actually run the command/request/etc).
-pub fn simulate_step(step: &Step, parameters: &HashMap<String, serde_json::Value>) -> StepResult {
+/// Why this step cannot run, if it cannot.
+pub fn not_there_yet(step: &Step) -> Option<String> {
+    match &step.step_type {
+        StepType::ManualApproval { .. } | StepType::SetVariable { .. } => None,
+        _ => Some(format!(
+            "steps of the kind \"{}\" are not there yet",
+            crate::steps::step_type_name(step)
+        )),
+    }
+}
+
+/// Runs a step, or says why not. `variables` are those of the execution.
+fn run_step(
+    step: &Step,
+    parameters: &HashMap<String, serde_json::Value>,
+    variables: &mut HashMap<String, serde_json::Value>,
+) -> StepResult {
     let now = Utc::now();
-    let (status, output, error) = match &step.step_type {
-        StepType::Shell { command, .. } => {
-            let resolved = resolve_template(command, parameters);
-            (
-                StepStatus::Completed,
-                Some(serde_json::json!({ "command": resolved, "exit_code": 0, "stdout": "OK" })),
-                None,
-            )
-        }
-        StepType::Http {
-            url,
-            method,
-            expected_status,
-            ..
-        } => {
-            let resolved_url = resolve_template(url, parameters);
-            let status_code = expected_status.unwrap_or(200);
-            (
-                StepStatus::Completed,
-                Some(
-                    serde_json::json!({ "url": resolved_url, "method": method, "status": status_code }),
-                ),
-                None,
-            )
-        }
-        StepType::KubernetesAction {
-            action,
-            resource_kind,
-            resource_name,
-            namespace,
-            ..
-        } => (
-            StepStatus::Completed,
-            Some(serde_json::json!({
-                "action": format!("{:?}", action),
-                "resource": format!("{}/{} in {}", resource_kind, resource_name, namespace)
-            })),
-            None,
-        ),
-        StepType::Notification {
-            channel,
-            message,
-            recipients,
-        } => {
-            let resolved_msg = resolve_template(message, parameters);
-            (
-                StepStatus::Completed,
-                Some(serde_json::json!({
-                    "channel": format!("{:?}", channel),
-                    "message": resolved_msg,
-                    "recipients": recipients
-                })),
-                None,
-            )
-        }
-        StepType::Wait {
-            duration_seconds,
-            message,
-        } => (
-            StepStatus::Completed,
-            Some(serde_json::json!({
-                "waited_seconds": duration_seconds,
-                "message": message
-            })),
-            None,
-        ),
+    let error = not_there_yet(step);
+    let (status, output) = match &step.step_type {
         StepType::ManualApproval {
             message, approvers, ..
         } => (
             StepStatus::WaitingForApproval,
             Some(serde_json::json!({
-                "message": message,
-                "approvers": approvers
+                "message": resolve_template(message, parameters),
+                "approvers": approvers,
             })),
-            None,
         ),
-        StepType::SetVariable { name, value } => (
-            StepStatus::Completed,
-            Some(serde_json::json!({ "variable": name, "value": value })),
-            None,
-        ),
-        StepType::Conditional { condition, .. } => (
-            StepStatus::Completed,
-            Some(serde_json::json!({ "condition": condition, "evaluated": true })),
-            None,
-        ),
+        StepType::SetVariable { name, value } => {
+            variables.insert(name.clone(), value.clone());
+            (
+                StepStatus::Completed,
+                Some(serde_json::json!({ "variable": name, "value": value })),
+            )
+        }
+        _ => (StepStatus::Failed, None),
     };
-
+    let line = match (&error, &status) {
+        (Some(why), _) => format!("Step '{}' did not run: {why}", step.name),
+        (None, StepStatus::WaitingForApproval) => format!("Step '{}' waits", step.name),
+        (None, _) => format!("Step '{}' is done", step.name),
+    };
     StepResult {
         step_id: step.id.clone(),
         step_name: step.name.clone(),
+        completed_at: (status != StepStatus::WaitingForApproval).then_some(now),
         status,
         output,
         error,
-        logs: vec![format!(
-            "[{}] Step '{}' executed",
-            now.to_rfc3339(),
-            step.name
-        )],
+        logs: vec![format!("[{}] {line}", now.to_rfc3339())],
         started_at: Some(now),
-        completed_at: Some(Utc::now()),
         retry_count: 0,
     }
 }
 
-/// Execute all non-approval steps of a runbook sequentially (simulation).
+/// Runs the steps that are still pending, one after the other, up to the next
+/// approval.
 pub fn run_execution(runbook: &Runbook, execution: &mut Execution) {
     for step in &runbook.steps {
+        let Some(at) = execution
+            .step_results
+            .iter()
+            .position(|r| r.step_id == step.id && r.status == StepStatus::Pending)
+        else {
+            continue;
+        };
         if !evaluate_condition(step.condition.as_deref(), &execution.variables) {
-            let result = execution
-                .step_results
-                .iter_mut()
-                .find(|r| r.step_id == step.id);
-            if let Some(r) = result {
-                r.status = StepStatus::Skipped;
-            }
+            execution.step_results[at].status = StepStatus::Skipped;
             continue;
         }
 
-        let result = simulate_step(step, &execution.parameters);
-        if result.status == StepStatus::WaitingForApproval {
-            execution.status = ExecutionStatus::WaitingForApproval;
-            execution.current_step = Some(step.id.clone());
-        }
+        execution.current_step = Some(step.id.clone());
+        let result = run_step(step, &execution.parameters, &mut execution.variables);
+        let status = result.status.clone();
+        execution.step_results[at] = result;
 
-        if let Some(r) = execution
-            .step_results
-            .iter_mut()
-            .find(|r| r.step_id == step.id)
-        {
-            *r = result.clone();
-        }
-
-        if result.status == StepStatus::Failed && step.on_failure == FailureAction::Stop {
+        if status == StepStatus::Failed && step.on_failure == FailureAction::Stop {
             execution.status = ExecutionStatus::Failed;
             execution.completed_at = Some(Utc::now());
             return;
         }
-        if result.status == StepStatus::WaitingForApproval {
+        if status == StepStatus::WaitingForApproval {
+            execution.status = ExecutionStatus::WaitingForApproval;
             return;
         }
     }
@@ -280,10 +222,8 @@ mod tests {
             });
         let mut exec = create_execution(&runbook, "test", TriggerType::Manual, HashMap::new());
         run_execution(&runbook, &mut exec);
-        assert!(
-            exec.status == ExecutionStatus::Completed
-                || exec.status == ExecutionStatus::WaitingForApproval
-        );
+        // Its first step is a command, and no command runs yet.
+        assert_eq!(exec.status, ExecutionStatus::Failed);
     }
 
     #[test]

@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+cave-core = { path = "../../core/cave-core", features = ["http"] }
 cave-db = { path = "../../data/cave-db" }
 # Web framework
 axum = { workspace = true }
@@ -27,4 +28,6 @@ tokio-postgres = { workspace = true }
 sha2 = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true }
+cave-core = { path = "../../core/cave-core", features = ["http-testing"] }
 proptest = "1"

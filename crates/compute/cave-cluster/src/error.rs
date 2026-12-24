@@ -45,12 +45,6 @@ pub enum ClusterError {
         actual: String,
     },
 
-    #[error("etcd backup failed: {0}")]
-    EtcdBackupFailed(String),
-
-    #[error("etcd restore failed: {0}")]
-    EtcdRestoreFailed(String),
-
     #[error("kubeconfig generation failed: {0}")]
     KubeconfigFailed(String),
 

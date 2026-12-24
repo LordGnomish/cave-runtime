@@ -10,12 +10,14 @@
 use crate::FlagsState;
 use crate::engine::{evaluate_all, evaluate_flag};
 use crate::models::*;
+use axum::response::Response;
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     routing::{delete, get, post, put},
 };
+use cave_core::not_there::not_there;
 use chrono::Utc;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -204,20 +206,13 @@ async fn client_feature_single(
 }
 
 /// POST /api/client/metrics
-async fn client_metrics(
-    State(_state): State<Arc<FlagsState>>,
-    Json(_body): Json<MetricsReport>,
-) -> StatusCode {
-    // Persisting metrics to DB is a background concern; accept and return 202.
-    StatusCode::ACCEPTED
+async fn client_metrics() -> Response {
+    not_there("What clients count is not kept yet.")
 }
 
 /// POST /api/client/register
-async fn client_register(
-    State(_state): State<Arc<FlagsState>>,
-    Json(_body): Json<SdkRegistration>,
-) -> StatusCode {
-    StatusCode::ACCEPTED
+async fn client_register() -> Response {
+    not_there("Which clients there are is not kept yet.")
 }
 
 // ── Frontend ───────────────────────────────────────────────────────────────────
@@ -599,78 +594,79 @@ async fn admin_add_tag(
 
 // ── Admin: projects ────────────────────────────────────────────────────────────
 
-async fn admin_list_projects() -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "projects": [{
-            "id": "default",
-            "name": "Default",
-            "description": "",
-            "defaultStickiness": "default",
-            "mode": "open",
-            "members": 0,
-            "health": 100,
-            "feature_count": 0,
-            "created_at": Utc::now(),
-            "updated_at": Utc::now()
-        }]
-    }))
-}
-
-async fn admin_create_project(Json(body): Json<serde_json::Value>) -> Json<serde_json::Value> {
-    Json(body)
-}
-
-async fn admin_get_project(Path(id): Path<String>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "id": id,
-        "name": id,
+/// The project of every feature. There are no others yet.
+async fn default_project(state: &FlagsState) -> serde_json::Value {
+    serde_json::json!({
+        "id": "default",
+        "name": "Default",
         "description": "",
         "defaultStickiness": "default",
         "mode": "open",
-        "members": 0,
-        "health": 100,
-        "feature_count": 0,
-        "created_at": Utc::now(),
-        "updated_at": Utc::now()
-    }))
+        "feature_count": state.cache.read().await.features.len(),
+    })
 }
 
-async fn admin_update_project(
-    Path(_id): Path<String>,
-    Json(body): Json<serde_json::Value>,
-) -> Json<serde_json::Value> {
-    Json(body)
+async fn admin_list_projects(State(state): State<Arc<FlagsState>>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "projects": [default_project(&state).await] }))
 }
 
-async fn admin_delete_project(Path(_id): Path<String>) -> StatusCode {
-    StatusCode::OK
+async fn admin_create_project() -> Response {
+    not_there("Projects other than the default one are not there yet.")
+}
+
+async fn admin_get_project(
+    State(state): State<Arc<FlagsState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if id != "default" {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(default_project(&state).await))
+}
+
+async fn admin_update_project() -> Response {
+    not_there("Projects other than the default one are not there yet.")
+}
+
+async fn admin_delete_project() -> Response {
+    not_there("Projects other than the default one are not there yet.")
 }
 
 // ── Admin: environments ────────────────────────────────────────────────────────
 
-async fn admin_list_environments() -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "environments": [
-            { "name": "development", "type": "development", "enabled": true, "protected": false, "sortOrder": 1 },
-            { "name": "staging",     "type": "staging",     "enabled": true, "protected": false, "sortOrder": 2 },
-            { "name": "production",  "type": "production",  "enabled": true, "protected": true,  "sortOrder": 3 }
-        ]
-    }))
+/// The environments that a feature can be switched on in. They cannot be changed.
+fn environments() -> Vec<serde_json::Value> {
+    [
+        ("development", false),
+        ("staging", false),
+        ("production", true),
+    ]
+    .into_iter()
+    .zip(1..)
+    .map(|((name, protected), order)| {
+        serde_json::json!({
+            "name": name,
+            "type": name,
+            "enabled": true,
+            "protected": protected,
+            "sortOrder": order,
+        })
+    })
+    .collect()
 }
 
-async fn admin_get_environment(Path(name): Path<String>) -> Json<serde_json::Value> {
-    let env_type = match name.as_str() {
-        "development" => "development",
-        "staging" => "staging",
-        _ => "production",
-    };
-    Json(serde_json::json!({
-        "name": name,
-        "type": env_type,
-        "enabled": true,
-        "protected": name == "production",
-        "sortOrder": 0
-    }))
+async fn admin_list_environments() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "environments": environments() }))
+}
+
+async fn admin_get_environment(
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    environments()
+        .into_iter()
+        .find(|e| e["name"] == name.as_str())
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
 }
 
 // ── Admin: strategy definitions ────────────────────────────────────────────────
@@ -858,35 +854,12 @@ async fn admin_list_tokens() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "tokens": [] }))
 }
 
-async fn admin_create_token(
-    Json(req): Json<CreateApiTokenRequest>,
-) -> (StatusCode, Json<ApiToken>) {
-    let secret = format!(
-        "{}:{}.*{}",
-        req.projects
-            .as_ref()
-            .and_then(|p| p.first())
-            .map(String::as_str)
-            .unwrap_or("*"),
-        req.environment.as_deref().unwrap_or("*"),
-        Uuid::new_v4().simple()
-    );
-    let token = ApiToken {
-        secret,
-        username: req.username,
-        token_type: req.token_type,
-        environment: req.environment,
-        project: req.projects.as_ref().and_then(|p| p.first()).cloned(),
-        projects: req.projects.unwrap_or_default(),
-        created_at: Utc::now(),
-        expires_at: req.expires_at,
-        seen_at: None,
-    };
-    (StatusCode::CREATED, Json(token))
+async fn admin_create_token() -> Response {
+    not_there("Tokens for this API are not there yet: none is made or removed.")
 }
 
-async fn admin_delete_token(Path(_secret): Path<String>) -> StatusCode {
-    StatusCode::OK
+async fn admin_delete_token() -> Response {
+    not_there("Tokens for this API are not there yet: none is made or removed.")
 }
 
 // ── Admin: banners ─────────────────────────────────────────────────────────────
@@ -895,36 +868,16 @@ async fn admin_list_banners() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "banners": [] }))
 }
 
-async fn admin_create_banner(Json(req): Json<CreateBannerRequest>) -> (StatusCode, Json<Banner>) {
-    let banner = Banner {
-        id: 1,
-        message: req.message,
-        variant: req.variant,
-        link: req.link,
-        link_text: req.link_text,
-        enabled: req.enabled.unwrap_or(true),
-        created_at: Utc::now(),
-    };
-    (StatusCode::CREATED, Json(banner))
+async fn admin_create_banner() -> Response {
+    not_there("Banners are not kept yet.")
 }
 
-async fn admin_update_banner(
-    Path(_id): Path<i64>,
-    Json(req): Json<CreateBannerRequest>,
-) -> Json<Banner> {
-    Json(Banner {
-        id: _id,
-        message: req.message,
-        variant: req.variant,
-        link: req.link,
-        link_text: req.link_text,
-        enabled: req.enabled.unwrap_or(true),
-        created_at: Utc::now(),
-    })
+async fn admin_update_banner() -> Response {
+    not_there("Banners are not kept yet.")
 }
 
-async fn admin_delete_banner(Path(_id): Path<i64>) -> StatusCode {
-    StatusCode::OK
+async fn admin_delete_banner() -> Response {
+    not_there("Banners are not kept yet.")
 }
 
 // ── Admin: change requests ─────────────────────────────────────────────────────
@@ -933,31 +886,14 @@ async fn admin_list_change_requests(Path(project): Path<String>) -> Json<serde_j
     Json(serde_json::json!({ "changeRequests": [], "project": project }))
 }
 
-async fn admin_create_change_request(
-    Path(project): Path<String>,
-    Json(req): Json<CreateChangeRequestRequest>,
-) -> (StatusCode, Json<ChangeRequest>) {
-    let cr = ChangeRequest {
-        id: 1,
-        title: req.title.unwrap_or_else(|| "Change request".to_string()),
-        state: ChangeRequestState::Draft,
-        project,
-        environment: req.environment,
-        min_approvals: req.min_approvals.unwrap_or(1),
-        approvals: vec![],
-        rejections: vec![],
-        changes: vec![],
-        created_by: "system".to_string(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
-    };
-    (StatusCode::CREATED, Json(cr))
+async fn admin_create_change_request() -> Response {
+    not_there("Change requests are not there yet.")
 }
 
-async fn admin_approve_change_request(Path((_project, _id)): Path<(String, i64)>) -> StatusCode {
-    StatusCode::OK
+async fn admin_approve_change_request() -> Response {
+    not_there("Change requests are not there yet.")
 }
 
-async fn admin_apply_change_request(Path((_project, _id)): Path<(String, i64)>) -> StatusCode {
-    StatusCode::OK
+async fn admin_apply_change_request() -> Response {
+    not_there("Change requests are not there yet.")
 }

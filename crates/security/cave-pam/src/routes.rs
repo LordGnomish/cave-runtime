@@ -6,12 +6,14 @@
 //! and audit log queries.
 
 use crate::State;
+use axum::response::Response;
 use axum::{
     Json, Router,
     extract::{Path, State as AxumState},
     http::StatusCode,
     routing::{get, post},
 };
+use cave_core::not_there::not_there;
 use std::sync::Arc;
 
 pub fn create_router(state: Arc<State>) -> Router {
@@ -62,29 +64,13 @@ async fn list_requests(AxumState(_state): AxumState<Arc<State>>) -> Json<serde_j
 }
 
 /// POST /api/pam/requests — submit a new access request
-async fn create_request(
-    AxumState(_state): AxumState<Arc<State>>,
-    Json(body): Json<serde_json::Value>,
-) -> Json<serde_json::Value> {
-    // In full implementation this validates the body and calls
-    // AccessRequestStore::create.
-    Json(serde_json::json!({
-        "status": "accepted",
-        "request_id": null,
-        "body": body
-    }))
+async fn create_request() -> Response {
+    not_there("Requests for access are not kept yet, and nobody is asked.")
 }
 
 /// POST /api/pam/requests/:id/decide — approve or deny a request
-async fn decide_request(
-    AxumState(_state): AxumState<Arc<State>>,
-    Path(id): Path<String>,
-    Json(body): Json<serde_json::Value>,
-) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "request_id": id,
-        "decision": body.get("decision").cloned().unwrap_or(serde_json::json!("unknown"))
-    }))
+async fn decide_request() -> Response {
+    not_there("Requests for access are not kept yet, so none is decided.")
 }
 
 /// GET /api/pam/nodes — list enrolled nodes

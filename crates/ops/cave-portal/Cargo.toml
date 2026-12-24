@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+cave-core = { path = "../../core/cave-core", features = ["http"] }
 cave-kernel = { path = "../../core/cave-kernel" }
 cave-auth = { path = "../../security/cave-auth" }
 cave-db = { path = "../../data/cave-db" }
@@ -28,6 +29,7 @@ futures = { workspace = true }
 async-stream = "0.3"
 
 [dev-dependencies]
+cave-core = { path = "../../core/cave-core", features = ["http-testing"] }
 proptest = "1"
 tempfile = "3"
 tokio = { workspace = true, features = ["full"] }

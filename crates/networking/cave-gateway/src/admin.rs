@@ -15,6 +15,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post, put},
 };
+use cave_core::not_there::not_there;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -649,18 +650,12 @@ async fn delete_target(
     }
 }
 
-async fn set_target_healthy(
-    State(store): State<AdminState>,
-    Path((id_or_name, target_id)): Path<(String, Uuid)>,
-) -> impl IntoResponse {
-    StatusCode::NO_CONTENT.into_response() // health registry in proxy engine
+async fn set_target_healthy() -> axum::response::Response {
+    not_there("The state of a target cannot be set by hand yet.")
 }
 
-async fn set_target_unhealthy(
-    State(store): State<AdminState>,
-    Path((id_or_name, target_id)): Path<(String, Uuid)>,
-) -> impl IntoResponse {
-    StatusCode::NO_CONTENT.into_response()
+async fn set_target_unhealthy() -> axum::response::Response {
+    not_there("The state of a target cannot be set by hand yet.")
 }
 
 async fn get_upstream_health(

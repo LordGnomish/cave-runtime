@@ -55,9 +55,9 @@ strategies + notification engine + store + rollback + error variants).
 14. `manifest-renderer-shapes` — `src/gitops.rs::render_manifests`
 15. `drift-detection` — `src/gitops.rs::{detect_drift, auto_sync}`
 16. `in-memory-store` — `src/store.rs`
-17. `http-api-surface` (17 endpoints) — `src/routes.rs`
+17. `http-api-surface` — unmapped: the routes keep nothing yet and answer 501
 18. `notification-engine-mvp` — `src/notifications.rs`
-19. `git-webhook-receiver` — `src/routes.rs::handle_webhook`
+19. `git-webhook-receiver` — unmapped: the route answers 501
 20. `sso-config-model` — `src/models.rs::SSOConfig`
 
 ## 3 partial subsystems

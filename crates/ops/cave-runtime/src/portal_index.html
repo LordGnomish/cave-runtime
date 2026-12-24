@@ -990,7 +990,7 @@ async function submitScaffold(){
     const d=await r.json();
     res.textContent=d.message||JSON.stringify(d,null,2);
     res.style.display='block';
-    res.style.color='var(--green)';
+    res.style.color=r.ok?'var(--green)':'var(--red)';
   }catch(e){
     res.textContent='Error: '+e.message;
     res.style.display='block';

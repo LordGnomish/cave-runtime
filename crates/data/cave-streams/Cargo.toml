@@ -14,6 +14,7 @@ categories = ["network-programming", "asynchronous", "database-implementations"]
 version.workspace = true
 
 [dependencies]
+cave-core = { path = "../../core/cave-core", features = ["http"] }
 axum = { workspace = true }
 tokio = { workspace = true }
 bytes = { workspace = true }
@@ -31,5 +32,6 @@ zstd = { workspace = true }
 regex = { workspace = true }
 
 [dev-dependencies]
+cave-core = { path = "../../core/cave-core", features = ["http-testing"] }
 proptest = "1"
 tokio = { workspace = true }

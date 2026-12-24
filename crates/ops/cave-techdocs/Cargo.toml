@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+cave-core = { path = "../../core/cave-core", features = ["http"] }
 axum = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -16,6 +17,7 @@ thiserror = { workspace = true }
 async-trait = { workspace = true }
 
 [dev-dependencies]
+cave-core = { path = "../../core/cave-core", features = ["http-testing"] }
 proptest = "1"
 tower = { version = "0.5", features = ["util"] }
 tokio = { workspace = true, features = ["full"] }

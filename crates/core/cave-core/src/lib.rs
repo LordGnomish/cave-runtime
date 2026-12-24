@@ -15,6 +15,8 @@ pub mod config;
 pub mod data_dir;
 pub mod error;
 pub mod labels;
+#[cfg(feature = "http")]
+pub mod not_there;
 #[cfg(unix)]
 pub mod private_file;
 pub mod profile;

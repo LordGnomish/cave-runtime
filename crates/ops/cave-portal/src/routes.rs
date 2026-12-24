@@ -3,12 +3,14 @@
 //! HTTP routes for cave-portal.
 
 use crate::State;
+use axum::response::Response;
 use axum::{
     Json, Router,
     extract::{Path, Query, State as AxumState},
     http::StatusCode,
     routing::{get, post},
 };
+use cave_core::not_there::not_there;
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -143,17 +145,8 @@ struct ScaffoldRequest {
     namespace: String,
 }
 
-async fn scaffold_project(Json(req): Json<ScaffoldRequest>) -> Json<serde_json::Value> {
-    let path = format!("projects/{}/{}", req.namespace, req.name);
-    Json(serde_json::json!({
-        "status": "created",
-        "project": req.name,
-        "language": req.language,
-        "template": req.template,
-        "namespace": req.namespace,
-        "path": path,
-        "message": format!("Project '{}' scaffolded at {}", req.name, path)
-    }))
+async fn scaffold_project() -> Response {
+    not_there("Projects are not made here yet.")
 }
 
 async fn list_adrs() -> Json<serde_json::Value> {
