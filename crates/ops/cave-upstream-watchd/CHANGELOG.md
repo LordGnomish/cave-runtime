@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The TDD gate refuses an `#[ignore]` that is new. One that `main` has for the
+  same test in the same file stays as it is.
 - The TDD gate looks for the stubs that rule 4 of README.md names, `todo!()` and
   `unimplemented!()`. It knows raw strings and quotes in comments, and takes a
   folder that ends in `_tests` for tests.
