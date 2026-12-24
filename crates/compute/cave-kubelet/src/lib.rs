@@ -16,8 +16,8 @@
 //! ```text
 //! GET   /api/kubelet/health          — health check
 //! GET   /api/kubelet/status          — what this computer has, measured
-//! GET   /api/kubelet/pods            — no pods: no kubelet runs in the
-//!                                      program that serves this yet
+//! GET   /api/kubelet/pods            — the pods of this node, and none
+//!                                      where no kubelet runs
 //! ```
 
 #![forbid(unsafe_code)]

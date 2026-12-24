@@ -172,6 +172,16 @@ pub async fn dispatch(cmd: ClusterCmd) -> Result<()> {
     }
 }
 
+/// The cluster of a computer that is to run pods and has none yet: the same as
+/// `cluster init` with nothing said. The token for other nodes is not told,
+/// because this goes to a log; it is in the folder.
+pub fn make(data_dir: &Path) -> Result<()> {
+    let address = "127.0.0.1:6443";
+    create(data_dir, "cave-local", address, "single", "", 1, false)?;
+    info!(data_dir = %data_dir.display(), %address, "made a cluster for this computer");
+    Ok(())
+}
+
 /// `cluster init` — provision a fresh single- or multi-node cluster on disk.
 pub fn init(
     data_dir: &Path,
@@ -182,6 +192,56 @@ pub fn init(
     node_id: u64,
     reuse_existing_ca: bool,
 ) -> Result<()> {
+    let (manifest, bootstrap_token) = create(
+        data_dir,
+        cluster_name,
+        advertise_address,
+        bootstrap_strategy,
+        peers_csv,
+        node_id,
+        reuse_existing_ca,
+    )?;
+    let kubeconfig_path = Path::new(&manifest.kubeconfig_path);
+    let advertise_host = advertise_address.split(':').next().unwrap_or("127.0.0.1");
+    println!("Cave cluster initialized.");
+    println!("  data dir:     {}", data_dir.display());
+    println!("  cluster name: {}", cluster_name);
+    println!("  advertise:    {}", advertise_address);
+    println!("  components:   {}", COMPONENTS.join(", "));
+    println!("  kubeconfig:   {}", kubeconfig_path.display());
+    println!("  bootstrap strategy: {}", bootstrap_strategy);
+    println!("  local node id:      {}", node_id);
+    if !manifest.peers.is_empty() {
+        println!("  peers:");
+        for p in &manifest.peers {
+            println!("    - {}", p);
+        }
+    }
+    println!("  bootstrap token (for worker joins):");
+    println!("    {}", bootstrap_token);
+    println!();
+    println!("Next: cave-runtime --data-dir {} serve", data_dir.display());
+    println!(
+        "  └─ cave-etcd will listen on https://{}:2379",
+        advertise_host
+    );
+    println!(
+        "  └─ cave-apiserver will listen on https://{}",
+        advertise_address
+    );
+    Ok(())
+}
+
+/// Returns the manifest and the token for nodes that join.
+fn create(
+    data_dir: &Path,
+    cluster_name: &str,
+    advertise_address: &str,
+    bootstrap_strategy: &str,
+    peers_csv: &str,
+    node_id: u64,
+    reuse_existing_ca: bool,
+) -> Result<(ClusterManifest, String)> {
     info!(?data_dir, %cluster_name, %advertise_address, reuse_existing_ca, "cluster init");
 
     if data_dir.join("cluster.json").exists() {
@@ -313,34 +373,7 @@ pub fn init(
         data_dir.join("cluster.json"),
         serde_json::to_string_pretty(&manifest)?,
     )?;
-
-    println!("Cave cluster initialized.");
-    println!("  data dir:     {}", data_dir.display());
-    println!("  cluster name: {}", cluster_name);
-    println!("  advertise:    {}", advertise_address);
-    println!("  components:   {}", COMPONENTS.join(", "));
-    println!("  kubeconfig:   {}", kubeconfig_path.display());
-    println!("  bootstrap strategy: {}", bootstrap_strategy);
-    println!("  local node id:      {}", node_id);
-    if !manifest.peers.is_empty() {
-        println!("  peers:");
-        for p in &manifest.peers {
-            println!("    - {}", p);
-        }
-    }
-    println!("  bootstrap token (for worker joins):");
-    println!("    {}", bootstrap_token);
-    println!();
-    println!("Next: cave-runtime --data-dir {} serve", data_dir.display());
-    println!(
-        "  └─ cave-etcd will listen on https://{}:2379",
-        advertise_host
-    );
-    println!(
-        "  └─ cave-apiserver will listen on https://{}",
-        advertise_address
-    );
-    Ok(())
+    Ok((manifest, bootstrap_token))
 }
 
 /// Writes a file that only its owner reads, from the moment it exists.
@@ -430,7 +463,10 @@ fn generate_leaf(
 
 /// The authority of the cluster in `folder` with its key, to sign with.
 /// `certificate` is `pki/ca.crt`.
-fn signing_authority(folder: &Path, certificate: &str) -> Result<(rcgen::Certificate, KeyPair)> {
+pub fn signing_authority(
+    folder: &Path,
+    certificate: &str,
+) -> Result<(rcgen::Certificate, KeyPair)> {
     let file = folder.join("pki/ca.key");
     let key = fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
     let key = KeyPair::from_pem(&key).map_err(|e| anyhow!("parse {}: {e}", file.display()))?;

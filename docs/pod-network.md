@@ -5,7 +5,9 @@ to the other pods of the node, to the node and out to the internet, and ports
 of the node that lead to the pod. This page says what a node needs, what works
 and what does not work yet.
 
-The kubelet does not call the module yet. The rest of `cave-net` (what
+`cave-runtime --run-pods` gives every pod its network with it
+([One computer](runbook/06-one-computer.md)), and tells it of policies and other
+nodes. The rest of `cave-net` (what
 `/api/net/policies` and `/api/net/services` store, flows, the Cilium port) is a
 model in memory and changes nothing on the node.
 
@@ -274,7 +276,8 @@ before it cleans up.
   fails with what `ip` says (`Exchange full`).
 - **Encryption between nodes.** WireGuard would give it.
 - **Finding out what the cluster looks like.** Somebody has to tell the nodes,
-  pods and policies; there is no watch of the API server here.
+  pods and policies, as `cave-runtime` does; there is no watch of the API server
+  in the module.
 - **Services.** No cluster addresses and no node ports of services; no DNS.
 - **Mapped ports on `localhost`.** From the node, use one of its addresses. A
   mapping that asks for a loopback address is refused.

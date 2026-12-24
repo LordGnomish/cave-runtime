@@ -15,8 +15,8 @@ does not work yet.
   that uses it is also the monitor of its containers, so its `main` begins with
   `cave_cri::monitor::run_if_requested()`.
 - `cave_kubelet::node::runtime::PodNetwork` is what gives a pod its addresses.
-- `cave_kubelet::router` serves `/api/kubelet`: what this computer has. It has no
-  pods, because cave-runtime does not start the kubelet yet.
+- `cave_kubelet::router` serves `/api/kubelet`: what this computer has, and the
+  pods of a kubelet that has the same state in `NodeConfig::shown`.
 
 The other modules are decisions and models of single parts of a kubelet, such as
 topology, devices and preemption. They are not wired to anything that runs.

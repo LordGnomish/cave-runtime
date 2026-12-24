@@ -7,6 +7,26 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `--run-pods` (`CAVE_RUN_PODS`) makes the computer a node of the cluster in the
+  data folder: the network of the pods, the rules for services, names, the
+  kubelet, the controllers and the scheduler run in this program, each as a part
+  that starts again by itself. It is off without the option. An empty data
+  folder gets a cluster first. `docs/runbook/06-one-computer.md` says what it
+  needs and how to go back. **A cluster that is there already:** what is written
+  in it begins to run with this option, see the runbook.
+- `--run-pods` and `CAVE_DEV_MODE` do not go together: the server ends with a
+  sentence that says so. The network of the pods is the one of this program, also
+  where another one has files in `/etc/cni/net.d`; the log names them.
+- Port 8080 has the objects of the cluster in the data folder. Before, it had
+  others of its own, which were gone after a restart and which no part read.
+- `cave-runtime node clean-up` takes away what stays when the server has ended.
+- `/health` names the parts and their states, and `/ready` is 503 until all of
+  them are ready. Without `--run-pods` there are none.
+- `/api/controller-manager` and `/api/health` say that no controllers run when none
+  do, and `/api/cloud-controller-manager` that this program runs none at all. The
+  list of the controllers is that of those there are.
+- The log has the warnings and errors of every part, also when `RUST_LOG` is not
+  set. Before, it had only what the server itself and its HTTP layer say.
 - **Requests that are not carried out say so.** Many routes of the modules for
   artifacts, deployments, rollouts, pipelines, feature flags, backups, clusters,
   runbooks, streams, dashboards and access requests answered success and did

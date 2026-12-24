@@ -183,7 +183,7 @@ Nothing has to be set. This is what a start looks at:
 | `CAVE_WEBHOOK_SECRET` | | a webhook needs a token |
 | `CAVE_TRUSTED_PROXIES` | | the address of a request is the one its connection is from |
 | `CAVE_STORE_SECRET` | | a new key at every start, which only the server knows |
-| `RUST_LOG` | | `cave_runtime=info,tower_http=info` |
+| `RUST_LOG` | | `warn,cave_runtime=info,tower_http=info` |
 
 The data folder belongs to the user the server runs as, or to root, and is on
 a disk that keeps the owner and the permissions of a file. The server looks at

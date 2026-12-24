@@ -491,6 +491,15 @@ pub struct Ports {
     pub etcd: SocketAddr,
 }
 
+impl Ports {
+    /// The apiserver as its certificate names it, with the port it has.
+    pub fn address(&self, manifest: &ClusterManifest) -> String {
+        let host = manifest.advertise_address.rsplit_once(':');
+        let host = host.map_or(&*manifest.advertise_address, |(host, _)| host);
+        format!("{host}:{}", self.apiserver.port())
+    }
+}
+
 fn listen(address: SocketAddr) -> Result<TcpListener> {
     TcpListener::bind(address).with_context(|| format!("cannot listen on {address}"))
 }

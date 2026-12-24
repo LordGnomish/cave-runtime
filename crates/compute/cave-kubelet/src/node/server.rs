@@ -39,10 +39,19 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
+/// Where the port is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listen {
+    At(SocketAddr),
+    /// This port at the first address of the node, as soon as it has one, and
+    /// at no other: there the rest of the cluster asks for it.
+    AtNode(u16),
+}
+
 /// How the port is set up.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
-    pub address: SocketAddr,
+    pub listen: Listen,
     /// The files with the certificate and the key. Without them the kubelet
     /// makes its own and signs it itself, as the one of Kubernetes does.
     pub certificate: Option<(PathBuf, PathBuf)>,
@@ -113,8 +122,17 @@ fn failed(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// Open the port.
+/// Open the port, once there is an address for it.
 pub async fn open(config: &ServerConfig, pods: &Pods) -> Result<Open, String> {
+    let address = match config.listen {
+        Listen::At(address) => address,
+        Listen::AtNode(port) => loop {
+            match pods.shared().addresses.get().first() {
+                Some(ip) => break SocketAddr::new(*ip, port),
+                None => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+        },
+    };
     let node = &pods.shared().parts.config;
     let (certificate, key) = match &config.certificate {
         Some(files) => files.clone(),
@@ -143,8 +161,8 @@ pub async fn open(config: &ServerConfig, pods: &Pods) -> Result<Open, String> {
     };
     let mut tls = builder.with_single_cert(chain, key).map_err(failed)?;
     tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    let listener = TcpListener::bind(config.address).await;
-    let listener = listener.map_err(|e| format!("{}: {e}", config.address))?;
+    let listener = TcpListener::bind(address).await;
+    let listener = listener.map_err(|e| format!("{address}: {e}"))?;
     Ok(Open {
         port: listener.local_addr().map_err(failed)?.port(),
         listener,
@@ -152,14 +170,20 @@ pub async fn open(config: &ServerConfig, pods: &Pods) -> Result<Open, String> {
     })
 }
 
-/// A certificate of this node that is made once and kept.
-fn own_certificate(
+/// A certificate of this node that is made once and kept. One that names no
+/// address, because the node has none yet, is only for this time.
+pub fn own_certificate(
     node: &super::config::NodeConfig,
     ips: Vec<IpAddr>,
 ) -> Result<(PathBuf, PathBuf), String> {
     let folder = node.root.join("pki");
-    let files = (folder.join("kubelet.crt"), folder.join("kubelet.key"));
-    if files.0.exists() && files.1.exists() {
+    let name = match ips.is_empty() {
+        true => "without-address",
+        false => "kubelet",
+    };
+    let files = ["crt", "key"].map(|end| folder.join(format!("{name}.{end}")));
+    let files: (PathBuf, PathBuf) = files.into();
+    if !ips.is_empty() && files.0.exists() && files.1.exists() {
         return Ok(files);
     }
     record::private_folder(&folder).map_err(failed)?;
