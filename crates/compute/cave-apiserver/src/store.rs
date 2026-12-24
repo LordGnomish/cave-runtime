@@ -793,15 +793,29 @@ impl ResourceStore {
 
     // ── What follows from a change ────────────────────────────────────────
 
-    /// Stores the new state of an object, as [`whole`] returns it, or deletes it if it only waited for
-    /// the finalizers that are gone now.
+    /// Stores the new state of an object, as [`whole`] returns it, or deletes it
+    /// if it only waited for the finalizers that are gone now.
+    ///
+    /// An owner that it no longer names may have waited for nothing else.
     fn commit_or_finish(&self, state: &mut State, resource: Resource) -> Resource {
-        if !is_finished(&resource.to_object(), state) {
-            return self.commit_whole(state, WatchEventType::Modified, resource);
-        }
-        let last = self.commit_whole(state, WatchEventType::Deleted, resource);
-        self.follow(state, vec![Work::Collect(last.to_object())], Utc::now());
-        last
+        let before = state.object(&key_of(&resource));
+        let object = resource.to_object();
+        let owners = |object: &Value| items(object, &["metadata", "ownerReferences"]).to_vec();
+        let mut work = Vec::new();
+        work.extend(
+            before
+                .filter(|before| owners(before) != owners(&object))
+                .map(Work::Finish),
+        );
+        let stored = if is_finished(&object, state) {
+            let last = self.commit_whole(state, WatchEventType::Deleted, resource);
+            work.push(Work::Collect(last.to_object()));
+            last
+        } else {
+            self.commit_whole(state, WatchEventType::Modified, resource)
+        };
+        self.follow(state, work, Utc::now());
+        stored
     }
 
     /// Whether an object names an owner that is not there or does not stay.

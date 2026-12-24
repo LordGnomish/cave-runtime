@@ -17,6 +17,7 @@ the runtime hits `v1.0`.
   gives its function what is around the object, `Around`.
 - An owner that waits for what belongs to it (`foregroundDeletion`) and for a
   finalizer of somebody else goes when both are done; it stayed before.
+- Such an owner goes, too, when a client takes the last reference to it away.
 - An apply, and an update that may make an object, are done whether the object
   comes or goes meanwhile.
 - Requests that are large or unusual get an answer soon, and others wait less
