@@ -7,7 +7,8 @@ use crate::metrics::raft::Raft;
 use crate::metrics::tests::{text, value};
 use crate::raft_apply::{ApplyNotifier, WriteError, propose_and_wait};
 use crate::raft_command::RaftCommand;
-use crate::raft_core::{AppendEntriesArgs, RaftCore, RequestVoteArgs};
+use crate::raft_core::{AppendEntriesArgs, LogEntry, RaftCore, RequestVoteArgs};
+use crate::raft_driver::{RaftHandle, run_driver};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Instant;
@@ -145,6 +146,9 @@ async fn who_does_not_hear_the_others_has_no_leader() {
     );
 
     node.peer_registry.note_heartbeat(3);
+    // The clock of the computer was ahead when node 2 was heard, and is set
+    // back since then.
+    node.peer_registry.heard_long_ago(2);
     let numbers = text(&node.numbers.part);
     assert_eq!(
         (peer(&numbers, 2), peer(&numbers, 3)),
@@ -249,4 +253,85 @@ async fn a_proposal_is_pending_and_then_committed_or_failed() {
     assert!(matches!(refused, Err(WriteError::NotLeader { .. })));
     assert_eq!(of("etcd_server_proposals_failed_total"), 2.0);
     assert_eq!(of("etcd_server_proposals_pending"), 0.0);
+}
+
+/// Raft does not write down how far the others agree. After a start this node
+/// hears it from the leader; 0 would look like a store that has lost everything.
+#[tokio::test]
+async fn how_much_is_agreed_on_has_no_series_before_it_is_known() {
+    const TOTALS: [&str; 2] = [
+        "etcd_server_proposals_committed_total",
+        "etcd_server_proposals_applied_total",
+    ];
+    let folder = TempDir::new().unwrap();
+    one_of_three(folder.path());
+    let append = |entries, leader_commit| AppendEntriesArgs {
+        term: 1,
+        leader_id: 2,
+        prev_log_index: 0,
+        prev_log_term: 0,
+        entries,
+        leader_commit,
+    };
+    let entry = LogEntry {
+        term: 1,
+        index: 1,
+        command: serde_json::to_vec(&RaftCommand::NoOp).unwrap(),
+    };
+    {
+        let node = load(folder.path()).await;
+        let numbers = text(&node.numbers.part);
+        // There is nothing yet.
+        assert_eq!(TOTALS.map(|name| value(&numbers, name)), [Some(0.0); 2]);
+        let mut core = node.raft.core.lock().await;
+        let entries = vec![entry.clone()];
+        core.handle_append_entries(append(entries, 1), Instant::now())
+            .unwrap();
+        let numbers = text(&node.numbers.part);
+        assert_eq!(value(&numbers, TOTALS[0]), Some(1.0));
+    }
+    let node = load(folder.path()).await;
+    let numbers = text(&node.numbers.part);
+    assert_eq!(value(&numbers, "cave_raft_log_entries"), Some(1.0));
+    assert_eq!(TOTALS.map(|name| value(&numbers, name)), [None; 2]);
+    let mut core = node.raft.core.lock().await;
+    core.handle_append_entries(append(vec![entry], 1), Instant::now())
+        .unwrap();
+    let numbers = text(&node.numbers.part);
+    assert_eq!(value(&numbers, TOTALS[0]), Some(1.0));
+}
+
+/// It ends when the node cannot write down its vote. The node then hears the
+/// others and asks for nothing itself.
+#[tokio::test]
+async fn whether_the_driver_of_raft_runs_is_a_number() {
+    let folder = TempDir::new().unwrap();
+    let long_ago = Instant::now().checked_sub(Duration::from_secs(30)).unwrap();
+    let core = RaftCore::new_for_test(1, vec![1, 2, 3], folder.path(), long_ago);
+    let raft: Raft = core.numbers.clone();
+    let mut registry = prometheus_client::registry::Registry::default();
+    let peers = crate::raft_transport::PeerRegistry::new(1, "https://127.0.0.1:0".into());
+    let peers = Arc::new(peers);
+    raft.register(&mut registry, peers.clone());
+    let is_up = || value(&text(&registry), "cave_raft_driver_up");
+    assert_eq!(is_up(), Some(0.0));
+    let handle = RaftHandle {
+        core: Arc::new(Mutex::new(core)),
+        registry: peers,
+    };
+    let run = |handle| tokio::spawn(run_driver(handle, reqwest::Client::new()));
+
+    let running = run(handle.clone());
+    while is_up() != Some(1.0) {
+        tokio::task::yield_now().await;
+    }
+    running.abort();
+    assert!(running.await.unwrap_err().is_cancelled());
+    assert_eq!(is_up(), Some(0.0));
+
+    // Something is in the way of the draft.
+    fs::create_dir(folder.path().join("raft/state.bin.tmp")).unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(20), run(handle));
+    assert!(ended.await.unwrap().unwrap().is_err());
+    assert_eq!(is_up(), Some(0.0));
 }

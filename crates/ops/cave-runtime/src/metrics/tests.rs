@@ -221,6 +221,22 @@ async fn a_request_counts_for_the_pattern_of_its_route() {
     }
 }
 
+/// A browser asks what a page of another origin may do. The answer is no
+/// refusal, and no module gives it.
+#[tokio::test]
+async fn a_question_of_a_browser_is_no_refusal() {
+    let server = Server::new();
+    let mut ask = server.request("OPTIONS", "/api/tracker/issues", "");
+    let headers = ask.headers_mut();
+    headers.insert("origin", "https://portal.example.com".parse().unwrap());
+    headers.insert("access-control-request-method", "POST".parse().unwrap());
+    let answer = server.app.clone().oneshot(ask).await.unwrap();
+    assert_eq!(answer.status(), 200);
+    let (_, numbers) = server.numbers(None).await;
+    let of = |route| value(&numbers, &requests("OPTIONS", route, 200));
+    assert_eq!((of("preflight"), of("refused")), (Some(1.0), None));
+}
+
 #[tokio::test]
 async fn a_client_that_goes_away_counts_too() {
     let server = Server::new();
