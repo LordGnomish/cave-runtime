@@ -415,6 +415,16 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[test]
+    fn a_counter_has_the_name_that_is_written_down() {
+        let mut registry = Registry::default();
+        AttributionMetrics::new(&mut registry).record("cave-runtime", "human");
+        let mut output = String::new();
+        prometheus_client::encoding::text::encode(&mut output, &registry).unwrap();
+        let line = "\ncave_portal_attribution_commits_total{";
+        assert!(output.contains(line), "{output}");
+    }
+
     fn make_fixture_repo(dir: &std::path::Path) {
         // init
         Command::new("git")

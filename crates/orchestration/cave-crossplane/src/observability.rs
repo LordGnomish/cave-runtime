@@ -211,4 +211,14 @@ mod tests {
         m.reconcile_failures.inc();
         assert_eq!(m.reconcile_failures.get(), 2);
     }
+
+    #[test]
+    fn a_counter_has_the_name_that_is_written_down() {
+        let m = CrossplaneMetrics::new();
+        m.reconcile_failures.inc();
+        let mut output = String::new();
+        prometheus_client::encoding::text::encode(&mut output, &m.registry).unwrap();
+        let line = "\ncave_crossplane_reconcile_failures_total 1\n";
+        assert!(output.contains(line), "{output}");
+    }
 }
