@@ -275,9 +275,15 @@ async fn two_snapshots_do_not_take_each_others_files() {
 /// SIGKILL. The third run did not have the changes of the second any more. It
 /// wrote `later`; SIGTERM.
 fn a_cluster_from_before() -> TempDir {
+    a_cluster_with("etcd_before_marks")
+}
+
+/// A new cluster with the etcd that an older version has written.
+fn a_cluster_with(files: &str) -> TempDir {
     let folder = a_cluster();
     let etcd = folder.path().join("etcd");
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/etcd_before_marks");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let fixtures = fixtures.join(files);
     for (from, to) in [("snapshot.bin", "snapshot.bin"), ("wal.bin", "wal.log")] {
         fs::copy(fixtures.join(from), etcd.join(to)).unwrap();
     }
@@ -385,4 +391,119 @@ fn without_a_snapshot_the_logs_have_everything() {
             assert_eq!(etcd.values().await, expected);
         });
     }
+}
+
+/// Written by cave-runtime at 10806b84, asked with etcdctl. What one request has
+/// changed is several records of one revision there. First run: puts, a
+/// transaction, the deletion of `many/`, `leased` with a lease; SIGTERM. Second
+/// run: the same of `many/`, a transaction that deletes `two`, one that deletes
+/// everything from `b` on and puts `c` again, `last`; SIGKILL.
+#[test]
+fn a_cluster_with_the_records_of_a_revision_one_by_one() {
+    let expected = [("a", "first"), ("c", "second"), ("last", "x")];
+    for with_the_snapshot in [true, false] {
+        let mut folder = a_cluster_with("etcd_before_whole_revisions");
+        if !with_the_snapshot {
+            fs::remove_file(folder.path().join("etcd/snapshot.bin")).unwrap();
+        }
+        for _ in 0..2 {
+            (folder, _) = run(folder, async |etcd| {
+                assert_eq!(etcd.values().await, pairs(&expected));
+                if with_the_snapshot {
+                    let everything = etcd.everything().await;
+                    let revisions = everything["kvs"].as_array().unwrap().iter();
+                    let revisions = revisions.map(|kv| kv["mod_revision"].as_u64().unwrap());
+                    assert_eq!(revisions.collect::<Vec<_>>(), [4, 18, 19]);
+                }
+            });
+        }
+    }
+}
+
+/// The leases with their keys, and the hash of all keys, as etcd's clients see
+/// them.
+async fn leases(cluster: &Running) -> (Vec<(i64, i64, Vec<Vec<u8>>)>, u32) {
+    let mut client = etcd_clients::client(cluster, &cluster.certificate_of("admin")).await;
+    let mut leases = Vec::new();
+    for lease in client.leases().await.unwrap().leases() {
+        let options = etcd_client::LeaseTimeToLiveOptions::new().with_keys();
+        let lease = client.lease_time_to_live(lease.id(), Some(options)).await;
+        let lease = lease.unwrap();
+        let mut keys = lease.keys().to_vec();
+        keys.sort();
+        leases.push((lease.id(), lease.granted_ttl(), keys));
+    }
+    leases.sort();
+    let hash = client.hash_kv(0).await.unwrap().hash();
+    (leases, hash)
+}
+
+/// The leases are there after a restart, whichever way the run ended, and go on.
+#[test]
+fn a_lease_ends_after_a_restart_too() {
+    for with_a_snapshot in [false, true] {
+        let (folder, before) = run(a_cluster(), async |etcd| {
+            let admin = etcd.running.certificate_of("admin");
+            let mut client = etcd_clients::client(&etcd.running, &admin).await;
+            let long = client.lease_grant(600, None).await.unwrap().id();
+            let short = client.lease_grant(3, None).await.unwrap().id();
+            let gone = client.lease_grant(600, None).await.unwrap().id();
+            for (key, lease) in [("long/1", long), ("long/2", long), ("lock", short)] {
+                let options = etcd_client::PutOptions::new().with_lease(lease);
+                client.put(key, "x", Some(options)).await.unwrap();
+            }
+            if with_a_snapshot {
+                etcd.snapshot().await;
+            }
+            client.lease_revoke(gone).await.unwrap();
+            client.put("long/2", "without it", None).await.unwrap();
+            let (leases, hash) = leases(&etcd.running).await;
+            assert_eq!(leases.len(), 2);
+            (leases, hash, etcd.everything().await)
+        });
+        run(folder, async |etcd| {
+            let (leases, hash) = leases(&etcd.running).await;
+            assert_eq!((leases, etcd.everything().await), (before.0, before.2));
+            // It is about the older revisions too, which a snapshot does not have.
+            assert_eq!(hash == before.1, !with_a_snapshot);
+            let keys = async || {
+                let values = etcd.values().await;
+                values.into_iter().map(|(key, _)| key).collect::<Vec<_>>()
+            };
+            let start = std::time::Instant::now();
+            while keys().await != ["long/1", "long/2"] {
+                assert!(start.elapsed() < Duration::from_secs(20));
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+    }
+}
+
+/// The power goes while the last request is written: a start has all that it has
+/// changed, or nothing.
+#[test]
+fn a_transaction_is_there_as_a_whole_or_not_at_all() {
+    let (folder, (before, begin)) = run(a_cluster(), async |etcd| {
+        etcd.put("k", "before").await;
+        let length = fs::metadata(etcd.running.folder.path().join("etcd/wal.log"));
+        let before = etcd.everything().await;
+        let put = |key: &str| json!({"Put": {"key": b64(key), "value": b64("after")}});
+        let txn = json!({"success": [put("k"), put("one"), put("two")]});
+        etcd.ask("kv/txn", txn).await;
+        (before, length.unwrap().len() as usize)
+    });
+    let file = folder.path().join("etcd/wal.log");
+    let log = fs::read(&file).unwrap();
+    let mut folder = folder;
+    for length in [begin + 1, begin + 40, log.len() - 40, log.len() - 1] {
+        fs::write(&file, &log[..length]).unwrap();
+        (folder, _) = run(folder, async |etcd| {
+            assert_eq!(etcd.everything().await, before, "{length}");
+        });
+    }
+    fs::write(&file, &log).unwrap();
+    run(folder, async |etcd| {
+        let all = [("k", "after"), ("one", "after"), ("two", "after")];
+        assert_eq!(etcd.values().await, pairs(&all));
+    });
 }
