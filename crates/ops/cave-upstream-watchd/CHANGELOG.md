@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- For the TDD gate a change of comments alone, or of how lines are broken, is no
+  change of code. What is looked for in the changed files stays the same.
 - `cave-tdd-check --tested <crates>` puts into the report whose tests have run;
   an empty list says that there was nothing to test.
 - The TDD gate refuses an `#[ignore]` that is new. One that `main` has for the

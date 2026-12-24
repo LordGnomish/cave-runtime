@@ -8,6 +8,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::tdd::stub_scan::has_the_same_code;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommitInfo {
     pub sha: String,
@@ -27,6 +29,8 @@ pub enum FileChangeKind {
     Modified,
     Deleted,
     Renamed,
+    /// Only comments of a Rust file, or how its lines are broken.
+    Comments,
     Other,
 }
 
@@ -101,6 +105,24 @@ impl ShellGitInspector {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
+    fn mark_comments(&self, sha: &str, files: &mut [FileChange]) -> Result<(), GitError> {
+        let before = format!("{sha}^");
+        for file in files {
+            let is_rust = file.path.extension().is_some_and(|end| end == "rs");
+            if file.kind != FileChangeKind::Modified || !is_rust {
+                continue;
+            }
+            let old = self.read_at_commit(&before, &file.path)?;
+            let new = self.read_at_commit(sha, &file.path)?;
+            if let (Some(old), Some(new)) = (old, new) {
+                if has_the_same_code(&old, &new) {
+                    file.kind = FileChangeKind::Comments;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The newest merge commit of the branch that has the content of a commit of
     /// `base`, if everything else of the branch comes after it. Work that comes
     /// by another way may be older, and is new for `base` all the same.
@@ -165,7 +187,10 @@ impl GitInspector for ShellGitInspector {
                 what_a_merge_shows(parents),
                 &sha,
             ])?;
-            let files = parse_name_status(&names);
+            let mut files = parse_name_status(&names);
+            if parents == 1 {
+                self.mark_comments(&sha, &mut files)?;
+            }
 
             commits.push(CommitInfo {
                 sha,

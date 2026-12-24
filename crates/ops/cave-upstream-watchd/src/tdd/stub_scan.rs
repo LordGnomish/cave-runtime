@@ -135,6 +135,30 @@ pub(crate) fn strip_string_literals(src: &str) -> String {
     out
 }
 
+/// Whether two states of a Rust file differ only in comments after `//` and in
+/// white space between words. A string counts with all that is in it.
+pub(crate) fn has_the_same_code(before: &str, after: &str) -> bool {
+    code_of(before) == code_of(after)
+}
+
+fn code_of(src: &str) -> String {
+    let chars: Vec<char> = src.chars().collect();
+    let mut out = String::with_capacity(src.len());
+    let mut at = 0;
+    while at < chars.len() {
+        let end = end_of_literal(&chars, at).max(at + 1);
+        if chars[at].is_whitespace() || (chars[at] == '/' && end > at + 1) {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else {
+            out.extend(&chars[at..end]);
+        }
+        at = end;
+    }
+    out.trim_end().to_string()
+}
+
 /// Where the literal that begins at `at` ends, or `at` if none begins there.
 fn end_of_literal(chars: &[char], at: usize) -> usize {
     let is = |i: usize, c: char| chars.get(i) == Some(&c);

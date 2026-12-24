@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::tdd::classifier::{FileKind, classify_file, module_of};
-use crate::tdd::git_inspector::GitInspector;
+use crate::tdd::git_inspector::{FileChangeKind, GitInspector};
 use crate::tdd::{ClassifiedCommit, CommitKind, TddCompliance, TddDetails, TddError, TddFinding};
 
 /// Stateless façade. Convenience wrapper around [`analyze_tdd_compliance`].
@@ -160,7 +160,11 @@ fn classify_commit(c: &crate::tdd::git_inspector::CommitInfo) -> ClassifiedCommi
     let mut modules: Vec<String> = Vec::new();
 
     for f in &c.files {
-        match classify_file(&f.path) {
+        let kind = match f.kind {
+            FileChangeKind::Comments => FileKind::NonCode,
+            _ => classify_file(&f.path),
+        };
+        match kind {
             FileKind::Test => {
                 has_test = true;
                 let m = module_of(&f.path);
@@ -289,7 +293,7 @@ pub fn scan_ignore_in_body(path: &Path, body: &str) -> Vec<TddFinding> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tdd::git_inspector::{CommitInfo, FileChange, FileChangeKind, GitError};
+    use crate::tdd::git_inspector::{CommitInfo, FileChange, GitError};
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::Mutex;
