@@ -181,10 +181,12 @@ impl Cluster {
         let method = method.parse().unwrap();
         let refusal = match self.access.decide(who, &method, &uri(path)) {
             Decision::Allowed | Decision::AllowedTo(_) => return (200, String::new()),
-            Decision::AllowedFor(check) => match check.examine(body.to_string().as_bytes()) {
-                Ok(()) => return (200, String::new()),
-                Err(refusal) => refusal,
-            },
+            Decision::AllowedFor(check) => {
+                match check.examine("application/json", body.to_string().as_bytes()) {
+                    Ok(()) => return (200, String::new()),
+                    Err(refusal) => refusal,
+                }
+            }
             Decision::Refused(refusal) => refusal,
         };
         (refusal.code().as_u16(), refusal.message().to_owned())
@@ -924,6 +926,32 @@ fn a_node_reads_and_writes_its_own_object_and_nothing_else() {
     assert_eq!(creates(Value::Null).0, 422);
 }
 
+/// An update that makes an object takes the right to create it, which a node
+/// has for the objects with its name.
+#[test]
+fn a_node_makes_its_own_objects_with_an_update_too() {
+    let cluster = Cluster::new();
+    let own = someone("system:node:n1", &["system:nodes"]);
+    let leases = "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases";
+    for (path, may) in [
+        (format!("{leases}/n1"), true),
+        (format!("{leases}/n2"), false),
+        ("/api/v1/nodes/n1".into(), true),
+        ("/api/v1/nodes/n2".into(), false),
+        ("/api/v1/nodes/n1/status".into(), false),
+        ("/apis/storage.k8s.io/v1/csinodes/n1".into(), true),
+        ("/apis/storage.k8s.io/v1/csinodes/n2".into(), false),
+        ("/api/v1/namespaces/default/events/started".into(), true),
+        ("/api/v1/namespaces/default/pods/n1".into(), false),
+        ("/api/v1/namespaces/default/services/n1".into(), false),
+    ] {
+        for method in [Method::PUT, Method::PATCH] {
+            let refused = cluster.access.no_create(&own, &method, &uri(&path));
+            assert_eq!(refused.is_none(), may, "{method} {path}");
+        }
+    }
+}
+
 /// `plugin/pkg/auth/authorizer/node/node_authorizer.go`, and for what is in a
 /// body `plugin/pkg/admission/noderestriction/admission.go`.
 #[test]
@@ -1567,4 +1595,46 @@ async fn a_body_has_the_same_meaning_here_and_in_the_route() {
     };
     assert_eq!(binds(&to("roleRef")), 200);
     assert_ne!(binds(&to("role_ref")), 200);
+}
+
+/// What is looked at in a body is what the route stores, for every body of
+/// `kubernetes/recorded.json` that is taken.
+#[tokio::test]
+async fn a_body_is_read_like_the_route_reads_it() {
+    use cave_apiserver::api::{body, kinds::by_kind};
+    let steps: Vec<Value> = serde_json::from_str(include_str!("kubernetes/recorded.json")).unwrap();
+    let router = cave_apiserver::router(cave_apiserver::new_state());
+    let mut compared = 0;
+    for step in steps.iter().filter(|step| step["method"] == "POST") {
+        let (path, sent) = (step["path"].as_str().unwrap(), step["body"].to_string());
+        let Some(kind) = step["body"]["kind"].as_str().and_then(by_kind) else {
+            continue;
+        };
+        let request = Request::post(path)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(sent.clone()));
+        let answer = router.clone().oneshot(request.unwrap()).await.unwrap();
+        if answer.status() != StatusCode::CREATED || !path.contains(kind.plural) {
+            continue;
+        }
+        let stored = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+        let stored: Value = serde_json::from_slice(&stored.unwrap()).unwrap();
+        for form in ["", "application/json", "application/yaml"] {
+            let object = body::object(form, sent.as_bytes(), kind).unwrap();
+            for field in ["data", "rules", "roleRef", "subjects", "aggregationRule"] {
+                // An empty list comes out of the store as null.
+                let object = match &object[field] {
+                    Value::Array(items) if items.is_empty() => &Value::Null,
+                    other => other,
+                };
+                assert_eq!(object, &stored[field], "{} {form}", step["name"]);
+            }
+            // Of these the server fills in some more.
+            if !matches!(kind.kind, "Service" | "Job" | "Pod" | "Namespace") {
+                assert_eq!(object["spec"], stored["spec"], "{} {form}", step["name"]);
+            }
+        }
+        compared += 1;
+    }
+    assert!(compared > 40, "{compared}");
 }

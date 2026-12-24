@@ -46,9 +46,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # cargo-audit needs a newer rustc than the workspace MSRV (cargo-audit
-      # 0.23.0 needs >= 1.88), so this job runs on latest stable. The
-      # workspace MSRV (1.85) is still enforced by ci.yml.
+      # cargo-audit is built here, and a new version of it may need the current
+      # stable Rust. ci.yml has the oldest that is supported.
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

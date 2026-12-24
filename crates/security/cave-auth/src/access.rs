@@ -44,6 +44,20 @@ impl Role {
             _ => return None,
         })
     }
+
+    /// The one of its names that is written down.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PlatformAdmin => "platform_admin",
+            Self::ModuleAdmin => "module_admin",
+            Self::Developer => "developer",
+            Self::Viewer => "viewer",
+            Self::Auditor => "auditor",
+            Self::TenantAdmin => "tenant_admin",
+            Self::TenantDeveloper => "tenant_developer",
+            Self::TenantViewer => "tenant_viewer",
+        }
+    }
 }
 
 /// Who may use a route.

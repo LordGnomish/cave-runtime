@@ -1,8 +1,7 @@
 name: Tests
 
 # Every test of the workspace, with the current stable Rust. The job "Test" in
-# ci.yml is pinned to 1.85, the oldest Rust that our own code may need; crates in
-# Cargo.lock need a newer one.
+# ci.yml has 1.95, the oldest Rust that is supported.
 #
 #   workspace   all tests and the examples of the documentation, as the user of
 #               the machine.
@@ -57,6 +56,13 @@ jobs:
           set -o pipefail
           mkdir /tmp/t
           TMPDIR=/tmp/t cargo test --workspace --all-targets --locked --no-fail-fast -- --show-output 2>&1 | tee tests.log
+      - name: Test developer mode
+        # No release is built with this feature, so nothing above has it.
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          TMPDIR=/tmp/t cargo test --locked --no-fail-fast -p cave-runtime --features developer-mode \
+            --bin cave-runtime --test sign_in --test first_start 2>&1 | tee developer.log
       - name: Test the examples of the documentation
         if: ${{ !cancelled() }}
         run: |
@@ -67,7 +73,7 @@ jobs:
         run: |
           set -o pipefail
           df -h /
-          scripts/test_report.py tests.log doc.log | tee -a "$GITHUB_STEP_SUMMARY"
+          scripts/test_report.py tests.log developer.log doc.log | tee -a "$GITHUB_STEP_SUMMARY"
 
   containers:
     name: Real containers and networks

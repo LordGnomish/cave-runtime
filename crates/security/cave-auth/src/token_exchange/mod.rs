@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Source: keycloak/keycloak@v22.0.0 services/.../protocol/oidc/grants/TokenExchangeGrantType.java + RFC 8693
+// Source: keycloak/keycloak@26.8.4 services/.../protocol/oidc/tokenexchange/StandardTokenExchangeProvider.java + RFC 8693
 //
 //! OAuth 2.0 Token Exchange (RFC 8693).
 //!
@@ -22,8 +22,8 @@ pub mod policy;
 pub mod subject_token;
 
 pub use grant::{
-    ExchangeError, ExchangeRequest, ExchangeResponse, SubjectTokenVerifier, TokenExchanger,
-    VerifiedToken,
+    ExchangeError, ExchangeRequest, ExchangeResponse, KeyBinding, SubjectTokenVerifier,
+    TokenExchanger, VerifiedToken,
 };
 pub use policy::{ExchangePolicy, PolicyDecision};
 pub use subject_token::{SubjectToken, SubjectTokenType};

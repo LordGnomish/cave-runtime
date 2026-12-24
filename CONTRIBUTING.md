@@ -19,9 +19,9 @@ but the rules are simple, machine-checkable, and the same for everyone.
 ## Setup
 
 ```bash
-# Toolchain (pinned in rust-toolchain.toml)
-rustup toolchain install 1.85 --component clippy rustfmt
-rustup default 1.85
+# Toolchain: the oldest Rust that is supported, `rust-version` in Cargo.toml
+rustup toolchain install 1.95 --component clippy,rustfmt
+rustup default 1.95
 
 # Optional system tooling
 brew install protobuf            # protoc for code generation
@@ -105,6 +105,21 @@ the ADR is merged:
    `packaging/upstreams.toml` with its licence and copyright. Then run
    `python3 scripts/attribution.py`, which writes the lists in
    [NOTICE](NOTICE) and `docs/upstream-attribution.md`.
+
+### Signing in to a server you have built
+
+`cargo run -p cave-runtime` makes the administrator `admin` at its first start and
+writes the password into `~/.cave/first-admin.password`. Open
+`http://127.0.0.1:8080/`: the first sign-in asks for another password, and the
+file goes away. [`docs/quickstart.md`](docs/quickstart.md) has the rest.
+
+For work on the portal there is developer mode, with two users that the sign-in
+page shows. No release is built with it:
+
+```bash
+CAVE_DEV_MODE=true cargo run -p cave-runtime --features developer-mode
+cargo test -p cave-runtime --features developer-mode   # with its tests
+```
 
 ## Pull-Request checklist
 
