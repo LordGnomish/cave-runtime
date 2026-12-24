@@ -248,6 +248,8 @@ async fn nothing_else_is_open_without_a_session() {
         "POST /realms/{realm}/protocol/openid-connect/auth",
         "POST /realms/{realm}/protocol/openid-connect/token",
     ];
+    // A browser asks for it by itself, with every page.
+    let of_browsers = ["GET /favicon.ico"];
     let of_the_registry = ["GET /service/token", "POST /service/token"];
     let mut open = BTreeSet::new();
     for (path, name) in all_routes().await {
@@ -258,7 +260,13 @@ async fn nothing_else_is_open_without_a_session() {
             }
         }
     }
-    let expected = [&section_5[..], &of_the_realm, &of_the_registry].concat();
+    let expected = [
+        &section_5[..],
+        &of_the_realm,
+        &of_browsers,
+        &of_the_registry,
+    ]
+    .concat();
     let expected = expected.into_iter().map(str::to_owned).collect();
     assert_eq!(open, expected);
 }

@@ -43,6 +43,19 @@ fn a_link_from_another_site_finds_the_session() {
     assert!(!page.contains("<script"), "{page}");
 }
 
+/// There is none, and that is no refusal.
+#[test]
+fn a_browser_that_asks_for_an_icon_hears_that_there_is_none() {
+    let server = Server::start(program(TempDir::new().unwrap().path()));
+    let (status, answer) = server.ask("GET", "/favicon.ico", "", "");
+    assert_eq!(status, 204, "{answer}");
+    assert!(
+        header(&answer, "cache-control")
+            .unwrap()
+            .contains("max-age")
+    );
+}
+
 /// A proxy that asks for a password itself passes it on.
 #[test]
 fn a_password_for_a_proxy_does_not_hide_the_session() {
