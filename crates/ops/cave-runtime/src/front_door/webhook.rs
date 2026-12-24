@@ -122,7 +122,7 @@ mod tests {
     async fn a_body_is_read_whole() {
         let bodies = bodies();
         for parts in [&[][..], &[1], &[5000, 1, 30_000], &[40 * KIB]] {
-            let held = bodies.read(body(parts)).await.ok().expect("room");
+            let held = bodies.read(body(parts)).await.expect("room");
             assert_eq!(held.body, vec![7; parts.iter().sum()]);
         }
         let long = bodies.read(body(&[40 * KIB, 1])).await.err();
@@ -136,16 +136,16 @@ mod tests {
     #[tokio::test]
     async fn all_together_have_a_limit() {
         let bodies = bodies();
-        let first = bodies.read(body(&[40 * KIB])).await.ok().expect("room");
-        let second = bodies.read(body(&[20 * KIB])).await.ok().expect("room");
+        let first = bodies.read(body(&[40 * KIB])).await.expect("room");
+        let second = bodies.read(body(&[20 * KIB])).await.expect("room");
         assert_eq!(
             bodies.read(body(&[8 * KIB])).await.err(),
             Some(NotRead::Full)
         );
         // It goes when the webhook is answered.
         drop(first);
-        let third = bodies.read(body(&[8 * KIB])).await.ok().expect("room");
-        let fourth = bodies.read(body(&[1])).await.ok().expect("room");
+        let third = bodies.read(body(&[8 * KIB])).await.expect("room");
+        let fourth = bodies.read(body(&[1])).await.expect("room");
         assert_eq!(bodies.read(body(&[])).await.err(), Some(NotRead::Full));
         drop((second, third, fourth));
         assert_eq!(bodies.room.available_permits(), 64);
