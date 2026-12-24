@@ -57,8 +57,8 @@ what they can count on, nor somebody who changes a file what they have to do.
 | `jwt.key` | signs the tokens of the server | text |
 | `cluster.json`, `pki/`, `kubeconfig/` | from `cluster init` | JSON, PEM |
 | `manifests/`, `bootstrap-tokens.json` | from `cluster init` | YAML, JSON |
-| `etcd/snapshot.bin` | keys, users and roles | binary, form 1 or 2 |
-| `etcd/wal.log` | every change of a key | records, one after the other |
+| `etcd/snapshot.bin` | keys, leases, users and roles | binary, form 1, 2 or 3 |
+| `etcd/wal.log` | every change of a key or a lease | records, one after the other, each with the number of its kind |
 | `apiserver/snapshot.json` | the objects | JSON |
 | `apiserver/wal.log` | every change of an object | records of JSON |
 
