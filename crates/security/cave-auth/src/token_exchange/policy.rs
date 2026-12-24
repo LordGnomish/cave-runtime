@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Source: keycloak/keycloak@v22.0.0 services/.../protocol/oidc/grants/TokenExchangeGrantType.java#permissions + RFC 8693 §4
+// Source: keycloak/keycloak@26.8.4 services/.../protocol/oidc/tokenexchange/StandardTokenExchangeProvider.java + RFC 8693 §4
 //
-//! Exchange policy — which clients may exchange to which audiences.
+//! Exchange policy — which clients may exchange to which audiences, and which
+//! scopes they may have.
 //!
-//! Keycloak's TokenExchangeGrantType enforces this via realm-management
-//! permissions; we keep the same model: a `(client_id, target_aud)` allow-list.
+//! In Keycloak a client has both by its scopes and their mappers. Here they are
+//! two lists, and what is in none of them is not allowed.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -20,6 +21,8 @@ pub struct ExchangePolicy {
     grants: Mutex<HashSet<(String, String)>>,
     /// `client_id`s that may exchange to ANY audience (super-admin role).
     wildcard_clients: Mutex<HashSet<String>>,
+    /// `(client_id, scope)` pairs that are allowed.
+    scopes: Mutex<HashSet<(String, String)>>,
 }
 
 impl Default for ExchangePolicy {
@@ -33,6 +36,7 @@ impl ExchangePolicy {
         Self {
             grants: Mutex::new(HashSet::new()),
             wildcard_clients: Mutex::new(HashSet::new()),
+            scopes: Mutex::new(HashSet::new()),
         }
     }
 
@@ -48,6 +52,21 @@ impl ExchangePolicy {
             .lock()
             .unwrap()
             .insert(client_id.to_string());
+    }
+
+    /// Lets a client ask for `scope`. This is about the client alone: the scope
+    /// need not be one of the subject token.
+    pub fn allow_scope(&self, client_id: &str, scope: &str) {
+        self.scopes
+            .lock()
+            .unwrap()
+            .insert((client_id.to_string(), scope.to_string()));
+    }
+
+    /// Whether a client may have `scope`. Every client may ask for `openid`.
+    pub fn has_scope(&self, client_id: &str, scope: &str) -> bool {
+        let pair = (client_id.to_string(), scope.to_string());
+        scope == "openid" || self.scopes.lock().unwrap().contains(&pair)
     }
 
     pub fn revoke(&self, client_id: &str, audience: &str) {
