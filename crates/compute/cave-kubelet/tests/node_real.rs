@@ -405,7 +405,7 @@ async fn a_pod_with_everything_runs_and_goes() {
     ]);
     let text = "cat /work/first; cat /settings/mode; echo; cat /one; echo; cat /login/user; echo; \
                 echo $MODE $NAME; id; uname -n; ls /var/run/secrets/kubernetes.io/serviceaccount; \
-                touch /settings/x || echo readonly; sleep 100000";
+                touch /settings/x 2>/dev/null || echo readonly; sleep 100000";
     let mut a = with(
         script("a", text),
         json!({
