@@ -26,7 +26,7 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.85"
+          toolchain: "1.95"
       - uses: Swatinem/rust-cache@v2
 
       - name: Build cave-tdd-check
@@ -70,7 +70,7 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.85"
+          toolchain: "1.95"
       - uses: Swatinem/rust-cache@v2
 
       - name: cargo test — cave-upstream-watchd
