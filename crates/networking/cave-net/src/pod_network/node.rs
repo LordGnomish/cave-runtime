@@ -70,6 +70,8 @@ struct Policies {
     /// Addresses of other nodes that another pod has now, or none. Their flows
     /// end once the rules are loaded.
     moved: Vec<IpAddr>,
+    /// Why the file is not up to date, when it is not.
+    unsaved: Option<String>,
 }
 
 /// The nodes somebody told us of, kept in a file for the same reason.
@@ -79,6 +81,8 @@ struct Nodes {
     cluster: ClusterNodes,
     others: Arc<Others>,
     revision: u64,
+    /// Why the file is not up to date, when it is not.
+    unsaved: Option<String>,
 }
 
 /// What the loaded rules were made from.
@@ -168,18 +172,21 @@ impl NodeNetwork {
     /// Applies every state a source tells, until it ends or the network is
     /// removed. When the rules cannot be loaded, it tries again each second.
     pub async fn follow_policies(&self, mut source: impl PolicySource) -> Result<()> {
+        let mut news = News::default();
         while let Some(state) = source.next().await {
             loop {
                 match self.apply_policies(state.clone()).await {
                     Ok(problems) => {
-                        for problem in problems {
+                        for problem in news.of(problems) {
                             tracing::warn!("{problem}");
                         }
                         break;
                     }
                     Err(NetworkError::Removed) => return Err(NetworkError::Removed),
                     Err(error) => {
-                        tracing::error!(%error, "network policies were not applied");
+                        for error in news.of(vec![error.to_string()]) {
+                            tracing::error!(%error, "network policies were not applied");
+                        }
                         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                     }
                 }
@@ -201,29 +208,42 @@ impl NodeNetwork {
     pub async fn follow_nodes(&self, mut source: impl NodeSource) -> Result<()> {
         const LATER: std::time::Duration = std::time::Duration::from_secs(60);
         let mut last = None;
+        let mut news = News::default();
         loop {
             let mut next = std::pin::pin!(source.next());
             let told = loop {
                 tokio::select! {
                     told = &mut next => break told,
                     () = tokio::time::sleep(LATER), if last.is_some() => {
-                        last = self.try_nodes(last.take()).await?;
+                        last = self.try_nodes(last.take(), &mut news).await?;
                     }
                 }
             };
             let Some(nodes) = told else { return Ok(()) };
-            last = self.try_nodes(Some(nodes)).await?;
+            last = self.try_nodes(Some(nodes), &mut news).await?;
         }
     }
 
     /// Gives the nodes back when there is something to try again.
-    async fn try_nodes(&self, nodes: Option<ClusterNodes>) -> Result<Option<ClusterNodes>> {
+    async fn try_nodes(
+        &self,
+        nodes: Option<ClusterNodes>,
+        news: &mut News,
+    ) -> Result<Option<ClusterNodes>> {
         let Some(nodes) = nodes else { return Ok(None) };
         match self.apply_nodes(nodes.clone()).await {
-            Ok(problems) if problems.is_empty() => return Ok(None),
-            Ok(problems) => problems.iter().for_each(|p| tracing::warn!("{p}")),
+            Ok(problems) => {
+                let done = problems.is_empty();
+                news.of(problems).iter().for_each(|p| tracing::warn!("{p}"));
+                if done {
+                    return Ok(None);
+                }
+            }
             Err(NetworkError::Removed) => return Err(NetworkError::Removed),
-            Err(error) => tracing::error!(%error, "the way to other nodes was not made"),
+            Err(error) => news
+                .of(vec![error.to_string()])
+                .iter()
+                .for_each(|error| tracing::error!(%error, "the way to other nodes was not made")),
         }
         Ok(Some(nodes))
     }
@@ -283,6 +303,29 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|e| Err(NetworkError::Internal(e.to_string())))
 }
 
+/// Writes what somebody told. When that fails it counts all the same, and the
+/// answer says what is missing.
+fn save(path: &Path, told: &impl serde::Serialize) -> Option<String> {
+    let error = write_whole(path, told).err()?;
+    Some(format!(
+        "{} could not be written, so after a restart what it says is out of date until it is told again: {error}",
+        path.display()
+    ))
+}
+
+/// Says things when they change, and not each time.
+#[derive(Debug, Default)]
+struct News(Vec<String>);
+
+impl News {
+    /// Those of `now` that were not there the last time.
+    fn of(&mut self, now: Vec<String>) -> Vec<String> {
+        let before = std::mem::replace(&mut self.0, now);
+        let now = self.0.iter();
+        now.filter(|n| !before.contains(n)).cloned().collect()
+    }
+}
+
 fn names(attachments: &[Attachment]) -> String {
     let names: Vec<String> = attachments.iter().map(|a| a.pod.full_name()).collect();
     names.join(", ")
@@ -339,7 +382,7 @@ impl Inner {
     fn open(config: &NodeNetworkConfig, running: &[String]) -> Result<Self> {
         let ranges = config.ranges()?;
         let ledger = Ledger::open(&config.data_dir)?;
-        let tools = Tools::find(&config.data_dir, config.program_timeout)?;
+        let tools = Tools::find(&config.data_dir, &ledger.owner(), config.program_timeout)?;
         let found = cni::find_network(&config.cni_conf_dir)?;
         let cni = Runner {
             bin_dirs: config.cni_bin_dirs.clone(),
@@ -355,6 +398,7 @@ impl Inner {
             path,
             revision: 1,
             moved: Vec::new(),
+            unsaved: None,
         };
         let path = config.data_dir.join(NODES_FILE);
         let nodes = Nodes {
@@ -362,6 +406,7 @@ impl Inner {
             path,
             others: Arc::default(),
             revision: 1,
+            unsaved: None,
         };
         let inner = Self {
             bridge: Bridge {
@@ -738,7 +783,16 @@ impl Inner {
             return self.bridge.remove(&self.tools);
         }
         self.bridge.ensure(&self.tools, self.network.is_none())?;
-        *lock(&self.rules) = Loaded::default();
+        {
+            // What is loaded is not known any more, but until it is loaded
+            // again this is the best answer to `check`.
+            let mut loaded = lock(&self.rules);
+            let compiled = loaded.compiled.clone();
+            *loaded = Loaded {
+                compiled,
+                ..Loaded::default()
+            };
+        }
         // Without the way to other nodes the pods of this one would still reach
         // each other, so it is no reason not to start.
         if let Err(error) = self.connect_nodes(None) {
@@ -762,11 +816,9 @@ impl Inner {
         let _turn = lock(&self.connecting);
         let cluster = {
             let mut nodes = lock(&self.nodes);
-            if let Some(cluster) = told.filter(|c| *c != nodes.cluster) {
-                write_whole(&nodes.path, &cluster).map_err(NetworkError::io(format!(
-                    "write the nodes to {}",
-                    nodes.path.display()
-                )))?;
+            let is_new = |c: &ClusterNodes| *c != nodes.cluster || nodes.unsaved.is_some();
+            if let Some(cluster) = told.filter(is_new) {
+                nodes.unsaved = save(&nodes.path, &cluster);
                 nodes.cluster = cluster;
             }
             nodes.cluster.clone()
@@ -890,11 +942,10 @@ impl Inner {
         let asked = Instant::now();
         let revision = {
             let mut policies = lock(&self.policies);
+            if policies.unsaved.is_some() || *policies.state != state {
+                policies.unsaved = save(&policies.path, &state);
+            }
             if *policies.state != state {
-                write_whole(&policies.path, &state).map_err(NetworkError::io(format!(
-                    "write the policies to {}",
-                    policies.path.display()
-                )))?;
                 let moved = state.addresses_that_moved(&policies.state);
                 // The pods here are looked after when they go.
                 let ranges = &self.bridge.ranges;
@@ -936,7 +987,10 @@ impl Inner {
         // The addresses of a pod, and whether it is on the bridge here.
         let find = |pod: &PodRef| {
             let name = format!("{}/{}", pod.namespace, pod.name);
-            if let Some(a) = attachments.iter().find(|a| a.pod.full_name() == name) {
+            if let Some(a) = attachments
+                .iter()
+                .find(|a| a.pod.full_name() == name && a.state != AttachmentState::Detaching)
+            {
                 return match a.provider {
                     Provider::Bridge => Ok((a.pod_ips(), true)),
                     Provider::Cni(_) => Err(NetworkError::NotAnswered(format!(
@@ -987,6 +1041,8 @@ impl Inner {
         let mut warnings = self.notes.clone();
         warnings.extend(lock(&self.left_over).values().cloned());
         warnings.extend(lock(&self.node_problems).iter().cloned());
+        warnings.extend(lock(&self.policies).unsaved.clone());
+        warnings.extend(lock(&self.nodes).unsaved.clone());
         if let Some(network) = &self.network {
             let pods = self.pods_that_hold_the_range(network);
             if !pods.is_empty() {
@@ -1048,5 +1104,21 @@ impl Inner {
         self.bridge.remove(&self.tools)?;
         *removed = true;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::News;
+
+    #[test]
+    fn a_thing_is_said_when_it_changes() {
+        let say = |texts: &[&str]| -> Vec<String> { texts.iter().map(|t| t.to_string()).collect() };
+        let mut news = News::default();
+        assert_eq!(news.of(say(&["a", "b"])), say(&["a", "b"]));
+        assert!(news.of(say(&["a", "b"])).is_empty());
+        assert_eq!(news.of(say(&["b", "c"])), say(&["c"]));
+        assert!(news.of(Vec::new()).is_empty());
+        assert_eq!(news.of(say(&["b"])), say(&["b"]));
     }
 }

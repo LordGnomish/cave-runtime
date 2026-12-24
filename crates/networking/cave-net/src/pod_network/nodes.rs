@@ -140,6 +140,8 @@ impl Plan {
             }
         }
         let foreign = foreign_routes(tools, bridge)?;
+        // What this node reaches without a router.
+        let near: Vec<(IpNet, String)> = used_here(tools, bridge)?;
         // The outside of a tunnel is of one family, that of our first address.
         let here = addresses(&tools.ask_ip(&["address", "show"])?);
         let own_end = own.and_then(|o| {
@@ -153,7 +155,7 @@ impl Plan {
                 if range.addr().is_ipv6() && !kernel_has_ipv6() {
                     continue;
                 }
-                let way = plan.way(tools, bridge, node, range, own_end, &taken, &foreign);
+                let way = plan.way(tools, bridge, node, range, own_end, &taken, &foreign, &near);
                 match way {
                     Ok(hop) => {
                         taken.push(range);
@@ -177,6 +179,7 @@ impl Plan {
         own_end: Option<IpAddr>,
         taken: &[IpNet],
         foreign: &[(IpNet, String)],
+        near: &[(IpNet, String)],
     ) -> std::result::Result<Hop, String> {
         let overlaps = |other: &IpNet| other.contains(&range) || range.contains(other);
         if let Some(other) = taken.iter().find(|t| overlaps(t)) {
@@ -187,6 +190,11 @@ impl Plan {
         if let Some((_, route)) = foreign.iter().find(|(net, _)| *net == range) {
             return Err(format!(
                 "somebody else has a route to its pod range: {route}"
+            ));
+        }
+        if let Some((_, what)) = near.iter().find(|(net, _)| overlaps(net)) {
+            return Err(format!(
+                "its pod range {range} overlaps with a network of this node: {what}"
             ));
         }
         if bridge.tunnel != Tunnel::Always {
@@ -257,12 +265,33 @@ impl Plan {
             .ways
             .iter()
             .any(|(_, w)| matches!(w.hop, Hop::Tunnel { .. }));
-        match self.own_end {
-            Some(own) if needs_tunnel => ensure_tunnel(tools, bridge, &device, own)?,
-            _ => delete_tunnel(tools, &device)?,
+        let made = match self.own_end {
+            Some(own) if needs_tunnel => ensure_tunnel(tools, bridge, &device, own),
+            // One of somebody else is in nobody's way.
+            _ => match delete_tunnel(tools, &device) {
+                Err(NetworkError::ForeignInterface { .. }) => Ok(()),
+                done => done,
+            },
+        };
+        if let Err(error) = &made {
+            let (far, near) = std::mem::take(&mut self.ways)
+                .into_iter()
+                .partition(|(_, w)| matches!(w.hop, Hop::Tunnel { .. }));
+            self.ways = near;
+            let far: Vec<(String, Way)> = far;
+            if far.is_empty() {
+                self.problems.push(format!("the tunnel: {error}"));
+            }
+            for (node, way) in far {
+                self.problems.push(format!(
+                    "node {node}: there is no tunnel to its pod range {}: {error}",
+                    way.range
+                ));
+            }
         }
 
-        let have = Existing::read(tools, needs_tunnel.then_some(device.as_str()))?;
+        let has_tunnel = needs_tunnel && made.is_ok();
+        let have = Existing::read(tools, bridge, has_tunnel.then_some(device.as_str()))?;
         let mut wanted = Existing::default();
         let mut problems = Vec::new();
         for (node, way) in &self.ways {
@@ -287,7 +316,7 @@ impl Plan {
             wanted.ends.extend(lines.end);
         }
         self.problems.append(&mut problems);
-        have.remove_all_but(&wanted, tools, &device)
+        have.remove_all_but(&wanted, tools, bridge)
     }
 }
 
@@ -307,7 +336,8 @@ impl Way {
         match &self.hop {
             Hop::Direct { via, device } => Lines {
                 route: format!(
-                    "route replace {range} via {via} dev {device} proto {ROUTE_PROTOCOL}\n"
+                    "route replace {range} via {via} dev {device} {}\n",
+                    our_routes(&bridge.name)
                 ),
                 route_key: (range, *via, device.clone()),
                 neighbour: None,
@@ -329,7 +359,8 @@ impl Way {
                 let from = own.map_or(String::new(), |r| format!(" src {}", r.gateway()));
                 Lines {
                     route: format!(
-                        "route replace {range} via {via} dev {tunnel} onlink{from} proto {ROUTE_PROTOCOL}\n"
+                        "route replace {range} via {via} dev {tunnel} onlink{from} {}\n",
+                        our_routes(&bridge.name)
                     ),
                     route_key: (range, via, tunnel.into()),
                     neighbour: Some((via, hardware.clone())),
@@ -365,10 +396,10 @@ struct Existing {
 }
 
 impl Existing {
-    fn read(tools: &Tools, tunnel: Option<&str>) -> Result<Self> {
+    fn read(tools: &Tools, bridge: &Bridge, tunnel: Option<&str>) -> Result<Self> {
         let mut existing = Self::default();
         for route in routes(tools)? {
-            if text(&route, "protocol") != ROUTE_PROTOCOL {
+            if !is_ours(&route, &bridge.name) {
                 continue;
             }
             let gateway = text(&route, "gateway").parse();
@@ -395,13 +426,14 @@ impl Existing {
         Ok(existing)
     }
 
-    fn remove_all_but(&self, wanted: &Self, tools: &Tools, tunnel: &str) -> Result<()> {
+    fn remove_all_but(&self, wanted: &Self, tools: &Tools, bridge: &Bridge) -> Result<()> {
+        let tunnel = tunnel_name(&bridge.name);
         // A range that has a new route has lost the old one by that.
         let ranges: BTreeMap<_, _> = wanted.routes.iter().map(|(net, ..)| (net, ())).collect();
         let mut script = String::new();
         for (net, _, _) in &self.routes {
             if !ranges.contains_key(net) {
-                script.push_str(&format!("route del {net} proto {ROUTE_PROTOCOL}\n"));
+                script.push_str(&format!("route del {net} {}\n", our_routes(&bridge.name)));
             }
         }
         let kept: BTreeSet<&IpAddr> = wanted.neighbours.iter().map(|(ip, _)| ip).collect();
@@ -432,7 +464,7 @@ impl Existing {
 /// Takes away every route and the tunnel.
 pub(crate) fn remove(tools: &Tools, bridge: &Bridge) -> Result<()> {
     let device = tunnel_name(&bridge.name);
-    Existing::read(tools, None)?.remove_all_but(&Existing::default(), tools, &device)?;
+    Existing::read(tools, bridge, None)?.remove_all_but(&Existing::default(), tools, bridge)?;
     delete_tunnel(tools, &device)
 }
 
@@ -461,7 +493,7 @@ fn ensure_tunnel(tools: &Tools, bridge: &Bridge, device: &str, own: IpAddr) -> R
             ))?;
         }
     }
-    let mut script = format!("link set dev {device} mtu {mtu}\n");
+    let mut script = format!("link set dev {device} address {hardware} mtu {mtu}\n");
     if kernel_has_ipv6() {
         prepare_for_ipv6(device)?;
         script.push_str(&format!("link set dev {device} addrgenmode eui64\n"));
@@ -523,15 +555,58 @@ fn destination(route: &Value) -> Option<IpNet> {
     net.or_else(|| Some(destination.parse::<IpAddr>().ok()?.into()))
 }
 
-pub(crate) fn is_ours(route: &Value) -> bool {
-    text(route, "protocol") == ROUTE_PROTOCOL
+/// The metric of the routes of the network with this bridge. It tells them
+/// from those of another one on the same node.
+fn metric(bridge: &str) -> u64 {
+    let hash = bridge.bytes().fold(0x811c_9dc5u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    0x4000_0000 | u64::from(hash >> 2)
+}
+
+fn our_routes(bridge: &str) -> String {
+    format!("proto {ROUTE_PROTOCOL} metric {}", metric(bridge))
+}
+
+pub(crate) fn is_ours(route: &Value, bridge: &str) -> bool {
+    text(route, "protocol") == ROUTE_PROTOCOL && route["metric"].as_u64() == Some(metric(bridge))
+}
+
+/// The networks this node is in, and its own addresses.
+fn used_here(tools: &Tools, bridge: &Bridge) -> Result<Vec<(IpNet, String)>> {
+    let mut used = Vec::new();
+    for route in routes(tools)? {
+        let device = text(&route, "dev");
+        let connected = route.get("gateway").is_none() && route.get("via").is_none();
+        if !connected || device.is_empty() || device == bridge.name || leads_nowhere(&route) {
+            continue;
+        }
+        used.extend(destination(&route).map(|net| (net, format!("{net} on {device}"))));
+    }
+    for link in tools.ask_ip(&["address", "show"])? {
+        let device = text(&link, "ifname");
+        if device != bridge.name {
+            let own = addresses(std::slice::from_ref(&link)).into_iter();
+            let own = own.map(|a| a.addr());
+            used.extend(own.map(|a| (a.into(), format!("the address {a} on {device}"))));
+        }
+    }
+    Ok(used)
+}
+
+/// Some routes only say that there is nothing.
+pub(crate) fn leads_nowhere(route: &Value) -> bool {
+    matches!(
+        text(route, "type"),
+        "unreachable" | "blackhole" | "prohibit" | "throw"
+    )
 }
 
 fn foreign_routes(tools: &Tools, bridge: &Bridge) -> Result<Vec<(IpNet, String)>> {
     let found = routes(tools)?;
     let others = found
         .iter()
-        .filter(|r| !is_ours(r) && text(r, "dev") != bridge.name);
+        .filter(|r| !is_ours(r, &bridge.name) && text(r, "dev") != bridge.name);
     Ok(others
         .filter_map(|r| {
             let net = destination(r)?;
