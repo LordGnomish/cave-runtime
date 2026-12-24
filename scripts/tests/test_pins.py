@@ -125,6 +125,46 @@ class Pins(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertRegex(result.stdout, r"\| v1\.2\.0 \| v1\.2\.0 \| 2026-01-01 \| current")
 
+    def test_a_version_has_as_many_parts_as_the_pin(self):
+        self.crate("cave-a", "v1.14.3")
+        found = self.releases(release("v1.15.0", "2026-10-01"), release("v011", "2017-09-10"), release("v2", "2026-10-02"))
+        self.assertRegex(self.run_script(found).stdout, r"\| v1\.15\.0 \| 2026-10-01 \| 1 minor, since 2026-10-01 \|")
+
+    def test_what_has_the_name_of_the_project_is_the_project_or_a_chart(self):
+        self.crate("cave-a", "v0.7.6")
+        # The project goes on beside it: this is something else, such as a chart.
+        chart = [release("v0.8.2", "2026-12-01"), release("project-1.8.9", "2025-07-24"), release("v0.7.6", "2025-01-01")]
+        self.assertRegex(self.run_script(self.releases(*chart)).stdout, r"\| v0\.8\.2 \| 2026-12-01 \| 1 minor")
+        # It has taken the place of the old form.
+        renamed = [release("project/v0.9.0", "2026-12-01"), release("v0.8.2", "2026-11-01"), release("v0.7.6", "2025-01-01")]
+        self.assertRegex(self.run_script(self.releases(*renamed)).stdout, r"\| project/v0\.9\.0 \| 2026-12-01 \| 2 minor")
+
+    def test_a_date_is_behind_by_days(self):
+        self.crate("cave-a", "release-20260520.0")
+        self.crate("cave-b", "RELEASE.2025-04-22T22-12-26Z", "example/other")
+        answers = self.releases(release("release-20260601.0", "2026-06-02"))
+        answers |= self.releases(release("RELEASE.2025-05-02T17-29-55Z", "2025-05-03"), repo="example/other")
+        result = self.run_script(answers)
+        self.assertRegex(result.stdout, r"cave-a .*\| 12 days, since 2026-06-02 \|")
+        self.assertRegex(result.stdout, r"cave-b .*\| 10 days, since 2025-05-03 \|")
+
+    def test_a_pin_that_is_newer_than_every_release_is_not_current(self):
+        self.crate("cave-a", "v1.5.0")
+        result = self.run_script(self.releases(release("v1.4.0", "2026-11-01")), self.REQUIRED)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ours is newer than every release", result.stdout)
+
+    def test_a_list_that_does_not_reach_our_version_says_so(self):
+        self.crate("cave-a", "v1.2.0")
+        found = [release(f"v1.{n}.0", "2026-11-01") for n in range(10, 110)]
+        self.assertIn("since 2026-11-01 or before", self.run_script(self.releases(*found)).stdout)
+
+    def test_a_pin_that_is_twice_in_a_manifest_has_one_row(self):
+        self.crate("cave-a", "v1.2.0")
+        path = self.root / "crates/area/cave-a/parity.manifest.toml"
+        path.write_text(path.read_text().replace("[upstream]", "[[upstreams]]") * 2)
+        self.assertEqual(self.run_script(self.releases(release("v1.2.0", "2026-11-01"))).stdout.count("| cave-a |"), 1)
+
     def test_tags_are_asked_for_where_there_are_no_releases(self):
         self.crate("cave-a", "4.2.0")
         day = {"commit": {"committer": {"date": "2026-09-01T00:00:00Z"}}}
