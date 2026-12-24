@@ -730,18 +730,6 @@ path        = "cavectl auth webauthn {register-options,verify-attestation,assert
 crate       = "cavectl"
 note        = "Parse-only surface today (crates/cave-cli/src/auth/webauthn.rs); HTTP wiring lands when the portal page goes live."
 
-[[surfaces]]
-kind        = "alert"
-path        = "WebAuthnRegistrationFailureRate"
-crate       = "observability/alerts/cave-auth.yml"
-note        = ">10% registration failures over 10m — warn."
-
-[[surfaces]]
-kind        = "alert"
-path        = "WebAuthnAssertionSignatureVerifyFailureRate"
-crate       = "observability/alerts/cave-auth.yml"
-note        = ">2% signature-verify failures over 5m — critical."
-
 # ── Upstream test ports (webauthn4j test suite + W3C L2 vectors) ────────────
 
 [[upstream_test]]

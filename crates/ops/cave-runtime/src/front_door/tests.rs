@@ -4,6 +4,7 @@
 use super::routes::routes;
 use super::table::{GROUPS, ONE_BY_ONE, decided, who_may_use};
 use super::{Settings, before};
+use crate::metrics::Parts;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::response::Response;
@@ -43,7 +44,8 @@ fn settings(key: &SigningKey, origins: &str) -> Settings {
 
 async fn all_routes() -> BTreeSet<(String, String)> {
     let key = key();
-    let app = crate::modules(None, &std::env::temp_dir(), settings(&key, "")).await;
+    let (folder, settings) = (std::env::temp_dir(), settings(&key, ""));
+    let app = crate::modules(None, &folder, settings, &Parts::new()).await;
     routes(&app.unwrap())
 }
 
@@ -187,7 +189,7 @@ async fn every_line_of_the_table_is_about_a_route() {
 async fn a_page_for_a_tenant_opens_for_its_administrator() {
     let key = key();
     let folder = TempDir::new().unwrap();
-    let app = crate::modules(None, folder.path(), settings(&key, "")).await;
+    let app = crate::modules(None, folder.path(), settings(&key, ""), &Parts::new()).await;
     let app = app.unwrap();
     let bearer = format!("Bearer {}", token(&key, "tenant_admin", Some("acme")));
     let headers = [("authorization", bearer.as_str())];
@@ -320,7 +322,7 @@ fn door(key: &SigningKey, origins: &str) -> Router {
         .route("/v2/", get(echo))
         .route("/v2/_catalog", get(echo))
         .route("/v2/{*path}", any(echo));
-    before(modules, settings(key, origins))
+    before(modules, settings(key, origins), &Parts::new().http)
 }
 
 async fn send(app: &Router, method: &str, path: &str, headers: &[(&str, &str)]) -> Response {
@@ -642,7 +644,7 @@ async fn a_webhook_that_cannot_be_good_is_refused_before_its_body() {
     let key = key();
     let without_secret = Settings::new(key.clone(), None, "", String::new()).unwrap();
     let hook = Router::new().route("/api/deploy/webhook", post(echo));
-    let without_secret = before(hook, without_secret);
+    let without_secret = before(hook, without_secret, &Parts::new().http);
     let with_secret = door(&key, "");
     for (app, name, value, reads) in [
         (&with_secret, "x-gitlab-token", "another", false),
@@ -881,7 +883,7 @@ async fn the_store_checks_what_is_signed_for_it() {
     let key = key();
     let store = cave_store::StoreState::in_memory();
     let modules = cave_store::router(store).route("/api/tracker/issues", get(echo));
-    let app = before(modules, settings(&key, ""));
+    let app = before(modules, settings(&key, ""), &Parts::new().http);
     let developer = format!("Bearer {}", token(&key, "developer", None));
     let viewer = format!("Bearer {}", token(&key, "viewer", None));
     let object = "/s3/bucket/file.txt";

@@ -1,0 +1,12 @@
+cave_http_request_duration_seconds | histogram | route | Time from a request to the front door to the beginning of the answer.
+cave_http_requests_in_flight | gauge |  | Requests to the front door whose answer has not begun.
+cave_http_requests_total | counter | code,method,route | Requests to the front door, by method, pattern of the route and status; 499 is a client that has gone before the answer.
+cave_runtime_build_info | gauge | version | The version of the program.
+cave_runtime_tasks | gauge |  | Tasks of the program that have not ended.
+process_cpu_seconds_total | counter |  | Total user and system CPU time spent in seconds.
+process_max_fds | gauge |  | Maximum number of open file descriptors.
+process_open_fds | gauge |  | Number of open file descriptors.
+process_resident_memory_bytes | gauge |  | Resident memory size in bytes.
+process_start_time_seconds | gauge |  | Start time of the process since unix epoch in seconds.
+process_virtual_memory_bytes | gauge |  | Virtual memory size in bytes.
+process_virtual_memory_max_bytes | gauge |  | Maximum amount of virtual memory available in bytes.
