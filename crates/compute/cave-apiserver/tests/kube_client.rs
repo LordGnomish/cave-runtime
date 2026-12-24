@@ -25,8 +25,6 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::time::Duration;
 
-/// In a build of several crates rustls has two providers, and one has to be
-/// named. `ring` is the one `kube` comes with.
 #[allow(deprecated)]
 async fn client() -> Client {
     // All crates together have two TLS providers, and the client wants one named.
@@ -35,7 +33,6 @@ async fn client() -> Client {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let app = cave_apiserver::router(cave_apiserver::new_state());
     tokio::spawn(async move { axum::serve(listener, app).await });
-    let _ = rustls::crypto::ring::default_provider().install_default();
     Client::try_from(Config::new(url.parse().unwrap())).unwrap()
 }
 
