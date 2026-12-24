@@ -158,7 +158,16 @@ async fn main() -> anyhow::Result<()> {
     let data_folder = cli.data_dir.as_deref();
     let metrics = metrics::Parts::new();
     let app = modules(data_folder, files.path(), settings, &metrics).await?;
-    serve(cli, app, signing_key, data_dir, dev_mode, files).await
+    serve(
+        cli,
+        app,
+        signing_key,
+        data_dir,
+        dev_mode,
+        files,
+        &metrics.page,
+    )
+    .await
 }
 
 /// A folder in `parent` for the files that this server has while it runs. What
@@ -537,6 +546,7 @@ async fn serve(
     data_dir: Option<std::path::PathBuf>,
     dev_mode: bool,
     temporary_files: TemporaryFolder,
+    page: &metrics::Page,
 ) -> anyhow::Result<()> {
     // If the data dir is one of a cluster, the ports of the cluster open:
     // 2379 for etcd and 6443 for the apiserver, with TLS. One that cannot open
@@ -552,6 +562,7 @@ async fn serve(
                 data_dir = %cluster.data_dir.display(),
                 "production-mode cluster detected — starting dedicated TLS listeners"
             );
+            page.add(cluster.numbers.part.clone());
             let ports = cluster.clone().open_ports().await;
             let ports = ports.context("the cluster does not start")?;
             info!(apiserver = %ports.apiserver, etcd = %ports.etcd, "the ports of the cluster are open");

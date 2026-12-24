@@ -43,6 +43,7 @@ use tracing::{error, info, warn};
 use crate::cluster::ClusterManifest;
 use crate::cluster_tls::{Authority, Doorkeeper, NOBODYS_TIME, WithoutCertificate};
 use crate::etcd_files::{self, EtcdLog};
+use crate::metrics;
 use crate::raft_core::RaftCore;
 use crate::raft_driver::{self, RaftHandle};
 use crate::raft_transport::{
@@ -72,6 +73,8 @@ pub struct ClusterRuntime {
     /// Raft consensus state machine (shared via Mutex; the driver task
     /// + HTTP handlers all lock through this).
     pub raft: RaftHandle,
+    /// What this node measures.
+    pub numbers: metrics::cluster::Cluster,
 }
 
 impl ClusterRuntime {
@@ -173,6 +176,8 @@ impl ClusterRuntime {
         let raft_core =
             RaftCore::load_or_init(local_id, member_ids, &dd, std::time::Instant::now())
                 .context("raft core init")?;
+        let of_raft = (!manifest.peers.is_empty()).then_some(&raft_core.numbers);
+        let numbers = metrics::cluster::Cluster::new(&dd, of_raft, peer_registry.clone());
         let raft = RaftHandle {
             core: Arc::new(tokio::sync::Mutex::new(raft_core)),
             registry: peer_registry.clone(),
@@ -189,6 +194,7 @@ impl ClusterRuntime {
             ca_key_pem,
             peer_registry,
             raft,
+            numbers,
         }))
     }
 
@@ -223,7 +229,13 @@ impl ClusterRuntime {
         // Whoever has the ports is the only one who writes these files.
         // It has the snapshot from before in it, which nobody needs any more.
         let found = std::mem::take(&mut self.etcd_found);
-        let etcd_log = EtcdLog::open(&self.data_dir, self.etcd_store.clone(), found).await?;
+        let etcd_log = EtcdLog::open(
+            &self.data_dir,
+            self.etcd_store.clone(),
+            found,
+            self.numbers.logs.etcd.clone(),
+        )
+        .await?;
         let _ = self.etcd_log.set(etcd_log.clone());
         // The keys of a lease go when its time is over. One node of several
         // that did it would have other keys than the rest.
@@ -283,8 +295,10 @@ impl ClusterRuntime {
         // payloads.
         let api_wal_path = self.data_dir.join("apiserver/wal.log");
         let api_wal_rx = self.apiserver_store.subscribe();
+        let numbers = self.numbers.logs.apiserver.clone();
         tokio::spawn(async move {
-            if let Err(e) = apiserver_persist::run_wal_writer(api_wal_path, api_wal_rx).await {
+            let writer = apiserver_persist::run_wal_writer(api_wal_path, api_wal_rx, numbers);
+            if let Err(e) = writer.await {
                 warn!(error = %e, "apiserver WAL writer task ended");
             }
         });
@@ -962,6 +976,7 @@ mod apiserver_persist {
     //! ```
 
     use crate::cluster_files::{self, Begins};
+    use crate::metrics::disk::Log;
     use anyhow::{Context, Result};
     use cave_apiserver::resources::Resource;
     use cave_apiserver::store::{ResourceStore, Snapshot, WatchEvent, WatchEventType};
@@ -970,6 +985,7 @@ mod apiserver_persist {
     use std::collections::{BTreeMap, HashMap};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::time::Instant;
     use tokio::fs::OpenOptions;
     use tokio::io::AsyncWriteExt;
     use tracing::{debug, info, warn};
@@ -1071,6 +1087,7 @@ mod apiserver_persist {
     pub async fn run_wal_writer(
         wal_path: PathBuf,
         mut rx: cave_kernel::eventbus::Subscription<WatchEvent>,
+        numbers: Log,
     ) -> Result<()> {
         if let Some(parent) = wal_path.parent() {
             tokio::fs::create_dir_all(parent).await.ok();
@@ -1099,15 +1116,22 @@ mod apiserver_persist {
                             continue;
                         }
                     };
+                    let begun = Instant::now();
                     if let Err(e) = file.write_all(&bytes).await {
+                        numbers.failures.inc();
                         warn!(error = %e, "apiserver WAL write failed");
                         continue;
                     }
-                    if let Err(e) = file.sync_data().await {
-                        warn!(error = %e, "apiserver WAL fsync failed");
+                    match file.sync_data().await {
+                        Ok(()) => numbers.sync.observe(begun.elapsed().as_secs_f64()),
+                        Err(e) => {
+                            numbers.failures.inc();
+                            warn!(error = %e, "apiserver WAL fsync failed");
+                        }
                     }
                 }
                 Err(EventBusError::Lagged(n)) => {
+                    numbers.failures.inc_by(n);
                     warn!(skipped = n, "apiserver WAL subscriber lagged");
                 }
                 Err(EventBusError::Closed) => {
@@ -1424,12 +1448,35 @@ mod apiserver_persist {
             store: ResourceStore,
             work: impl AsyncFn(&ResourceStore) -> T,
         ) -> T {
-            let log = run_wal_writer(dir.join("apiserver/wal.log"), store.subscribe());
+            let log = run_wal_writer(
+                dir.join("apiserver/wal.log"),
+                store.subscribe(),
+                Log::default(),
+            );
             let log = tokio::spawn(log);
             let result = work(&store).await;
             drop(store); // The writer ends when it has written the last event.
             log.await.unwrap().unwrap();
             result
+        }
+
+        /// More has changed at once than the writer is told about.
+        #[tokio::test]
+        async fn a_change_that_is_not_in_the_log_is_counted() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let (store, numbers) = (ResourceStore::new(), Log::default());
+            let log = tmp.path().join("apiserver/wal.log");
+            let writer = run_wal_writer(log.clone(), store.subscribe(), numbers.clone());
+            let made = 20_000;
+            for number in 0..made {
+                store.create(ns_resource(&format!("n{number}"))).unwrap();
+            }
+            drop(store);
+            writer.await.unwrap();
+            let log = std::fs::read(log).unwrap();
+            let written = crate::cluster_files::records(&log, what_is).bodies.len() as u64;
+            assert!(0 < written && written < made, "{written}");
+            assert_eq!(numbers.failures.get(), made - written);
         }
 
         /// A committed entry is a change like any other: the log has it.
@@ -1442,7 +1489,11 @@ mod apiserver_persist {
                 resources: Arc::default(),
             };
             let log = tmp.path().join("apiserver/wal.log");
-            let log = tokio::spawn(run_wal_writer(log, targets.resources.subscribe()));
+            let log = tokio::spawn(run_wal_writer(
+                log,
+                targets.resources.subscribe(),
+                Log::default(),
+            ));
             for (index, phase) in [(1, "Active"), (2, "Terminating")] {
                 let mut resource = serde_json::to_value(ns_resource("applied")).unwrap();
                 resource["status"]["phase"] = phase.into();
@@ -2212,7 +2263,12 @@ mod tests {
         // Start just the WAL writer, drive a few PUTs, and wait until they are
         // written.
         let wal_path = dd.join("etcd/wal.log");
-        let log = EtcdLog::open(&dd, rt.etcd_store.clone(), rt.etcd_found.clone());
+        let log = EtcdLog::open(
+            &dd,
+            rt.etcd_store.clone(),
+            rt.etcd_found.clone(),
+            rt.numbers.logs.etcd.clone(),
+        );
         let log = log.await.unwrap();
 
         for i in 0..5u32 {

@@ -94,3 +94,141 @@ takes no connection and writes no file any more.
 3. If their number grows without more clients, keep what
    `ls -l /proc/<pid>/fd` says and open an issue with the kinds of files,
    without their names.
+
+### CaveNoLeader
+
+A node of a cluster knows no leader. Changes get 503 there; what is in the
+stores can still be read.
+
+1. More than half of the nodes have to run and to reach each other at the port
+   of the apiserver. The panel "Other nodes that are heard" shows whom each of
+   them hears: see [CaveNodeGone](#cavenodegone).
+2. If only one node has no leader and the others have one, it is cut off from
+   them. Look at its network, and at its certificate for the others:
+   `openssl x509 -enddate -noout -in <data folder>/pki/peer.crt`.
+3. If the nodes hear each other and none leads, look in their logs for
+   `raft rpc` with `non-2xx` or `failed`: it names the reason.
+
+### CaveNoMajority
+
+A node hears so few of the others that they are not more than half of the
+cluster together with it. No change is carried out: it gets 504 after five seconds. If this node was the leader it goes on saying that it leads, so there
+does not have to be a [CaveNoLeader](#cavenoleader).
+
+1. Start the nodes that are gone, or mend the network between them:
+   [CaveNodeGone](#cavenodegone) names them.
+2. Do not take nodes out of `cluster.json` to get a majority. The nodes that are
+   gone can have changes that the others do not have.
+
+### CaveLeaderChanges
+
+A leader that the others do not hear for 150 to 300 ms is replaced.
+
+1. Look at "Time until a change is on the disk": the leader writes before it
+   sends, so a slow disk makes it silent. See [CaveDiskSlow](#cavediskslow).
+2. Look at the processor of the nodes, and at the time a packet takes between
+   them (`ping`).
+
+### CaveNodeGone
+
+A node has not heard another one for five seconds or longer, for a minute.
+`Remote` is the number of the node in `cluster.json`, in hexadecimal.
+
+1. Does the other node run? Start it if not. Until then the cluster works as
+   long as more than half of the nodes are there.
+2. If it runs, ask it from the node that does not hear it:
+   `curl -k https://<address of the other node>/livez`. No answer is a matter of
+   the network or a firewall.
+3. If it answers, its certificate does not count here, or the one of this node
+   does not count there. The logs of both say `raft rpc` with the reason.
+
+### CaveProposalsFail
+
+Changes were proposed and not applied within five seconds.
+
+1. If there is [CaveNoLeader](#cavenoleader) or [CaveNodeGone](#cavenodegone),
+   begin with it.
+2. Else a node takes long to answer: see [CaveDiskSlow](#cavediskslow) on each
+   of them. Whoever has got a timeout does not know whether the change comes
+   later, and has to read before it writes again.
+
+### CaveStoreNotWritten
+
+Something that has changed is in the memory of the server and not in the log on
+the disk. If the server ended now, it would be gone.
+
+1. Do not end the server. Look at the disk: `df -h <data folder>` and the
+   messages of the system, `journalctl -k`.
+2. Make room, see [CaveDiskAlmostFull](#cavediskalmostfull). The next snapshot
+   has what is missing, within a minute.
+3. The panel "Age of the snapshots" shows that it was written. With a disk that
+   is broken, end the server only when the data folder is copied.
+
+### CaveDiskSlow
+
+One change of 100 takes longer than half a second to get to the disk. Every
+change waits for that.
+
+1. `iostat -x 5` shows how busy the disk is, and `iotop` who uses it.
+2. Move what else writes there to another disk, or the data folder to a faster
+   one: with the server stopped, copy the folder with `cp -a`, and start it with
+   the new `--data-dir`.
+
+### CaveDiskAlmostFull
+
+Less than a tenth of the disk of the data folder is free. Without room there is
+no snapshot and no change.
+
+1. `du -xh <data folder> | sort -h | tail` shows what is large. The panel "Size
+   of the files" shows which of them grow.
+2. Remove what does not belong to the cluster, or make the disk larger.
+3. Remove none of the files of the data folder. The logs have every change since
+   the cluster was made; how they and the snapshots belong together is in
+   [section 4.13](04-kubernetes-infrastructure.md).
+
+### CaveSnapshotOld
+
+A snapshot is written every minute, and the last one is older than ten.
+
+1. The log of the server says why: look for `snapshot failed` and `is not on the
+   disk`.
+2. Look at the room on the disk, and at the owner of the data folder. The server
+   writes a draft beside the snapshot (`.tmp`) and needs room for both.
+3. Nothing is lost while the log is written ([CaveStoreNotWritten](#cavestorenotwritten)
+   says when it is not). A start takes longer, because it repeats the log.
+
+### CaveCertificateEnds
+
+A certificate in `pki/` of the data folder ends within three weeks. After its
+end nobody can connect to the port that shows it, and who shows it is nobody.
+`cluster init` makes them for a year, and the authority (`ca`) for ten.
+
+`peer` is made anew by a start of the server when less than 30 days are left, if
+`pki/ca.key` is there: start the server again, one node after the other.
+
+For the others, make new ones with the same authority in an empty folder. Take
+the name of the cluster and the address from `cluster.json`:
+
+```bash
+CAVE=<data folder>; NEW=$(mktemp -d)
+mkdir "$NEW/pki" && cp -p "$CAVE"/pki/ca.{crt,key} "$NEW/pki/"
+cave-runtime cluster init --reuse-existing-ca --data-dir "$NEW" \
+  --cluster-name <cluster_name> --advertise-address <advertise_address>
+```
+
+Stop the server, and put them in the place of the old ones:
+
+```bash
+for name in apiserver etcd admin kubelet scheduler controller-manager; do
+  cp -p "$NEW/pki/$name".{crt,key} "$CAVE/pki/"
+done
+cp -p "$NEW/kubeconfig/admin.kubeconfig" "$CAVE/kubeconfig/"
+rm -r "$NEW"
+```
+
+Start it again. Whoever has a copy of `admin.kubeconfig` needs the new one. Do
+not copy anything else: `sa.key`, the tokens and `cluster.json` of the new
+folder belong to another cluster.
+
+The authority itself cannot be made anew this way. All certificates of the
+cluster are signed by it, so that needs a new cluster.
