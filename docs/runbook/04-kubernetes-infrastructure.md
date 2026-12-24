@@ -1102,12 +1102,11 @@ A cluster has the last value of every key in etcd after a restart, after a
 `kill -9` as well: 2379 answers a change when it is on the disk. If it cannot be
 written there, the answer is a 500 that says so.
 
-The leases of etcd are not on the disk: a key that had one stays until somebody
-deletes it, that of an `etcdctl lock` too.
+The leases of etcd are there as well, and the whole time of each begins anew.
 
 | File | What is in it |
 |---|---|
-| `etcd/snapshot.bin` | every key, and the users and roles of etcd; written at every start, every minute and at the end |
+| `etcd/snapshot.bin` | every key and lease, and the users and roles of etcd; written at every start, every minute and at the end |
 | `etcd/wal.log` | every change of a key. It grows, and nothing makes it shorter |
 | `apiserver/snapshot.json`, `apiserver/wal.log` | the same for the objects of the apiserver |
 
@@ -1134,6 +1133,12 @@ roles does not keep those.
 until it has ended. In the log a transaction, or a delete of several keys, is one
 record since 2026-12-24, and an older version passes that over. It has the changes
 from the snapshot, which is written at the end.
+
+A version from before 2026-12-25 cannot read a snapshot with leases and does not
+start. End everything that uses etcd, so that nothing makes new ones, and revoke
+them before you stop the server (`etcdctl lease list`, `etcdctl lease revoke`): the
+keys of a lease go with it, which are locks, and the events of Kubernetes. Or put
+the copy from before the update in the place of the folder.
 
 Also take back the permissions of etcd whose
 key or end is no text in UTF-8, for example the end that `--prefix` makes of a

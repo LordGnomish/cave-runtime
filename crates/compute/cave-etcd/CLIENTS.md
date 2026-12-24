@@ -27,7 +27,7 @@ parts, leases, compactions and hashes.
 | `put` with `--prev-kv`, `--ignore-value`, `--ignore-lease`, `--lease`; `del` | as in etcd, for any bytes |
 | `txn` | as in etcd. What it may read and answer with is 64 MiB, or everything there is once if that is more; etcd has no such limit |
 | `watch` with `--prefix`, `--rev`, `--prev-kv`, `--progress-notify`, and `progress` | as in etcd |
-| `lease grant`, `revoke`, `timetolive`, `list`, `keep-alive` | as in etcd, until a restart: see below |
+| `lease grant`, `revoke`, `timetolive`, `list`, `keep-alive` | as in etcd |
 | `lock`, `elect` | as in etcd: the client makes them out of leases and transactions |
 | `compact` | as in etcd. `compact 0` is taken every time and changes nothing; etcd takes it once |
 | `defrag` | answered; there are no pages to free, the keys are in memory |
@@ -51,6 +51,13 @@ What is refused has the code `Unimplemented`.
 compacts. It goes on after a restart of `cave-runtime`, after a `kill -9` as
 well, with the same objects and versions.
 
+It writes all the time, and `etcd/wal.log` in the data folder has every change and
+only grows: a change takes its key, its value and 22 bytes, and 8 more if it has a
+lease. One `kube-apiserver` that nobody asks for anything has written some 90 bytes
+a second, which is 8 MB a day; the leases of nodes, of a scheduler and of a
+controller manager come on top. A start reads the whole log into memory. Nothing
+makes it shorter yet.
+
 ## What etcd 3.7 has and this does not
 
 - The services `v3lockpb.Lock` and `v3electionpb.Election`, which make the locks
@@ -68,9 +75,13 @@ well, with the same objects and versions.
 
 ## After a restart
 
-Every key is there with its bytes, its revisions and its version. The leases are
-not: a key that had one has none any more and stays until somebody deletes it.
-That is so for the lock of `etcdctl lock` and for the events of Kubernetes.
+Every key is there with its bytes, its revisions, its version and its lease. The
+whole time of a lease begins anew, as in etcd after a change of the leader. A
+watch hears of a change when it is on the disk.
+
+A snapshot has the last revision of every key. What was before it is compacted
+after a start, so an older `--rev` is answered as after a compaction, and `HashKV`
+is another one than before.
 
 A transaction or a delete of several keys that was being written when the server
 was killed, and so has no answer, is there as a whole or not at all.

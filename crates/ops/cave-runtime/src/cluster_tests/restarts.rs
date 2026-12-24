@@ -372,12 +372,15 @@ fn a_lease_ends_after_a_restart_too() {
             }
             client.lease_revoke(gone).await.unwrap();
             client.put("long/2", "without it", None).await.unwrap();
-            let before = leases(&etcd.running).await;
-            assert_eq!(before.0.len(), 2);
-            before
+            let (leases, hash) = leases(&etcd.running).await;
+            assert_eq!(leases.len(), 2);
+            (leases, hash, etcd.everything().await)
         });
         run(folder, async |etcd| {
-            assert_eq!(leases(&etcd.running).await, before);
+            let (leases, hash) = leases(&etcd.running).await;
+            assert_eq!((leases, etcd.everything().await), (before.0, before.2));
+            // It is about the older revisions too, which a snapshot does not have.
+            assert_eq!(hash == before.1, !with_a_snapshot);
             let keys = async || {
                 let values = etcd.values().await;
                 values.into_iter().map(|(key, _)| key).collect::<Vec<_>>()
