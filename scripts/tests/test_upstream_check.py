@@ -250,6 +250,10 @@ class World(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("no tag", result.stdout)
 
+    def test_tags_that_are_near_are_said(self):
+        self.write(version="3.7")
+        self.assertIn("near are `v3.7.5`", self.run_script("pins").stdout)
+
     def test_a_tag_that_is_named_otherwise_is_said_in_the_manifest(self):
         self.write(version="3.7", more="")
         text = self.manifest.read_text().replace('version = "3.7"', 'version = "3.7"\ntag = "v3.7.5"')
