@@ -38,17 +38,19 @@ url     = "https://github.com/vmware-tanzu/velero"
 #       its *RestoreItemAction* SDK stays trait-dispatched, but the deterministic restore
 #       resource-ordering engine is now genuinely line-ported (11 mirror tests).
 #   mapped 12→14, skipped 13→11, total stays 25. honest_ratio 0.48 → 0.56. fill_ratio stays 1.0.
-mapped_count          = 14
-partial_count         = 0
+# 2026-12-24: nothing is backed up and nothing is restored yet. Five files that only make
+#   records of it are unmapped, two are partial. mapped 14→7, honest_ratio 0.56 → 0.28.
+mapped_count          = 7
+partial_count         = 2
 skipped_count         = 11
-unmapped_count        = 0
+unmapped_count        = 5
 total                 = 25
-fill_ratio            = 1.0     # (mapped + partial + skipped) / total = 25/25
-honest_ratio          = 0.56    # mapped / total = 14/25 — raised honestly via 2 TDD line-ports
+fill_ratio            = 0.8     # (mapped + partial + skipped) / total = 20/25
+honest_ratio          = 0.28    # mapped / total = 7/25
 adr_justified_ratio   = 1.0     # all 11 skipped entries architecturally justified per ADR-RUNTIME-PARITY-100-PCT-001 §5
 adr_justification     = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source   = "manifest"
-last_audit            = "2026-05-30"
+last_audit            = "2026-12-24"
 infra_only            = false
 
 # ── Scope cuts (reclassified 2026-05-29) ─────────────────────────────────────
@@ -113,21 +115,21 @@ description = "Kubernetes backup/restore \u2014 compatible with Velero"
 source_root = "src"
 
 # ── File mappings ────────────────────────────────────────────────────────────
-[[files]]
+[[unmapped]]
 upstream = "internal/engine.go"
-local    = "src/engine.rs"
+reason   = "src/engine.rs makes the record of a backup or a restore; nothing is read from a cluster and nothing is written"
 
-[[files]]
+[[unmapped]]
 upstream = "internal/filesystem.go"
-local    = "src/filesystem.rs"
+reason   = "src/filesystem.rs makes the record of a job; no volume is read"
 
-[[files]]
+[[unmapped]]
 upstream = "internal/gc.go"
-local    = "src/gc.rs"
+reason   = "src/gc.rs finds what is too old; there is nothing that it could delete"
 
-[[files]]
+[[unmapped]]
 upstream = "internal/hooks.go"
-local    = "src/hooks.rs"
+reason   = "src/hooks.rs checks the commands; none is run in a container"
 
 [[files]]
 upstream = "internal/lib.go"
@@ -137,13 +139,15 @@ local    = "src/lib.rs"
 upstream = "internal/models.go"
 local    = "src/models.rs"
 
-[[files]]
+[[partial]]
 upstream = "internal/routes.go"
 local    = "src/routes.rs"
+reason   = "what is there is shown and places are kept; backups, restores, schedules and jobs answer 501"
 
-[[files]]
+[[partial]]
 upstream = "internal/schedule.go"
 local    = "src/schedule.rs"
+reason   = "checks and describes a schedule; nothing starts at its time"
 
 [[files]]
 upstream = "pkg/controller/schedule_controller.go (getNextRunTime)"
@@ -165,9 +169,9 @@ local    = "src/storage.rs"
 upstream = "internal/types.go"
 local    = "src/types.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "internal/volume.go"
-local    = "src/volume.rs"
+reason   = "src/volume.rs names snapshots; nobody takes one"
 
 # ── Function mappings ────────────────────────────────────────────────────────
 [[functions]]
@@ -536,6 +540,7 @@ local_test    = "test_effective_backup_tool_restic"
 kind          = "http"
 upstream_path = "/api/backup/backups"
 local_path    = "/api/backup/backups"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"
@@ -554,13 +559,9 @@ local_path    = "/api/backup/backups/{id}/logs"
 
 [[surfaces]]
 kind          = "http"
-upstream_path = "/api/backup/backups/{id}/gc"
-local_path    = "/api/backup/backups/{id}/gc"
-
-[[surfaces]]
-kind          = "http"
 upstream_path = "/api/backup/restores"
 local_path    = "/api/backup/restores"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"
@@ -576,6 +577,7 @@ local_path    = "/api/backup/restores/{id}/logs"
 kind          = "http"
 upstream_path = "/api/backup/schedules"
 local_path    = "/api/backup/schedules"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"
@@ -616,6 +618,7 @@ local_path    = "/api/backup/volume-snapshot-locations/{id}"
 kind          = "http"
 upstream_path = "/api/backup/fs-backup"
 local_path    = "/api/backup/fs-backup"
+note          = "GET; POST answers 501"
 
 [[surfaces]]
 kind          = "http"

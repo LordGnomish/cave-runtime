@@ -58,12 +58,12 @@ pub struct UpdateProjectRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Repository {
+    /// Made of the name, so that it stays.
     pub id: Uuid,
     pub name: String,
     pub project_id: Uuid,
     pub description: String,
     pub artifact_count: i64,
-    pub pull_count: i64,
     pub creation_time: DateTime<Utc>,
     pub update_time: DateTime<Utc>,
 }

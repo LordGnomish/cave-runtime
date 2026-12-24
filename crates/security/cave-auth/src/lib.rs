@@ -17,6 +17,8 @@
 //! | [`abac`] | Attribute-Based Access Control: policy engine, OPA-compatible policy format |
 //! | [`tokens`] | PAT + service-to-service token management |
 //! | [`passwords`] | Stored passwords: Argon2id, brought up to date at a sign-in |
+//! | [`pace`] | How fast somebody can try passwords |
+//! | [`people`] | The people who use the server, on disk, and their sessions |
 //! | [`signing_key`] | The key of the HS256 tokens the server signs and checks itself |
 //! | [`local_token`] | The token the server keeps for the administrator at the same computer |
 //! | [`private_file`] | Files that only their owner reads, from the moment they exist |
@@ -28,6 +30,7 @@ pub use cave_core::private_file;
 
 pub mod abac;
 pub mod access;
+pub mod address;
 pub mod admin_flows;
 pub mod admin_idp;
 pub mod audit;
@@ -35,6 +38,7 @@ pub mod auth_middleware;
 pub mod auth_routes;
 pub(crate) mod checks;
 pub mod claims;
+pub mod cookies;
 pub mod dpop;
 pub mod email_listener;
 pub mod jwe;
@@ -53,12 +57,16 @@ pub mod middleware;
 pub mod oauth_endpoints;
 pub mod oid4vc;
 pub mod okta;
+pub mod pace;
 pub mod passwords;
+#[cfg(unix)]
+pub mod people;
 pub mod persistence;
 pub mod rbac;
 pub mod registry_token;
 pub mod saml;
 pub mod signing_key;
+pub mod somebody;
 pub mod token_exchange;
 pub mod tokens;
 pub mod uma;

@@ -36,6 +36,11 @@ pub(super) fn known_to_the_snapshot<'a>(
     records: &[Record<'a>],
 ) -> Vec<(&'a [u8], Option<&'a [u8]>)> {
     let has_marks = records.iter().any(|record| record.op == MARK);
+    // Only an older program lost changes. Behind its last record is what a start
+    // has taken from the snapshot, if it was cut off before it was done, or what
+    // is newer than the snapshot.
+    let last_older = records.iter().rposition(|record| record.older);
+    let (records, since) = records.split_at(last_older.map_or(records.len(), |at| at + 1));
     let changes: Vec<&Record> = records.iter().filter(|r| r.op != MARK).collect();
     // Where the log has a value for the first time.
     let mut values: HashMap<(&[u8], &[u8]), usize> = HashMap::new();
@@ -54,12 +59,7 @@ pub(super) fn known_to_the_snapshot<'a>(
     let only_there = |kv: &KeyValue, last| logged(kv).is_none() && Some(last) < made_behind;
     let last: HashMap<&[u8], usize> = changes.iter().map(|r| r.key).zip(0..).collect();
 
-    let mut runs = runs(&changes);
-    // Only an older program lost changes. Behind its last run there can be what
-    // a start has taken from the snapshot, if it was cut off before it was done.
-    if changes.iter().any(|change| change.older) {
-        runs.retain(|run| changes[run.start].older);
-    }
+    let runs = runs(&changes);
     // Without a sign it is the last one: it began with the keys of the snapshot
     // if that is from an earlier one, so all that it has written is newer then.
     let is_before = |kv: &KeyValue, at| logged(kv).is_some_and(|first| first < at);
@@ -116,6 +116,8 @@ pub(super) fn known_to_the_snapshot<'a>(
     }
     let never_logged = saved.values().filter(|kv| !last.contains_key(&kv.key[..]));
     known.extend(never_logged.map(|kv| (&kv.key[..], Some(&kv.value[..]))));
+    let since: HashSet<&[u8]> = since.iter().map(|record| record.key).collect();
+    known.retain(|(key, _)| !since.contains(key));
     known.sort();
     known
 }

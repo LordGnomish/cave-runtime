@@ -52,7 +52,7 @@ jobs:
           save-if: false
       - name: Install protoc
         # For the build script of etcd-client, as in ci.yml.
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - name: Build the server and cavectl
         run: cargo build --locked -p cave-runtime -p cavectl --bins
         env:

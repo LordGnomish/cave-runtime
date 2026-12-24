@@ -1118,7 +1118,9 @@ it is written.
 
 An end by SIGTERM keeps everything. After a `kill -9` two things can be missing:
 the last objects of the apiserver, which answers before it writes, and what has
-changed in the users and roles of etcd since the last snapshot.
+changed in the users and roles of etcd since the last snapshot. A transaction in
+etcd, or a delete of several keys, that was being written and has no answer yet is
+there as a whole or not at all.
 
 A copy of these files is a backup, also one that is made while the cluster runs.
 
@@ -1191,7 +1193,12 @@ To take all of the kept snapshot instead of what the log says, stop the server, 
 `wal.log` away, give the kept file the name of the snapshot, and start again. When
 nobody misses anything, the kept files can be removed.
 
-**Before going back to an older version**, take back the permissions of etcd whose
+**Before going back to an older version**, stop the server with SIGTERM and wait
+until it has ended. In the log a transaction, or a delete of several keys, is one
+record since 2026-12-24, and an older version passes that over. It has the changes
+from the snapshot, which is written at the end.
+
+Also take back the permissions of etcd whose
 key or end is no text in UTF-8, for example the end that `--prefix` makes of a
 word in Cyrillic (`etcdctl role get`, `etcdctl role revoke-permission`). A version
 from before 2026-12-23 cannot read a snapshot with such a permission and does not

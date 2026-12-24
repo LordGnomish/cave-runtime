@@ -961,7 +961,7 @@ mod apiserver_persist {
     //! payload bytes     (JSON-encoded Resource)
     //! ```
 
-    use crate::cluster_files;
+    use crate::cluster_files::{self, Begins};
     use anyhow::{Context, Result};
     use cave_apiserver::resources::Resource;
     use cave_apiserver::store::{ResourceStore, Snapshot, WatchEvent, WatchEventType};
@@ -1082,7 +1082,7 @@ mod apiserver_persist {
             .await
             .with_context(|| format!("open apiserver WAL {}", wal_path.display()))?;
         let log = tokio::fs::read(&wal_path).await?;
-        let whole = cluster_files::records(&log, whole_at).whole as u64;
+        let whole = cluster_files::records(&log, what_is).whole as u64;
         drop(log);
         if let Err(e) = cluster_files::cut(&wal_path, &file, whole).await {
             // The disk can be full. What comes behind a part can be read, too.
@@ -1160,17 +1160,20 @@ mod apiserver_persist {
         Ok(out)
     }
 
-    /// How long the whole record is that begins with these bytes, if one does.
-    /// One that was cut off takes what it lacks from the next one, and is no
-    /// JSON then.
-    fn whole_at(bytes: &[u8]) -> Option<usize> {
-        let (length, record) = bytes.split_first_chunk()?;
-        let length = u32::from_le_bytes(*length) as usize;
-        let (op, object) = record.get(..length)?.split_first()?;
-        let (object_len, object) = object.split_first_chunk()?;
-        let fits = *op <= OP_DELETED && object.len() == u32::from_le_bytes(*object_len) as usize;
-        let is_json = || serde_json::from_slice::<serde::de::IgnoredAny>(object).is_ok();
-        (fits && is_json()).then_some(4 + length)
+    /// What begins with these bytes. A record that was cut off takes what it lacks
+    /// from the next one, and is no JSON then. JSON has no record in it.
+    fn what_is(bytes: &[u8]) -> Begins {
+        let whole = || {
+            let (length, record) = bytes.split_first_chunk()?;
+            let length = u32::from_le_bytes(*length) as usize;
+            let (op, object) = record.get(..length)?.split_first()?;
+            let (object_len, object) = object.split_first_chunk()?;
+            let fits =
+                *op <= OP_DELETED && object.len() == u32::from_le_bytes(*object_len) as usize;
+            let is_json = || serde_json::from_slice::<serde::de::IgnoredAny>(object).is_ok();
+            (fits && is_json()).then_some(4 + length)
+        };
+        whole().map_or(Begins::Something, Begins::Whole)
     }
 
     fn decode_record(rec: &[u8]) -> Option<(u8, Resource)> {
@@ -1182,7 +1185,7 @@ mod apiserver_persist {
     /// The changes in a log one by one, with the place where each of them begins,
     /// and where the last bytes end that are in no whole record.
     fn read(log: &[u8]) -> (impl Iterator<Item = (usize, WatchEvent)>, usize) {
-        let found = cluster_files::records(log, whole_at);
+        let found = cluster_files::records(log, what_is);
         let changes = found.bodies.into_iter().filter_map(|(at, record)| {
             let Some((op, resource)) = decode_record(record) else {
                 warn!(

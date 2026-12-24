@@ -139,7 +139,9 @@ fn change(store: &KvStore, key: &str, value: Option<&str>) {
 #[tokio::test]
 async fn a_part_of_a_record_in_an_older_log_hides_nothing_behind_it() {
     let before = [put(1, "k", "before it"), put(2, "gone", "x")].concat();
-    let cut = put(3, "part", "of a record");
+    // Its value has the beginning of a longer one in it.
+    let cut = "\x13\x02\0\0\0revision\x01\0\0\0\0\x02\0\0more";
+    let cut = put(3, "part", cut);
     let later = [
         put(3, "k", "a day later"),
         delete(4, "gone"),
@@ -225,6 +227,46 @@ async fn a_value_with_records_in_it_is_a_value() {
     let folder = a_folder(None, &log[..2].concat());
     let expected = these(&[("copy", &copy), ("k", "x")]);
     a_start_has(&folder, &expected, "at the end").await;
+}
+
+/// The same in a log of this program, when the last write was cut off: that of
+/// such a value, or the one behind it. What it lacks can be there as zeros.
+#[tokio::test]
+async fn a_value_with_a_record_in_it_stays_one_when_the_log_is_cut_off() {
+    let newer = Record {
+        op: PUT,
+        revision: 9,
+        key: b"k",
+        value: b"inside",
+        older: false,
+        continues: false,
+    };
+    for inside in [newer.encode(), put(9, "k", "inside")] {
+        let copy = String::from_utf8([&inside, &b"and more"[..]].concat()).unwrap();
+        let folder = a_folder(None, b"");
+        let (store, log) = start(&folder).await;
+        let mut ends = Vec::new();
+        for (key, value) in [("k", "x"), ("copy", &copy), ("last", "x")] {
+            change(&store, key, Some(value));
+            log.is_kept().await.unwrap();
+            ends.push(fs::read(folder.path().join("etcd/wal.log")).unwrap().len());
+        }
+        let written = fs::read(folder.path().join("etcd/wal.log")).unwrap();
+        for end in ends[0]..=ends[2] {
+            let mut expected = these(&[("k", "x"), ("copy", &copy), ("last", "x")]);
+            expected.retain(|key, _| match key.as_str() {
+                "copy" => end >= ends[1],
+                "last" => end == ends[2],
+                _ => true,
+            });
+            for zeros in [0, ends[1].saturating_sub(end), ends[2] - end] {
+                let log = [&written[..end], &vec![0; zeros]].concat();
+                let folder = a_folder(None, &log);
+                let about = format!("cut off at {end}, then {zeros} zeros");
+                a_start_has(&folder, &expected, &about).await;
+            }
+        }
+    }
 }
 
 /// One bit of the length of a record is wrong. That record is lost, and none
@@ -418,15 +460,41 @@ async fn quiet_keys_say_nothing_about_the_run() {
 async fn a_first_start_that_is_cut_off_begins_again() {
     let log = [put(3, "k", "1"), put(5, "k", "2")].concat();
     let saved = snapshot(4, &[("a", "x", 2), ("k", "1", 3), ("b", "x", 4)]);
-    let folder = a_folder(Some(&saved), &log);
+    let expected = these(&[("a", "x"), ("b", "x"), ("k", "2")]);
+    wherever_it_is_cut_off(&log, &saved, &expected).await;
+    // 4 deletes `gone`, and 5 is `b`. The start writes that in the other order.
+    let log = [put(2, "a", "x"), put(3, "gone", "x"), put(6, "c", "x")].concat();
+    let saved = snapshot(6, &[("a", "x", 2), ("b", "x", 5), ("c", "x", 6)]);
+    let expected = these(&[("a", "x"), ("b", "x"), ("c", "x")]);
+    wherever_it_is_cut_off(&log, &saved, &expected).await;
+}
+
+async fn wherever_it_is_cut_off(log: &[u8], saved: &[u8], expected: &Values) {
+    let folder = a_folder(Some(saved), log);
     drop(start(&folder).await);
     let written = fs::read(folder.path().join("etcd/wal.log")).unwrap();
     assert!(written.len() > log.len());
-    let expected = these(&[("a", "x"), ("b", "x"), ("k", "2")]);
     for end in log.len()..=written.len() {
-        let folder = a_folder(Some(&saved), &written[..end]);
-        a_start_has(&folder, &expected, &format!("cut off at {end}")).await;
+        let folder = a_folder(Some(saved), &written[..end]);
+        a_start_has(&folder, expected, &format!("cut off at {end}")).await;
     }
+}
+
+/// Somebody puts the snapshot from before the update back, and leaves the log
+/// where it is. What has changed since is newer.
+#[tokio::test]
+async fn a_snapshot_from_before_the_update_takes_nothing_back() {
+    // 3 is `k` = 2, which the older program lost.
+    let log = [put(2, "k", "1"), put(4, "other", "x")].concat();
+    let saved = snapshot(4, &[("k", "2", 3), ("other", "x", 4)]);
+    let folder = a_folder(Some(&saved), &log);
+    let (store, log) = start(&folder).await;
+    assert_eq!(values(&store), these(&[("k", "2"), ("other", "x")]));
+    change(&store, "k", Some("3"));
+    log.is_kept().await.unwrap();
+    fs::write(folder.path().join("etcd/snapshot.bin"), &saved).unwrap();
+    let expected = these(&[("k", "3"), ("other", "x")]);
+    a_start_has(&folder, &expected, "put back").await;
 }
 
 /// The keys with their values and their revisions.
@@ -706,6 +774,34 @@ async fn a_compaction_takes_no_change_out_of_the_log() {
     });
     log.is_kept().await.unwrap();
     fs::remove_file(folder.path().join("etcd/snapshot.bin")).unwrap();
+    let (restored, _) = restore(folder.path()).await.unwrap();
+    assert_eq!(values(&restored), values(&store));
+}
+
+/// The same with a deletion, while no snapshot can be written. Nobody is told
+/// that it is kept, not after the next change either, until there is one.
+#[tokio::test]
+async fn a_deletion_that_only_a_snapshot_has_waits_for_it() {
+    let folder = a_folder(None, b"");
+    let (store, log) = start(&folder).await;
+    change(&store, "gone", Some("x"));
+    log.is_kept().await.unwrap();
+    // The draft of a snapshot has this name.
+    let in_its_way = folder.path().join("etcd/snapshot.bin.tmp");
+    fs::create_dir(&in_its_way).unwrap();
+    change(&store, "gone", None);
+    for n in 0..6000 {
+        change(&store, &format!("{n:04}"), Some("x"));
+    }
+    store.compaction(&CompactionRequest {
+        revision: store.current_revision(),
+        physical: false,
+    });
+    assert!(log.is_kept().await.is_err());
+    change(&store, "later", Some("x"));
+    assert!(log.is_kept().await.is_err());
+    fs::remove_dir(&in_its_way).unwrap();
+    log.is_kept().await.unwrap();
     let (restored, _) = restore(folder.path()).await.unwrap();
     assert_eq!(values(&restored), values(&store));
 }

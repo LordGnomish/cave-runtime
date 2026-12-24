@@ -154,23 +154,8 @@ async fn upgrade_cluster() -> Response {
     not_there("Clusters are not changed or removed here yet.")
 }
 
-async fn cluster_health(State(s): State<AppState>, Path(name): Path<String>) -> impl IntoResponse {
-    match s.cluster.store.get(&name) {
-        Ok(cluster) => {
-            let np_count = s.node_pools.list(&name).iter().map(|p| p.node_count).sum();
-            let health = crate::health::check_cluster_health(&cluster, np_count);
-            Json(json!({
-                "cluster": name,
-                "overall": format!("{:?}", health.overall),
-                "components": health.components.iter().map(|c| json!({
-                    "name": c.name, "status": format!("{:?}", c.status)
-                })).collect::<Vec<_>>(),
-                "nodes": health.node_summary,
-            }))
-            .into_response()
-        }
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
-    }
+async fn cluster_health() -> Response {
+    not_there("Clusters are not looked after here yet.")
 }
 
 async fn get_kubeconfig(State(s): State<AppState>, Path(name): Path<String>) -> impl IntoResponse {

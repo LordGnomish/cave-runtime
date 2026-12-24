@@ -43,6 +43,15 @@ jobs:
         # levels; see the header of the script for the failure it caused.
         run: python3 scripts/check-workspace-members.py
 
+  private-details:
+    name: No private details
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: No home folder and no address of a person in the files
+        run: python3 scripts/check_private_details.py
+
   scripts:
     name: Scripts
     runs-on: ubuntu-latest
@@ -70,7 +79,7 @@ jobs:
       - name: Install protoc
         # etcd-client's build script (pulled in by cave-dns) compiles .proto
         # files and needs the protobuf compiler on PATH.
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - name: Run cargo check
         run: cargo check --workspace --all-targets
 
@@ -89,7 +98,7 @@ jobs:
       - name: Install protoc
         # etcd-client's build script (pulled in by cave-dns) compiles .proto
         # files and needs the protobuf compiler on PATH.
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - name: Run cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -107,7 +116,7 @@ jobs:
       - name: Install protoc
         # etcd-client's build script (pulled in by cave-dns) compiles .proto
         # files and needs the protobuf compiler on PATH.
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - name: Run cargo test (workspace, lib)
         run: cargo test --workspace --lib
       - name: Run cargo test (workspace, all targets)
@@ -127,7 +136,7 @@ jobs:
       - name: Install protoc
         # etcd-client's build script (pulled in by cave-dns) compiles .proto
         # files and needs the protobuf compiler on PATH.
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - name: Run every parity_self_audit test
         # `--test parity_self_audit` per crate without naming each one:
         # we use cargo's `--workspace` + `--test` filter to match any
@@ -150,7 +159,7 @@ jobs:
       - name: Install protoc
         # etcd-client's build script (pulled in by cave-dns) compiles .proto
         # files and needs the protobuf compiler on PATH.
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - name: Run cargo doc
         run: cargo doc --workspace --no-deps
         env:

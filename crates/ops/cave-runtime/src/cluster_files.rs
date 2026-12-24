@@ -144,23 +144,42 @@ pub struct Records<'a> {
     pub unread: usize,
 }
 
-/// The records in a log, each of them behind its length in four bytes. `whole_at`
-/// says how long the one is that begins with these bytes, its length included,
-/// if a whole one does.
+/// What begins at a place in a log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Begins {
+    /// A whole record that is so long, its length included.
+    Whole(usize),
+    /// A part of one that would be so long. All up to there belongs to it.
+    Part(usize),
+    /// Nobody knows how long it is.
+    Something,
+}
+
+/// The records in a log, each of them behind its length in four bytes. `what_is`
+/// says what begins with these bytes.
 ///
 /// A write that was cut off leaves a part of a record, and a program from before
 /// this was looked after went on behind it. So where none begins, the next one
 /// is looked for byte by byte.
-pub fn records(log: &[u8], whole_at: impl Fn(&[u8]) -> Option<usize>) -> Records<'_> {
+pub fn records(log: &[u8], what_is: impl Fn(&[u8]) -> Begins) -> Records<'_> {
     let (mut found, mut at, mut unread) = (Records::default(), 0, 0);
+    // Where the last one ends that has a length.
+    let mut end = 0;
     while at < log.len() {
-        if let Some(length) = whole_at(&log[at..]) {
-            found.bodies.push((at, &log[at + 4..at + length]));
-            at += length;
-            (found.whole, found.unread) = (at, unread);
-        } else {
-            at += 1;
-            unread = at;
+        match what_is(&log[at..]) {
+            Begins::Whole(length) => {
+                found.bodies.push((at, &log[at + 4..at + length]));
+                at += length;
+                (found.whole, found.unread, end) = (at, unread, at);
+            }
+            Begins::Part(length) if at == end => {
+                at = log.len().min(at + length);
+                (unread, end) = (at, at);
+            }
+            _ => {
+                at += 1;
+                unread = at;
+            }
         }
     }
     found

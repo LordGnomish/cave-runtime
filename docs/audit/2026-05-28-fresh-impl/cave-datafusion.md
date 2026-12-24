@@ -1,6 +1,6 @@
 # cave-datafusion — fresh-implementation coverage audit
 
-- **Crate:** `cave-datafusion` (`/Users/gnomish/Code/cave-runtime-main/crates/data/cave-datafusion`)
+- **Crate:** `cave-datafusion` (`$HOME/Code/cave-runtime-main/crates/data/cave-datafusion`)
 - **Upstream:** [apache/datafusion](https://github.com/apache/datafusion)
 - **Target tag:** `53.1.0`
 - **Commit SHA:** `eae7bf4fa1c037c0a065d1f36d0669f5bb97a9cf`
