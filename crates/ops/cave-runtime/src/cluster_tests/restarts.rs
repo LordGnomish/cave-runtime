@@ -507,3 +507,32 @@ fn a_transaction_is_there_as_a_whole_or_not_at_all() {
         assert_eq!(etcd.values().await, pairs(&all));
     });
 }
+
+/// Users and roles are saved like keys: they are there after a `kill -9` right
+/// behind the answer, and so is whether signing in is on.
+#[test]
+fn users_and_roles_are_there_after_a_restart() {
+    let (folder, ()) = run(a_cluster(), async |etcd| {
+        let admin = etcd.running.certificate_of("admin");
+        let mut client = etcd_clients::client(&etcd.running, &admin).await;
+        client.role_add("reader").await.unwrap();
+        let read = etcd_client::Permission::read("public/").with_prefix();
+        client.role_grant_permission("reader", read).await.unwrap();
+        client.user_add("ann", "ann's", None).await.unwrap();
+        client.user_grant_role("ann", "reader").await.unwrap();
+    });
+    let (folder, ()) = run(folder, async |etcd| {
+        let admin = etcd.running.certificate_of("admin");
+        let mut client = etcd_clients::client(&etcd.running, &admin).await;
+        let ann = client.user_get("ann").await.unwrap();
+        assert_eq!(ann.roles(), ["reader"]);
+        let reader = client.role_get("reader").await.unwrap();
+        assert_eq!(reader.permissions().len(), 1);
+        client.user_add("root", "root's", None).await.unwrap();
+        client.user_grant_role("root", "root").await.unwrap();
+        client.auth_enable().await.unwrap();
+    });
+    run(folder, async |etcd| {
+        assert!(etcd.running.runtime.etcd_store.auth_is_enabled());
+    });
+}
