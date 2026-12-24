@@ -518,8 +518,6 @@ impl Scheduler {
                 );
             }
         };
-        // The first half is what the plugin for resource claims says upstream.
-        const EMPTY: &str = "no new claims to deallocate, preemption:";
         let mut failed: BTreeMap<String, Reject> = BTreeMap::new();
         let kept = world.nomination(&pod.uid).map(str::to_string);
         let mut feasible: Vec<&NodeInfo> = Vec::new();
@@ -576,13 +574,18 @@ impl Scheduler {
             {
                 preempt::Outcome::Found(c) => Decision::None {
                     by,
-                    message,
+                    message: format!(
+                        "{message} preemption: found a potential placement for pod on node {}, \
+                         preempting {} victims",
+                        c.node,
+                        c.victims.len()
+                    ),
                     preempt: Some(c),
                     forget_nomination: false,
                 },
                 preempt::Outcome::None(why) => Decision::None {
                     by,
-                    message: format!("{message} {EMPTY} {why}"),
+                    message: format!("{message} preemption: {why}"),
                     preempt: None,
                     forget_nomination: kept.is_some() && !why.starts_with("not eligible"),
                 },

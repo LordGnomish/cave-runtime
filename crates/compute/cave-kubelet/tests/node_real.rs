@@ -630,10 +630,20 @@ async fn what_goes_wrong_is_said_with_its_reason() {
     let why = world.logs("file", previous).await.unwrap_err().to_string();
     assert!(why.contains("previous terminated container"), "{why}");
     let events: Api<Event> = Api::namespaced(world.client.clone(), &world.name);
-    let events = events.list(&ListParams::default()).await.unwrap().items;
-    let reasons: Vec<String> = events.into_iter().filter_map(|e| e.reason).collect();
-    for reason in ["Pulled", "Started", "Failed", "BackOff"] {
-        assert!(reasons.iter().any(|r| r == reason), "{reason}: {reasons:?}");
+    // An event is written after the state it speaks of.
+    let begin = Instant::now();
+    loop {
+        let events = events.list(&ListParams::default()).await.unwrap().items;
+        let reasons: Vec<String> = events.into_iter().filter_map(|e| e.reason).collect();
+        let is_there = |reason: &&str| reasons.iter().any(|r| r == reason);
+        if ["Pulled", "Started", "Failed", "BackOff"]
+            .iter()
+            .all(is_there)
+        {
+            break;
+        }
+        assert!(begin.elapsed() < LONG, "{reasons:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     world.end().await;
 }
