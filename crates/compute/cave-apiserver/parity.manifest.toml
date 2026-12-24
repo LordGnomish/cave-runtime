@@ -47,7 +47,7 @@ source_sha = "v1.36.0"
 org        = "kubernetes-sigs"
 repo       = "structured-merge-diff"
 version    = "v6.3.0"
-source_sha = "v6.3.0"
+source_sha = "d3e4dc6f630e155d2fbfdac465eb0da8a737245f"
 license    = "Apache-2.0"
 
 [parity]
