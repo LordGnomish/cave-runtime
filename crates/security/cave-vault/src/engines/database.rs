@@ -131,6 +131,30 @@ pub async fn configure_connection(
     Ok(VaultResponse::new())
 }
 
+/// The address of a database with `*****` where its password is: after the user
+/// in front of the last `@`. An address that has a password in another place is
+/// not shown at all.
+fn without_password(url: &str) -> String {
+    const HIDDEN: &str = "*****";
+    let (before, after) = url.rsplit_once('@').unwrap_or(("", url));
+    let (scheme, user) = match before.split_once("://") {
+        Some((scheme, user)) => (format!("{scheme}://"), user),
+        None => (String::new(), before),
+    };
+    let is_template = user.contains("{{password}}");
+    let user_text = user.replace("{{password}}", "");
+    let rest = format!("{user_text}{after}").to_lowercase();
+    let elsewhere = ["password", "passwd", "pwd", "secret", "token"];
+    if elsewhere.iter().any(|word| rest.contains(word)) {
+        return HIDDEN.to_owned();
+    }
+    match (before.is_empty() || is_template, user.split_once(':')) {
+        (true, _) => url.to_owned(),
+        (false, Some((name, _))) => format!("{scheme}{name}:{HIDDEN}@{after}"),
+        (false, None) => url.to_owned(),
+    }
+}
+
 pub async fn read_connection(
     State(state): State<Arc<VaultState>>,
     headers: HeaderMap,
@@ -142,7 +166,9 @@ pub async fn read_connection(
         .connections
         .get(&name)
         .ok_or_else(|| VaultError::NotFound(format!("connection {} not found", name)))?;
-    Ok(VaultResponse::new().with_data(serde_json::to_value(conn).unwrap_or_default()))
+    let mut shown = serde_json::to_value(conn).unwrap_or_default();
+    shown["connection_url"] = json!(without_password(&conn.connection_url));
+    Ok(VaultResponse::new().with_data(shown))
 }
 
 pub async fn delete_connection(

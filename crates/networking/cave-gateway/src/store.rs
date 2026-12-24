@@ -61,6 +61,53 @@ pub struct OAuth2Token {
 
 pub type SharedStore = Arc<GatewayStore>;
 
+/// The entry that `index` has under this name.
+fn named<T: Clone>(index: &DashMap<String, Uuid>, all: &DashMap<Uuid, T>, name: &str) -> Option<T> {
+    let id = *index.get(name)?.value();
+    all.get(&id).map(|e| e.value().clone())
+}
+
+/// Stores an entry under a name, if no other one has it.
+fn insert_named<T>(
+    index: &DashMap<String, Uuid>,
+    all: &DashMap<Uuid, T>,
+    name: String,
+    id: Uuid,
+    entry: T,
+) -> bool {
+    use dashmap::mapref::entry::Entry;
+    match index.entry(name) {
+        Entry::Occupied(_) => false,
+        Entry::Vacant(free) => {
+            all.insert(id, entry);
+            free.insert(id);
+            true
+        }
+    }
+}
+
+/// Takes an entry away, and frees its name unless that is another's.
+fn delete_named<T>(
+    index: &DashMap<String, Uuid>,
+    all: &DashMap<Uuid, T>,
+    id: &Uuid,
+    name_of: impl Fn(&T) -> &String,
+) -> bool {
+    let Some((_, entry)) = all.remove(id) else {
+        return false;
+    };
+    index.remove_if(name_of(&entry), |_, owner| owner == id);
+    true
+}
+
+/// The ids of the entries that `is_one` is true for.
+fn ids<T>(all: &DashMap<Uuid, T>, is_one: impl Fn(&T) -> bool) -> Vec<Uuid> {
+    all.iter()
+        .filter(|e| is_one(e.value()))
+        .map(|e| *e.key())
+        .collect()
+}
+
 impl GatewayStore {
     pub fn new() -> SharedStore {
         Arc::new(GatewayStore::default())
@@ -210,32 +257,100 @@ impl GatewayStore {
 
     /// The credential that a token with this key claim is checked with.
     pub fn jwt_credential(&self, key: &str) -> Option<JwtCredential> {
-        let id = *self.jwt_key_idx.get(key)?.value();
-        self.jwt_creds.get(&id).map(|e| e.value().clone())
+        named(&self.jwt_key_idx, &self.jwt_creds, key)
     }
 
     /// Stores a credential, if no other one has its key.
     pub fn insert_jwt_credential(&self, credential: JwtCredential) -> bool {
-        use dashmap::mapref::entry::Entry;
-        match self.jwt_key_idx.entry(credential.key.clone()) {
-            Entry::Occupied(_) => false,
-            Entry::Vacant(free) => {
-                let id = credential.id;
-                self.jwt_creds.insert(id, credential);
-                free.insert(id);
-                true
-            }
-        }
+        let name = credential.key.clone();
+        insert_named(
+            &self.jwt_key_idx,
+            &self.jwt_creds,
+            name,
+            credential.id,
+            credential,
+        )
     }
 
     /// Takes a credential away, and frees its key unless that is another's.
     pub fn delete_jwt_credential(&self, id: &Uuid) -> bool {
-        let Some((_, credential)) = self.jwt_creds.remove(id) else {
-            return false;
-        };
-        self.jwt_key_idx
-            .remove_if(&credential.key, |_, owner| owner == id);
-        true
+        delete_named(&self.jwt_key_idx, &self.jwt_creds, id, |known| &known.key)
+    }
+
+    /// The credential with this key.
+    pub fn key_auth_credential(&self, key: &str) -> Option<KeyAuthCredential> {
+        named(&self.key_auth_idx, &self.key_auth, key)
+    }
+
+    /// Stores a credential, if no other one has its key.
+    pub fn insert_key_auth_credential(&self, credential: KeyAuthCredential) -> bool {
+        let name = credential.key.clone();
+        insert_named(
+            &self.key_auth_idx,
+            &self.key_auth,
+            name,
+            credential.id,
+            credential,
+        )
+    }
+
+    /// Takes a credential away, and frees its key unless that is another's.
+    pub fn delete_key_auth_credential(&self, id: &Uuid) -> bool {
+        delete_named(&self.key_auth_idx, &self.key_auth, id, |known| &known.key)
+    }
+
+    /// The credential with this user name.
+    pub fn basic_auth_credential(&self, username: &str) -> Option<BasicAuthCredential> {
+        named(&self.basic_auth_idx, &self.basic_auth, username)
+    }
+
+    /// Stores a credential, if no other one has its user name.
+    pub fn insert_basic_auth_credential(&self, credential: BasicAuthCredential) -> bool {
+        let name = credential.username.clone();
+        insert_named(
+            &self.basic_auth_idx,
+            &self.basic_auth,
+            name,
+            credential.id,
+            credential,
+        )
+    }
+
+    /// Takes a credential away, and frees its name unless that is another's.
+    pub fn delete_basic_auth_credential(&self, id: &Uuid) -> bool {
+        delete_named(&self.basic_auth_idx, &self.basic_auth, id, |known| {
+            &known.username
+        })
+    }
+
+    /// The credential with this user name.
+    pub fn hmac_auth_credential(&self, username: &str) -> Option<HmacAuthCredential> {
+        named(&self.hmac_auth_idx, &self.hmac_auth, username)
+    }
+
+    /// Stores a credential, if no other one has its user name.
+    pub fn insert_hmac_auth_credential(&self, credential: HmacAuthCredential) -> bool {
+        let name = credential.username.clone();
+        insert_named(
+            &self.hmac_auth_idx,
+            &self.hmac_auth,
+            name,
+            credential.id,
+            credential,
+        )
+    }
+
+    /// Takes a credential away, and frees its name unless that is another's.
+    pub fn delete_hmac_auth_credential(&self, id: &Uuid) -> bool {
+        delete_named(&self.hmac_auth_idx, &self.hmac_auth, id, |known| {
+            &known.username
+        })
+    }
+
+    /// The consumer whose application has this client id.
+    pub fn owner_of_oauth2_client(&self, client_id: &str) -> Option<Uuid> {
+        named(&self.oauth2_client_idx, &self.oauth2_creds, client_id)
+            .map(|credential| credential.consumer_id)
     }
 
     /// The names of the groups a consumer is in, for the `acl` plugin.
@@ -253,13 +368,27 @@ impl GatewayStore {
 
     pub fn delete_consumer(&self, id: &Uuid) -> bool {
         if let Some((_, c)) = self.consumers.remove(id) {
-            let theirs = |e: &dashmap::mapref::multiple::RefMulti<Uuid, JwtCredential>| {
-                (e.value().consumer_id == *id).then(|| *e.key())
-            };
-            let credentials: Vec<Uuid> = self.jwt_creds.iter().filter_map(|e| theirs(&e)).collect();
-            for credential in &credentials {
-                self.delete_jwt_credential(credential);
+            for credential in ids(&self.jwt_creds, |known| known.consumer_id == *id) {
+                self.delete_jwt_credential(&credential);
             }
+            for credential in ids(&self.key_auth, |known| known.consumer_id == *id) {
+                self.delete_key_auth_credential(&credential);
+            }
+            for credential in ids(&self.basic_auth, |known| known.consumer_id == *id) {
+                self.delete_basic_auth_credential(&credential);
+            }
+            for credential in ids(&self.hmac_auth, |known| known.consumer_id == *id) {
+                self.delete_hmac_auth_credential(&credential);
+            }
+            for credential in ids(&self.oauth2_creds, |known| known.consumer_id == *id) {
+                let index = &self.oauth2_client_idx;
+                delete_named(index, &self.oauth2_creds, &credential, |known| {
+                    &known.client_id
+                });
+            }
+            self.oauth2_tokens
+                .retain(|_, token| token.consumer_id != *id);
+            self.acl_groups.retain(|_, group| group.consumer_id != *id);
             if let Some(u) = c.username {
                 self.consumer_names.remove(&u);
             }

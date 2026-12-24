@@ -155,9 +155,11 @@ pub async fn unseal(
     Json(body): Json<UnsealRequest>,
 ) -> Result<VaultResponse, VaultError> {
     if body.reset.unwrap_or(false) {
-        let mut seal = state.seal_state.write().await;
-        seal.pending_shares.clear();
-        seal.unseal_progress = 0;
+        {
+            let mut seal = state.seal_state.write().await;
+            seal.pending_shares.clear();
+            seal.unseal_progress = 0;
+        }
         return seal_status(State(state.clone())).await;
     }
 

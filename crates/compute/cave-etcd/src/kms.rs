@@ -17,8 +17,8 @@
 //! [k8s.io/api/apiserver/v1beta1.ProviderConfiguration]
 //! (the de-facto KMS standard etcd v3.6 follows).
 
+use crate::seal;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 /// One envelope.  `kek_id` lets the store identify which KEK was used to
@@ -27,9 +27,7 @@ use std::sync::Mutex;
 pub struct EnvelopeCiphertext {
     pub kek_id: String,
     pub wrapped_dek: Vec<u8>,
-    /// AEAD nonce used during the data encryption.  XOR-CTR cipher used
-    /// here doesn't strictly need a nonce, but storing one preserves
-    /// upgrade-compatibility with a real AEAD (e.g. AES-GCM) later.
+    /// The nonce of the data encryption (AES-256-GCM).
     pub nonce: [u8; 12],
     pub ciphertext: Vec<u8>,
 }
@@ -74,8 +72,8 @@ impl std::error::Error for KmsError {}
 // ── In-memory provider (for tests + offline boots) ────────────────────────
 
 /// In-memory KMS provider.  Holds a map of `kek_id → 32-byte KEK`.
-/// "Encryption" is a deterministic XOR-with-key — sufficient to test the
-/// envelope plumbing; production deployments use cave-vault transit.
+/// A DEK is wrapped with AES-256-GCM under a random nonce that is stored in
+/// front of it, and is bound to the id of its KEK.
 pub struct InMemoryKmsProvider {
     keks: dashmap::DashMap<String, [u8; 32]>,
     active_kek: Mutex<String>,
@@ -117,11 +115,7 @@ impl KmsProvider for InMemoryKmsProvider {
             .keks
             .get(&kek_id)
             .ok_or_else(|| KmsError::UnknownKekId(kek_id.clone()))?;
-        let wrapped: Vec<u8> = dek
-            .iter()
-            .zip(kek.iter().cycle())
-            .map(|(d, k)| d ^ k)
-            .collect();
+        let wrapped = seal::seal_with_nonce(&kek, dek, kek_id.as_bytes()).ok_or_else(no_random)?;
         Ok((kek_id, wrapped))
     }
 
@@ -130,12 +124,8 @@ impl KmsProvider for InMemoryKmsProvider {
             .keks
             .get(kek_id)
             .ok_or_else(|| KmsError::UnknownKekId(kek_id.to_string()))?;
-        let dek = wrapped
-            .iter()
-            .zip(kek.iter().cycle())
-            .map(|(c, k)| c ^ k)
-            .collect();
-        Ok(dek)
+        seal::open_with_nonce(&kek, wrapped, kek_id.as_bytes())
+            .ok_or_else(|| KmsError::Decrypt("the wrapped key does not open".into()))
     }
 
     fn active_kek_id(&self) -> String {
@@ -145,49 +135,23 @@ impl KmsProvider for InMemoryKmsProvider {
 
 // ── Envelope encrypt / decrypt over a `KmsProvider` ───────────────────────
 
-/// Counter-mode "encryption" — XORs the payload with a stretched DEK.
-/// Production swaps this for AES-GCM via the `aes-gcm` crate; the
-/// envelope format already carries a nonce slot to ease the migration.
-fn ctr_xor(dek: &[u8], nonce: &[u8; 12], data: &[u8]) -> Vec<u8> {
-    // Stretch (dek ‖ nonce) into a keystream by repeating it.  This is
-    // *not* secure on its own; the tests only cover round-trip integrity.
-    let mut stream = dek.to_vec();
-    stream.extend_from_slice(nonce);
-    data.iter()
-        .zip(stream.iter().cycle())
-        .map(|(b, k)| b ^ k)
-        .collect()
-}
-
 /// Symmetric DEK length — 32 bytes.
-pub const DEK_LEN: usize = 32;
+pub const DEK_LEN: usize = seal::KEY_LEN;
 
-/// Counter that backs the deterministic-DEK generator below.  Each
-/// envelope advances the counter; tests can pin it via [`reset_for_test`].
-static DEK_COUNTER: AtomicU64 = AtomicU64::new(0xc0ffee);
-
-/// Reset the deterministic DEK counter — only for tests.
-pub fn reset_dek_counter_for_test(seed: u64) {
-    DEK_COUNTER.store(seed, Ordering::SeqCst);
+pub(crate) fn no_random() -> KmsError {
+    KmsError::Internal("the operating system has no random bytes".into())
 }
 
-fn next_dek() -> [u8; DEK_LEN] {
-    let n = DEK_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let mut out = [0u8; DEK_LEN];
-    for i in 0..(DEK_LEN / 8) {
-        let chunk = n.wrapping_mul((i as u64).wrapping_add(1));
-        out[i * 8..(i + 1) * 8].copy_from_slice(&chunk.to_be_bytes());
-    }
-    out
+/// A new DEK. Each value has its own.
+pub(crate) fn new_dek() -> Result<[u8; DEK_LEN], KmsError> {
+    seal::random().ok_or_else(no_random)
 }
 
-/// Encrypt `plaintext` and wrap the DEK with `kms`.
+/// Encrypt `plaintext` with a new DEK and wrap the DEK with `kms`.
 pub fn encrypt(kms: &dyn KmsProvider, plaintext: &[u8]) -> Result<EnvelopeCiphertext, KmsError> {
-    let dek = next_dek();
-    let nonce_seed = DEK_COUNTER.load(Ordering::SeqCst);
-    let mut nonce = [0u8; 12];
-    nonce[..8].copy_from_slice(&nonce_seed.to_be_bytes());
-    let ciphertext = ctr_xor(&dek, &nonce, plaintext);
+    let dek = new_dek()?;
+    let nonce = seal::random().ok_or_else(no_random)?;
+    let ciphertext = seal::seal(&dek, &nonce, plaintext, &[]);
     let (kek_id, wrapped) = kms.wrap_dek(&dek)?;
     Ok(EnvelopeCiphertext {
         kek_id,
@@ -197,10 +161,15 @@ pub fn encrypt(kms: &dyn KmsProvider, plaintext: &[u8]) -> Result<EnvelopeCipher
     })
 }
 
-/// Decrypt an envelope previously produced by [`encrypt`].
+/// Decrypt an envelope previously produced by [`encrypt`]. An error if anything
+/// of it has changed.
 pub fn decrypt(kms: &dyn KmsProvider, env: &EnvelopeCiphertext) -> Result<Vec<u8>, KmsError> {
     let dek = kms.unwrap_dek(&env.kek_id, &env.wrapped_dek)?;
-    Ok(ctr_xor(&dek, &env.nonce, &env.ciphertext))
+    let dek = dek
+        .try_into()
+        .map_err(|_| KmsError::Decrypt("the unwrapped key does not have 32 bytes".into()))?;
+    seal::open(&dek, &env.nonce, &env.ciphertext, &[])
+        .ok_or_else(|| KmsError::Decrypt("the value does not open".into()))
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -229,7 +198,6 @@ mod tests {
         let tenant_id = "kms-001";
         let kms = InMemoryKmsProvider::new("kek-1", fixed_kek());
         let p = payload(tenant_id, "secret");
-        reset_dek_counter_for_test(1);
         let env = encrypt(&kms, &p).unwrap();
         let back = decrypt(&kms, &env).unwrap();
         assert_eq!(back, p);
@@ -312,8 +280,6 @@ mod tests {
         let kms = InMemoryKmsProvider::new("k1", fixed_kek());
         let env1 = encrypt(&kms, &payload(tenant_id, "1")).unwrap();
         let env2 = encrypt(&kms, &payload(tenant_id, "2")).unwrap();
-        // The wrapped DEK should differ since the underlying DEK is
-        // drawn from a monotonic counter.
         assert_ne!(env1.wrapped_dek, env2.wrapped_dek);
     }
 }

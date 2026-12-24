@@ -7,17 +7,16 @@
 //! concatenation of the two component signatures, length-prefixed); FIPS 204
 //! §3 (ML-DSA-65 signature size = 3309 bytes).
 //!
-//! cave's scaffold today exposes the dual-signature CONTAINER
-//! (assemble + decompose + verify-shape) without invoking a real
-//! ML-DSA implementation — the Ed25519 half is real (cave depends on
-//! `ed25519-dalek`), the ML-DSA half is a deterministic fixture
-//! produced by SHA-256 over the message + key id. The container
-//! interface is what real PQC libraries (rust-mldsa, oqs-rs) will
-//! plug into.
+//! Both halves are made with the private key and checked with the public one:
+//! Ed25519 by `ed25519-dalek`, ML-DSA-65 by `ml-dsa`. The hash of the id of the key is the
+//! context of the second (FIPS 204, section 5.2), so a signature is good under
+//! that id alone.
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ml_dsa::{EncodedVerifyingKey, Keypair as _, MlDsa65};
 use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
+use std::fmt;
 use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -28,24 +27,33 @@ pub enum PqcError {
     ClassicalInvalid,
     #[error("post-quantum signature verification failed")]
     PostQuantumInvalid,
+    #[error("composite signature has {count} bytes after its second half")]
+    TrailingBytes { count: usize },
     #[error("composite version mismatch: expected {expected}, got {actual}")]
     VersionMismatch { expected: u8, actual: u8 },
 }
 
-/// Cite: FIPS 204 — ML-DSA-65 signature size is 3309 bytes. cave's
-/// fixture mode emits a deterministic 3309-byte payload derived from
-/// SHA-256(message || key_id) and 16-byte zero-padded chunks; the real
-/// signer will replace this with a true ML-DSA-65 signature.
+/// Cite: FIPS 204 — ML-DSA-65 signature size is 3309 bytes.
 pub const MLDSA65_SIG_LEN: usize = 3309;
 
 /// Container format version 1: `[0x01][32-bit BE classical_len][classical bytes][32-bit BE pqc_len][pqc bytes]`.
 pub const CONTAINER_VERSION: u8 = 0x01;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HybridKeyPair {
     pub key_id: String,
     pub classical: SigningKey,
+    /// The private ML-DSA-65 key as the seed it is made of (FIPS 204, ξ).
     pub pqc_key_seed: [u8; 32],
+}
+
+/// Without the private keys.
+impl fmt::Debug for HybridKeyPair {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HybridKeyPair")
+            .field("key_id", &self.key_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HybridKeyPair {
@@ -68,14 +76,28 @@ impl HybridKeyPair {
         self.classical.verifying_key()
     }
 
+    fn pqc_key(&self) -> ml_dsa::SigningKey<MlDsa65> {
+        ml_dsa::SigningKey::from_seed(&self.pqc_key_seed.into())
+    }
+
+    /// The public ML-DSA-65 key, 1952 bytes.
+    pub fn pqc_public_key(&self) -> Vec<u8> {
+        self.pqc_key().verifying_key().encode().to_vec()
+    }
+
     /// Cite: ADR-015 v2 — dual-sign produces both a classical (Ed25519)
-    /// signature AND a fixture ML-DSA-65 signature, packed in the
-    /// composite container.
+    /// signature AND an ML-DSA-65 signature, packed in the composite
+    /// container. Both are deterministic.
     pub fn dual_sign(&self, message: &[u8]) -> Vec<u8> {
         let classical_sig: Signature = self.classical.sign(message);
         let classical_bytes = classical_sig.to_bytes();
 
-        let pqc_bytes = pqc_fixture(&self.pqc_key_seed, &self.key_id, message);
+        let context = context(&self.key_id);
+        let pqc_sig = self
+            .pqc_key()
+            .expanded_key()
+            .sign_deterministic(message, &context);
+        let pqc_bytes = pqc_sig.expect("the context is short").encode();
 
         let mut out = Vec::with_capacity(1 + 4 + classical_bytes.len() + 4 + pqc_bytes.len());
         out.push(CONTAINER_VERSION);
@@ -126,17 +148,23 @@ pub fn split_composite(blob: &[u8]) -> Result<(Vec<u8>, Vec<u8>), PqcError> {
             actual: blob.len(),
         });
     }
+    if blob.len() > pqc_end {
+        return Err(PqcError::TrailingBytes {
+            count: blob.len() - pqc_end,
+        });
+    }
     let pqc = blob[classical_end + 4..pqc_end].to_vec();
     Ok((classical, pqc))
 }
 
 /// Cite: ADR-015 v2 verification policy — both halves MUST verify
-/// (defence-in-depth). A failure on either half ⇒ reject.
+/// (defence-in-depth). A failure on either half ⇒ reject. `pqc_public` is
+/// what [`HybridKeyPair::pqc_public_key`] returns.
 pub fn verify_dual(
     composite: &[u8],
     message: &[u8],
     classical_pub: &VerifyingKey,
-    pqc_seed: &[u8; 32],
+    pqc_public: &[u8],
     key_id: &str,
 ) -> Result<(), PqcError> {
     let (classical_bytes, pqc_bytes) = split_composite(composite)?;
@@ -146,30 +174,20 @@ pub fn verify_dual(
         .verify(message, &classical_sig)
         .map_err(|_| PqcError::ClassicalInvalid)?;
 
-    let expected = pqc_fixture(pqc_seed, key_id, message);
-    if expected != pqc_bytes {
-        return Err(PqcError::PostQuantumInvalid);
+    let invalid = |_| PqcError::PostQuantumInvalid;
+    let encoded = EncodedVerifyingKey::<MlDsa65>::try_from(pqc_public).map_err(invalid)?;
+    let public = ml_dsa::VerifyingKey::<MlDsa65>::decode(&encoded);
+    let pqc_sig = ml_dsa::Signature::<MlDsa65>::try_from(pqc_bytes.as_slice())
+        .map_err(|_| PqcError::PostQuantumInvalid)?;
+    if public.verify_with_context(message, &context(key_id), &pqc_sig) {
+        Ok(())
+    } else {
+        Err(PqcError::PostQuantumInvalid)
     }
-    Ok(())
 }
 
-/// Deterministic ML-DSA fixture. Real ML-DSA-65 is non-deterministic by
-/// default; this fixture exists only so the composite container can be
-/// exercised end-to-end on hosts without a PQC implementation.
-fn pqc_fixture(seed: &[u8; 32], key_id: &str, message: &[u8]) -> Vec<u8> {
-    let mut h = Sha256::new();
-    h.update(seed);
-    h.update([0]);
-    h.update(key_id.as_bytes());
-    h.update([0]);
-    h.update(message);
-    let digest = h.finalize();
-    let mut out = Vec::with_capacity(MLDSA65_SIG_LEN);
-    while out.len() + digest.len() <= MLDSA65_SIG_LEN {
-        out.extend_from_slice(&digest);
-    }
-    if out.len() < MLDSA65_SIG_LEN {
-        out.extend_from_slice(&digest[..MLDSA65_SIG_LEN - out.len()]);
-    }
-    out
+/// The id of a key as the context of its signatures, which has 255 bytes at
+/// most: the SHA-256 of the id.
+fn context(key_id: &str) -> [u8; 32] {
+    Sha256::digest(key_id).into()
 }

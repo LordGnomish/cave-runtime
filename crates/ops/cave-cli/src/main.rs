@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 // the lib build). Re-import here so the bin keeps the same `ApiClient`
 // + `Format` types as before.
 use cavectl::client::ApiClient;
+use cavectl::kube::{self, Kube};
 
 // ── Root CLI ──────────────────────────────────────────────────────────────────
 
@@ -261,6 +262,14 @@ enum Commands {
         #[command(subcommand)]
         cmd: CriCmd,
     },
+    /// Create or change the objects of a manifest (kubectl apply --server-side)
+    Apply(kube::ApplyArgs),
+    /// Get a resource or list resources (kubectl get)
+    Get(kube::GetArgs),
+    /// Show an object and its events as text (kubectl describe)
+    Describe(kube::DescribeArgs),
+    /// Delete an object, or the ones of a manifest (kubectl delete)
+    Delete(kube::DeleteArgs),
     /// Kubernetes API server (kube-apiserver replacement; kubectl parity)
     Apiserver {
         #[command(subcommand)]
@@ -2901,29 +2910,14 @@ enum CriCmd {
 
 #[derive(Subcommand)]
 enum ApiserverCmd {
+    /// Create or change the objects of a manifest (kubectl apply --server-side)
+    Apply(kube::ApplyArgs),
     /// Get a resource or list resources (kubectl get)
-    Get {
-        /// Resource type: pods, nodes, namespaces, deployments, services, configmaps, secrets, ingresses, jobs, cronjobs, daemonsets, statefulsets, replicasets, pvcs, pvs, events, endpoints
-        resource: String,
-        /// Resource name (omit to list)
-        name: Option<String>,
-        /// Namespace
-        #[arg(long, short = 'n')]
-        namespace: Option<String>,
-        /// List the resources of every namespace
-        #[arg(long, short = 'A', conflicts_with_all = ["name", "namespace"])]
-        all_namespaces: bool,
-    },
-    /// Delete a resource (kubectl delete)
-    Delete {
-        /// Resource type
-        resource: String,
-        /// Resource name
-        name: String,
-        /// Namespace
-        #[arg(long, short = 'n')]
-        namespace: Option<String>,
-    },
+    Get(kube::GetArgs),
+    /// Show an object and its events as text (kubectl describe)
+    Describe(kube::DescribeArgs),
+    /// Delete an object, or the ones of a manifest (kubectl delete)
+    Delete(kube::DeleteArgs),
     /// Create a namespace (kubectl create namespace)
     CreateNamespace {
         /// Namespace name
@@ -3271,6 +3265,7 @@ async fn dispatch_connect(c: &ApiClient, cmd: ConnectCmd) -> Result<()> {
 async fn run(cli: Cli) -> Result<()> {
     let c = ApiClient::new(cli.server, cli.token, cli.format)
         .or_local_token(cave_core::data_dir::find(None));
+    let k = Kube(&c);
 
     match cli.command {
         // ── Flags ─────────────────────────────────────────────────────────────
@@ -4404,20 +4399,18 @@ source_root = "src"
             CriCmd::Parity => c.get("/api/cri/parity").await,
         },
 
+        // ── Objects of Kubernetes ─────────────────────────────────────────────
+        Commands::Apply(args) => k.apply(&args).await,
+        Commands::Get(args) => k.get(&args).await,
+        Commands::Describe(args) => k.describe(&args).await,
+        Commands::Delete(args) => k.delete(&args).await,
+
         // ── apiserver ─────────────────────────────────────────────────────────
         Commands::Apiserver { cmd } => match cmd {
-            ApiserverCmd::Get { resource, name, namespace, all_namespaces } => {
-                let path = if all_namespaces {
-                    apiserver_path_for_all_namespaces(&resource)?
-                } else {
-                    apiserver_resource_path(&resource, name.as_deref(), namespace.as_deref())?
-                };
-                c.get(&path).await
-            }
-            ApiserverCmd::Delete { resource, name, namespace } => {
-                let path = apiserver_resource_path(&resource, Some(&name), namespace.as_deref())?;
-                c.delete(&path).await
-            }
+            ApiserverCmd::Apply(args) => k.apply(&args).await,
+            ApiserverCmd::Get(args) => k.get(&args).await,
+            ApiserverCmd::Describe(args) => k.describe(&args).await,
+            ApiserverCmd::Delete(args) => k.delete(&args).await,
             ApiserverCmd::CreateNamespace { name } => {
                 c.post(
                     "/api/v1/namespaces",
@@ -5157,107 +5150,6 @@ fn prefix_range_end(prefix: &[u8]) -> Vec<u8> {
     vec![0]
 }
 
-/// Map a kubectl-style resource short name + namespace + optional name into an
-/// apiserver REST path. Returns Err for unsupported resources (rather than
-/// silently mis-routing).
-fn apiserver_resource_path(
-    resource: &str,
-    name: Option<&str>,
-    namespace: Option<&str>,
-) -> Result<String> {
-    // Each is one part of the path, whatever is in it.
-    let name = name.map(urlencode);
-    let name = name.as_deref();
-    let ns = urlencode(namespace.unwrap_or("default"));
-
-    // Cluster-scoped core/v1.
-    let cluster_core = match resource {
-        "ns" | "namespace" | "namespaces" => Some("namespaces"),
-        "no" | "node" | "nodes" => Some("nodes"),
-        "pv" | "pvs" | "persistentvolume" | "persistentvolumes" => Some("persistentvolumes"),
-        _ => None,
-    };
-    if let Some(plural) = cluster_core {
-        return Ok(match name {
-            Some(n) => format!("/api/v1/{plural}/{n}"),
-            None => format!("/api/v1/{plural}"),
-        });
-    }
-
-    // Namespaced core/v1.
-    let ns_core = match resource {
-        "po" | "pod" | "pods" => Some("pods"),
-        "svc" | "service" | "services" => Some("services"),
-        "cm" | "configmap" | "configmaps" => Some("configmaps"),
-        "secret" | "secrets" => Some("secrets"),
-        "sa" | "serviceaccount" | "serviceaccounts" => Some("serviceaccounts"),
-        "ev" | "event" | "events" => Some("events"),
-        "ep" | "endpoint" | "endpoints" => Some("endpoints"),
-        "pvc" | "pvcs" | "persistentvolumeclaim" | "persistentvolumeclaims" => {
-            Some("persistentvolumeclaims")
-        }
-        "quota" | "resourcequota" | "resourcequotas" => Some("resourcequotas"),
-        "limits" | "limitrange" | "limitranges" => Some("limitranges"),
-        _ => None,
-    };
-    if let Some(plural) = ns_core {
-        return Ok(match name {
-            Some(n) => format!("/api/v1/namespaces/{ns}/{plural}/{n}"),
-            None => format!("/api/v1/namespaces/{ns}/{plural}"),
-        });
-    }
-
-    // Namespaced apps/v1.
-    let ns_apps = match resource {
-        "deploy" | "deployment" | "deployments" => Some("deployments"),
-        "sts" | "statefulset" | "statefulsets" => Some("statefulsets"),
-        "ds" | "daemonset" | "daemonsets" => Some("daemonsets"),
-        "rs" | "replicaset" | "replicasets" => Some("replicasets"),
-        _ => None,
-    };
-    if let Some(plural) = ns_apps {
-        return Ok(match name {
-            Some(n) => format!("/apis/apps/v1/namespaces/{ns}/{plural}/{n}"),
-            None => format!("/apis/apps/v1/namespaces/{ns}/{plural}"),
-        });
-    }
-
-    // Namespaced batch/v1.
-    let ns_batch = match resource {
-        "job" | "jobs" => Some("jobs"),
-        "cj" | "cronjob" | "cronjobs" => Some("cronjobs"),
-        _ => None,
-    };
-    if let Some(plural) = ns_batch {
-        return Ok(match name {
-            Some(n) => format!("/apis/batch/v1/namespaces/{ns}/{plural}/{n}"),
-            None => format!("/apis/batch/v1/namespaces/{ns}/{plural}"),
-        });
-    }
-
-    // Namespaced networking.k8s.io/v1.
-    if matches!(resource, "ing" | "ingress" | "ingresses") {
-        return Ok(match name {
-            Some(n) => format!("/apis/networking.k8s.io/v1/namespaces/{ns}/ingresses/{n}"),
-            None => format!("/apis/networking.k8s.io/v1/namespaces/{ns}/ingresses"),
-        });
-    }
-
-    anyhow::bail!(
-        "unsupported resource '{resource}' — supported: pods, nodes, namespaces, services, \
-         configmaps, secrets, deployments, statefulsets, daemonsets, replicasets, jobs, \
-         cronjobs, ingresses, persistentvolumes, persistentvolumeclaims, serviceaccounts, \
-         events, endpoints, resourcequotas, limitranges (plus common short names)"
-    )
-}
-
-/// The path that lists `resource` in every namespace: the one for a namespace,
-/// without the namespace.
-fn apiserver_path_for_all_namespaces(resource: &str) -> Result<String> {
-    let path = apiserver_resource_path(resource, None, None)?;
-    Ok(path.replace("/namespaces/default/", "/"))
-}
-
 #[cfg(test)]
 mod refused_tests;
 #[cfg(test)]
@@ -5266,6 +5158,7 @@ mod server_contract_tests;
 #[cfg(test)]
 mod helpers_tests {
     use super::*;
+    use cavectl::kube::kinds::path as apiserver_resource_path;
 
     #[test]
     fn b64encode_matches_standard_alphabet() {

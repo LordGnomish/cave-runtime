@@ -264,6 +264,16 @@ fn a_request_is_a_verb_on_a_resource_or_on_a_path() {
             r#"get /pods/status "demo" "web""#,
         ),
         ("GET", "/api/v1/nodes/n1", r#"get /nodes "" "n1""#),
+        (
+            "PATCH",
+            "/api/v1/namespaces/demo/status",
+            r#"patch /namespaces/status "demo" "demo""#,
+        ),
+        (
+            "POST",
+            "/api/v1/namespaces/demo/pods/web/eviction",
+            r#"create /pods/eviction "demo" "web""#,
+        ),
         ("GET", "/api/v1/namespaces", r#"list /namespaces "" """#),
         // A namespace is in itself, for rules that are bound in it.
         (
@@ -339,7 +349,9 @@ fn a_get_or_a_list_that_watches_is_a_watch() {
 fn every_route_of_the_router_is_known() {
     let routes = routes_of(&cave_apiserver::router(cave_apiserver::new_state()));
     let of_pods = &routes["/api/v1/namespaces/{ns}/pods"];
-    assert_eq!(of_pods, &[Method::GET, Method::HEAD, Method::POST]);
+    let expected = [Method::GET, Method::HEAD, Method::POST, Method::DELETE];
+    assert!(expected.iter().all(|method| of_pods.contains(method)));
+    assert_eq!(of_pods.len(), expected.len(), "{of_pods:?}");
     assert!(routes.len() >= 80, "{} routes", routes.len());
 
     let mut unknown = Vec::new();
@@ -492,6 +504,7 @@ fn nobody_may_do_anything_else() {
                 "HEAD" => "HEAD",
                 "POST" => "POST",
                 "PUT" => "PUT",
+                "PATCH" => "PATCH",
                 "DELETE" => "DELETE",
                 other => panic!("{other}"),
             };
@@ -867,7 +880,7 @@ fn a_node_reads_and_writes_its_own_object_and_nothing_else() {
         ("GET", "/api/v1/nodes/N1", 403),
         ("GET", "/api/v1/nodes/n1%20", 403),
         ("PUT", "/api/v1/nodes/n2", 403),
-        // There is no route for it yet, so there is no decision either.
+        // This takes a rule.
         ("PUT", "/api/v1/nodes/n1/status", 403),
         ("DELETE", "/api/v1/nodes/n2", 403),
         ("GET", "/api/v1/nodes", 403),
@@ -892,7 +905,10 @@ fn a_node_reads_and_writes_its_own_object_and_nothing_else() {
     assert!(message.contains("\"system:node:n1\""), "{message}");
     assert!(message.contains("\"n2\""), "{message}");
     assert_eq!(creates(body(node("n1", "demo"))).0, 403);
-    assert_eq!(creates(json!({"metadata": {"name": "n1"}})).0, 422);
+    // The kind and the version are in the path (`defaultGVK` in
+    // apiserver/pkg/endpoints/handlers/create.go).
+    assert_eq!(creates(json!({"metadata": {"name": "n1"}})).0, 200);
+    assert_eq!(creates(json!({"metadata": {}})).0, 403);
     assert_eq!(creates(Value::Null).0, 422);
 }
 
@@ -1189,8 +1205,8 @@ fn a_binding_gives_no_more_than_its_writer_has() {
 }
 
 /// They would be in the store and could never be read or deleted by name.
-#[test]
-fn a_role_for_the_cluster_is_in_no_namespace() {
+#[tokio::test]
+async fn a_role_for_the_cluster_is_in_no_namespace() {
     let cluster = Cluster::where_alice_has(everything(), "");
     let mut role = cluster_role("new", vec![]);
     role.metadata.namespace = "demo".into();
@@ -1207,9 +1223,54 @@ fn a_role_for_the_cluster_is_in_no_namespace() {
                 user("bob"),
             )),
         ),
-        (clusterroles(), json!({"rules": []})),
     ] {
         let answer = cluster.sends(Some(&alice()), "POST", &path, &object);
         assert_eq!(answer.0, 422, "{path}: {}", answer.1);
     }
+    // One without a name is for the route, which says what is missing.
+    let nameless = json!({"rules": []}).to_string();
+    let request = Request::post(clusterroles())
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(nameless));
+    let router = cave_apiserver::router(cluster.store.clone());
+    let answer = router.oneshot(request.unwrap()).await.unwrap();
+    assert_eq!(answer.status(), 422);
+}
+
+/// The names of the fields are those of the API. What the route does not know
+/// it drops, and here it counts for nothing either.
+#[tokio::test]
+async fn a_body_has_the_same_meaning_here_and_in_the_route() {
+    let mine = |name_field: &str| {
+        let mut rule = json!({ "apiGroups": [""], "resources": ["secrets"], "verbs": ["get"] });
+        rule[name_field] = json!(["mine"]);
+        rule
+    };
+    let own: PolicyRule = serde_json::from_value(mine("resourceNames")).unwrap();
+    let mut rules = keeper_of_roles();
+    rules.push(own);
+    let cluster = Cluster::where_alice_has(rules, "demo");
+    let one = format!("{}/r", roles("demo"));
+    let role = |rule: Value| json!({ "metadata": { "name": "r" }, "rules": [rule] });
+    let alice = alice();
+    let sends = |body: &Value| cluster.sends(Some(&alice), "PUT", &one, body).0;
+    assert_eq!(sends(&role(mine("resourceNames"))), 200);
+    assert_eq!(sends(&role(mine("resource_names"))), 403);
+    assert_eq!(sends(&role(mine("ResourceNames"))), 403);
+
+    // The same for the role a binding names: without a name there is none.
+    let to = |field: &str| {
+        let mut binding = json!({ "metadata": { "name": "b" } });
+        binding[field] = json!({
+            "apiGroup": RBAC, "kind": "ClusterRole", "name": "of-alice",
+        });
+        binding
+    };
+    let binds = |body: &Value| {
+        cluster
+            .sends(Some(&alice), "POST", &rolebindings("demo"), body)
+            .0
+    };
+    assert_eq!(binds(&to("roleRef")), 200);
+    assert_ne!(binds(&to("role_ref")), 200);
 }

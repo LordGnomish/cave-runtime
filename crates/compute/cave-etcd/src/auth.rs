@@ -19,6 +19,7 @@
 use crate::auth_token::SimpleTokenIssuer;
 use crate::error::{EtcdError, EtcdResult};
 use crate::models::*;
+use crate::pb::{self, request_op::Request};
 use crate::store::{KvStore, Writer};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -398,10 +399,14 @@ impl Judge<'_> {
 
     /// A put. The key goes to a lease only if the user could revoke it.
     pub fn put(&self, req: &PutRequest) -> EtcdResult<()> {
-        let key = req.key.as_bytes();
+        self.kv_put(&req.into())
+    }
+
+    pub fn kv_put(&self, req: &pb::PutRequest) -> EtcdResult<()> {
+        let key = req.key.as_slice();
         self.write(key, None)?;
-        if let Some(lease) = req.lease {
-            self.write_lease(lease)?;
+        if req.lease != 0 {
+            self.write_lease(req.lease)?;
         }
         if req.prev_kv {
             self.read(key, None)?;
@@ -410,11 +415,19 @@ impl Judge<'_> {
     }
 
     pub fn range(&self, req: &RangeRequest) -> EtcdResult<()> {
-        self.read(req.key.as_bytes(), text_bytes(&req.range_end))
+        self.kv_range(&req.into())
+    }
+
+    pub fn kv_range(&self, req: &pb::RangeRequest) -> EtcdResult<()> {
+        self.read(&req.key, end_of(&req.range_end))
     }
 
     pub fn delete_range(&self, req: &DeleteRangeRequest) -> EtcdResult<()> {
-        let (key, end) = (req.key.as_bytes(), text_bytes(&req.range_end));
+        self.kv_delete_range(&req.into())
+    }
+
+    pub fn kv_delete_range(&self, req: &pb::DeleteRangeRequest) -> EtcdResult<()> {
+        let (key, end) = (req.key.as_slice(), end_of(&req.range_end));
         self.write(key, end)?;
         if req.prev_kv {
             self.read(key, end)?;
@@ -425,16 +438,21 @@ impl Judge<'_> {
     /// `CheckTxnAuth`: what is compared, and both branches whichever is taken.
     /// A put in it asks for what a put alone does.
     pub fn txn(&self, req: &TxnRequest) -> EtcdResult<()> {
+        self.kv_txn(&req.into())
+    }
+
+    pub fn kv_txn(&self, req: &pb::TxnRequest) -> EtcdResult<()> {
         self.signed_in()?;
         for compare in &req.compare {
-            self.read(compare.key.as_bytes(), text_bytes(&compare.range_end))?;
+            self.read(&compare.key, end_of(&compare.range_end))?;
         }
-        for op in req.success.iter().chain(&req.failure) {
+        let ops = req.success.iter().chain(&req.failure);
+        for op in ops.filter_map(|op| op.request.as_ref()) {
             match op {
-                RequestOp::Range(range) => self.range(range)?,
-                RequestOp::Put(put) => self.put(put)?,
-                RequestOp::DeleteRange(delete) => self.delete_range(delete)?,
-                RequestOp::Txn(txn) => self.txn(txn)?,
+                Request::RequestRange(range) => self.kv_range(range)?,
+                Request::RequestPut(put) => self.kv_put(put)?,
+                Request::RequestDeleteRange(delete) => self.kv_delete_range(delete)?,
+                Request::RequestTxn(txn) => self.kv_txn(txn)?,
             }
         }
         Ok(())
@@ -444,7 +462,7 @@ impl Judge<'_> {
     pub fn write_lease(&self, id: i64) -> EtcdResult<()> {
         self.signed_in()?;
         let keys = self.store.lease_keys(id);
-        keys.iter().try_for_each(|k| self.write(k.as_bytes(), None))
+        keys.iter().try_for_each(|k| self.write(k, None))
     }
 
     /// `checkLeaseTimeToLive`: the time is for every user, the keys for those
@@ -456,7 +474,7 @@ impl Judge<'_> {
         } else {
             Vec::new()
         };
-        keys.iter().try_for_each(|k| self.read(k.as_bytes(), None))
+        keys.iter().try_for_each(|k| self.read(k, None))
     }
 
     /// `checkLeaseLeases`: to read the keys of every lease.
@@ -491,8 +509,9 @@ impl Judge<'_> {
     }
 }
 
-fn text_bytes(end: &Option<String>) -> Option<&[u8]> {
-    end.as_deref().map(str::as_bytes)
+/// The end of a range in a request, where an empty one is none.
+pub(crate) fn end_of(end: &[u8]) -> Option<&[u8]> {
+    Some(end).filter(|end| !end.is_empty())
 }
 
 /// A watch that is open, and who reads it.
@@ -1113,6 +1132,15 @@ impl KvStore {
             Err(EtcdError::PermissionDenied) => Ok(false),
             Err(e) => Err(e),
         }
+    }
+
+    pub fn auth_is_enabled(&self) -> bool {
+        self.auth.read().enabled
+    }
+
+    /// Changes whenever users or roles do.
+    pub(crate) fn auth_changes(&self) -> watch::Receiver<u64> {
+        self.auth.changes.subscribe()
     }
 
     /// Users and roles for a data folder; `None` while there are none.

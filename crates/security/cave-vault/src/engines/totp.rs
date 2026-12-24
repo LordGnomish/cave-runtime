@@ -173,6 +173,9 @@ pub async fn create_key(
         ..Default::default()
     };
 
+    // The secret is shown once if it was made here, and not if it came in.
+    let was_put_in = body.get("url").is_some() || body.get("key").is_some();
+
     // Handle URL-based creation
     if let Some(url) = body.get("url").and_then(|v| v.as_str()) {
         // Parse otpauth URL: otpauth://totp/issuer:account?secret=BASE32_SECRET&...
@@ -219,7 +222,7 @@ pub async fn create_key(
 
     let mut store = state.totp_store.write().await;
     let url = key.url.clone();
-    let exported = key.exported;
+    let exported = key.exported && !was_put_in;
     store.keys.insert(key_name.clone(), key);
 
     let mut response = json!({ "name": key_name });

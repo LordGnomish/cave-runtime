@@ -164,7 +164,10 @@ pub async fn ciba_approve(
         )
             .into_response();
     }
-    let user = state.sign_in(&realm, &form.username, &form.password).await;
+    let user = match state.sign_in(&realm, &form.username, &form.password).await {
+        Ok(user) => user,
+        Err(answer) => return answer,
+    };
     if !user.is_some_and(|user| user.id.to_string() == req.user_sub) {
         return (
             StatusCode::UNAUTHORIZED,

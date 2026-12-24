@@ -7,6 +7,24 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The apiserver on port 8080 and on the ports of a cluster has the objects, the
+  patches and the subresources of Kubernetes 1.34, see the changelog of
+  cave-apiserver. Who reads may read the schemas below `/openapi`; every write
+  is for the administrator, as before.
+- **etcd's own clients can use port 2379 of a cluster.** The port speaks HTTP/2
+  when a client asks for it, and `etcdctl` and `kube-apiserver` find the gRPC
+  services of etcd there, with a client certificate as before. The members are
+  the nodes in `cluster.json` with their addresses. In a cluster of one node the
+  keys of a lease go when its time is over. Which commands work is in
+  `crates/compute/cave-etcd/CLIENTS.md`.
+- The layers that clients push are in a folder of the server,
+  `cave-runtime-<id>`, in the folder for temporary files (`TMPDIR`), which needs
+  the room for them. The server removes its folder when it ends, and a start
+  removes those of servers that were killed.
+- `/api/erp/recruitment`, `/api/gateway/logs` and one robot account of a project
+  are for the administrator of the platform.
+- A request to `/s3` can be signed for the store instead of having a token: with
+  AWS signature version 4, or as a URL from `/s3/presign`. The store checks it.
 - A cluster has the last value of every key of its etcd after a restart, after a
   `kill -9` as well. Before, a restart could bring an older value of a key back,
   or a key that was deleted. The first start goes through the whole log once, and

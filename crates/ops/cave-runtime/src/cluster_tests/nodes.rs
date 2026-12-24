@@ -63,7 +63,7 @@ async fn a_new_node_has_its_own_object_and_nothing_else() {
     for (name, expected) in [("worker-1", 409), ("worker-3", 403)] {
         let mut object = object.clone();
         object["metadata"]["name"] = name.into();
-        object["metadata"]["resource_version"] = 0.into();
+        object["metadata"]["resourceVersion"] = Value::Null;
         let answer = send(&node, Method::POST, &nodes, &object).await;
         assert_eq!(code(answer), expected, "{name}");
     }

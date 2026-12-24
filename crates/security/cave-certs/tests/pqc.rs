@@ -2,9 +2,8 @@
 // Copyright 2026 Cave Runtime contributors
 //! cave-certs — PQC hybrid signer (ML-DSA-65 + Ed25519) tests.
 //!
-//! The Ed25519 half is real (ed25519-dalek); the ML-DSA-65 half is the
-//! deterministic fixture documented in src/pqc.rs (real ML-DSA lands
-//! when the rust-mldsa / oqs-rs dependency is wired in).
+//! Both halves are checked with public keys alone: Ed25519 (ed25519-dalek) and
+//! ML-DSA-65 (ml-dsa).
 
 use cave_certs::pqc::{
     CONTAINER_VERSION, HybridKeyPair, MLDSA65_SIG_LEN, PqcError, split_composite, verify_dual,
@@ -36,7 +35,7 @@ fn dual_sign_round_trip_verifies_and_carries_both_halves() {
         &composite,
         message,
         &kp.classical_public_key(),
-        &kp.pqc_key_seed,
+        &kp.pqc_public_key(),
         &kp.key_id,
     )
     .unwrap();
@@ -58,7 +57,7 @@ fn verification_rejects_tampering_and_version_mismatch() {
         &tampered,
         message,
         &kp.classical_public_key(),
-        &kp.pqc_key_seed,
+        &kp.pqc_public_key(),
         &kp.key_id,
     )
     .unwrap_err();
@@ -72,7 +71,7 @@ fn verification_rejects_tampering_and_version_mismatch() {
         &tampered,
         message,
         &kp.classical_public_key(),
-        &kp.pqc_key_seed,
+        &kp.pqc_public_key(),
         &kp.key_id,
     )
     .unwrap_err();
@@ -83,7 +82,7 @@ fn verification_rejects_tampering_and_version_mismatch() {
         &composite,
         b"different message",
         &kp.classical_public_key(),
-        &kp.pqc_key_seed,
+        &kp.pqc_public_key(),
         &kp.key_id,
     )
     .unwrap_err();
@@ -105,4 +104,48 @@ fn verification_rejects_tampering_and_version_mismatch() {
     let truncated = &composite[..50];
     let err = split_composite(truncated).unwrap_err();
     assert!(matches!(err, PqcError::Truncated { .. }));
+}
+
+/// What is published is enough to check a signature and not enough to make one.
+#[test]
+fn the_public_half_is_not_the_private_one() {
+    let kp = HybridKeyPair::generate("signer");
+    let public = kp.pqc_public_key();
+    // FIPS 204, table 2.
+    assert_eq!(public.len(), 1952);
+    assert!(
+        !public
+            .windows(16)
+            .any(|part| part == &kp.pqc_key_seed[..16])
+    );
+    let shown = format!("{kp:?}");
+    let seed = format!("{:?}", &kp.pqc_key_seed[..8]);
+    assert!(!shown.contains(seed.trim_matches(['[', ']'])), "{shown}");
+
+    let message = b"message";
+    let composite = kp.dual_sign(message);
+    let check = |public: &[u8], key_id: &str| {
+        let classical = kp.classical_public_key();
+        verify_dual(&composite, message, &classical, public, key_id)
+    };
+    assert_eq!(check(&public, "signer"), Ok(()));
+    let another = HybridKeyPair::generate("signer").pqc_public_key();
+    for (public, key_id) in [
+        (&another[..], "signer"),
+        (&public, "somebody"),
+        (&public[..1951], "signer"),
+        (&kp.pqc_key_seed, "signer"),
+        (&[], "signer"),
+    ] {
+        assert_eq!(check(public, key_id), Err(PqcError::PostQuantumInvalid));
+    }
+}
+
+/// One pair of halves: nothing comes after them.
+#[test]
+fn a_composite_ends_after_its_second_half() {
+    let kp = HybridKeyPair::generate("signer");
+    let mut composite = kp.dual_sign(b"message");
+    composite.push(0);
+    assert!(split_composite(&composite).is_err());
 }

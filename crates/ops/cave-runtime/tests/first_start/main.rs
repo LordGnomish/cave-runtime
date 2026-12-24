@@ -12,3 +12,4 @@ mod health;
 mod local_token;
 mod server;
 mod signing_key;
+mod temporary_files;

@@ -170,6 +170,11 @@ pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
         "/api/v2.0/projects/{project_name}/robots",
         PlatformAdmin,
     ),
+    (
+        "GET",
+        "/api/v2.0/projects/{project_name}/robots/{robot_id}",
+        PlatformAdmin,
+    ),
     // Reports the state of the cluster, and none of what is in it.
     ("GET", "/api/etcd/parity", Reader),
     ("GET", "/api/etcd/status", Reader),
@@ -229,6 +234,7 @@ pub const GROUPS: &[(&str, Access, Access)] = &[
     ("/v3", PlatformAdmin, PlatformAdmin),
     ("/api/etcd", PlatformAdmin, PlatformAdmin),
     ("/apis", Reader, PlatformAdmin),
+    ("/openapi", Reader, PlatformAdmin),
     ("/api/v1/namespaces", Reader, PlatformAdmin),
     ("/api/v1/nodes", Reader, PlatformAdmin),
     ("/api/v1/persistentvolumes", Reader, PlatformAdmin),
@@ -288,6 +294,8 @@ pub const GROUPS: &[(&str, Access, Access)] = &[
     ("/api/gateway", Reader, PlatformAdmin),
     ("/api/gateway/api-keys", PlatformAdmin, PlatformAdmin),
     ("/api/gateway/gravitee", Reader, Writer),
+    // What people have asked the models, and what they got.
+    ("/api/gateway/logs", PlatformAdmin, PlatformAdmin),
     ("/api/ai-obs", Reader, Writer),
     // ── Artifacts ──
     ("/v2", Reader, Writer),
@@ -439,6 +447,7 @@ pub const GROUPS: &[(&str, Access, Access)] = &[
     ("/api/erp", Reader, Writer),
     ("/api/erp/hr", PlatformAdmin, PlatformAdmin),
     ("/api/erp/payroll", PlatformAdmin, PlatformAdmin),
+    ("/api/erp/recruitment", PlatformAdmin, PlatformAdmin),
     ("/api/devlake", Reader, PlatformAdmin),
     ("/api/incidents", Auditor, Writer),
     ("/api/oncall", Reader, Writer),
