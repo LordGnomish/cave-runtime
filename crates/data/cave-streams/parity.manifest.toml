@@ -39,7 +39,7 @@ notes   = "Apache Pulsar binary protocol + persistent://tenant/ns/topic addressi
 #
 # 2026-05-19 FINALIZE — Charter v2 8-gate close-out:
 #   * Added `source_sha` pinning BOTH upstreams (Kafka 4.2.0
-#     git sha 9f8b3ad4… + Pulsar v4.2.0 git sha 1940aebc…) for
+#     and Pulsar v4.2.0) for
 #     reproducibility audits.
 #   * Added `parity_ratio_source = "manifest"` declaring this manifest
 #     as the authoritative source for parity-index aggregation.
