@@ -556,8 +556,14 @@ node_tests! { both families:
 /// allowed and what is denied all along stays denied, at every moment.
 async fn there_is_no_gap_while_policies_change(node: &Node) {
     let mut c = Cluster::new(node, Family::V4).await;
+    let but_c = format!("{}/32", c.ip("x/c"));
     let policies = |n: usize| {
         vec![
+            policy(
+                "z",
+                "a",
+                json!({"podSelector": {"matchLabels": {"pod": "a"}}, "ingress": [{"from": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": [but_c, "198.51.100.0/24"]}}]}]}),
+            ),
             policy(
                 "x",
                 "a",
@@ -581,19 +587,37 @@ async fn there_is_no_gap_while_policies_change(node: &Node) {
     let (good, bad) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let (stop, good, bad, cluster) = (&stop, &good, &bad, &c);
     std::thread::scope(|scope| {
-        for _ in 0..2 {
+        for to in ["x/a", "z/a"] {
             scope.spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
-                    ask(cluster.ns("x/b"), cluster.ip("x/a"), 80).expect("allowed all along");
+                    ask(cluster.ns("x/b"), cluster.ip(to), 80).expect("allowed all along");
                     good.fetch_add(1, Ordering::Relaxed);
                 }
             });
         }
-        for _ in 0..16 {
+        for n in 0..16 {
+            let to = ["x/a", "z/a"][n % 2];
             scope.spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     let short = Duration::from_millis(3);
-                    if try_ask(cluster.ns("x/c"), cluster.ip("x/a"), 80, short).is_ok() {
+                    if try_ask(cluster.ns("x/c"), cluster.ip(to), 80, short).is_ok() {
+                        bad.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+        // Each datagram that is denied is looked at anew, so these are many
+        // more tries than there can be connections.
+        for to in ["x/a", "z/a"] {
+            let there = in_ns(cluster.ns(to), || {
+                std::net::UdpSocket::bind(("0.0.0.0", 53)).unwrap()
+            });
+            there.set_nonblocking(true).unwrap();
+            scope.spawn(move || {
+                let client = in_ns(cluster.ns("x/c"), || node::udp_client(Family::V4));
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = client.send_to(b"?", (cluster.ip(to), 53));
+                    if there.recv_from(&mut [0; 10]).is_ok() {
                         bad.fetch_add(1, Ordering::Relaxed);
                     }
                 }
