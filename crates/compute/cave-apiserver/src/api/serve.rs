@@ -370,9 +370,24 @@ async fn handle(
     let body = to_bytes(body, LARGEST_BODY)
         .await
         .map_err(|_| Refusal::too_large())?;
-    // An object can be large, and what is done with it takes its time. The
-    // threads that wait for the network have others to serve.
-    let done = tokio::task::spawn_blocking(move || call.answer(&parts.method, &body)).await;
+    let (store, method) = (call.store.clone(), parts.method);
+    let only_reads = method == Method::GET;
+    let waiting = store.queue.enter(only_reads);
+    let waiting = waiting.ok_or_else(Refusal::too_many_requests)?;
+    // First until nobody else is at work on the object, and then for a place,
+    // so that no place is taken by somebody who waits.
+    let turn = if !only_reads && (!call.name.is_empty() || kind.kind == "Service") {
+        Some(store.turn(kind, &call.namespace, &call.name).await)
+    } else {
+        None
+    };
+    let place = store.queue.place().await;
+    // They are held until the work is done, also if nobody waits for it.
+    let done = tokio::task::spawn_blocking(move || {
+        let _held = (waiting, turn, place);
+        call.answer(&method, &body)
+    });
+    let done = done.await;
     done.unwrap_or_else(|_| Err(Refusal::internal("the request could not be processed")))
 }
 
@@ -661,10 +676,21 @@ impl Call {
         else {
             return Ok(());
         };
-        let Some(namespace) = self.store.object(namespaces, "", &self.namespace) else {
+        let namespace = self.store.object(namespaces, "", &self.namespace);
+        self.may_be_in(namespace.as_deref(), name)
+    }
+
+    /// Whether an object with this name can be made in its namespace, which is
+    /// `None` if it is not there.
+    fn may_be_in(&self, namespace: Option<&Value>, name: &str) -> Result<()> {
+        let Some(namespaces) = super::kinds::by_kind("Namespace").filter(|_| self.kind.namespaced)
+        else {
+            return Ok(());
+        };
+        let Some(namespace) = namespace else {
             return Err(Refusal::not_found(namespaces, &self.namespace));
         };
-        if at(&namespace, &["metadata", "deletionTimestamp"]).is_some() {
+        if at(namespace, &["metadata", "deletionTimestamp"]).is_some() {
             return Err(Refusal::namespace_terminating(
                 self.kind,
                 name,
@@ -706,7 +732,7 @@ impl Call {
         if self.kind.kind == "EndpointSlice" && text(&object, &["addressType"]) == "FQDN" {
             warnings.push("spec.addressType: FQDN endpoints are deprecated".into());
         }
-        let stored = self.store_new(object, options.dry_run)?;
+        let stored = self.store_new(object, false, options.dry_run)?;
         Ok(with_warnings(
             self.one(StatusCode::CREATED, &stored),
             &warnings,
@@ -714,7 +740,8 @@ impl Call {
     }
 
     /// Creates an object that was decoded and whose fields have managers.
-    fn store_new(&self, mut object: Value, dry_run: bool) -> Result<Arc<Value>> {
+    /// After an apply its managers belong to it, whatever they weigh.
+    fn store_new(&self, mut object: Value, applied: bool, dry_run: bool) -> Result<Arc<Value>> {
         let kind = self.kind;
         let sent_name = text(&object, &["metadata", "name"]).to_string();
         self.check_namespace(&sent_name)?;
@@ -744,14 +771,18 @@ impl Call {
             if !errors.0.is_empty() {
                 return Err(Refusal::invalid(kind, &name, errors));
             }
-            check_size(&object, 0)?;
+            fit(&mut object, 0, applied)?;
             let object = events::to_stored(object, kind);
             let mut refused = None;
             let created = self
                 .store
-                .create_object(kind, object, dry_run, |services, object| {
+                .create_object(kind, object, dry_run, |around, object| {
+                    if let Err(why) = self.may_be_in(around.namespace.as_deref(), &name) {
+                        refused = Some(why);
+                        return Err(ApiError::Invalid("no namespace".into()));
+                    }
                     if kind.kind == "Service" {
-                        network::allocate(object, services, "").map_err(|errors| {
+                        network::allocate(object, &around.services, "").map_err(|errors| {
                             refused = Some(Refusal::invalid(kind, &name, errors));
                             ApiError::Invalid("no address".into())
                         })?;
@@ -816,7 +847,7 @@ impl Call {
             if let Some(refusal) = &self.no_create {
                 return Ok(refusal.clone().into_response());
             }
-            let mut object = object;
+            let mut object = object.clone();
             set(
                 &mut object,
                 &["metadata", "name"],
@@ -828,11 +859,14 @@ impl Call {
                 at: Utc::now(),
             };
             track(&Value::Null, &mut object, self.kind, writer);
-            let stored = self.store_new(object, options.dry_run)?;
-            return Ok(with_warnings(
-                self.one(StatusCode::CREATED, &stored),
-                &warnings,
-            ));
+            match self.store_new(object, false, options.dry_run) {
+                // Somebody else was faster: it is an update now.
+                Err(refusal) if refusal.already_exists() => {}
+                stored => {
+                    let answer = self.one(StatusCode::CREATED, &*stored?);
+                    return Ok(with_warnings(answer, &warnings));
+                }
+            }
         }
         // Of these only somebody who knows the last state writes the next.
         if matches!(self.kind.kind, "Lease" | "PodDisruptionBudget") && version(&object) == 0 {
@@ -891,7 +925,7 @@ impl Call {
                 if !errors.0.is_empty() {
                     return Err(Refusal::invalid(kind, name, errors));
                 }
-                check_size(&new, names::size(live))?;
+                fit(&mut new, names::size(live), !untracked)?;
                 return Ok(new);
             }
             let finalizers = at(&new, &["spec", "finalizers"]).cloned();
@@ -911,7 +945,7 @@ impl Call {
             if !errors.0.is_empty() {
                 return Err(Refusal::invalid(kind, name, errors));
             }
-            check_size(&new, names::size(live))?;
+            fit(&mut new, names::size(live), !untracked)?;
             Ok(events::to_stored(new, kind))
         });
         let written = written.map_err(self.refused(name))??;
@@ -1049,32 +1083,44 @@ impl Call {
             })?;
             return Ok(self.answer.write(StatusCode::OK, &scale_of(&written)));
         }
-        if self.stored(&self.name).is_err() && self.subresource.is_empty() && named.is_empty() {
-            if let Some(refusal) = &self.no_create {
-                return Ok(refusal.clone().into_response());
+        let may_make = self.subresource.is_empty() && named.is_empty();
+        // It can come or go between the look at it and the write.
+        for _ in 0..MOST_ROUNDS {
+            if may_make && self.stored(&self.name).is_err() {
+                if let Some(refusal) = &self.no_create {
+                    return Ok(refusal.clone().into_response());
+                }
+                let mut live = json!({
+                    "apiVersion": expected, "kind": self.kind.kind,
+                    "metadata": { "name": self.name },
+                });
+                if self.kind.namespaced {
+                    live["metadata"]["namespace"] = self.namespace.as_str().into();
+                }
+                let writer = Writer {
+                    manager: &options.manager,
+                    subresource: "",
+                    at: Utc::now(),
+                };
+                let new = applied(&live, &config, writer)?;
+                match self.store_new(new, true, options.dry_run) {
+                    Err(refusal) if refusal.already_exists() => {}
+                    created => return Ok(self.one(StatusCode::CREATED, &*created?)),
+                }
             }
-            let mut live = json!({
-                "apiVersion": expected, "kind": self.kind.kind, "metadata": { "name": self.name },
+            let written = self.replace(options, |live, writer| {
+                Ok((applied(live, &config, writer)?, false))
             });
-            if self.kind.namespaced {
-                live["metadata"]["namespace"] = self.namespace.as_str().into();
-            }
-            let writer = Writer {
-                manager: &options.manager,
-                subresource: "",
-                at: Utc::now(),
-            };
-            let new = applied(&live, &config, writer)?;
-            match self.store_new(new, options.dry_run) {
-                // Somebody else was faster: it is an update now.
-                Err(refusal) if refusal.code == StatusCode::CONFLICT => {}
-                created => return Ok(self.one(StatusCode::CREATED, &*created?)),
+            match written {
+                Err(refusal) if may_make && refusal.code == StatusCode::NOT_FOUND => {}
+                written => return Ok(self.one(StatusCode::OK, &*written?)),
             }
         }
-        let written = self.replace(options, |live, writer| {
-            Ok((applied(live, &config, writer)?, false))
-        })?;
-        Ok(self.one(StatusCode::OK, &written))
+        Err(Refusal::conflict(
+            self.kind,
+            &self.name,
+            crate::store::OBJECT_MODIFIED,
+        ))
     }
 
     /// Writes the replicas of a scale into the object that it belongs to.
@@ -1525,11 +1571,23 @@ fn set_condition(pod: &mut Value, mut condition: Value) {
     set(pod, &["status", "conditions"], Some(conditions.into()));
 }
 
+/// How often an apply looks again whether its object is there.
+const MOST_ROUNDS: usize = 100;
+
 /// Refuses an object that is too large to be stored. One that is there already
 /// can become smaller.
-fn check_size(object: &Value, before: usize) -> Result<()> {
-    if names::size(object) > LARGEST_OBJECT.max(before) {
-        return Err(Refusal::too_large());
+///
+/// Who manages which field is given up before that, as in Kubernetes, but not
+/// after an apply, which would not know the next time what it owns.
+fn fit(object: &mut Value, before: usize, applied: bool) -> Result<()> {
+    let limit = LARGEST_OBJECT.max(before);
+    let mut size = names::size(object);
+    if size > limit && !applied {
+        set(object, &["metadata", "managedFields"], None);
+        size = names::size(object);
+    }
+    if size > limit {
+        return Err(Refusal::too_large_object(size, limit));
     }
     Ok(())
 }

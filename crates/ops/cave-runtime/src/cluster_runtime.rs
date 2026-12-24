@@ -281,10 +281,9 @@ impl ClusterRuntime {
         // Background: apiserver WAL writer — appends the ResourceStore's
         // Added/Modified/Deleted events to disk with fsync, as JSON-encoded
         // payloads.
-        let api_wal_path = self.data_dir.join("apiserver/wal.log");
-        let api_wal_rx = self.apiserver_store.subscribe();
+        let api_log = apiserver_persist::run_wal_writer(&self.data_dir, &self.apiserver_store);
         tokio::spawn(async move {
-            if let Err(e) = apiserver_persist::run_wal_writer(api_wal_path, api_wal_rx).await {
+            if let Err(e) = api_log.await {
                 warn!(error = %e, "apiserver WAL writer task ended");
             }
         });
@@ -1066,12 +1065,24 @@ mod apiserver_persist {
         Ok(store)
     }
 
-    /// Drive the WAL writer task. Returns when the broadcast subscription
-    /// closes. Spawned by `ClusterRuntime::spawn_listeners`.
-    pub async fn run_wal_writer(
-        wal_path: PathBuf,
+    /// Drive the WAL writer task, for all changes from now on. Returns when the
+    /// store is gone. Spawned by `ClusterRuntime::spawn_listeners`.
+    ///
+    /// The store does not wait for it. If it falls so far behind that changes
+    /// are lost for the log, it writes a snapshot at once, which has them.
+    pub fn run_wal_writer(
+        data_dir: &Path,
+        store: &Arc<ResourceStore>,
+    ) -> impl Future<Output = Result<()>> + Send + 'static {
+        write_log(data_dir.into(), store.subscribe(), Arc::downgrade(store))
+    }
+
+    async fn write_log(
+        data_dir: PathBuf,
         mut rx: cave_kernel::eventbus::Subscription<WatchEvent>,
+        store: std::sync::Weak<ResourceStore>,
     ) -> Result<()> {
+        let wal_path = data_dir.join("apiserver/wal.log");
         if let Some(parent) = wal_path.parent() {
             tokio::fs::create_dir_all(parent).await.ok();
         }
@@ -1088,7 +1099,16 @@ mod apiserver_persist {
             // The disk can be full. What comes behind a part can be read, too.
             warn!(error = %format!("{e:#}"), "the log of the apiserver goes on behind a part of a record");
         }
+        let mut incomplete = false;
         loop {
+            // Without a store there is nothing to save any more; whoever ends it
+            // writes the last snapshot.
+            if let Some(store) = store.upgrade().filter(|_| incomplete) {
+                match persist_snapshot(&data_dir, &store).await {
+                    Ok(()) => incomplete = false,
+                    Err(e) => warn!(error = %e, "the log lacks changes, and so does the snapshot"),
+                }
+            }
             // cave_kernel::eventbus::Subscription wraps tokio broadcast.
             match rx.recv().await {
                 Ok(ev) => {
@@ -1109,6 +1129,7 @@ mod apiserver_persist {
                 }
                 Err(EventBusError::Lagged(n)) => {
                     warn!(skipped = n, "apiserver WAL subscriber lagged");
+                    incomplete = true;
                 }
                 Err(EventBusError::Closed) => {
                     debug!("apiserver WAL writer: broadcast closed");
@@ -1421,15 +1442,36 @@ mod apiserver_persist {
         /// returns when the log is complete.
         async fn logged<T>(
             dir: &Path,
-            store: ResourceStore,
+            store: impl Into<Arc<ResourceStore>>,
             work: impl AsyncFn(&ResourceStore) -> T,
         ) -> T {
-            let log = run_wal_writer(dir.join("apiserver/wal.log"), store.subscribe());
-            let log = tokio::spawn(log);
+            let store = store.into();
+            let log = tokio::spawn(run_wal_writer(dir, &store));
             let result = work(&store).await;
             drop(store); // The writer ends when it has written the last event.
             log.await.unwrap().unwrap();
             result
+        }
+
+        /// More changes at once than the log is told of: they are on the disk
+        /// all the same.
+        #[tokio::test]
+        async fn many_changes_at_once_are_there_after_a_restart() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let snapshot = tmp.path().join("apiserver/snapshot.json");
+            let kept = logged(tmp.path(), ResourceStore::new(), async |store| {
+                for i in 0..6000 {
+                    store.create(ns_resource(&format!("n-{i}"))).unwrap();
+                }
+                while !snapshot.exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                held(store)
+            });
+            let kept = tokio::time::timeout(std::time::Duration::from_secs(60), kept).await;
+            let restored = restore(tmp.path()).await.unwrap();
+            assert_eq!(restored.count("Namespace"), 6000);
+            assert_eq!(held(&restored), kept.expect("a snapshot is written"));
         }
 
         /// A committed entry is a change like any other: the log has it.
@@ -1441,8 +1483,7 @@ mod apiserver_persist {
                 kv: Arc::default(),
                 resources: Arc::default(),
             };
-            let log = tmp.path().join("apiserver/wal.log");
-            let log = tokio::spawn(run_wal_writer(log, targets.resources.subscribe()));
+            let log = tokio::spawn(run_wal_writer(tmp.path(), &targets.resources));
             for (index, phase) in [(1, "Active"), (2, "Terminating")] {
                 let mut resource = serde_json::to_value(ns_resource("applied")).unwrap();
                 resource["status"]["phase"] = phase.into();

@@ -7,7 +7,19 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
-- Requests that are large or unusual get an answer soon, and others do not wait
+- At most 200 changes and 400 reads are waiting or worked on at the same time, as
+  in kube-apiserver; the next one gets a 429 with `Retry-After`. A request that
+  waits has no thread meanwhile (`ResourceStore::turn`).
+- Before an object is refused for its size, it is stored without
+  `managedFields`, as in Kubernetes, but not after an apply. The answer says the
+  size of the object and the limit.
+- An object is not stored in a namespace that goes meanwhile. `create_object`
+  gives its function what is around the object, `Around`.
+- An owner that waits for what belongs to it (`foregroundDeletion`) and for a
+  finalizer of somebody else goes when both are done; it stayed before.
+- An apply, and an update that may make an object, are done whether the object
+  comes or goes meanwhile.
+- Requests that are large or unusual get an answer soon, and others wait less
   for it. The time for a list grows with its length, no longer with its square.
   The work is done beside the threads that serve the network, and the store is
   only locked to compare and to write. If an object has changed meanwhile, the
@@ -16,7 +28,7 @@ the runtime hits `v1.0`.
 - Limits, as in Kubernetes where it has them: an object has at most 1.5 MiB as
   JSON (413; a larger one that is there can become smaller), a JSON patch copies
   and moves at most 3 MiB and nests at most 128 levels, a YAML document stands
-  for at most twice the largest body. An answer names at most 100 mistakes, and
+  for what goes with its length. An answer names at most 100 mistakes, and
   the warnings about unknown fields have at most 4 KiB. The changes that are
   kept for watches have at most 64 MiB together.
 - What belongs to a deleted object goes with it, however long the chain is. It

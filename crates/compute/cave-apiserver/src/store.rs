@@ -36,6 +36,7 @@
 
 use crate::api::json::{at, fields_at, items, set, text};
 use crate::api::kinds::{by_kind, Kind, KINDS};
+use crate::api::queue::Queue;
 use crate::api::{decode, defaults, names, schema};
 use crate::error::{ApiError, ApiResult};
 use crate::resources::Resource;
@@ -45,7 +46,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::RangeInclusive;
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use tokio::sync::OwnedMutexGuard;
 
 type ResourceKey = (String, String, String); // (kind, namespace, name)
 
@@ -91,9 +93,51 @@ pub struct ResourceStore {
     watch_bus: EventBus<WatchEvent>,
     /// The version of the last change, for whoever waits for one.
     latest: tokio::sync::watch::Sender<u64>,
-    /// Who is at work on which object. They come one after the other, and
-    /// everybody else goes on meanwhile.
-    turns: Mutex<HashMap<ResourceKey, Arc<Mutex<()>>>>,
+    turns: Arc<Turns>,
+    /// The requests that are about this store.
+    pub(crate) queue: Queue,
+}
+
+/// Who is at work on which object. They come one after the other, so that they
+/// do not do their work in vain, and everybody else goes on meanwhile.
+#[derive(Default)]
+struct Turns(Mutex<HashMap<ResourceKey, Arc<tokio::sync::Mutex<()>>>>);
+
+impl Turns {
+    fn all(&self) -> MutexGuard<'_, HashMap<ResourceKey, Arc<tokio::sync::Mutex<()>>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The turn of somebody who changes an object. The next one has it when this is
+/// dropped. Nothing depends on it but the time that a change takes.
+pub struct Turn {
+    turns: Arc<Turns>,
+    key: ResourceKey,
+    /// The first is taken before the second is, and also given back first.
+    held: Option<OwnedMutexGuard<()>>,
+    own: Option<Arc<tokio::sync::Mutex<()>>>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut turns = self.turns.all();
+        self.held = None;
+        self.own = None;
+        // Whoever waits or works has one, too, and gets it under this lock.
+        let left = turns.get(&self.key).map(Arc::strong_count);
+        if left == Some(1) {
+            turns.remove(&self.key);
+        }
+    }
+}
+
+/// What is there around a new object.
+pub struct Around {
+    /// All services, if it is one.
+    pub services: Vec<Arc<Value>>,
+    /// Its namespace, `None` if there is none.
+    pub namespace: Option<Arc<Value>>,
 }
 
 /// An object as it is stored, as a type and as JSON.
@@ -252,7 +296,8 @@ impl ResourceStore {
             }),
             watch_bus: EventBus::new(WATCH_BUS_CAPACITY),
             latest: tokio::sync::watch::Sender::new(1),
-            turns: Mutex::default(),
+            turns: Arc::default(),
+            queue: Queue::default(),
         }
     }
 
@@ -266,20 +311,19 @@ impl ResourceStore {
         self.state.write().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits until nobody else is at work on this object, and does `work`.
-    fn in_turn<T>(&self, key: &ResourceKey, work: impl FnOnce() -> T) -> T {
-        let turns = || self.turns.lock().unwrap_or_else(PoisonError::into_inner);
-        let turn = turns().entry(key.clone()).or_default().clone();
-        let done = {
-            let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
-            work()
+    /// Waits until nobody else is at work on this object. All services are one
+    /// here.
+    pub async fn turn(&self, kind: &Kind, namespace: &str, name: &str) -> Turn {
+        let key = turn_of(kind, &key(kind, namespace, name));
+        let own = self.turns.all().entry(key.clone()).or_default().clone();
+        let mut turn = Turn {
+            turns: self.turns.clone(),
+            key,
+            held: None,
+            own: Some(own.clone()),
         };
-        let mut turns = turns();
-        // The map has one, and this is the other.
-        if Arc::strong_count(&turn) == 2 {
-            turns.remove(key);
-        }
-        done
+        turn.held = Some(own.lock_owned().await);
+        turn
     }
 
     /// Makes one change: gives it the next version, stores it and tells the
@@ -467,57 +511,68 @@ impl ResourceStore {
         self.read().last_change
     }
 
-    /// Stores a new object. `prepare` gets the services that are there if the
-    /// object is one, and can change it. It is called again if there are others
-    /// before the object is stored. `dry_run` does all but store it.
+    /// Stores a new object. `prepare` gets what is around it and can change it.
+    /// It is called again if that has changed before the object is stored.
+    /// `dry_run` does all but store it.
     pub fn create_object(
         &self,
         kind: &Kind,
         object: Value,
         dry_run: bool,
-        mut prepare: impl FnMut(&[Arc<Value>], &mut Value) -> ApiResult<()>,
+        mut prepare: impl FnMut(&Around, &mut Value) -> ApiResult<()>,
     ) -> ApiResult<Arc<Value>> {
         let place = |field: &str| text(&object, &["metadata", field]).to_string();
         let (namespace, name) = (place("namespace"), place("name"));
         let key = key(kind, &namespace, &name);
-        let exists = || ApiError::AlreadyExists {
-            kind: kind.stored.into(),
-            name: name.clone(),
-        };
-        self.in_turn(&turn_of(kind, &key), || {
-            for _ in 0..MOST_ATTEMPTS {
-                let (services, version) = {
-                    let state = self.read();
-                    if state.resources.contains_key(&key) {
-                        return Err(exists());
-                    }
-                    (state.services_for(kind), state.services)
-                };
-                let mut object = object.clone();
-                prepare(&services, &mut object)?;
-                let resource = whole(first_of(parse(object)?));
-                if dry_run {
-                    return Ok(resource.to_object());
-                }
-                let mut state = self.write();
-                if state.resources.contains_key(&key) {
-                    return Err(exists());
-                }
-                if kind.kind != "Service" || state.services == version {
-                    let created = self.commit_whole(&mut state, WatchEventType::Added, resource);
-                    return Ok(created.to_object());
-                }
+        let around = ("Namespace".to_string(), String::new(), namespace);
+        for attempt in 1.. {
+            // Whoever has lost that often against others keeps them out.
+            let mut kept = (attempt == MOST_ATTEMPTS).then(|| self.write());
+            let look = |state: &State| match state.resources.contains_key(&key) {
+                true => Err(ApiError::AlreadyExists {
+                    kind: kind.stored.into(),
+                    name: name.clone(),
+                }),
+                false => Ok((
+                    Around {
+                        services: state.services_for(kind),
+                        namespace: state.object(&around),
+                    },
+                    state.services,
+                )),
+            };
+            let (before, version) = match &kept {
+                Some(state) => look(state)?,
+                None => look(&self.read())?,
+            };
+            let mut object = object.clone();
+            prepare(&before, &mut object)?;
+            let resource = whole(first_of(parse(object)?));
+            if dry_run {
+                return Ok(resource.to_object());
             }
-            Err(ApiError::Conflict(OBJECT_MODIFIED.into()))
-        })
+            let mut state = kept.take().unwrap_or_else(|| self.write());
+            let (now, services) = look(&state)?;
+            // One namespace for another, or one that is to go by now.
+            let of = |around: &Around| {
+                let field = |one: &Value, name| at(one, &["metadata", name]).cloned();
+                let namespace = around.namespace.as_ref();
+                namespace.map(|one| (field(one, "uid"), field(one, "deletionTimestamp")))
+            };
+            if of(&before) == of(&now) && (kind.kind != "Service" || services == version) {
+                let created = self.commit_whole(&mut state, WatchEventType::Added, resource);
+                return Ok(created.to_object());
+            }
+        }
+        Err(ApiError::Conflict(OBJECT_MODIFIED.into()))
     }
 
     /// Stores what `change` makes of an object. `change` also gets the services
     /// that are there if the object is one.
     ///
     /// Others write meanwhile. If it was this object, or a service, `change` is
-    /// called again with the new state. Of those who change an object here one
-    /// waits for the other, so that they do not do their work in vain.
+    /// called again with the new state. Whoever takes a [`Self::turn`] before
+    /// does not do the work in vain.
     ///
     /// Nothing happens if the object says the same afterwards.
     pub fn change_object<E>(
@@ -529,41 +584,39 @@ impl ResourceStore {
         mut change: impl FnMut(&Arc<Value>, &[Arc<Value>]) -> Result<Value, E>,
     ) -> ApiResult<Result<Arc<Value>, E>> {
         let key = key(kind, namespace, name);
-        self.in_turn(&turn_of(kind, &key), || {
-            for attempt in 1.. {
-                // Whoever has lost that often against others keeps them out.
-                let mut kept = (attempt == MOST_ATTEMPTS).then(|| self.write());
-                let read = |state: &State| {
-                    let stored = state.resources.get(&key).cloned();
-                    let stored = stored.ok_or_else(|| not_found(kind.stored, name))?;
-                    ApiResult::Ok((stored, state.services_for(kind), state.services))
-                };
-                let (stored, services, version) = match &kept {
-                    Some(state) => read(state)?,
-                    None => read(&self.read())?,
-                };
-                let live = &stored.object;
-                let object = match change(live, &services) {
-                    Ok(object) => object,
-                    Err(refused) => return Ok(Err(refused)),
-                };
-                let resource = whole(next_of(&stored.resource, parse(object)?));
-                if same_but_version(live, &resource.to_object()) {
-                    return Ok(Ok(live.clone()));
-                }
-                if dry_run {
-                    return Ok(Ok(resource.to_object()));
-                }
-                let mut state = kept.take().unwrap_or_else(|| self.write());
-                let now = state.resources.get(&key).map(|stored| &stored.object);
-                let unchanged = now.is_some_and(|now| Arc::ptr_eq(now, live));
-                if unchanged && (kind.kind != "Service" || state.services == version) {
-                    let written = self.commit_or_finish(&mut state, resource);
-                    return Ok(Ok(written.to_object()));
-                }
+        for attempt in 1.. {
+            // Whoever has lost that often against others keeps them out.
+            let mut kept = (attempt == MOST_ATTEMPTS).then(|| self.write());
+            let read = |state: &State| {
+                let stored = state.resources.get(&key).cloned();
+                let stored = stored.ok_or_else(|| not_found(kind.stored, name))?;
+                ApiResult::Ok((stored, state.services_for(kind), state.services))
+            };
+            let (stored, services, version) = match &kept {
+                Some(state) => read(state)?,
+                None => read(&self.read())?,
+            };
+            let live = &stored.object;
+            let object = match change(live, &services) {
+                Ok(object) => object,
+                Err(refused) => return Ok(Err(refused)),
+            };
+            let resource = whole(next_of(&stored.resource, parse(object)?));
+            if same_but_version(live, &resource.to_object()) {
+                return Ok(Ok(live.clone()));
             }
-            Err(ApiError::Conflict(OBJECT_MODIFIED.into()))
-        })
+            if dry_run {
+                return Ok(Ok(resource.to_object()));
+            }
+            let mut state = kept.take().unwrap_or_else(|| self.write());
+            let now = state.resources.get(&key).map(|stored| &stored.object);
+            let unchanged = now.is_some_and(|now| Arc::ptr_eq(now, live));
+            if unchanged && (kind.kind != "Service" || state.services == version) {
+                let written = self.commit_or_finish(&mut state, resource);
+                return Ok(Ok(written.to_object()));
+            }
+        }
+        Err(ApiError::Conflict(OBJECT_MODIFIED.into()))
     }
 
     /// Deletes an object, or marks it to be deleted when what it waits for has
@@ -826,16 +879,24 @@ impl ResourceStore {
                             continue;
                         };
                         // Most of them wait for more, and are not copied.
-                        let more = |one: &Value| one != FOREGROUND || state.has_dependents(&waits);
-                        if items(&waits, &["metadata", "finalizers"]).iter().any(more) {
+                        let goes_on = if is_in_foreground(&waits) {
+                            !state.has_dependents(&waits)
+                        } else {
+                            is_finished(&waits, state)
+                        };
+                        if !goes_on {
                             continue;
                         }
                         let mut last = Value::clone(&waits);
                         remove_finalizer(&mut last, FOREGROUND);
-                        if !is_finished(&last, state) {
+                        let finished = is_finished(&last, state);
+                        let Ok(resource) = parse(last) else {
                             continue;
-                        }
-                        if let Ok(resource) = parse(last) {
+                        };
+                        if !finished {
+                            // It waits for something else, and not for this.
+                            self.commit(state, WatchEventType::Modified, resource);
+                        } else {
                             let last = self.commit(state, WatchEventType::Deleted, resource);
                             work.push(Work::Collect(last.to_object()));
                         }

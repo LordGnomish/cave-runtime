@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Thousands of changes at once in the apiserver of a cluster, the deletion of a
+  large namespace for example, are all on the disk: if the log falls behind, a
+  snapshot is written at once.
 - **Requests that are not carried out say so.** Many routes of the modules for
   artifacts, deployments, rollouts, pipelines, feature flags, backups, clusters,
   runbooks, streams, dashboards and access requests answered success and did
