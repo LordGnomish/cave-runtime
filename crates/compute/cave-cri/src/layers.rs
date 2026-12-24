@@ -60,6 +60,42 @@ fn chain_id(below: Option<&Digest>, diff_id: &Digest) -> Digest {
     }
 }
 
+/// Remove the folder `top` with everything in it.
+///
+/// [`std::fs::remove_dir_all`] keeps every folder open that it is in, and a
+/// layer can have more of them in each other than a process may have files
+/// open. Here a folder that is found in another one is moved up to `top`
+/// first, so there are never more than two open.
+fn remove_tree(top: &Path) -> std::io::Result<()> {
+    // Another name each time: a removal that was cut short can have left some.
+    let name = uuid::Uuid::new_v4().simple();
+    let mut moved = 0u64;
+    loop {
+        let mut is_empty = true;
+        for entry in std::fs::read_dir(top)? {
+            let entry = entry?;
+            is_empty = false;
+            if !entry.file_type()?.is_dir() {
+                std::fs::remove_file(entry.path())?;
+                continue;
+            }
+            for inside in std::fs::read_dir(entry.path())? {
+                let inside = inside?;
+                if inside.file_type()?.is_dir() {
+                    moved += 1;
+                    std::fs::rename(inside.path(), top.join(format!("{name}-{moved}")))?;
+                } else {
+                    std::fs::remove_file(inside.path())?;
+                }
+            }
+            std::fs::remove_dir(entry.path())?;
+        }
+        if is_empty {
+            return std::fs::remove_dir(top);
+        }
+    }
+}
+
 /// Whose turn it is to unpack a layer: no layer is unpacked twice at the same
 /// time, and no more than [`AT_ONCE`] are.
 #[derive(Debug, Default)]
@@ -218,7 +254,12 @@ impl LayerStore {
         })();
         done.map_err(|e| {
             let e = self.with_missing_inodes(e);
-            std::fs::remove_dir_all(&new).ok();
+            match remove_tree(&new) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    tracing::warn!("{} stays: {e}", new.display());
+                }
+                _ => {}
+            }
             e
         })
     }
@@ -313,7 +354,7 @@ impl LayerStore {
                     let new = format!("{UNFINISHED}{}", uuid::Uuid::new_v4().simple());
                     let new = self.layers.join(new);
                     std::fs::rename(&place, &new)?;
-                    std::fs::remove_dir_all(&new)?;
+                    remove_tree(&new)?;
                 }
             }
         }
@@ -329,7 +370,7 @@ impl LayerStore {
         for entry in entries {
             let entry = entry?;
             if entry.file_name().to_string_lossy().starts_with(UNFINISHED) {
-                std::fs::remove_dir_all(entry.path())?;
+                remove_tree(&entry.path())?;
             }
         }
         Ok(())
