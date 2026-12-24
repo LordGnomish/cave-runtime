@@ -12,7 +12,7 @@ use super::kinds::{Kind, RBAC};
 use super::names::MOST;
 use super::quantity::Quantity;
 use serde_json::Value;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// One thing that is wrong, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -545,11 +545,13 @@ pub fn validate_update(old: &Value, new: &Value, kind: &Kind) -> Errors {
                 super::json::set(&mut driver, &["allocatable"], None);
                 driver
             };
+            let drivers = items(&new_spec, &["drivers"]).iter();
+            let now: HashMap<&str, &Value> =
+                drivers.map(|one| (text(one, &["name"]), one)).collect();
             for old in items(&old_spec, &["drivers"]) {
-                for new in items(&new_spec, &["drivers"]) {
-                    if old["name"] == new["name"] && fixed(old) != fixed(new) {
-                        errors.invalid("spec.drivers", new, "field is immutable");
-                    }
+                let new = now.get(text(old, &["name"]));
+                if let Some(new) = new.filter(|new| fixed(old) != fixed(new)) {
+                    errors.invalid("spec.drivers", new, "field is immutable");
                 }
             }
         }

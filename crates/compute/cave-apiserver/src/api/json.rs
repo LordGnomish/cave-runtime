@@ -196,9 +196,12 @@ impl<'de> Visitor<'de> for Count<'_> {
 /// at least.
 const VALUE: usize = 2;
 
-/// What a document can have: twice as much as the largest body, so that no body
-/// without aliases is refused.
-const MOST_IN_YAML: usize = 2 * super::serve::LARGEST_BODY;
+/// What a document can have goes with its length. The most that a text without
+/// aliases has is five for two characters: `a,` in `{a,b}` is a key with its
+/// text, and a value.
+fn most_in_yaml(length: usize) -> usize {
+    length / 2 * 5 + 256 * 1024
+}
 
 /// Reads YAML as the JSON it stands for. What `0644` and `yes` are depends on
 /// the field, see [`super::decode::plain_scalars`].
@@ -213,7 +216,7 @@ pub fn parse_yaml(yaml: &[u8]) -> Result<Value, String> {
         let first = serde_yaml::Deserializer::from_slice(yaml).next();
         first.ok_or_else(|| "the document is empty".to_string())
     };
-    Count(&Cell::new(MOST_IN_YAML))
+    Count(&Cell::new(most_in_yaml(yaml.len())))
         .deserialize(document()?)
         .map_err(|e| e.to_string())?;
     let mut value = serde_yaml::Value::deserialize(document()?).map_err(|e| e.to_string())?;

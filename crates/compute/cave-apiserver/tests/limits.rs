@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! Large and unusual requests get an answer, and get it soon, and nobody else
-//! waits for it.
+//! Large and unusual requests get an answer, and get it soon, and others wait
+//! little for it.
 
 use axum::body::{to_bytes, Body};
 use axum::http::{HeaderMap, Request};
 use cave_apiserver::api::kinds::by_kind;
+use cave_apiserver::error::ApiError;
 use cave_apiserver::resources::{ConfigMap, ObjectMeta, Resource};
-use cave_apiserver::store::ResourceStore;
+use cave_apiserver::store::{Deletion, ResourceStore};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -390,7 +391,7 @@ fn what_is_carried_along_is_for_one_kind() {
         "metadata": { "name": "a", "namespace": "default" },
     });
     store
-        .create_object(kind, sent, false, |_, _| Ok(()))
+        .create_object(kind, sent, false, |_, _| Ok::<_, ApiError>(()))
         .unwrap();
     let mut metadata = store
         .get("ConfigMap", "default", "a")
@@ -410,4 +411,266 @@ fn what_is_carried_along_is_for_one_kind() {
     let secret = serde_json::to_value(secret).unwrap();
     assert_eq!(secret["kind"], "Secret");
     assert_eq!((secret.get("immutable"), secret.get("data")), (None, None));
+}
+
+// ── Those who wait ────────────────────────────────────────────────────────────
+
+/// Those who wait until they can change an object have no thread meanwhile, so
+/// every other request is answered.
+#[test]
+fn who_waits_for_an_object_keeps_nobody_from_the_others() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(2)
+        .enable_all()
+        .build();
+    runtime.unwrap().block_on(async {
+        let server = Arc::new(Server::new());
+        server.create(MAPS, map("a")).await;
+        let turn = server
+            .store
+            .turn(by_kind("ConfigMap").unwrap(), "default", "a");
+        let turn = turn.await;
+        let writers: Vec<_> = (0..20)
+            .map(|i| {
+                let server = server.clone();
+                tokio::spawn(async move {
+                    let patch = json!({ "data": { format!("k{i}"): "1" } });
+                    server
+                        .send("PATCH", &format!("{MAPS}/a"), STRATEGIC, &patch)
+                        .await
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        server.create(MAPS, map("b")).await;
+        let (code, _) = server
+            .send("GET", &format!("{MAPS}/a"), JSON, &Value::Null)
+            .await;
+        assert_eq!(code, 200);
+        assert!(writers.iter().all(|writer| !writer.is_finished()));
+        drop(turn);
+        for writer in writers {
+            assert_eq!(writer.await.unwrap().0, 200);
+        }
+        let (_, a) = server
+            .send("GET", &format!("{MAPS}/a"), JSON, &Value::Null)
+            .await;
+        assert_eq!(a["data"].as_object().unwrap().len(), 21);
+    });
+}
+
+/// `--max-mutating-requests-inflight` of kube-apiserver, 200: whoever comes when
+/// that many are waiting is told to come again.
+#[tokio::test]
+async fn who_comes_when_too_many_wait_is_told_so() {
+    let server = Arc::new(Server::new());
+    server.create(MAPS, map("a")).await;
+    let turn = server
+        .store
+        .turn(by_kind("ConfigMap").unwrap(), "default", "a")
+        .await;
+    let writers: Vec<_> = (0..200)
+        .map(|_| {
+            let server = server.clone();
+            tokio::spawn(async move {
+                server
+                    .send("PATCH", &format!("{MAPS}/a"), STRATEGIC, &map("a"))
+                    .await
+            })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (code, headers, answer) = server.ask("POST", MAPS, JSON, &map("b").to_string()).await;
+    assert_eq!((code, &answer["reason"]), (429, &json!("TooManyRequests")));
+    assert_eq!(headers["retry-after"], "1");
+    // Who only reads does not wait for them.
+    let (code, _) = server
+        .send("GET", &format!("{MAPS}/a"), JSON, &Value::Null)
+        .await;
+    assert_eq!(code, 200);
+    drop(turn);
+    for writer in writers {
+        assert_eq!(writer.await.unwrap().0, 200);
+    }
+    server.create(MAPS, map("b")).await;
+}
+
+/// What a text in YAML can stand for goes with its length.
+#[test]
+fn a_short_yaml_stands_for_little_and_a_long_one_without_aliases_for_itself() {
+    use cave_apiserver::api::json::parse_yaml;
+    let numbers = vec!["1"; 1700].join(",");
+    let again = vec!["*l"; 1700].join(",");
+    let yaml = format!("a: &l [{numbers}]\nb: [{again}]\n");
+    assert!(parse_yaml(yaml.as_bytes()).is_err());
+
+    let long = format!("[{}]", vec!["{a,b}"; 500_000].join(","));
+    let read = parse_yaml(long.as_bytes()).unwrap();
+    assert_eq!(read.as_array().unwrap().len(), 500_000);
+}
+
+// ── The size of an object ─────────────────────────────────────────────────────
+
+/// Who manages which field is given up before an object is refused for its size,
+/// but not after an apply (`create.go`, `update.go` and `patch.go` in
+/// `staging/src/k8s.io/apiserver/pkg/endpoints/handlers`).
+#[tokio::test]
+async fn an_object_can_be_stored_without_the_managers_of_its_fields() {
+    let server = Server::new();
+    let data: serde_json::Map<String, Value> = (0..25_000)
+        .map(|i| (format!("key-{i:05}"), json!("x".repeat(33))))
+        .collect();
+    let mut object = json!({
+        "apiVersion": "v1", "kind": "ConfigMap", "metadata": { "name": "a" }, "data": data,
+    });
+    let created = server.create(MAPS, object.clone()).await;
+    assert!(created["metadata"].get("managedFields").is_none());
+
+    object["metadata"]["name"] = "b".into();
+    let path = format!("{MAPS}/b?fieldManager=a");
+    let (code, answer) = server.send("PATCH", &path, APPLY, &object).await;
+    assert_eq!(code, 413);
+    let message = answer["message"].as_str().unwrap();
+    assert!(
+        message.contains("1572864") && message.contains("the object"),
+        "{message}"
+    );
+}
+
+/// An object that is over the limit since before there was one, because of who
+/// manages which field, can be scaled and get a status.
+#[tokio::test]
+async fn an_object_that_is_too_large_already_can_still_be_worked_with() {
+    let server = Server::new();
+    let kind = by_kind("Deployment").unwrap();
+    let fields: serde_json::Map<String, Value> = (0..15_000)
+        .map(|i| (format!("f:field-{i:05}"), json!({})))
+        .collect();
+    let large = json!({
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": {
+            "name": "a", "namespace": "default", "uid": "00000000-0000-0000-0000-000000000001",
+            "annotations": { "example.com/a": "x".repeat(200 * 1024) },
+            "managedFields": [{ "manager": "a", "operation": "Update", "apiVersion": "apps/v1",
+                "fieldsType": "FieldsV1", "fieldsV1": { "f:metadata": fields } }],
+        },
+        "spec": {
+            "replicas": 3, "selector": { "matchLabels": { "a": "b" } },
+            "template": { "metadata": { "labels": { "a": "b" } }, "spec": { "containers": [{
+                "name": "c", "image": "i", "args": ["x".repeat(1200 * 1024)],
+            }] } },
+        },
+    });
+    let stored = server
+        .store
+        .create_object(kind, large, false, |_, _| Ok::<_, ApiError>(()));
+    stored.unwrap();
+    let one = "/apis/apps/v1/namespaces/default/deployments/a";
+    let scale = json!({ "spec": { "replicas": 0 } });
+    let merge = "application/merge-patch+json";
+    let (code, answer) = server
+        .send("PATCH", &format!("{one}/scale"), merge, &scale)
+        .await;
+    assert_eq!(code, 200, "{}", answer["message"]);
+    let status = json!({ "status": { "observedGeneration": 2 } });
+    let (code, answer) = server
+        .send("PATCH", &format!("{one}/status"), merge, &status)
+        .await;
+    assert_eq!(code, 200, "{}", answer["message"]);
+}
+
+// ── What goes meanwhile ───────────────────────────────────────────────────────
+
+/// An object that is made while its namespace goes is not left behind.
+#[test]
+fn an_object_is_not_stored_in_a_namespace_that_has_gone() {
+    let store = cave_apiserver::new_state();
+    let namespaces = by_kind("Namespace").unwrap();
+    let object = |kind: &str, name: &str, namespace: &str| {
+        json!({ "apiVersion": "v1", "kind": kind,
+                "metadata": { "name": name, "namespace": namespace } })
+    };
+    let made = store.create_object(namespaces, object("Namespace", "n", ""), false, |_, _| {
+        Ok::<_, ApiError>(())
+    });
+    made.unwrap();
+    let mut seen = Vec::new();
+    let maps = by_kind("ConfigMap").unwrap();
+    let made = store.create_object(maps, object("ConfigMap", "a", "n"), false, |around, _| {
+        seen.push(around.namespace.is_some());
+        if around.namespace.is_none() {
+            return Err(ApiError::Invalid("no namespace".into()));
+        }
+        let how = Deletion::default();
+        let gone = store.delete_object(namespaces, "", "n", &how, chrono::Utc::now());
+        assert!(gone.unwrap().gone);
+        Ok(())
+    });
+    assert!(matches!(made, Err(ApiError::Invalid(_))), "{made:?}");
+    assert_eq!(seen, [true, false]);
+    assert!(store.object(maps, "n", "a").is_none());
+}
+
+/// An owner that waited for what belongs to it does not wait any more when all
+/// of it is gone, also if it waits for something else.
+#[tokio::test]
+async fn an_owner_waits_for_each_thing_only_as_long_as_it_is_there() {
+    let server = Server::new();
+    let mut owner = map("owner");
+    owner["metadata"]["finalizers"] = json!(["example.com/a"]);
+    let owner = server.create(MAPS, owner).await;
+    let mut below = map("below");
+    below["metadata"]["finalizers"] = json!(["example.com/b"]);
+    below["metadata"]["ownerReferences"] = json!([{
+        "apiVersion": "v1", "kind": "ConfigMap", "name": "owner", "uid": owner["metadata"]["uid"],
+    }]);
+    server.create(MAPS, below).await;
+    let one = |name: &str| format!("{MAPS}/{name}");
+    let foreground = json!({ "propagationPolicy": "Foreground" });
+    let (code, waits) = server
+        .send("DELETE", &one("owner"), JSON, &foreground)
+        .await;
+    assert_eq!(code, 200);
+    let finalizers = json!(["example.com/a", "foregroundDeletion"]);
+    assert_eq!(waits["metadata"]["finalizers"], finalizers);
+
+    let merge = "application/merge-patch+json";
+    let none = json!({ "metadata": { "finalizers": null } });
+    server.send("PATCH", &one("below"), merge, &none).await;
+    let (_, waits) = server.send("GET", &one("owner"), JSON, &Value::Null).await;
+    assert_eq!(waits["metadata"]["finalizers"], json!(["example.com/a"]));
+    server.send("PATCH", &one("owner"), merge, &none).await;
+    let (code, _) = server.send("GET", &one("owner"), JSON, &Value::Null).await;
+    assert_eq!(code, 404);
+}
+
+/// Of two that make one object with an update, or while it goes, none is
+/// refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_update_makes_or_changes_whatever_happens_meanwhile() {
+    let server = Arc::new(Server::new());
+    let send = |method: &'static str, path: String, kind: &'static str, body: Value| {
+        let server = server.clone();
+        tokio::spawn(async move { server.send(method, &path, kind, &body).await })
+    };
+    for round in 0..150 {
+        let path = format!("/api/v1/namespaces/default/services/s{round}");
+        let service = json!({ "apiVersion": "v1", "kind": "Service",
+            "metadata": { "name": format!("s{round}") }, "spec": { "ports": [{ "port": 80 }] } });
+        let one = send("PUT", path.clone(), JSON, service.clone());
+        let two = send("PUT", path, JSON, service);
+        let mut codes = [one.await.unwrap().0, two.await.unwrap().0];
+        codes.sort_unstable();
+        assert_eq!(codes, [200, 201], "round {round}");
+    }
+    let one = format!("{MAPS}/a?fieldManager=a");
+    let config = json!({ "apiVersion": "v1", "kind": "ConfigMap", "metadata": { "name": "a" } });
+    for round in 0..300 {
+        let apply = send("PATCH", one.clone(), APPLY, config.clone());
+        let delete = send("DELETE", format!("{MAPS}/a"), JSON, json!({}));
+        let (code, answer) = apply.await.unwrap();
+        assert!(matches!(code, 200 | 201), "round {round}: {answer}");
+        delete.await.unwrap();
+    }
 }
