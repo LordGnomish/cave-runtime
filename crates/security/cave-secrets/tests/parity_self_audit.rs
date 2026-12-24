@@ -63,7 +63,7 @@ fn upstream_source_sha_is_present() {
     );
     assert_eq!(
         sha.as_deref(),
-        Some("v3.63.7"),
+        Some("1cc41e2c757017b55e447c015485e166486376c1"),
         "source_sha should pin the v3.63.7 release tag (got {:?})",
         sha
     );

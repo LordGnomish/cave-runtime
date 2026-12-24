@@ -2,7 +2,7 @@
 
 Pinned upstream:
 
-* **grafana/loki @ v3.4.0** · `source_sha = 5b9f6a7d3e2c1b8a4f6e9c5d7a2b8e1f3c9d6e4a`
+* **grafana/loki @ v3.4.0** · `source_sha = 24084b3dd801d81ceeaf1f187b83b55b30d2257d`
 
 Inventory hand-curated: 2026-05-12 · Charter v2 FINALIZE: 2026-05-19 · Wave-2 close-out: 2026-05-19
 
@@ -50,7 +50,7 @@ Net: 12 → **15** mapped, 4 → **1** unmapped, `fill_ratio` **0.8333 → 0.958
 |---|---|---|---|
 | 1 | TDD-strict (RED→GREEN→REFACTOR) | ✅ | `tests/parity_self_audit.rs` 9 assertions PASS; per-module unit tests +17 with wave-2 modules |
 | 2 | SPDX AGPL coverage 100 % | ✅ | `tests/parity_self_audit::assertion_6_agpl_spdx_header_coverage` (26/26) |
-| 3 | `source_sha` upstream pin | ✅ | `[parity] source_sha = "5b9f6a7d3e2c1b8a4f6e9c5d7a2b8e1f3c9d6e4a"` (v3.4.0) |
+| 3 | `source_sha` upstream pin | ✅ | `[parity] source_sha = "24084b3dd801d81ceeaf1f187b83b55b30d2257d"` (v3.4.0) |
 | 4 | No stubs | ✅ | `tests/parity_self_audit::assertion_7_no_stub_macros_in_src` — 0 offenders |
 | 5 | No back-compat | ✅ | grep `deprecated\|legacy_shim` → 0 hits in src/ |
 | 6 | Latest upstream pinned | ✅ | Loki v3.4.0 = current stable (v3 GA 2024-04; v3.4 patch series ongoing) |
@@ -105,6 +105,6 @@ Deferred to **obs-stack-ray-2**:
 ```
 upstream:    grafana/loki
 version:     v3.4.0
-source_sha:  5b9f6a7d3e2c1b8a4f6e9c5d7a2b8e1f3c9d6e4a
+source_sha:  24084b3dd801d81ceeaf1f187b83b55b30d2257d
 last_audit:  2026-05-19
 ```

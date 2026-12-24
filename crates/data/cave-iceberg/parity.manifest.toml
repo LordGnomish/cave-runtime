@@ -25,7 +25,7 @@
 org      = "apache"
 repo     = "iceberg-rust"
 version  = "v0.9.1"
-source_sha = "96cde57d94635613ab1d79b5b9a63b09a1a1ef1c"
+source_sha = "a78bd0dd02734bf53bec7d47624a5adb4409f1d3"
 name     = "Apache Iceberg (Rust impl)"
 license  = "Apache-2.0"
 language = "Rust"

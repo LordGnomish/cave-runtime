@@ -10,6 +10,7 @@
 org     = "tektoncd"
 repo    = "pipeline"
 version = "v0.55.0"
+source_sha = "e59ee42163de4150f8951b135cbed14bf99b61fc"
 name    = "Tekton Pipelines"
 license = "Apache-2.0"
 language= "Go"

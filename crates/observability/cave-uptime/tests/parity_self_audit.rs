@@ -17,7 +17,7 @@ use std::path::PathBuf;
 const TODAY: &str = "2026-05-30";
 const FLOOR_FILL_RATIO: f64 = 0.65;
 const PINNED_VERSION: &str = "v1.23.13";
-const PINNED_SHA: &str = "3b32a5c99be7ace7f5fbc58dd8c12b2a13a5c4d8";
+const PINNED_SHA: &str = "2778929f7457b76d2e72f09f1dd3d28a0c157698";
 
 fn manifest_text() -> String {
     let p: PathBuf = [env!("CARGO_MANIFEST_DIR"), "parity.manifest.toml"]

@@ -55,7 +55,7 @@ fn upstream_source_sha_is_present_and_matches_version() {
     );
     assert_eq!(
         sha.as_deref(),
-        Some("v2.14.0"),
+        Some("ebddb3e91eeb52017ced2b080f14e958043f91cf"),
         "source_sha should match the pinned upstream version (got {:?})",
         sha
     );

@@ -135,7 +135,7 @@ fn g7_upstream_version_pinned_to_v0_126_1() {
         "upstream version must be v0.126.1"
     );
     assert!(
-        manifest.contains("8a52f1a30a7e3c1b2d944c7b9e8f2d5a6c3b1e0f"),
+        manifest.contains("19337b2e4d1ef49b7c36c8425b62aa2dfa011689"),
         "source_sha must match v0.126.1 tag"
     );
 }

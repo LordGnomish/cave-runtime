@@ -40,7 +40,7 @@
 org        = "kubernetes"
 repo       = "kubernetes"
 version    = "v1.36.0"
-source_sha = "v1.36.0"
+source_sha = "ecf6decece6a6de25a57aad9ba90b6ce580f6f78"
 
 [parity]
 # Package-level inventory (see [[mapped]]/[[skipped]]/[[unmapped]] below):

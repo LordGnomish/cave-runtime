@@ -2,7 +2,7 @@
 
 Pinned upstream:
 
-* **prometheus/prometheus @ v3.3.0** · `source_sha = fc59d1f8e1e8d12fae67d2cc94f1d3e60d2c8b30`
+* **prometheus/prometheus @ v3.3.0** · `source_sha = 3c49e69330ceee9c587a1d994c78535695edff16`
 
 Inventory hand-curated: 2026-05-12 · Charter v2 FINALIZE: 2026-05-19 · Phase 2 deep-port: 2026-05-19
 
@@ -39,7 +39,7 @@ are wire-faithful, which are semantic-only, and what is explicitly deferred to
 |---|---|---|---|
 | 1 | TDD-strict (RED→GREEN→REFACTOR) | ✅ | `tests/parity_self_audit.rs` 9 assertions — RED against the pre-close `[parity] ratio = 0.0` manifest, GREEN after manifest fill |
 | 2 | SPDX AGPL coverage 100 % | ✅ | `tests/parity_self_audit::assertion_6_agpl_spdx_header_coverage` (56/56) |
-| 3 | `source_sha` upstream pin | ✅ | `[parity] source_sha = "fc59d1f8e1e8d12fae67d2cc94f1d3e60d2c8b30"` (v3.3.0) |
+| 3 | `source_sha` upstream pin | ✅ | `[parity] source_sha = "3c49e69330ceee9c587a1d994c78535695edff16"` (v3.3.0) |
 | 4 | No stubs | ✅ | `tests/parity_self_audit::assertion_7_no_stub_macros_in_src` — 0 offenders |
 | 5 | No back-compat | ✅ | grep `deprecated\|legacy_shim` → 0 hits in src/ |
 | 6 | Latest upstream pinned | ✅ | Prometheus v3.3.0 = current stable major (v3 GA 2024-11; v3.3 patch series ongoing) |
@@ -109,6 +109,6 @@ All deferred to **obs-stack-ray-2**:
 ```
 upstream:    prometheus/prometheus
 version:     v3.3.0
-source_sha:  fc59d1f8e1e8d12fae67d2cc94f1d3e60d2c8b30
+source_sha:  3c49e69330ceee9c587a1d994c78535695edff16
 last_audit:  2026-05-19
 ```

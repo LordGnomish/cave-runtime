@@ -23,7 +23,7 @@ name        = "Gitleaks"
 license     = "MIT"
 language    = "Go"
 url         = "https://github.com/gitleaks/gitleaks"
-source_sha  = "v8.29.1"
+source_sha  = "fb5d707e08fe0d2578b155458fdd53b6782dcab2"
 
 [parity]
 parity_ratio_source = "manifest"

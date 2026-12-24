@@ -16,6 +16,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 INDEX = "docs/parity/parity-index.json"
+TABLE = "docs/PARITY_INDEX.md"
 
 
 class Check(unittest.TestCase):
@@ -26,7 +27,7 @@ class Check(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         listed = subprocess.check_output(
-            ["git", "ls-files", "*Cargo.toml", "*parity.manifest.toml", "docs/parity", "scripts/*.py"], cwd=REPO, text=True
+            ["git", "ls-files", "*Cargo.toml", "*parity.manifest.toml", "docs/parity", TABLE, "scripts/*.py"], cwd=REPO, text=True
         )
         for name in listed.splitlines():
             if (REPO / name).is_file():
@@ -34,8 +35,8 @@ class Check(unittest.TestCase):
                 shutil.copy(REPO / name, self.root / name)
         self.index = self.root / INDEX
 
-    def check(self):
-        command = [sys.executable, "scripts/build-parity-index.py", "--check"]
+    def run_script(self, *arguments):
+        command = [sys.executable, "scripts/build-parity-index.py", *arguments]
         return subprocess.run(command, cwd=self.root, capture_output=True, text=True)
 
     def test_the_index_of_the_repository_has_the_numbers_of_the_manifests(self):
@@ -43,6 +44,43 @@ class Check(unittest.TestCase):
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.index.read_bytes(), before)
+
+    def check(self):
+        return self.run_script("--check")
+
+    def write(self):
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(self.index.read_text())["crates"]
+
+    def tests_of_etcd(self, *status):
+        """The manifest of cave-etcd, with these entries and no others."""
+        path = next(self.root.glob("crates/*/cave-etcd/parity.manifest.toml"))
+        text = path.read_text().split("[[upstream_test]]")[0]
+        path.write_text(text + "".join(f'\n[[upstream_test]]\nstatus = "{s}"\n' for s in status))
+
+    def test_a_ratio_of_a_few_tests_is_no_figure(self):
+        for count, figure in ((1, False), (4, False), (5, True)):
+            with self.subTest(count=count):
+                self.tests_of_etcd("missing", *["ported"] * (count - 1))
+                entry = self.write()["cave-etcd"]
+                self.assertEqual([k for k in entry if k.startswith("behavioral_")] != [], figure)
+                if figure:
+                    self.assertEqual(entry["behavioral_parity"], 0.8)
+
+    def test_the_table_has_the_figures_of_the_index(self):
+        table = self.root / TABLE
+        crates = self.write()
+        self.assertEqual(self.check().returncode, 0)
+        rows = [line for line in table.read_text().splitlines() if line.startswith("| `cave")]
+        self.assertEqual(len(rows), len(crates))
+        etcd = next(row for row in rows if "`cave-etcd`" in row)
+        for figure in (f"{crates['cave-etcd']['fill_ratio']:.4f}", crates["cave-etcd"]["source_sha"][:12]):
+            self.assertIn(figure, etcd)
+        table.write_text(table.read_text().replace(etcd, etcd.replace("etcd-io/etcd", "etcd-io/other")))
+        result = self.check()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(TABLE, result.stderr)
 
     def test_the_last_commit_of_a_crate_does_not_count(self):
         data = json.loads(self.index.read_text())

@@ -20,7 +20,7 @@
 org     = "open-policy-agent"
 repo    = "gatekeeper"
 version = "v3.17.1"
-source_sha = "v3.17.1"
+source_sha = "e8d5d49a9df7ce52a215848eb8cdbd3c7857c2c3"
 name    = "OPA Gatekeeper"
 license = "Apache-2.0"
 language= "Go"
@@ -440,106 +440,6 @@ file          = "src/store.rs"
 upstream_name = "ComplianceSummary"
 local_name    = "compliance_summary"
 file          = "src/store.rs"
-
-[[tests]]
-upstream_test = "TestRecordEvent"
-local_test    = "test_record_event"
-
-[[tests]]
-upstream_test = "TestFilterEvents"
-local_test    = "test_filter_events"
-
-[[tests]]
-upstream_test = "TestRbacCheckPass"
-local_test    = "test_rbac_check_pass"
-
-[[tests]]
-upstream_test = "TestAnonymousAuthFail"
-local_test    = "test_anonymous_auth_fail"
-
-[[tests]]
-upstream_test = "TestPrivilegedPodsFail"
-local_test    = "test_privileged_pods_fail"
-
-[[tests]]
-upstream_test = "TestRunAllChecks"
-local_test    = "test_run_all_checks"
-
-[[tests]]
-upstream_test = "TestAssessNoEvidenceIsNonCompliant"
-local_test    = "test_assess_no_evidence_is_non_compliant"
-
-[[tests]]
-upstream_test = "TestCollectEvidenceMatchesMappings"
-local_test    = "test_collect_evidence_matches_mappings"
-
-[[tests]]
-upstream_test = "TestAssessCompliantWhenAllModulesCovered"
-local_test    = "test_assess_compliant_when_all_modules_covered"
-
-[[tests]]
-upstream_test = "TestDetectGapsIncludesUnassessedControls"
-local_test    = "test_detect_gaps_includes_unassessed_controls"
-
-[[tests]]
-upstream_test = "TestContinuousMonitoringCreatesAssessments"
-local_test    = "test_continuous_monitoring_creates_assessments"
-
-[[tests]]
-upstream_test = "TestCreateManualEvidence"
-local_test    = "test_create_manual_evidence"
-
-[[tests]]
-upstream_test = "TestIsFresh"
-local_test    = "test_is_fresh"
-
-[[tests]]
-upstream_test = "TestBuiltinFrameworksLoaded"
-local_test    = "test_builtin_frameworks_loaded"
-
-[[tests]]
-upstream_test = "TestCisHasControls"
-local_test    = "test_cis_has_controls"
-
-[[tests]]
-upstream_test = "TestAllControlsHaveRemediation"
-local_test    = "test_all_controls_have_remediation"
-
-[[tests]]
-upstream_test = "TestCreateMapping"
-local_test    = "test_create_mapping"
-
-[[tests]]
-upstream_test = "TestSuggestedMappings"
-local_test    = "test_suggested_mappings"
-
-[[tests]]
-upstream_test = "TestGenerateReportEmptyFindings"
-local_test    = "test_generate_report_empty_findings"
-
-[[tests]]
-upstream_test = "TestGenerateReportAllPass"
-local_test    = "test_generate_report_all_pass"
-
-[[tests]]
-upstream_test = "TestHealthEndpoint"
-local_test    = "test_health_endpoint"
-
-[[tests]]
-upstream_test = "TestListFrameworks"
-local_test    = "test_list_frameworks"
-
-[[tests]]
-upstream_test = "TestGetFrameworkNotFound"
-local_test    = "test_get_framework_not_found"
-
-[[tests]]
-upstream_test = "TestScanFramework"
-local_test    = "test_scan_framework"
-
-[[tests]]
-upstream_test = "TestCreateAndListFindings"
-local_test    = "test_create_and_list_findings"
 
 [[surfaces]]
 kind          = "http"

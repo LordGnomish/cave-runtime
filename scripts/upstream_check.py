@@ -16,8 +16,8 @@ front, `server/kv_test.go::TestPut`. A name of a file or of a class of tests is
 found as well. The sources are read as they come and not kept, and only after the
 licence at that version was looked at: see `may_be_opened`.
 
---since <ref>  What the manifest of <ref> says as well is listed when it is wrong, and
-               does not count. Without it everything counts.
+--since <ref>  What was as wrong in the manifest of <ref> is listed and does not
+               count. Without it everything counts.
 --changed      Ask only for the manifests that are not those of <ref>.
 
 It ends with 1 when something is wrong, with 2 when something could not be asked,
@@ -50,6 +50,7 @@ ARCHIVES = os.environ.get("UPSTREAM_ARCHIVES", "https://codeload.github.com")
 OWN = "lordgnomish/cave-runtime"
 # The seconds between two tries; after the last one there is no answer.
 WAITS = [*(float(n) for n in os.environ.get("UPSTREAM_WAITS", "2 10 40").split()), None]
+SECONDS = float(os.environ.get("UPSTREAM_SECONDS", "60"))  # how long one answer may take
 
 # Free licences by their SPDX names. The sources of a project under another one,
 # such as BUSL, SSPL or that of a company, are not opened.
@@ -195,6 +196,7 @@ class Sources:
     files: set = field(default_factory=set)
     tests: dict = field(default_factory=lambda: defaultdict(list))  # name → [(file, group)]
     groups: set = field(default_factory=set)  # classes, and files without their ending
+    of_tests: set = field(default_factory=set)  # the files that are of tests
     texts: dict = field(default_factory=dict)  # file → what the strings in it say
 
     def add(self, path, text, wanted):
@@ -205,6 +207,7 @@ class Sources:
                 self.groups.add(test.group)
         if re.search(r"test|spec", path, re.I):
             self.groups.add(PurePosixPath(path).name.split(".")[0])
+            self.of_tests.add(path)
         if found:
             if wanted & {test.name for test in found}:
                 strings = re.findall(r"\"((?:[^\"\\\n]|\\.)*)\"|`([^`]*)`", text)
@@ -230,7 +233,7 @@ class Sources:
         if found := re.fullmatch(r"([\w.$]+)(?:::|#)(.+)", name):
             group, name = found.groups()
         if not path and not group:
-            if "/" in name and name in self.files or any(f.rsplit("/", 1)[-1] == name for f in self.files):
+            if any(name in (file, file.rsplit("/", 1)[-1]) for file in self.of_tests):
                 return None
             if name in self.groups:
                 return None
@@ -305,7 +308,10 @@ class Upstreams:
             command = ["git", "ls-remote", "--tags", f"{GIT}/{repo}"]
             quiet = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
             for wait in WAITS:
-                done = subprocess.run(command, capture_output=True, text=True, env=quiet)
+                try:
+                    done = subprocess.run(command, capture_output=True, text=True, env=quiet, timeout=SECONDS)
+                except subprocess.TimeoutExpired:
+                    done = subprocess.CompletedProcess(command, 1, "", f"git has no answer after {SECONDS:g} seconds")
                 if done.returncode == 0:
                     found = {}
                     for line in done.stdout.splitlines():
@@ -334,8 +340,8 @@ class Upstreams:
         if go := re.fullmatch(r"v0\.0\.0-\d{14}-([0-9a-f]{7,40})", pin.version):
             if answer := get(f"{API}/repos/{pin.repo}/commits/{go[1]}", api=True):
                 return None, answer["sha"]
-        numbers = "".join(re.findall(r"\d+", pin.version))
-        near = [tag for tag in tags if numbers and "".join(re.findall(r"\d+", tag)) == numbers]
+        ours = re.findall(r"\d+", pin.version)
+        near = [tag for tag in tags if ours and re.findall(r"\d+", tag)[: len(ours)] == ours]
         hint = f"; near are {', '.join(f'`{tag}`' for tag in near[:3])}" if near else ""
         return f"there is no tag `{pin.tag or pin.version}`{hint}"
 
@@ -411,8 +417,10 @@ def check_tests(manifests, upstreams):
     """The claims of every crate against all the upstreams that it has."""
     manifests = [entry for entry in manifests if claims_of(entry[1])]
     wanted = defaultdict(set)
-    for _, manifest, _ in manifests:
-        for pin in pins_of(manifest):
+    for _, manifest, before in manifests:
+        # The versions of before, too: a test that was there then and is not now
+        # is one that this change makes wrong.
+        for pin in pins_of(manifest) + pins_of(before):
             for claim in claims_of(manifest):
                 last = re.split(r"::|#| (?=\S+$)", claim.name)[-1]
                 wanted[pin.repo, pin.version, pin.tag] |= {last, last.split("/")[0]}
@@ -435,14 +443,18 @@ def check_tests(manifests, upstreams):
     with ThreadPoolExecutor(4) as pool:
         read_sources = dict(zip(wanted, pool.map(read, list(wanted))))
 
+    def look(pins, claim):
+        """What each upstream says of a claim; None is that it is there."""
+        answers = [read_sources[pin.repo, pin.version, pin.tag] for pin in pins]
+        return [answer.look(claim) if isinstance(answer, Sources) else answer for answer in answers]
+
     for crate, manifest, before in manifests:
         old = {str(claim) for claim in claims_of(before)}
         pins = pins_of(manifest)
         where = ", ".join(f"{pin.repo} {pin.version}" for pin in pins)
-        answers = [read_sources[pin.repo, pin.version, pin.tag] for pin in pins]
         for claim in claims_of(manifest):
             row = Row(crate, str(claim), where, None, old=str(claim) in old)
-            said = [answer.look(claim) if isinstance(answer, Sources) else answer for answer in answers]
+            said = look(pins, claim)
             if not said:
                 row.wrong = "the manifest names no other project"
             elif None not in said:
@@ -450,6 +462,7 @@ def check_tests(manifests, upstreams):
                 row.unknown = nothing is not None
                 texts = [str(answer) for answer in said]
                 row.wrong = f"not asked: {nothing}" if nothing else next((t for t in texts if t != "not there"), "not there")
+                row.old = row.old and None not in look(pins_of(before), claim)
             yield row
 
 

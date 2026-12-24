@@ -15,6 +15,7 @@
 org     = "argoproj"
 repo    = "argo-cd"
 version = "v3.4.2"
+source_sha = "0dc6b1b57dd5bb925d5b03c3d09419ab9fb4225e"
 name    = "Argo CD"
 license = "Apache-2.0"
 language= "Go"
