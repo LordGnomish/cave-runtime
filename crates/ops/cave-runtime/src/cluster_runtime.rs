@@ -200,7 +200,7 @@ impl ClusterRuntime {
 
     /// Opens the TLS listeners of etcd and of the apiserver and starts what
     /// runs beside them. Returns where they are; nothing is open on an error.
-    pub async fn open_ports(self) -> Result<Ports> {
+    pub async fn open_ports(mut self) -> Result<Ports> {
         let tls =
             |name, without| cluster_tls::server(&self.data_dir, name, &self.authority, without);
         // etcd is like one with `--client-cert-auth`. At the apiserver a new
@@ -227,13 +227,15 @@ impl ClusterRuntime {
 
         // From here on every change of etcd is on the disk before its answer.
         // Whoever has the ports is the only one who writes these files.
+        // It has the snapshot from before in it, which nobody needs any more.
+        let found = std::mem::take(&mut self.etcd_found);
         let etcd_log = EtcdLog::open(
             &self.data_dir,
             self.etcd_store.clone(),
-            self.etcd_found,
+            found,
             self.numbers.logs.etcd.clone(),
-        );
-        let etcd_log = etcd_log.await?;
+        )
+        .await?;
         let _ = self.etcd_log.set(etcd_log.clone());
         // The keys of a lease go when its time is over. One node of several
         // that did it would have other keys than the rest.
@@ -951,7 +953,11 @@ mod apiserver_persist {
     //! A restart puts the snapshot back and repeats the records with a higher
     //! version than the snapshot has. After a snapshot that does not say its
     //! version it repeats the whole log in its order, which ends in the state
-    //! of the last record of every object.
+    //! of the last record of every object. The log can lack changes that such a
+    //! snapshot has: an object in a state that no record of it has stays, if
+    //! nothing in the log is known to be newer. The snapshot stays as
+    //! `snapshot.json.kept-1` if anything in it is different afterwards, and
+    //! what is cut off the end of a log as `wal.log.cut-1`.
     //!
     //! Versions go on above every version that was given before, whether it
     //! reached the disk or not: see [`VERSIONS_OF_A_RUN`].
@@ -969,12 +975,14 @@ mod apiserver_persist {
     //! payload bytes     (JSON-encoded Resource)
     //! ```
 
-    use crate::cluster_files;
+    use crate::cluster_files::{self, Begins};
     use crate::metrics::disk::Log;
     use anyhow::{Context, Result};
     use cave_apiserver::resources::Resource;
     use cave_apiserver::store::{ResourceStore, Snapshot, WatchEvent, WatchEventType};
     use cave_kernel::eventbus::EventBusError;
+    use serde_json::Value;
+    use std::collections::{BTreeMap, HashMap};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Instant;
@@ -1006,6 +1014,7 @@ mod apiserver_persist {
         let dir = data_dir.join("apiserver");
         let snap_path = dir.join("snapshot.json");
         let wal_path = dir.join("wal.log");
+        let mut without_a_version = None;
 
         if snap_path.exists() {
             let bytes = tokio::fs::read(&snap_path)
@@ -1022,6 +1031,9 @@ mod apiserver_persist {
                     bytes = bytes.len(),
                     "apiserver snapshot restored"
                 );
+                if snapshot.resource_version == 0 {
+                    without_a_version = Some((bytes, snapshot.items.clone()));
+                }
                 store.restore_snapshot(snapshot);
             }
         }
@@ -1033,6 +1045,30 @@ mod apiserver_persist {
             let replayed = replay_into(&bytes, &store);
             if replayed > 0 {
                 info!(replayed, wal_bytes = bytes.len(), "apiserver WAL replayed");
+            }
+            if let Some((snapshot, saved)) = without_a_version {
+                let changes: Vec<WatchEvent> = read(&bytes).0.map(|(_, change)| change).collect();
+                let stays = known_to_the_snapshot(&saved, &changes);
+                if !stays.is_empty() {
+                    warn!(
+                        objects = stays.len(),
+                        "the log of the apiserver lacks changes; these objects are as in the \
+                         snapshot, also one that was deleted right before the end"
+                    );
+                }
+                for object in stays {
+                    store.restore_object(object.clone());
+                }
+                let different = different(&saved, &store.list_all());
+                if different > 0 {
+                    let kept = cluster_files::keep(&snap_path, "kept", &snapshot).await?;
+                    warn!(
+                        objects = different,
+                        kept = %kept.display(),
+                        "the whole log of the apiserver was repeated over a snapshot, and some \
+                         objects are different from what they were in it; it is kept"
+                    );
+                }
             }
         }
         store.skip_versions(VERSIONS_OF_A_RUN);
@@ -1062,15 +1098,13 @@ mod apiserver_persist {
             .open(&wal_path)
             .await
             .with_context(|| format!("open apiserver WAL {}", wal_path.display()))?;
-        // What comes behind a part of a record could not be read.
         let log = tokio::fs::read(&wal_path).await?;
-        let (_, whole) = cluster_files::records(&log);
-        if whole < log.len() {
-            let behind = log.len() - whole;
-            warn!(log = %wal_path.display(), whole, behind, "the log ends with a part of a record");
-            file.set_len(whole as u64).await?;
-        }
+        let whole = cluster_files::records(&log, what_is).whole as u64;
         drop(log);
+        if let Err(e) = cluster_files::cut(&wal_path, &file, whole).await {
+            // The disk can be full. What comes behind a part can be read, too.
+            warn!(error = %format!("{e:#}"), "the log of the apiserver goes on behind a part of a record");
+        }
         loop {
             // cave_kernel::eventbus::Subscription wraps tokio broadcast.
             match rx.recv().await {
@@ -1150,61 +1184,142 @@ mod apiserver_persist {
         Ok(out)
     }
 
-    fn decode_record(rec: &[u8]) -> Option<(u8, Resource)> {
-        if rec.len() < 1 + 4 {
-            return None;
-        }
-        let op = rec[0];
-        let payload_len = u32::from_le_bytes(rec[1..5].try_into().ok()?) as usize;
-        if rec.len() < 5 + payload_len {
-            return None;
-        }
-        let resource: Resource = serde_json::from_slice(&rec[5..5 + payload_len]).ok()?;
-        Some((op, resource))
+    /// What begins with these bytes. A record that was cut off takes what it lacks
+    /// from the next one, and is no JSON then. JSON has no record in it.
+    fn what_is(bytes: &[u8]) -> Begins {
+        let whole = || {
+            let (length, record) = bytes.split_first_chunk()?;
+            let length = u32::from_le_bytes(*length) as usize;
+            let (op, object) = record.get(..length)?.split_first()?;
+            let (object_len, object) = object.split_first_chunk()?;
+            let fits =
+                *op <= OP_DELETED && object.len() == u32::from_le_bytes(*object_len) as usize;
+            let is_json = || serde_json::from_slice::<serde::de::IgnoredAny>(object).is_ok();
+            (fits && is_json()).then_some(4 + length)
+        };
+        whole().map_or(Begins::Something, Begins::Whole)
     }
 
-    /// Repeat every record in `buf` that the snapshot in `store` does not
-    /// have. Idempotent. Returns the number of records applied.
-    pub fn replay_into(buf: &[u8], store: &ResourceStore) -> usize {
-        let mut applied = 0;
-        let mut cursor = 0;
-        while cursor + 4 <= buf.len() {
-            let rec_len = u32::from_le_bytes([
-                buf[cursor],
-                buf[cursor + 1],
-                buf[cursor + 2],
-                buf[cursor + 3],
-            ]) as usize;
-            cursor += 4;
-            if cursor + rec_len > buf.len() {
-                warn!(
-                    cursor,
-                    rec_len,
-                    buf_len = buf.len(),
-                    "apiserver WAL: truncated trailing record, stopping replay"
-                );
-                break;
-            }
-            let rec = &buf[cursor..cursor + rec_len];
-            cursor += rec_len;
+    fn decode_record(rec: &[u8]) -> Option<(u8, Resource)> {
+        let (op, object) = rec.split_first()?;
+        let resource: Resource = serde_json::from_slice(object.get(4..)?).ok()?;
+        Some((*op, resource))
+    }
 
-            if let Some((op, resource)) = decode_record(rec) {
-                let event_type = match op {
-                    OP_ADDED => WatchEventType::Added,
-                    OP_MODIFIED => WatchEventType::Modified,
-                    OP_DELETED => WatchEventType::Deleted,
-                    _ => {
-                        warn!(op, "apiserver WAL: unknown op type");
-                        continue;
-                    }
-                };
-                if store.restore_change(WatchEvent {
-                    event_type,
-                    resource,
-                }) {
-                    applied += 1;
+    /// The changes in a log one by one, with the place where each of them begins,
+    /// and where the last bytes end that are in no whole record.
+    fn read(log: &[u8]) -> (impl Iterator<Item = (usize, WatchEvent)>, usize) {
+        let found = cluster_files::records(log, what_is);
+        let changes = found.bodies.into_iter().filter_map(|(at, record)| {
+            let Some((op, resource)) = decode_record(record) else {
+                warn!(
+                    at,
+                    "the log of the apiserver has an object that cannot be read"
+                );
+                return None;
+            };
+            let event_type = match op {
+                OP_ADDED => WatchEventType::Added,
+                OP_MODIFIED => WatchEventType::Modified,
+                _ => WatchEventType::Deleted,
+            };
+            let change = WatchEvent {
+                event_type,
+                resource,
+            };
+            Some((at, change))
+        });
+        (changes, found.unread)
+    }
+
+    // ── What the log of an older program lacks ────────────────────────────────
+    //
+    // It lost changes on the way to its log when more than 4096 were waiting, or
+    // when the disk was full. Its snapshot has them, and says nothing about the
+    // time that it was made at.
+
+    type Name = (String, String, String);
+
+    fn name_of(object: &Resource) -> Name {
+        let [kind, namespace, name] = [object.kind(), object.namespace(), object.name()];
+        (kind.into(), namespace.into(), name.into())
+    }
+
+    /// An object without its version, to compare it.
+    fn state_of(object: &Resource) -> Value {
+        let mut object = object.clone();
+        object.metadata_mut().resource_version = 0;
+        serde_json::to_value(object).unwrap_or_default()
+    }
+
+    /// The objects in a snapshot that are in a state which no record of them
+    /// has, without those that the log has a newer one of.
+    fn known_to_the_snapshot<'a>(saved: &'a [Resource], log: &[WatchEvent]) -> Vec<&'a Resource> {
+        let mut records: HashMap<Name, Vec<usize>> = HashMap::new();
+        for (at, change) in log.iter().enumerate() {
+            let of_it = records.entry(name_of(&change.resource)).or_default();
+            of_it.push(at);
+        }
+        // The snapshot was made behind the first record of a state it has, and
+        // before the record that follows the last one of it.
+        let (mut behind, mut before) = (0, log.len());
+        let mut only_there = Vec::new();
+        for object in saved {
+            let Some(records) = records.get(&name_of(object)) else {
+                continue;
+            };
+            let state = state_of(object);
+            let is_it = |at: &usize| {
+                let change = &log[*at];
+                !matches!(change.event_type, WatchEventType::Deleted)
+                    && state_of(&change.resource) == state
+            };
+            match records.iter().rposition(is_it) {
+                Some(last) => {
+                    let first = records.iter().copied().find(is_it).unwrap_or_default();
+                    behind = behind.max(first);
+                    before = before.min(records.get(last + 1).copied().unwrap_or(log.len()));
                 }
+                None => only_there.push((object, records[records.len() - 1])),
             }
+        }
+        // They can contradict each other if the log lacks changes, and then
+        // nothing says where that was.
+        let end = if behind < before { before } else { log.len() };
+        only_there.retain(|(_, last)| *last < end);
+        only_there.into_iter().map(|(object, _)| object).collect()
+    }
+
+    /// How many objects are not the same in both.
+    fn different(before: &[Resource], now: &[Resource]) -> usize {
+        let states = |objects: &[Resource]| -> BTreeMap<Name, Value> {
+            let objects = objects.iter();
+            objects.map(|o| (name_of(o), state_of(o))).collect()
+        };
+        let (before, now) = (states(before), states(now));
+        let changed = before.iter().filter(|(name, o)| now.get(*name) != Some(*o));
+        let new = now.keys().filter(|name| !before.contains_key(*name));
+        changed.count() + new.count()
+    }
+
+    /// Repeats every change of a log that the snapshot in `store` does not have.
+    /// Idempotent. Returns how many there are.
+    fn replay_into(log: &[u8], store: &ResourceStore) -> usize {
+        let (changes, unread) = read(log);
+        let (mut applied, mut first) = (0, log.len());
+        for (at, change) in changes {
+            if store.restore_change(change) {
+                applied += 1;
+                first = first.min(at);
+            }
+        }
+        // It stays in the log. The next start does not need what is around it.
+        if unread > first {
+            warn!(
+                before = unread,
+                "the log of the apiserver has something in it that is no whole record: a change \
+                 may be missing"
+            );
         }
         applied
     }
@@ -1359,7 +1474,7 @@ mod apiserver_persist {
             drop(store);
             writer.await.unwrap();
             let log = std::fs::read(log).unwrap();
-            let written = crate::cluster_files::records(&log).0.len() as u64;
+            let written = crate::cluster_files::records(&log, what_is).bodies.len() as u64;
             assert!(0 < written && written < made, "{written}");
             assert_eq!(numbers.failures.get(), made - written);
         }
@@ -1656,6 +1771,136 @@ mod apiserver_persist {
                     assert!(before < written && 500 < written, "{id}");
                 }
             }
+        }
+
+        /// A record as the program from before the store gave versions wrote it
+        /// (d2a5a71a), for an object with this phase.
+        fn old_record(op: u8, name: &str, phase: &str) -> Vec<u8> {
+            let object = phased(name, phase).into_bytes();
+            let mut record = (5 + object.len() as u32).to_le_bytes().to_vec();
+            record.push(op);
+            record.extend((object.len() as u32).to_le_bytes());
+            record.extend(object);
+            record
+        }
+
+        /// The JSON of that program, as in `tests/fixtures`.
+        fn phased(name: &str, phase: &str) -> String {
+            [
+                r#"{"kind":"Namespace","api_version":"v1","metadata":{"name":""#,
+                name,
+                r#"","namespace":"","uid":"00000000-0000-4000-8000-000000000421","#,
+                r#""resource_version":1,"creation_timestamp":"2026-12-23T07:00:00Z","#,
+                r#""labels":{},"annotations":{},"owner_references":[],"finalizers":[],"#,
+                r#""deletion_timestamp":null},"status":{"phase":""#,
+                phase,
+                r#""}}"#,
+            ]
+            .concat()
+        }
+
+        /// A folder with a snapshot in the old form, an array, and a log.
+        fn old_folder(saved: &[(&str, &str)], log: &[u8]) -> (tempfile::TempDir, Vec<u8>) {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let dir = tmp.path().join("apiserver");
+            std::fs::create_dir_all(&dir).unwrap();
+            let saved: Vec<String> = saved.iter().map(|(n, p)| phased(n, p)).collect();
+            let saved = format!("[{}]", saved.join(",")).into_bytes();
+            std::fs::write(dir.join("snapshot.json"), &saved).unwrap();
+            std::fs::write(dir.join("wal.log"), log).unwrap();
+            (tmp, saved)
+        }
+
+        fn phases(store: &ResourceStore) -> Vec<(String, String)> {
+            let held = held(store);
+            let text = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
+            let held = held.as_array().unwrap().iter();
+            held.map(|o| (text(&o["metadata"]["name"]), text(&o["status"]["phase"])))
+                .collect()
+        }
+
+        fn these(phases: &[(&str, &str)]) -> Vec<(String, String)> {
+            let owned = phases.iter().map(|(n, p)| (n.to_string(), p.to_string()));
+            owned.collect()
+        }
+
+        /// The old program went on writing behind a part of a record.
+        #[tokio::test]
+        async fn a_part_of_a_record_in_an_old_log_hides_nothing_behind_it() {
+            let before = [
+                old_record(OP_ADDED, "k", "before it"),
+                old_record(OP_ADDED, "gone", "x"),
+            ];
+            let cut = old_record(OP_ADDED, "part", "x");
+            let later = [
+                old_record(OP_MODIFIED, "k", "a day later"),
+                old_record(OP_DELETED, "gone", "x"),
+                old_record(OP_ADDED, "new", "x"),
+            ];
+            let expected = [("k", "a day later"), ("new", "x")];
+            for place in 1..cut.len() {
+                let log = [&before.concat(), &cut[..place], &later.concat()].concat();
+                let (tmp, _) = old_folder(&expected, &log);
+                for start in 0..2 {
+                    let store = Arc::into_inner(restore(tmp.path()).await.unwrap()).unwrap();
+                    assert_eq!(phases(&store), these(&expected), "cut at {place}, {start}");
+                    logged(tmp.path(), store, async |_| {}).await;
+                }
+            }
+        }
+
+        /// The files whose names begin with `name`.
+        fn kept(tmp: &tempfile::TempDir, name: &str) -> Vec<Vec<u8>> {
+            let files = std::fs::read_dir(tmp.path().join("apiserver")).unwrap();
+            let files = files.map(|file| file.unwrap());
+            let files = files.filter(|f| f.file_name().to_string_lossy().starts_with(name));
+            files.map(|f| std::fs::read(f.path()).unwrap()).collect()
+        }
+
+        /// More changes were waiting than the old program could hold: its log
+        /// lacks some that its snapshot has.
+        #[tokio::test]
+        async fn what_an_old_log_lacks_comes_from_the_snapshot() {
+            let log = [
+                old_record(OP_ADDED, "changed", "old"),
+                old_record(OP_ADDED, "logged", "1"),
+                old_record(OP_MODIFIED, "logged", "2"),
+                // Behind the snapshot.
+                old_record(OP_MODIFIED, "logged", "3"),
+                old_record(OP_MODIFIED, "later", "last"),
+            ];
+            let saved = [
+                ("changed", "new"),
+                ("later", "lost"),
+                ("logged", "2"),
+                ("never", "x"),
+            ];
+            let (tmp, saved) = old_folder(&saved, &log.concat());
+            let expected = these(&[
+                ("changed", "new"),
+                ("later", "last"),
+                ("logged", "3"),
+                ("never", "x"),
+            ]);
+            for _ in 0..2 {
+                let store = restore(tmp.path()).await.unwrap();
+                assert_eq!(phases(&store), expected);
+            }
+            assert_eq!(kept(&tmp, "snapshot.json.kept"), [saved]);
+        }
+
+        /// What a start cuts off the log is in a file beside it.
+        #[tokio::test]
+        async fn what_a_start_cuts_off_is_kept() {
+            let (tmp, _) = old_folder(&[], &old_record(OP_ADDED, "whole", "x"));
+            let end = &old_record(OP_ADDED, "part", "x")[..40];
+            let log = tmp.path().join("apiserver/wal.log");
+            let whole = std::fs::read(&log).unwrap();
+            std::fs::write(&log, [&whole, end].concat()).unwrap();
+            let store = Arc::into_inner(restore(tmp.path()).await.unwrap()).unwrap();
+            logged(tmp.path(), store, async |_| {}).await;
+            assert_eq!(std::fs::read(&log).unwrap(), whole);
+            assert_eq!(kept(&tmp, "wal.log.cut"), [end]);
         }
 
         /// The log is never cut: the old records stay in front of the new ones.
@@ -2021,7 +2266,7 @@ mod tests {
         let log = EtcdLog::open(
             &dd,
             rt.etcd_store.clone(),
-            rt.etcd_found,
+            rt.etcd_found.clone(),
             rt.numbers.logs.etcd.clone(),
         );
         let log = log.await.unwrap();

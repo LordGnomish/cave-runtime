@@ -511,6 +511,7 @@ fn routing_invalid_regex_surfaces_error() {
 // ── HTTP integration tests (axum router via tower::ServiceExt) ─────────
 
 mod http {
+    use super::super::models::{Format, RepositoryType, RoutingMode};
     use super::super::routes::{NexusState, router};
     use axum::{
         body::{Body, to_bytes},
@@ -731,28 +732,14 @@ mod http {
     #[tokio::test]
     async fn upload_to_proxy_repo_is_unprocessable() {
         let state = NexusState::new();
+        // No route makes one yet; the store can know one.
+        let far = RepositoryType::Proxy {
+            remote_url: "https://example.com".into(),
+            cache_ttl_minutes: 60,
+        };
+        let far = super::mk_repo("proxy", far, Format::Raw);
+        state.store.create_repository(far).unwrap();
         let app = router(state);
-
-        app.clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/nexus/v1/repositories")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        json!({
-                            "name": "proxy",
-                            "format": "raw",
-                            "type": "proxy",
-                            "remote_url": "https://example.com",
-                            "cache_ttl_minutes": 60,
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
 
         let resp = app
             .oneshot(
@@ -838,26 +825,10 @@ mod http {
     #[tokio::test]
     async fn routing_rule_test_endpoint_returns_decision() {
         let state = NexusState::new();
+        // No route takes one yet; the store can know one.
+        let rule = super::rule("block-secret", RoutingMode::Block, &["^secret/.*"]);
+        state.store.create_routing_rule(rule);
         let app = router(state);
-
-        app.clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/nexus/v1/routing-rules")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        json!({
-                            "name": "block-secret",
-                            "mode": "block",
-                            "matchers": ["^secret/.*"],
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
 
         let resp = app
             .clone()
