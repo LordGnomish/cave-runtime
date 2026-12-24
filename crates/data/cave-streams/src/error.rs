@@ -95,6 +95,9 @@ pub enum StreamsError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("Not there yet: {0}")]
+    NotThere(&'static str),
+
     #[error("Internal error: {0}")]
     Internal(String),
 }

@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+cave-core = { path = "../../core/cave-core", features = ["http"] }
 axum = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
@@ -19,6 +20,7 @@ dashmap = { workspace = true }
 base64 = "0.22"
 
 [dev-dependencies]
+cave-core = { path = "../../core/cave-core", features = ["http-testing"] }
 proptest = "1"
 tokio = { workspace = true }
 tower = { workspace = true, features = ["util"] }

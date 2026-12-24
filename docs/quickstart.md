@@ -28,7 +28,7 @@ server.
 
 | Line | What it does |
 |------|--------------|
-| `rustup default stable` | Takes the current Rust. The crates in `Cargo.lock` need 1.89 or newer. |
+| `rustup default stable` | Takes the current Rust. This project needs 1.95 or newer. |
 | `cave-runtime &` | Starts the server in the background. The portal is on `http://127.0.0.1:8080`. |
 | `curl … /healthz` | Says `ok` once the server is up. If it does not come up, this ends after half a minute without a word, and the reason is in what the server has written. |
 | `cavectl --help` | Shows the command line. |
@@ -125,7 +125,7 @@ image.
 
 | Need | Why |
 |------|-----|
-| Rust **1.89+** | The crates in `Cargo.lock` need it. `rustup default stable`. |
+| Rust **1.95+** | The oldest that is supported. `rustup default stable`. |
 | `protoc` | Code generation for a handful of crates. `brew install protobuf` / `apt install protobuf-compiler libprotobuf-dev`. |
 | `curl`, `jq` | Two of the ten lines above ask the server without `cavectl`. |
 | Docker (optional) | Integration tests that spin up real upstreams. |
