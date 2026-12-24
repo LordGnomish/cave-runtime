@@ -1805,4 +1805,27 @@ mod tests {
         let written = std::fs::read(files.log()).unwrap();
         assert_eq!(leases_in(None, written).await, [(7, 60, keys(&["a"]))]);
     }
+
+    /// They are in the snapshot alone, so an answer waits for one.
+    #[tokio::test]
+    async fn users_wait_for_a_snapshot() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let (store, found) = restore(folder.path()).await.unwrap();
+        let log = EtcdLog::open(folder.path(), store.clone(), found);
+        let log = log.await.unwrap();
+        let in_its_way = Files::of(folder.path()).folder.join("snapshot.bin.tmp");
+        std::fs::create_dir(&in_its_way).unwrap();
+        let ann = cave_etcd::models::AuthUserAddRequest {
+            name: "ann".into(),
+            password: "ann's".into(),
+        };
+        store.user_add(&ann).unwrap();
+        for _ in 0..2 {
+            assert!(log.is_kept().await.is_err());
+        }
+        std::fs::remove_dir(&in_its_way).unwrap();
+        log.is_kept().await.unwrap();
+        let (again, _) = restore(folder.path()).await.unwrap();
+        assert_eq!(again.auth_snapshot().unwrap().users.len(), 1);
+    }
 }
