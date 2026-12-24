@@ -5,7 +5,8 @@
 //!
 //! * `etcd/snapshot.bin` has what there is at one moment: every key with its
 //!   revisions, the leases, and the users and roles ([`cave_etcd::snap_db`]). It
-//!   is written at every start, every minute and at the end.
+//!   is written at every start, every minute, at the end, and before the answer to
+//!   a change of the users and roles, which are not in the log.
 //! * `etcd/wal.log` is the log. It has a record of every change of a key, over
 //!   all runs of the program, and is only ever written at its end. Whoever asks
 //!   for a change has the answer when the record is on the disk ([`keeping`]).
@@ -681,6 +682,7 @@ impl EtcdLog {
             gap: false,
             lacks_keys: false,
             waits: false,
+            auth: None,
             store,
         };
         if let Some(before) = before {
@@ -765,6 +767,9 @@ struct Writer {
     /// It does not get what was deleted among them. The next snapshot that is
     /// written says so.
     waits: bool,
+    /// The [`KvStore::auth_state`] of the last snapshot. Users and roles are not
+    /// in the log, so a change of them asks for a snapshot at once.
+    auth: Option<u64>,
 }
 
 impl Writer {
@@ -814,6 +819,7 @@ impl Writer {
                 self.store.is_kept_up_to(revision);
             }
             // A snapshot has what the log could not take.
+            snapshot |= self.auth != Some(self.store.auth_state());
             snapshot |= self.gap || self.waits || asks.iter().any(|ask| ask.snapshot);
             let done = match snapshot {
                 true => self.snapshot().await,
@@ -937,8 +943,10 @@ impl Writer {
     async fn snapshot(&mut self) -> Result<()> {
         let mark = mark(self.store.current_revision());
         self.append(&mark).await?;
+        let auth = self.store.auth_state();
         persist_etcd_snapshot(&self.data_dir, &self.store).await?;
-        self.waits = false;
+        (self.waits, self.auth) = (false, Some(auth));
+        self.store.auth_is_kept(auth);
         Ok(())
     }
 }
@@ -1600,6 +1608,7 @@ mod tests {
             gap: false,
             lacks_keys: false,
             waits: false,
+            auth: Some(store.auth_state()),
             store: store.clone(),
         };
         tokio::spawn(writer.run());
