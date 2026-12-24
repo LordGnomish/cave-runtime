@@ -7,7 +7,9 @@
 use axum::body::{Body, Bytes};
 use cave_auth::address::Address;
 use futures::StreamExt;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
@@ -16,12 +18,18 @@ use tokio::time::timeout;
 const LONGEST: usize = 25 * 1024 * 1024;
 const KIB: usize = 1024;
 
+/// How many places and how many KiB each address has now.
+type Shares = Arc<Mutex<HashMap<Option<IpAddr>, (usize, usize)>>>;
+
 /// The bodies that are in memory, until they are answered.
 pub struct Bodies {
     /// One for each body.
     places: Arc<Semaphore>,
     /// One for each KiB.
     room: Arc<Semaphore>,
+    shares: Shares,
+    /// The most of both that one address has.
+    most: (usize, usize),
     longest: usize,
     time: Duration,
 }
@@ -31,6 +39,63 @@ pub struct Held {
     pub body: Bytes,
     _place: OwnedSemaphorePermit,
     _room: Option<OwnedSemaphorePermit>,
+    _share: Share,
+}
+
+/// What one body takes of the share of its address.
+struct Share {
+    of: Shares,
+    from: Option<IpAddr>,
+    most: usize,
+    room: usize,
+}
+
+impl Share {
+    /// A place for one more body from an address.
+    fn new(bodies: &Bodies, from: Option<IpAddr>) -> Result<Self, NotRead> {
+        let (most_places, most) = bodies.most;
+        let mut shares = lock(&bodies.shares);
+        let (places, _) = shares.entry(from).or_default();
+        if *places >= most_places {
+            return Err(NotRead::Full);
+        }
+        *places += 1;
+        Ok(Self {
+            of: bodies.shares.clone(),
+            from,
+            most,
+            room: 0,
+        })
+    }
+
+    fn grow(&mut self, more: usize) -> Result<(), NotRead> {
+        let mut shares = lock(&self.of);
+        let (_, room) = shares.entry(self.from).or_default();
+        if *room + more > self.most {
+            return Err(NotRead::Full);
+        }
+        *room += more;
+        self.room += more;
+        Ok(())
+    }
+}
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        let mut shares = lock(&self.of);
+        if let Some((places, room)) = shares.get_mut(&self.from) {
+            *places -= 1;
+            *room -= self.room;
+            if *places == 0 {
+                shares.remove(&self.from);
+            }
+        }
+    }
+}
+
+fn lock(shares: &Shares) -> std::sync::MutexGuard<'_, HashMap<Option<IpAddr>, (usize, usize)>> {
+    // Nothing in between can fail.
+    shares.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -44,9 +109,14 @@ pub enum NotRead {
 }
 
 impl Default for Bodies {
-    /// Four of the longest ones, or 64 that are short.
+    /// Four of the longest ones, or 64 that are short; two and eight of them
+    /// for one address. GitHub and GitLab wait for ten seconds.
     fn default() -> Self {
-        Self::new(64, 4 * LONGEST, LONGEST, Duration::from_secs(60))
+        let time = Duration::from_secs(10);
+        Self {
+            most: (8, 2 * LONGEST / KIB),
+            ..Self::new(64, 4 * LONGEST, LONGEST, time)
+        }
     }
 }
 
@@ -55,24 +125,32 @@ impl Bodies {
         Self {
             places: Arc::new(Semaphore::new(places)),
             room: Arc::new(Semaphore::new(room / KIB)),
+            shares: Shares::default(),
+            most: (places, room / KIB),
             longest,
             time,
         }
     }
 
-    pub async fn read(&self, _from: Address, body: Body) -> Result<Held, NotRead> {
+    pub async fn read(&self, from: Address, body: Body) -> Result<Held, NotRead> {
+        let mut share = Share::new(self, from.network())?;
         let place = self.places.clone().try_acquire_owned();
         let place = place.map_err(|_| NotRead::Full)?;
-        let read = timeout(self.time, self.take_in(body)).await;
+        let read = timeout(self.time, self.take_in(body, &mut share)).await;
         let (body, room) = read.map_err(|_| NotRead::TooSlow)??;
         Ok(Held {
             body,
             _place: place,
             _room: room,
+            _share: share,
         })
     }
 
-    async fn take_in(&self, body: Body) -> Result<(Bytes, Option<OwnedSemaphorePermit>), NotRead> {
+    async fn take_in(
+        &self,
+        body: Body,
+        share: &mut Share,
+    ) -> Result<(Bytes, Option<OwnedSemaphorePermit>), NotRead> {
         let (mut read, mut room) = (Vec::new(), None::<OwnedSemaphorePermit>);
         let mut parts = body.into_data_stream();
         while let Some(part) = parts.next().await {
@@ -85,7 +163,9 @@ impl Bodies {
             let has = room.as_ref().map_or(0, OwnedSemaphorePermit::num_permits) * KIB;
             if length > has {
                 let wanted = length.max(2 * has).min(self.longest).div_ceil(KIB);
-                let more = u32::try_from(wanted - has / KIB).unwrap_or(u32::MAX);
+                let more = wanted - has / KIB;
+                share.grow(more)?;
+                let more = u32::try_from(more).unwrap_or(u32::MAX);
                 let more = self.room.clone().try_acquire_many_owned(more);
                 let more = more.map_err(|_| NotRead::Full)?;
                 match &mut room {

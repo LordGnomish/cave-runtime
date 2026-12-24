@@ -13,6 +13,7 @@
 //! once, and the addresses take turns with one try of each. Where there are too many
 //! all the same, the next one hears it ([`TooMany`]) and tries again.
 
+use crate::address::first;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -132,15 +133,11 @@ impl Group {
 /// others. With IPv6 one address is a network of 64 bits, which is what one
 /// customer has at least (RFC 6177).
 fn groups(from: Option<IpAddr>) -> Vec<Group> {
-    let network = |address: Ipv6Addr, bits: u32| {
-        let rest = 128 - bits;
-        Ipv6Addr::from(u128::from(address) >> rest << rest)
-    };
     match from.map(|from| from.to_canonical()) {
         None => vec![Group::Unknown],
         Some(IpAddr::V6(address)) => vec![
-            Group::One(network(address, 64).into()),
-            Group::Neighbours(network(address, 56)),
+            Group::One(first(64, address).into()),
+            Group::Neighbours(first(56, address)),
         ],
         Some(address) => vec![Group::One(address)],
     }
