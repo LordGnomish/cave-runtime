@@ -325,10 +325,11 @@ fn on_a_path(method: &Method, path: &str) -> Asked {
 /// rule for every verb fits that.
 fn verb(method: &Method, uri: &Uri, one_object: bool) -> Option<&'static str> {
     Some(match *method {
-        // The router answers HEAD with the route for GET.
-        Method::GET | Method::HEAD => match (watches(uri)?, one_object) {
-            (true, _) => "watch",
-            (false, true) => "get",
+        // The router answers HEAD with the route for GET. What names an object
+        // reads that one, whatever its parameters say.
+        Method::GET | Method::HEAD => match (one_object, watches(uri)?) {
+            (true, _) => "get",
+            (false, true) => "watch",
             (false, false) => "list",
         },
         Method::POST => "create",

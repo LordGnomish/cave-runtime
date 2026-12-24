@@ -316,7 +316,7 @@ fn a_request_is_a_verb_on_a_resource_or_on_a_path() {
 }
 
 #[test]
-fn a_get_or_a_list_that_watches_is_a_watch() {
+fn a_list_that_watches_is_a_watch() {
     let pods = "/api/v1/namespaces/demo/pods";
     for (query, verb) in [
         ("", "list"),
@@ -338,8 +338,9 @@ fn a_get_or_a_list_that_watches_is_a_watch() {
         let expected = format!(r#"{verb} /pods "demo" """#);
         assert_eq!(what("GET", &format!("{pods}{query}")), expected, "{query}");
     }
+    // What names an object reads that one (`NewRequestInfo` in requestinfo.go).
     let one = what("GET", "/api/v1/namespaces/demo/pods/web?watch=true");
-    assert_eq!(one, r#"watch /pods "demo" "web""#);
+    assert_eq!(one, r#"get /pods "demo" "web""#);
     let created = what("POST", "/api/v1/namespaces/demo/pods?watch=true");
     assert_eq!(created, r#"create /pods "demo" """#);
 }
@@ -989,6 +990,11 @@ fn a_node_sees_to_the_pods_that_it_has() {
             403,
         ),
         ("GET", "/api/v1/pods".into(), 403),
+        (
+            "GET",
+            format!("{demo}/pods/other?watch=true&fieldSelector=spec.nodeName%3Dn1"),
+            403,
+        ),
         // What its pods name.
         ("GET", format!("{demo}/secrets/s1"), 200),
         ("GET", format!("{demo}/secrets/s1-env"), 200),
