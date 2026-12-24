@@ -97,7 +97,7 @@ area        = "HTTP API routes"
 description = "REST endpoints for sessions, requests, nodes, audit"
 local_file  = "src/routes.rs"
 gap         = "Full request body validation and store integration wired in cave-runtime binary"
-notes       = "All 8 route handlers declared; request/response shapes defined"
+notes       = "Requests for access and decisions about them answer 501; the lists are empty"
 
 [[partial]]
 area        = "PAM module entry point"

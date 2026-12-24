@@ -501,25 +501,27 @@ struct Http2 {
     streams: u32,
     /// Asks a client whether it is there, so often, and lets it go when it does
     /// not answer for so long.
-    ping: Option<(Duration, Duration)>,
+    ping: (Duration, Duration),
 }
 
 impl Http2 {
-    /// As in etcd, every watch of a client can be a stream of its own. etcd
-    /// waits for two hours before it asks (`--grpc-keepalive-interval`); its
-    /// clients do so more often themselves. The time for the answer is that of
-    /// etcd.
+    /// etcd waits for two hours before it asks (`--grpc-keepalive-interval`);
+    /// its clients do so more often themselves. The time for the answer is that
+    /// of etcd.
+    const PING: (Duration, Duration) = match cfg!(test) {
+        true => (Duration::from_secs(1), Duration::from_secs(5)),
+        false => (Duration::from_secs(60), Duration::from_secs(20)),
+    };
+
+    /// As in etcd, every watch of a client can be a stream of its own.
     const OF_ETCD: Self = Self {
         streams: u32::MAX,
-        ping: Some(match cfg!(test) {
-            true => (Duration::from_secs(1), Duration::from_secs(5)),
-            false => (Duration::from_secs(60), Duration::from_secs(20)),
-        }),
+        ping: Self::PING,
     };
 
     const OF_THE_APISERVER: Self = Self {
         streams: 200,
-        ping: None,
+        ping: Self::PING,
     };
 }
 
@@ -535,13 +537,12 @@ fn serve(
     info!(addr = %listener.local_addr()?, "{name} TLS listener starting");
     let mut server = axum_server::from_tcp(listener).acceptor(Doorkeeper::new(tls, NOBODYS_TIME));
     let mut builder = server.http_builder().http2();
-    builder.max_concurrent_streams(http2.streams);
-    if let Some((interval, answer)) = http2.ping {
-        builder
-            .timer(TokioTimer::new())
-            .keep_alive_interval(interval)
-            .keep_alive_timeout(answer);
-    }
+    let (interval, answer) = http2.ping;
+    builder
+        .max_concurrent_streams(http2.streams)
+        .timer(TokioTimer::new())
+        .keep_alive_interval(interval)
+        .keep_alive_timeout(answer);
     tokio::spawn(async move {
         if let Err(e) = server.serve(routes.into_make_service()).await {
             error!(error = %e, "{name} TLS listener ended");

@@ -1177,8 +1177,9 @@ That is what one expects after an older version has lost changes at a restart: t
 log has them, and its snapshot does not. Look at the keys all the same, because a
 deletion that is missing in the log cannot always be recognised, and such a key is
 back. After a `kill -9` of the older version the snapshot can also have an older
-value than the log, and nothing says so. To see what the snapshot had, make another copy of the copy from before the
-update, and start the older version with it on other ports; or compare the two:
+value than the log, and nothing says so. To see what the snapshot had, make
+another copy of the copy from before the update, and start the older version with
+it on other ports; or compare the two:
 
 ```bash
 strings -n 3 etcd/snapshot.bin.kept-1 | less
@@ -1189,6 +1190,14 @@ Write a key that is wrong again, or delete it, at the ports of the running clust
 To take all of the kept snapshot instead of what the log says, stop the server, move
 `wal.log` away, give the kept file the name of the snapshot, and start again. When
 nobody misses anything, the kept files can be removed.
+
+**Before going back to an older version**, take back the permissions of etcd whose
+key or end is no text in UTF-8, for example the end that `--prefix` makes of a
+word in Cyrillic (`etcdctl role get`, `etcdctl role revoke-permission`). A version
+from before 2026-12-23 cannot read a snapshot with such a permission and does not
+start. Do not move the snapshot away then: the users and roles are in it alone,
+and without them everyone with a certificate for etcd may do everything. Start the
+new version again and take the permissions back.
 
 ### A cluster from before the ports asked for a certificate
 
@@ -1235,7 +1244,8 @@ As the Kubernetes ecosystem matures—particularly with features like Karpenter,
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
-| 2.4 | 2026-12-23 | Platform Team | §4.13: a copy before an update, what the first start does, and which files it keeps |
+| 2.5 | 2026-12-23 | Platform Team | §4.13: a copy before an update, what the first start does, and which files it keeps |
+| 2.4 | 2026-12-23 | Platform Team | §4.13: before going back to an older version |
 | 2.3 | 2026-12-23 | Platform Team | §4.13: what is there after a restart and after an update |
 | 2.2 | 2026-12-23 | Platform Team | Added §4.13, a cluster of `cave-runtime` and who may use its ports |
 | 2.1 | 2026-03-08 | Platform Team | Added Talos v1.12 features, Karpenter integration, 24-month roadmap |

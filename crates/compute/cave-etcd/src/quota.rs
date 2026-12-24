@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Per-tenant storage quota.
 //!
-//! Mirrors etcd v3.6.10 `server/storage/quota/`. Upstream `Quota` is
+//! Mirrors etcd `server/storage/quota.go`. Upstream `Quota` is
 //! used as the gate for `Put`/`Txn` writes: every write asks the quota
 //! "may I add N bytes and one key?" and, on refusal, the server raises
 //! the `NO SPACE` alarm published via `maintenance.rs`.

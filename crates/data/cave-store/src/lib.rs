@@ -22,8 +22,9 @@ use axum::Router;
 use cave_core::secret_key::{self, SecretKey};
 use etcd::auth::AuthManager;
 use etcd::cluster::ClusterManager;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tempfile::TempDir;
 use tracing::info;
 
 pub use error::{StoreError, StoreResult};
@@ -40,6 +41,8 @@ pub struct StoreState {
     pub cluster: Arc<ClusterManager>,
     /// Secret key for presigned URL signing
     pub s3_secret_key: SecretKey,
+    /// The files of a store in memory.
+    _folder: Option<TempDir>,
 }
 
 /// The variable with the key for presigned URLs.
@@ -84,6 +87,7 @@ impl StoreState {
             auth: Arc::new(AuthManager::default()),
             cluster: Arc::new(ClusterManager::default()),
             s3_secret_key,
+            _folder: None,
         });
 
         // Spawn background tasks
@@ -107,24 +111,30 @@ impl StoreState {
     /// If `CAVE_STORE_SECRET` is set and is no key, or the store has no place
     /// for its files.
     pub fn in_memory() -> Arc<Self> {
-        let s3_secret_key = secret_key::from_environment(PRESIGN_VARIABLE)
-            .and_then(|key| key.map_or_else(SecretKey::random, Ok))
-            .unwrap_or_else(|reason| panic!("{reason}"));
-        let data_dir =
-            std::env::temp_dir().join(format!("cave-store-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&data_dir).unwrap();
-        let wal = wal::WalWriter::open(&data_dir).unwrap();
-        let wal_arc = Arc::new(wal::WalWriter::open(&data_dir).unwrap());
-        let s3_data = data_dir.join("objects");
-        std::fs::create_dir_all(&s3_data).unwrap();
+        Self::in_memory_with_files_in(&std::env::temp_dir()).unwrap_or_else(|e| panic!("{e}"))
+    }
 
-        Arc::new(Self {
+    /// The same, with its files in a folder in `parent`. The folder goes with
+    /// the store.
+    pub fn in_memory_with_files_in(parent: &Path) -> StoreResult<Arc<Self>> {
+        let s3_secret_key = secret_key::from_environment(PRESIGN_VARIABLE)?;
+        let s3_secret_key = s3_secret_key.map_or_else(SecretKey::random, Ok)?;
+        let folder = tempfile::Builder::new()
+            .prefix("cave-store-")
+            .tempdir_in(parent)?;
+        let wal = wal::WalWriter::open(folder.path())?;
+        let wal_arc = Arc::new(wal::WalWriter::open(folder.path())?);
+        let s3_data = folder.path().join("objects");
+        std::fs::create_dir_all(&s3_data)?;
+
+        Ok(Arc::new(Self {
             engine: Arc::new(engine::MvccEngine::new(wal)),
             s3: Arc::new(s3::ObjectStore::new(s3_data, wal_arc)),
             auth: Arc::new(AuthManager::default()),
             cluster: Arc::new(ClusterManager::default()),
             s3_secret_key,
-        })
+            _folder: Some(folder),
+        }))
     }
 }
 

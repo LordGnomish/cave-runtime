@@ -7,7 +7,7 @@ use cave_etcd::models::{DeleteRangeRequest, PutRequest};
 use cave_etcd::raft_bridge::{RaftBridge, RaftBridgeError};
 
 /// Carries out at once what it is given, if it leads.
-struct Bridge {
+pub struct Bridge {
     store: std::sync::OnceLock<Arc<KvStore>>,
     leader: Option<&'static str>,
 }
@@ -20,7 +20,7 @@ impl std::fmt::Debug for Bridge {
 
 impl Bridge {
     /// A server with it, which leads unless there is another leader.
-    fn server(leader: Option<&'static str>) -> Server {
+    pub fn server(leader: Option<&'static str>) -> Server {
         let store = std::sync::OnceLock::new();
         let bridge = Arc::new(Self { store, leader });
         let server = Server::with(Some(bridge.clone()));
@@ -91,6 +91,31 @@ async fn a_put_and_a_delete_go_through_raft() {
     let deleted = ok(server.kv().delete_range(delete).await);
     assert_eq!((deleted.deleted, revision(&deleted.header)), (2, 4));
     assert_eq!(server.range(all()).await.count, 0);
+}
+
+/// All keys there are text, so the first text behind an end limits the same
+/// range.
+#[tokio::test]
+async fn a_delete_can_end_at_bytes_that_are_no_text() {
+    let server = Bridge::server(None);
+    for key in ["\u{43f}", "\u{43f}1", "\u{440}", "\u{10ffff}"] {
+        server.put(key, "1").await;
+    }
+    let delete = |key: &str, range_end: &[u8]| {
+        let delete = pb::DeleteRangeRequest {
+            key: key.into(),
+            range_end: range_end.to_vec(),
+            ..Default::default()
+        };
+        let mut client = server.kv();
+        async move { ok(client.delete_range(delete).await).deleted }
+    };
+    // What `--prefix` makes of `п`.
+    assert_eq!(delete("\u{43f}", b"\xd0\xc0").await, 2);
+    assert_eq!(server.range(all()).await.count, 2);
+    // There is no text behind this one.
+    assert_eq!(delete("\u{10ffff}", b"\xf5").await, 1);
+    assert_eq!(texts(&server.range(all()).await.kvs), ["\u{440}=1"]);
 }
 
 /// One node that did it alone would have other keys than the rest from then on.

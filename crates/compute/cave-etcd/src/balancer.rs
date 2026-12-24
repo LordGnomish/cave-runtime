@@ -3,10 +3,8 @@
 //! v3 client balancer — endpoint pool, round-robin pick, leader-pinning,
 //! per-endpoint health tracking, and retry-on-leader-change.
 //!
-//! Mirrors etcd v3.6.10
-//!   `client/v3/balancer/balancer.go` (round-robin picker),
-//!   `client/v3/balancer/picker/healthy.go` (skip unhealthy endpoints),
-//!   `client/v3/retry.go` (leader-change retry).
+//! Mirrors the round-robin balancer that etcd's client takes from grpc-go, and
+//! the retry after a change of the leader in `client/v3/retry.go`.
 //!
 //! The balancer is transport-agnostic — it emits an [`EndpointDecision`]
 //! that the caller (HTTP, gRPC, in-process) consumes.

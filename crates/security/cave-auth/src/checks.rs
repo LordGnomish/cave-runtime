@@ -23,3 +23,19 @@ mod tests {
         assert!(!ct_eq(b"", b"a"));
     }
 }
+
+/// For a line of the log about something that can happen with every request.
+#[derive(Default)]
+pub(crate) struct OnceAMinute(std::sync::Mutex<Option<std::time::Instant>>);
+
+impl OnceAMinute {
+    /// Whether the last line is a minute old. If so, there is one now.
+    pub(crate) fn is_time(&self) -> bool {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let is_time = last.is_none_or(|last| last.elapsed().as_secs() >= 60);
+        if is_time {
+            *last = Some(std::time::Instant::now());
+        }
+        is_time
+    }
+}

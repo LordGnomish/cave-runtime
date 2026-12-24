@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """test_report.py — what the tests of a run did, from the output of `cargo test`.
 
-Usage: scripts/test_report.py [--none-left-out] <log>...
+Usage: scripts/test_report.py [--none-left-out] [--may-be-left-out <test>]... <log>...
 
 It prints Markdown: how many tests passed, failed, were left out and were
 ignored, the names of those that failed or were left out, and the reasons of the
@@ -12,10 +12,11 @@ standard output, which `cargo test` shows with `-- --show-output` only.
 
 The numbers are those of the last `test result` line of each program. A program
 that is in several logs, as root and as an ordinary user for example, is counted
-once. With --none-left-out every test has to run in one of the logs.
+once. With --none-left-out every test has to run in one of the logs, and with
+--may-be-left-out every test but those that are named.
 
 Exit 0 = nothing failed, 1 = something did, a program ended without a result, or
-a log has no program in it.
+a log has no program in it, or a test was left out that has to run.
 """
 import argparse
 import re
@@ -87,6 +88,7 @@ def read(path):
 def main():
     parser = argparse.ArgumentParser(description="What the tests of a run did.")
     parser.add_argument("--none-left-out", action="store_true")
+    parser.add_argument("--may-be-left-out", action="append", default=[], metavar="TEST")
     parser.add_argument("logs", nargs="+", type=Path)
     options = parser.parse_args()
 
@@ -101,6 +103,7 @@ def main():
 
     passed = failures = ignored = 0
     failed, left_out, reasons = [], [], Counter()
+    missed = False
     for of_program in runs.values():
         name = of_program[0].name
         if any(run.counts is None for run in of_program):
@@ -126,6 +129,7 @@ def main():
             for left in [left for left in out if left not in run.left_out]:
                 if any(is_test(left, test) for test in done):
                     del out[left]
+        missed |= any(test not in options.may_be_left_out for test in out)
         left_out += [f"{name}: {test}: {reason}" for test, reason in out.items()]
 
         passed += max(sum(run.counts[:2]) for run in finished) - number - len(out)
@@ -143,7 +147,9 @@ def main():
     ):
         if lines:
             print(f"{title}:\n\n" + "\n".join(f"- {line}" for line in sorted(lines)) + "\n")
-    return 1 if failures or again or empty or (options.none_left_out and left_out) else 0
+    if missed and (options.none_left_out or options.may_be_left_out):
+        return 1
+    return 1 if failures or again or empty else 0
 
 
 if __name__ == "__main__":

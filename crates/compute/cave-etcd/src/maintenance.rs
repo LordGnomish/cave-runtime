@@ -2,10 +2,10 @@
 // Copyright 2026 Cave Runtime contributors
 //! Maintenance-API extensions.  The base store already exposes
 //! `defragment`, `alarm`, `status`, `hash`, and `snapshot`.  This module
-//! adds the two endpoints etcd v3.6 ships that were missing: `HashKV`
+//! adds the two endpoints etcd ships that were missing: `HashKV`
 //! (hash filtered by revision range) and `MoveLeader`.
 //!
-//! Mirrors etcd v3.6.10
+//! Mirrors etcd
 //!   `api/etcdserverpb/rpc.proto` (`HashKVRequest`, `MoveLeaderRequest`)
 //!   `server/etcdserver/api/v3rpc/maintenance.go` (`HashKV`, `MoveLeader`).
 
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn test_hash_kv_zero_revision_uses_current() {
-        // cite: etcd v3.6.10 HashKVRequest.revision=0 → current
+        // cite: etcd HashKVRequest.revision=0 → current
         let tenant_id = "mt-001";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn test_hash_kv_specific_revision() {
-        // cite: etcd v3.6.10 HashKVRequest.revision (bound at rev)
+        // cite: etcd HashKVRequest.revision (bound at rev)
         let tenant_id = "mt-002";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v1");
@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn test_hash_kv_compacted_revision_errors() {
-        // cite: etcd v3.6.10 HashKV returns ErrCompacted
+        // cite: etcd HashKV returns ErrCompacted
         let tenant_id = "mt-003";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v1");
@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn test_hash_kv_deterministic() {
-        // cite: etcd v3.6.10 hash is deterministic per (state, rev)
+        // cite: etcd hash is deterministic per (state, rev)
         let tenant_id = "mt-004";
         let store = KvStore::new();
         for i in 0..5 {
@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn test_move_leader_to_voter_succeeds() {
-        // cite: etcd v3.6.10 server/.../v3rpc/maintenance.go MoveLeader
+        // cite: etcd server/.../v3rpc/maintenance.go MoveLeader
         let tenant_id = "mt-005";
         let store = KvStore::new();
         pk_put(&store, &dt(tenant_id, "k"), "v");
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn test_move_leader_rejects_when_not_leader() {
-        // cite: etcd v3.6.10 ErrNotLeader
+        // cite: etcd ErrNotLeader
         let _tenant_id = "mt-006";
         let store = KvStore::new();
         store.set_raft_role(RaftRole::Follower);
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn test_move_leader_rejects_unknown_target() {
-        // cite: etcd v3.6.10 ErrIDNotFound
+        // cite: etcd ErrIDNotFound
         let _tenant_id = "mt-007";
         let store = KvStore::new();
         store.set_raft_role(RaftRole::Leader);
@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn test_move_leader_rejects_learner_target() {
-        // cite: etcd v3.6.10 ErrLearnerNotPromoted
+        // cite: etcd ErrLearnerNotPromoted
         let _tenant_id = "mt-008";
         let store = KvStore::new();
         store.set_raft_role(RaftRole::Leader);
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn test_move_leader_rejects_self_target() {
-        // cite: etcd v3.6.10 ErrSelfTransfer
+        // cite: etcd ErrSelfTransfer
         let _tenant_id = "mt-009";
         let store = KvStore::new();
         store.set_raft_role(RaftRole::Leader);

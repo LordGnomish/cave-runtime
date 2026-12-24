@@ -5,10 +5,10 @@
 
 use crate::VaultState;
 use crate::core::{Capability, PolicyRule};
-use crate::error::VaultError;
+use crate::error::{VaultError, Why};
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{ConnectInfo, MatchedPath, Query, Request, State};
-use axum::http::{HeaderMap, Method, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::Response;
 use serde::Deserialize;
@@ -100,7 +100,10 @@ pub async fn require_token(
         return Err(VaultError::Sealed);
     }
     if LOGINS.contains(&route) {
-        return Ok(next.run(req).await);
+        let method = req.method().clone();
+        // The name of a user is not in the log: it can be a password that was
+        // typed in the wrong place.
+        return Ok(looked_at(next.run(req).await, &method, route, &[]));
     }
 
     let id = token_of(req.headers())?;
@@ -113,7 +116,11 @@ pub async fn require_token(
         .write()
         .await
         .use_token(&id, from)
-        .ok_or(VaultError::BadToken)?;
+        .ok_or_else(|| {
+            let reason = "no token of this vault that is good now and from this address";
+            refused(req.method(), req.uri().path(), &[], reason);
+            VaultError::BadToken
+        })?;
 
     let path = path_of(req.uri(), route)?;
     let capability = needed(
@@ -128,22 +135,57 @@ pub async fn require_token(
     let constrained: Vec<PolicyRule> = {
         let policies = state.policy_store.read().await;
         let may = |capability: &Capability| policies.check(&token.policies, &path, capability);
-        if !may(&capability) || (NEEDS_SUDO.contains(&route) && !may(&Capability::Sudo)) {
+        let missing = [
+            Some(&capability),
+            NEEDS_SUDO.contains(&route).then_some(&Capability::Sudo),
+        ];
+        if let Some(missing) = missing.into_iter().flatten().find(|needed| !may(needed)) {
+            let reason = format!("no policy gives `{}`", missing.name());
+            refused(req.method(), &path, &token.policies, &reason);
             return Err(VaultError::PermissionDenied);
         }
         let rules = policies.rules_for(&token.policies, &path, &capability);
         if rules.iter().any(|rule| rule.is_unconstrained()) {
             Vec::new()
         } else {
-            rules.into_iter().cloned().collect()
+            let mut rules: Vec<PolicyRule> = rules.into_iter().cloned().collect();
+            for rule in &mut rules {
+                let names = [
+                    &mut rule.allowed_parameters,
+                    &mut rule.denied_parameters,
+                    &mut rule.required_parameters,
+                ];
+                for name in names.into_iter().flatten() {
+                    *name = one_name(&path, name).to_owned();
+                }
+            }
+            rules
         }
     };
     if !constrained.is_empty() {
-        req = with_allowed_names(req, &capability, &constrained).await?;
+        req = with_allowed_names(req, &capability, &constrained, &path, &token.policies).await?;
     }
 
     req.extensions_mut().insert(id);
-    Ok(next.run(req).await)
+    let method = req.method().clone();
+    let answer = next.run(req).await;
+    Ok(looked_at(answer, &method, &path, &token.policies))
+}
+
+/// Says in the log if a handler has refused the request.
+fn looked_at(answer: Response, method: &Method, path: &str, policies: &[String]) -> Response {
+    if answer.status() == StatusCode::FORBIDDEN {
+        let why = answer.extensions().get::<Why>();
+        let reason = why.map_or("the handler has refused it", |Why(reason)| reason);
+        refused(method, path, policies, reason);
+    }
+    answer
+}
+
+/// Says in the log why a request is not answered. The client hears only that
+/// it is not, and the token is not in the log.
+fn refused(method: &Method, path: &str, policies: &[String], reason: &str) {
+    tracing::debug!(%method, ?path, ?policies, reason, "refused");
 }
 
 fn token_of(headers: &HeaderMap) -> Result<String, VaultError> {
@@ -252,6 +294,8 @@ async fn with_allowed_names(
     req: Request,
     capability: &Capability,
     rules: &[PolicyRule],
+    path: &str,
+    policies: &[String],
 ) -> Result<Request, VaultError> {
     let writes = matches!(
         capability,
@@ -262,18 +306,39 @@ async fn with_allowed_names(
         let body: Bytes = to_bytes(body, LARGEST_BODY)
             .await
             .map_err(|_| VaultError::InvalidRequest("the body cannot be read".into()))?;
-        (names_in(&body)?, Body::from(body))
+        let names = names_in(&body)?;
+        let names = names.iter().map(|name| one_name(path, name).to_owned());
+        (names.collect(), Body::from(body))
     } else {
         (Vec::new(), body)
     };
-    let allowed = rules.iter().any(|rule| {
+    let mut reason = String::new();
+    for rule in rules {
         // Answers are not wrapped here, so a rule that asks for it is not met.
-        rule.min_wrapping_ttl_seconds == 0 && (!writes || rule.check_parameters(&names).is_ok())
-    });
-    if allowed {
-        Ok(Request::from_parts(parts, body))
-    } else {
-        Err(VaultError::PermissionDenied)
+        let met = if rule.min_wrapping_ttl_seconds > 0 {
+            Err("the answer would have to be wrapped".to_owned())
+        } else if writes {
+            rule.check_parameters(&names)
+        } else {
+            Ok(())
+        };
+        match met {
+            Ok(()) => return Ok(Request::from_parts(parts, body)),
+            Err(why) => reason = why,
+        }
+    }
+    refused(&parts.method, path, policies, &reason);
+    Err(VaultError::PermissionDenied)
+}
+
+/// The name that a parameter of `path` is compared by. Some have an earlier one
+/// as well (`alias` in the bodies of `auth::userpass` and `auth::approle`).
+fn one_name<'a>(path: &str, name: &'a str) -> &'a str {
+    let has_two = path.starts_with("auth/userpass/") || path.starts_with("auth/approle/");
+    match name {
+        "policies" if has_two => "token_policies",
+        "token_period" if has_two => "period",
+        _ => name,
     }
 }
 
@@ -284,6 +349,19 @@ fn names_in(body: &[u8]) -> Result<Vec<String>, VaultError> {
     serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(body)
         .map(|body| body.into_iter().map(|(name, _)| name).collect())
         .map_err(|_| VaultError::InvalidRequest("the body is not a JSON object".into()))
+}
+
+/// Whether every address of `inner` is in `outer`, each an address or a network.
+/// None if one is neither.
+pub(crate) fn lies_in(inner: &str, outer: &str) -> Option<bool> {
+    let length = |range: &str| match range.split_once('/') {
+        Some((_, length)) => length.parse::<u32>().ok(),
+        None if range.contains(':') => Some(128),
+        None => Some(32),
+    };
+    let first = inner.split('/').next()?.trim().parse().ok()?;
+    is_in(first, inner)?;
+    Some(is_in(first, outer)? && length(inner)? >= length(outer)?)
 }
 
 /// Whether `address` is in `range`: an address, or a network like
@@ -312,7 +390,7 @@ pub(crate) fn is_in(address: IpAddr, range: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_in;
+    use super::{is_in, lies_in};
 
     #[test]
     fn a_range_is_an_address_or_a_network() {
@@ -332,6 +410,24 @@ mod tests {
         ] {
             let address = address.parse().unwrap();
             assert_eq!(is_in(address, range), expected, "{address} {range}");
+        }
+    }
+
+    #[test]
+    fn a_range_is_a_part_of_another() {
+        for (inner, outer, expected) in [
+            ("192.0.2.7", "192.0.2.7", Some(true)),
+            ("192.0.2.7/32", "192.0.2.7", Some(true)),
+            ("192.0.2.7", "192.0.2.0/24", Some(true)),
+            ("192.0.2.0/25", "192.0.2.0/24", Some(true)),
+            ("192.0.2.0/24", "192.0.2.0/25", Some(false)),
+            ("192.0.2.0/24", "192.0.2.0", Some(false)),
+            ("2001:db8::1/128", "2001:db8::1", Some(true)),
+            ("2001:db8::/32", "192.0.2.0/24", Some(false)),
+            ("192.0.2.0/33", "192.0.2.0/24", None),
+            ("192.0.2.7", "example.com", None),
+        ] {
+            assert_eq!(lies_in(inner, outer), expected, "{inner} {outer}");
         }
     }
 }

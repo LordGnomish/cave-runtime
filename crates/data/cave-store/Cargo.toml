@@ -24,6 +24,8 @@ async-stream = "0.3"
 
 # Web framework
 axum = { workspace = true }
+# Tells a body that is too long from one that broke off (src/s3/access.rs)
+http-body-util = "0.1"
 
 # Serialization
 serde = { workspace = true }
@@ -46,8 +48,10 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 bytes = "1"
 
+# The files of a store in memory (src/lib.rs)
+tempfile = "3"
+
 [dev-dependencies]
 proptest = "1"
 tokio = { workspace = true }
-tempfile = "3"
 tower = { workspace = true }

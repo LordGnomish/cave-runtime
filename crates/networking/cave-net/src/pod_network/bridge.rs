@@ -463,6 +463,7 @@ impl Bridge {
             masquerade: self.masquerade,
             no_masquerade_to: &self.no_masquerade_to,
             others,
+            tunnel_port: self.tunnel_port,
         };
         rules::load(&settings, attachments, policies)
     }
@@ -489,6 +490,8 @@ impl Bridge {
                 let family = conntrack_family(address);
                 let address = address.to_string();
                 tools.forget_flows(&[
+                    "-p",
+                    "udp",
                     "-f",
                     family,
                     "--orig-dst",
@@ -503,13 +506,26 @@ impl Bridge {
         Ok(())
     }
 
-    /// Flows that lead to a pod that is going are forgotten.
+    /// Whatever goes on of a pod that is gone does not concern the next one
+    /// with its address.
+    pub(crate) fn forget_flows_of_pod(&self, tools: &Tools, attachment: &Attachment) -> Result<()> {
+        for ip in attachment.pod_ips() {
+            let (family, ip) = (conntrack_family(ip), ip.to_string());
+            for side in ["--orig-src", "--reply-src"] {
+                tools.forget_flows(&["-f", family, side, &ip])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Datagrams to the mapped ports of a pod are led anew.
     pub(crate) fn forget_flows_to_pod(&self, tools: &Tools, attachment: &Attachment) -> Result<()> {
         if udp_ports(attachment).next().is_none() {
             return Ok(());
         }
         for ip in attachment.pod_ips() {
-            tools.forget_flows(&["-f", conntrack_family(ip), "--reply-src", &ip.to_string()])?;
+            let (family, ip) = (conntrack_family(ip), ip.to_string());
+            tools.forget_flows(&["-p", "udp", "-f", family, "--reply-src", &ip])?;
         }
         Ok(())
     }

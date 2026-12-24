@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     TraceState,
-    multi_tenant::tenant_from_headers,
+    multi_tenant::{no_trace_in, tenant_from_headers},
     query::QueryEngine,
     spm::SpmRegistry,
     traceql,
@@ -209,7 +209,7 @@ async fn get_trace(
             "trace": trace_to_tempo(&trace)
         }))
         .into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, no_trace_in(&tenant_id)).into_response(),
     }
 }
 

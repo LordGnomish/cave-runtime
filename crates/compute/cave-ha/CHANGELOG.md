@@ -7,6 +7,16 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Follows etcd 3.7.5 and its raft 3.7.0. `README.md` says what of it is missing.
+- `RaftHandle::read_index` answers in a cluster of any size, once a majority has
+  confirmed the leader after the request; one that was asked before the leader
+  has committed an entry of its term waits for that. A read that another node
+  asks for (`ReadIndexRequest`) goes the same way.
+- A leader answers a follower only when there is something new for it; an idle
+  cluster sends heartbeats and nothing else. After a pre-vote without a
+  majority a node waits a newly chosen time before it asks again.
+- A heartbeat goes out whatever is still without an answer, so a node that was
+  cut off catches up when it is back.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! KMSv2 binary-envelope layer — extends [`crate::kms`] with the wire-format,
-//! AAD-binding, and DEK caching that Kubernetes' KMSv2 (KEP-3299) and etcd
-//! v3.6's encryption-at-rest feature both rely on.
+//! AAD-binding, and DEK caching that Kubernetes' KMSv2 (KEP-3299) relies on.
+//! etcd itself does not encrypt what it stores.
 //!
 //! The base [`crate::kms`] module provides the provider trait and a JSON-shaped
 //! `EnvelopeCiphertext`.  This module adds:
@@ -14,9 +14,8 @@
 //!     `kubernetes.io/staging/src/k8s.io/kms/pkg/encrypt/aes/cache.go`,
 //!   * a **rotate** helper that re-encrypts an envelope under the active KEK.
 //!
-//! Mirrors etcd v3.6.10
-//!   `server/storage/datadir/encryption.go` (envelope persistence) and
-//!   `vendor/k8s.io/apiserver/pkg/storage/value/encrypt/envelope/kmsv2/envelope.go`.
+//! Mirrors `k8s.io/apiserver/pkg/storage/value/encrypt/envelope/kmsv2/envelope.go`
+//! of Kubernetes.
 
 use crate::kms::{new_dek, no_random, KmsError, KmsProvider, DEK_LEN};
 use crate::seal;
@@ -391,7 +390,7 @@ mod tests {
 
     #[test]
     fn test_kmsv2_envelope_truncated() {
-        // cite: etcd v3.6.10 envelope.go (length-prefixed wire format)
+        // cite: kubernetes kmsv2/envelope.go (length-prefixed wire format)
         assert_eq!(decode_envelope(&[]).unwrap_err(), KmsV2Error::Truncated);
         assert_eq!(decode_envelope(&[0x6B]).unwrap_err(), KmsV2Error::Truncated);
     }
@@ -560,7 +559,7 @@ mod tests {
 
     #[test]
     fn test_kmsv2_encrypt_decrypt_roundtrip() {
-        // cite: etcd v3.6.10 datadir/encryption (provider round-trip)
+        // cite: kubernetes kmsv2/envelope.go (provider round-trip)
         let kms = provider();
         let c = cache();
         let aad = tenant_aad("acme", b"k");
