@@ -25,10 +25,10 @@ pub const APISERVER: Release = Release {
 };
 
 pub const ETCD: Release = Release {
-    name: "etcd-3.7.3",
-    url: "https://github.com/etcd-io/etcd/releases/download/v3.7.3/etcd-v3.7.3-linux-amd64.tar.gz",
-    digest: "5dfa9cc3b3ce3b4b491fbcc2057d3daa166bcc6676f743fcd20f8e5760cb9775",
-    inside: Some("etcd-v3.7.3-linux-amd64/etcd"),
+    name: "etcd-3.7.5",
+    url: "https://github.com/etcd-io/etcd/releases/download/v3.7.5/etcd-v3.7.5-linux-amd64.tar.gz",
+    digest: "c94423a71b2fd7ce4f291968ae7d7bc76194ee16b99d2d8a83001f25f64712b4",
+    inside: Some("etcd-v3.7.5-linux-amd64/etcd"),
 };
 
 pub const COREDNS: Release = Release {
