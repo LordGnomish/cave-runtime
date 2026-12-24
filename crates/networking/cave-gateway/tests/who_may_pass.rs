@@ -461,7 +461,8 @@ async fn hmac_auth_wants_a_signature_with_the_secret_of_a_consumer() {
     assert_eq!(who.await.as_deref(), Some("alice"));
 
     // Another time, another user, another secret, another algorithm, no header.
-    let earlier = date(-1);
+    // (A minute, not a second: the clock may have gone on since `now`.)
+    let earlier = date(-60);
     for (date, header) in [
         (&earlier, good.clone()),
         (&now, good.replace("al", "bo")),
