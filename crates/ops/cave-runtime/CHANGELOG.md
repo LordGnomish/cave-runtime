@@ -7,6 +7,13 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **6443 answers a change when it is on the disk**, as 2379 does, and with a 500
+  that says so if it cannot be written there. A watch hears of a change then, too.
+  After a `kill -9` every object that was answered is there.
+  - Those who wait at the same time wait for one write. On a slow disk a client
+    that makes one change after the other notices it.
+  - If more changes wait at once than the store remembers, 4096 or 64 MiB, a
+    snapshot is written at once.
 - **Requests that are not carried out say so.** Many routes of the modules for
   artifacts, deployments, rollouts, pipelines, feature flags, backups, clusters,
   runbooks, streams, dashboards and access requests answered success and did

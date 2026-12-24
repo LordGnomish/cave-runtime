@@ -9,6 +9,7 @@ mod defaults;
 mod etcd_clients;
 mod files;
 mod nodes;
+mod objects;
 mod peers;
 mod restarts;
 mod rights;

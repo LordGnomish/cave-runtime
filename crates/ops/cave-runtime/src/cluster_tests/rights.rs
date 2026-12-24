@@ -228,7 +228,7 @@ async fn routes() -> (TempDir, ClusterRuntime, Router, Router) {
     new_cluster(folder.path());
     let runtime = ClusterRuntime::load(Some(folder.path())).await;
     let runtime = runtime.unwrap().unwrap();
-    let apiserver = runtime.routes_of_the_apiserver();
+    let apiserver = runtime.routes_of_the_apiserver(None);
     let etcd = runtime.routes_of_etcd(None);
     (folder, runtime, apiserver, etcd)
 }

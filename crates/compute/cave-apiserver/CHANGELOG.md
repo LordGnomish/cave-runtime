@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A watch hears of a change when it is kept (`ResourceStore::has_a_log`,
+  `is_kept_up_to`). Without a log that is at once. Whoever writes a log takes the
+  changes from `all_changes_since`. `latest` is `kept` now.
 - Requests that are large or unusual get an answer soon, and others do not wait
   for it. The time for a list grows with its length, no longer with its square.
   The work is done beside the threads that serve the network, and the store is
