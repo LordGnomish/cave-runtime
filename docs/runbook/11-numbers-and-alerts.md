@@ -238,3 +238,29 @@ folder belong to another cluster.
 
 The authority itself cannot be made anew this way. All certificates of the
 cluster are signed by it, so that needs a new cluster.
+
+### CaveNobodySignsIn
+
+The server has not had its people for five minutes. Whoever is signed in is out
+as well. Programs with a token go on.
+
+1. The log says why: `people.json` is open to others, damaged, or of a newer
+   cave-runtime.
+2. If it is open to others, `chmod 600 ~/.cave/people.json` as the user of the
+   server is enough, and the server reads it again by itself. If there was no
+   data folder at the start, or the server has started without its people, start
+   it again.
+3. A damaged file has to come from a backup. Without the file the next start makes
+   a new administrator and has no other people.
+
+### CaveWrongPasswords
+
+For five minutes more than one wrong password has come in a second. From a hundred
+on that the server has not forgotten yet everybody waits for a second at the
+sign-in, and from two hundred on for two. Nobody is locked out.
+
+1. The log has the address of each: `a wrong try to sign in`. If they all have one,
+   and it is the one of a proxy, name the proxy in `CAVE_TRUSTED_PROXIES`.
+2. A program with an old password is the common reason. Give it a new one.
+3. An address that has nothing to do here can be kept out at the proxy or the
+   firewall.

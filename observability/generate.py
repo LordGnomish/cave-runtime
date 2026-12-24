@@ -414,6 +414,62 @@ PARTS = {
             ),
         ],
     },
+    "cave-auth": {
+        "title": "Cave / sign-ins",
+        "about": "The people of the server, and who signs in",
+        "panels": [
+            panel(
+                "Names and passwords by result",
+                "reqps",
+                [
+                    (
+                        "sum by (result) (rate(cave_password_checks_total"
+                        '{job="$job"}[$__rate_interval]))',
+                        "{{result}}",
+                    )
+                ],
+                "`too_many` got 429: so many came at once that nobody has looked at them.",
+            ),
+            panel(
+                "Sessions",
+                "short",
+                [('cave_sessions{job="$job"}', "{{instance}} {{kind}}")],
+                "",
+            ),
+            panel(
+                "People",
+                "short",
+                [('cave_people{job="$job"}', "{{instance}}")],
+                "Disabled ones, too.",
+            ),
+            panel(
+                "Whether people can sign in",
+                "short",
+                [('cave_people_readable{job="$job"}', "{{instance}}")],
+                "0: the server has no people, or cannot trust or read its file.",
+            ),
+        ],
+        "alerts": [
+            alert(
+                "CaveNobodySignsIn",
+                f'cave_people_readable{{job="{JOB}"}} == 0',
+                "5m",
+                "critical",
+                "Nobody can sign in at {{ $labels.instance }}",
+                "The server does not have its people. Programs with a token go on.",
+            ),
+            alert(
+                "CaveWrongPasswords",
+                "sum by (instance) (rate(cave_password_checks_total"
+                f'{{job="{JOB}",result="wrong"}}[5m])) > 1',
+                "5m",
+                "warning",
+                "Many wrong passwords come to {{ $labels.instance }}",
+                "{{ $value | humanize }} come in a second. The server forgets one in a second, so "
+                "soon everybody waits for the sign-in.",
+            ),
+        ],
+    },
 }
 
 

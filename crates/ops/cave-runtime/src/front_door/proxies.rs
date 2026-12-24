@@ -10,11 +10,18 @@
 use anyhow::Context;
 use axum::http::HeaderMap;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+const HEADER: &str = "x-forwarded-for";
 
 /// The proxies in front of the server: networks, by their address and the
 /// number of bits that count.
 #[derive(Debug, Default)]
-pub struct Proxies(Vec<(IpAddr, u8)>);
+pub struct Proxies {
+    networks: Vec<(IpAddr, u8)>,
+    /// Whether the log has one that is not named.
+    is_said: AtomicBool,
+}
 
 impl Proxies {
     /// Addresses or networks with commas between them, `192.0.2.1, 10.0.0.0/8`.
@@ -26,7 +33,10 @@ impl Proxies {
                 format!("{name}: {entry:?} is not an address like 192.0.2.1 or 192.0.2.0/24")
             })
         });
-        Ok(Self(networks.collect::<Result<_, _>>()?))
+        Ok(Self {
+            networks: networks.collect::<Result<_, _>>()?,
+            is_said: AtomicBool::new(false),
+        })
     }
 
     fn has(&self, address: IpAddr) -> bool {
@@ -36,13 +46,30 @@ impl Proxies {
             let rest = u32::from(of_one - bits);
             of_one == of_other && one.checked_shr(rest) == other.checked_shr(rest)
         };
-        self.0.iter().any(of_network)
+        self.networks.iter().any(of_network)
+    }
+
+    /// Says once that all who come over `proxy` count as one. A client can send
+    /// the header without a proxy, too, so once is enough.
+    fn say(&self, proxy: IpAddr) {
+        if !self.is_said.swap(true, Relaxed) {
+            tracing::warn!(
+                from = %proxy,
+                "a request has X-Forwarded-For, and {} does not name the proxy it is from: \
+                 all who come over it count as one address, and wait together after wrong \
+                 passwords",
+                super::TRUSTED_PROXIES
+            );
+        }
     }
 
     /// Who asks over a connection from `peer`.
     pub fn who_asks(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
         let mut address = peer.to_canonical();
-        let lines = headers.get_all("x-forwarded-for").iter();
+        if headers.contains_key(HEADER) && !self.has(address) {
+            self.say(address);
+        }
+        let lines = headers.get_all(HEADER).iter();
         let lines: Vec<_> = lines.map(|line| line.to_str().unwrap_or("?")).collect();
         let mut before = lines.iter().rev().flat_map(|line| line.rsplit(','));
         while self.has(address) {

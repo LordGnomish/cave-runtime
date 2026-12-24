@@ -12,7 +12,7 @@ fn whoever_signs_out_is_signed_out_at_the_server() {
     let other = sign_in(&server, "admin", &password);
     let (status, answer) = server.ask("POST", "/auth/logout", &one, "");
     assert_eq!(status, 302, "{answer}");
-    assert!(answer.contains("cave_session=;") && answer.contains("Max-Age=0"));
+    assert!(answer.contains("__Host-cave_session=;") && answer.contains("Max-Age=0"));
     // The browser has kept it all the same.
     let ended = |server: &Server| {
         assert_eq!(crate::status(server, TO_READ, &one), 401);

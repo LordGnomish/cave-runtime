@@ -292,8 +292,8 @@ fn token(key: &SigningKey, role: &str, tenant: Option<&str>) -> String {
 /// The cookie of a browser that is signed in with `token`.
 fn cookie_of(key: &SigningKey, token: &str) -> String {
     let now = Utc::now().timestamp();
-    let sealed = Cookies::new(key).seal("cave_session", token, now);
-    format!("cave_session={sealed}")
+    let sealed = Cookies::new(key).seal("__Host-cave_session", token, now);
+    format!("__Host-cave_session={sealed}")
 }
 
 /// Says what it got.
@@ -404,7 +404,7 @@ async fn a_token_comes_in_a_header_a_password_or_a_cookie() {
         assert_eq!(json_of(answer).await["who"], "somebody", "{name}");
     }
     // A cookie with a token that is not encrypted is none.
-    let bare = format!("cave_session={token}");
+    let bare = format!("__Host-cave_session={token}");
     let answer = send(&app, "GET", "/api/tracker/issues", &[("cookie", &bare)]).await;
     assert_eq!(answer.status(), 401);
     let wrong = [("authorization", "Bearer something")];
@@ -680,6 +680,44 @@ async fn a_webhook_that_cannot_be_good_is_refused_before_its_body() {
         assert_eq!(answer.status().as_u16(), expected, "{name} {value}");
         assert_eq!(read.load(Ordering::Relaxed), reads, "{name} {value}");
     }
+}
+
+/// Each body can have 25 MB, so there is an end to how many are read at once.
+#[tokio::test]
+async fn webhooks_that_are_read_at_once_have_a_limit() {
+    use futures::StreamExt;
+    let app = door(&key(), "");
+    let ask = |body: Body| {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/deploy/webhook")
+            .header("host", HERE)
+            .header("x-hub-signature-256", WEBHOOK_SIGNATURE)
+            .body(body);
+        app.clone().oneshot(request.unwrap())
+    };
+    let (sent, waits) = tokio::sync::watch::channel(false);
+    let slow = || {
+        let mut waits = waits.clone();
+        let rest = async move {
+            waits.wait_for(|sent| *sent).await.unwrap();
+            Ok::<_, std::io::Error>(&WEBHOOK_BODY[1..])
+        };
+        let first = futures::stream::iter([Ok(&WEBHOOK_BODY[..1])]);
+        Body::from_stream(first.chain(futures::stream::once(rest)))
+    };
+    let mut open: Vec<_> = (0..64).map(|_| Box::pin(ask(slow()))).collect();
+    for one in &mut open {
+        assert!(futures::poll!(one).is_pending());
+    }
+    let one_more = ask(WEBHOOK_BODY.into()).await.unwrap();
+    assert_eq!(one_more.status(), 503);
+    assert!(!header(&one_more, "retry-after").is_empty());
+    sent.send(true).unwrap();
+    for one in open {
+        assert_eq!(one.await.unwrap().status(), 200);
+    }
+    assert_eq!(ask(WEBHOOK_BODY.into()).await.unwrap().status(), 200);
 }
 
 // ── The registry ────────────────────────────────────────────────────────────

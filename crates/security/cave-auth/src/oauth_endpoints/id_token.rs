@@ -70,7 +70,8 @@ pub fn about(origin: &str, realm: &str) -> Value {
         "token_endpoint_auth_methods_supported": ["none"],
         "code_challenge_methods_supported": ["S256"],
         "scopes_supported": ["openid"],
-        "claims_supported": ["sub", "iss", "aud", "exp", "iat", "nonce", "name", "email"],
+        "claims_supported": ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce",
+            "preferred_username", "email"],
     })
 }
 

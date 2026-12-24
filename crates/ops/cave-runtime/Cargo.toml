@@ -182,7 +182,7 @@ kube = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 # Ends by the signal that has asked for it. In the workspace through cave-cri.
 # `feature` is `sysconf` and `fs` is `statvfs`, for the numbers of the server.
-nix = { version = "0.29", features = ["signal", "user", "feature", "fs"] }
+nix = { version = "0.32", features = ["feature", "fs", "signal", "user"] }
 
 [dev-dependencies]
 # A client of etcd that knows nothing of this one. The version of cave-dns.

@@ -21,6 +21,8 @@ the runtime hits `v1.0`.
   They find a cluster in `$CAVE_DATA_DIR` and in `~/.cave`, too.
 - `POST /api/bulk/submit` answers 501. It said that everything was done, noted
   that in the list of activities, and did nothing.
+- The command palette opens: the browser can read its list now. What it sends has
+  the token of the page.
 - The pages sign out with `POST /auth/logout`, and send the token of the page
   with what they change.
 - Whoever has the roles `tenant_admin` and `platform_admin` gets the pages of
