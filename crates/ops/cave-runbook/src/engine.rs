@@ -221,7 +221,7 @@ mod tests {
                 updated_at: Utc::now(),
             });
         let mut exec = create_execution(&runbook, "test", TriggerType::Manual, HashMap::new());
-        run_execution(&runbook, &mut exec);
+        run_execution(&mut exec);
         // Its first step is a command, and no command runs yet.
         assert_eq!(exec.status, ExecutionStatus::Failed);
     }
@@ -239,7 +239,7 @@ mod tests {
         let templates = builtin_templates();
         let runbook = &templates[0];
         let mut exec = create_execution(runbook, "admin", TriggerType::Manual, HashMap::new());
-        cancel_execution(&mut exec);
+        assert!(cancel_execution(&mut exec));
         assert_eq!(exec.status, ExecutionStatus::Cancelled);
     }
 }

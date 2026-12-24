@@ -144,11 +144,26 @@ pub fn latest_version() -> &'static str {
 mod tests {
     use super::*;
 
+    fn on(year: i32, month: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    }
+
     #[test]
-    fn supported_version_ok() {
-        assert!(validate_k8s_version("1.29").is_ok());
-        assert!(validate_k8s_version("1.30").is_ok());
-        assert!(validate_k8s_version("1.32").is_ok());
+    fn a_version_is_supported_until_its_last_day() {
+        assert!(is_supported("1.35", on(2027, 2, 28)));
+        assert!(!is_supported("1.35", on(2027, 3, 1)));
+        assert!(!is_supported("1.34", on(2026, 12, 24)));
+        assert!(!is_supported("2.0", on(2026, 12, 24)));
+    }
+
+    #[test]
+    fn the_latest_is_the_last_of_the_list_and_the_only_one() {
+        let versions = supported_versions();
+        let latest: Vec<_> = versions.iter().filter(|v| v.is_latest).collect();
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].version, latest_version());
+        assert_eq!(latest_version(), "1.38");
+        assert_eq!(latest[0].release_date, "2026-12-16");
     }
 
     #[test]
@@ -160,22 +175,21 @@ mod tests {
 
     #[test]
     fn valid_upgrade_path() {
-        assert!(validate_upgrade("1.29", "1.30").is_ok());
-        assert!(validate_upgrade("1.31", "1.32").is_ok());
+        assert!(validate_upgrade("1.37", "1.38").is_ok());
     }
 
     #[test]
     fn skip_minor_version_fails() {
-        assert!(validate_upgrade("1.29", "1.31").is_err());
+        assert!(validate_upgrade("1.36", "1.38").is_err());
     }
 
     #[test]
     fn downgrade_fails() {
-        assert!(validate_upgrade("1.30", "1.29").is_err());
+        assert!(validate_upgrade("1.38", "1.37").is_err());
     }
 
     #[test]
     fn same_version_fails() {
-        assert!(validate_upgrade("1.30", "1.30").is_err());
+        assert!(validate_upgrade("1.38", "1.38").is_err());
     }
 }

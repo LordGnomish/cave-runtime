@@ -610,7 +610,7 @@ mod tests {
         let rb = crate::library::pod_restart_template();
         let exec =
             crate::engine::create_execution(&rb, "test", TriggerType::Manual, HashMap::new());
-        let reqs = build_approval_requests(&exec, &rb);
+        let reqs = build_approval_requests(&exec);
         // pod restart has no approval steps
         assert!(reqs.is_empty());
     }
@@ -626,7 +626,7 @@ mod tests {
             .position(|s| matches!(s.step_type, StepType::ManualApproval { .. }))
             .unwrap();
         exec.step_results[approval].status = StepStatus::WaitingForApproval;
-        let reqs = build_approval_requests(&exec, &rb);
+        let reqs = build_approval_requests(&exec);
         assert!(!reqs.is_empty());
         assert!(reqs.iter().all(|r| r.status == ApprovalStatus::Pending));
     }

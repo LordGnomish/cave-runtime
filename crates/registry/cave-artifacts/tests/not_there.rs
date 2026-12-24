@@ -3,8 +3,9 @@
 //! Requests that cave-artifacts does not carry out yet say so.
 
 use axum::http::StatusCode;
-use cave_artifacts::{harbor, pulp};
-use cave_core::not_there::testing::{all_say_not_there, ask};
+use cave_artifacts::{harbor, nexus, pulp};
+use cave_core::not_there::testing::{all_say_not_there, ask, send};
+use serde_json::json;
 use std::sync::Arc;
 
 #[tokio::test]
@@ -115,4 +116,72 @@ async fn pulp_is_connected_to_nothing() {
     for list in ["online_workers", "online_content_apps"] {
         assert_eq!(told[list], serde_json::json!([]), "{list}");
     }
+}
+
+#[tokio::test]
+async fn a_project_with_repositories_stays_and_its_repositories_are_what_they_are() {
+    let state = Arc::new(harbor::RegistryState::default());
+    let router = harbor::router(Arc::clone(&state));
+    let project = json!({ "project_name": "shop" });
+    send(&router, "POST", "/api/v2.0/projects", project).await;
+    for (tag, text) in [("1", "one"), ("2", "two"), ("latest", "two")] {
+        let kind = "application/vnd.oci.image.manifest.v1+json".to_string();
+        let storage = &state.storage;
+        storage
+            .store_manifest("shop/web", tag, kind, text.into(), None, None)
+            .await;
+    }
+    let repositories = "/api/v2.0/projects/shop/repositories";
+    let (_, first) = ask(&router, "GET", repositories).await;
+    assert_eq!(first[0]["artifact_count"], 2, "{first}");
+    let (_, project) = ask(&router, "GET", "/api/v2.0/projects/shop").await;
+    assert_eq!(first[0]["project_id"], project["id"]);
+    assert_eq!(project["repo_count"], 1);
+    assert_eq!(
+        ask(&router, "GET", repositories).await.1,
+        first,
+        "asked again"
+    );
+
+    let (status, _) = ask(&router, "DELETE", "/api/v2.0/projects/shop").await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+    for tag in ["1", "2"] {
+        state.storage.delete_manifest("shop/web", tag).await;
+    }
+    let (status, _) = ask(&router, "DELETE", "/api/v2.0/projects/shop").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn repositories_that_fetch_and_rules_for_paths_are_not_there() {
+    let router = nexus::router(Arc::new(nexus::NexusState::default()));
+    let proxy = json!({ "name": "far", "format": "raw", "type": "proxy",
+        "remote_url": "https://example.com", "cache_ttl_minutes": 5 });
+    let group = json!({ "name": "all", "format": "raw", "type": "group", "member_names": [] });
+    for body in [proxy, group] {
+        let (status, told) = send(&router, "POST", "/api/nexus/v1/repositories", body).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{told}");
+    }
+    let rule = json!({ "name": "one", "mode": "block", "matchers": ["^a"] });
+    let (status, told) = send(&router, "POST", "/api/nexus/v1/routing-rules", rule).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{told}");
+}
+
+#[tokio::test]
+async fn a_repository_that_is_offline_takes_and_gives_nothing() {
+    let router = nexus::router(Arc::new(nexus::NexusState::default()));
+    let hosted =
+        json!({ "name": "raw", "format": "raw", "type": "hosted", "write_policy": "allow" });
+    let (status, made) = send(&router, "POST", "/api/nexus/v1/repositories", hosted).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let file = "/api/nexus/repository/raw/a/b.txt";
+    assert_eq!(ask(&router, "PUT", file).await.0, StatusCode::CREATED);
+    let one = "/api/nexus/v1/repositories/raw";
+    send(&router, "PUT", one, json!({ "online": false })).await;
+    for method in ["GET", "PUT", "DELETE"] {
+        let (status, _) = ask(&router, method, file).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{method}");
+    }
+    send(&router, "PUT", one, json!({ "online": true })).await;
+    assert_eq!(ask(&router, "GET", file).await.0, StatusCode::OK);
 }

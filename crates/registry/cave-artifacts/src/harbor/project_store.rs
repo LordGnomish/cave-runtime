@@ -312,7 +312,7 @@ mod tests {
             ProjectMetadata::default(),
         )
         .unwrap();
-        s.adjust_repo_count("library", 3).unwrap();
+        s.set_repo_count("library", 3);
         let err = s.delete("library").unwrap_err();
         assert_eq!(err, ProjectError::HasRepos("library".into(), 3));
         assert!(s.get("library").is_some(), "must not delete on failure");
@@ -330,19 +330,5 @@ mod tests {
         .unwrap();
         s.delete("temp").unwrap();
         assert!(s.get("temp").is_none());
-    }
-
-    #[test]
-    fn adjust_repo_count_floors_at_zero() {
-        let s = store();
-        s.create(
-            "temp".into(),
-            false,
-            "admin".into(),
-            ProjectMetadata::default(),
-        )
-        .unwrap();
-        s.adjust_repo_count("temp", -5).unwrap();
-        assert_eq!(s.get("temp").unwrap().repo_count, 0);
     }
 }
