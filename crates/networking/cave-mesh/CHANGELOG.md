@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The seven counters `cave_mesh_*_total` have their names: they were exported
+  with `_total` twice.
 - A token needs an `exp`, and one whose `nbf` has not come is refused.
 - The key for HS256 tokens is the value of `CAVE_MESH_JWT_SECRET`, which has
   at least 32 bytes: with a shorter one the server does not start, and the

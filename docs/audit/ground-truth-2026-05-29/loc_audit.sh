@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Ground-truth LOC ratio audit (bash 3.2 compatible)
-cd /Users/gnomish/Code/cave-runtime/.claude/worktrees/ground-truth-audit-1780247099 || exit 1
+cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || exit 1
 IDX="docs/parity/parity-index.json"
 DATA="/tmp/audit-rows.tsv"
 : > "$DATA"
