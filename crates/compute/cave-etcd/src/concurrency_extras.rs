@@ -4,11 +4,11 @@
 //! [`crate::concurrency`]: `Session`, `Barrier`, `PriorityQueue`, and an
 //! STM (software transactional memory) abstraction.
 //!
-//! Mirrors etcd v3.6.10
+//! Mirrors etcd
 //!   `client/v3/concurrency/session.go` — lease-bound session shared by
 //!     mutexes/elections,
-//!   `client/v3/recipes/barrier.go` — N-way barrier,
-//!   `client/v3/recipes/priority_queue.go` — etcd-as-MQ with priority,
+//!   `client/v3/experimental/recipes/barrier.go` — N-way barrier,
+//!   `client/v3/experimental/recipes/priority_queue.go` — etcd-as-MQ with priority,
 //!   `client/v3/concurrency/stm.go` — repeatable-read STM.
 
 use std::collections::{BTreeMap, HashMap};

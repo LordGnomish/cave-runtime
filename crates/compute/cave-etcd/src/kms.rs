@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! KMS envelope-encryption layer — etcd v3.6 KMS provider trait, used to
+//! KMS envelope-encryption layer — a KMS provider trait, used to
 //! integrate cave-etcd with cave-vault transit (per ADR-105).
 //!
 //! Envelope-encryption flow:
@@ -12,10 +12,9 @@
 //!   3. On read the store unwraps the DEK via the KMS, then decrypts
 //!      the payload locally.
 //!
-//! Mirrors etcd v3.6.10 `server/storage/datadir/encryption.go` and the
-//! Kubernetes-style provider interface defined in
-//! [k8s.io/api/apiserver/v1beta1.ProviderConfiguration]
-//! (the de-facto KMS standard etcd v3.6 follows).
+//! Mirrors the provider interface of Kubernetes,
+//! `k8s.io/apiserver/pkg/apis/apiserver.ProviderConfiguration`. etcd itself does
+//! not encrypt what it stores.
 
 use crate::seal;
 use serde::{Deserialize, Serialize};
@@ -194,7 +193,7 @@ mod tests {
 
     #[test]
     fn test_kms_envelope_round_trip() {
-        // cite: ADR-105 (cave-vault transit) + etcd v3.6.10 datadir/encryption
+        // cite: ADR-105 (cave-vault transit)
         let tenant_id = "kms-001";
         let kms = InMemoryKmsProvider::new("kek-1", fixed_kek());
         let p = payload(tenant_id, "secret");
@@ -205,7 +204,7 @@ mod tests {
 
     #[test]
     fn test_kms_envelope_records_kek_id() {
-        // cite: etcd v3.6.10 (envelope keeps kek_id for rotation)
+        // cite: kubernetes EncryptedObject.KeyID (kept for rotation)
         let tenant_id = "kms-002";
         let kms = InMemoryKmsProvider::new("kek-1", fixed_kek());
         let env = encrypt(&kms, &payload(tenant_id, "x")).unwrap();
@@ -214,7 +213,7 @@ mod tests {
 
     #[test]
     fn test_kms_unwrap_unknown_kek_errors() {
-        // cite: etcd v3.6.10 KmsError::UnknownKekId
+        // cite: an unknown kek_id is an error
         let _tenant_id = "kms-003";
         let kms = InMemoryKmsProvider::new("kek-1", fixed_kek());
         let err = kms.unwrap_dek("ghost", b"x");

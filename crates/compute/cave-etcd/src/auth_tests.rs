@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Signing in and permissions, seen through the HTTP API.
 //!
-//! Most of these tests are ported from etcd v3.6.10 (Apache-2.0,
+//! Most of these tests are ported from etcd (Apache-2.0,
 //! Copyright The etcd Authors); each names the test it comes from:
 //!   `server/auth/store_test.go`, `server/auth/range_perm_cache_test.go`,
 //!   `tests/common/auth_test.go`, `tests/common/maintenance_auth_test.go`,
@@ -885,6 +885,19 @@ async fn alarms_are_seen_by_users_and_ended_by_root() {
     refused(server.post(&foo, path, alarm("Deactivate")).await, DENIED);
     refused(server.post(&foo, path, alarm("Activate")).await, DENIED);
     ok(server.post(&root, path, alarm("Deactivate")).await);
+}
+
+/// `authMaintenanceServer.Status`: how the server is, for everyone who has
+/// signed in.
+#[tokio::test]
+async fn the_status_is_for_users() {
+    let server = Server::guarded().await;
+    let foo = server.foo().await;
+    for (method, path) in [("GET", "status"), ("POST", "v3/maintenance/status")] {
+        let ask = |token| server.send(token, method, path, json!({}));
+        refused(ask(NOBODY).await, USER_EMPTY);
+        ok(ask(&foo).await);
+    }
 }
 
 /// `TestAuthMemberList`: the members are for everyone who has signed in.

@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Consistent-index helper.
 //!
-//! Mirrors etcd v3.6.10 `server/etcdserver/cindex/cindex.go`. The
+//! Mirrors etcd `server/etcdserver/cindex/cindex.go`. The
 //! consistent index records the last raft applied index that has been
 //! persisted to the backend, plus the matching term. On restart the
 //! apply loop replays only entries strictly greater than the persisted

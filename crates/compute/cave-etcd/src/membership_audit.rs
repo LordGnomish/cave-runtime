@@ -7,7 +7,7 @@
 //! event so admins can reconstruct the cluster's history without
 //! replaying the raft log.
 //!
-//! Mirrors etcd v3.6.10
+//! Mirrors etcd
 //!   `server/etcdserver/api/membership/cluster.go#applyConfChange`
 //!   `server/etcdserver/server.go#configurationChangeApplied` (audit
 //!   sink).
@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn test_audit_record_assigns_monotonic_seq() {
-        // cite: etcd v3.6.10 (audit log is monotonic)
+        // cite: etcd (audit log is monotonic)
         let _tenant_id = "ma-001";
         let log = MembershipAuditLog::new();
         let e1 = log.new_event(
@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn test_audit_entries_for_filters_by_member() {
-        // cite: etcd v3.6.10 (per-member history filtering)
+        // cite: etcd (per-member history filtering)
         let _tenant_id = "ma-002";
         let log = MembershipAuditLog::new();
         log.record(log.new_event(MembershipAction::Add, 5, vec![], vec![], None, None));
@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn test_audit_find_last_returns_most_recent() {
-        // cite: etcd v3.6.10 (most-recent transition lookup)
+        // cite: etcd (most-recent transition lookup)
         let _tenant_id = "ma-003";
         let log = MembershipAuditLog::new();
         log.record(log.new_event(MembershipAction::Add, 1, vec![], vec![], None, None));
@@ -234,7 +234,7 @@ mod tests {
 
     #[test]
     fn test_audit_with_cap_truncates_oldest() {
-        // cite: etcd v3.6.10 (ring-buffer the oldest)
+        // cite: etcd (ring-buffer the oldest)
         let _tenant_id = "ma-004";
         let log = MembershipAuditLog::with_cap(3);
         for i in 0..10 {
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn test_audit_record_carries_before_and_after_snapshots() {
-        // cite: etcd v3.6.10 (before/after snapshot for replay)
+        // cite: etcd (before/after snapshot for replay)
         let _tenant_id = "ma-005";
         let log = MembershipAuditLog::new();
         let before = vec![dummy_member(1, "m1")];
@@ -270,7 +270,7 @@ mod tests {
 
     #[test]
     fn test_audit_record_joint_snapshot() {
-        // cite: etcd v3.6.10 (joint config audit)
+        // cite: etcd (joint config audit)
         let _tenant_id = "ma-006";
         let log = MembershipAuditLog::new();
         let joint = JointConfig {
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn test_audit_default_cap_is_unbounded() {
-        // cite: etcd v3.6.10 (default unbounded; admin opts in)
+        // cite: etcd (default unbounded; admin opts in)
         let _tenant_id = "ma-007";
         let log = MembershipAuditLog::default();
         for i in 0..1000 {

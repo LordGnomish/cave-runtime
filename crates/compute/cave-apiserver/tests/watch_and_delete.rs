@@ -339,6 +339,100 @@ async fn what_belongs_to_a_deleted_object_goes_too() {
     );
 }
 
+/// An owner is what the whole reference names: the uid alone does not say so.
+#[tokio::test]
+async fn an_owner_is_more_than_its_uid() {
+    let server = Server::start().await;
+    let owner = server.create(MAPS, map("owner", Value::Null)).await;
+    let elsewhere = "/api/v1/namespaces/kube-public/configmaps";
+    let hold = json!({ "finalizers": ["example.com/hold"] });
+    server
+        .create(elsewhere, owned("a", &owner, hold.clone()))
+        .await;
+    let mut other = owned("b", &owner, hold);
+    other["metadata"]["ownerReferences"][0]["name"] = json!("nobody");
+    server.create(MAPS, other).await;
+    // Neither belongs to it, so it does not wait for them.
+    let path = format!("{MAPS}/owner?propagationPolicy=Foreground");
+    server.send("DELETE", &path, Value::Null).await;
+    assert!(!server.exists(&format!("{MAPS}/owner")).await);
+}
+
+/// A controller can create a pod when its owner has just gone.
+#[tokio::test]
+async fn what_comes_after_its_owner_has_gone_goes_too() {
+    let server = Server::start().await;
+    let owner = server.create(MAPS, map("owner", Value::Null)).await;
+    let there = server.create(MAPS, map("there", Value::Null)).await;
+    server
+        .send("DELETE", &format!("{MAPS}/owner"), Value::Null)
+        .await;
+    server.create(MAPS, owned("late", &owner, json!({}))).await;
+    let mut shared = owned("shared", &owner, json!({}));
+    let second = owned("", &there, json!({}))["metadata"]["ownerReferences"][0].clone();
+    let owners = &mut shared["metadata"]["ownerReferences"];
+    owners.as_array_mut().unwrap().push(second.clone());
+    server.create(MAPS, shared).await;
+    // Of a kind that the server does not have nobody can say that it is gone.
+    let mut foreign = owned("foreign", &owner, json!({}));
+    foreign["metadata"]["ownerReferences"][0]["apiVersion"] = json!("example.com/v1");
+    server.create(MAPS, foreign).await;
+    server.create(MAPS, owned("good", &there, json!({}))).await;
+
+    server.gone(&format!("{MAPS}/late")).await;
+    for stays in ["shared", "foreign", "good"] {
+        assert!(server.exists(&format!("{MAPS}/{stays}")).await, "{stays}");
+    }
+    let (_, shared) = server
+        .send("GET", &format!("{MAPS}/shared"), Value::Null)
+        .await;
+    assert_eq!(shared["metadata"]["ownerReferences"], json!([second]));
+}
+
+/// Controllers ask for it, so that not two of them do the same work.
+#[tokio::test]
+async fn the_server_says_that_it_collects() {
+    let server = Server::start().await;
+    let url = format!("{}/version", server.url);
+    let answer = server.client.get(url).send().await.unwrap();
+    assert_eq!(answer.headers()["cave-collects"], "dependents, namespaces");
+}
+
+/// A thousand pods go in a moment, also in a program that was built to be
+/// looked at.
+#[tokio::test]
+async fn many_go_quickly() {
+    let server = Server::start().await;
+    let owner = server.create(MAPS, map("owner", Value::Null)).await;
+    let kind = cave_apiserver::api::kinds::by_kind("ConfigMap").unwrap();
+    for i in 0..3000 {
+        let mut one = owned(&format!("c{i}"), &owner, json!({}));
+        one["kind"] = json!("ConfigMap");
+        one["apiVersion"] = json!("v1");
+        one["metadata"]["namespace"] = json!("default");
+        one["metadata"]["uid"] = json!(uuid::Uuid::new_v4().to_string());
+        let store = &server.store;
+        store
+            .create_object(kind, one, false, |_, _| Ok(()))
+            .unwrap();
+    }
+    let start = std::time::Instant::now();
+    for i in 0..100 {
+        let path = format!("{MAPS}/c{i}");
+        assert_eq!(server.send("DELETE", &path, Value::Null).await.0, 200);
+    }
+    server
+        .send("DELETE", &format!("{MAPS}/owner"), Value::Null)
+        .await;
+    println!("{:?}", start.elapsed());
+    assert_eq!(server.store.count("ConfigMap"), 0);
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
 #[tokio::test]
 async fn an_orphan_stays_and_belongs_to_nobody() {
     let server = Server::start().await;

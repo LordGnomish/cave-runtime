@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The messages and services of `api/mvccpb/kv.proto` in etcd v3.6.10
+// The messages and services of `api/mvccpb/kv.proto`
 // (https://github.com/etcd-io/etcd, Copyright The etcd Authors), without the
 // comments and without the options for Go and for the HTTP gateway.
 

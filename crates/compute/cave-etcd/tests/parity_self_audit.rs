@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! Charter v2 self-audit — cave-etcd's `parity.manifest.toml` must
-//! carry an honest measured `fill_ratio` against etcd-io/etcd v3.6.10,
+//! carry an honest measured `fill_ratio` against the pinned release of etcd-io/etcd,
 //! a pinned `source_sha` for reproducibility, the 2026-05-18 FINALIZE
 //! audit date, and structurally consistent counts.
 //!
@@ -13,7 +13,6 @@
 use std::fs;
 use std::path::PathBuf;
 
-const UPSTREAM_VERSION: &str = "v3.6.10";
 const FLOOR_FILL_RATIO: f64 = 1.0;
 const FLOOR_MAPPED: usize = 28;
 const FLOOR_RS_FILES: usize = 30;
@@ -41,12 +40,16 @@ fn extract_after(text: &str, needle: &str) -> Option<String> {
 fn upstream_version_is_pinned() {
     let m = manifest_text();
     let v = extract_after(&m, "\nversion ").or_else(|| extract_after(&m, "\nversion="));
+    // What the server says it is, comes from there too.
     assert_eq!(
-        v.as_deref(),
-        Some(UPSTREAM_VERSION),
-        "manifest [upstream] version must pin {} (was {:?})",
-        UPSTREAM_VERSION,
-        v
+        v,
+        Some(format!("v{}", cave_etcd::version::etcd())),
+        "manifest [upstream] version must be the one in use"
+    );
+    let numbers: Vec<_> = cave_etcd::version::etcd().split('.').collect();
+    assert!(
+        numbers.len() == 3 && numbers.iter().all(|n| n.parse::<u32>().is_ok()),
+        "a stable release has three numbers (was {numbers:?})"
     );
 }
 
@@ -61,7 +64,7 @@ fn upstream_source_sha_is_present_and_matches_version() {
     );
     assert_eq!(
         sha.as_deref(),
-        Some(UPSTREAM_VERSION),
+        Some(format!("v{}", cave_etcd::version::etcd()).as_str()),
         "source_sha should match the pinned upstream version (got {:?})",
         sha
     );
@@ -109,13 +112,13 @@ fn parity_honest_ratio_does_not_exceed_fill() {
 }
 
 #[test]
-fn parity_last_audit_is_2026_05_28() {
+fn parity_last_audit_is_2026_12_23() {
     let m = manifest_text();
     let when = extract_after(&m, "\nlast_audit ").or_else(|| extract_after(&m, "\nlast_audit="));
     assert_eq!(
         when.as_deref(),
-        Some("2026-05-28"),
-        "[parity] last_audit must reflect the 2026-05-28 honest close-out (raft joint-consensus port)"
+        Some("2026-12-23"),
+        "[parity] last_audit must reflect the 2026-12-23 honest close-out (raft joint-consensus port)"
     );
 }
 

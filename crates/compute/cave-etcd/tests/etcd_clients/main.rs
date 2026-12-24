@@ -2,8 +2,9 @@
 // Copyright 2026 Cave Runtime contributors
 //! What etcd's own clients ask for, over gRPC.
 //!
-//! The answers were compared with those of etcd 3.6.10; where a number or a text
-//! is not obvious, it is one that etcd gave.
+//! The answers were compared with those of the release of etcd that
+//! `parity.manifest.toml` names; where a number or a text is not obvious, it is
+//! one that etcd gave.
 
 mod calls;
 mod http;
@@ -11,6 +12,7 @@ mod keys;
 mod leases;
 mod maintenance;
 mod several_nodes;
+mod streams;
 mod users;
 mod watches;
 
