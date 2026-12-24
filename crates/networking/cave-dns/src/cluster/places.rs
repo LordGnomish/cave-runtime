@@ -100,7 +100,21 @@ mod tests {
         assert!(places.take(b).is_none());
         drop(first);
         assert!(places.take(b).is_some());
-        assert_eq!(places.taken().by_client.len(), 2);
+        assert_eq!(places.taken().by_holder.len(), 2);
         assert_eq!(places.taken().all, 2);
+    }
+
+    #[test]
+    fn the_addresses_of_a_network_have_a_part_together() {
+        let places = Places::new(10, 2);
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let net: Vec<_> = (1..=3).map(|i| ip(&format!("2001:db8::{i}"))).collect();
+        let held: Vec<Place> = [0, 0, 1, 1].map(|i| places.take(net[i]).unwrap()).into();
+        assert!(places.take(net[2]).is_none());
+        assert!(places.take(ip("2001:db8:0:1::1")).is_some());
+        assert!(places.take(ip("::ffff:192.0.2.1")).is_some());
+        drop(held);
+        assert!(places.take(net[2]).is_some());
+        assert!(places.taken().by_holder.is_empty());
     }
 }

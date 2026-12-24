@@ -148,31 +148,80 @@ fn answer((namespace, name): &Key, count: usize) -> Answer {
 mod tests {
     use super::*;
 
+    type Wanted = BTreeMap<Key, (u16, usize)>;
+
+    /// Services by namespace, with ports that were free a moment ago.
+    fn wanted(namespaces: &[(&str, usize)]) -> Wanted {
+        let keys = namespaces.iter().flat_map(|(namespace, count)| {
+            (0..*count).map(|i| (namespace.to_string(), format!("s{i:04}")))
+        });
+        let with_port = keys.map(|key| {
+            let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+            (key, listener)
+        });
+        let all: Vec<_> = with_port.collect();
+        let number = |l: &std::net::TcpListener| l.local_addr().unwrap().port();
+        all.iter()
+            .map(|(key, l)| (key.clone(), (number(l), 1)))
+            .collect()
+    }
+
+    fn open_in(ports: &HealthPorts, namespace: &str) -> usize {
+        ports.open.keys().filter(|key| key.0 == namespace).count()
+    }
+
     #[tokio::test]
     async fn there_are_only_so_many_ports() {
-        let config = ServiceRulesConfig::new("node-a");
-        // Ports that were free a moment ago.
-        let listeners: Vec<_> = (0..MOST_PORTS + 5)
-            .map(|_| std::net::TcpListener::bind("0.0.0.0:0").unwrap())
-            .collect();
-        let numbers = listeners.iter().map(|l| l.local_addr().unwrap().port());
-        let key = |i: usize| ("shop".to_string(), format!("s{i:04}"));
-        let all: BTreeMap<Key, (u16, usize)> = numbers
-            .enumerate()
-            .map(|(i, number)| (key(i), (number, 1)))
-            .collect();
-        drop(listeners);
-        let mut wanted = all.clone();
-        let first = wanted.remove(&key(0)).unwrap();
-        let mut ports = HealthPorts::new();
-        ports.set(&wanted, &config).await;
+        let mut config = ServiceRulesConfig::new("node-a");
+        config.health_sockets = 20;
+        let all = wanted(&[("a", 15), ("b", 15)]);
+        let mut some = all.clone();
+        let (first, port) = some.pop_first().unwrap();
+        let mut ports = HealthPorts::new(&config);
+        ports.set(&some, &config).await;
         let open: Vec<Key> = ports.open.keys().cloned().collect();
-        assert!(open.len() <= MOST_PORTS && open.len() > MOST_PORTS - 10);
+        assert_eq!(open.len(), 20);
         // A new one does not take the place of one that is open.
-        wanted.insert(key(0), first);
-        ports.set(&wanted, &config).await;
-        assert!(open.iter().all(|key| ports.open.contains_key(key)));
-        assert!(ports.open.len() <= MOST_PORTS && ports.has_failed());
+        some.insert(first, port);
+        ports.set(&some, &config).await;
+        assert_eq!(ports.open.keys().cloned().collect::<Vec<_>>(), open);
+        assert!(ports.has_failed());
+        ports.close().await;
+    }
+
+    /// No namespace has all, wherever its name comes in the alphabet.
+    #[tokio::test]
+    async fn every_namespace_has_a_part_of_the_ports() {
+        let mut config = ServiceRulesConfig::new("node-a");
+        config.health_sockets = 20;
+        let mut ports = HealthPorts::new(&config);
+        ports.set(&wanted(&[("a", 30)]), &config).await;
+        assert_eq!(open_in(&ports, "a"), 10);
+        ports.close().await;
+        let all = wanted(&[("a", 30), ("b", 30), ("c", 4)]);
+        ports.set(&all, &config).await;
+        let open = ["a", "b", "c"].map(|namespace| open_in(&ports, namespace));
+        assert_eq!(open, [8, 8, 4]);
+        ports.close().await;
+    }
+
+    /// A port on two addresses is two open files.
+    #[tokio::test]
+    async fn every_socket_counts() {
+        let room = Room::new(1);
+        let key = ("shop".to_string(), "web".to_string());
+        let number = wanted(&[("shop", 1)]).values().next().unwrap().0;
+        let two = ["127.0.0.1", "127.0.0.2"].map(|ip| ip.parse().unwrap());
+        let port = open(&key, number, 1, &two, &room).await.unwrap();
+        assert_eq!(port.sockets, 2);
+        let mut config = ServiceRulesConfig::new("node-a");
+        config.health_sockets = 5;
+        let mut ports = HealthPorts::new(&config);
+        ports.open.insert(key, port);
+        assert!(!ports.has_room("shop", 1, &config));
+        assert!(ports.has_room("other", 2, &config));
+        config.health_sockets = 3;
+        assert!(!ports.has_room("other", 2, &config));
         ports.close().await;
     }
 }

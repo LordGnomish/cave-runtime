@@ -211,6 +211,7 @@ mod tests {
         let limit = Duration::from_secs(30);
         assert_eq!(time_for(limit, 0), limit);
         assert_eq!(time_for(limit, 3 << 20), 4 * limit);
+        assert_eq!(time_for(Duration::MAX, 1), Duration::MAX);
     }
 
     #[test]

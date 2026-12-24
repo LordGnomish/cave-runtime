@@ -276,7 +276,7 @@ mod tests {
 
     #[tokio::test]
     async fn answers() {
-        let (address, server) = start(&Room::new());
+        let (address, server) = start(&Room::new(10));
         for (question, start, end) in [
             (HEALTH, "HTTP/1.1 200 OK\r\n", "\r\n\r\nOK"),
             (
@@ -301,47 +301,83 @@ mod tests {
         server.abort();
     }
 
-    async fn ask_from(from: &str, to: std::net::SocketAddr) -> String {
+    /// Connects and says nothing yet.
+    async fn connect(from: &str, to: SocketAddr) -> TcpStream {
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         socket.bind(format!("{from}:0").parse().unwrap()).unwrap();
-        let mut stream = socket.connect(to).await.unwrap();
-        stream.write_all(HEALTH.as_bytes()).await.unwrap();
+        socket.connect(to).await.unwrap()
+    }
+
+    async fn talk_on(mut stream: TcpStream) -> String {
+        let _ = stream.write_all(HEALTH.as_bytes()).await;
         let mut answer = String::new();
         let _ = stream.read_to_string(&mut answer).await;
         answer
     }
 
-    /// One client has a small part of the places over all ports together.
+    /// Clients that say nothing do not keep another one out, however many
+    /// there are, and those that came last stay.
     #[tokio::test]
-    async fn a_silent_client_leaves_room_on_every_port() {
-        let room = Room::new();
-        let ports: Vec<_> = (0..8).map(|_| start(&room)).collect();
-        let mut held = Vec::new();
-        for (address, _) in &ports {
-            for _ in 0..8 {
-                held.push(TcpStream::connect(address).await.unwrap());
+    async fn silent_clients_make_room() {
+        let room = Room::new(20);
+        let ports: Vec<_> = (0..4).map(|_| start(&room)).collect();
+        let mut silent = Vec::new();
+        for client in 1..=6 {
+            for i in 0..25 {
+                let from = format!("127.0.1.{client}");
+                silent.push(connect(&from, ports[i % 4].0).await);
             }
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
         for (address, _) in &ports {
-            let answer = timeout(TIME / 5, ask_from("127.0.0.2", *address)).await;
-            let answer = answer.expect("at once");
-            assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+            let mut answers = Vec::new();
+            for _ in 0..3 {
+                let stream = connect("127.0.0.2", *address).await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                answers.push(timeout(TIME / 5, talk_on(stream)).await.expect("at once"));
+            }
+            let is_good = |a: &String| a.starts_with("HTTP/1.1 200 ");
+            assert!(answers.iter().all(is_good), "{answers:?}");
         }
+        assert!(room.seats().taken.len() <= 40);
         ports.iter().for_each(|(_, server)| server.abort());
     }
 
-    /// A balancer can ask all ports at the same moment.
+    #[test]
+    fn the_oldest_of_the_client_with_the_most_makes_room() {
+        let room = Room::new(3);
+        let [a, b, c] = [1, 2, 3].map(|i| IpAddr::from([192, 0, 2, i]));
+        let mut guests: Vec<Guest> = [b, a, a, a, a].map(|ip| room.enter(ip)).into();
+        let numbers = || -> Vec<u64> { room.seats().taken.iter().map(|s| s.number).collect() };
+        // The fourth of one client takes the place of its first.
+        assert_eq!(numbers(), [0, 2, 3, 4]);
+        guests.extend([b, c, c].map(|ip| room.enter(ip)));
+        assert_eq!(numbers(), [0, 3, 4, 5, 6, 7]);
+        guests.clear();
+        assert!(numbers().is_empty());
+    }
+
+    #[test]
+    fn a_network_of_ipv6_is_one_client() {
+        let client = |ip: &str| client_of(ip.parse().unwrap());
+        assert_eq!(client("2001:db8::1"), client("2001:db8::ffff:0:0:2"));
+        assert_ne!(client("2001:db8::1"), client("2001:db8:0:1::1"));
+        assert_ne!(client("192.0.2.1"), client("192.0.2.2"));
+        assert_eq!(client("::ffff:192.0.2.1"), client("192.0.2.1"));
+    }
+
+    /// A balancer can ask all ports at the same moment, and take its time.
     #[tokio::test]
-    async fn many_questions_at_a_time_wait_for_their_turn() {
-        let room = Room::new();
-        let ports: Vec<_> = (0..100).map(|_| start(&room)).collect();
-        let answers = ports.iter().map(|(address, _)| ask(*address, HEALTH));
-        for answer in futures::future::join_all(answers).await {
+    async fn many_questions_at_a_time() {
+        let room = Room::new(200);
+        let ports: Vec<_> = (0..200).map(|_| start(&room)).collect();
+        let streams = ports.iter().map(|(a, _)| connect("127.0.0.1", *a));
+        let streams = futures::future::join_all(streams).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        for answer in futures::future::join_all(streams.into_iter().map(talk_on)).await {
             assert!(answer.starts_with("HTTP/1.1 200 "), "{answer:?}");
         }
         // Nothing is left of them.
-        while !room.is_empty() {
+        while !room.seats().taken.is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         ports.iter().for_each(|(_, server)| server.abort());
@@ -361,7 +397,7 @@ mod tests {
         }
 
         let tries = Arc::new(NoFiles::default());
-        let server = serve(Arc::clone(&tries), Room::new(), |path| {
+        let server = serve(Arc::clone(&tries), Room::new(10), |path| {
             state(path, true, "")
         });
         let _ = timeout(Duration::from_secs(10), server).await;

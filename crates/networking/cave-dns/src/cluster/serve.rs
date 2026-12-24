@@ -451,6 +451,27 @@ async fn write_answers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// An error is often about one datagram, and the next one is answered.
+    #[tokio::test(start_paused = true)]
+    async fn an_error_does_not_keep_the_next_datagram_waiting() {
+        struct Once(AtomicUsize);
+        let client = SocketAddr::from(([192, 0, 2, 1], 5353));
+        impl Receive for Once {
+            async fn next(&self, _: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+                match self.0.fetch_add(1, Ordering::Relaxed) {
+                    0 => Err(std::io::Error::other("no memory")),
+                    n => Ok((n, ([192, 0, 2, 1], 5353).into())),
+                }
+            }
+        }
+        let start = tokio::time::Instant::now();
+        let mut trouble = Trouble::new(BREATHER);
+        let received = receive(&Once(AtomicUsize::new(0)), &mut [], &mut trouble).await;
+        assert_eq!(received, (1, client));
+        assert!(start.elapsed() < Duration::from_millis(100));
+    }
 
     #[tokio::test]
     async fn the_end_of_a_task_is_noticed() {

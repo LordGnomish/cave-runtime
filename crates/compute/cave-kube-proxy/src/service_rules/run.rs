@@ -560,7 +560,7 @@ mod tests {
 
     impl Drop for Small {
         fn drop(&mut self) {
-            for file in ["nft", "asked", "loaded", "lock", "trouble"] {
+            for file in ["nft", "asked", "loaded", "lock", "trouble", "fixed"] {
                 let _ = std::fs::remove_file(self.folder.join(file));
             }
             let _ = std::fs::remove_dir(&self.folder);
@@ -630,6 +630,80 @@ mod tests {
         keeper.keep(&shared, false, false).await.unwrap();
         assert_eq!(keeper.left_out.len(), 1);
         assert!(small.read("loaded").contains("192.0.2.8 "));
+    }
+
+    /// Only the end with 1 is a refusal.
+    #[tokio::test]
+    async fn nft_ends_in_other_ways_than_with_a_refusal() {
+        for end in ["exit 2", "exit 3", "exit 127", "kill -9 $$"] {
+            let end = format!("case \"$*\" in *-c*) echo 'no memory' >&2; {end};; esac");
+            let small = Small::new("ways", &end);
+            let config = ServiceRulesConfig::new("node-a");
+            let shared = shop(3);
+            put(&shared, "s2", "192.0.2.66");
+            let mut keeper = Keeper::new(&config, &small.nft);
+            let error = keeper.keep(&shared, true, false).await.unwrap_err();
+            assert!(matches!(error, Error::Start { .. }), "{end}: {error:?}");
+            assert!(keeper.left_out.is_empty());
+        }
+    }
+
+    /// A look that cannot be done says nothing about the rules, and news that
+    /// comes at the same time is not lost.
+    #[tokio::test]
+    async fn a_look_without_an_answer_is_no_change() {
+        let lists = r#"case "$*" in *-s\ list*)
+            [ -e trouble ] && exit 2
+            echo "chain $(cat fixed 2>/dev/null)"; exit 0;; esac"#;
+        let small = Small::new("look", lists);
+        let config = ServiceRulesConfig::new("node-a");
+        let shared = shop(3);
+        let mut keeper = Keeper::new(&config, &small.nft);
+        keeper.keep(&shared, true, false).await.unwrap();
+        // The small program does not have the real chains.
+        let fixed = keeper.fixed_chains().await.unwrap();
+        keeper.loaded.as_mut().unwrap().fixed = fixed;
+        let loads = || small.read("asked").matches("-f -\n").count();
+        let before = loads();
+        small.write("trouble");
+        put(&shared, "s4", "192.0.2.4");
+        assert!(keeper.keep(&shared, true, true).await.is_err());
+        assert!(keeper.loaded.is_some());
+        assert_eq!(loads(), before);
+        std::fs::remove_file(small.folder.join("trouble")).unwrap();
+        keeper.keep(&shared, false, true).await.unwrap();
+        let text = small.read("loaded");
+        assert!(
+            text.contains("192.0.2.4 ") && !text.contains("192.0.2.1 "),
+            "{text}"
+        );
+        // One that was changed is loaded again as a whole.
+        std::fs::write(small.folder.join("fixed"), "x").unwrap();
+        keeper.keep(&shared, false, true).await.unwrap();
+        assert!(small.read("loaded").contains("192.0.2.1 "));
+    }
+
+    /// Without an answer about a service that is left out, its change is
+    /// still to be asked about.
+    #[tokio::test]
+    async fn a_service_that_is_left_out_waits_for_an_answer() {
+        let small = Small::new(
+            "wait",
+            "case \"$*\" in *-c*) [ -e trouble ] && exit 2;; esac",
+        );
+        let config = ServiceRulesConfig::new("node-a");
+        let shared = shop(3);
+        put(&shared, "s2", "192.0.2.66");
+        let mut keeper = Keeper::new(&config, &small.nft);
+        keeper.keep(&shared, true, false).await.unwrap();
+        let before = keeper.left_out.clone();
+        small.write("trouble");
+        put(&shared, "s2", "192.0.2.22");
+        keeper.keep(&shared, true, false).await.unwrap();
+        assert_eq!(keeper.left_out, before);
+        std::fs::remove_file(small.folder.join("trouble")).unwrap();
+        keeper.keep(&shared, true, false).await.unwrap();
+        assert!(keeper.left_out.is_empty());
     }
 
     /// A refusal can have a reason that passes, so a look asks again.
