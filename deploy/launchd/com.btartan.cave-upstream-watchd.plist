@@ -16,8 +16,9 @@
          github_token = "ghp_xxx"
        Or set GITHUB_TOKEN in EnvironmentVariables below.
     5. Install + start:
-         cp deploy/launchd/com.btartan.cave-upstream-watchd.plist \
-           ~/Library/LaunchAgents/
+         (launchd does not read $HOME: the copy has the folder written out)
+         sed "s|\$HOME|$HOME|g" deploy/launchd/com.btartan.cave-upstream-watchd.plist \
+           > ~/Library/LaunchAgents/com.btartan.cave-upstream-watchd.plist
          launchctl load -w \
            ~/Library/LaunchAgents/com.btartan.cave-upstream-watchd.plist
 
@@ -44,7 +45,7 @@
 
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/btartan/.local/bin/cave-upstream-watchd</string>
+        <string>$HOME/.local/bin/cave-upstream-watchd</string>
     </array>
 
     <key>EnvironmentVariables</key>
@@ -72,13 +73,13 @@
     <integer>5</integer>
 
     <key>StandardOutPath</key>
-    <string>/Users/btartan/Library/Logs/cave-upstream-watchd.log</string>
+    <string>$HOME/Library/Logs/cave-upstream-watchd.log</string>
 
     <key>StandardErrorPath</key>
-    <string>/Users/btartan/Library/Logs/cave-upstream-watchd.log</string>
+    <string>$HOME/Library/Logs/cave-upstream-watchd.log</string>
 
     <key>WorkingDirectory</key>
-    <string>/Users/btartan</string>
+    <string>$HOME</string>
 
     <!-- Throttle restarts to once every 30s if the daemon crashes. -->
     <key>ThrottleInterval</key>
