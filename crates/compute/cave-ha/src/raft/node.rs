@@ -803,6 +803,11 @@ impl RaftNode {
         self.lease.renew();
         let peer_ids: Vec<NodeId> = self.peers.keys().copied().collect();
         for peer_id in peer_ids {
+            // What has no answer by now may be lost, and the window is for what
+            // is on its way.
+            if let Some(peer) = self.peers.get_mut(&peer_id) {
+                peer.inflight = 0;
+            }
             self.replicate_to(peer_id).await;
         }
     }
