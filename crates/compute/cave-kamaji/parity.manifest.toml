@@ -1,5 +1,5 @@
 # parity.manifest.toml — cave-kamaji
-# Upstream: clastix-labs/kamaji  https://github.com/clastix-labs/kamaji  pinned v1.0.0
+# Upstream: clastix/kamaji  https://github.com/clastix/kamaji  pinned v1.0.0
 #
 # cave-kamaji ports the Kamaji surface for Kubernetes hosted-control-plane
 # management in pure Rust:
@@ -26,13 +26,13 @@
 # cave_runtime_kamaji_not_vcluster memory.
 
 [upstream]
-org         = "clastix-labs"
+org         = "clastix"
 repo        = "kamaji"
 version     = "v1.0.0"
 name        = "Kamaji"
 license     = "Apache-2.0"
 language    = "Go"
-url         = "https://github.com/clastix-labs/kamaji"
+url         = "https://github.com/clastix/kamaji"
 source_sha  = "v1.0.0"
 
 [parity]

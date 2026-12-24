@@ -82,7 +82,7 @@ impl RegistryEndpoints {
                 "https://huggingface.co/spaces/lmsys/chatbot-arena-leaderboard/raw/main/elo_results.csv"
                     .to_string(),
             github_api: "https://api.github.com".to_string(),
-            user_agent: "cave-llm-tracker/0.1 (+https://github.com/cave-runtime)".to_string(),
+            user_agent: "cave-llm-tracker/0.1 (+https://github.com/LordGnomish/cave-runtime)".to_string(),
         }
     }
 }

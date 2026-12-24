@@ -466,6 +466,18 @@ struct Revoked {
 /// How often the entries are looked through, in seconds.
 const TIDY_EVERY: i64 = 60;
 
+impl Revoked {
+    /// Takes out what does not matter any more, once a minute. A token is good
+    /// in the second of its end still.
+    fn tidy(&mut self, now: i64) {
+        // Both ways: a clock can be set back.
+        if (now - self.tidied).abs() >= TIDY_EVERY {
+            self.entries.retain(|_, until| *until >= now);
+            self.tidied = now;
+        }
+    }
+}
+
 fn key(parts: &[&str]) -> [u8; 32] {
     let mut hash = Sha256::new();
     for part in parts {
@@ -508,11 +520,7 @@ impl RevocationStore {
     async fn note(&self, entry: [u8; 32], until: i64) {
         let now = chrono::Utc::now().timestamp();
         let mut revoked = self.inner.write().await;
-        // Both ways: a clock can be set back.
-        if (now - revoked.tidied).abs() >= TIDY_EVERY {
-            revoked.entries.retain(|_, until| *until > now);
-            revoked.tidied = now;
-        }
+        revoked.tidy(now);
         revoked.entries.insert(entry, until);
     }
 
@@ -635,11 +643,19 @@ mod given_back_tests {
         let store = RevocationStore::new();
         let now = chrono::Utc::now().timestamp();
         store.note([1; 32], now - 1).await;
+        // A token is good in the second of its end still.
+        store.note([4; 32], now + 3).await;
         // The entries are looked through once a minute.
         store.note([2; 32], now + 100).await;
-        assert_eq!(store.len().await, 2);
-        store.inner.write().await.tidied = now - 61;
-        store.note([3; 32], now + 100).await;
-        assert_eq!(store.len().await, 2);
+        assert_eq!(store.len().await, 3);
+        let mut revoked = store.inner.write().await;
+        revoked.tidied = 0;
+        revoked.tidy(now + 3);
+        assert_eq!(revoked.entries.len(), 2);
+        // Within the same minute nothing is looked through.
+        revoked.tidy(now + 4);
+        assert_eq!(revoked.entries.len(), 2);
+        revoked.tidy(now + 3 + 60);
+        assert_eq!(revoked.entries.len(), 1);
     }
 }

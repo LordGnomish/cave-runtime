@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The test of commands in a container works with BusyBox 1.37, whose `readlink`
+  takes one file.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 - Containers really run, apart from the computer, with an OCI runtime that has

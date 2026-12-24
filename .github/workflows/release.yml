@@ -1,7 +1,8 @@
 name: Release
 
 # The programs of a release: cave-runtime and cavectl for Linux (amd64, arm64)
-# and macOS (arm64). A tag `v*.*.*` starts it, or somebody who names one.
+# and macOS (arm64). A tag `v*.*.*` starts it. By hand it is
+# started on the tag: gh workflow run release.yml --ref v0.2.0
 #
 #   build    builds on a machine of each kind, runs the quickstart with what it
 #            has built, and packs that with a list of its parts (CycloneDX).
@@ -27,12 +28,9 @@ on:
       - "scripts/check_release_version.sh"
       - "scripts/package_release.sh"
       - "scripts/draft_release.sh"
+      - "packaging/**"
       - ".github/workflows/release.yml"
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Tag to release (e.g. v0.2.0). It has to exist, without a release or a draft."
-        required: true
 
 permissions:
   contents: read
@@ -40,11 +38,11 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # On a pull request the name in the file names, and nothing else.
-  TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || 'pull-request' }}
+  TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'pull-request' }}
 
 concurrency:
   # One release at a time per tag.
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -66,8 +64,9 @@ jobs:
             runner: macos-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
+      - name: A release is built from a tag
+        if: github.event_name != 'pull_request'
+        run: test "$GITHUB_REF_TYPE" = tag
       # The current stable, which the crates in Cargo.lock need. There is no
       # cache: a release is built from its sources.
       - uses: dtolnay/rust-toolchain@stable
@@ -80,7 +79,11 @@ jobs:
       - name: The machine is of the kind that the archive is named for
         run: test "$(rustc -vV | sed -n 's/^host. //p')" = "${{ matrix.target }}"
       - name: Build
-        run: cargo build --release --locked -p cave-runtime -p cavectl --bins
+        # One after the other: together cavectl would get the features that only
+        # the server asks for, and with them parts that its lists do not name.
+        run: |
+          cargo build --release --locked -p cave-runtime --bins
+          cargo build --release --locked -p cavectl --bins
       - name: The programs say the version of the tag
         if: github.event_name != 'pull_request'
         run: scripts/check_release_version.sh "$TAG" target/release/cave-runtime target/release/cavectl
@@ -93,6 +96,15 @@ jobs:
           cargo cyclonedx --format json --spec-version 1.5 --target "${{ matrix.target }}" --override-filename parts
           cp crates/ops/cave-runtime/parts.json target/release/cave-runtime.cdx.json
           cp crates/ops/cave-cli/parts.json target/release/cavectl.cdx.json
+      - name: The texts of their licences
+        run: |
+          set -euo pipefail
+          cargo install --locked cargo-about --version 0.9.3 --features cli
+          for program in cave-runtime:cave-runtime cavectl:cave-cli; do
+            cargo about generate --locked --fail --target "${{ matrix.target }}" \
+              --manifest-path "crates/ops/${program#*:}/Cargo.toml" -c packaging/about.toml \
+              -o "target/release/${program%:*}.licenses.html" packaging/licenses.hbs
+          done
       - name: Pack
         run: scripts/package_release.sh "$TAG" "${{ matrix.target }}" target/release dist
       - uses: actions/upload-artifact@v7
@@ -130,8 +142,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
       - uses: actions/download-artifact@v8
         with:
           path: dist
