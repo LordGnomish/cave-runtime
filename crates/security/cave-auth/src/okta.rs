@@ -393,7 +393,6 @@ impl ScimState {
 
 // ── SCIM handlers ─────────────────────────────────────────────────────────────
 
-#[allow(dead_code)]
 const SCIM_USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
 const SCIM_LIST_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
 
@@ -410,17 +409,93 @@ async fn scim_list_users(State(state): State<Arc<ScimState>>) -> impl IntoRespon
     (StatusCode::OK, Json(resp))
 }
 
+/// A request that cannot be read: the kind of RFC 7644 section 3.12, and what
+/// is wrong with it.
+struct NotRead(&'static str, &'static str);
+
+impl IntoResponse for NotRead {
+    fn into_response(self) -> axum::response::Response {
+        let Self(kind, detail) = self;
+        let error = serde_json::json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+            "scimType": kind,
+            "detail": detail,
+            "status": "400",
+        });
+        (StatusCode::BAD_REQUEST, Json(error)).into_response()
+    }
+}
+
+/// The value with this name. Names are the same in small and capital letters
+/// (RFC 7643 section 2.1), so one that is there twice is an error.
+fn named<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    is_name: impl Fn(&str) -> bool,
+) -> Result<Option<&'a serde_json::Value>, NotRead> {
+    let mut found = object.iter().filter(|(name, _)| is_name(name));
+    match (found.next(), found.next()) {
+        (_, Some(_)) => Err(NotRead("invalidSyntax", "a name is there twice")),
+        (one, None) => Ok(one.map(|(_, value)| value)),
+    }
+}
+
+/// Whether `name` is `active` of a user, alone or with its schema (RFC 7644
+/// section 3.10).
+fn is_active(name: &str) -> bool {
+    let schema = name.get(..SCIM_USER_SCHEMA.len());
+    let of_user = schema.is_some_and(|schema| schema.eq_ignore_ascii_case(SCIM_USER_SCHEMA));
+    let alone = if of_user {
+        name[SCIM_USER_SCHEMA.len()..].strip_prefix(':')
+    } else {
+        Some(name)
+    };
+    alone.is_some_and(|name| name.eq_ignore_ascii_case("active"))
+}
+
+/// The value of `active`: `false`, or the text of it, as some providers write
+/// it.
+fn active_value(value: &serde_json::Value) -> Result<bool, NotRead> {
+    let text = value.as_str().unwrap_or_default();
+    match value {
+        serde_json::Value::Bool(active) => Ok(*active),
+        _ if text.eq_ignore_ascii_case("false") => Ok(false),
+        _ if text.eq_ignore_ascii_case("true") => Ok(true),
+        _ => Err(NotRead("invalidValue", "active is true or false")),
+    }
+}
+
+/// The user in the body of a request (RFC 7644 sections 3.3 and 3.5.1).
+fn user_in(body: serde_json::Value) -> Result<ScimUser, NotRead> {
+    let serde_json::Value::Object(mut user) = body else {
+        return Err(NotRead("invalidSyntax", "a user is an object"));
+    };
+    let active = named(&user, is_active)?;
+    let active = active_value(active.unwrap_or(&serde_json::Value::Null))?;
+    user.retain(|name, _| !is_active(name));
+    user.insert("active".into(), active.into());
+    serde_json::from_value(user.into()).map_err(|_| {
+        NotRead(
+            "invalidValue",
+            "a value of the user is missing or of another type",
+        )
+    })
+}
+
 async fn scim_create_user(
     State(state): State<Arc<ScimState>>,
-    Json(mut user): Json<ScimUser>,
-) -> impl IntoResponse {
+    Json(body): Json<serde_json::Value>,
+) -> axum::response::Response {
+    let mut user = match user_in(body) {
+        Ok(user) => user,
+        Err(error) => return error.into_response(),
+    };
     let id = uuid::Uuid::new_v4().to_string();
     user.id = Some(id.clone());
 
     info!(scim_user = %user.user_name, "SCIM: user provisioned");
     state.users.write().await.insert(id.clone(), user.clone());
 
-    (StatusCode::CREATED, Json(user))
+    (StatusCode::CREATED, Json(user)).into_response()
 }
 
 async fn scim_get_user(
@@ -441,60 +516,94 @@ async fn scim_get_user(
 async fn scim_replace_user(
     State(state): State<Arc<ScimState>>,
     Path(id): Path<String>,
-    Json(mut user): Json<ScimUser>,
-) -> impl IntoResponse {
+    Json(body): Json<serde_json::Value>,
+) -> axum::response::Response {
+    let mut user = match user_in(body) {
+        Ok(user) => user,
+        Err(error) => return error.into_response(),
+    };
     user.id = Some(id.clone());
-    let mut users = state.users.write().await;
     if !user.active {
         if let Err(answer) = end_tokens(&state, &id).await {
             return answer;
         }
     }
-    users.insert(id, user.clone());
+    state.users.write().await.insert(id, user.clone());
     (StatusCode::OK, Json(user)).into_response()
 }
 
 /// What a PATCH request makes of `active` (RFC 7644 section 3.5.2), if it is
-/// about that. The names of attributes and, as some providers write them, of
-/// operations are the same in small and capital letters, and the value is
-/// `false` or the text of it. The error is a value that is neither.
-fn active_after(patch: &serde_json::Value) -> Result<Option<bool>, ()> {
+/// about that. What the request says and cannot be read is an error, so that
+/// nobody takes it for done.
+fn active_after(patch: &serde_json::Value) -> Result<Option<bool>, NotRead> {
     use serde_json::Value;
 
-    let is_active = |name: &str| {
-        let name = name.rsplit(':').next().unwrap_or(name);
-        name.eq_ignore_ascii_case("active")
-    };
-    let operations = patch.get("Operations").and_then(Value::as_array);
+    let syntax = |detail| NotRead("invalidSyntax", detail);
+    let called = |name: &'static str| move |other: &str| other.eq_ignore_ascii_case(name);
+    let patch = patch.as_object().ok_or(syntax("a patch is an object"))?;
+    let operations = named(patch, called("Operations"))?.and_then(Value::as_array);
+    let operations = operations.filter(|operations| !operations.is_empty());
     let mut after = None;
-    for operation in operations.into_iter().flatten() {
-        let op = operation.get("op").and_then(Value::as_str);
-        let op = op.unwrap_or_default();
-        // To add a value to an attribute that has one is to replace it.
-        if !op.eq_ignore_ascii_case("replace") && !op.eq_ignore_ascii_case("add") {
-            continue;
+    for operation in operations.ok_or(syntax("Operations has one or more"))? {
+        let operation = operation.as_object();
+        let operation = operation.ok_or(syntax("an operation is an object"))?;
+        let op = named(operation, called("op"))?.and_then(Value::as_str);
+        let op = op.unwrap_or_default().to_ascii_lowercase();
+        if !["add", "remove", "replace"].contains(&op.as_str()) {
+            return Err(syntax("op is add, remove or replace"));
         }
-        let value = operation.get("value");
-        let value = match operation.get("path").and_then(Value::as_str) {
-            Some(path) if is_active(path) => value.unwrap_or(&Value::Null),
-            Some(_) => continue,
-            None => {
+        let value = named(operation, called("value"))?;
+        let path = match named(operation, called("path"))? {
+            None => None,
+            Some(path) => {
+                let path = path.as_str().map(str::trim).filter(|path| !path.is_empty());
+                Some(path.ok_or(NotRead("invalidPath", "path is the name of an attribute"))?)
+            }
+        };
+        // To add a value to an attribute that has one is to replace it.
+        let value = match path {
+            None if op == "remove" => {
+                return Err(NotRead("noTarget", "what is removed has a path"));
+            }
+            Some(path) if is_active(path) => {
+                if op == "remove" {
+                    return Err(NotRead("mutability", "active has a value always"));
+                }
+                Some(value.unwrap_or(&Value::Null))
+            }
+            // It has no parts, and is not a list to choose from.
+            Some(path) if part_of(path).is_some_and(is_active) => {
+                return Err(NotRead("invalidPath", "active is one value"));
+            }
+            Some(path) if !path.eq_ignore_ascii_case(SCIM_USER_SCHEMA) => None,
+            _ => {
                 let attributes = value.and_then(Value::as_object);
-                let mut attributes = attributes.into_iter().flatten();
-                match attributes.find(|(name, _)| is_active(name)) {
-                    Some((_, value)) => value,
-                    None => continue,
+                let attributes =
+                    attributes.ok_or(syntax("without a path, value has attributes"))?;
+                let of_user = named(attributes, called(SCIM_USER_SCHEMA))?;
+                let of_user = of_user.and_then(Value::as_object);
+                let of_user = of_user.map(|user| named(user, is_active)).transpose()?;
+                match (named(attributes, is_active)?, of_user.flatten()) {
+                    (Some(_), Some(_)) => return Err(syntax("active is there twice")),
+                    (one, other) => one.or(other),
                 }
             }
         };
-        after = Some(match value {
-            Value::Bool(active) => *active,
-            Value::String(text) if text.eq_ignore_ascii_case("false") => false,
-            Value::String(text) if text.eq_ignore_ascii_case("true") => true,
-            _ => return Err(()),
-        });
+        if let Some(value) = value {
+            after = Some(active_value(value)?);
+        }
     }
     Ok(after)
+}
+
+/// The attribute that `path` is about a part of, or chooses values of.
+fn part_of(path: &str) -> Option<&str> {
+    let schema = path.get(..SCIM_USER_SCHEMA.len());
+    let of_user = schema.is_some_and(|schema| schema.eq_ignore_ascii_case(SCIM_USER_SCHEMA));
+    // The schema has a dot of its own.
+    let from = if of_user { SCIM_USER_SCHEMA.len() } else { 0 };
+    let end = path[from..].find(['.', '['])?;
+    Some(path[..from + end].trim_end())
 }
 
 /// Revokes the tokens of a user, if the ID is a `cave_uid`. The error is the
@@ -518,56 +627,57 @@ async fn scim_patch_user(
     State(state): State<Arc<ScimState>>,
     Path(id): Path<String>,
     Json(patch): Json<serde_json::Value>,
-) -> impl IntoResponse {
-    let mut users = state.users.write().await;
-    let Some(user) = users.get_mut(&id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "User not found" })),
-        )
-            .into_response();
+) -> axum::response::Response {
+    let Some(before) = state.users.read().await.get(&id).map(|user| user.active) else {
+        return no_such_user();
     };
-
-    let Ok(after) = active_after(&patch) else {
-        let error = serde_json::json!({
-            "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
-            "scimType": "invalidValue",
-            "detail": "active is true or false",
-            "status": "400",
-        });
-        return (StatusCode::BAD_REQUEST, Json(error)).into_response();
+    let after = match active_after(&patch) {
+        Ok(after) => after,
+        Err(error) => return error.into_response(),
     };
-    let active = after.unwrap_or(user.active);
-    if !active {
+    // This can wait for another server, so nobody waits for the users then.
+    if !after.unwrap_or(before) {
         if let Err(answer) = end_tokens(&state, &id).await {
             return answer;
         }
+    }
+    let mut users = state.users.write().await;
+    let Some(user) = users.get_mut(&id) else {
+        return no_such_user();
+    };
+    if let Some(active) = after {
+        user.active = active;
+    }
+    if !user.active {
         warn!(scim_user = %user.user_name, "SCIM: user deactivated — all PATs revoked");
     }
-    user.active = active;
-
     (StatusCode::OK, Json(user.clone())).into_response()
+}
+
+fn no_such_user() -> axum::response::Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({ "error": "User not found" })),
+    )
+        .into_response()
 }
 
 async fn scim_delete_user(
     State(state): State<Arc<ScimState>>,
     Path(id): Path<String>,
-) -> impl IntoResponse {
-    let mut users = state.users.write().await;
-    if users.contains_key(&id) {
-        if let Err(answer) = end_tokens(&state, &id).await {
-            return answer;
-        }
+) -> axum::response::Response {
+    if !state.users.read().await.contains_key(&id) {
+        return no_such_user();
     }
-    if let Some(user) = users.remove(&id) {
-        info!(scim_user = %user.user_name, "SCIM: user deprovisioned");
-        StatusCode::NO_CONTENT.into_response()
-    } else {
-        (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "User not found" })),
-        )
-            .into_response()
+    if let Err(answer) = end_tokens(&state, &id).await {
+        return answer;
+    }
+    match state.users.write().await.remove(&id) {
+        Some(user) => {
+            info!(scim_user = %user.user_name, "SCIM: user deprovisioned");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        None => no_such_user(),
     }
 }
 

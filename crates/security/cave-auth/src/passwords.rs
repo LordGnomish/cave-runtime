@@ -94,7 +94,7 @@ pub enum PasswordError {
     Busy,
     #[error("there is no such user")]
     NoUser,
-    #[error("the password cannot be kept: {0}")]
+    #[error("the record of a password cannot be read or kept: {0}")]
     Records(#[from] io::Error),
     #[error("Argon2 does not take this cost: {0}")]
     Cost(String),

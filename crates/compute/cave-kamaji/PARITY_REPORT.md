@@ -5,7 +5,7 @@ Copyright 2026 Cave Runtime contributors
 
 # cave-kamaji — Charter v2 Parity Report
 
-**Upstream:** [clastix-labs/kamaji](https://github.com/clastix-labs/kamaji) pinned **v1.0.0**.
+**Upstream:** [clastix/kamaji](https://github.com/clastix/kamaji) pinned **v1.0.0**.
 **Upstream license:** Apache-2.0 (Copyright 2024 Clastix Labs).
 **cave-kamaji license:** AGPL-3.0-or-later (Charter v2 workspace rule).
 **Last audit:** 2026-05-19.

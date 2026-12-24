@@ -9,7 +9,7 @@
 # signals this to /admin/compliance and gate-5 is exempted.
 
 [upstream]
-org        = "cave-runtime"
+org        = "LordGnomish"
 repo       = "cave-runtime"
 version    = "v0.1.0"
 source_sha = "v0.1.0"   # cave-runtime workspace version (first-party self-pin)

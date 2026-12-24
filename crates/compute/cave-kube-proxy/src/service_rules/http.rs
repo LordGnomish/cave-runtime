@@ -4,73 +4,197 @@
 //! there are and how long each takes.
 
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
-use std::net::IpAddr;
-use std::sync::Arc;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tracing::warn;
 
-/// How many connections there are at a time, for everything that shares the
-/// room, and for one client.
-pub(super) const ROOM: usize = 64;
-const FOR_A_CLIENT: usize = 8;
+/// How many connections are talked to at a time, over all ports that share a
+/// room, and how many of them can be of one client.
+const PLACES: usize = 64;
+const PLACES_OF_A_CLIENT: usize = 8;
+/// How many more can wait for a place, and for how long. A balancer can ask
+/// for many services at the same moment.
+const WAITING: usize = 192;
+const WAITING_OF_A_CLIENT: usize = 96;
+const WAIT: Duration = Duration::from_secs(2);
 /// From the first byte of the question to the last of the answer.
 const TIME: Duration = Duration::from_secs(5);
 const LONGEST_QUESTION: usize = 4096;
-/// How long to wait when the system has no more sockets.
-const BREATHER: Duration = Duration::from_millis(50);
+/// How long to wait when the system has no more files.
+const BREATHER: Duration = Duration::from_secs(1);
 
 /// Status, more lines for the head, and the body.
 pub(super) type Answer = (u16, String, String);
 
+struct Client {
+    places: Arc<Semaphore>,
+    /// Its connections, with and without a place.
+    all: usize,
+    waiting: usize,
+}
+
+#[derive(Default)]
+struct Guests {
+    waiting: usize,
+    clients: HashMap<IpAddr, Client>,
+}
+
+/// The connections of all ports that share it.
+pub(super) struct Room {
+    places: Arc<Semaphore>,
+    guests: Mutex<Guests>,
+}
+
+/// A connection in the room.
+struct Guest {
+    room: Arc<Room>,
+    client: IpAddr,
+    is_waiting: bool,
+    places: Arc<Semaphore>,
+    /// Its place among those of the client, and among all.
+    place: Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
+}
+
+impl Room {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            places: Arc::new(Semaphore::new(PLACES)),
+            guests: Mutex::default(),
+        })
+    }
+
+    fn guests(&self) -> MutexGuard<'_, Guests> {
+        self.guests.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.guests().clients.is_empty()
+    }
+
+    /// Lets a connection in, at a place if there is one. Nothing when too
+    /// many wait already.
+    fn enter(self: &Arc<Self>, client: IpAddr) -> Option<Guest> {
+        let mut guests = self.guests();
+        let Guests { waiting, clients } = &mut *guests;
+        let own = clients.entry(client).or_insert_with(|| Client {
+            places: Arc::new(Semaphore::new(PLACES_OF_A_CLIENT)),
+            all: 0,
+            waiting: 0,
+        });
+        let places = Arc::clone(&own.places);
+        let first = Arc::clone(&places).try_acquire_owned().ok();
+        let place = first.zip(Arc::clone(&self.places).try_acquire_owned().ok());
+        let is_waiting = place.is_none();
+        if is_waiting && (*waiting >= WAITING || own.waiting >= WAITING_OF_A_CLIENT) {
+            // With all places of the room taken it can be its first one.
+            if own.all == 0 {
+                clients.remove(&client);
+            }
+            return None;
+        }
+        own.all += 1;
+        own.waiting += usize::from(is_waiting);
+        *waiting += usize::from(is_waiting);
+        Some(Guest {
+            room: Arc::clone(self),
+            client,
+            is_waiting,
+            places,
+            place,
+        })
+    }
+}
+
+impl Guest {
+    /// Waits for a place. Returns whether it has one.
+    async fn sit_down(&mut self) -> bool {
+        if self.place.is_none() {
+            // The client's own places first, so that it does not stand in
+            // line for the others more often than that.
+            let places = async {
+                let own = Arc::clone(&self.places).acquire_owned().await.ok()?;
+                let place = Arc::clone(&self.room.places).acquire_owned().await.ok()?;
+                Some((own, place))
+            };
+            self.place = timeout(WAIT, places).await.ok().flatten();
+        }
+        self.stop_waiting();
+        self.place.is_some()
+    }
+
+    fn stop_waiting(&mut self) {
+        if std::mem::take(&mut self.is_waiting) {
+            let mut guests = self.room.guests();
+            guests.waiting -= 1;
+            if let Some(own) = guests.clients.get_mut(&self.client) {
+                own.waiting -= 1;
+            }
+        }
+    }
+}
+
+impl Drop for Guest {
+    fn drop(&mut self) {
+        self.stop_waiting();
+        let mut guests = self.room.guests();
+        if let Some(own) = guests.clients.get_mut(&self.client) {
+            own.all -= 1;
+            if own.all == 0 {
+                guests.clients.remove(&self.client);
+            }
+        }
+    }
+}
+
+/// Where connections come from.
+pub(super) trait Accept: Send + Sync {
+    fn next(&self) -> impl Future<Output = std::io::Result<(TcpStream, SocketAddr)>> + Send;
+}
+
+impl Accept for TcpListener {
+    async fn next(&self) -> std::io::Result<(TcpStream, SocketAddr)> {
+        self.accept().await
+    }
+}
+
 /// Answers with what `answer` says about a path. Connections for which there
 /// is no room end at once.
-pub(super) async fn serve<F>(listener: TcpListener, room: Arc<Semaphore>, answer: F)
+pub(super) async fn serve<F>(listener: impl Accept, room: Arc<Room>, answer: F)
 where
     F: Fn(&str) -> Answer + Clone + Send + 'static,
 {
+    // They end when this function does.
     let mut connections = JoinSet::new();
-    let mut of_client: HashMap<IpAddr, usize> = HashMap::new();
+    let mut in_trouble = false;
     loop {
-        let accepted = tokio::select! {
-            Some(ended) = connections.join_next() => {
-                let client = ended.map(|client| of_client.entry(client));
-                if let Ok(Entry::Occupied(mut count)) = client {
-                    *count.get_mut() -= 1;
-                    if *count.get() == 0 {
-                        count.remove();
-                    }
-                }
-                continue;
-            }
-            accepted = listener.accept() => accepted,
-        };
-        let (stream, client) = match accepted {
-            Ok((stream, client)) => (stream, client.ip().to_canonical()),
+        while connections.try_join_next().is_some() {}
+        let (stream, client) = match listener.next().await {
+            Ok(accepted) => accepted,
             Err(error) => {
-                warn!(%error, "cannot accept");
+                if !std::mem::replace(&mut in_trouble, true) {
+                    warn!(%error, "cannot accept");
+                }
                 tokio::time::sleep(BREATHER).await;
                 continue;
             }
         };
-        if of_client.get(&client).is_some_and(|c| *c >= FOR_A_CLIENT) {
-            continue;
-        }
-        let Ok(place) = Arc::clone(&room).try_acquire_owned() else {
+        in_trouble = false;
+        let Some(mut guest) = room.enter(client.ip().to_canonical()) else {
             continue;
         };
-        *of_client.entry(client).or_default() += 1;
         let answer = answer.clone();
         connections.spawn(async move {
-            // Whether it works is the business of the client.
-            let _ = timeout(TIME, talk(stream, answer)).await;
-            drop(place);
-            client
+            if guest.sit_down().await {
+                // Whether it works is the business of the client.
+                let _ = timeout(TIME, talk(stream, answer)).await;
+            }
         });
     }
 }
@@ -127,6 +251,7 @@ pub(super) fn state(path: &str, is_ready: bool, why_not: &str) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     async fn ask(address: std::net::SocketAddr, question: &str) -> String {
         let mut stream = TcpStream::connect(address).await.unwrap();
@@ -136,21 +261,24 @@ mod tests {
         answer
     }
 
-    #[tokio::test]
-    async fn answers_and_limits() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fn start(room: &Arc<Room>) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let listener = TcpListener::from_std(listener).unwrap();
         let address = listener.local_addr().unwrap();
-        let room = Arc::new(Semaphore::new(ROOM));
-        let server = serve(listener, Arc::clone(&room), |path| {
+        let server = serve(listener, Arc::clone(room), |path| {
             state(path, false, "not yet")
         });
-        let server = tokio::spawn(server);
+        (address, tokio::spawn(server))
+    }
+
+    const HEALTH: &str = "GET /health HTTP/1.1\r\n\r\n";
+
+    #[tokio::test]
+    async fn answers() {
+        let (address, server) = start(&Room::new());
         for (question, start, end) in [
-            (
-                "GET /health HTTP/1.1\r\n\r\n",
-                "HTTP/1.1 200 OK\r\n",
-                "\r\n\r\nOK",
-            ),
+            (HEALTH, "HTTP/1.1 200 OK\r\n", "\r\n\r\nOK"),
             (
                 "HEAD /health?x HTTP/1.1\r\n\r\n",
                 "HTTP/1.1 200 ",
@@ -170,21 +298,74 @@ mod tests {
         }
         let long = format!("GET /{} HTTP/1.1\r\n\r\n", "x".repeat(LONGEST_QUESTION));
         assert_eq!(ask(address, &long).await, "");
+        server.abort();
+    }
 
-        // Those that say nothing hold their places for a while, and one more
-        // of the same client ends at once.
+    async fn ask_from(from: &str, to: std::net::SocketAddr) -> String {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(format!("{from}:0").parse().unwrap()).unwrap();
+        let mut stream = socket.connect(to).await.unwrap();
+        stream.write_all(HEALTH.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer).await;
+        answer
+    }
+
+    /// One client has a small part of the places over all ports together.
+    #[tokio::test]
+    async fn a_silent_client_leaves_room_on_every_port() {
+        let room = Room::new();
+        let ports: Vec<_> = (0..8).map(|_| start(&room)).collect();
         let mut held = Vec::new();
-        for _ in 0..FOR_A_CLIENT {
-            held.push(TcpStream::connect(address).await.unwrap());
+        for (address, _) in &ports {
+            for _ in 0..8 {
+                held.push(TcpStream::connect(address).await.unwrap());
+            }
         }
-        let more = timeout(TIME / 2, ask(address, "")).await;
-        assert_eq!(more.expect("it ends at once"), "");
-        drop(held);
-        while room.available_permits() < ROOM {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        for (address, _) in &ports {
+            let answer = timeout(TIME / 5, ask_from("127.0.0.2", *address)).await;
+            let answer = answer.expect("at once");
+            assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        }
+        ports.iter().for_each(|(_, server)| server.abort());
+    }
+
+    /// A balancer can ask all ports at the same moment.
+    #[tokio::test]
+    async fn many_questions_at_a_time_wait_for_their_turn() {
+        let room = Room::new();
+        let ports: Vec<_> = (0..100).map(|_| start(&room)).collect();
+        let answers = ports.iter().map(|(address, _)| ask(*address, HEALTH));
+        for answer in futures::future::join_all(answers).await {
+            assert!(answer.starts_with("HTTP/1.1 200 "), "{answer:?}");
+        }
+        // Nothing is left of them.
+        while !room.is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        let answer = ask(address, "GET /health HTTP/1.1\r\n\r\n").await;
-        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
-        server.abort();
+        ports.iter().for_each(|(_, server)| server.abort());
+    }
+
+    /// Without files there are no connections, and no thousand warnings.
+    #[tokio::test(start_paused = true)]
+    async fn trouble_with_accept_is_not_tried_all_the_time() {
+        #[derive(Default)]
+        struct NoFiles(AtomicUsize);
+
+        impl Accept for Arc<NoFiles> {
+            async fn next(&self) -> std::io::Result<(TcpStream, SocketAddr)> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Err(std::io::Error::other("no more files"))
+            }
+        }
+
+        let tries = Arc::new(NoFiles::default());
+        let server = serve(Arc::clone(&tries), Room::new(), |path| {
+            state(path, true, "")
+        });
+        let _ = timeout(Duration::from_secs(10), server).await;
+        let tries = tries.0.load(Ordering::Relaxed);
+        assert!((5..=11).contains(&tries), "{tries}");
     }
 }

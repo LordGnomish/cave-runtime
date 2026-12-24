@@ -22,6 +22,8 @@ ipnet = "2"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+# With a clock that tests can move.
+tokio = { workspace = true, features = ["test-util"] }
 axum = { workspace = true }
 proptest = "1"
 serde_json = { workspace = true }
