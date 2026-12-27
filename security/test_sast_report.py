@@ -25,4 +25,25 @@ class ReportGate(unittest.TestCase):
         self.report['paths']['scanned'].append('/src/crates/a.rs');r=verdict(self.expected,self.report,0)
         self.assertEqual(r['coverage']['.rs']['scanned'],1)
 
+    def test_only_fixed_rule_classes_are_public(self):
+        self.report['results']=[
+            {'check_id':'src.security.cave-runtime-rust-tls-verification-disabled','path':'fictional-location.rs','start':{'line':9876},'extra':{'lines':'synthetic-do-not-emit'}},
+            {'check_id':'cave-runtime-rust-tls-verification-disabled'},
+            {'check_id':'cave-runtime-rust-shell-command'},
+            {'check_id':'cave-runtime-python-unsafe-execution'},
+            {'check_id':'cave-runtime-python-unsafe-deserialization'},
+            {'check_id':'arbitrary-untrusted-rule-identifier','path':'another-fictional-location.py'},
+            {'check_id':{'arbitrary':'synthetic-do-not-emit'}},
+        ]
+        r=verdict(self.expected,self.report,1)
+        self.assertEqual(r['rule_class_counts'],{'rust_tls_verification':2,'rust_shell_invocation':1,'python_dynamic_execution':1,'python_deserialization':1,'unclassified':2})
+        self.assertEqual(sum(r['rule_class_counts'].values()),r['finding_count'])
+        self.assertFalse(r['pass'])
+        for forbidden in ('fictional-location','9876','synthetic-do-not-emit','arbitrary-untrusted-rule-identifier'):
+            self.assertNotIn(forbidden,str(r))
+    def test_clean_report_class_counts_are_zero(self):
+        r=verdict(self.expected,self.report,0)
+        self.assertTrue(r['pass'])
+        self.assertEqual(sum(r['rule_class_counts'].values()),0)
+
 if __name__=='__main__': unittest.main()

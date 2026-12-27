@@ -7,6 +7,29 @@ from pathlib import Path, PurePosixPath
 import sys
 
 SUFFIXES={'.rs','.py'}
+# Fixed public categories. Never print raw check_id, path, location or match.
+RULE_CLASSES={
+    'cave-runtime-rust-tls-verification-disabled':'rust_tls_verification',
+    'cave-runtime-rust-shell-command':'rust_shell_invocation',
+    'cave-runtime-python-unsafe-execution':'python_dynamic_execution',
+    'cave-runtime-python-unsafe-deserialization':'python_deserialization',
+}
+
+
+def class_counts(results: list) -> dict:
+    counts={name:0 for name in RULE_CLASSES.values()}
+    counts['unclassified']=0
+    for result in results:
+        raw=result.get('check_id') if isinstance(result,dict) else None
+        category='unclassified'
+        if isinstance(raw,str):
+            for rule,name in RULE_CLASSES.items():
+                # Semgrep may namespace local rule IDs by configuration path.
+                if raw==rule or raw.endswith('.'+rule):
+                    category=name
+                    break
+        counts[category]+=1
+    return counts
 
 
 def clean_path(name: str) -> str:
@@ -37,7 +60,7 @@ def verdict(expected: set[str], report: dict, scanner_exit: int) -> dict:
         raise ValueError('expected language missing from checkout inventory')
     # All configured rules are ERROR; fail on every finding, every scanner error,
     # incomplete selected-file coverage, nonzero exit, or malformed report.
-    return {'coverage':coverage,'missing_count':len(missing),'finding_count':len(results),'scanner_error_count':len(errors),'scanner_exit':scanner_exit,'pass':not missing and not results and not errors and scanner_exit==0}
+    return {'coverage':coverage,'missing_count':len(missing),'finding_count':len(results),'rule_class_counts':class_counts(results),'scanner_error_count':len(errors),'scanner_exit':scanner_exit,'pass':not missing and not results and not errors and scanner_exit==0}
 
 
 def main() -> int:
