@@ -1,4 +1,9 @@
 import unittest
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 from check_sast_report import verdict
 
 class ReportGate(unittest.TestCase):
@@ -45,5 +50,29 @@ class ReportGate(unittest.TestCase):
         r=verdict(self.expected,self.report,0)
         self.assertTrue(r['pass'])
         self.assertEqual(sum(r['rule_class_counts'].values()),0)
+
+    def run_report_cli(self, raw):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);tracked=root/'tracked';report=root/'report';summary=root/'summary'
+            tracked.write_bytes(b'crates/a.rs\0scripts/b.py\0');report.write_text(raw)
+            result=subprocess.run([sys.executable,str(Path(__file__).with_name('check_sast_report.py')),'--tracked',str(tracked),'--report',str(report),'--exit-code','0','--summary',str(summary)],capture_output=True,text=True,check=False)
+            value=json.loads(summary.read_text());self.assertEqual(json.loads(result.stdout),value)
+            self.assertNotIn('synthetic-do-not-emit',result.stdout+result.stderr+summary.read_text())
+            return result.returncode,value
+    def test_cli_duplicate_fields_are_fail_closed(self):
+        for raw in (
+            '{"paths":{"scanned":["crates/a.rs","scripts/b.py"]},"results":[{"check_id":"synthetic-do-not-emit"}],"results":[],"errors":[]}',
+            '{"paths":{"scanned":[],"scanned":["crates/a.rs","scripts/b.py"]},"results":[],"errors":[]}',
+            '{"paths":{"scanned":["crates/a.rs","scripts/b.py"]},"results":[],"errors":[{"message":"synthetic-do-not-emit"}],"errors":[]}',
+        ):
+            with self.subTest(raw=raw):
+                rc,s=self.run_report_cli(raw);self.assertEqual(rc,1);self.assertFalse(s['pass'])
+    def test_cli_rejects_nonfinite_numbers_even_in_optional_fields(self):
+        original=json.dumps(dict(self.report,metric='REPLACE'))
+        for number in ('NaN','Infinity','-Infinity','1e999','-1e999'):
+            with self.subTest(number=number):
+                rc,s=self.run_report_cli(original.replace('"REPLACE"',number));self.assertEqual(rc,1);self.assertFalse(s['pass'])
+    def test_cli_finite_metrics_still_allowed(self):
+        rc,s=self.run_report_cli(json.dumps(dict(self.report,metric=0.25)));self.assertEqual(rc,0);self.assertTrue(s['pass'])
 
 if __name__=='__main__': unittest.main()

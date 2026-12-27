@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path, PurePosixPath
 import sys
 
@@ -63,6 +64,24 @@ def verdict(expected: set[str], report: dict, scanner_exit: int) -> dict:
     return {'coverage':coverage,'missing_count':len(missing),'finding_count':len(results),'rule_class_counts':class_counts(results),'scanner_error_count':len(errors),'scanner_exit':scanner_exit,'pass':not missing and not results and not errors and scanner_exit==0}
 
 
+def strict_json(raw: str) -> object:
+    def pairs(items):
+        value={}
+        for key,item in items:
+            if key in value:
+                raise ValueError('duplicate report JSON key')
+            value[key]=item
+        return value
+    def no_constant(_):
+        raise ValueError('nonfinite report JSON number')
+    def finite_float(value):
+        number=float(value)
+        if not math.isfinite(number):
+            raise ValueError('nonfinite report JSON number')
+        return number
+    return json.loads(raw,object_pairs_hook=pairs,parse_constant=no_constant,parse_float=finite_float)
+
+
 def main() -> int:
     p=argparse.ArgumentParser()
     p.add_argument('--tracked',type=Path,required=True)
@@ -73,7 +92,7 @@ def main() -> int:
     try:
         names=[b.decode('utf-8',errors='strict') for b in args.tracked.read_bytes().split(b'\x00') if b]
         expected={n for n in names if PurePosixPath(n).suffix in SUFFIXES}
-        report=json.loads(args.report.read_text(encoding='utf-8'))
+        report=strict_json(args.report.read_text(encoding='utf-8'))
         result=verdict(expected,report,args.exit_code)
     except (OSError,ValueError,TypeError,AttributeError):
         result={'pass':False,'reason':'scanner report or tracked coverage inventory invalid','scanner_exit':args.exit_code}
