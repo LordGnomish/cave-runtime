@@ -16,8 +16,8 @@
 //!   server-side rewrite that drops the BufReader path) can pick this
 //!   up without re-implementing the parser.
 //!
-//! The async parser in [`super::resp`] is unchanged and still drives
-//! the connection handler in [`super::server`]. Sweep-004 deliberately
+//! The async parser in [`super::resp`](crate::resp) is unchanged and still drives
+//! the connection handler in [`super::server`](crate::server). Sweep-004 deliberately
 //! did not migrate that path — see `docs/synergy/sweep-004-framecodec.md`
 //! for why (no shared helper benefit, mature 116-test suite).
 

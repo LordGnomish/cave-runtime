@@ -11,7 +11,7 @@
 //! Used by cave-mesh (mTLS peer identity) and cave-auth (token subject
 //! claims) so both sides agree on parsing and equality semantics.
 //!
-//! See https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE-ID.md
+//! See <https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE-ID.md>
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
