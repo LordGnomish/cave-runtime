@@ -386,11 +386,7 @@ async fn a_deployment_becomes_pods_on_nodes() {
         .list(&Default::default())
         .await
         .unwrap();
-    let mut sizes: Vec<_> = sets
-        .items
-        .iter()
-        .map(|s| s.spec.as_ref().unwrap().replicas)
-        .collect();
+    let mut sizes: Vec<_> = sets.items.iter().map(|s| s.spec.replicas).collect();
     sizes.sort();
     assert_eq!(sizes, [Some(0), Some(5)]);
 

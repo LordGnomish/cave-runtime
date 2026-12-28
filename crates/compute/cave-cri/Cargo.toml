@@ -16,13 +16,13 @@ chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 nix = { version = "0.32", features = ["process", "mount", "sched", "signal", "hostname", "fs", "user", "resource"] }
 reqwest = { version = "0.12", features = ["json"] }
-sha2 = "0.10"
+sha2 = "0.11"
 flate2 = "1"
 tar = "0.4"
 xattr = "1"
-zstd = "0.13"
+zstd = "0.14"
 rustix = { version = "1", features = ["fs", "net", "process"] }
-thiserror = "1"
+thiserror = "2"
 dashmap = "6"
 async-trait = "0.1"
 # An answer that is sent while it is made (`axum::body::Body::from_stream`).

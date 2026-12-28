@@ -269,15 +269,16 @@ async fn issued_tokens_are_read_back_and_refreshed() {
     );
 }
 
-/// A header parameter outside RFC 7515 whose value is not text keeps the
-/// header from being read, for access and for refresh tokens.
+/// A header parameter that is not known is passed over, whatever its type is
+/// (RFC 7515 section 4), for access and for refresh tokens.
 #[tokio::test]
-async fn tokens_with_a_numeric_header_parameter_are_not_read() {
+async fn unknown_header_parameters_are_passed_over() {
     assert!(
         KeycloakTokenService::decode_access_token(fixtures::realm_access_header_extra_number())
-            .is_none()
+            .is_some()
     );
 
+    // It is read, and its session is none of this service.
     let service = service().await;
     assert_eq!(
         service
@@ -287,7 +288,7 @@ async fn tokens_with_a_numeric_header_parameter_are_not_read() {
                 fixtures::realm_refresh_header_extra_number()
             )
             .await
-            .expect_err("not a refresh token this service reads"),
-        "invalid_refresh_token"
+            .expect_err("a session that is not there"),
+        "session_not_found"
     );
 }

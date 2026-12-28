@@ -12,7 +12,6 @@ serde_yaml = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
 thiserror = { workspace = true }
-config = { workspace = true }
 crc32fast = "1"
 # New keys (src/secret_key.rs).
 hex = { workspace = true }

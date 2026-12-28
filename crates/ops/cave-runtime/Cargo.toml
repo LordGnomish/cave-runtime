@@ -145,7 +145,7 @@ jsonwebtoken = { workspace = true }
 pulldown-cmark = { workspace = true }
 uuid = { workspace = true }
 # Cluster init plumbing
-rcgen = { version = "0.13", features = ["x509-parser"] }
+rcgen = { version = "0.14", features = ["x509-parser"] }
 time = "0.3"
 reqwest = { workspace = true }
 base64 = { workspace = true }
@@ -155,12 +155,12 @@ axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12"] }
 # Reads the name and the groups in the certificate of a client. rcgen has it
 # in the tree already.
-x509-parser = "0.16"
+x509-parser = "0.18"
 # Compares the token for new nodes in constant time.
 ring = { workspace = true }
 tower = { workspace = true }
 dashmap = "6"
-thiserror = "1"
+thiserror = "2"
 # The checksum of a record in the log of etcd, as in cave-etcd.
 crc32fast = "1"
 async-trait = { workspace = true }

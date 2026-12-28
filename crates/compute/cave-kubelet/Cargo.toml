@@ -22,7 +22,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { workspace = true }
-thiserror = "1"
+thiserror = "2"
 dashmap = "6"
 cave-kernel = { path = "../../core/cave-kernel" }
 cave-cri = { path = "../cave-cri" }
@@ -38,12 +38,12 @@ http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server", "server-auto", "service", "tokio"] }
-rcgen = "0.13"
+rcgen = "0.14"
 cave-core = { path = "../../core/cave-core", features = ["tls"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 sha2 = { workspace = true }
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
-x509-parser = "0.16"
+x509-parser = "0.18"
 nix = { version = "0.32", features = ["fs", "hostname", "mount", "resource", "user"] }
 rustix = { version = "1", features = ["fs", "thread"] }
 

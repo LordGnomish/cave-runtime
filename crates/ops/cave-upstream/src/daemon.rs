@@ -41,7 +41,7 @@ use crate::pump::{build_payload, write_payload};
 use crate::state::{ProjectState, WatchState};
 use chrono::{Duration as ChronoDuration, Utc};
 use futures::stream::{FuturesUnordered, StreamExt};
-use rand::Rng;
+use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -437,8 +437,8 @@ pub fn jitter_offset(jitter: Duration) -> Duration {
         return Duration::ZERO;
     }
     let max_ms = jitter.as_millis() as i64;
-    let mut rng = rand::thread_rng();
-    let offset_ms = rng.gen_range(-max_ms..=max_ms);
+    let mut rng = rand::rng();
+    let offset_ms = rng.random_range(-max_ms..=max_ms);
     if offset_ms >= 0 {
         Duration::from_millis(offset_ms as u64)
     } else {

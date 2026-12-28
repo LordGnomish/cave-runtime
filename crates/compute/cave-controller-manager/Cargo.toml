@@ -44,7 +44,7 @@ cave-apiserver = { path = "../cave-apiserver" }
 uuid = { workspace = true }
 # A process that has two TLS providers wants one named before its first client.
 cave-core = { path = "../../core/cave-core", features = ["tls"] }
-rcgen = { version = "0.13", features = ["pem"] }
+rcgen = { version = "0.14", features = ["pem"] }
 tempfile = "3"
-base64 = "0.22"
+base64 = "0.23"
 serde_yaml = { workspace = true }

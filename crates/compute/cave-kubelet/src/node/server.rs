@@ -27,6 +27,7 @@ use k8s_openapi::api::authentication::v1::TokenReview;
 use k8s_openapi::api::authorization::v1::SubjectAccessReview;
 use kube::api::{Api, PostParams};
 use kube::Client;
+use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
 use serde::Deserialize;
@@ -189,10 +190,12 @@ pub fn own_certificate(
     record::private_folder(&folder).map_err(failed)?;
     let ips = ips.iter().map(ToString::to_string);
     let names: Vec<String> = ips.chain([node.node_name.clone()]).collect();
-    let made = rcgen::generate_simple_self_signed(names).map_err(failed)?;
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(failed)?;
+    let params = CertificateParams::new(names).map_err(failed)?;
+    let certificate = params.self_signed(&key).map_err(failed)?;
     // The key first: one without its certificate is made again.
-    std::fs::write(&files.1, made.key_pair.serialize_pem()).map_err(failed)?;
-    std::fs::write(&files.0, made.cert.pem()).map_err(failed)?;
+    std::fs::write(&files.1, key.serialize_pem()).map_err(failed)?;
+    std::fs::write(&files.0, certificate.pem()).map_err(failed)?;
     Ok(files)
 }
 

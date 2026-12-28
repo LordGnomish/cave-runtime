@@ -96,7 +96,7 @@ pub fn hash_code_for(f: &Finding, scanner: Option<&str>) -> String {
         h.update(field.value(f).as_bytes());
         h.update(b"|");
     }
-    format!("{:x}", h.finalize())
+    hex::encode(h.finalize())
 }
 
 /// Stable unique_id_from_tool key — None if the field isn't set.
@@ -174,6 +174,20 @@ mod tests {
         f.line = Some(42);
         f.description = "boom".into();
         f
+    }
+
+    /// The code is stored with a finding and compared with that of the next
+    /// report; the value was computed with Python.
+    #[test]
+    fn the_hash_code_of_a_stored_finding_stays_the_same() {
+        let mut f = mk("Example", 79, FindingSeverity::High);
+        f.line = Some(7);
+        f.file_path = Some("src/a.rs".into());
+        f.description = "text".into();
+        assert_eq!(
+            hash_code_for(&f, None),
+            "d738ecf271d54553f0980367274b2871e4a0b6b0bd0f8cd374cdbd810195f2ee"
+        );
     }
 
     #[test]

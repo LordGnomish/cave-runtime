@@ -57,7 +57,7 @@ pub fn hash(entry: &CustodyEntry) -> String {
     h.update(entry.at.to_rfc3339().as_bytes());
     h.update(b"|");
     h.update(entry.prev_hash.as_bytes());
-    format!("{:x}", h.finalize())
+    hex::encode(h.finalize())
 }
 
 /// Verify that a chain is well-formed — every entry after the first has
@@ -94,7 +94,7 @@ pub fn build_evidence_item(
 ) -> EvidenceItem {
     let mut h = Sha256::new();
     h.update(payload);
-    let hex = format!("{:x}", h.finalize());
+    let hex = hex::encode(h.finalize());
     let actor_s: String = actor.into();
     let _genesis = CustodyEntry::genesis(actor_s.clone(), "collect");
     EvidenceItem {
@@ -110,6 +110,23 @@ pub fn build_evidence_item(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chain that is stored has to be whole for later versions as well; the
+    /// values were computed with Python.
+    #[test]
+    fn the_hashes_of_a_stored_chain_stay_the_same() {
+        let mut entry = CustodyEntry::genesis("alice", "collect");
+        entry.at = "2026-01-02T03:04:05Z".parse().unwrap();
+        assert_eq!(
+            hash(&entry),
+            "293110ea6a92b8ceba3505e41f2dab82449e3597beafa9ec0a3546034d817d5a"
+        );
+        let item = build_evidence_item(EvidenceType::LogFile, "example", b"payload", "alice");
+        assert_eq!(
+            item.hash_sha256.as_deref(),
+            Some("239f59ed55e737c77147cf55ad0c1b030b6d7ee748a7426952f9b852d5a935e5")
+        );
+    }
 
     #[test]
     fn test_genesis_entry_has_zero_prev_hash() {

@@ -224,8 +224,8 @@ pub(crate) fn key_of(credential: &JwtCredential, secret_is_base64: bool) -> Opti
                 }
                 text => text.as_bytes().to_vec(),
             };
-            // Everybody knows the empty one.
-            (!bytes.is_empty()).then(|| DecodingKey::from_secret(&bytes))
+            // The empty one, which everybody knows, is refused.
+            DecodingKey::from_secret(&bytes).ok()
         }
         Algorithm::ES256 | Algorithm::ES384 => DecodingKey::from_ec_pem(public()?).ok(),
         Algorithm::EdDSA => DecodingKey::from_ed_pem(public()?).ok(),
@@ -235,6 +235,8 @@ pub(crate) fn key_of(credential: &JwtCredential, secret_is_base64: bool) -> Opti
         | Algorithm::PS256
         | Algorithm::PS384
         | Algorithm::PS512 => DecodingKey::from_rsa_pem(public()?).ok(),
+        // One that the library knows and a credential here cannot name.
+        _ => None,
     }
 }
 
@@ -474,12 +476,9 @@ impl<'de> Deserialize<'de> for UnverifiedClaims {
 pub fn verify_jwt_hs256(token: &str, secret: &str, validate_exp: bool) -> bool {
     let mut validation = Validation::new(Algorithm::HS256);
     validation.validate_exp = validate_exp;
-    decode::<Value>(
-        token,
-        &DecodingKey::from_secret(secret.as_bytes()),
-        &validation,
-    )
-    .is_ok()
+    DecodingKey::from_secret(secret.as_bytes())
+        .and_then(|key| decode::<Value>(token, &key, &validation))
+        .is_ok()
 }
 
 pub fn verify_jwt_rs256(token: &str, public_key_pem: &str, validate_exp: bool) -> bool {
@@ -514,7 +513,7 @@ mod tests {
         encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
         )
         .unwrap()
     }

@@ -48,6 +48,9 @@ async fn measure(what: &str, admin: Client, kcm: Client, sched: Client) {
     let (g1, g2) = (WriteGate::open(), WriteGate::open());
     let c = ControllerManagerConfig {
         leader: None,
+        // The nodes report once and never again. On a slow computer they would
+        // count as silent, and their pods as not ready.
+        node_grace: Duration::from_secs(600),
         ..Default::default()
     };
     tokio::spawn(cave_controller_manager::run::run(

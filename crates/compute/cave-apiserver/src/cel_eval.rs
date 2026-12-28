@@ -11,9 +11,9 @@
 //! ran.
 //!
 //! [`CelInterpreterEvaluator`] is the production impl. It wraps the
-//! pure-Rust `cel-interpreter` crate (Google CEL spec subset), exposes
+//! pure-Rust `cel` crate (Google CEL spec subset), exposes
 //! a thread-safe program cache so the same expression compiles once,
-//! and maps the CEL [`Value`](cel_interpreter::Value) result back to
+//! and maps the CEL [`Value`](cel::Value) result back to
 //! the in-crate [`crate::vap_advanced::CelValue`] enum without
 //! widening the trait signature.
 //!
@@ -41,7 +41,7 @@
 //! synchronous (the underlying authorizer chain is async).
 
 use crate::vap_advanced::{AuthorizerView, CelActivation, CelError, CelEvaluator, CelValue};
-use cel_interpreter::{Context, Program, Value as CelInternalValue};
+use cel::{Context, Program, Value as CelInternalValue};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -90,7 +90,7 @@ impl CelEvaluator for CelInterpreterEvaluator {
         let program = self.compile(expr)?;
         let mut ctx = Context::default();
         // Each well-known VAP binding maps directly through serde —
-        // serde_json::Value satisfies cel-interpreter's TryIntoValue
+        // serde_json::Value satisfies cel's TryIntoValue
         // blanket impl, so HashMaps / arrays / nulls round-trip
         // without manual coercion.
         if let Some(v) = &act.object {
@@ -133,7 +133,7 @@ impl CelEvaluator for CelInterpreterEvaluator {
         }
         for (name, val) in &act.variables {
             // Per-policy named variables. Promote the in-crate
-            // CelValue back to a cel-interpreter Value via the
+            // CelValue back to a cel Value via the
             // documented From impls.
             let v = match val {
                 CelValue::Bool(b) => CelInternalValue::Bool(*b),
@@ -150,7 +150,7 @@ impl CelEvaluator for CelInterpreterEvaluator {
     }
 }
 
-/// Map cel-interpreter's `Value` back to the in-crate `CelValue`.
+/// Map cel's `Value` back to the in-crate `CelValue`.
 /// VAP-relevant scalars only — anything richer (Map/List/Function)
 /// yields a `CelError::Type` so the dispatcher records the policy as
 /// a fail-policy outcome instead of admitting silently.
@@ -431,7 +431,7 @@ mod tests {
         let ev = CelInterpreterEvaluator::new();
         let act = act_with_object(json!({"spec": {}}));
         // Field `replicas` is absent — CEL spec says traversal errors
-        // (use has() to guard). cel-interpreter surfaces this as a
+        // (use has() to guard). cel surfaces this as a
         // runtime error which we map into CelError::Runtime.
         let err = ev.evaluate("object.spec.replicas > 0", &act).unwrap_err();
         assert!(
@@ -499,7 +499,7 @@ mod tests {
 
     #[test]
     fn missing_authorizer_returns_runtime_for_authorizer_user_access() {
-        // No authorizer slot bound → cel-interpreter undeclared
+        // No authorizer slot bound → cel undeclared
         // reference. Cave surfaces this as a Runtime error so the
         // dispatcher records it as a fail-policy outcome.
         let ev = CelInterpreterEvaluator::new();

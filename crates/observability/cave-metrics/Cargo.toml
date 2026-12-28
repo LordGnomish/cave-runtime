@@ -37,15 +37,16 @@ regex = { workspace = true }
 reqwest = { workspace = true }
 
 # Protobuf (remote_write / remote_read / OTLP)
-prost = "0.13"
+prost = "0.14"
 
 # Snappy compression (remote_write)
 snap = "1"
 
 # Concurrency
-parking_lot = "0.12"
+parking_lot = "0.13"
 
 [dev-dependencies]
+hex = { workspace = true }
 proptest = "1"
 tokio = { workspace = true }
 tempfile = "3"

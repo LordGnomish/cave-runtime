@@ -15,7 +15,7 @@ use super::{GatewayPlugin, PluginCtx, PluginResult};
 use crate::store::SharedStore;
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -139,5 +139,20 @@ impl GatewayPlugin for BasicAuthPlugin {
         let result = self.check(ctx, &settings);
         let anonymous = settings.anonymous.as_deref();
         consumer::conclude(&self.store, ctx, self.name(), anonymous, result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hash, is_password};
+
+    /// What is stored has to be read by later versions as well; the value was
+    /// computed with Python.
+    #[test]
+    fn a_stored_password_is_still_read() {
+        let stored = "AAECAwQFBgcICQoLDA0ODw==.3Mw7EQWhNsWS76o8tg5OgFygx6jueGplwAKXBtsllFY=";
+        assert!(is_password(stored, "example password"));
+        assert!(!is_password(stored, "example passwore"));
+        assert!(is_password(&hash("example password"), "example password"));
     }
 }

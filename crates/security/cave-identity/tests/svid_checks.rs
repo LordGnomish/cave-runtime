@@ -11,7 +11,8 @@ use cave_identity::server_ca::{RotationParams, ServerCa};
 use cave_identity::{bundle, jwt_svid, x509_svid};
 use chrono::{Duration, Utc};
 use rcgen::{
-    BasicConstraints, CertificateParams, CustomExtension, IsCa, KeyPair, KeyUsagePurpose, SanType,
+    BasicConstraints, CertificateParams, CustomExtension, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    PublicKeyData as _, SanType,
 };
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use serde_json::{Value, json};
@@ -175,7 +176,7 @@ fn a_certificate_says_whose_it_is() {
     assert!(!leaf.is_ca());
     // The private key is the one of the certificate.
     let pair = KeyPair::try_from(svid.private_key_der.as_slice()).unwrap();
-    assert_eq!(leaf.public_key().raw, pair.public_key_der());
+    assert_eq!(leaf.public_key().raw, pair.subject_public_key_info());
     assert_eq!(
         leaf.validity().not_after.timestamp(),
         svid.expires_at.timestamp()
@@ -233,11 +234,9 @@ fn a_certificate_that_is_changed_is_refused() {
 fn signed_by(ca: &ServerCa, params: CertificateParams) -> (Vec<u8>, KeyPair) {
     let issuer = ca.current_intermediate().unwrap();
     let issuer_key = KeyPair::try_from(issuer.key.private_key_der.unwrap().as_slice()).unwrap();
-    let issuer_params =
-        CertificateParams::from_ca_cert_der(&issuer.cert_der.clone().into()).unwrap();
-    let issuer_cert = issuer_params.self_signed(&issuer_key).unwrap();
-    let key = KeyPair::generate().unwrap();
-    let cert = params.signed_by(&key, &issuer_cert, &issuer_key).unwrap();
+    let issuer = Issuer::from_ca_cert_der(&issuer.cert_der.clone().into(), issuer_key).unwrap();
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let cert = params.signed_by(&key, &issuer).unwrap();
     (cert.der().to_vec(), key)
 }
 
@@ -298,6 +297,21 @@ fn a_leaf_is_what_the_spiffe_document_says() {
         unknown.set_criticality(true);
         p.custom_extensions.push(unknown);
     }));
+    // Beside its name one that cannot be read: a URI whose bytes are no text.
+    let names = |second: &[u8]| {
+        let mut names = Vec::new();
+        for name in [WHO.as_bytes(), second] {
+            names.extend([0x86, name.len() as u8]);
+            names.extend(name);
+        }
+        let mut content = vec![0x30, names.len() as u8];
+        content.append(&mut names);
+        CustomExtension::from_oid_content(&[2, 5, 29, 17], content)
+    };
+    assert!(!is_good(&ca, |p| {
+        p.subject_alt_names.clear();
+        p.custom_extensions.push(names(&[0xff, 0xfe]));
+    }));
 }
 
 /// The owner of a leaf is not an authority.
@@ -305,9 +319,9 @@ fn a_leaf_is_what_the_spiffe_document_says() {
 fn a_leaf_signs_no_other_certificate() {
     let ca = server();
     let (first, first_key) = signed_by(&ca, leaf());
-    let first_cert = leaf().self_signed(&first_key).unwrap();
-    let key = KeyPair::generate().unwrap();
-    let second = leaf().signed_by(&key, &first_cert, &first_key).unwrap();
+    let first_issuer = Issuer::new(leaf(), first_key);
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let second = leaf().signed_by(&key, &first_issuer).unwrap();
     let mut svid = svid_of(&ca, second.der().to_vec());
     svid.intermediates_der.insert(0, first);
     assert!(x509_svid::verify(&svid, &ca.trust_bundle()).is_err());
@@ -316,11 +330,12 @@ fn a_leaf_signs_no_other_certificate() {
     let mut own = leaf();
     own.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     own.key_usages = vec![KeyUsagePurpose::KeyCertSign];
-    let own_key = KeyPair::generate().unwrap();
-    let own = own.self_signed(&own_key).unwrap();
-    let second = leaf().signed_by(&key, &own, &own_key).unwrap();
+    let own_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let own_cert = own.self_signed(&own_key).unwrap();
+    let own = Issuer::new(own, own_key);
+    let second = leaf().signed_by(&key, &own).unwrap();
     let mut svid = svid_of(&ca, second.der().to_vec());
-    svid.intermediates_der.insert(0, own.der().to_vec());
+    svid.intermediates_der.insert(0, own_cert.der().to_vec());
     assert!(x509_svid::verify(&svid, &ca.trust_bundle()).is_err());
 }
 

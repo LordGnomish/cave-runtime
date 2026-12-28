@@ -59,7 +59,7 @@ license    = "Apache-2.0"
 # 2026-05-12 (later same day, CEL evaluator MVP landed): the CEL
 # evaluator entry moved from [[unmapped]] to [[mapped]] — see
 # `src/cel_eval.rs` (CelInterpreterEvaluator backed by the
-# `cel-interpreter` crate). New ratio: 27 mapped / 17 skipped / 6
+# `cel` crate). New ratio: 27 mapped / 17 skipped / 6
 # unmapped = 0.88.
 # See docs/parity/cave-apiserver-port-2026-05-12.md for methodology.
 mapped_count   = 30
@@ -298,7 +298,7 @@ note         = "Legacy CCM stubs slated for removal upstream"
 [[partial]]
 upstream_pkg = "staging/src/k8s.io/apiserver/pkg/cel/"
 local_files  = ["src/cel_eval.rs"]
-note         = "Real CEL evaluator (CelInterpreterEvaluator) backed by the cel-interpreter crate. Supports the VAP CEL subset: boolean / int / string / has() / startsWith() / logical ops / object.{spec,metadata,...} field traversal / oldObject diffs / params / request / named variables. Program-cache shares compiled expressions across calls. Wired into vap_advanced::Dispatcher via the existing CelEvaluator trait (PanicEvaluator → CelInterpreterEvaluator)."
+note         = "Real CEL evaluator (CelInterpreterEvaluator) backed by the cel crate. Supports the VAP CEL subset: boolean / int / string / has() / startsWith() / logical ops / object.{spec,metadata,...} field traversal / oldObject diffs / params / request / named variables. Program-cache shares compiled expressions across calls. Wired into vap_advanced::Dispatcher via the existing CelEvaluator trait (PanicEvaluator → CelInterpreterEvaluator)."
 
 # ── Newly mapped 2026-05-19 (K8s parity uplift Phase 2) ─────────────────────
 

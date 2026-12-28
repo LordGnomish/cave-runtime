@@ -25,14 +25,14 @@ tokio = { version = "1", features = ["full"] }
 percent-encoding = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-thiserror = "1"
+thiserror = "2"
 ring = { workspace = true }
 jsonwebtoken = { workspace = true }
-sha2 = "0.10"
+sha2 = "0.11"
 # CEL evaluator for ValidatingAdmissionPolicy (KEP-3488). Pure-Rust impl
 # of the Google CEL spec; v0.9 covers boolean / arithmetic / has() /
 # list/map indexing — enough for the K8s VAP grammar.
-cel-interpreter = "0.9"
+cel = "0.16"
 # YAML bodies and applied configurations, and the lines of a watch.
 serde_yaml = { workspace = true }
 futures = { workspace = true }

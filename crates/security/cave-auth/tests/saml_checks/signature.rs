@@ -287,7 +287,7 @@ fn a_signature_has_each_of_its_parts_once() {
 fn the_key_is_one_of_the_provider_and_not_the_one_in_the_document() {
     // KeyInfo is a hint (XML Signature section 4.5), and no more than that.
     let other = Signer::ecdsa();
-    let key = KeyPair::generate().expect("a key");
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let info = format!(
         "<ds:KeyInfo><ds:X509Data><ds:X509Certificate>{}</ds:X509Certificate></ds:X509Data></ds:KeyInfo>",
         STANDARD.encode(certificate(&key, 2100))
@@ -319,7 +319,7 @@ fn an_rsa_key_verifies_rsa_signatures() {
 
 #[test]
 fn a_certificate_is_valid_now_and_has_a_supported_key() {
-    let key = KeyPair::generate().expect("a key");
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     assert!(TrustedKey::from_certificate(&certificate(&key, 2100), now()).is_ok());
     assert!(TrustedKey::from_certificate(&certificate(&key, 2020), now()).is_err());
     let longer = [certificate(&key, 2100), vec![0]].concat();

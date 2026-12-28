@@ -393,10 +393,7 @@ async fn a_scale_an_eviction_and_what_the_server_has() {
         .unwrap();
     assert_eq!(scale.spec.unwrap().replicas, Some(5));
     assert_eq!(scale.status.unwrap().selector.as_deref(), Some("app=web"));
-    assert_eq!(
-        deployments.get("web").await.unwrap().spec.unwrap().replicas,
-        Some(5)
-    );
+    assert_eq!(deployments.get("web").await.unwrap().spec.replicas, Some(5));
 
     let pods: Api<Pod> = Api::default_namespaced(client.clone());
     pods.create(&PostParams::default(), &object(pod("web")))

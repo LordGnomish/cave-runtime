@@ -257,6 +257,7 @@ impl Cluster for ApiCluster {
         let api: Api<ServiceAccount> = Api::namespaced(self.client.clone(), &wish.namespace);
         let request = TokenRequest {
             spec: Some(TokenRequestSpec {
+                attestations: None,
                 audiences: wish.audience.clone().map(|audience| vec![audience]),
                 expiration_seconds: Some(wish.seconds),
                 bound_object_ref: Some(BoundObjectReference {

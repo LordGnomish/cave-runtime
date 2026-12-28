@@ -96,11 +96,11 @@ pub fn start(ctx: &Arc<Ctx>) -> Work {
 }
 
 fn selector(d: &Deployment) -> Selector {
-    Selector::of(d.spec.as_ref().map(|s| &s.selector))
+    Selector::of(Some(&d.spec.selector))
 }
 
 fn size(rs: &ReplicaSet) -> i32 {
-    rs.spec.as_ref().and_then(|s| s.replicas).unwrap_or(1)
+    rs.spec.replicas.unwrap_or(1)
 }
 
 fn note<'a>(m: &'a ObjectMeta, k: &str) -> Option<&'a String> {
@@ -141,12 +141,15 @@ fn plain(t: Option<&PodTemplateSpec>) -> PodTemplateSpec {
 }
 
 fn condition<'a>(s: &'a DeploymentStatus, kind: &str) -> Option<&'a DeploymentCondition> {
-    s.conditions.as_ref()?.iter().find(|c| c.type_ == kind)
+    s.conditions
+        .as_ref()?
+        .iter()
+        .find(|c| c.type_.as_deref() == Some(kind))
 }
 
 fn drop_condition(s: &mut DeploymentStatus, kind: &str) {
     if let Some(c) = &mut s.conditions {
-        c.retain(|c| c.type_ != kind);
+        c.retain(|c| c.type_.as_deref() != Some(kind));
     }
 }
 
@@ -159,10 +162,10 @@ fn set_condition(
 ) {
     let mut since = now();
     if let Some(old) = condition(s, kind) {
-        if old.status == status && old.reason.as_deref() == Some(reason) {
+        if old.status.as_deref() == Some(status) && old.reason.as_deref() == Some(reason) {
             return;
         }
-        if old.status == status {
+        if old.status.as_deref() == Some(status) {
             since = old.last_transition_time.clone().unwrap_or(since);
         }
     }
@@ -170,8 +173,8 @@ fn set_condition(
     s.conditions
         .get_or_insert_with(Vec::new)
         .push(DeploymentCondition {
-            type_: kind.into(),
-            status: status.into(),
+            type_: Some(kind.into()),
+            status: Some(status.into()),
             reason: Some(reason.into()),
             message: Some(message),
             last_update_time: Some(now()),
@@ -199,7 +202,7 @@ async fn sync(ctx: &Ctx, k: &str, q: &WorkQueue<String>) -> Result {
         return Ok(());
     };
     let d = (*d).clone();
-    let spec = d.spec.clone().unwrap_or_default();
+    let spec = d.spec.clone();
     let sel = selector(&d);
     if sel.is_empty() {
         ctx.events.named(FROM).warning(
@@ -226,7 +229,7 @@ async fn sync(ctx: &Ctx, k: &str, q: &WorkQueue<String>) -> Result {
         unavailable = unavailable.min(replicas);
     }
     let want = plain(Some(&spec.template));
-    let of = |r: &Set| plain(r.spec.as_ref().and_then(|s| s.template.as_ref()));
+    let of = |r: &Set| plain(r.spec.template.as_ref());
     let at = sets.iter().position(|r| of(r) == want);
     let new = at.map(|i| sets.remove(i));
     let mut r = Rollout {
@@ -274,7 +277,7 @@ impl Rollout<'_> {
     }
 
     fn deadline(&self) -> Option<i32> {
-        let n = self.d.spec.as_ref()?.progress_deadline_seconds?;
+        let n = self.d.spec.progress_deadline_seconds?;
         (n != i32::MAX).then_some(n)
     }
 
@@ -313,7 +316,7 @@ impl Rollout<'_> {
         if reason == TIMED_OUT {
             return Ok(());
         }
-        let paused = self.d.spec.as_ref().and_then(|s| s.paused) == Some(true);
+        let paused = self.d.spec.paused == Some(true);
         let (reason, message) = match (paused, reason == PAUSED) {
             (true, false) => (PAUSED, "Deployment is paused"),
             (false, true) => ("DeploymentResumed", "Deployment is resumed"),
@@ -373,11 +376,9 @@ impl Rollout<'_> {
         };
         let mut rs = (*new).clone();
         let revision = self.annotate(rs.metadata.annotations.get_or_insert_with(BTreeMap::new));
-        let min_ready = self.d.spec.as_ref().and_then(|s| s.min_ready_seconds);
-        if let Some(s) = &mut rs.spec {
-            if s.min_ready_seconds.unwrap_or(0) != min_ready.unwrap_or(0) {
-                s.min_ready_seconds = min_ready;
-            }
+        let min_ready = self.d.spec.min_ready_seconds;
+        if rs.spec.min_ready_seconds.unwrap_or(0) != min_ready.unwrap_or(0) {
+            rs.spec.min_ready_seconds = min_ready;
         }
         if rs != *new {
             let rs = self.ctx.replace(&self.ctx.s.replica_sets, &rs).await?;
@@ -413,7 +414,7 @@ impl Rollout<'_> {
         if let Some(n) = &self.new {
             return Ok(n.clone());
         }
-        let spec = self.d.spec.clone().unwrap_or_default();
+        let spec = self.d.spec.clone();
         let collision = self.d.status.as_ref().and_then(|s| s.collision_count);
         let hash = template_hash(&spec.template, collision);
         let mut template = spec.template.clone();
@@ -448,12 +449,12 @@ impl Rollout<'_> {
                 owner_references: Some(vec![controller_ref(&self.d)]),
                 ..Default::default()
             },
-            spec: Some(ReplicaSetSpec {
+            spec: ReplicaSetSpec {
                 replicas: Some(count),
                 min_ready_seconds: spec.min_ready_seconds,
                 selector: sel,
                 template: Some(template),
-            }),
+            },
             status: None,
         };
         let new = match self.ctx.create(&self.ctx.s.replica_sets, &rs).await {
@@ -513,7 +514,7 @@ impl Rollout<'_> {
         let ns = self.d.metadata.namespace.clone().unwrap_or_default();
         let api = self.ctx.api::<ReplicaSet>(&ns);
         let live = api.get(rs.metadata.name.as_deref().unwrap_or("")).await?;
-        let template = |r: &ReplicaSet| plain(r.spec.as_ref().and_then(|s| s.template.as_ref()));
+        let template = |r: &ReplicaSet| plain(r.spec.template.as_ref());
         let ours = controller_of(&live.metadata)
             .is_some_and(|o| Some(&o.uid) == self.d.metadata.uid.as_ref());
         if ours && template(&live) == template(rs) {
@@ -536,9 +537,7 @@ impl Rollout<'_> {
         }
         let mut new = (**rs).clone();
         self.mark_size(new.metadata.annotations.get_or_insert_with(BTreeMap::new));
-        if let Some(s) = &mut new.spec {
-            s.replicas = Some(to);
-        }
+        new.spec.replicas = Some(to);
         if new == **rs {
             return Ok(false);
         }
@@ -744,7 +743,7 @@ impl Rollout<'_> {
     /// Deletes the oldest sets without pods that are more than the history
     /// is to have.
     async fn clean(&mut self) -> Result {
-        let Some(keep) = self.d.spec.as_ref().and_then(|s| s.revision_history_limit) else {
+        let Some(keep) = self.d.spec.revision_history_limit else {
             return Ok(());
         };
         let mut old: Vec<Set> = self
@@ -871,7 +870,7 @@ impl Rollout<'_> {
             } else if moves {
                 // Every step counts anew.
                 let since = was
-                    .filter(|c| c.status == "True")
+                    .filter(|c| c.status.as_deref() == Some("True"))
                     .and_then(|c| c.last_transition_time);
                 drop_condition(s, PROGRESSING);
                 let m = format!("{what} is progressing.");
@@ -893,13 +892,21 @@ impl Rollout<'_> {
     fn failures(&self, s: &mut DeploymentStatus) {
         let of = |r: &Set| {
             let c = r.status.as_ref()?.conditions.as_ref()?;
-            c.iter().find(|c| c.type_ == FAILURE).cloned()
+            c.iter()
+                .find(|c| c.type_.as_deref() == Some(FAILURE))
+                .cloned()
         };
         match self.new.iter().chain(&self.old).find_map(of) {
             Some(c) => {
                 let (reason, message) =
                     (c.reason.unwrap_or_default(), c.message.unwrap_or_default());
-                set_condition(s, FAILURE, &c.status, &reason, message);
+                set_condition(
+                    s,
+                    FAILURE,
+                    c.status.as_deref().unwrap_or(""),
+                    &reason,
+                    message,
+                );
             }
             None => drop_condition(s, FAILURE),
         }

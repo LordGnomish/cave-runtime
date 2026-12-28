@@ -7,7 +7,7 @@
 //! secret itself in `X-Gitlab-Token`.
 
 use axum::http::{HeaderMap, HeaderValue};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 const SIGNATURE: &str = "x-hub-signature-256";

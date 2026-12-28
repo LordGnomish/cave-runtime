@@ -11,7 +11,7 @@ use axum::{
     routing::{delete, get, post},
 };
 use chrono::{Duration, Utc};
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, SanType};
+use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, SanType};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -137,8 +137,8 @@ pub async fn generate_root(
         .map(crate::token::parse_duration)
         .unwrap_or(315_360_000);
 
-    let ca_key =
-        KeyPair::generate().map_err(|e| VaultError::Pki(format!("key gen failed: {}", e)))?;
+    let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .map_err(|e| VaultError::Pki(format!("key gen failed: {}", e)))?;
 
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -197,7 +197,8 @@ pub async fn generate_intermediate(
         .and_then(|v| v.as_str())
         .unwrap_or("Vault Intermediate CA");
 
-    let key = KeyPair::generate().map_err(|e| VaultError::Pki(format!("key gen failed: {}", e)))?;
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .map_err(|e| VaultError::Pki(format!("key gen failed: {}", e)))?;
 
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -437,8 +438,8 @@ pub async fn issue_cert(
         .unwrap_or_else(|| if role.ttl > 0 { role.ttl } else { 86400 });
 
     // Generate end-entity cert using rcgen
-    let ee_key =
-        KeyPair::generate().map_err(|e| VaultError::Pki(format!("key gen failed: {}", e)))?;
+    let ee_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .map_err(|e| VaultError::Pki(format!("key gen failed: {}", e)))?;
 
     let mut san_names = vec![common_name.to_string()];
     if let Some(alt_names) = body.get("alt_names").and_then(|v| v.as_str()) {
@@ -465,12 +466,10 @@ pub async fn issue_cert(
     ca_params
         .distinguished_name
         .push(DnType::CommonName, "Vault CA");
-    let ca_cert_for_signing = ca_params
-        .self_signed(&ca_key)
-        .map_err(|e| VaultError::Pki(format!("CA cert reconstitution failed: {}", e)))?;
+    let ca_for_signing = Issuer::new(ca_params, ca_key);
 
     let ee_cert = ee_params
-        .signed_by(&ee_key, &ca_cert_for_signing, &ca_key)
+        .signed_by(&ee_key, &ca_for_signing)
         .map_err(|e| VaultError::Pki(format!("cert signing failed: {}", e)))?;
 
     let cert_pem = ee_cert.pem();

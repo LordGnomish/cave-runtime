@@ -67,7 +67,7 @@ use quick_xml::name::{Prefix, PrefixDeclaration, QName};
 use quick_xml::reader::Reader;
 
 use super::xml_text::{
-    DOCTYPE_NOT_ALLOWED, ElementText, TextRun, attr_value, decode, tag_attributes, unescape_text,
+    DOCTYPE_NOT_ALLOWED, ElementText, TextRun, attr_value, tag_attributes, unescape_text,
 };
 
 /// The namespace name the prefix `xml` stands for in every document.
@@ -76,15 +76,15 @@ const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 /// The start tag of an element, or an empty-element tag.
 pub(crate) struct Element {
     namespace: Option<String>,
-    local_name: Vec<u8>,
+    local_name: String,
     /// The attributes without a prefix, decoded, in document order.
-    attributes: Vec<(Vec<u8>, String)>,
+    attributes: Vec<(String, String)>,
 }
 
 impl Element {
     /// The namespace name and the local name of the element. The
     /// namespace name is `None` for an element in no namespace.
-    pub(crate) fn name(&self) -> (Option<&str>, &[u8]) {
+    pub(crate) fn name(&self) -> (Option<&str>, &str) {
         (self.namespace.as_deref(), &self.local_name)
     }
 
@@ -93,7 +93,7 @@ impl Element {
     pub(crate) fn attribute(&self, name: &str) -> Option<&str> {
         self.attributes
             .iter()
-            .find(|(key, _)| key == name.as_bytes())
+            .find(|(key, _)| key == name)
             .map(|(_, value)| value.as_str())
     }
 }
@@ -228,12 +228,9 @@ impl<'a> ElementWalk<'a> {
                     self.namespaces.close();
                     return Ok(Step::Close);
                 }
-                Ok(Event::CData(content)) => {
-                    // Not used either, and decoded like text.
-                    decode(&content).map_err(|err| err.to_string())?;
-                }
                 Ok(_) => {
-                    // Comments and processing instructions.
+                    // CDATA between tags is not used either; comments and
+                    // processing instructions.
                 }
             }
         }
@@ -256,10 +253,10 @@ struct Namespaces {
     /// For every prefix declared on an open element, the namespace names
     /// of its declarations, outermost first. The default namespace has
     /// the empty prefix.
-    bound: HashMap<Vec<u8>, Vec<String>>,
+    bound: HashMap<String, Vec<String>>,
     /// The prefix of every declaration on an open element, outermost
     /// first.
-    declared: Vec<Vec<u8>>,
+    declared: Vec<String>,
     /// For every open element, the length of `declared` in front of its
     /// start tag.
     marks: Vec<usize>,
@@ -279,10 +276,10 @@ impl Namespaces {
                 .into_owned();
             let key = attribute.key;
             match key.as_namespace_binding() {
-                Some(PrefixDeclaration::Default) => self.bind(Vec::new(), value),
+                Some(PrefixDeclaration::Default) => self.bind(String::new(), value),
                 Some(PrefixDeclaration::Named(prefix)) => self.declare(prefix, value)?,
                 None if key.prefix().is_some() => with_prefix.push(key),
-                None => attributes.push((key.as_ref().to_vec(), value)),
+                None => attributes.push((key.as_ref().to_owned(), value)),
             }
         }
         // The declarations of a start tag are in scope for every name
@@ -293,11 +290,11 @@ impl Namespaces {
         let name = start.name();
         let namespace = match name.prefix() {
             Some(_) => Some(self.namespace_of_prefix(name, "element")?),
-            None => self.lookup(b""),
+            None => self.lookup(""),
         };
         Ok(Element {
             namespace: namespace.map(str::to_owned),
-            local_name: name.local_name().as_ref().to_vec(),
+            local_name: name.local_name().as_ref().to_owned(),
             attributes,
         })
     }
@@ -317,35 +314,34 @@ impl Namespaces {
     }
 
     /// Puts a declaration in scope.
-    fn bind(&mut self, prefix: Vec<u8>, name: String) {
+    fn bind(&mut self, prefix: String, name: String) {
         self.bound.entry(prefix.clone()).or_default().push(name);
         self.declared.push(prefix);
     }
 
     /// Adds the declaration `xmlns:prefix="name"`.
-    fn declare(&mut self, prefix: &[u8], name: String) -> Result<(), String> {
+    fn declare(&mut self, prefix: &str, name: String) -> Result<(), String> {
         let allowed = match prefix {
-            b"" | b"xmlns" => false,
-            b"xml" => name == XML_NAMESPACE,
+            "" | "xmlns" => false,
+            "xml" => name == XML_NAMESPACE,
             _ => true,
         };
         if !allowed {
             return Err(format!(
-                "xml: the namespace declaration xmlns:{} is not allowed",
-                String::from_utf8_lossy(prefix)
+                "xml: the namespace declaration xmlns:{prefix} is not allowed"
             ));
         }
-        self.bind(prefix.to_vec(), name);
+        self.bind(prefix.to_owned(), name);
         Ok(())
     }
 
     /// The namespace name `prefix` is bound to; for the empty prefix,
     /// the default namespace.
-    fn lookup(&self, prefix: &[u8]) -> Option<&str> {
+    fn lookup(&self, prefix: &str) -> Option<&str> {
         match self.bound.get(prefix).and_then(|names| names.last()) {
             // An empty namespace name takes the binding away.
             Some(name) => (!name.is_empty()).then_some(name.as_str()),
-            None => (prefix == b"xml").then_some(XML_NAMESPACE),
+            None => (prefix == "xml").then_some(XML_NAMESPACE),
         }
     }
 
@@ -361,7 +357,7 @@ impl Namespaces {
             .ok_or_else(|| {
                 format!(
                     "xml: the prefix of {kind} {} is not bound to a namespace",
-                    String::from_utf8_lossy(name.as_ref())
+                    name.as_ref()
                 )
             })
     }
@@ -387,11 +383,7 @@ mod tests {
 
     fn written(element: &Element) -> String {
         let (namespace, local_name) = element.name();
-        format!(
-            "{{{}}}{}",
-            namespace.unwrap_or(""),
-            String::from_utf8_lossy(local_name)
-        )
+        format!("{{{}}}{}", namespace.unwrap_or(""), local_name)
     }
 
     /// The first element of `xml`.
@@ -631,7 +623,7 @@ mod tests {
             match walk.step().unwrap() {
                 Step::Open(element) => {
                     seen.push(written(&element));
-                    if element.name().1 != b"a" {
+                    if element.name().1 != "a" {
                         walk.skip().unwrap();
                     }
                 }
@@ -686,7 +678,7 @@ mod tests {
             let error = skipping_children(xml.as_bytes()).expect_err(xml);
             assert!(!error.starts_with("xml: "), "{xml}: {error}");
         }
-        // Text and a CDATA section that are not UTF-8.
+        // Text and a CDATA section that are not UTF-8: the reader refuses them.
         for xml in [
             &b"<a>\xff</a>"[..],
             b"<a><b>\xff</b></a>",
@@ -695,7 +687,7 @@ mod tests {
             b"<a/><![CDATA[\xff]]>",
         ] {
             let error = skipping_children(xml).expect_err("not UTF-8");
-            assert!(!error.starts_with("xml: "), "{xml:?}: {error}");
+            assert_eq!(error, "xml: undecodable XML", "{xml:?}");
         }
         // Errors of the tokenizer.
         for xml in ["<a></b>", "<a><b></c></b></a>", "<a><b><c></b></c></a>"] {

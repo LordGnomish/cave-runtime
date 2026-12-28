@@ -24,7 +24,7 @@ fn token(key: &str) -> String {
         tenant_id: None,
         exp: (chrono::Utc::now().timestamp() + 600) as usize,
     };
-    let key = EncodingKey::from_secret(key.as_bytes());
+    let key = EncodingKey::from_secret(key.as_bytes()).unwrap();
     encode(&Header::default(), &claims, &key).unwrap()
 }
 

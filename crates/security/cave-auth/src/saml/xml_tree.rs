@@ -101,8 +101,8 @@ fn parse_error(text: impl std::fmt::Display) -> SamlError {
     SamlError::Parse(format!("xml: {text}"))
 }
 
-/// Decodes text and resolves the references in it.
-fn characters(raw: &[u8]) -> Result<String, SamlError> {
+/// Resolves the references in a text.
+fn characters(raw: &str) -> Result<String, SamlError> {
     let text = unescape_text(raw).map_err(parse_error)?.into_owned();
     // XML 1.0 section 2.2. Rust text has no surrogates.
     let allowed = |c: char| matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{fffd}' | '\u{10000}'..);
@@ -115,9 +115,8 @@ fn characters(raw: &[u8]) -> Result<String, SamlError> {
 
 /// Divides a name into prefix and local name, both without characters that
 /// have a meaning in a tag.
-fn split_name(raw: &[u8]) -> Result<(String, String), SamlError> {
+fn split_name(name: &str) -> Result<(String, String), SamlError> {
     let bad = || parse_error("a name that is not allowed");
-    let name = std::str::from_utf8(raw).map_err(|_| bad())?;
     let part = |text: &str| {
         let mut characters = text.chars();
         let start = characters.next().ok_or_else(bad)?;
@@ -172,7 +171,7 @@ impl Tree {
                 Event::Eof => break,
                 Event::Decl(declaration) if first => {
                     let encoding = declaration.encoding().transpose().map_err(parse_error)?;
-                    if encoding.is_some_and(|name| !name.eq_ignore_ascii_case(b"UTF-8")) {
+                    if encoding.is_some_and(|name| !name.eq_ignore_ascii_case("UTF-8")) {
                         return Err(parse_error("an encoding other than UTF-8"));
                     }
                 }
@@ -194,10 +193,9 @@ impl Tree {
                     if path.is_empty() {
                         return Err(parse_error("text outside of the root element"));
                     }
-                    let content = std::str::from_utf8(&content).map_err(parse_error)?;
                     // Its characters stand for themselves.
-                    let content = quick_xml::escape::escape(content);
-                    tree.add_text(&path, &characters(content.as_bytes())?)?;
+                    let content = quick_xml::escape::escape(&*content);
+                    tree.add_text(&path, &characters(&content)?)?;
                 }
                 Event::Comment(_) => {}
                 Event::DocType(_) => return Err(parse_error(DOCTYPE_NOT_ALLOWED)),
@@ -247,18 +245,11 @@ impl Tree {
                 return Err(parse_error("too many attributes at an element"));
             }
             let attribute = attribute.map_err(SamlError::Parse)?;
-            if attribute.value.contains(&b'<') {
+            if attribute.value.contains('<') {
                 return Err(parse_error("< in an attribute value"));
             }
             // Section 3.3.3: whitespace that is written as such.
-            let raw: Vec<u8> = attribute
-                .value
-                .iter()
-                .map(|&octet| match octet {
-                    b'\t' | b'\n' => b' ',
-                    octet => octet,
-                })
-                .collect();
+            let raw = attribute.value.replace(['\t', '\n'], " ");
             let value = characters(&raw)?;
             let (prefix, local) = split_name(attribute.key.as_ref())?;
             if prefix.is_empty() && local == "xmlns" {

@@ -192,7 +192,7 @@ impl ScanParser for NucleiParser {
             let raw = format!("{template_id}{item_type}{matcher}{dupe_host}");
             let mut h = Sha256::new();
             h.update(raw.as_bytes());
-            let dupe_key = format!("{:x}", h.finalize());
+            let dupe_key = hex::encode(h.finalize());
 
             // Stash request/response for context.
             if let Some(req) = item.request {

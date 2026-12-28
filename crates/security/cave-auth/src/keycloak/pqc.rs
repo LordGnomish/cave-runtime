@@ -80,9 +80,9 @@ pub struct PqcJwk {
 
 /// 32 random octets from the operating system.
 fn random_seed() -> Result<Zeroizing<[u8; 32]>, &'static str> {
-    use rand::RngCore as _;
+    use rand::TryRng as _;
     let mut seed = Zeroizing::new([0u8; 32]);
-    rand::rngs::OsRng
+    rand::rngs::SysRng
         .try_fill_bytes(seed.as_mut())
         .map_err(|_| "keygen_error")?;
     Ok(seed)

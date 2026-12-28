@@ -25,7 +25,7 @@ use axum::{
     routing::post,
 };
 use chrono::Utc;
-use rand::Rng;
+use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -232,9 +232,9 @@ pub async fn device_token(
 fn gen_user_code() -> String {
     // Keycloak default user-code format: 8 char base32-ish, dash in the middle.
     const ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let chars: String = (0..8)
-        .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
+        .map(|_| ALPHABET[rng.random_range(0..ALPHABET.len())] as char)
         .collect();
     format!("{}-{}", &chars[..4], &chars[4..])
 }

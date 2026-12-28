@@ -168,12 +168,19 @@ fn texts(headers: &HeaderMap) -> Value {
 }
 
 fn sign(claims: &Value, secret: &[u8]) -> String {
-    encode(
-        &Header::default(),
-        claims,
-        &EncodingKey::from_secret(secret),
-    )
-    .unwrap()
+    let Ok(key) = EncodingKey::from_secret(secret) else {
+        // The library does not sign with an empty key. Others do.
+        let part = |value: serde_json::Value| URL_SAFE_NO_PAD.encode(value.to_string());
+        let text = format!(
+            "{}.{}",
+            part(json!(Header::default())),
+            part(claims.clone())
+        );
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret);
+        let signature = ring::hmac::sign(&key, text.as_bytes());
+        return format!("{text}.{}", URL_SAFE_NO_PAD.encode(signature));
+    };
+    encode(&Header::default(), claims, &key).unwrap()
 }
 
 /// A token of alice with `exp` in an hour.
@@ -334,7 +341,7 @@ async fn a_token_may_come_in_the_places_that_are_configured() {
 #[tokio::test]
 async fn the_key_claim_has_a_name_and_may_be_in_the_header() {
     let gateway = Gateway::new(json!({"key_claim_name": "kid"})).await;
-    let key = EncodingKey::from_secret(SECRET.as_bytes());
+    let key = EncodingKey::from_secret(SECRET.as_bytes()).unwrap();
     let signed = |kid: &str, claims: Value| {
         let header = Header {
             kid: Some(kid.into()),
@@ -530,7 +537,7 @@ async fn a_token_with_critical_extensions_is_refused() {
         crit: Some(vec!["exp".into()]),
         ..Header::default()
     };
-    let key = EncodingKey::from_secret(SECRET.as_bytes());
+    let key = EncodingKey::from_secret(SECRET.as_bytes()).unwrap();
     let signed = encode(&header, &json!({"iss": KEY}), &key).unwrap();
     gateway
         .halts("/", &[("Authorization", &bearer(&signed))])

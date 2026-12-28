@@ -42,10 +42,10 @@ pub(crate) const DOCTYPE_NOT_ALLOWED: &str = "a document type declaration is not
 /// text value.
 const CHILD_ELEMENT_NOT_ALLOWED: &str = "a child element is not allowed in a text value";
 
-/// The raw bytes of one text node: everything between two pieces of
+/// One text node as it is written: everything between two pieces of
 /// markup, references included.
 pub(crate) struct TextRun {
-    raw: Vec<u8>,
+    raw: String,
     trim: bool,
 }
 
@@ -61,7 +61,7 @@ impl TextRun {
         // Hand a dangling `&` over as text; `unescape_text` reports it.
         config.allow_dangling_amp = true;
         Self {
-            raw: Vec::new(),
+            raw: String::new(),
             trim,
         }
     }
@@ -71,34 +71,30 @@ impl TextRun {
     pub(crate) fn absorb(&mut self, event: &Event<'_>) -> bool {
         match event {
             Event::Text(text) => {
-                self.raw.extend_from_slice(text);
+                self.raw.push_str(text);
                 true
             }
             Event::GeneralRef(reference) => {
-                self.raw.push(b'&');
-                self.raw.extend_from_slice(reference);
-                self.raw.push(b';');
+                self.raw.push('&');
+                self.raw.push_str(reference);
+                self.raw.push(';');
                 true
             }
             _ => false,
         }
     }
 
-    /// Ends the current text node and returns its raw bytes, or `None`
+    /// Ends the current text node and returns it as written, or `None`
     /// if there is no node (nothing absorbed, or only whitespace while
     /// trimming).
-    pub(crate) fn take(&mut self) -> Option<Vec<u8>> {
+    pub(crate) fn take(&mut self) -> Option<String> {
         let raw = std::mem::take(&mut self.raw);
-        let node: &[u8] = if self.trim {
-            trim_xml_whitespace(&raw)
+        let node = if self.trim {
+            raw.trim_matches(is_xml_whitespace)
         } else {
             &raw
         };
-        if node.is_empty() {
-            None
-        } else {
-            Some(node.to_vec())
-        }
+        (!node.is_empty()).then(|| node.to_owned())
     }
 }
 
@@ -160,7 +156,7 @@ impl ElementText {
                 Err(err) => return Err(format!("xml: {err}")),
                 Ok(Event::End(_) | Event::Eof) => return Ok(data.into_value()),
                 Ok(Event::CData(content)) => {
-                    data.push_cdata(&content).map_err(|err| err.to_string())?;
+                    data.push_cdata(&content);
                 }
                 Ok(Event::Comment(_) | Event::PI(_) | Event::Decl(_)) => {
                     // No character data.
@@ -187,42 +183,40 @@ struct CharData {
     value: String,
     /// Whitespace written behind `value`. It belongs to the value if
     /// more character data follows and is dropped if the element ends.
-    pending: Vec<u8>,
+    pending: String,
 }
 
 impl CharData {
-    /// Appends a text node, given as its raw bytes.
-    fn push_text(&mut self, raw: &[u8]) -> Result<(), quick_xml::Error> {
+    /// Appends a text node, given as it is written.
+    fn push_text(&mut self, raw: &str) -> Result<(), quick_xml::Error> {
         // Whitespace in front of the first character of the value is
         // not part of it.
         let raw = if self.value.is_empty() {
-            &raw[leading_xml_whitespace(raw)..]
+            raw.trim_start_matches(is_xml_whitespace)
         } else {
             raw
         };
-        let (text, whitespace) = raw.split_at(raw.len() - trailing_xml_whitespace(raw));
+        let (text, whitespace) = raw.split_at(raw.trim_end_matches(is_xml_whitespace).len());
         if !text.is_empty() {
             let text = unescape_text(text)?;
             self.keep_pending();
             self.value.push_str(&text);
         }
-        self.pending.extend_from_slice(whitespace);
+        self.pending.push_str(whitespace);
         Ok(())
     }
 
     /// Appends the content of a CDATA section.
-    fn push_cdata(&mut self, content: &[u8]) -> Result<(), quick_xml::Error> {
+    fn push_cdata(&mut self, content: &str) {
         if !content.is_empty() {
-            let content = decode(content)?;
             self.keep_pending();
             self.value.push_str(content);
         }
-        Ok(())
     }
 
     /// Makes the pending whitespace part of the value.
     fn keep_pending(&mut self) {
-        self.value.extend(self.pending.drain(..).map(char::from));
+        self.value.push_str(&std::mem::take(&mut self.pending));
     }
 
     /// The value, without the pending whitespace.
@@ -231,49 +225,18 @@ impl CharData {
     }
 }
 
-fn is_xml_whitespace(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+fn is_xml_whitespace(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
 }
 
-fn trim_xml_whitespace(raw: &[u8]) -> &[u8] {
-    let start = raw
-        .iter()
-        .position(|&b| !is_xml_whitespace(b))
-        .unwrap_or(raw.len());
-    let end = raw
-        .iter()
-        .rposition(|&b| !is_xml_whitespace(b))
-        .map_or(start, |last| last + 1);
-    &raw[start..end]
+/// Resolves the predefined entities and character references in a text
+/// node.
+pub(crate) fn unescape_text(raw: &str) -> Result<Cow<'_, str>, quick_xml::Error> {
+    Ok(unescape(raw)?)
 }
 
-/// Number of XML whitespace bytes at the start of `raw`.
-fn leading_xml_whitespace(raw: &[u8]) -> usize {
-    raw.iter().take_while(|&&b| is_xml_whitespace(b)).count()
-}
-
-/// Number of XML whitespace bytes at the end of `raw`.
-fn trailing_xml_whitespace(raw: &[u8]) -> usize {
-    raw.iter()
-        .rev()
-        .take_while(|&&b| is_xml_whitespace(b))
-        .count()
-}
-
-/// Decodes raw bytes of the document as UTF-8.
-pub(crate) fn decode(raw: &[u8]) -> Result<&str, quick_xml::Error> {
-    Ok(std::str::from_utf8(raw).map_err(EncodingError::from)?)
-}
-
-/// Decodes the raw bytes of a text node as UTF-8 and resolves the
-/// predefined entities and character references in it.
-pub(crate) fn unescape_text(raw: &[u8]) -> Result<Cow<'_, str>, quick_xml::Error> {
-    Ok(unescape(decode(raw)?)?)
-}
-
-/// Decodes an attribute value as UTF-8 and resolves the predefined
-/// entities and character references in it. Whitespace is kept as
-/// written.
+/// Resolves the predefined entities and character references in an
+/// attribute value. Whitespace is kept as written.
 pub(crate) fn attr_value<'v>(attr: &'v Attribute<'_>) -> Result<Cow<'v, str>, quick_xml::Error> {
     unescape_text(&attr.value)
 }
@@ -436,7 +399,7 @@ mod tests {
         loop {
             let event = reader.read_event_into(&mut buf).unwrap();
             let name = match &event {
-                Event::Start(start) => String::from_utf8(start.name().as_ref().to_vec()).unwrap(),
+                Event::Start(start) => start.name().as_ref().to_owned(),
                 Event::Eof => break,
                 _ => continue,
             };
@@ -505,7 +468,7 @@ mod tests {
                 panic!("expected an empty element");
             };
             tag_attributes(&e)
-                .map(|a| a.map(|a| String::from_utf8(a.key.as_ref().to_vec()).unwrap()))
+                .map(|a| a.map(|a| a.key.as_ref().to_owned()))
                 .collect()
         }
 

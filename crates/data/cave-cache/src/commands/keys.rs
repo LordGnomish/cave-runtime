@@ -292,7 +292,7 @@ pub fn cmd_randomkey(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     if keys.is_empty() {
         return Ok(Resp::nil());
     }
-    let idx = rand::random::<usize>() % keys.len();
+    let idx = rand::random_range(0..keys.len());
     Ok(Resp::BulkString(Some(keys[idx].clone())))
 }
 

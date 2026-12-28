@@ -9,7 +9,7 @@ fn manifest() -> toml::Value {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("parity.manifest.toml"),
     )
     .expect("parity.manifest.toml must exist");
-    content.parse::<toml::Value>().expect("valid TOML")
+    toml::from_str(&content).expect("valid TOML")
 }
 
 /// G1: source_sha must be set in [upstream]

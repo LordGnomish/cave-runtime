@@ -52,6 +52,7 @@ use std::io::Cursor;
 
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
+use quick_xml::name::QName;
 use quick_xml::reader::Reader;
 use quick_xml::writer::Writer;
 
@@ -81,7 +82,7 @@ pub fn exc_c14n(xml: &[u8]) -> Result<Vec<u8>, SamlError> {
         if let Some(raw) = text.take() {
             let txt =
                 unescape_text(&raw).map_err(|e| SamlError::Parse(format!("c14n text: {e}")))?;
-            w.write_event(Event::Text(BytesText::new(&txt)))
+            w.write_event(Event::Text(BytesText::from_escaped(escaped(&txt))))
                 .map_err(|e| SamlError::Parse(format!("c14n write: {e}")))?;
         }
         match event.map_err(|e| SamlError::Parse(format!("c14n read: {e}")))? {
@@ -115,22 +116,15 @@ pub fn exc_c14n(xml: &[u8]) -> Result<Vec<u8>, SamlError> {
                 // (eg. inside a CDATA edge case) we expand it
                 // manually.
                 let frame = build_frame(&e, &ns_stack)?;
-                let name_bytes = e.name().as_ref().to_vec();
-                let name_str = std::str::from_utf8(&name_bytes)
-                    .map_err(|err| SamlError::Parse(format!("c14n empty name: {err}")))?
-                    .to_string();
                 emit_start(&mut w, &e, &frame)?;
-                emit_end(&mut w, &BytesEnd::new(name_str.as_str()))?;
+                emit_end(&mut w, &BytesEnd::new(e.name().as_ref()))?;
             }
             Event::Text(_) | Event::GeneralRef(_) => {
                 // Unreachable: both are absorbed into `text` above
                 // and written out as one text node.
             }
             Event::CData(c) => {
-                let txt = std::str::from_utf8(&c)
-                    .map_err(|e| SamlError::Parse(format!("c14n cdata: {e}")))?
-                    .to_string();
-                w.write_event(Event::Text(BytesText::new(&txt)))
+                w.write_event(Event::Text(BytesText::from_escaped(escaped(&c))))
                     .map_err(|e| SamlError::Parse(format!("c14n write: {e}")))?;
             }
         }
@@ -169,9 +163,7 @@ struct NsDeclLocal {
 }
 
 fn build_frame(e: &BytesStart<'_>, ns_stack: &[Frame]) -> Result<ElementFrame, SamlError> {
-    let elem_name = std::str::from_utf8(e.name().as_ref())
-        .map_err(|err| SamlError::Parse(format!("c14n elem: {err}")))?
-        .to_string();
+    let elem_name = e.name().as_ref().to_owned();
     let elem_prefix = elem_name.split(':').next().unwrap_or("").to_string();
     let elem_local_prefix = if elem_name.contains(':') {
         elem_prefix
@@ -186,9 +178,7 @@ fn build_frame(e: &BytesStart<'_>, ns_stack: &[Frame]) -> Result<ElementFrame, S
 
     for a in e.attributes() {
         let a: Attribute = a.map_err(|err| SamlError::Parse(format!("c14n attr: {err}")))?;
-        let key = std::str::from_utf8(a.key.as_ref())
-            .map_err(|err| SamlError::Parse(format!("c14n key: {err}")))?
-            .to_string();
+        let key = a.key.as_ref().to_owned();
         let val = attr_value(&a)
             .map_err(|err| SamlError::Parse(format!("c14n val: {err}")))?
             .into_owned();
@@ -251,16 +241,38 @@ fn build_frame(e: &BytesStart<'_>, ns_stack: &[Frame]) -> Result<ElementFrame, S
     })
 }
 
+/// `text` with the characters that have a meaning in XML written as entities.
+/// Signatures cover these bytes, so what is escaped is said here and not by the
+/// library, whose versions differ in it.
+fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '\'' => out.push_str("&apos;"),
+            '"' => out.push_str("&quot;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn attribute<'a>(name: &'a str, value: &str) -> Attribute<'a> {
+    Attribute {
+        key: QName(name),
+        value: escaped(value).into(),
+    }
+}
+
 fn emit_start<W: std::io::Write>(
     w: &mut Writer<W>,
     e: &BytesStart<'_>,
     frame: &ElementFrame,
 ) -> Result<(), SamlError> {
-    let name_bytes = e.name().as_ref().to_vec();
-    let name = std::str::from_utf8(&name_bytes)
-        .map_err(|err| SamlError::Parse(format!("c14n name: {err}")))?
-        .to_string();
-    let mut start = BytesStart::new(name.as_str());
+    let name = e.name();
+    let mut start = BytesStart::new(name.as_ref());
     // Emit namespaces (default first if present, then by prefix).
     let mut ns_default: Option<&(String, String)> = None;
     let mut ns_prefixed: Vec<&(String, String)> = Vec::new();
@@ -272,14 +284,14 @@ fn emit_start<W: std::io::Write>(
         }
     }
     if let Some((_, uri)) = ns_default {
-        start.push_attribute(("xmlns", uri.as_str()));
+        start.push_attribute(attribute("xmlns", uri));
     }
     for (p, uri) in &ns_prefixed {
         let key = format!("xmlns:{p}");
-        start.push_attribute((key.as_str(), uri.as_str()));
+        start.push_attribute(attribute(&key, uri));
     }
     for (k, v) in &frame.attributes {
-        start.push_attribute((k.as_str(), v.as_str()));
+        start.push_attribute(attribute(k, v));
     }
     w.write_event(Event::Start(start))
         .map_err(|e| SamlError::Parse(format!("c14n write start: {e}")))?;
@@ -287,11 +299,7 @@ fn emit_start<W: std::io::Write>(
 }
 
 fn emit_end<W: std::io::Write>(w: &mut Writer<W>, e: &BytesEnd<'_>) -> Result<(), SamlError> {
-    let name_bytes = e.name().as_ref().to_vec();
-    let name = std::str::from_utf8(&name_bytes)
-        .map_err(|err| SamlError::Parse(format!("c14n end name: {err}")))?
-        .to_string();
-    w.write_event(Event::End(BytesEnd::new(name.as_str())))
+    w.write_event(Event::End(BytesEnd::new(e.name().as_ref())))
         .map_err(|e| SamlError::Parse(format!("c14n write end: {e}")))?;
     Ok(())
 }

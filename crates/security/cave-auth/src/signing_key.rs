@@ -12,7 +12,7 @@
 //! ([`SigningKey::for_dev_mode`]).
 
 use cave_core::secret_key::{self, SecretKeyError};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde::Serialize;
 use sha2::Sha256;
@@ -37,8 +37,9 @@ impl SigningKey {
 
     /// A token that says `claims`.
     pub fn sign(&self, claims: &impl Serialize) -> Result<String, SigningKeyError> {
-        let key = EncodingKey::from_secret(self.0.as_bytes());
-        encode(&Header::new(Algorithm::HS256), claims, &key).map_err(SigningKeyError::NotSigned)
+        EncodingKey::from_secret(self.0.as_bytes())
+            .and_then(|key| encode(&Header::new(Algorithm::HS256), claims, &key))
+            .map_err(SigningKeyError::NotSigned)
     }
 
     /// The key for developer mode. In that mode everybody who asks gets a
@@ -206,6 +207,22 @@ pub(crate) fn for_unit_tests() -> SigningKey {
         install(given.unwrap_or_else(|| SigningKey("only-for-the-unit-tests".into())));
     });
     current().expect("it has been chosen")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SigningKey;
+
+    /// The key of developer mode stays the same with another version of the
+    /// program; the value was computed with Python.
+    #[test]
+    fn the_key_for_developer_mode_stays_the_same() {
+        let key = SigningKey("0123456789abcdef".repeat(2));
+        assert_eq!(
+            key.for_dev_mode().as_str(),
+            "2c28e7e97b18ecd0604d52dd9dd641a6eddfd319028b8ce8a3e331cc8d2af943"
+        );
+    }
 }
 
 fn from_environment() -> Result<Option<SigningKey>, SigningKeyError> {

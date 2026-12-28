@@ -197,6 +197,67 @@ pub fn batch_to_write_request(batch: IngestedBatch) -> WriteRequest {
 mod tests {
     use super::*;
 
+    /// Prometheus and other senders and readers know these bytes; they were
+    /// put together by hand from the encoding rules of Protocol Buffers.
+    #[test]
+    fn the_bytes_of_the_messages_stay_the_same() {
+        let label = |name: &str, value: &str| ProtoLabel {
+            name: name.into(),
+            value: value.into(),
+        };
+        let sample = |value, timestamp| ProtoSample { value, timestamp };
+        let timeseries = vec![ProtoTimeSeries {
+            labels: vec![label("__name__", "up"), label("job", "é")],
+            samples: vec![sample(1.5, 1_700_000_000_000), sample(0.0, -1)],
+            exemplars: vec![Exemplar {
+                labels: vec![label("trace_id", "ab")],
+                value: 2.0,
+                timestamp: 7,
+            }],
+        }];
+        let write = WriteRequest {
+            timeseries: timeseries.clone(),
+            metadata: vec![MetricMetadata {
+                r#type: MetricType::Counter as i32,
+                metric_family_name: "up".into(),
+                help: "h".into(),
+                unit: "s".into(),
+            }],
+        };
+        let one = "0a570a0e0a085f5f6e616d655f5f120275700a090a036a6f621202c3a912100900\
+                   0000000000f83f1080d095ffbc31120b10ffffffffffffffffff011a1b0a0e0a08\
+                   74726163655f6964120261621100000000000000401807";
+        let bytes = format!("{one}1a0c0801120275701a0168220173");
+        assert_eq!(hex::encode(write.encode_to_vec()), bytes);
+        assert_eq!(
+            WriteRequest::decode(&*hex::decode(bytes).unwrap()),
+            Ok(write)
+        );
+
+        let response = ReadResponse {
+            results: vec![QueryResult { timeseries }],
+        };
+        assert_eq!(hex::encode(response.encode_to_vec()), format!("0a59{one}"));
+
+        let matcher = |kind: MatchType, name: &str, value: &str| LabelMatcher {
+            r#type: kind as i32,
+            name: name.into(),
+            value: value.into(),
+        };
+        let read = ReadRequest {
+            queries: vec![Query {
+                start_timestamp_ms: 1000,
+                end_timestamp_ms: 2000,
+                matchers: vec![
+                    matcher(MatchType::Re, "job", "a.*"),
+                    matcher(MatchType::Eq, "x", ""),
+                ],
+            }],
+        };
+        let bytes = "0a1908e80710d00f1a0c080212036a6f621a03612e2a1a03120178";
+        assert_eq!(ReadRequest::decode(&*hex::decode(bytes).unwrap()), Ok(read));
+    }
+
     #[test]
     fn test_remote_write_roundtrip() {
         let req = WriteRequest {

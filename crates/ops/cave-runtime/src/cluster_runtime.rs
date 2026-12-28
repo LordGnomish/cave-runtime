@@ -908,19 +908,15 @@ pub fn sign_kubelet_csr(
     csr_pem: &str,
     node_name: &str,
 ) -> Result<String> {
-    use rcgen::{CertificateParams, CertificateSigningRequestParams, KeyPair};
+    use rcgen::{CertificateSigningRequestParams, Issuer, KeyPair};
 
     let ca_kp = KeyPair::from_pem(ca_key_pem).context("parse CA private key")?;
-    let ca_params = CertificateParams::from_ca_cert_pem(ca_cert_pem)
-        .context("parse CA cert as rcgen params")?;
-    let ca_cert = ca_params
-        .self_signed(&ca_kp)
-        .context("reconstruct rcgen::Certificate from CA params")?;
+    let ca = Issuer::from_ca_cert_pem(ca_cert_pem, ca_kp).context("parse CA cert")?;
 
     let requested = CertificateSigningRequestParams::from_pem(csr_pem).context("parse CSR PEM")?;
     let user = format!("system:node:{node_name}");
     let signed = cluster::client_certificate(&user, NODES)
-        .signed_by(&requested.public_key, &ca_cert, &ca_kp)
+        .signed_by(&requested.public_key, &ca)
         .context("CA sign of kubelet CSR")?;
     Ok(signed.pem())
 }
@@ -2019,7 +2015,7 @@ mod tests {
     fn sign_kubelet_csr_emits_valid_chained_leaf() {
         use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose};
         // Cluster CA
-        let ca_kp = KeyPair::generate().unwrap();
+        let ca_kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut ca_params = CertificateParams::default();
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params
@@ -2032,7 +2028,7 @@ mod tests {
 
         // Worker generates its own CSR. Deliberately requests an
         // *attacker-chosen* CN to verify the signer overrides it.
-        let worker_kp = KeyPair::generate().unwrap();
+        let worker_kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut worker_params = CertificateParams::default();
         worker_params
             .distinguished_name
@@ -2048,25 +2044,12 @@ mod tests {
         // The CN must be the locked `system:node:<name>`, not the
         // attacker-chosen `system:masters`.
         // We don't want to pull in another x509 crate just to assert this,
-        // so we parse the leaf with rcgen's own params + check the DN.
-        // (rcgen's `from_ca_cert_pem` will load *any* cert, not just CAs.)
-        let leaf_params = rcgen::CertificateParams::from_ca_cert_pem(&signed_pem).unwrap();
-        let dn_iter: Vec<_> = leaf_params.distinguished_name.iter().collect();
-        let cn = dn_iter
-            .iter()
-            .find_map(|(t, v)| {
-                if matches!(t, DnType::CommonName) {
-                    match v {
-                        rcgen::DnValue::PrintableString(s) => Some(s.as_str().to_string()),
-                        rcgen::DnValue::Utf8String(s) => Some(s.clone()),
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_default();
-        assert_eq!(cn, "system:node:worker-csr-1");
+        // so we read it with the one that is here for the callers of a port.
+        let (_, leaf) = x509_parser::pem::parse_x509_pem(signed_pem.as_bytes()).unwrap();
+        let leaf = leaf.parse_x509().unwrap();
+        let names: Vec<_> = leaf.subject().iter_common_name().collect();
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].as_str().unwrap(), "system:node:worker-csr-1");
     }
 
     #[tokio::test]
@@ -2153,7 +2136,7 @@ mod tests {
             csrs: Arc::new(dashmap::DashMap::new()),
         };
         // Worker-side CSR
-        let kp = KeyPair::generate().unwrap();
+        let kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::default();
         params
             .distinguished_name
@@ -2252,7 +2235,7 @@ mod tests {
 
     fn mint_test_ca() -> (String, String) {
         use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose};
-        let kp = KeyPair::generate().unwrap();
+        let kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::default();
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params

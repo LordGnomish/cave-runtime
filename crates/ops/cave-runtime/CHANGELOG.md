@@ -9,6 +9,9 @@ the runtime hits `v1.0`.
 
 - Which line of the table of the front door is about a request is decided in the
   crate `cave-rights`.
+- `jsonwebtoken` 12. A header parameter that is not known is passed over,
+  whatever its type is (RFC 7515 section 4); one that was no text was a reason
+  to refuse the token before. An empty secret is no key for HMAC.
 - The ports of a cluster, 6443 and 2379, agree on keys with X25519 and ML-KEM-768
   together (`X25519MLKEM768`). A client that cannot gets a classical group, so
   nothing has to be changed. The nodes talk to each other the same way. What the

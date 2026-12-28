@@ -68,14 +68,14 @@ pub fn old_owner<K: Kind>(d: &Delta<Pod>, old: &Pod, to: &WorkQueue<String>) {
 }
 
 fn selector(rs: &ReplicaSet) -> Selector {
-    Selector::of(rs.spec.as_ref().map(|s| &s.selector))
+    Selector::of(Some(&rs.spec.selector))
 }
 
 async fn sync(ctx: &Ctx, k: &str, q: &WorkQueue<String>) -> Result {
     let Some(rs) = ctx.s.replica_sets.get(k) else {
         return Ok(());
     };
-    let spec = rs.spec.clone().unwrap_or_default();
+    let spec = rs.spec.clone();
     let want = spec.replicas.unwrap_or(1).max(0) as usize;
     let min_ready = spec.min_ready_seconds.unwrap_or(0);
     let sel = selector(&rs);
@@ -111,11 +111,13 @@ async fn sync(ctx: &Ctx, k: &str, q: &WorkQueue<String>) -> Result {
     status.available_replicas = count(&|p| is_available(p, min_ready));
     status.terminating_replicas = Some(before as i32);
     let conditions = status.conditions.get_or_insert_with(Vec::new);
-    let known = conditions.iter().any(|c| c.type_ == "ReplicaFailure");
+    let known = conditions
+        .iter()
+        .any(|c| c.type_.as_deref() == Some("ReplicaFailure"));
     match &failed {
         Some(e) if !known => conditions.push(ReplicaSetCondition {
-            type_: "ReplicaFailure".into(),
-            status: "True".into(),
+            type_: Some("ReplicaFailure".into()),
+            status: Some("True".into()),
             last_transition_time: Some(now()),
             reason: Some(
                 if pods.len() < want {
@@ -127,7 +129,7 @@ async fn sync(ctx: &Ctx, k: &str, q: &WorkQueue<String>) -> Result {
             ),
             message: Some(e.kube().map_or(e.to_string(), message)),
         }),
-        None => conditions.retain(|c| c.type_ != "ReplicaFailure"),
+        None => conditions.retain(|c| c.type_.as_deref() != Some("ReplicaFailure")),
         _ => {}
     }
     if conditions.is_empty() {
@@ -173,11 +175,7 @@ fn same_status(
 async fn manage(ctx: &Ctx, rs: &ReplicaSet, pods: &[Arc<Pod>], want: usize) -> Option<Error> {
     if pods.len() < want {
         let n = (want - pods.len()).min(BURST);
-        let template = rs
-            .spec
-            .as_ref()
-            .and_then(|s| s.template.clone())
-            .unwrap_or_default();
+        let template = rs.spec.template.clone().unwrap_or_default();
         let pod = pod_from(rs, &template);
         let (_, failed) = slow_start(n, |_| ctx.create_pod(rs, &pod, FROM)).await;
         // In a namespace that is going nothing can be created, and trying

@@ -229,7 +229,7 @@ mod tests {
     use tempfile::TempDir;
 
     fn write_self_signed(dir: &TempDir) -> (PathBuf, PathBuf) {
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let cert = CertificateParams::new(vec!["cave-cache.test".into()])
             .unwrap()
             .self_signed(&key)

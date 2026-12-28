@@ -61,7 +61,7 @@ pub fn start(ctx: &Arc<Ctx>) -> Work {
 }
 
 fn selector(s: &StatefulSet) -> Selector {
-    Selector::of(s.spec.as_ref().map(|s| &s.selector))
+    Selector::of(Some(&s.spec.selector))
 }
 
 /// The number at the end of the name, if the rest is the name of the set.
@@ -104,7 +104,7 @@ async fn sync(ctx: &Ctx, k: &str, q: &WorkQueue<String>) -> Result {
     let Some(set) = ctx.s.stateful_sets.get(k) else {
         return Ok(());
     };
-    let spec = set.spec.clone().unwrap_or_default();
+    let spec = set.spec.clone();
     let name = set.metadata.name.clone().unwrap_or_default();
     let sel = selector(&set);
     if sel.is_empty() {
@@ -168,7 +168,7 @@ async fn newest(
         .and_then(|s| s.collision_count)
         .unwrap_or(0);
     let data = history::data_of(&spec.template);
-    let next = all.last().map_or(1, |r| r.revision + 1);
+    let next = all.last().map_or(1, |r| history::number(r) + 1);
     let last = all.last().cloned();
     if let Some(i) = all.iter().rposition(|r| history::same_data(r, &data)) {
         let r = all[i].clone();

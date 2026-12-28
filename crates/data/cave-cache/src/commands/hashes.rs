@@ -341,7 +341,7 @@ pub fn cmd_hrandfield(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
                         let take = (-n) as usize;
                         (0..take)
                             .flat_map(|_| {
-                                let idx = rand::random::<usize>() % fields.len();
+                                let idx = rand::random_range(0..fields.len());
                                 let (f, v) = fields[idx];
                                 let mut r = vec![Resp::BulkString(Some(f.to_vec()))];
                                 if withvalues {
@@ -353,7 +353,7 @@ pub fn cmd_hrandfield(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
                     };
                     Ok(Resp::Array(Some(items)))
                 } else {
-                    let idx = rand::random::<usize>() % fields.len();
+                    let idx = rand::random_range(0..fields.len());
                     Ok(Resp::BulkString(Some(fields[idx].0.clone())))
                 }
             }

@@ -447,10 +447,11 @@ impl GatewayEngine {
 
     fn validate_jwt(&self, token: &str, secret: &str) -> bool {
         use jsonwebtoken::{decode, DecodingKey, Validation, Algorithm};
-        let key = DecodingKey::from_secret(secret.as_bytes());
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_exp = true;
-        decode::<JwtClaims>(token, &key, &validation).is_ok()
+        DecodingKey::from_secret(secret.as_bytes())
+            .and_then(|key| decode::<JwtClaims>(token, &key, &validation))
+            .is_ok()
     }
 
     fn check_rate_limit(&mut self, route_id: Uuid, client_key: &str, cfg: &RateLimitConfig) -> bool {

@@ -213,9 +213,9 @@ impl GatewayPlugin for OAuth2Plugin {
 
 /// A text for a new access token, for a caller that puts it in the store.
 pub fn generate_access_token() -> String {
-    use rand::Rng;
-    use rand::distributions::Alphanumeric;
-    rand::thread_rng()
+    use rand::RngExt;
+    use rand::distr::Alphanumeric;
+    rand::rng()
         .sample_iter(&Alphanumeric)
         .take(64)
         .map(char::from)

@@ -40,7 +40,7 @@ use crate::passwords::{Cost, PasswordError, PasswordRecords, Passwords, one_form
 use crate::private_file;
 use chrono::Utc;
 use kept::{Keeper, Kept, Person};
-use rand::{RngCore, rngs::OsRng};
+use rand::{TryRng, rngs::SysRng};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fmt;
@@ -635,7 +635,7 @@ async fn apart<T: Send + 'static>(
 fn random_password() -> Result<String, PeopleError> {
     const CHARACTERS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
     let mut bytes = [0; 24];
-    let filled = OsRng.try_fill_bytes(&mut bytes);
+    let filled = SysRng.try_fill_bytes(&mut bytes);
     filled.map_err(|e| PeopleError::NotDone(e.to_string()))?;
     let characters = bytes.map(|byte| char::from(CHARACTERS[usize::from(byte % 32)]));
     let groups = characters.chunks(6).map(String::from_iter);

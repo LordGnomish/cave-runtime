@@ -10,7 +10,7 @@
 //! cave uses `rcgen` (already in the workspace via cave-vault / cave-mesh)
 //! for X.509 certificate generation.
 
-use rcgen::{BasicConstraints, Certificate, CertificateParams, DnType, IsCa, KeyPair, SanType};
+use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, SanType};
 use thiserror::Error;
 use time::{Duration, OffsetDateTime};
 
@@ -55,7 +55,7 @@ pub enum IssuerError {
 }
 
 fn build_cert_params(req: &IssueRequest) -> Result<(CertificateParams, KeyPair), IssuerError> {
-    let key_pair = KeyPair::generate()?;
+    let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
     let mut params = CertificateParams::default();
 
     if let Some(cn) = &req.common_name {
@@ -122,8 +122,7 @@ impl SelfSignedIssuer {
 /// PEM (mirrors cert-manager's `ca.secretName` Secret lookup).
 pub struct CaIssuer {
     tenant_id: String,
-    ca_cert: Certificate,
-    ca_key_pair: KeyPair,
+    ca: Issuer<'static, KeyPair>,
 }
 
 impl CaIssuer {
@@ -136,12 +135,9 @@ impl CaIssuer {
         key_pem: &str,
     ) -> Result<Self, IssuerError> {
         let ca_key_pair = KeyPair::from_pem(key_pem)?;
-        let ca_cert_params = CertificateParams::from_ca_cert_pem(cert_pem)?;
-        let ca_cert = ca_cert_params.self_signed(&ca_key_pair)?;
         Ok(Self {
             tenant_id: tenant_id.into(),
-            ca_cert,
-            ca_key_pair,
+            ca: Issuer::from_ca_cert_pem(cert_pem, ca_key_pair)?,
         })
     }
 
@@ -159,7 +155,7 @@ impl CaIssuer {
         }
         let (params, key_pair) = build_cert_params(req)?;
         let private_key_pem = key_pair.serialize_pem();
-        let leaf_cert = params.signed_by(&key_pair, &self.ca_cert, &self.ca_key_pair)?;
+        let leaf_cert = params.signed_by(&key_pair, &self.ca)?;
         Ok(IssueResult {
             certificate_pem: leaf_cert.pem(),
             private_key_pem,

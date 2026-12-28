@@ -70,7 +70,7 @@ const WAL_FILENAME: &str = "wal.log";
 pub enum WalError {
     #[error("io: {0}")]
     Io(#[from] io::Error),
-    #[error("payload too large: {0} bytes > {} limit", MAX_PAYLOAD_LEN)]
+    #[error("payload too large: {0} bytes > {limit} limit", limit = MAX_PAYLOAD_LEN)]
     PayloadTooLarge(u32),
     #[error("record CRC mismatch at offset {offset}: expected {expected:#010x}, got {got:#010x}")]
     Corrupt {

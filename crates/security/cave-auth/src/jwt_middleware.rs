@@ -91,7 +91,7 @@ fn read(secret: &str, token: &str) -> Result<JwtClaims, Error> {
     if secret.is_empty() {
         return Err(ErrorKind::InvalidKeyFormat.into());
     }
-    let key = DecodingKey::from_secret(secret.as_bytes());
+    let key = DecodingKey::from_secret(secret.as_bytes())?;
     let mut validation = Validation::new(Algorithm::HS256);
     validation.validate_exp = true;
     validation.validate_nbf = true;
@@ -299,11 +299,11 @@ mod tests {
         let token = encode(
             &Header::new(Algorithm::HS256),
             &claims,
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
         )
         .unwrap();
 
-        let key = DecodingKey::from_secret(secret.as_bytes());
+        let key = DecodingKey::from_secret(secret.as_bytes()).unwrap();
         let mut v = Validation::new(Algorithm::HS256);
         v.required_spec_claims.clear();
         let decoded = decode::<JwtClaims>(&token, &key, &v).unwrap();
@@ -325,11 +325,11 @@ mod tests {
         let token = encode(
             &Header::new(Algorithm::HS256),
             &claims,
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
         )
         .unwrap();
 
-        let key = DecodingKey::from_secret(secret.as_bytes());
+        let key = DecodingKey::from_secret(secret.as_bytes()).unwrap();
         let mut v = Validation::new(Algorithm::HS256);
         v.required_spec_claims.clear();
         let result = decode::<JwtClaims>(&token, &key, &v);
@@ -349,11 +349,11 @@ mod tests {
         let token = encode(
             &Header::new(Algorithm::HS256),
             &claims,
-            &EncodingKey::from_secret(b"secret-a"),
+            &EncodingKey::from_secret(b"secret-a").unwrap(),
         )
         .unwrap();
 
-        let key = DecodingKey::from_secret(b"secret-b");
+        let key = DecodingKey::from_secret(b"secret-b").unwrap();
         let mut v = Validation::new(Algorithm::HS256);
         v.required_spec_claims.clear();
         assert!(decode::<JwtClaims>(&token, &key, &v).is_err());

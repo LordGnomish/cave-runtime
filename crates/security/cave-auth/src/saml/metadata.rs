@@ -315,8 +315,7 @@ impl EntityDescriptor {
     }
 }
 
-fn local_name(name: &[u8]) -> String {
-    let s = std::str::from_utf8(name).unwrap_or("");
+fn local_name(s: &str) -> String {
     match s.rfind(':') {
         Some(i) => s[i + 1..].to_string(),
         None => s.to_string(),

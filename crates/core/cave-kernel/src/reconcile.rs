@@ -16,7 +16,6 @@
 
 use crate::retrypolicy::BackoffStrategy;
 use async_trait::async_trait;
-use rand::SeedableRng;
 use rand::rngs::StdRng;
 use std::sync::Arc;
 use std::time::Duration;
@@ -101,7 +100,7 @@ where
     let internal_tx = tx;
 
     let handle = tokio::spawn(async move {
-        let mut rng = StdRng::from_entropy();
+        let mut rng = rand::make_rng::<StdRng>();
         loop {
             tokio::select! {
                 biased;

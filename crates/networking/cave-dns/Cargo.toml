@@ -40,7 +40,7 @@ dashmap = "6"
 arc-swap = "1"
 
 # File watching (zone reload)
-notify = "6"
+notify = "9"
 
 # TLS stack
 cave-core     = { path = "../../core/cave-core", features = ["tls"] }
@@ -51,7 +51,7 @@ tokio-rustls  = "0.26"
 ipnet = "2"
 
 # Base64 for DNS-over-HTTPS GET requests
-base64 = "0.22"
+base64 = "0.23"
 
 # etcd backend. Its build needs `protoc` and the well-known types of protobuf
 # (`protobuf-compiler` and `libprotobuf-dev` on Debian).
@@ -62,7 +62,7 @@ futures = "0.3"
 
 [dev-dependencies]
 # A certificate for the tests of src/server/dot.rs.
-rcgen = { version = "0.13", features = ["pem"] }
+rcgen = { version = "0.14", features = ["pem"] }
 proptest = "1"
 tempfile = "3"
 # With a clock that tests can move.

@@ -785,9 +785,9 @@ async fn create_key_auth(
     };
 
     let key = body.key.unwrap_or_else(|| {
-        use rand::Rng;
-        use rand::distributions::Alphanumeric;
-        rand::thread_rng()
+        use rand::RngExt;
+        use rand::distr::Alphanumeric;
+        rand::rng()
             .sample_iter(&Alphanumeric)
             .take(32)
             .map(char::from)
@@ -866,9 +866,9 @@ async fn create_jwt(
 
     let key = body.key.unwrap_or_else(|| Uuid::new_v4().to_string());
     let secret = body.secret.unwrap_or_else(|| {
-        use rand::Rng;
-        use rand::distributions::Alphanumeric;
-        rand::thread_rng()
+        use rand::RngExt;
+        use rand::distr::Alphanumeric;
+        rand::rng()
             .sample_iter(&Alphanumeric)
             .take(32)
             .map(char::from)
@@ -1025,9 +1025,9 @@ async fn create_hmac_auth(
         None => return not_found("consumer"),
     };
     let secret = body.secret.unwrap_or_else(|| {
-        use rand::Rng;
-        use rand::distributions::Alphanumeric;
-        rand::thread_rng()
+        use rand::RngExt;
+        use rand::distr::Alphanumeric;
+        rand::rng()
             .sample_iter(&Alphanumeric)
             .take(32)
             .map(char::from)

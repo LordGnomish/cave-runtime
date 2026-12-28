@@ -56,9 +56,9 @@ fn claims() -> Value {
 #[tokio::test]
 async fn a_jwt_login_needs_a_signature_by_a_configured_key() {
     let (ours, second, theirs) = (
-        KeyPair::generate().unwrap(),
-        KeyPair::generate().unwrap(),
-        KeyPair::generate().unwrap(),
+        KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap(),
+        KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap(),
+        KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap(),
     );
     let state = with_provider(&[&ours, &second], "", oidc::OidcRole::default()).await;
     assert_eq!(jwt_login(&state, &signed_by(&ours, &claims())).await, 200);
@@ -71,14 +71,14 @@ async fn a_jwt_login_needs_a_signature_by_a_configured_key() {
         assert_eq!(jwt_login(&state, &bad).await, 403, "{bad}");
     }
     // The text of the public key is not a secret.
-    let secret = EncodingKey::from_secret(ours.public_key_pem().as_bytes());
+    let secret = EncodingKey::from_secret(ours.public_key_pem().as_bytes()).unwrap();
     let hmac = encode(&Header::default(), &claims(), &secret).unwrap();
     assert_eq!(jwt_login(&state, &hmac).await, 403);
 }
 
 #[tokio::test]
 async fn without_a_configured_key_there_is_no_jwt_login() {
-    let ours = KeyPair::generate().unwrap();
+    let ours = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let state = with_provider(&[], "", oidc::OidcRole::default()).await;
     let token = signed_by(&ours, &claims());
     let request = json!({"role": "dev", "jwt": token});
@@ -93,7 +93,7 @@ async fn without_a_configured_key_there_is_no_jwt_login() {
 
 #[tokio::test]
 async fn a_jwt_login_needs_the_claims_that_are_configured() {
-    let ours = KeyPair::generate().unwrap();
+    let ours = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let role = oidc::OidcRole {
         bound_audiences: vec!["vault".into()],
         bound_claims: [("team".to_owned(), "ops".to_owned())].into(),
@@ -139,7 +139,10 @@ async fn kubernetes_login(state: &Arc<VaultState>, jwt: &str) -> u16 {
 
 #[tokio::test]
 async fn a_kubernetes_login_needs_a_signature_by_a_configured_key() {
-    let (ours, theirs) = (KeyPair::generate().unwrap(), KeyPair::generate().unwrap());
+    let (ours, theirs) = (
+        KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap(),
+        KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap(),
+    );
     let state = VaultState::new();
     let role = json!({
         "name": "dev",
@@ -250,7 +253,7 @@ async fn with_key(ours: &KeyPair) -> Arc<VaultState> {
 
 #[tokio::test]
 async fn a_jwt_role_keeps_the_claims_it_is_written_with() {
-    let ours = KeyPair::generate().unwrap();
+    let ours = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let state = with_key(&ours).await;
     let role = json!({"role_type": "jwt", "user_claim": "sub", "bound_claims": {"team": "ops"}});
     assert_eq!(write_jwt_role(&state, role).await, 200);
@@ -262,7 +265,7 @@ async fn a_jwt_role_keeps_the_claims_it_is_written_with() {
 
 #[tokio::test]
 async fn a_jwt_role_is_bound_to_something() {
-    let ours = KeyPair::generate().unwrap();
+    let ours = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let state = with_key(&ours).await;
     for role in [
         json!({}),
@@ -297,7 +300,7 @@ async fn what_a_role_does_not_know_is_refused() {
 
 #[tokio::test]
 async fn a_login_needs_the_subject_and_the_user_claim_of_the_role() {
-    let ours = KeyPair::generate().unwrap();
+    let ours = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let state = with_key(&ours).await;
     let role = json!({"bound_subject": "alice", "user_claim": "email"});
     assert_eq!(write_jwt_role(&state, role).await, 200);
@@ -316,7 +319,7 @@ async fn a_login_needs_the_subject_and_the_user_claim_of_the_role() {
 /// Such a role is for a login in the browser, which starts at the provider.
 #[tokio::test]
 async fn a_role_for_the_browser_takes_no_bare_token() {
-    let ours = KeyPair::generate().unwrap();
+    let ours = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let state = with_key(&ours).await;
     let role = json!({"role_type": "oidc", "bound_subject": "alice"});
     assert_eq!(write_jwt_role(&state, role).await, 200);
@@ -325,7 +328,7 @@ async fn a_role_for_the_browser_takes_no_bare_token() {
 
 #[tokio::test]
 async fn only_the_configured_algorithms_are_taken() {
-    let ours = KeyPair::generate().unwrap();
+    let ours = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let state = with_key(&ours).await;
     let role = json!({"bound_subject": "alice"});
     assert_eq!(write_jwt_role(&state, role).await, 200);
@@ -339,7 +342,7 @@ async fn only_the_configured_algorithms_are_taken() {
 
 #[tokio::test]
 async fn a_kubernetes_role_has_a_namespace_and_may_have_an_audience() {
-    let ours = KeyPair::generate().unwrap();
+    let ours = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let state = with_key(&ours).await;
     let role = json!({
         "bound_service_account_names": ["build"],
@@ -369,7 +372,9 @@ async fn a_kubernetes_role_has_a_namespace_and_may_have_an_audience() {
 #[tokio::test]
 async fn keys_are_configured_alone_and_are_keys() {
     let state = VaultState::new();
-    let good = KeyPair::generate().unwrap().public_key_pem();
+    let good = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .unwrap()
+        .public_key_pem();
     for (keys, expected) in [
         (vec![good.clone()], 200),
         (vec![good.clone(), "not a key".into()], 400),

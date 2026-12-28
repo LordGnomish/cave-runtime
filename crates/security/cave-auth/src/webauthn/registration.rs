@@ -257,9 +257,9 @@ impl<S: CredentialStore> RegistrationManager<S> {
 /// Build a fresh registration challenge (32 random bytes) — Keycloak
 /// `WebAuthnAuthenticatorRegistrationFactory#createChallenge`.
 pub fn generate_challenge() -> [u8; 32] {
-    use rand::RngCore;
+    use rand::Rng;
     let mut out = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut out);
+    rand::rng().fill_bytes(&mut out);
     out
 }
 

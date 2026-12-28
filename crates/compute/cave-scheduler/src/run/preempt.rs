@@ -89,7 +89,7 @@ pub fn find(
     let start = if possible.is_empty() {
         0
     } else {
-        rand::random::<usize>() % possible.len()
+        rand::random_range(0..possible.len())
     };
     let mut found: Vec<Candidate> = Vec::new();
     for n in possible.iter().cycle().skip(start).take(possible.len()) {

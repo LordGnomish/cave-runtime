@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 use time::OffsetDateTime;
+use x509_parser::pem::parse_x509_pem;
 
 /// The administrator from the kubeconfig, on both ports.
 #[tokio::test]
@@ -129,10 +130,12 @@ async fn a_certificate_that_does_not_count_ends_the_connection() {
     let cluster = Running::new().await;
     let authority = cluster.authority();
     let other = Authority::like(&authority);
-    assert_eq!(
-        other.certificate.params().distinguished_name,
-        authority.certificate.params().distinguished_name
-    );
+    let name = |authority: &Authority| {
+        let (_, read) = parse_x509_pem(authority.certificate.as_bytes()).unwrap();
+        let read = read.parse_x509().unwrap();
+        read.subject().as_raw().to_vec()
+    };
+    assert_eq!(name(&other), name(&authority));
     let now = OffsetDateTime::now_utc();
     let day = time::Duration::days(1);
     let masters = &["system:masters"][..];
@@ -163,11 +166,9 @@ async fn a_certificate_that_does_not_count_ends_the_connection() {
         ("of an authority below this one that is none", {
             let leaf = authority.certificate("between", &[], |c| c.is_ca = IsCa::NoCa);
             let (certificate, key) = leaf.split_at(leaf.find("-----BEGIN PRIVATE").unwrap());
-            let params = rcgen::CertificateParams::from_ca_cert_pem(certificate).unwrap();
-            let key = rcgen::KeyPair::from_pem(key).unwrap();
             let between = Authority {
-                certificate: params.self_signed(&key).unwrap(),
-                key,
+                certificate: certificate.to_owned(),
+                key: rcgen::KeyPair::from_pem(key).unwrap(),
             };
             let below = between.certificate("somebody", masters, |_| {});
             let (own, key) = below.split_at(below.find("-----BEGIN PRIVATE").unwrap());

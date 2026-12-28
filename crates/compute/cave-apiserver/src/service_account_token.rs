@@ -201,7 +201,8 @@ impl TokenIssuer {
             },
         };
         let header = Header::new(Algorithm::HS256);
-        let token = encode(&header, &claims, &EncodingKey::from_secret(&self.secret))
+        let token = EncodingKey::from_secret(&self.secret)
+            .and_then(|key| encode(&header, &claims, &key))
             .map_err(|e| TokenError::Jwt(e.to_string()))?;
         Ok(TokenRequestStatus {
             token,
@@ -222,9 +223,9 @@ impl TokenIssuer {
         validation.set_issuer(&[&self.issuer]);
         validation.validate_exp = true;
         validation.validate_nbf = true;
-        let data =
-            decode::<TokenClaims>(token, &DecodingKey::from_secret(&self.secret), &validation)
-                .map_err(|e| TokenError::Jwt(e.to_string()))?;
+        let data = DecodingKey::from_secret(&self.secret)
+            .and_then(|key| decode::<TokenClaims>(token, &key, &validation))
+            .map_err(|e| TokenError::Jwt(e.to_string()))?;
         if !data.claims.aud.iter().any(|a| a == audience) {
             return Err(TokenError::AudienceMismatch {
                 token: data.claims.aud,

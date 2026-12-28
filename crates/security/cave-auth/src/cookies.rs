@@ -12,7 +12,7 @@
 use crate::checks::ct_eq;
 use crate::signing_key::SigningKey;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand::{RngCore, rngs::OsRng};
+use rand::{Rng, rand_core::UnwrapErr, rngs::SysRng};
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::hmac;
 
@@ -50,7 +50,7 @@ impl Cookies {
     /// `text` for the cookie `name`, at the time `now` in seconds since 1970.
     pub fn seal(&self, name: &str, text: &str, now: i64) -> String {
         let mut nonce = [0; NONCE_LEN];
-        OsRng.fill_bytes(&mut nonce);
+        UnwrapErr(SysRng).fill_bytes(&mut nonce);
         let mut sealed = text.as_bytes().to_vec();
         let key = self.key_of(now.div_euclid(WEEK));
         let nonce_of = Nonce::assume_unique_for_key(nonce);

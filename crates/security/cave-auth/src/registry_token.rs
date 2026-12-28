@@ -223,7 +223,7 @@ fn read<T: DeserializeOwned>(key: &SigningKey, token: &str, audience: &str) -> O
     let mut rules = Validation::new(Algorithm::HS256);
     rules.set_audience(&[audience]);
     rules.set_required_spec_claims(&["exp", "aud"]);
-    let key = DecodingKey::from_secret(key.as_str().as_bytes());
+    let key = DecodingKey::from_secret(key.as_str().as_bytes()).ok()?;
     Some(decode(token, &key, &rules).ok()?.claims)
 }
 

@@ -15,8 +15,8 @@ use crate::{
 };
 use chrono::{DateTime, Datelike, Duration, Utc};
 use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, DnType, ExtendedKeyUsagePurpose, Ia5String,
-    IsCa, KeyPair, KeyUsagePurpose, SanType,
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose, SanType, string::Ia5String,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -86,10 +86,8 @@ impl Svid {
 /// Uses rcgen to generate a self-signed root CA and issue leaf certificates.
 /// In production this would be backed by Vault, cert-manager, or an HSM.
 pub struct InternalCa {
-    /// Signed CA certificate (used as the issuer for leaf certs).
-    ca_cert: Certificate,
-    /// CA key pair (used to sign leaf certificates).
-    ca_kp: KeyPair,
+    /// The name and the key of the CA, which leaf certificates are signed with.
+    ca: Issuer<'static, KeyPair>,
     root_cert_pem: String,
     trust_domain: String,
     issued_count: std::sync::atomic::AtomicU64,
@@ -100,7 +98,7 @@ impl InternalCa {
     pub fn new(trust_domain: impl Into<String>) -> MeshResult<Self> {
         let trust_domain = trust_domain.into();
 
-        let ca_kp = KeyPair::generate()
+        let ca_kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
             .map_err(|e| MeshError::Spiffe(format!("CA key generation failed: {e}")))?;
 
         let mut params = CertificateParams::default();
@@ -124,8 +122,7 @@ impl InternalCa {
         info!(trust_domain = %trust_domain, "SPIFFE internal CA initialized");
 
         Ok(Self {
-            ca_cert,
-            ca_kp,
+            ca: Issuer::new(params, ca_kp),
             root_cert_pem,
             trust_domain,
             issued_count: std::sync::atomic::AtomicU64::new(0),
@@ -151,7 +148,7 @@ impl InternalCa {
         let spiffe_id = SpiffeId::for_workload(&self.trust_domain, namespace, service_account);
         let uri_san = spiffe_id.to_uri();
 
-        let leaf_kp = KeyPair::generate()
+        let leaf_kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
             .map_err(|e| MeshError::Spiffe(format!("SVID key generation failed: {e}")))?;
 
         let uri_ia5 = Ia5String::try_from(uri_san.as_str())
@@ -176,7 +173,7 @@ impl InternalCa {
             rcgen::date_time_ymd(expire.year(), expire.month() as u8, expire.day() as u8);
 
         let leaf = params
-            .signed_by(&leaf_kp, &self.ca_cert, &self.ca_kp)
+            .signed_by(&leaf_kp, &self.ca)
             .map_err(|e| MeshError::Spiffe(format!("SVID cert signing failed: {e}")))?;
 
         let cert_pem = leaf.pem();

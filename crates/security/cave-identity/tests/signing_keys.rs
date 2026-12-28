@@ -90,7 +90,9 @@ fn a_key_has_its_thumbprint_for_a_name() {
     let name = |ca: &ServerCa| ca.trust_bundle().jwt_authorities[0].key_id.clone();
     assert_ne!(name(&one), name(&two));
     let set: JwkSet = serde_json::from_str(&oidc::jwks_json(&one.trust_bundle()).unwrap()).unwrap();
-    let thumbprint = set.keys[0].thumbprint(jsonwebtoken::jwk::ThumbprintHash::SHA256);
+    let thumbprint = set.keys[0]
+        .thumbprint(jsonwebtoken::jwk::ThumbprintHash::SHA256)
+        .unwrap();
     assert_eq!(name(&one), thumbprint);
 }
 

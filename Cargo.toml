@@ -39,40 +39,36 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Goes on as `yaml_serde`, by the YAML organization, with the same code.
 serde_yaml = { package = "yaml_serde", version = "0.10.7" }
-toml = "0.8"
+toml = "1"
 # Database
-deadpool-postgres = "0.14"
+deadpool-postgres = "0.15"
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-uuid-1", "with-chrono-0_4"] }
 # Auth / JWT
-# 10.x has no cryptography built in: exactly one backend feature must be on
+# Since 10 it has no cryptography built in: exactly one backend feature must be on
 # (with none it still builds, and every sign or verify call panics at run
 # time). `aws_lc_rs` succeeds the ring backend of 9.x, with the same
 # algorithms and RSA key sizes, and aws-lc-rs is already built for rustls.
-jsonwebtoken = { version = "10.4", features = ["aws_lc_rs"] }
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 # Observability
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-opentelemetry = "0.27"
-opentelemetry-otlp = "0.27"
 prometheus-client = "0.26"
 # Utilities
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 anyhow = "1"
-config = "0.14"
 clap = { version = "4", features = ["derive"] }
 # Cryptography
-sha2 = "0.10"
+sha2 = "0.11"
 hex = "0.4"
 # Security scanning
-aho-corasick = "1"
 regex = "1"
-tree-sitter = "0.24"
 # Kubernetes
-kube = { version = "4.2.1", features = ["runtime", "derive"] }
-k8s-openapi = { version = "0.28", features = ["latest"] }
+kube = { version = "5.3", features = ["runtime", "derive"] }
+# 0.29 has the types of Kubernetes 1.33 to 1.37 (`latest`), and not yet of 1.38.
+k8s-openapi = { version = "0.29", features = ["latest"] }
 # Crypto / Signing
 ring = "0.17"
 # `alloc`: an error of the library carries its reason (as its source) only
@@ -86,43 +82,38 @@ p256 = { version = "0.14", features = ["ecdsa", "pem", "pkcs8", "ecdh", "getrand
 # ECDSA over NIST P-384 / P-521 — XMLDSig ECDSA-SHA384 / ECDSA-SHA512 for SAML 2.0 signing.
 p384 = { version = "0.14", features = ["ecdsa", "pem", "pkcs8", "getrandom"] }
 p521 = { version = "0.14.1", features = ["ecdsa", "pem", "pkcs8", "getrandom"] }
-# HTTP client (for upstream tracking, uptime probes)
-reqwest-middleware = "0.4"
 # Persistence
 # `bundled` compiles the SQLite in the crate. The default features are off: they
 # are a cache for `prepare_cached`, which nothing here calls, and a SQLite build
 # for wasm32.
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 async-trait = "0.1"
-# Testing — container-backed integration tests
-testcontainers = "0.23"
-testcontainers-modules = { version = "0.11", features = ["postgres"] }
 # Markdown rendering
 pulldown-cmark = "0.13"
 # Encoding
-base64 = "0.22"
+base64 = "0.23"
 # Random number generation
-rand = { version = "0.8", features = ["std"] }
+rand = "0.10"
 # Additional deps used by platform modules
 bytes = "1"
-parking_lot = "0.12"
+parking_lot = "0.13"
 dashmap = "6"
 flate2 = "1"
 futures = "0.3"
-lz4_flex = "0.11"
-petgraph = "0.6"
+lz4_flex = "0.14"
+petgraph = "0.8"
 snap = "1"
 tokio-util = { version = "0.7", features = ["full"] }
-zstd = "0.13"
+zstd = "0.14"
 # === S3 ===
 # Trivy port: IaC HCL parsing
-hcl-rs = "0.18"
+hcl-rs = "0.20"
 # === S3 end ===
 # Kerberos keytab parsing — big-endian binary frames per MIT krb5 kt_file.c
 byteorder = "1"
-# Kerberos GSSAPI safe wrapper. Pinned 0.7 — see crates/cave-auth/Cargo.toml comment for
+# Kerberos GSSAPI safe wrapper. See crates/cave-auth/Cargo.toml comment for
 # platform caveats (Heimdal vs MIT krb5 symbol gaps on macOS).
-libgssapi = "0.7"
+libgssapi = "0.11"
 
 # Functions that are slow by design: without optimization one sign-in in a test
 # takes about a second.

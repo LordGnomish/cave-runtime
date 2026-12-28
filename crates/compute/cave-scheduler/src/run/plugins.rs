@@ -76,11 +76,11 @@ impl Groups {
                 "ReplicaSet" => self
                     .replica_sets
                     .get_in(&pod.namespace, &o.name)
-                    .and_then(|r| r.spec.as_ref().map(|s| Selector::of(Some(&s.selector)))),
+                    .map(|r| Selector::of(Some(&r.spec.selector))),
                 "StatefulSet" => self
                     .stateful_sets
                     .get_in(&pod.namespace, &o.name)
-                    .and_then(|r| r.spec.as_ref().map(|s| Selector::of(Some(&s.selector)))),
+                    .map(|r| Selector::of(Some(&r.spec.selector))),
                 "ReplicationController" => self
                     .controllers
                     .get_in(&pod.namespace, &o.name)

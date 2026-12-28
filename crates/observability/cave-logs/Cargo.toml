@@ -19,14 +19,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 # Protobuf + compression
-prost = "0.13"
 snap = "1"
 flate2 = "1"
-lz4_flex = "0.11"
-zstd = "0.13"
+lz4_flex = "0.14"
+zstd = "0.14"
 
 # Storage
-bloomfilter = "1"
+bloomfilter = "3"
 
 # Logging / tracing
 tracing = { workspace = true }
@@ -38,9 +37,10 @@ thiserror = { workspace = true }
 anyhow = { workspace = true }
 regex = { workspace = true }
 bytes = "1"
-parking_lot = "0.12"
+parking_lot = "0.13"
 
 [dev-dependencies]
+hex = { workspace = true }
 proptest = "1"
 tokio = { workspace = true }
 serde_json = { workspace = true }
