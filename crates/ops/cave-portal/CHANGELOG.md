@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- When no client can be made from the kubeconfig of the cluster, the pages that
+  ask the apiserver say that it does not answer.
 - Pods, nodes, endpoints and scaled objects of a cluster belong to the tenant
   that their label `cave.io/tenant` names, and to the platform without it. The
   administrator of a tenant sees those of the tenant.

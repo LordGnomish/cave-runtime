@@ -48,6 +48,8 @@ pub enum RuntimeError {
         #[source]
         source: KubeconfigError,
     },
+    #[error("no client for the apiserver: {0}")]
+    NoClient(String),
     #[error("resource {resource:?} is not wired against the live apiserver yet")]
     NotWired { resource: &'static str },
 }
@@ -761,6 +763,38 @@ struct ScaledObjectStatus {
 /// repeat the trait-object boilerplate.
 pub type SharedRuntime = Arc<dyn RuntimeClient>;
 
+/// In place of a client that could not be made: it answers nothing.
+#[derive(Debug)]
+struct NoClient(String);
+
+impl NoClient {
+    fn why<T>(&self) -> Result<T, RuntimeError> {
+        Err(RuntimeError::NoClient(self.0.clone()))
+    }
+}
+
+#[async_trait]
+impl RuntimeClient for NoClient {
+    async fn list_kubelet_pods(&self, _: &TenantId) -> Result<Vec<KubeletPod>, RuntimeError> {
+        self.why()
+    }
+    async fn list_scheduler_nodes(&self, _: &TenantId) -> Result<Vec<SchedulerNode>, RuntimeError> {
+        self.why()
+    }
+    async fn list_net_endpoints(&self, _: &TenantId) -> Result<Vec<NetEndpoint>, RuntimeError> {
+        self.why()
+    }
+    async fn list_keda_scaled_objects(
+        &self,
+        _: &TenantId,
+    ) -> Result<Vec<KedaScaledObject>, RuntimeError> {
+        self.why()
+    }
+    async fn list_vault_secrets(&self, _: &TenantId) -> Result<Vec<VaultSecretMeta>, RuntimeError> {
+        self.why()
+    }
+}
+
 /// Result of [`probe_data_dir_for_runtime`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum WireOutcome {
@@ -770,8 +804,8 @@ pub enum WireOutcome {
     /// Data dir or kubeconfig is absent: there is no cluster to ask, and the
     /// pages stay empty.
     NoDataDir,
-    /// Kubeconfig is present but malformed. The pages stay empty, and
-    /// operators should investigate.
+    /// There is a kubeconfig, and no client can be made from it. The pages
+    /// that would ask the apiserver say that it does not answer.
     KubeconfigBroken,
 }
 
@@ -803,8 +837,9 @@ pub fn probe_data_dir_for_runtime(
             tracing::warn!(
                 kubeconfig = %kc.display(),
                 error = %e,
-                "kubeconfig probe failed — the pages about the cluster stay empty",
+                "no client for the apiserver from this kubeconfig; the pages that ask it say so",
             );
+            state.set_runtime_client(Arc::new(NoClient(e.to_string())));
             WireOutcome::KubeconfigBroken
         }
     }
