@@ -9,7 +9,7 @@ name       = "cert-manager"
 license    = "Apache-2.0"
 language   = "Go"
 url        = "https://github.com/cert-manager/cert-manager"
-source_sha = "e8f3f78a81c8e04def58c8f7d40fc70a41e66c8e"
+source_sha = "f3ffb86641f75d94d01e5a2606b9871ff89645ef"
 
 [parity]
 # 2026-05-28 honest close — implemented real Certificate/CertificateRequest CRDs,

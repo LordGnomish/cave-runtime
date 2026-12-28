@@ -6,7 +6,9 @@
 
 #[path = "../first_start/browser.rs"]
 mod browser;
+mod browsers;
 mod docker;
+mod numbers;
 mod people;
 mod portal;
 #[path = "../first_start/server.rs"]
@@ -63,7 +65,10 @@ fn sign_in(server: &Server, name: &str, password: &str) -> String {
     let mut browser = Browser::new(server);
     let (status, answer) = browser.sign_in("/", name, password);
     assert_eq!(status, 302, "{answer}");
-    assert!(browser.cookies.contains_key("cave_session"), "{answer}");
+    assert!(
+        browser.cookies.contains_key("__Host-cave_session"),
+        "{answer}"
+    );
     browser.headers()
 }
 

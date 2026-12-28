@@ -5,9 +5,9 @@ after, and gone with everything they used when the pod is deleted. This page
 says what a node needs for that, what works, and what does not work yet.
 
 The code is `cave_kubelet::node` in `crates/compute/cave-kubelet`. The behaviour
-is that of the kubelet of Kubernetes 1.36. `cave-runtime` does not start it yet:
-for now it runs as the program `cave-kubelet` of that crate, or in a program
-that calls `cave_kubelet::node::run`.
+is that of the kubelet of Kubernetes 1.36. `cave-runtime --run-pods` starts it
+together with everything else ([One computer](runbook/06-one-computer.md)). The
+program `cave-kubelet` of that crate is the kubelet alone.
 
 ## What a node needs
 

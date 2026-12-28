@@ -9,6 +9,7 @@
 org     = "kubernetes-sigs"
 repo    = "cluster-api"
 version = "v1.6.0"
+source_sha = "14efefeb46dbe8d0cd0f5b7d1718e00ec58fc079"
 name    = "Cluster API"
 license = "Apache-2.0"
 language= "Go"

@@ -10,7 +10,7 @@
 org        = "gravitational"
 repo       = "teleport"
 version    = "v17.0.4"
-source_sha = "a9d4f2e8b1c3d5f7a9b2c4e6f8a1b3d5e7f9a2b4"
+source_sha = "627fdd550bcea918fec80f16af3ce1a8d1e90878"
 name       = "Teleport"
 license    = "AGPL-3.0"
 language   = "Go"

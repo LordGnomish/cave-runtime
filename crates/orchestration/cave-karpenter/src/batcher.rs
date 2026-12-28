@@ -81,7 +81,7 @@ impl Batcher {
     }
 
     /// Idle-debounce window — once the first pod arrives, the batcher
-    /// accumulates pods until `window` has elapsed, then [`take_round`]
+    /// accumulates pods until `window` has elapsed, then `take_round`
     /// returns the accumulated set.
     pub fn window(&self) -> Duration {
         self.window

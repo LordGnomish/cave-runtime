@@ -6,7 +6,7 @@
 //! Agent-side SVID manager + SDS v3 envoy compatibility stub.
 //!
 //! Drives X.509-SVID rotation per registration entry, keeps a cache, and
-//! exposes Envoy SDS v3 [`SecretFetch`] semantics. Real wire SDS goes over
+//! exposes Envoy SDS v3 `SecretFetch` semantics. Real wire SDS goes over
 //! gRPC and is intentionally a Charter-scope_cut — the stub returns the
 //! data Envoy would otherwise stream.
 

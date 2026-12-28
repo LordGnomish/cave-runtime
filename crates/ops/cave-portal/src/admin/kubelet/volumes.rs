@@ -27,6 +27,7 @@ pub fn list_volumes(
     ctx: &RequestCtx,
 ) -> Result<Vec<VolumeBinding>, KubeletViewError> {
     let pods = super::pods::list_pods(state, ctx)?;
+    only_in_examples!(state);
     Ok(pods
         .iter()
         .map(|p| VolumeBinding {
@@ -68,9 +69,14 @@ pub fn render_section(state: &AdminState, ctx: &RequestCtx) -> Result<String, Ku
     Ok(format!(
         r#"<section id="kubelet-volumes" class="mt-6">
   <h2 class="text-lg font-semibold mb-2">Volumes ({n}, {bound} Bound)</h2>
-  <p class="text-xs text-gray-500 mb-2">Synthetic PVC binding derived from pod status — a live cluster resolves these via apiserver <code>/api/v1/persistentvolumeclaims</code>.</p>
+  {note}
   {tbl}
 </section>"#,
+        note = match state.is_seeded() {
+            true =>
+                r#"<p class="text-xs text-gray-500 mb-2">Synthetic PVC binding derived from pod status — a live cluster resolves these via apiserver <code>/api/v1/persistentvolumeclaims</code>.</p>"#,
+            false => "",
+        },
         n = volumes.len(),
         bound = bound_count(&volumes),
         tbl = table(

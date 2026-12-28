@@ -123,6 +123,14 @@ impl ReadOnlyQueue {
 pub struct LeaderLease {
     granted_at: Option<std::time::Instant>,
     duration: std::time::Duration,
+    round: Option<LeaseRound>,
+}
+
+/// The nodes were asked at `begin`, and `asked` has the numbers of the messages.
+struct LeaseRound {
+    begin: std::time::Instant,
+    asked: HashMap<NodeId, u64>,
+    acks: BTreeSet<NodeId>,
 }
 
 impl LeaderLease {
@@ -130,6 +138,39 @@ impl LeaderLease {
         Self {
             granted_at: None,
             duration,
+            round: None,
+        }
+    }
+
+    /// The nodes are asked now whether they still follow. A round that has no
+    /// majority yet goes on until its lease would be over.
+    pub fn ask(&mut self, now: std::time::Instant, asked: HashMap<NodeId, u64>) {
+        let goes_on = |round: &LeaseRound| now.duration_since(round.begin) < self.duration;
+        if !self.round.as_ref().is_some_and(goes_on) {
+            self.round = Some(LeaseRound {
+                begin: now,
+                asked,
+                acks: BTreeSet::new(),
+            });
+        }
+    }
+
+    /// `peer` has answered the message with the number `seq`. The lease counts
+    /// from the question, once `has_quorum`.
+    pub fn answered(
+        &mut self,
+        peer: NodeId,
+        seq: u64,
+        has_quorum: impl Fn(&BTreeSet<NodeId>) -> bool,
+    ) {
+        if let Some(round) = &mut self.round {
+            if round.asked.get(&peer).is_some_and(|first| seq >= *first) {
+                round.acks.insert(peer);
+            }
+            if has_quorum(&round.acks) {
+                self.granted_at = Some(round.begin);
+                self.round = None;
+            }
         }
     }
 
@@ -145,5 +186,6 @@ impl LeaderLease {
 
     pub fn invalidate(&mut self) {
         self.granted_at = None;
+        self.round = None;
     }
 }

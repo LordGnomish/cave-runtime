@@ -982,7 +982,7 @@ impl RateLimitUnit {
 // SPIFFE / certificate types
 // ─────────────────────────────────────────────────────────────
 
-/// A parsed SPIFFE ID (spiffe://<trust-domain>/<path>).
+/// A parsed SPIFFE ID (`spiffe://<trust-domain>/<path>`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct SpiffeId {
     pub trust_domain: String,

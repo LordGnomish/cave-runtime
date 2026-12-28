@@ -4,7 +4,7 @@
 //! must carry the canonical 2026-05-19 close-out fields:
 //!
 //!   1. upstream version == "3.49.0" (pulpcore)
-//!   2. source_sha inline-table present (pulpcore + harbor + nexus pins)
+//!   2. pulpcore, harbor and nexus are pinned, each to its commit
 //!   3. fill_ratio measured, >= 0.95 (cave-artifacts parity-uplift floor)
 //!   4. parity_ratio_source == "manifest"
 //!   5. last_audit == "2026-05-19"
@@ -14,8 +14,8 @@
 //!   9. every .rs file under crates/cave-artifacts carries the AGPL SPDX header
 //!
 //! cave-artifacts is multi-upstream (Pulp + Harbor + Nexus). The primary
-//! [upstream] block pins pulpcore; the source_sha inline-table records
-//! all three.
+//! [upstream] block pins pulpcore; [[secondary_upstreams]] pin the
+//! other two.
 
 use std::fs;
 use std::path::PathBuf;
@@ -52,22 +52,24 @@ fn upstream_version_is_pinned_3_49_0() {
 }
 
 #[test]
-fn upstream_source_sha_is_inline_table_with_three_upstreams() {
+fn every_upstream_has_its_own_source_sha() {
     let m = manifest_text();
-    let line = m
-        .lines()
-        .find(|l| l.trim_start().starts_with("source_sha"))
-        .unwrap_or("");
-    assert!(
-        line.contains("pulpcore") && line.contains("harbor") && line.contains("nexus"),
-        "[upstream] source_sha must be an inline-table pinning pulpcore + harbor + nexus (got {:?})",
-        line
-    );
-    assert!(
-        line.contains("3.49.0") && line.contains("v2.10.0") && line.contains("3.69.0"),
-        "[upstream] source_sha must pin the explicit version tags (got {:?})",
-        line
-    );
+    for (name, sha) in [
+        (
+            "pulpcore 3.49.0",
+            "d555b04604053a77c9a2f180067859964589d297",
+        ),
+        ("harbor v2.10.0", "6abb4eab2db1de0e94ecb5cb0f48d444b03e5d06"),
+        (
+            "nexus release-3.69.0-02",
+            "6068a1a042d404b1e08f54aa0994961aacb611d4",
+        ),
+    ] {
+        assert!(
+            m.contains(&format!("source_sha = \"{sha}\"")),
+            "{name} has to be pinned to its commit {sha}"
+        );
+    }
 }
 
 #[test]

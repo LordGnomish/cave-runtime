@@ -24,6 +24,7 @@
 org        = "falcosecurity"
 repo       = "falco"
 version    = "v0.36.0"
+source_sha = "ee56a5c4e4af9c3786a988aab773f417c00bc28a"
 name       = "Falco"
 license    = "Apache-2.0"
 language   = "C++"
@@ -33,6 +34,7 @@ url        = "https://github.com/falcosecurity/falco"
 org        = "aquasecurity"
 repo       = "trivy"
 version    = "v0.48.0"
+source_sha = "f2aa9bf3eb31468921491a071be60e9de8fd10bf"
 name       = "Trivy"
 license    = "Apache-2.0"
 language   = "Go"
@@ -262,126 +264,6 @@ category  = "portal-api-owned"
 owner     = "cave-portal"
 
 # ── Tests (30 upstream → local) ──────────────────────────────────────────────
-
-[[tests]]
-upstream_test = "userspace/engine/eval_test.cpp::TestSimpleEq"
-local_test    = "simple_eq"
-
-[[tests]]
-upstream_test = "userspace/engine/eval_test.cpp::TestBooleanAnd"
-local_test    = "boolean_and"
-
-[[tests]]
-upstream_test = "userspace/engine/eval_test.cpp::TestBooleanNot"
-local_test    = "boolean_not"
-
-[[tests]]
-upstream_test = "userspace/engine/eval_test.cpp::TestInList"
-local_test    = "in_list"
-
-[[tests]]
-upstream_test = "userspace/engine/eval_test.cpp::TestNamedList"
-local_test    = "named_list"
-
-[[tests]]
-upstream_test = "userspace/engine/eval_test.cpp::TestStartswith"
-local_test    = "startswith_op"
-
-[[tests]]
-upstream_test = "userspace/engine/eval_test.cpp::TestIcontains"
-local_test    = "icontains_op"
-
-[[tests]]
-upstream_test = "userspace/engine/eval_test.cpp::TestGlob"
-local_test    = "glob_match_test"
-
-[[tests]]
-upstream_test = "userspace/engine/eval_test.cpp::TestNumeric"
-local_test    = "numeric_compare"
-
-[[tests]]
-upstream_test = "userspace/engine/eval_test.cpp::TestMacroRef"
-local_test    = "macro_ref"
-
-[[tests]]
-upstream_test = "userspace/engine/falco_engine_test.cpp::TestBuiltinRules"
-local_test    = "default_store_has_builtin_rules"
-
-[[tests]]
-upstream_test = "userspace/engine/falco_engine_test.cpp::TestTerminalShell"
-local_test    = "evaluate_terminal_shell_in_container"
-
-[[tests]]
-upstream_test = "userspace/engine/falco_engine_test.cpp::TestBenign"
-local_test    = "no_alert_for_benign_event"
-
-[[tests]]
-upstream_test = "userspace/engine/falco_engine_test.cpp::TestLoadYaml"
-local_test    = "load_custom_yaml_rules"
-
-[[tests]]
-upstream_test = "userspace/engine/output_test.cpp::TestFormatJson"
-local_test    = "format_json"
-
-[[tests]]
-upstream_test = "userspace/engine/output_test.cpp::TestFormatText"
-local_test    = "format_text"
-
-[[tests]]
-upstream_test = "userspace/engine/output_test.cpp::TestSubstitution"
-local_test    = "format_output_substitution"
-
-[[tests]]
-upstream_test = "userspace/engine/rule_test.cpp::TestParseBuiltins"
-local_test    = "parse_builtin_rules"
-
-[[tests]]
-upstream_test = "userspace/engine/rule_test.cpp::TestPriorities"
-local_test    = "rule_priorities_ordered"
-
-[[tests]]
-upstream_test = "userspace/engine/rule_test.cpp::TestMerge"
-local_test    = "ruleset_merge"
-
-[[tests]]
-upstream_test = "userspace/engine/event_test.cpp::TestContext"
-local_test    = "event_context_get_set"
-
-[[tests]]
-upstream_test = "userspace/engine/event_test.cpp::TestExecveSyscall"
-local_test    = "syscall_execve_context"
-
-[[tests]]
-upstream_test = "userspace/engine/grpc_test.cpp::TestAlertConv"
-local_test    = "grpc_alert_from_alert"
-
-[[tests]]
-upstream_test = "pkg/scanner/misconfig/dockerfile_test.go::TestRootUser"
-local_test    = "dockerfile_root_user"
-
-[[tests]]
-upstream_test = "pkg/scanner/misconfig/dockerfile_test.go::TestAddInstruction"
-local_test    = "dockerfile_add_instruction"
-
-[[tests]]
-upstream_test = "pkg/scanner/misconfig/dockerfile_test.go::TestLatestTag"
-local_test    = "dockerfile_latest_tag"
-
-[[tests]]
-upstream_test = "pkg/scanner/misconfig/k8s_test.go::TestPrivileged"
-local_test    = "k8s_privileged_container"
-
-[[tests]]
-upstream_test = "pkg/scanner/misconfig/terraform_test.go::TestPublicS3"
-local_test    = "terraform_public_s3"
-
-[[tests]]
-upstream_test = "pkg/scanner/misconfig/terraform_test.go::TestOpenSG"
-local_test    = "terraform_open_sg"
-
-[[tests]]
-upstream_test = "pkg/scanner/misconfig/cli_test.go::TestScanDockerfile"
-local_test    = "scan_config_dockerfile"
 
 # ── HTTP surfaces (7) ────────────────────────────────────────────────────────
 

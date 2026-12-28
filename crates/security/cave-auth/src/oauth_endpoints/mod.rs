@@ -40,6 +40,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
+use uuid::Uuid;
 
 use crate::somebody::Holder;
 use users::Users;
@@ -85,6 +86,8 @@ pub struct CodeRedemption<'a> {
 #[derive(Clone, Default)]
 pub struct AuthorizationCodeStore {
     inner: Arc<RwLock<HashMap<String, AuthorizationCode>>>,
+    /// The sessions that codes have begun, and until when they are kept here.
+    begun: Arc<RwLock<HashMap<String, (Uuid, i64)>>>,
 }
 
 impl AuthorizationCodeStore {
@@ -94,6 +97,23 @@ impl AuthorizationCodeStore {
 
     pub async fn put(&self, code: AuthorizationCode) {
         self.inner.write().await.insert(code.code.clone(), code);
+    }
+
+    /// Notes which session a code has begun, for [`Self::begun_by`].
+    pub async fn has_begun(&self, code: &str, session: Uuid, now_unix: i64) {
+        let mut begun = self.begun.write().await;
+        begun.retain(|_, (_, until)| *until > now_unix);
+        begun.insert(code.into(), (session, now_unix + USED_CODES));
+    }
+
+    /// The session that a code has begun which comes once more. Somebody else
+    /// can have it, so the session ends (RFC 6749 section 4.1.2).
+    pub async fn begun_by(&self, code: &str) -> Option<Uuid> {
+        self.begun
+            .write()
+            .await
+            .remove(code)
+            .map(|(session, _)| session)
     }
 
     /// Removes a code without any check. [`Self::redeem`] is what a token
@@ -469,6 +489,9 @@ struct Revoked {
     /// When the entries were last looked through.
     tidied: i64,
 }
+
+/// How long a code that was used is remembered, in seconds.
+const USED_CODES: i64 = 10 * 60;
 
 /// How often the entries are looked through, in seconds.
 const TIDY_EVERY: i64 = 60;

@@ -24,6 +24,7 @@ pub fn list_traffic_rules(
     ctx: &RequestCtx,
 ) -> Result<Vec<TrafficRule>, KialiViewError> {
     let services = super::services::list_services(state, ctx)?;
+    only_in_examples!(state);
     let mut out = Vec::new();
     for s in &services {
         out.push(TrafficRule {

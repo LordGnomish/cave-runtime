@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Zipkin v2 ingestion — JSON and protobuf (proto requires prost build).
 //!
-//! Zipkin v2 JSON format: https://zipkin.io/zipkin-api/#/default/post_spans
+//! Zipkin v2 JSON format: <https://zipkin.io/zipkin-api/#/default/post_spans>
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

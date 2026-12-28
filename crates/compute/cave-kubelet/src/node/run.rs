@@ -9,7 +9,9 @@ use super::images::Images;
 use super::nodeobject::NodeObject;
 use super::pods::{Parts, Pods};
 use super::runtime::CriRuntime;
+use super::server::Listen;
 use super::{measure, server};
+use crate::agent::KubeletState;
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::Pod;
 use kube::runtime::watcher::{self, Event};
@@ -64,36 +66,66 @@ pub async fn run_with(client: Client, parts: Parts, stop: CancellationToken) -> 
     }
     let files = measure::open_files();
     let pods = Arc::new(Pods::new(parts));
-    let open = match &config.server {
-        Some(server) => Some(server::open(server, &pods).await?),
-        None => None,
+    // Also if this ends somewhere below, or is dropped.
+    let _shown = Shown::begin(&config, &pods);
+    // A node can begin before it has the address its port is for.
+    let (open, port) = match &config.server {
+        Some(server) => match server.listen {
+            Listen::At(_) => {
+                let open = server::open(server, &pods).await?;
+                let port = open.port;
+                (Some(open), Some(port))
+            }
+            Listen::AtNode(port) => (None, Some(port)),
+        },
+        None => (None, None),
     };
-    let port = open.as_ref().map(|open| open.port);
     let begins = "the pods of before are looked for".to_string();
     let (recovering, recovered) = watch::channel(Some(begins));
     let node = NodeObject::new(client.clone(), pods.clone(), recovered, port);
     tracing::info!(node = %config.node_name, "the kubelet begins");
 
     let port = async {
-        match open {
-            Some(open) => {
-                let pods = pods.clone();
-                server::serve(open, client.clone(), pods, files, stop.clone()).await
-            }
-            None => std::future::pending().await,
-        }
+        let open = match (open, &config.server) {
+            (Some(open), _) => open,
+            (None, Some(server)) => server::open(server, &pods).await?,
+            (None, None) => std::future::pending().await,
+        };
+        server::serve(open, client.clone(), pods.clone(), files, stop.clone()).await;
+        Ok(())
     };
+    let mut ended = Ok(());
     tokio::select! {
         () = follow(&client, &pods, recovering) => {}
         () = node.keep() => {}
         () = node.keep_lease() => {}
         () = look_after_images(&pods) => {}
-        () = port => {}
+        done = port => ended = done,
         () = stop.cancelled() => {}
     }
     pods.close().await;
     tracing::info!(node = %config.node_name, "the kubelet ends, its pods go on");
-    Ok(())
+    ended
+}
+
+/// Shows the pods to the program for as long as it lives.
+struct Shown(Option<Arc<KubeletState>>);
+
+impl Shown {
+    fn begin(config: &NodeConfig, pods: &Arc<Pods>) -> Self {
+        if let Some(shown) = &config.shown {
+            shown.show(Some(pods.clone()));
+        }
+        Self(config.shown.clone())
+    }
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        if let Some(shown) = &self.0 {
+            shown.show(None);
+        }
+    }
 }
 
 /// Go on with the pods that are here, and follow what the apiserver says.
@@ -126,11 +158,14 @@ async fn look_after_images(pods: &Pods) {
     let config = &pods.shared().parts.config;
     loop {
         tokio::time::sleep(IMAGES).await;
-        let Some(disk) = measure::disk(&config.engine.root) else {
-            continue;
-        };
-        if let Err(why) = pods.collect_images(disk.used(), disk.size).await {
-            tracing::warn!("images cannot be removed: {why}");
+        // What was pulled, and what was unpacked, can be on two disks.
+        for folder in [&config.root, &config.engine.root] {
+            let Some(disk) = measure::disk(folder) else {
+                continue;
+            };
+            if let Err(why) = pods.collect_images(disk.used(), disk.size).await {
+                tracing::warn!("images cannot be removed: {why}");
+            }
         }
     }
 }

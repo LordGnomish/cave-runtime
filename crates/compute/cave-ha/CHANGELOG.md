@@ -17,7 +17,11 @@ the runtime hits `v1.0`.
   cluster sends heartbeats and nothing else. After a pre-vote without a
   majority a node waits a newly chosen time before it asks again.
 - A heartbeat goes out whatever is still without an answer, so a node that was
-  cut off catches up when it is back.
+  cut off catches up when it is back. While the window is full it has no entries.
+- Entries that come again take nothing out of the log. A follower commits and
+  confirms only what the leader has seen of its log.
+- A lease for reads counts from the question that a majority has answered.
+- `TcpTransport` sends the id of the node, which the other side reads.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.
 

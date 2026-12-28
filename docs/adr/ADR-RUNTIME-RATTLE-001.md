@@ -1,13 +1,12 @@
 # ADR-RUNTIME-RATTLE-001: decisions are proved in Rattle, one after the other
 
-**Status:** Proposed. The direction was decided by the owner on 28 December
-2026; the steps below are the autopilot's
+**Status:** Accepted (autopilot, pending the owner's ratification)
 
 **Date:** 2026-12-28
 
-**Author:** autopilot. The owner: "Runtime ve home projeleri de rattle'a geçsin"
-(the runtime and home projects shall go over to Rattle as well), and that the
-code may be refactored on the way
+**Author:** autopilot; that the project goes over to Rattle, and that the code
+may be refactored on the way, was decided by the owner on 28 December 2026. The
+steps below are the autopilot's
 
 **Scope:** what a running server decides: `cave-runtime` and the crates it uses.
 Crates that nothing starts are not in it
@@ -19,26 +18,30 @@ Crates that nothing starts are not in it
 ## Context
 
 [Rattle](https://github.com/anthropics/rattle) looks like Rust. A function says
-what it needs and what it promises, and the compiler proves that it keeps the
-promise. In a cluster a few hundred lines decide who may do what, whether a
-write is kept, and what may be removed. A test shows that for the cases somebody
-has thought of.
+what it needs and what it promises, and the compiler checks a proof that it
+keeps the promise. Routine proofs it finds by itself. The others are written by
+hand, in a language of their own, AnTT. In a cluster a few hundred lines decide
+who may do what, whether a write is kept, and what may be removed. A test shows
+that for the cases somebody has thought of.
 
 What it is on 28 December 2026, read at its only commit `3237c149`:
 
 - **Its state.** "Research preview. Not maintained and not accepting
-  contributions." "Please do not use either for production use cases."
+  contributions." "AnTT and Rattle both have known holes, and there may be more.
+  Please do not use either for production use cases."
 - **Its computers.** "We currently only support x86-64 Linux with no glibc." A
-  release of ours is for amd64 and arm64, and `cavectl` for macOS too.
+  release of ours is for Linux on amd64 and arm64, and for macOS on arm64
+  ([ADR-RUNTIME-RELEASE-001](ADR-RUNTIME-RELEASE-001.md)).
 - **Its libraries.** No package registry, no procedural macros, no build
   scripts. Its own library has files, sockets and threads, but no TLS, HTTP or
   JSON.
-- **Foreign code.** "Calls to C take their declared contract as an axiom."
+- **Foreign code.** "Calls to C take their declared contract as an axiom, and no
+  theorem covers the resulting executable."
 - **Ordinary Rust.** It has a dialect that takes `.rs` files almost as they are,
   if they use no third-party library.
 
 And what this repository is, counted on `main` at `be098cd6`, source files below
-`src` without their tests: 115 crates with 645,907 lines. 41,402 of these lines
+`src` without their tests: 115 crates with 645,907 lines. 36,260 of these lines
 are in 173 files that no `mod` names, so nothing compiles them. **One** crate,
 with 188 lines, uses no third-party library, directly or through another crate
 of ours. `serde` is in 111 crates, `chrono` in 95, `axum` in 86, `tokio` in 72.
@@ -52,10 +55,12 @@ What it decides can, if it is first separated from what it says and hears.
    crates without third-party libraries, clocks, files, sockets, locks or JSON
    values. They are given the time and the facts, and give back what to do. This
    is the refactoring, and it is good for the Rust code also without a proof.
+   Such a crate follows no upstream, so it has no parity manifest. This record
+   is the one that CONTRIBUTING.md asks for before a new crate.
 2. **What is proved is written once.** A decision that goes over is a `.rt` file
    with its contract. The Rust that is built for every computer is made from that
-   file by a script that leaves the contracts out and changes nothing else, and a
-   check compares the two. No foreign call is made
+   file by a script that leaves out what is only for the proof and changes
+   nothing else, and a check compares the two. No foreign call is made
    (ADR-RUNTIME-SANDBOX-NO-FFI-001).
 3. **The proof is a check like the others,** on x86-64, with a compiler that is
    built from the sources of one commit. What the contract does not say is not
@@ -66,10 +71,12 @@ What it decides can, if it is first separated from what it says and hears.
    production; there is TLS with a hybrid key exchange that others have looked
    at; and one program of ours has run in it for a month beside the Rust one
    with the same answers. The autopilot looks at this with every release of
-   Rattle, and once a month.
+   Rattle, and once a month. Until then the program is one Rust artifact, as
+   ADR-RUNTIME-STACK-001 says. That record comes first where another one
+   differs, so the owner changes it before the rest goes over.
 5. **A move changes nothing that somebody notices.** Tests that are there stay
-   and pass. Code is moved in one commit and changed in another. Pull requests
-   that are open land first.
+   and pass. Code is moved in one commit and changed in another. An open pull
+   request that changes the same functions lands first.
 6. **What nothing starts is not moved.** A crate that no program uses is no
    candidate for a proof. Whether it stays at all is asked in a pull request of
    its own.
@@ -95,15 +102,19 @@ What it decides can, if it is first separated from what it says and hears.
 
 ### Negative / accepted cost
 
-- One more job in CI, on amd64 only. The compiler takes about a day to build on
-  runners of GitHub.
-- Whoever changes a core needs Rattle. Everything else builds without it, since
-  the Rust is in the repository.
-- If the compiler has a mistake, a proof may say too much. The tests of the Rust
-  code are there for that as well.
+- One more job in CI, on amd64 only. Whether a runner of GitHub can build the
+  compiler is not known yet. Upstream needs four to six hours with 12 cores and
+  32 GiB of memory. A runner has 4 cores and 16 GB, and ends a job after six
+  hours.
+- Whoever changes a core needs Rattle, and repairs its proof as well. Everything
+  else builds without it, since the Rust is in the repository.
+- What is proved is what Rattle makes of a text, and what is shipped is what
+  `rustc` makes of it. No proof says that the two are the same. And if the
+  compiler has a mistake, a proof may say too much. The tests of the Rust code
+  are there for both.
 
 ### Open questions
 
 - Where the compiler comes from. cave-home and cave-runtime are independent of
   each other, so neither can take it from the other one. A small repository only
-  for the compiler would serve both, and the owner's other projects in Rattle.
+  for the compiler would serve both.

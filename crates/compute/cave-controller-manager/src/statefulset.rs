@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! StatefulSet controller — ordered, identity-stable pod management.
 //!
-//! Upstream: [`pkg/controller/statefulset`]. Identity is `<name>-<ordinal>`;
+//! Upstream: `pkg/controller/statefulset`. Identity is `<name>-<ordinal>`;
 //! pods are created in ascending ordinal order, deleted in descending order,
 //! and PVCs are retained or deleted per the
 //! `persistentVolumeClaimRetentionPolicy` block in upstream v1.36.

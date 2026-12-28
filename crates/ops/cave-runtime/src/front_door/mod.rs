@@ -25,6 +25,7 @@ mod origin;
 mod proxies;
 mod registry;
 mod table;
+mod webhook;
 
 #[cfg(test)]
 mod routes;
@@ -35,14 +36,14 @@ pub use origin::{Allowed, host};
 
 use crate::metrics::http::{self, Requests};
 use crate::sign_in::{Address, SignIn, portal, session};
-use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, MatchedPath, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Json, Response};
+use axum::response::{IntoResponse, Json, Redirect, Response};
+use axum::{Extension, Router};
 use cave_auth::access::{Access, bound_to, is_tenant};
-use cave_auth::jwt_middleware::{JwtClaims, token_of};
+use cave_auth::jwt_middleware::{JwtClaims, basic_password, token_of};
 use cave_auth::people::{Gate, People, Somebody};
 use cave_auth::signing_key::SigningKey;
 use cave_auth::webhook_signature;
@@ -53,6 +54,7 @@ use proxies::Proxies;
 use serde_json::json;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use webhook::{Bodies, NotRead};
 
 /// Where the settings are from.
 const ALLOWED_ORIGINS: &str = "CAVE_ALLOWED_ORIGINS";
@@ -61,11 +63,13 @@ const WEBHOOK_SECRET: &str = "CAVE_WEBHOOK_SECRET";
 
 /// The webhooks a program elsewhere sends, which signs them if it can.
 const WEBHOOKS: [&str; 2] = ["/api/deploy/webhook", "/api/triggers/webhook"];
-/// The longest webhook GitHub sends has 25 MB.
-const LONGEST_WEBHOOK: usize = 25 * 1024 * 1024;
 
 /// What the lines of the log are named that say who has done what.
-const AUDIT: &str = "cave_runtime::audit";
+pub const AUDIT: &str = "cave_runtime::audit";
+
+/// Why something is refused. It goes with the answer, for the log.
+#[derive(Clone, Copy)]
+pub struct Why(pub &'static str);
 
 /// The header the logs and the traces take the tenant from.
 const TENANT: &str = "x-scope-orgid";
@@ -75,6 +79,7 @@ pub struct Settings {
     sign_in: Arc<SignIn>,
     proxies: Proxies,
     webhook_secret: String,
+    webhooks: Bodies,
 }
 
 impl Settings {
@@ -99,6 +104,7 @@ impl Settings {
             sign_in: Arc::new(SignIn::new(key, people, origins)),
             proxies: Proxies::default(),
             webhook_secret,
+            webhooks: Bodies::default(),
         })
     }
 
@@ -148,13 +154,26 @@ async fn who(State(settings): State<Arc<Settings>>, mut request: Request, next: 
     // Where there is no route, the answer is the page that says so.
     let is_a_page = (route.as_ref()).is_none_or(|route| table::is_a_page(route.as_str()));
     let browser = Browser::of(&settings, &request);
+    let mut line = Line::about(&request);
+    line.by = browser
+        .as_ref()
+        .map(|browser| browser.who.claims.sub.clone());
     let mut response = match checked(&settings, route.as_ref(), browser.as_ref(), request).await {
         Ok(request) => {
             let token = browser.as_ref().map(|browser| browser.token.clone());
-            let_in(&settings, route.as_ref(), token, request, next).await
+            let_in(
+                &settings,
+                route.as_ref(),
+                token,
+                &mut line.by,
+                request,
+                next,
+            )
+            .await
         }
         Err(refused) => refused,
     };
+    line.write(&response);
     if let Some(browser) = browser {
         if is_a_page {
             let token = settings.sign_in.cookies.page_token(&browser.key);
@@ -170,6 +189,50 @@ async fn who(State(settings): State<Arc<Settings>>, mut request: Request, next: 
     response
 }
 
+/// The line of the log about a request: who has done what, and who was not let
+/// do what, and why. It is written when this is dropped, so it is there as well
+/// for a client that goes away: what it has asked for can be done all the same.
+struct Line {
+    method: Method,
+    route: Option<MatchedPath>,
+    /// Not there for somebody who has not shown who they are, or with a signature
+    /// only.
+    by: Option<String>,
+    answer: Option<(StatusCode, Option<Why>)>,
+}
+
+impl Line {
+    fn about(request: &Request) -> Self {
+        Self {
+            method: request.method().clone(),
+            route: request.extensions().get().cloned(),
+            by: None,
+            answer: None,
+        }
+    }
+
+    fn write(mut self, answer: &Response) {
+        let why = answer.extensions().get().copied();
+        self.answer = Some((answer.status(), why));
+    }
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        let (method, by) = (&self.method, self.by.as_deref());
+        let route = self.route.as_ref().map_or("", MatchedPath::as_str);
+        let only_reads = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
+        let status = self.answer.map(|(status, _)| status.as_u16());
+        let why = self.answer.and_then(|(_, why)| Some(why?.0));
+        if why.is_some() || matches!(status, Some(401 | 403)) {
+            tracing::info!(target: AUDIT, by, %method, route, status, why, "refused");
+        } else if !only_reads {
+            let what = if status.is_some() { "done" } else { "gone" };
+            tracing::info!(target: AUDIT, by, %method, route, status, "{what}");
+        }
+    }
+}
+
 /// A request with the cookie of a session that goes on.
 struct Browser {
     token: String,
@@ -180,8 +243,19 @@ struct Browser {
 
 impl Browser {
     /// `None` also for a request that has a token in a header: that one counts.
+    /// A password that is no token of the server is for somebody else, for a
+    /// proxy that asks for one itself.
     fn of(settings: &Settings, request: &Request) -> Option<Self> {
-        if token_of(request).is_some() {
+        let is_basic = |value: &HeaderValue| value.to_str().is_ok_and(is_password);
+        let is_basic = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .is_some_and(is_basic);
+        let is_ours = |token: String| {
+            let gate = settings.gate();
+            !is_basic || gate.read(&token).is_ok() || gate.registry(&token, &[]).is_some()
+        };
+        if token_of(request).is_some_and(is_ours) {
             return None;
         }
         let cookie = session::cookie(request.headers(), session::SESSION)?;
@@ -224,10 +298,11 @@ async fn let_in(
     settings: &Settings,
     route: Option<&MatchedPath>,
     by_cookie: Option<String>,
+    by: &mut Option<String>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let token = token_of(&request).or(by_cookie);
+    let token = by_cookie.or_else(|| token_of(&request));
     let access = match route {
         Some(route) => table::who_may_use(request.method(), route.as_str()),
         // There is nothing there, and who has no token does not hear of it.
@@ -235,7 +310,7 @@ async fn let_in(
     };
     let route = route.map_or("", MatchedPath::as_str);
     if registry::is_part(route) {
-        return registry::enter(settings, token, request, next).await;
+        return registry::enter(settings, token, by, request, next).await;
     }
     // The store checks what is signed for it, and refuses the rest.
     let is_store = route == "/s3" || route.starts_with("/s3/");
@@ -259,13 +334,13 @@ async fn let_in(
         return match claims {
             None => sign_in(&request, wrong),
             Some(claims) => {
-                let (sub, method) = (&claims.sub, request.method());
-                tracing::info!(target: AUDIT, by = %sub, %method, route, ?access, "refused");
+                *by = Some(claims.sub.clone());
                 not_enough(access, &claims)
             }
         };
     }
     if let Some(claims) = claims {
+        *by = Some(claims.sub.clone());
         if let Some(tenant) = bound_to(&claims) {
             let Ok(tenant) = HeaderValue::from_str(tenant) else {
                 return no_tenant();
@@ -280,33 +355,51 @@ async fn let_in(
     if is_store {
         request.extensions_mut().insert(Admitted);
     }
-    // Who has done what. What only reads is not in the log.
-    let change = (claims_of(&request)).filter(|_| *request.method() != Method::GET);
-    let method = request.method().clone();
-    let response = next.run(request).await;
-    if let Some(by) = change {
-        let status = response.status().as_u16();
-        tracing::info!(target: AUDIT, %by, %method, route, status, "done");
-    }
-    response
+    next.run(request).await
 }
 
-fn claims_of(request: &Request) -> Option<String> {
-    let claims = request.extensions().get::<JwtClaims>();
-    claims.map(|claims| claims.sub.clone())
+/// Whether this is the value of `Authorization` with a name and a password.
+fn is_password(value: &str) -> bool {
+    basic_password(value).is_some()
+}
+
+/// Whether a browser shows the answer.
+fn is_for_a_person(request: &Request) -> bool {
+    let accepts = request.headers().get(header::ACCEPT);
+    accepts
+        .and_then(|accepts| accepts.to_str().ok())
+        .is_some_and(|accepts| accepts.contains("text/html"))
+}
+
+/// The page of this server that has sent a form.
+fn page_of_form(request: &Request) -> Option<String> {
+    let referer = request.headers().get(header::REFERER)?;
+    let referer: Uri = referer.to_str().ok()?.parse().ok()?;
+    let is_here = host(request.uri(), request.headers()).as_ref() == referer.authority();
+    let page = referer.path_and_query().filter(|_| is_here)?;
+    Some(page.to_string())
 }
 
 /// The answer to somebody without a token that counts (RFC 6750, section 3).
 /// A browser that shows the answer goes to the page for signing in, and comes
 /// back from there.
 fn sign_in(request: &Request, wrong_token: bool) -> Response {
-    let accepts = request.headers().get(header::ACCEPT);
-    let for_a_person = accepts
-        .and_then(|accepts| accepts.to_str().ok())
-        .is_some_and(|accepts| accepts.contains("text/html"));
-    if for_a_person && request.method() == Method::GET {
+    let shown = is_for_a_person(request);
+    if shown && request.method() == Method::GET {
         let page = request.uri().path_and_query();
         return portal::found(&portal::login_for(page.map_or("/", |page| page.as_str())));
+    }
+    // A form that comes after the session has ended. What was typed is gone; the
+    // page that had it is there again after the sign-in.
+    let kind = request.headers().get(header::CONTENT_TYPE);
+    let is_form = |kind: &HeaderValue| {
+        kind.as_bytes()
+            .starts_with(b"application/x-www-form-urlencoded")
+    };
+    if shown && kind.is_some_and(is_form) {
+        let page = page_of_form(request).map(|page| portal::login_for(&page));
+        let page = Redirect::to(page.as_deref().unwrap_or(portal::LOGIN));
+        return (Extension(Why("a form without a session")), page).into_response();
     }
     let (challenge, error) = match wrong_token {
         false => (
@@ -366,27 +459,44 @@ fn not_enough(access: Access, claims: &JwtClaims) -> Response {
     refuse(StatusCode::FORBIDDEN, challenge, needs)
 }
 
-fn refuse(status: StatusCode, challenge: &'static str, error: &str) -> Response {
+fn refuse(status: StatusCode, challenge: &'static str, error: &'static str) -> Response {
     let headers = [(header::WWW_AUTHENTICATE, challenge)];
-    (status, headers, Json(json!({ "error": error }))).into_response()
+    let error = (Extension(Why(error)), Json(json!({ "error": error })));
+    (status, headers, error).into_response()
 }
 
 /// Lets a webhook through that is from somebody who has the secret. Without a
 /// signature it needs a token like everything else.
 async fn webhook(settings: &Settings, request: Request, next: Next) -> Response {
-    let refused = || {
-        let error = "the signature does not fit the body and CAVE_WEBHOOK_SECRET";
-        (StatusCode::UNAUTHORIZED, Json(json!({ "error": error }))).into_response()
+    let refused = |status: StatusCode, error: &'static str| {
+        let error = (Extension(Why(error)), Json(json!({ "error": error })));
+        (status, error).into_response()
     };
+    let wrong = "the signature does not fit the body and CAVE_WEBHOOK_SECRET";
+    // With no secret nothing can be good.
     if !webhook_signature::can_be_good(&settings.webhook_secret, request.headers()) {
-        return refused();
+        return refused(StatusCode::UNAUTHORIZED, wrong);
     }
     let (parts, body) = request.into_parts();
-    let Ok(body) = axum::body::to_bytes(body, LONGEST_WEBHOOK).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    let held = match settings.webhooks.read(body).await {
+        Ok(held) => held,
+        Err(NotRead::TooLong) => {
+            return refused(StatusCode::PAYLOAD_TOO_LARGE, "the body is too long");
+        }
+        Err(NotRead::TooSlow | NotRead::Broken) => {
+            return refused(StatusCode::REQUEST_TIMEOUT, "the body has not come");
+        }
+        Err(NotRead::Full) => {
+            let error = "too many webhooks come at once, try again";
+            let mut answer = refused(StatusCode::SERVICE_UNAVAILABLE, error);
+            let headers = answer.headers_mut();
+            headers.insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            return answer;
+        }
     };
-    if !webhook_signature::is_good(&settings.webhook_secret, &parts.headers, &body) {
-        return refused();
+    if !webhook_signature::is_good(&settings.webhook_secret, &parts.headers, &held.body) {
+        return refused(StatusCode::UNAUTHORIZED, wrong);
     }
-    next.run(Request::from_parts(parts, Body::from(body))).await
+    let body = Body::from(held.body.clone());
+    next.run(Request::from_parts(parts, body)).await
 }

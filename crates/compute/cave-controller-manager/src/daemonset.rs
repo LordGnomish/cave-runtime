@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! DaemonSet controller — one pod per (eligible) node.
 //!
-//! Upstream: [`pkg/controller/daemon`]. The full controller computes the
+//! Upstream: `pkg/controller/daemon`. The full controller computes the
 //! schedulability of each node, respects taints/tolerations, and runs a
 //! rolling update similar to Deployment.
 

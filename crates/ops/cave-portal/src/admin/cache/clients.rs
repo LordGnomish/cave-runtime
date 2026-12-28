@@ -22,6 +22,7 @@ pub fn list_clients(
     ctx: &RequestCtx,
 ) -> Result<Vec<ClientRow>, CacheViewError> {
     ctx.authorise(Permission::CacheRead)?;
+    only_in_examples!(state);
     let entries = super::keyspace::list_entries(state, ctx)?;
     let n = entries.len().max(1) as u64;
     Ok((0..n)
