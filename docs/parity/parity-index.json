@@ -1377,6 +1377,7 @@
       "parity_ratio_source": "manifest",
       "partial_count": 0,
       "skipped_count": 11,
+      "source_sha": "v3.7.5",
       "stubs": null,
       "tier": "C",
       "total_count": 105,

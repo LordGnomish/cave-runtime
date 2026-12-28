@@ -601,8 +601,10 @@ impl<'a> Change<'a> {
         puts: &[&pb::PutRequest],
         budget: &mut Budget,
     ) -> EtcdResult<()> {
-        let (kvs, resp) = found(&self.keys, self.before, req, true)?;
-        budget.spend(resp.count.unsigned_abs() * Budget::LOOK)?;
+        let wanted = Keys::new(&req.key, &req.range_end);
+        // Those that are not there in the revision are looked at too.
+        budget.spend(self.keys.known(wanted) as u64 * Budget::LOOK)?;
+        let (kvs, _) = found(&self.keys, self.before, req, true)?;
         let size = |key: &[u8], value: &[u8]| match (req.count_only, req.keys_only) {
             (true, _) => 0,
             (_, true) => key.len() as u64 + 64,
@@ -611,7 +613,6 @@ impl<'a> Change<'a> {
         for kv in kvs {
             budget.spend(size(&kv.key, &kv.value))?;
         }
-        let wanted = Keys::new(&req.key, &req.range_end);
         for put in puts {
             budget.spend(Budget::LOOK)?;
             if wanted.contains(&put.key) {

@@ -4,7 +4,8 @@ CAVE HA/DR — production-grade Raft consensus, automatic failover, cross-region
 
 ## Status
 
-Tracked by `parity.manifest.toml`. Current fill ratio: **0.0000** (honest: 0.0000). Tier **C**.
+Tracked by `parity.manifest.toml`, which has the ratios and what they are counted
+from.
 
 ## Upstream
 

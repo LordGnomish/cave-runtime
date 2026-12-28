@@ -43,7 +43,8 @@ arc-swap = "1"
 notify = "6"
 
 # TLS stack
-rustls        = { version = "0.23", default-features = false, features = ["ring"] }
+cave-core     = { path = "../../core/cave-core", features = ["tls"] }
+rustls        = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 rustls-pemfile = "2"
 tokio-rustls  = "0.26"
 
@@ -53,16 +54,18 @@ ipnet = "2"
 # Base64 for DNS-over-HTTPS GET requests
 base64 = "0.22"
 
-# etcd backend. 0.21 brings nothing the plugin uses, and its build needs the
-# protobuf well-known types (`libprotobuf-dev`) besides `protoc`, which the CI
-# jobs do not install.
-etcd-client = "0.20"
+# etcd backend. Its build needs `protoc` and the well-known types of protobuf
+# (`protobuf-compiler` and `libprotobuf-dev` on Debian).
+etcd-client = "0.21"
 
 # futures utilities (join_all for spawned listeners)
 futures = "0.3"
 
 [dev-dependencies]
+# A certificate for the tests of src/server/dot.rs.
+rcgen = { version = "0.13", features = ["pem"] }
 proptest = "1"
+tempfile = "3"
 # With a clock that tests can move.
 tokio    = { workspace = true, features = ["test-util"] }
 # The canned etcd of `tests/pin_etcd.rs` speaks gRPC, which is HTTP/2 with

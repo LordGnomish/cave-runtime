@@ -269,9 +269,7 @@ impl ApiServer {
     }
 
     pub async fn client(&self, user: &str) -> Client {
-        rustls::crypto::aws_lc_rs::default_provider()
-            .install_default()
-            .ok();
+        cave_core::tls::install();
         let file = Kubeconfig::read_from(self.kubeconfig(user)).unwrap();
         let config = Config::from_custom_kubeconfig(file, &KubeConfigOptions::default()).await;
         let mut config = config.unwrap();

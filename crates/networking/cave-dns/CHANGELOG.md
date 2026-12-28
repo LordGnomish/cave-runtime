@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- DNS over TLS agrees on keys with `X25519MLKEM768` if the client can. The
+  provider of cryptography is the one of `cave_core::tls`.
 - `cave_dns::cluster`: a DNS server for the names of services (Kubernetes
   DNS-Based Service Discovery 1.1.0). `run(client, config, stop)` watches
   namespaces, services and EndpointSlices, answers over UDP and TCP, and asks
@@ -16,11 +18,11 @@ the runtime hits `v1.0`.
   questions, name servers without EDNS, and `run` ends with an error when a part
   of it ends.
 - `cluster`: a client has a smaller part of the connections and the questions.
-- etcd client: `etcd-client` 0.13.0 -> 0.20.0, and with it the gRPC library
+- etcd client: `etcd-client` 0.13.0 -> 0.21.1, and with it the gRPC library
   `tonic` 0.11.0 -> 0.14.9. The old one was built on `h2` 0.3, which
-  RUSTSEC-2026-0258 applies to and which has no patched release. 0.21 brings
-  nothing the plugin uses, and its build needs the protobuf well-known types
-  (`libprotobuf-dev`) besides `protoc`. TLS stays off (an `https` endpoint is
+  RUSTSEC-2026-0258 applies to and which has no patched release. The build needs
+  the well-known types of protobuf (`libprotobuf-dev` on Debian) besides
+  `protoc`. TLS stays off (an `https` endpoint is
   refused, as before) and the plugin source is unchanged; so are the request,
   the records, and that an endpoint nobody listens on is reported at once.
   Behaviour that changed with the library (the first two are pinned in

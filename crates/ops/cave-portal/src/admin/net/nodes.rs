@@ -6,7 +6,7 @@
 
 use super::NetViewError;
 use crate::admin::permission::{Permission, RequestCtx};
-use crate::admin::render::table;
+use crate::admin::render::{table, table_of_the_cluster};
 use crate::admin::state::{AdminState, NetEndpoint, scope};
 
 pub fn list_endpoints(
@@ -63,7 +63,10 @@ pub(crate) fn render_section(state: &AdminState, ctx: &RequestCtx) -> Result<Str
         .iter()
         .map(|e| {
             vec![
-                e.identity.to_string(),
+                match e.identity {
+                    NetEndpoint::NOBODY_KNOWS => "—".into(),
+                    number => number.to_string(),
+                },
                 e.namespace.clone(),
                 e.ip.clone(),
                 if e.ready { "Ready" } else { "NotReady" }.into(),
@@ -92,7 +95,12 @@ pub(crate) fn render_section(state: &AdminState, ctx: &RequestCtx) -> Result<Str
         a = agents.len(),
         e = endpoints.len(),
         agent_tbl = table(&["node", "version", "health", "identities"], &agent_rows),
-        endpoint_tbl = table(&["identity", "namespace", "ip", "ready"], &endpoint_rows),
+        endpoint_tbl = table_of_the_cluster(
+            state,
+            "endpoints",
+            &["identity", "namespace", "ip", "ready"],
+            &endpoint_rows
+        ),
     ))
 }
 

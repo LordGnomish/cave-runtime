@@ -13,8 +13,10 @@ use cave_auth::private_file;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
+use tracing::warn;
 
 /// The file with the tokens for new nodes.
 pub const TOKENS: &str = "bootstrap-tokens.json";
@@ -97,30 +99,107 @@ pub async fn replace(file: &Path, make: impl FnOnce() -> Result<Vec<u8>>) -> Res
 }
 
 /// Why there is no start with a snapshot that nobody can read, and what the
-/// operator can do. `log` has every change since the cluster was made.
+/// operator can do.
 pub fn unreadable(snapshot: &Path, log: &Path) -> String {
     format!(
         "cannot read the snapshot {}. Put the one from a backup in its place, or move it away: \
-         the next start then takes every change from the log, {}",
+         the next start then takes what the log has, {}",
         snapshot.display(),
         log.display()
     )
 }
 
-/// The records in a log, each of them behind its length in four bytes, and where
-/// the last one ends. A write that was cut off leaves a part of one at the end,
-/// or zeros.
-pub fn records(log: &[u8]) -> (Vec<&[u8]>, usize) {
-    let (mut records, mut read, mut whole) = (Vec::new(), 0, 0);
-    while let Some((length, behind)) = log[read..].split_first_chunk() {
-        let Some(record) = behind.get(..u32::from_le_bytes(*length) as usize) else {
-            break;
-        };
-        read += 4 + record.len();
-        if !record.is_empty() {
-            records.push(record);
-            whole = read;
+/// Writes `bytes` into a file beside `file` that nothing takes the place of, and
+/// returns its name: that of `file` with `why` and a number. What is there
+/// already is not written again.
+pub async fn keep(file: &Path, why: &str, bytes: &[u8]) -> Result<PathBuf> {
+    for number in 1.. {
+        let mut name = file.as_os_str().to_owned();
+        name.push(format!(".{why}-{number}"));
+        let name = PathBuf::from(name);
+        match tokio::fs::read(&name).await {
+            Ok(there) if there == bytes => return Ok(name),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                replace(&name, || Ok(bytes.to_vec())).await?;
+                return Ok(name);
+            }
+            Err(e) => return Err(e).with_context(|| format!("read {}", name.display())),
         }
     }
-    (records, whole)
+    unreachable!("there is always one more number")
+}
+
+// ── Logs ─────────────────────────────────────────────────────────────────────
+
+/// What there is to read in a log.
+#[derive(Debug, Default)]
+pub struct Records<'a> {
+    /// The whole records without their length, and where each of them begins.
+    pub bodies: Vec<(usize, &'a [u8])>,
+    /// Where the last one ends.
+    pub whole: usize,
+    /// Where the last bytes in front of that end that are in no whole record,
+    /// or 0.
+    pub unread: usize,
+}
+
+/// What begins at a place in a log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Begins {
+    /// A whole record that is so long, its length included.
+    Whole(usize),
+    /// A part of one that would be so long. All up to there belongs to it.
+    Part(usize),
+    /// Nobody knows how long it is.
+    Something,
+}
+
+/// The records in a log, each of them behind its length in four bytes. `what_is`
+/// says what begins with these bytes.
+///
+/// A write that was cut off leaves a part of a record, and a program from before
+/// this was looked after went on behind it. So where none begins, the next one
+/// is looked for byte by byte.
+pub fn records(log: &[u8], what_is: impl Fn(&[u8]) -> Begins) -> Records<'_> {
+    let (mut found, mut at, mut unread) = (Records::default(), 0, 0);
+    // Where the last one ends that has a length.
+    let mut end = 0;
+    while at < log.len() {
+        match what_is(&log[at..]) {
+            Begins::Whole(length) => {
+                found.bodies.push((at, &log[at + 4..at + length]));
+                at += length;
+                (found.whole, found.unread, end) = (at, unread, at);
+            }
+            Begins::Part(length) if at == end => {
+                at = log.len().min(at + length);
+                (unread, end) = (at, at);
+            }
+            _ => {
+                at += 1;
+                unread = at;
+            }
+        }
+    }
+    found
+}
+
+/// Cuts a log behind its last whole record, so that the next one can be read by
+/// every program. What stands there goes into a file beside the log first.
+pub async fn cut(log: &Path, opened: &File, whole: u64) -> Result<()> {
+    let failed = || format!("cut {}", log.display());
+    let bytes = tokio::fs::read(log).await.with_context(failed)?;
+    let Some(end) = bytes.get(whole as usize..).filter(|end| !end.is_empty()) else {
+        return Ok(());
+    };
+    let kept = keep(log, "cut", end).await?;
+    warn!(
+        log = %log.display(),
+        whole,
+        cut = end.len(),
+        kept = %kept.display(),
+        "the log ends with something that is no whole record; it is cut off and kept"
+    );
+    opened.set_len(whole).await.with_context(failed)
 }

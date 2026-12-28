@@ -7,6 +7,37 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The ports of a cluster, 6443 and 2379, agree on keys with X25519 and ML-KEM-768
+  together (`X25519MLKEM768`). A client that cannot gets a classical group, so
+  nothing has to be changed. The nodes talk to each other the same way. What the
+  server fetches from elsewhere, an image for instance, still goes through the
+  TLS library of the computer. Certificates are as before.
+- `--run-pods` (`CAVE_RUN_PODS`) makes the computer a node of the cluster in the
+  data folder: the network of the pods, the rules for services, names, the
+  kubelet, the controllers and the scheduler run in this program, each as a part
+  that starts again by itself. It is off without the option. An empty data
+  folder gets a cluster first, and one that has joined another cluster ends the
+  start. `docs/runbook/06-one-computer.md` says what it needs, who can become root
+  by it and how to go back. **A cluster that is there already:** what is written
+  in it begins to run with this option, see the runbook.
+- `--run-pods` and `CAVE_DEV_MODE` do not go together: the server ends with a
+  sentence that says so. The network of the pods is the one of this program, also
+  where another one has files in `/etc/cni/net.d`; the log names them.
+- Port 8080 has the objects of the cluster in the data folder. Before, it had
+  others of its own, which were gone after a restart and which no part read. In
+  developer mode it still has.
+- `cave-runtime node clean-up` takes away what stays when the server has ended.
+- `/health` names the parts and their states, and `/ready` is 503 until all of
+  them are ready. Without `--run-pods` there are none.
+- `/api/controller-manager` and `/api/health` say that no controllers run when none
+  do, and `/api/cloud-controller-manager` that this program runs none at all. The
+  list of the controllers is that of those there are.
+- The log has the warnings and errors of every part, also when `RUST_LOG` is not
+  set. Before, it had only what the server itself and its HTTP layer say.
+- `/metrics` has the stores of a cluster and Raft: whether there is a leader,
+  which nodes are heard, how long a change takes to be committed and to be on the
+  disk, what could not be written, the room on the disk, the age of the
+  snapshots, and when the certificates end. Ten alerts look at them.
 - **The pages of the administrator show no examples any more.** What stood in
   most tables below `/admin` was the same on every server and came from the
   source. They are empty until they are connected to the modules, and say so.
@@ -145,11 +176,21 @@ the runtime hits `v1.0`.
   AWS signature version 4, or as a URL from `/s3/presign`. The store checks it.
 - A cluster has the last value of every key of its etcd after a restart, after a
   `kill -9` as well. Before, a restart could bring an older value of a key back,
-  or a key that was deleted. The first start goes through the whole log once, and
-  the last values are there again. **Make a copy of the data folder before that
-  start:** where the log of the older version is not whole, older values can come
-  back. When that is so is in `docs/runbook/04-kubernetes-infrastructure.md`,
-  section 4.13.
+  or a key that was deleted. **Make a copy of the data folder before the first
+  start of this version.** That start goes through the whole log once, and the last
+  values are there again. More is in
+  `docs/runbook/04-kubernetes-infrastructure.md`, section 4.13.
+  - The log of an older version can have a part of a record in its middle, after a
+    full disk or a power cut, and it can lack changes that the snapshot has. The
+    first start leaves the one out and takes the others from the snapshot, for
+    etcd and for the apiserver. If a key is different afterwards from what it was
+    in the snapshot, that stays as `snapshot.bin.kept-1` or
+    `snapshot.json.kept-1`, and a line names it.
+  - What a start cuts off the end of a log stays as `wal.log.cut-1`.
+  - The log of etcd gets the changes of a moment with more than 4096 of them, or
+    with a full disk, afterwards. If somebody empties it while the server runs, it
+    goes on and gets every key. Before, it was filled with zeros, and what came
+    behind them could not be read.
   - The revisions and versions of the keys go on where they were. They began
     anew at every start, and they decided what was repeated from the log.
   - 2379 answers a change when it is on the disk, and with a 500 that says so if
@@ -158,7 +199,12 @@ the runtime hits `v1.0`.
     once.
   - `etcd/wal.log` has a mark in front of every snapshot. It says from where on
     the revisions of the log can be compared. What an older version has written
-    behind it is repeated in its order. An older version can read the log.
+    behind it is repeated in its order.
+  - What a transaction or a delete of several keys has changed is one record in
+    the log. After a `kill -9` or a power failure it is there as a whole or not
+    at all. An older version can read the other records and passes these over, so
+    end the server with SIGTERM before going back to one: the snapshot has
+    everything then.
   - A snapshot that cannot be read ends the start, that of etcd and that of the
     apiserver. The message names the file and what to do. Before, the cluster
     went on without what was in it.

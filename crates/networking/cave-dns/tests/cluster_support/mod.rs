@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 /// rustls wants to know which cryptography to use before the first client.
 pub fn choose_cryptography() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    cave_core::tls::install();
 }
 
 /// Creates the object, or replaces the one of that name.

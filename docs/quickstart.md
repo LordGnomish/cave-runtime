@@ -163,7 +163,7 @@ image.
 | Need | Why |
 |------|-----|
 | Rust **1.95+** | The oldest that is supported. `rustup default stable`. |
-| `protoc` | Code generation for a handful of crates. `brew install protobuf` / `apt install protobuf-compiler`. |
+| `protoc` | Code generation for a handful of crates. `brew install protobuf` / `apt install protobuf-compiler libprotobuf-dev`. |
 | `curl`, `jq` | Two of the ten lines above ask the server without `cavectl`. |
 | Docker (optional) | Integration tests that spin up real upstreams. |
 | Ollama (optional) | `cave-hermes` / local-LLM workflows. |
@@ -183,7 +183,14 @@ Nothing has to be set. This is what a start looks at:
 | `CAVE_WEBHOOK_SECRET` | | a webhook needs a token |
 | `CAVE_TRUSTED_PROXIES` | | the address of a request is the one its connection is from |
 | `CAVE_STORE_SECRET` | | a new key at every start, which only the server knows |
-| `RUST_LOG` | | `cave_runtime=info,tower_http=info` |
+| `CAVE_RUN_PODS` | `--run-pods` | this computer runs no pods |
+| `RUST_LOG` | | `warn,cave_runtime=info,tower_http=info` |
+
+With `--run-pods` a Linux computer runs what somebody applies, and the server is
+root there. **Whoever may make a pod can then become root on the computer**, every
+`platform_admin` among them. Read
+[One computer that runs what you apply](runbook/06-one-computer.md) before the
+first start.
 
 The data folder belongs to the user the server runs as, or to root, and is on
 a disk that keeps the owner and the permissions of a file. The server looks at
@@ -219,7 +226,8 @@ takes the two users that are shown on it, and `POST /api/auth/token` gives
 everyone who asks a token for any name and with any role, without a password.
 Leave it off on a server that anybody else can reach. Tokens count in the mode
 they were given out in: after the next start without `CAVE_DEV_MODE` the ones
-from this mode are worth nothing.
+from this mode are worth nothing. The objects of Kubernetes that port 8080 has in
+this mode are not those of a cluster, and are gone when the server ends.
 
 What a token is good for is up to the roles in it: `viewer` reads, `developer`
 reads and writes in the modules, `platform_admin` does everything, and
@@ -344,7 +352,9 @@ A production deployment typically uses:
 5. **Network:** plain TCP/IP between nodes; mesh dataplane is `cave-mesh`
    Ambient (no sidecar). Identity is SPIFFE via `cave-auth`.
 6. **TLS:** managed by `cave-certs` (ACME) and `cave-vault` (issuing CA).
-   PQC-hybrid handshake by default.
+   The ports of a cluster (6443, 2379) and of the kubelet agree on keys with
+   X25519 and ML-KEM-768 together, and with a classical group if the client
+   cannot. Certificates are classical. Port 8080 has no TLS.
 7. **Backup:** `cave-backup` runs scheduled snapshots; `cavectl` has no
    working command to restore one yet.
 8. **Observability:** built-in `cave-metrics` (Prometheus parity),

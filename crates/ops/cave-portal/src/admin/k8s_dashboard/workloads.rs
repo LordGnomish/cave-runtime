@@ -4,7 +4,7 @@
 
 use super::K8sDashboardViewError;
 use crate::admin::permission::{Permission, RequestCtx};
-use crate::admin::render::{escape, table};
+use crate::admin::render::{escape, table_of_the_cluster};
 use crate::admin::state::AdminState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,7 +138,9 @@ pub(super) fn render_section(
         tp = summary.total_pods,
         rp = summary.running_pods,
         fp = summary.failing_pods,
-        tbl = table(
+        tbl = table_of_the_cluster(
+            state,
+            "nodes",
             &["node", "node_state", "pod", "status", "restarts"],
             &table_rows
         ),

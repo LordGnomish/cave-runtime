@@ -4,7 +4,7 @@
 
 use super::K8sDashboardViewError;
 use crate::admin::permission::{Permission, RequestCtx};
-use crate::admin::render::table;
+use crate::admin::render::{table, table_of_the_cluster};
 use crate::admin::state::{AdminState, scope};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,7 +111,12 @@ pub(super) fn render_section(
 </section>"#,
         nn = nodes.len(),
         nsn = namespaces.len(),
-        node_tbl = table(&["name", "status", "cpu", "mem", "taints"], &node_rows),
+        node_tbl = table_of_the_cluster(
+            state,
+            "nodes",
+            &["name", "status", "cpu", "mem", "taints"],
+            &node_rows
+        ),
         ns_tbl = table(&["name", "status", "pods"], &ns_rows),
     ))
 }

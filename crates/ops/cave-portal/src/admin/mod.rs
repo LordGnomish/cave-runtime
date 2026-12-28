@@ -220,6 +220,9 @@ async fn mesh_handler(
     AxumState(state): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
+    if let Err(e) = state.materialise_net_endpoints(&ctx.tenant).await {
+        tracing::warn!(error = %e, "no endpoints from the apiserver; the page says so");
+    }
     mesh::render(&state, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -405,17 +408,9 @@ async fn kamaji_handler(
 /// the mesh page with anchor IDs preserved (`#net-flows`,
 /// `#net-policies`, `#net-nodes`, `#net-identities`), so existing
 /// deep-links land on the right tab.
-async fn net_handler(
-    AxumState(state): AxumState<Arc<AdminState>>,
-    Session(ctx): Session,
-) -> axum::response::Response {
+async fn net_handler(Session(ctx): Session) -> axum::response::Response {
     use axum::response::{IntoResponse, Redirect};
     let tenant_id = ctx.tenant.as_str();
-    // Pre-warm the state cache so the redirected mesh page renders
-    // fresh net data on first paint.
-    if let Err(e) = state.materialise_net_endpoints(&ctx.tenant).await {
-        tracing::warn!(error = %e, "net materialise failed; mesh page will use cached rows");
-    }
     Redirect::permanent(&format!(
         "/admin/mesh?tenant_id={}#net-flows",
         urlencode_query(tenant_id),
@@ -1057,10 +1052,21 @@ async fn loki_handler(
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
     loki::render(&s, &ctx).map(Html).map_err(err_to_response)
 }
+/// Nodes and pods as the cluster has them now. The page says so if the apiserver
+/// has given none.
+async fn ask_for_nodes_and_pods(state: &AdminState, tenant: &TenantId) {
+    let nodes = state.materialise_scheduler_nodes(tenant);
+    let (nodes, pods) = tokio::join!(nodes, state.materialise_kubelet_pods(tenant));
+    for e in [nodes.err(), pods.err()].into_iter().flatten() {
+        tracing::warn!(error = %e, "no nodes or no pods from the apiserver; the page says so");
+    }
+}
+
 async fn k8s_dashboard_handler(
     AxumState(s): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
+    ask_for_nodes_and_pods(&s, &ctx.tenant).await;
     k8s_dashboard::render(&s, &ctx)
         .map(Html)
         .map_err(err_to_response)
@@ -1119,6 +1125,7 @@ async fn k8s_dash_nodes_handler(
 ) -> Result<Html<String>, (StatusCode, Html<String>)> {
     ctx.authorise(Permission::K8sDashboardRead)
         .map_err(err_to_response)?;
+    ask_for_nodes_and_pods(&s, &ctx.tenant).await;
     let section = kubelet::nodes::render_section(&s, &ctx).map_err(err_to_response)?;
     Ok(k8s_dash_section(&ctx, "nodes", section))
 }
@@ -1419,35 +1426,17 @@ async fn events_stream_handler(
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(15))))
 }
 
+/// Nothing carries these out yet, so nothing is noted as done either.
 async fn bulk_submit_handler(
-    AxumState(state): AxumState<Arc<AdminState>>,
     Session(ctx): Session,
     axum::Json(req): axum::Json<bulk::BulkOpRequest>,
-) -> Result<axum::Json<bulk::BulkOpResult>, (StatusCode, Html<String>)> {
-    // No-op executor by default — submit endpoint is exposed for
-    // dashboards that build their own executor via the in-process
-    // shared state. For now we emulate the dry-run flow so the
-    // round trip is verifiable.
-    let exec = bulk::FixedExecutor::new();
-    let result = bulk::submit(&ctx, &req, &exec).map_err(err_to_response)?;
-    // Best-effort audit record so the activity feed sees the action.
-    state.audit_store.record(
-        ctx.persona.as_str(),
-        audit::AuditAction::Operate,
-        format!("bulk/{}", req.kind.as_str()),
-        if result.is_full_success() {
-            audit::AuditResult::Ok
-        } else {
-            audit::AuditResult::Error
-        },
-        format!(
-            "targets={} ok={} fail={}",
-            req.targets.len(),
-            result.ok_count,
-            result.fail_count
-        ),
-    );
-    Ok(axum::Json(result))
+) -> Result<axum::response::Response, (StatusCode, Html<String>)> {
+    for needed in [Permission::BulkOpsSubmit, req.kind.required_permission()] {
+        ctx.authorise(needed).map_err(err_to_response)?;
+    }
+    Ok(cave_core::not_there::not_there(
+        "Changes to several objects at once are not carried out yet.",
+    ))
 }
 
 // ── 2026-05-13 P1 scratch handlers ──────────────────────────────────

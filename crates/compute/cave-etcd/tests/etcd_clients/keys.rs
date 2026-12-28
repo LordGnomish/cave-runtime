@@ -625,10 +625,23 @@ async fn a_transaction_compares_so_much_at_most() {
         ..Default::default()
     };
     assert!(ok(server.kv().txn(ask(5)).await).succeeded);
+    let too_large = "etcdserver: request is too large";
     let answer = server.kv().txn(ask(128)).await;
-    refused(
-        answer,
-        Code::InvalidArgument,
-        "etcdserver: request is too large",
-    );
+    refused(answer, Code::InvalidArgument, too_large);
+
+    // So is counting, also in a revision in which there was nothing yet.
+    let count = |many: usize| pb::TxnRequest {
+        success: vec![
+            op(Op::RequestRange(pb::RangeRequest {
+                count_only: true,
+                revision: 1,
+                ..all()
+            }));
+            many
+        ],
+        ..Default::default()
+    };
+    ok(server.kv().txn(count(5)).await);
+    let answer = server.kv().txn(count(128)).await;
+    refused(answer, Code::InvalidArgument, too_large);
 }

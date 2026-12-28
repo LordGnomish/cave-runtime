@@ -9,6 +9,8 @@
 //!
 //! All user data MUST flow through [`escape`]; raw interpolation is a bug.
 
+use crate::admin::runtime_client::Answer;
+use crate::admin::state::AdminState;
 use std::fmt::Write;
 
 /// HTML attribute / text escaper. Escapes the five XML special characters.
@@ -206,6 +208,25 @@ pub fn table_of_the_server(headers: &[&str], rows: &[Vec<String>], why: &str) ->
         escape(why)
     );
     table_or(headers, rows, &none)
+}
+
+/// The table of a page that asks the apiserver for `what`. It says why it has no
+/// rows, and when they are from an earlier answer.
+pub fn table_of_the_cluster(
+    state: &AdminState,
+    what: &str,
+    headers: &[&str],
+    rows: &[Vec<String>],
+) -> String {
+    match state.answer(what) {
+        Some(answer) if rows.is_empty() => table_of_the_server(headers, rows, &answer.why(what)),
+        None | Some(Answer::Given) => table(headers, rows),
+        Some(answer) => format!(
+            r#"<p class="mb-2 text-sm text-red-700">{} What is here is from before.</p>{}"#,
+            escape(&answer.why(what)),
+            table(headers, rows)
+        ),
+    }
 }
 
 fn table_or(headers: &[&str], rows: &[Vec<String>], none: &str) -> String {
