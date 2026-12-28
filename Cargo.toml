@@ -53,8 +53,6 @@ reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-feature
 # Observability
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-opentelemetry = "0.27"
-opentelemetry-otlp = "0.27"
 prometheus-client = "0.26"
 # Utilities
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -66,9 +64,7 @@ clap = { version = "4", features = ["derive"] }
 sha2 = "0.11"
 hex = "0.4"
 # Security scanning
-aho-corasick = "1"
 regex = "1"
-tree-sitter = "0.24"
 # Kubernetes
 kube = { version = "5.3", features = ["runtime", "derive"] }
 # 0.29 has the types of Kubernetes 1.33 to 1.37 (`latest`), and not yet of 1.38.
@@ -86,17 +82,12 @@ p256 = { version = "0.14", features = ["ecdsa", "pem", "pkcs8", "ecdh", "getrand
 # ECDSA over NIST P-384 / P-521 — XMLDSig ECDSA-SHA384 / ECDSA-SHA512 for SAML 2.0 signing.
 p384 = { version = "0.14", features = ["ecdsa", "pem", "pkcs8", "getrandom"] }
 p521 = { version = "0.14.1", features = ["ecdsa", "pem", "pkcs8", "getrandom"] }
-# HTTP client (for upstream tracking, uptime probes)
-reqwest-middleware = "0.4"
 # Persistence
 # `bundled` compiles the SQLite in the crate. The default features are off: they
 # are a cache for `prepare_cached`, which nothing here calls, and a SQLite build
 # for wasm32.
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 async-trait = "0.1"
-# Testing — container-backed integration tests
-testcontainers = "0.23"
-testcontainers-modules = { version = "0.11", features = ["postgres"] }
 # Markdown rendering
 pulldown-cmark = "0.13"
 # Encoding
