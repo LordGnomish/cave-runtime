@@ -629,7 +629,7 @@ fn decode_batch(r: &mut CompactReader<'_>) -> Result<ThriftBatch> {
 /// Decode a Jaeger Thrift Compact protocol UDP packet (emitBatch oneway call).
 ///
 /// Packet layout:
-///   [protocol_id: 0x82][version|type: 0x01/0x04][method_name_len varint][method_name]
+///   `[protocol_id: 0x82][version|type: 0x01/0x04][method_name_len varint][method_name]`
 ///   [seq_id varint][Batch struct]
 pub fn parse_jaeger_thrift_compact(data: &[u8], tenant_id: &str) -> Result<Vec<Span>> {
     let mut r = CompactReader::new(data);
@@ -670,7 +670,7 @@ pub fn parse_jaeger_thrift_compact(data: &[u8], tenant_id: &str) -> Result<Vec<S
 }
 
 /// Decode a bare Thrift Binary protocol batch (HTTP collector).
-/// Binary format: [type 1B][field_id 2B BE][value]... stop=0x00
+/// Binary format: `[type 1B][field_id 2B BE][value]... stop=0x00`
 pub fn parse_jaeger_thrift_binary(data: &[u8], tenant_id: &str) -> Result<Vec<Span>> {
     // For binary protocol, skip the message header and decode the batch struct
     // Binary message header: [version 0x80 0x01][type 1B][name len 4B][name][seq_id 4B]

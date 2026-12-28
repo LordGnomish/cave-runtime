@@ -76,7 +76,7 @@ pub struct GroupKind {
 pub struct ProjectRole {
     pub name: String,
     pub description: Option<String>,
-    /// Casbin-style policy rules: "p, <role>, <resource>, <action>"
+    /// Casbin-style policy rules: `p, <role>, <resource>, <action>`
     pub policies: Vec<String>,
     pub jwt_tokens: Vec<JwtToken>,
     pub groups: Vec<String>,

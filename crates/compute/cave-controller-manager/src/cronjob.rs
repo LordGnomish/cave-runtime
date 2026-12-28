@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! CronJob controller — schedules `Job` objects on a cron expression.
 //!
-//! Upstream: [`pkg/controller/cronjob`] (the v2 controller). The full
+//! Upstream: `pkg/controller/cronjob` (the v2 controller). The full
 //! controller deals with concurrency policy, deadline, time-zone strings,
 //! and starting-deadline-seconds. This scaffold only validates the schedule
 //! string shape and decides whether a fire is due.

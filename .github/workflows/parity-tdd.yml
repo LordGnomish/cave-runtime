@@ -29,6 +29,10 @@ jobs:
         with:
           toolchain: "1.95"
       - uses: Swatinem/rust-cache@v2
+        with:
+          # The cache that the jobs of ci.yml write.
+          shared-key: ci-1.95
+          save-if: false
 
       - name: Build cave-tdd-check
         run: cargo build -p cave-upstream-watchd --bin cave-tdd-check
@@ -59,10 +63,10 @@ jobs:
           crates=()
           for folder in $(grep -oE '^crates/[^/]+/[^/]+/' <<< "$changed" | sort -u); do
             [ -f "$folder/Cargo.toml" ] || continue
-            crates+=(-p "$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$folder/Cargo.toml" | head -1)")
+            crates+=("$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$folder/Cargo.toml" | head -1)")
           done
-          echo "${crates[*]:-no crate}"
-          [ ${#crates[@]} -eq 0 ] || cargo test --locked --no-fail-fast "${crates[@]}"
+          echo "crates=${crates[*]}" | tee -a "$GITHUB_OUTPUT"
+          [ ${#crates[@]} -eq 0 ] || cargo test --locked --no-fail-fast "${crates[@]/#/-p=}"
 
       - name: Run cave-tdd-check (soft mode)
         # `--soft` keeps parity_ratio_delta out of the verdict so the gate
@@ -70,11 +74,13 @@ jobs:
         # parity-index job below contributes its own signal.
         env:
           TESTS_PASS: ${{ steps.tests.outcome == 'success' }}
+          TESTED: ${{ steps.tests.outputs.crates }}
         run: |
           ./target/debug/cave-tdd-check \
             --base "${{ steps.base.outputs.base }}" \
             --branch HEAD \
             --tests-pass="$TESTS_PASS" \
+            --tested="$TESTED" \
             --check-stubs \
             --json \
             --soft > tdd-report.json || code=$?
@@ -100,6 +106,10 @@ jobs:
         with:
           toolchain: "1.95"
       - uses: Swatinem/rust-cache@v2
+        with:
+          # The cache that the jobs of ci.yml write.
+          shared-key: ci-1.95
+          save-if: false
 
       - name: cargo test — cave-upstream-watchd
         # The Charter v2 gate's own tests must pass.

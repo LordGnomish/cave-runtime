@@ -134,7 +134,8 @@ fn run_step(repo: &Path, step: &str, base: &str) -> Output {
         );
     Command::new("bash")
         .current_dir(repo)
-        .envs([("BASE", base), ("TESTS_PASS", "true")])
+        .envs([("BASE", base), ("TESTS_PASS", "true"), ("TESTED", "a b")])
+        .env("GITHUB_OUTPUT", repo.join(".git/output"))
         .args([
             "-e",
             "-c",
@@ -152,6 +153,7 @@ fn the_ci_job_shows_its_report_when_it_refuses() {
         let done = run_step(repo.path(), step, "main");
         assert_eq!(done.status.code(), Some(code), "{done:?}");
         assert_eq!(report(&done)["pass"], code == 0, "{done:?}");
+        assert_eq!(report(&done)["tested"], serde_json::json!(["a", "b"]));
     }
 }
 
@@ -159,6 +161,11 @@ fn the_ci_job_shows_its_report_when_it_refuses() {
 fn the_ci_job_tests_the_crates_that_change() {
     let step = "Tests of the crates that the pull request changes";
     let repo = good_branch();
+    let handed_on = || std::fs::read_to_string(repo.path().join(".git/output")).unwrap();
+    // The crate has no manifest yet, so there is nothing to test.
+    let done = run_step(repo.path(), step, "main");
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(handed_on(), "crates=\n");
     std::fs::write(
         repo.path().join("crates/ops/cave-foo/Cargo.toml"),
         "name = \"foo\"\n",
@@ -168,9 +175,10 @@ fn the_ci_job_tests_the_crates_that_change() {
     let said = String::from_utf8_lossy(&done.stdout);
     assert!(done.status.success(), "{done:?}");
     assert!(
-        said.ends_with("cargo test --locked --no-fail-fast -p foo\n"),
+        said.ends_with("cargo test --locked --no-fail-fast -p=foo\n"),
         "{said}"
     );
+    assert!(handed_on().ends_with("\ncrates=foo\n"), "{}", handed_on());
     // Nothing to compare with is a failure, and not a change of no crate.
     let done = run_step(repo.path(), step, "not-there");
     assert!(!done.status.success(), "{done:?}");
@@ -188,6 +196,35 @@ fn the_ci_job_installs_what_the_tests_need() {
     let here = packages("parity-tdd.yml");
     for package in packages("ci.yml") {
         assert!(here.contains(&package), "{package} is not in {here:?}");
+    }
+}
+
+#[test]
+fn the_report_says_what_was_tested() {
+    let repo = good_branch();
+    let tested = |args: &[&str]| report(&check(repo.path(), args))["tested"].clone();
+    assert_eq!(tested(&["--json"]), serde_json::Value::Null);
+    assert_eq!(tested(&["--json", "--tested="]), serde_json::json!([]));
+    assert_eq!(
+        tested(&["--json", "--tested=a b"]),
+        serde_json::json!(["a", "b"])
+    );
+    let done = check(repo.path(), &["--tested="]);
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(
+        said.contains("no crate changed, so no test has run"),
+        "{said}"
+    );
+}
+
+/// Only the jobs of ci.yml write a cache of the workspace.
+#[test]
+fn the_ci_job_writes_no_cache_of_its_own() {
+    let text = workflow("parity-tdd.yml");
+    let caches = text.matches("Swatinem/rust-cache").count();
+    assert!(caches > 0);
+    for line in ["shared-key: ci-1.95", "save-if: false"] {
+        assert_eq!(text.matches(line).count(), caches, "{line}");
     }
 }
 
@@ -212,6 +249,7 @@ fn a_stub_is_named() {
 fn calls_of_the_ci_job(tests_pass: &str) -> Vec<Vec<String>> {
     let text = workflow("parity-tdd.yml");
     assert!(text.contains("TESTS_PASS: ${{ steps.tests.outcome == 'success' }}"));
+    assert!(text.contains("TESTED: ${{ steps.tests.outputs.crates }}"));
     let joined = text.replace("\\\n", " ");
     joined
         .lines()
