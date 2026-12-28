@@ -5,9 +5,10 @@
 //! cave-auth surfaces. Visual port of
 //! `js/apps/admin-ui/src/user-federation/UserFederationLdapSettings.tsx`.
 
-use super::{AuthAdminError, render_admin_nav, require_platform};
+use super::{AuthAdminError, not_connected, render_admin_nav, require_platform};
 use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_full};
+use crate::admin::state::AdminState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LdapProvider {
@@ -72,8 +73,16 @@ pub fn default_provider() -> LdapProvider {
     }
 }
 
-pub fn render(ctx: &RequestCtx) -> Result<String, AuthAdminError> {
+pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AuthAdminError> {
     require_platform(ctx)?;
+    only_in_examples!(
+        state,
+        not_connected(
+            ctx,
+            "/admin/auth/ldap",
+            "The connection to a directory (LDAP)"
+        )
+    );
     let p = default_provider();
     let body = format!(
         r#"{nav}
@@ -179,13 +188,13 @@ mod tests {
     #[test]
     fn render_blocks_tenant_admin() {
         let ctx = RequestCtx::developer_as("acme", &[], Persona::TenantAdmin);
-        assert!(render(&ctx).is_err());
+        assert!(render(&AdminState::seeded(), &ctx).is_err());
     }
 
     #[test]
     fn render_emits_required_ldap_form_fields() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         for name in [
             "displayName",
             "vendor",
@@ -206,7 +215,7 @@ mod tests {
     #[test]
     fn render_includes_test_connection_and_sync_actions() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("Test connection"));
         assert!(html.contains("Sync all users"));
     }

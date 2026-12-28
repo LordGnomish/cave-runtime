@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! The kubelet as a program of its own, to try it out and for the tests.
-//! `cave-runtime` does not start the kubelet yet.
+//! `cave-runtime --run-pods` has it in it.
 
 #[cfg(target_os = "linux")]
 fn main() {
@@ -23,7 +23,7 @@ fn main() {
 mod on_linux {
     use cave_kubelet::node::config::NodeConfig;
     use cave_kubelet::node::run::run;
-    use cave_kubelet::node::server::ServerConfig;
+    use cave_kubelet::node::server::{Listen, ServerConfig};
     use kube::config::{KubeConfigOptions, Kubeconfig};
     use kube::{Client, Config};
     use std::path::Path;
@@ -71,7 +71,7 @@ mod on_linux {
             return Err(USAGE.into());
         }
         config.server = listen.map(|address| ServerConfig {
-            address,
+            listen: Listen::At(address),
             certificate: None,
             client_ca,
         });
@@ -80,9 +80,7 @@ mod on_linux {
             .with_env_filter(filter.unwrap_or_else(|_| "info".into()))
             .with_writer(std::io::stderr)
             .init();
-        rustls::crypto::aws_lc_rs::default_provider()
-            .install_default()
-            .ok();
+        cave_core::tls::install();
         let file = Kubeconfig::read_from(&kubeconfig).map_err(|e| e.to_string())?;
         let made = Config::from_custom_kubeconfig(file, &KubeConfigOptions::default()).await;
         let mut api = made.map_err(|e| e.to_string())?;

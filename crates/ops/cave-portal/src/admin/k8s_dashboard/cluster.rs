@@ -4,7 +4,7 @@
 
 use super::K8sDashboardViewError;
 use crate::admin::permission::{Permission, RequestCtx};
-use crate::admin::render::table;
+use crate::admin::render::{table, table_of_the_cluster};
 use crate::admin::state::{AdminState, scope};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +49,7 @@ pub fn list_namespaces(
     ctx: &RequestCtx,
 ) -> Result<Vec<NamespaceRow>, K8sDashboardViewError> {
     let workloads = super::workloads::list_workloads(state, ctx)?;
+    only_in_examples!(state);
     let total_pods = workloads.iter().filter(|w| !w.pod_name.is_empty()).count() as u32;
     Ok(vec![
         NamespaceRow {
@@ -110,7 +111,12 @@ pub(super) fn render_section(
 </section>"#,
         nn = nodes.len(),
         nsn = namespaces.len(),
-        node_tbl = table(&["name", "status", "cpu", "mem", "taints"], &node_rows),
+        node_tbl = table_of_the_cluster(
+            state,
+            "nodes",
+            &["name", "status", "cpu", "mem", "taints"],
+            &node_rows
+        ),
         ns_tbl = table(&["name", "status", "pods"], &ns_rows),
     ))
 }

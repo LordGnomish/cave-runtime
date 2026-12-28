@@ -23,6 +23,7 @@ pub fn list_events(
     ctx: &RequestCtx,
 ) -> Result<Vec<EventRow>, ControllerManagerViewError> {
     let leases = super::leader_election::list_leases(state, ctx)?;
+    only_in_examples!(state);
     let mut out: Vec<EventRow> = leases
         .iter()
         .enumerate()

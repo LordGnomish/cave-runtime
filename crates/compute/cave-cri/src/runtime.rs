@@ -78,6 +78,9 @@ const DEATH: Duration = Duration::from_secs(60);
 /// Processes that are left behind and could still write something are given
 /// up earlier.
 const LAST_OUTPUT: Duration = Duration::from_secs(5);
+/// How long whoever waits for a container waits for its monitor to say how it
+/// ended, once it has.
+const LATE_MONITOR: Duration = Duration::from_secs(15);
 /// How much of each output of a command is kept, the limit of the other
 /// implementations of the CRI.
 const MAX_EXEC_OUTPUT: usize = 16 * 1024 * 1024;
@@ -780,6 +783,7 @@ impl Engine {
     async fn wait(&self, ready: &Ready, id: Uuid) -> CriResult<Container> {
         let dir = self.dir(id);
         let mut looked: Option<Instant> = None;
+        let mut unclear: Option<Instant> = None;
         loop {
             // One of the files is there soon after the end, as long as somebody
             // writes it. The OCI runtime is only asked if the first process
@@ -790,7 +794,13 @@ impl Engine {
             if ended || (is_time && first_process(&dir).is_none()) {
                 let container = self.look(ready, &self.record(id)?, None).await?;
                 if container.status == ContainerStatus::Stopped {
-                    return Ok(container);
+                    // How it ended is worth some patience, as long as somebody
+                    // is there who can still tell.
+                    let is_clear = container.exit_code.is_some() || !monitor_lives(&dir);
+                    let since = *unclear.get_or_insert_with(Instant::now);
+                    if is_clear || since.elapsed() > LATE_MONITOR {
+                        return Ok(container);
+                    }
                 }
             }
             if is_time {
