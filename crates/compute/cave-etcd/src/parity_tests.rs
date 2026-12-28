@@ -2,8 +2,8 @@
 // Copyright 2026 Cave Runtime contributors
 //! Parity-named tests mirroring upstream etcd Go test_io/etcd.
 //!
-//! Each `fn test_*` here corresponds 1:1 to a `[[tests]]` entry in
-//! `parity.manifest.toml`. The bodies exercise behavior that the upstream
+//! These are tests of ours; `[[tests]]` in `parity.manifest.toml` names those that
+//! have a counterpart of that name in the upstream. The bodies exercise behavior that the upstream
 //! Go test verifies — versioning, MVCC reads, txn atomicity, watch lifecycle,
 //! lease, auth, revision monotonicity. Tests live under `src/` so the parity
 //! calculator (which walks `source_root`) detects them.
