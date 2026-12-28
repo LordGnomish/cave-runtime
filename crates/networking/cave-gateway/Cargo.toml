@@ -42,7 +42,7 @@ bytes = "1"
 http = "1"
 rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
-lru = "0.18.2"
+lru = "0.19"
 dashmap = "6"
 rand = "0.10"
 async-trait = "0.1"
