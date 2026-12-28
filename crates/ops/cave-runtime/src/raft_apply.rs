@@ -67,9 +67,9 @@ pub struct ApplyTargets {
 /// `Sender` and write-path callers clone a `Receiver`.
 ///
 /// The watch is initialised at 0 because no entry has applied yet at
-/// startup. `propose_and_wait` treats `*recv.borrow() >= assigned_index`
-/// as "applied" so the comparison is monotonic regardless of which
-/// term the leader was in when it proposed.
+/// startup. `propose_and_wait` waits for `*recv.borrow() >= assigned_index`,
+/// which says that something was applied at that index, and then looks
+/// whether it was its own entry.
 #[derive(Debug, Clone)]
 pub struct ApplyNotifier {
     tx: Arc<tokio::sync::watch::Sender<LogIndex>>,
@@ -461,6 +461,11 @@ impl From<ProposeError> for WriteError {
 /// this via the `Writer::Raft` path so the response only goes out
 /// after the entry has been replicated and applied.
 ///
+/// If this node loses the lead meanwhile, another leader can put
+/// something else at the index of the entry. When that is applied,
+/// nothing of `cmd` ever will be, and the answer is that this node
+/// does not lead.
+///
 /// Timeout is wall-clock — the watch channel may not fire during a
 /// network partition, and we don't want to leave the client
 /// open-ended. 5 s is the upstream etcd default for `--write-timeout`.
@@ -472,11 +477,11 @@ pub async fn propose_and_wait(
 ) -> Result<LogIndex, WriteError> {
     let bytes = cmd.encode()?;
     let mut rx = notifier.subscribe();
-    let (assigned_index, proposal) = {
+    let (assigned_index, term, proposal) = {
         let mut guard = core.lock().await;
         let begun = std::time::Instant::now();
         match guard.propose(bytes) {
-            Ok(idx) => (idx, guard.numbers.proposed(begun)),
+            Ok(idx) => (idx, guard.current_term(), guard.numbers.proposed(begun)),
             Err(ProposeError::NotLeader(role, _leader_id)) => {
                 // The leader says so, too, if it cannot write its log.
                 if role == Role::Leader {
@@ -490,23 +495,14 @@ pub async fn propose_and_wait(
         }
     };
     // Wait until the apply daemon reports `last_applied_index >= assigned_index`.
-    // Cheap-fast path: maybe the daemon already ran by the time we
-    // got here (single-node, or a very fast leader).
-    if *rx.borrow() >= assigned_index {
-        proposal.is_applied();
-        return Ok(assigned_index);
-    }
+    // Maybe it already ran by the time we got here.
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
-    loop {
+    while *rx.borrow_and_update() < assigned_index {
         tokio::select! {
             r = rx.changed() => {
                 if r.is_err() {
                     return Err(WriteError::Internal("apply notifier closed".into()));
-                }
-                if *rx.borrow() >= assigned_index {
-                    proposal.is_applied();
-                    return Ok(assigned_index);
                 }
             }
             _ = &mut deadline => {
@@ -514,6 +510,12 @@ pub async fn propose_and_wait(
             }
         }
     }
+    // An entry is known by its index and its term together.
+    if !core.lock().await.persistent.has(assigned_index, term) {
+        return Err(WriteError::NotLeader { leader_url: None });
+    }
+    proposal.is_applied();
+    Ok(assigned_index)
 }
 
 /// Long-running apply task. Polls `source` every `interval` and
@@ -577,7 +579,7 @@ pub async fn run_apply_loop_with_notifier(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::raft_core::{LogEntry, Term};
+    use crate::raft_core::{AppendEntriesArgs, LogEntry, RaftCore, Term};
 
     fn mk_entry(index: u64, term: Term, cmd: &RaftCommand) -> LogEntry {
         LogEntry {
@@ -1071,6 +1073,66 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(got, Ok(5));
+    }
+
+    /// A leader takes a change and then hears of another leader, which goes on in
+    /// `term` with `entries`. Whoever waits for the change is told what became of it.
+    async fn after_another_leader(term: Term, entries: Vec<LogEntry>) -> Result<u64, WriteError> {
+        let folder = tempfile::TempDir::new().unwrap();
+        let now = std::time::Instant::now();
+        let mut core = RaftCore::new_for_test(1, vec![1, 2, 3], folder.path(), now);
+        core.become_leader_for_test(now);
+        assert_eq!(core.current_term(), 1);
+        let core = Arc::new(Mutex::new(core));
+        let notifier = ApplyNotifier::new();
+        let waits = {
+            let (core, notifier) = (core.clone(), notifier.clone());
+            let long = Duration::from_secs(20);
+            tokio::spawn(async move { propose_and_wait(&core, &notifier, put("a"), long).await })
+        };
+        while core.lock().await.log_len() == 0 {
+            tokio::task::yield_now().await;
+        }
+        let append = AppendEntriesArgs {
+            term,
+            leader_id: 2,
+            prev_log_index: 0,
+            prev_log_term: 0,
+            leader_commit: entries.len() as u64,
+            entries,
+        };
+        let reply = core.lock().await.handle_append_entries(append, now);
+        assert!(reply.unwrap().success);
+        let (t, m) = targets();
+        let kept = core.lock().await.take_committed_entries();
+        apply_batch_notify(kept, &t, &m, Some(&notifier));
+        waits.await.unwrap()
+    }
+
+    fn put(value: &str) -> RaftCommand {
+        RaftCommand::EtcdPut {
+            key: "/k".into(),
+            value: value.into(),
+            lease: None,
+        }
+    }
+
+    /// The place of a change says nothing: something else can stand there.
+    #[tokio::test]
+    async fn a_change_that_was_replaced_is_not_told_as_kept() {
+        let others = vec![mk_entry(1, 2, &put("b")), mk_entry(2, 2, &put("c"))];
+        let told = after_another_leader(2, others).await;
+        assert!(
+            matches!(told, Err(WriteError::NotLeader { .. })),
+            "{told:?}"
+        );
+    }
+
+    /// It is kept as well when another leader has finished it.
+    #[tokio::test]
+    async fn a_change_that_another_leader_has_kept_is_told_as_kept() {
+        let same = vec![mk_entry(1, 1, &put("a")), mk_entry(2, 2, &put("c"))];
+        assert_eq!(after_another_leader(2, same).await.unwrap(), 1);
     }
 
     #[tokio::test(flavor = "current_thread")]
