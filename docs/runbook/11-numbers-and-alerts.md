@@ -74,7 +74,7 @@ clients are counted together.
 
 Prometheus has got no numbers from the server for two minutes.
 
-1. Does it run, and does it answer? `curl -i http://127.0.0.1:8080/livez` says
+1. Does it run, and does it answer? `curl -i http://127.0.0.1:8080/healthz` says
    `ok` without a token.
 2. If it does, Prometheus is not let in: its page "Target health" shows a 401 or
    403. Look whether the file of the token is there and whether Prometheus may
