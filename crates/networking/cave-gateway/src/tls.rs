@@ -8,12 +8,11 @@
 use crate::models::{Certificate, Sni};
 use crate::store::GatewayStore;
 use cave_core::tls::provider;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::pki_types::pem::PemObject as _;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer};
 use rustls::server::ClientHello;
 use rustls::{ConfigBuilder, ServerConfig, WantsVerifier};
-use rustls_pemfile::{certs, pkcs8_private_keys, rsa_private_keys};
 use std::collections::HashMap;
-use std::io::BufReader;
 use std::sync::{Arc, RwLock};
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -119,44 +118,29 @@ pub fn parse_certified_key(
     let cert_bytes = cert_pem.as_bytes();
     let key_bytes = key_pem.as_bytes();
 
-    let cert_chain: Vec<CertificateDer<'static>> = {
-        let mut reader = BufReader::new(cert_bytes);
-        certs(&mut reader)
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .map(|c| c.into_owned())
-            .collect()
-    };
+    let cert_chain: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_slice_iter(cert_bytes).collect::<Result<_, _>>()?;
 
     if cert_chain.is_empty() {
         return Err("no certificates found in PEM".into());
     }
 
     let private_key: PrivateKeyDer<'static> = {
-        let mut reader = BufReader::new(key_bytes);
         // Try PKCS8 first
-        let pkcs8: Vec<_> = pkcs8_private_keys(&mut reader)
-            .collect::<Result<Vec<_>, _>>()
+        let pkcs8: Vec<_> = PrivatePkcs8KeyDer::pem_slice_iter(key_bytes)
+            .collect::<Result<_, _>>()
             .unwrap_or_default();
 
-        if !pkcs8.is_empty() {
-            let key = pkcs8.into_iter().next().unwrap();
-            PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
-                key.secret_pkcs8_der().to_vec(),
-            ))
+        if let Some(key) = pkcs8.into_iter().next() {
+            PrivateKeyDer::Pkcs8(key)
         } else {
             // Try RSA
-            let mut reader = BufReader::new(key_bytes);
-            let rsa: Vec<_> = rsa_private_keys(&mut reader)
-                .collect::<Result<Vec<_>, _>>()
+            let rsa: Vec<_> = PrivatePkcs1KeyDer::pem_slice_iter(key_bytes)
+                .collect::<Result<_, _>>()
                 .unwrap_or_default();
-            if !rsa.is_empty() {
-                let key = rsa.into_iter().next().unwrap();
-                PrivateKeyDer::Pkcs1(rustls::pki_types::PrivatePkcs1KeyDer::from(
-                    key.secret_pkcs1_der().to_vec(),
-                ))
-            } else {
-                return Err("no private key found in PEM".into());
+            match rsa.into_iter().next() {
+                Some(key) => PrivateKeyDer::Pkcs1(key),
+                None => return Err("no private key found in PEM".into()),
             }
         }
     };
@@ -188,13 +172,11 @@ pub fn build_mtls_server_config(
     ca_cert_pem: &str,
 ) -> Result<Arc<ServerConfig>, Box<dyn std::error::Error + Send + Sync>> {
     let ca_cert = {
-        let mut reader = BufReader::new(ca_cert_pem.as_bytes());
-        certs(&mut reader)
+        CertificateDer::pem_slice_iter(ca_cert_pem.as_bytes())
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .next()
             .ok_or("no CA cert found")?
-            .into_owned()
     };
 
     let mut root_store = rustls::RootCertStore::empty();

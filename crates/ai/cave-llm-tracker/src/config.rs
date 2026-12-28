@@ -171,7 +171,7 @@ impl TrackerConfig {
         )
     }
 
-    /// Pure-function variant of [`expanded_output_dir`] — explicit
+    /// Pure-function variant of `expanded_output_dir` — explicit
     /// `$HOME` makes the behaviour unit-testable without mutating the
     /// process environment (Rust 2024 makes `set_var` `unsafe`).
     pub fn expand_tilde(raw: &str, home: Option<&str>) -> String {

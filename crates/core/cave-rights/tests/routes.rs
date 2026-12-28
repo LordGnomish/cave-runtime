@@ -102,3 +102,11 @@ fn a_line_for_the_route_and_then_the_longest_group() {
     }
     assert!(by_line > 1000 && by_group > 1000 && by_none > 1000);
 }
+
+/// The table of the front door has no path twice. If it had, the last line counts.
+#[test]
+fn of_two_groups_with_the_same_path_the_last_one_counts() {
+    let twice: [Group<u32>; 3] = [("/a", 1, 2), ("/a", 3, 4), ("", 5, 6)];
+    assert_eq!(decided("GET", "/a/b", &[], &twice), Some(3));
+    assert_eq!(decided("POST", "/a", &[], &twice), Some(4));
+}

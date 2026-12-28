@@ -162,20 +162,20 @@ fn deb_package_serde_roundtrip_with_optionals() {
 #[test]
 fn python_package_serde_preserves_packagetype_lowercase() {
     let sha = "a".repeat(64);
-    let pkg = make_python_pkg("requests", "2.31.0", PythonPackageType::Bdist_wheel, &sha);
+    let pkg = make_python_pkg("requests", "2.31.0", PythonPackageType::BdistWheel, &sha);
     let json = serde_json::to_value(&pkg).unwrap();
     // packagetype must serialise as lowercase per #[serde(rename_all = "lowercase")]
     assert_eq!(json["packagetype"], "bdist_wheel");
     let back: PythonPackage = serde_json::from_value(json).unwrap();
-    assert_eq!(back.packagetype, PythonPackageType::Bdist_wheel);
+    assert_eq!(back.packagetype, PythonPackageType::BdistWheel);
 }
 
 #[test]
 fn python_package_type_all_variants_roundtrip() {
     for ty in [
         PythonPackageType::Sdist,
-        PythonPackageType::Bdist_wheel,
-        PythonPackageType::Bdist_egg,
+        PythonPackageType::BdistWheel,
+        PythonPackageType::BdistEgg,
     ] {
         let json = serde_json::to_string(&ty).unwrap();
         let back: PythonPackageType = serde_json::from_str(&json).unwrap();
@@ -959,10 +959,10 @@ fn deb_filter_substring_on_package_name() {
 
 #[test]
 fn pypi_filter_by_package_type_only() {
-    let pkg_wheel = make_python_pkg("a", "1", PythonPackageType::Bdist_wheel, &"a".repeat(64));
+    let pkg_wheel = make_python_pkg("a", "1", PythonPackageType::BdistWheel, &"a".repeat(64));
     let pkg_sdist = make_python_pkg("a", "1", PythonPackageType::Sdist, &"a".repeat(64));
     let f = PypiFilter {
-        package_type: Some(PythonPackageType::Bdist_wheel),
+        package_type: Some(PythonPackageType::BdistWheel),
         ..Default::default()
     };
     assert!(f.matches(&pkg_wheel));
@@ -983,7 +983,7 @@ fn pypi_project_json_pep691_shape() {
     let pkg = make_python_pkg(
         "flask",
         "3.0.0",
-        PythonPackageType::Bdist_wheel,
+        PythonPackageType::BdistWheel,
         &"a".repeat(64),
     );
     let json = generate_pypi_project_json("flask", &[pkg]);

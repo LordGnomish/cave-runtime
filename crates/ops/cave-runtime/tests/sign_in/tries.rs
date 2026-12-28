@@ -82,7 +82,9 @@ fn a_browser_sees_the_sign_in_page_again() {
 #[test]
 fn when_too_many_wait_the_next_one_hears_it() {
     let (_home, server, _) = first_start();
-    for _ in 0..5 {
+    // Now each waits as long as it can be. The last one has to be here before
+    // the first one is through, also on a computer that is busy.
+    for _ in 0..7 {
         try_to_sign_in(&server, "admin", "something wrong");
     }
     let answers: Vec<_> = std::thread::scope(|scope| {

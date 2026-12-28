@@ -10,6 +10,8 @@ the runtime hits `v1.0`.
 - What is asked for by the name of a repository is what that one has: a layer
   is read and deleted where it was pushed or mounted, an upload goes on where it
   was begun, and the referrers are those of the repository.
+- `PythonPackageType::BdistWheel` and `BdistEgg` are the names in Rust of
+  `bdist_wheel` and `bdist_egg`; the wire form is the same.
 - One writer has up to 1000 uploads and 50 GiB under way in the registry; for
   more the answer is 429 with `TOOMANYREQUESTS`. A server that has asked who it
   is says so with `harbor::Writer`.

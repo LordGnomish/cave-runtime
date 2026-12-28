@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Two functions that nobody called and that ended the program are gone:
+  `endpointslice::place_topology_hints` and `service::sync_lb_attributes`.
 - Where the server deletes what belongs to a deleted object itself, as
   cave-apiserver does and says in `/version`, the garbage collector and the
   namespace controller do not run.

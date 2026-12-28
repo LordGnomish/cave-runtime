@@ -46,7 +46,6 @@ mod cycle_1779014729_a2 {
     use cave_controller_manager::deployment::RevisionHistory;
     use cave_controller_manager::deployment::RolloutReason;
     use cave_controller_manager::deployment::reconcile as deployment_reconcile;
-    use cave_controller_manager::endpointslice::place_topology_hints;
     use cave_controller_manager::endpointslice_multiport::MAX_ENDPOINTS_PER_SLICE;
     use cave_controller_manager::endpointslice_topology::MIN_ENDPOINTS_PER_ZONE;
     use cave_controller_manager::endpointslice_topology::compute_hints;

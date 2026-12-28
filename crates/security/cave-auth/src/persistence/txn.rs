@@ -5,7 +5,7 @@
 // the EntityManager in a `KeycloakTransaction`; we expose the same
 // commit / rollback contract over `Box<dyn Transaction>`.
 
-//! Transaction abstraction shared by every [`PersistenceBackend`].
+//! Transaction abstraction shared by every `PersistenceBackend`.
 
 use async_trait::async_trait;
 

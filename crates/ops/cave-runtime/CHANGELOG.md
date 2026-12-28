@@ -72,6 +72,14 @@ the runtime hits `v1.0`.
   `CAVE_TRUSTED_PROXIES` does not name the proxy.
 - The place of whoever changes a password is free for others as soon as the
   present one was right.
+- **6443 answers a change when it is on the disk**, as 2379 does, and with a 500
+  that says so if it cannot be written there. So does 8080 for the objects of the
+  cluster. A watch hears of a change then, too.
+  After a `kill -9` every object that was answered is there.
+  - Those who wait at the same time wait for one write. On a slow disk a client
+    that makes one change after the other notices it.
+  - If more changes wait at once than the store remembers, 4096 or 64 MiB, a
+    snapshot is written at once. That is so when a large namespace is deleted.
 - **Requests that are not carried out say so.** Many routes of the modules for
   artifacts, deployments, rollouts, pipelines, feature flags, backups, clusters,
   runbooks, streams, dashboards and access requests answered success and did
@@ -185,6 +193,12 @@ the runtime hits `v1.0`.
   takes more than one packet came about 40 ms later before.
 - The ports of a cluster ask a client over HTTP/2 once a minute whether it is
   there, and let it go when it does not answer for 20 seconds.
+- Many can come at once. The ports 8080, 6443 and 2379 had room for 128
+  connections that the server has not taken yet. When more came in one moment,
+  the next ones waited for a second or two, and a request that came in pieces
+  could lose its beginning, for which the answer is 400, or its connection. There
+  is room now for as many as the system allows: on Linux `net.core.somaxconn`,
+  4096 if nobody has set it.
 - The apiserver on port 8080 and on the ports of a cluster has the objects, the
   patches and the subresources of Kubernetes 1.34, see the changelog of
   cave-apiserver. Who reads may read the schemas below `/openapi`; every write

@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! ReplicaSet controller — keeps a fixed number of pods alive.
 //!
-//! Upstream: [`pkg/controller/replicaset`]. The full controller handles
+//! Upstream: `pkg/controller/replicaset`. The full controller handles
 //! adoption / orphan logic, slow-start expectation tracking, and pod
 //! deletion-cost-based victim selection. This scaffold implements just the
 //! diff-and-act core.

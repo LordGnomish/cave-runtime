@@ -3,7 +3,7 @@
 //! OCI runtime spec (config.json) generation.
 //!
 //! Produces the JSON spec passed to runc/crun.  Follows the OCI Runtime
-//! Specification: https://github.com/opencontainers/runtime-spec/blob/main/config.md
+//! Specification: <https://github.com/opencontainers/runtime-spec/blob/main/config.md>
 
 use crate::error::{CriError, CriResult};
 use crate::models::{

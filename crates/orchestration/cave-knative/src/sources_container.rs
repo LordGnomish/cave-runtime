@@ -71,7 +71,7 @@ impl ContainerSource {
         pod
     }
 
-    /// Name used for the spawned Deployment (matches upstream's "<name>"
+    /// Name used for the spawned Deployment (matches upstream's `<name>`
     /// scheme for ContainerSource owner refs).
     pub fn deployment_name(&self) -> String {
         format!("{}-containersource", self.metadata.name)

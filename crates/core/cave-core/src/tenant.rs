@@ -205,7 +205,7 @@ pub fn tenant_namespace(tenant_id: &str, env: TenantEnvironment) -> String {
     )
 }
 
-/// Tenant API subdomain: <tenant-id>.api.caveplatform.dev
+/// Tenant API subdomain: `<tenant-id>.api.caveplatform.dev`
 pub fn tenant_api_subdomain(tenant_id: &str, domain: &str) -> String {
     format!("{tenant_id}.api.{domain}")
 }

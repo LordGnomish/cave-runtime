@@ -72,7 +72,7 @@ pub const TUNNEL_PROTOCOL: &str = "vxlan";
 /// Default tunnel source-port range ("0-0" = unset).
 pub const TUNNEL_SOURCE_PORT_RANGE: &str = "0-0";
 /// Default underlay IP family.
-pub const UNDERLAY_PROTOCOL: &str = "ipv4";
+pub const UNDERLAY_PROTOCOL: &str = "auto";
 
 // ── Restore (sysctl-style state keys) ────────────────────────────────────────
 
@@ -168,7 +168,7 @@ mod tests {
         let (_c, _t) = cilium_test_ctx!("pkg/defaults/defaults.go", "Tunnel", "tenant-def-tun");
         assert_eq!(ROUTING_MODE, "tunnel");
         assert_eq!(TUNNEL_PROTOCOL, "vxlan");
-        assert_eq!(UNDERLAY_PROTOCOL, "ipv4");
+        assert_eq!(UNDERLAY_PROTOCOL, "auto");
     }
 
     #[test]
