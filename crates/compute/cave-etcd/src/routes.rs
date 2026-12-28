@@ -630,14 +630,23 @@ async fn watch_stream(
 
     let (tx, events) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let send = |event: WatchEvent| match Event::default().json_data(&event) {
-            Ok(event) => tx.send(event).is_ok(),
-            Err(_) => true,
+        // A change is sent when it is on the disk. `false`: nobody listens.
+        let send = async |event: WatchEvent| {
+            let mut kept = store.kept_revisions();
+            let revision = event.kv.mod_revision;
+            tokio::select! {
+                () = tx.closed() => return false,
+                _ = kept.wait_for(|kept| *kept >= revision) => {}
+            }
+            match Event::default().json_data(&event) {
+                Ok(event) => tx.send(event).is_ok(),
+                Err(_) => true,
+            }
         };
         match history {
             Ok(history) => {
                 for event in history {
-                    if !send(event) {
+                    if !send(event).await {
                         return;
                     }
                 }
@@ -676,7 +685,7 @@ async fn watch_stream(
                     event.prev_kv = None;
                 }
             }
-            if !send(event) {
+            if !send(event).await {
                 return;
             }
         }

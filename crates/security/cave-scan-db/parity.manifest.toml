@@ -8,7 +8,7 @@
 # `trivy-db` (`pkg/types/types.go` + `pkg/db/db.go`): OS-vendor
 # advisories (Debian/RedHat/Alpine/AlmaLinux), language-ecosystem
 # advisories (NPM/PyPI/Cargo/…), IaC misconfig rules (CIS/CSP), and a
-# PURL-keyed lookup matcher. Persistence is sled-backed.
+# PURL-keyed lookup matcher. Persistence is a SQLite file.
 #
 # Honest scope: this crate is the *storage* layer. Ingest from upstream
 # feeds (NVD JSON, OSV, RedHat JSON, Alpine secdb, etc.) is scoped here
@@ -90,14 +90,14 @@ upstream   = "pkg/iac/rego/schemas"
 notes      = "CIS/CSP metadata; provider, cis_ids, csp_control; no Rego (cave-policy owns that)"
 
 [[mapped]]
-surface    = "SledStore — persistent storage backend"
-local_path = "src/storage.rs::SledStore"
+surface    = "SqliteStore — persistent storage backend"
+local_path = "src/storage.rs::SqliteStore"
 upstream   = "pkg/db/db.go::BoltDB backend"
-notes      = "5 sled trees: vulns / advisories / pkg_index / iac_rules / iac_provider"
+notes      = "5 trees in one table: vulns / advisories / pkg_index / iac_rules / iac_provider"
 
 [[mapped]]
 surface    = "pkg_index maintenance"
-local_path = "src/storage.rs::SledStore::append_pkg_index"
+local_path = "src/storage.rs::SqliteStore::put_advisory"
 upstream   = "pkg/db/db.go::put advisory index"
 notes      = "O(1) (eco, pkg) → [vuln-ids] index kept in sync on every put_advisory"
 
@@ -179,10 +179,10 @@ reason  = "parallel-track — export into SBOM formats is owned by cave-scan (th
 
 [[skipped]]
 surface = "In-memory backend (non-persistent store)"
-reason  = "stdlib-analog — SledStore::temporary() already uses sled's in-memory mode for tests; a second memory-only trait impl adds no new surface beyond what ::temporary() provides."
+reason  = "stdlib-analog — SqliteStore::temporary() already uses the in-memory mode of SQLite for tests; a second memory-only trait impl adds no new surface beyond what ::temporary() provides."
 
 [[skipped]]
-surface = "Sled compaction / GC policy"
+surface = "SQLite compaction / GC policy"
 reason  = "out-of-launch-scope — database maintenance scheduling (compact on startup, TTL-based GC of stale advisories) is a Phase 2 operational feature; the storage core is complete without it."
 
 [[skipped]]
@@ -195,7 +195,7 @@ reason  = "out-of-launch-scope — matching advisories to architecture-specific 
 
 [module]
 name        = "cave-scan-db"
-description = "Vulnerability + IaC advisory store — trivy-db compatible (sled-backed)"
+description = "Vulnerability + IaC advisory store — trivy-db compatible (in a SQLite file)"
 source_root = "src"
 
 [[surfaces]]

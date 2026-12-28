@@ -306,13 +306,14 @@ fn sort(kvs: &mut [&Arc<KeyValue>], req: &pb::RangeRequest) {
 /// So many bytes of values are enough for one answer to a watch.
 const BYTES_AT_ONCE: usize = 1024 * 1024;
 
-/// The changes from a revision on that a watch has asked for, in the order they
-/// were made. It stops at the end of a revision after `most` events or
+/// The changes from a revision on until another one that a watch has asked for,
+/// in the order they were made. It stops at the end of a revision after `most` events or
 /// [`BYTES_AT_ONCE`]; the second value is the revision to go on from.
 pub(crate) fn events(
     keys: &Mvcc,
     watched: Keys,
     from: u64,
+    until: u64,
     with_previous: bool,
     most: usize,
 ) -> (Vec<WatchEvent>, u64) {
@@ -320,6 +321,9 @@ pub(crate) fn events(
     let mut bytes = 0;
     for entry in keys.since(from) {
         let revision = entry.kv.mod_revision;
+        if revision > until {
+            break;
+        }
         let is_enough = most != usize::MAX && (events.len() >= most || bytes >= BYTES_AT_ONCE);
         if is_enough && events.last().is_some_and(|e| e.kv.mod_revision < revision) {
             return (events, revision);
@@ -338,7 +342,7 @@ pub(crate) fn events(
             prev_kv: previous.map(|kv| KeyValue::clone(kv)),
         });
     }
-    (events, keys.revision + 1)
+    (events, until + 1)
 }
 
 // ── Transactions ───────────────────────────────────────────────────────────

@@ -123,44 +123,36 @@ async fn test_split_brain_prevention() {
     network.partition(5, 2, true);
     network.partition(5, 3, true);
 
-    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let (minority, majority): (Vec<RaftHandle>, Vec<RaftHandle>) =
+        handles.into_iter().partition(|h| h.node_id >= 4);
 
-    // Majority side (1, 2, 3) should have exactly one leader.
-    let majority_handles: Vec<&RaftHandle> = handles.iter().filter(|h| h.node_id <= 3).collect();
-    let majority_leaders = {
-        let mut c = 0;
-        for h in &majority_handles {
-            if let Ok(s) = h.status().await {
-                if s.role == "Leader" {
-                    c += 1;
-                }
-            }
+    // How long an election takes is up to chance: the majority side (1, 2, 3)
+    // gets a leader, and one on the minority side (4, 5) steps down.
+    let begin = tokio::time::Instant::now();
+    loop {
+        let leaders = (
+            count_leaders(&majority).await,
+            count_leaders(&minority).await,
+        );
+        if leaders == (1, 0) {
+            break;
         }
-        c
-    };
+        assert!(
+            begin.elapsed() < Duration::from_secs(30),
+            "leaders of the majority and of the minority: {leaders:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
-    // Minority side (4, 5) should NOT become leaders (no quorum).
-    let minority_handles: Vec<&RaftHandle> = handles.iter().filter(|h| h.node_id >= 4).collect();
-    let minority_leaders = {
-        let mut c = 0;
-        for h in &minority_handles {
-            if let Ok(s) = h.status().await {
-                if s.role == "Leader" {
-                    c += 1;
-                }
-            }
-        }
-        c
-    };
-
-    assert_eq!(
-        majority_leaders, 1,
-        "majority partition should have exactly one leader"
-    );
-    assert_eq!(
-        minority_leaders, 0,
-        "minority partition should have no leader"
-    );
+    // And it stays so: without a quorum nobody is elected (4, 5).
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            count_leaders(&minority).await,
+            0,
+            "minority partition should have no leader"
+        );
+    }
 }
 
 /// After partition heals, cluster converges to single leader.

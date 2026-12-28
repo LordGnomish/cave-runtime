@@ -25,6 +25,11 @@
 //! `<len:u32 BE | JSON>`. It is written only when there are any, so that a
 //! folder without them stays readable for a server that knows version 1.
 //!
+//! Version 3 has the leases behind that, as `<count:u64 BE>`, `<ID:i64 BE | TTL:i64
+//! BE>` for each, and the ID of the lease of every entry, 0 for none. The place of
+//! the users and roles has the length 0 if there are none. It is written only when
+//! there are leases.
+//!
 //! Mirrors etcd
 //!   `server/etcdserver/api/snap/db.go` (file layout),
 //!   `server/etcdserver/server.go#applySnapshot` (restore-from-snapshot
@@ -40,6 +45,9 @@ pub const SNAP_MAGIC: u32 = 0x534E_4150; // "SNAP"
 pub const SNAP_VERSION: u16 = 1;
 /// The version of a snapshot with users and roles.
 pub const SNAP_VERSION_AUTH: u16 = 2;
+/// The version of a snapshot with leases. It has a place for users and roles, too,
+/// which is empty where there are none.
+pub const SNAP_VERSION_LEASES: u16 = 3;
 pub const HASH_LEN: usize = 32;
 
 /// Snapshot metadata header — read directly from `snap.db`.
@@ -62,6 +70,15 @@ pub struct ParsedSnap {
     pub entries: Vec<KeyValue>,
     /// Users and roles; `None` when there are none.
     pub auth: Option<AuthSnapshot>,
+    /// The leases that keys can be attached to.
+    pub leases: Vec<SavedLease>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedLease {
+    pub id: i64,
+    /// In seconds, as it was granted.
+    pub ttl: i64,
 }
 
 /// Builder for the `[entries]` section of a snap.db.
@@ -70,6 +87,7 @@ pub struct SnapBuilder {
     entries: Vec<KeyValue>,
     /// Users and roles as JSON.
     auth: Option<Vec<u8>>,
+    leases: Vec<SavedLease>,
 }
 
 impl SnapBuilder {
@@ -90,17 +108,19 @@ impl SnapBuilder {
             },
             entries: Vec::new(),
             auth: None,
+            leases: Vec::new(),
         }
+    }
+
+    pub fn with_leases(mut self, leases: Vec<SavedLease>) -> Self {
+        self.leases = leases;
+        self
     }
 
     pub fn with_auth(mut self, auth: Option<&AuthSnapshot>) -> Self {
         // Better no snapshot than one that has lost them.
         let json = |auth| serde_json::to_vec(auth).expect("users and roles are plain data");
         self.auth = auth.map(json);
-        self.header.version = match self.auth {
-            Some(_) => SNAP_VERSION_AUTH,
-            None => SNAP_VERSION,
-        };
         self
     }
 
@@ -128,6 +148,12 @@ impl SnapBuilder {
     /// Encode to a complete snap.db byte buffer.
     pub fn encode(mut self) -> Vec<u8> {
         self.header.entry_count = self.entries.len() as u64;
+        // One without leases is for a program from before there were any in it.
+        self.header.version = match (&self.auth, self.leases.is_empty()) {
+            (_, false) => SNAP_VERSION_LEASES,
+            (Some(_), true) => SNAP_VERSION_AUTH,
+            (None, true) => SNAP_VERSION,
+        };
         let mut out = Vec::new();
         out.extend_from_slice(&SNAP_MAGIC.to_be_bytes());
         out.extend_from_slice(&self.header.version.to_be_bytes());
@@ -147,9 +173,21 @@ impl SnapBuilder {
             out.extend_from_slice(&kv.create_revision.to_be_bytes());
             out.extend_from_slice(&kv.version.to_be_bytes());
         }
-        if let Some(auth) = &self.auth {
+        if self.header.version != SNAP_VERSION {
+            let auth = self.auth.as_deref().unwrap_or_default();
             out.extend_from_slice(&(auth.len() as u32).to_be_bytes());
             out.extend_from_slice(auth);
+        }
+        if self.header.version == SNAP_VERSION_LEASES {
+            out.extend_from_slice(&(self.leases.len() as u64).to_be_bytes());
+            for lease in &self.leases {
+                out.extend_from_slice(&lease.id.to_be_bytes());
+                out.extend_from_slice(&lease.ttl.to_be_bytes());
+            }
+            // The lease of every entry, in their order.
+            for kv in &self.entries {
+                out.extend_from_slice(&kv.lease.unwrap_or(0).to_be_bytes());
+            }
         }
         let hash = snap_hash(&out);
         out.extend_from_slice(&hash);
@@ -183,7 +221,7 @@ pub fn parse_snap(buf: &[u8]) -> EtcdResult<ParsedSnap> {
     }
     let version = u16::from_be_bytes(body[p..p + 2].try_into().unwrap());
     p += 2;
-    if version != SNAP_VERSION && version != SNAP_VERSION_AUTH {
+    if !(SNAP_VERSION..=SNAP_VERSION_LEASES).contains(&version) {
         return Err(EtcdError::SnapshotDecode(format!(
             "unsupported version {version}"
         )));
@@ -239,16 +277,34 @@ pub fn parse_snap(buf: &[u8]) -> EtcdResult<ParsedSnap> {
         });
     }
     let mut auth = None;
-    if version == SNAP_VERSION_AUTH {
+    if version != SNAP_VERSION {
         let truncated = || EtcdError::SnapshotDecode("users and roles truncated".into());
         let rest = body.get(p..).unwrap_or_default();
         let (len, rest) = rest.split_first_chunk::<4>().ok_or_else(truncated)?;
         let len = u32::from_be_bytes(*len) as usize;
         let json = rest.get(..len).ok_or_else(truncated)?;
-        let saved = serde_json::from_slice(json)
-            .map_err(|e| EtcdError::SnapshotDecode(format!("users and roles: {e}")))?;
-        auth = Some(saved);
+        if version == SNAP_VERSION_AUTH || len > 0 {
+            let saved = serde_json::from_slice(json)
+                .map_err(|e| EtcdError::SnapshotDecode(format!("users and roles: {e}")))?;
+            auth = Some(saved);
+        }
         p += 4 + len;
+    }
+    let mut leases = Vec::new();
+    if version == SNAP_VERSION_LEASES {
+        let mut next = || {
+            let number = body.get(p..).and_then(<[u8]>::first_chunk::<8>);
+            let number = number.ok_or_else(|| EtcdError::SnapshotDecode("leases truncated".into()));
+            p += 8;
+            number.map(|number| i64::from_be_bytes(*number))
+        };
+        for _ in 0..next()? {
+            let (id, ttl) = (next()?, next()?);
+            leases.push(SavedLease { id, ttl });
+        }
+        for kv in &mut entries {
+            kv.lease = Some(next()?).filter(|lease| *lease != 0);
+        }
     }
     if p != body.len() {
         return Err(EtcdError::SnapshotDecode(format!(
@@ -270,6 +326,7 @@ pub fn parse_snap(buf: &[u8]) -> EtcdResult<ParsedSnap> {
         },
         entries,
         auth,
+        leases,
     })
 }
 
@@ -298,24 +355,31 @@ pub fn save_from_store(store: &KvStore, cluster_id: u64) -> Vec<u8> {
         })
         .map(|r| r.kvs)
         .unwrap_or_default();
+    let mut leases = store.leases_and_ttls();
     drop(nobody_else);
+    leases.sort_unstable();
+    let leases = leases.into_iter().map(|(id, ttl)| SavedLease { id, ttl });
 
     let mut b = SnapBuilder::new(cluster_id, member_id)
         .with_raft(term, index)
         .with_revision(revision)
-        .with_auth(auth.as_ref());
+        .with_auth(auth.as_ref())
+        .with_leases(leases.collect());
     b.extend_entries(entries);
     b.encode()
 }
 
 /// Restore-from-snap.db startup path.  Parses, verifies, and puts every entry
 /// into a fresh [`KvStore`] as it was, with its revisions and its version, and
-/// the users and roles.  The store goes on after the revision of the snapshot;
+/// the users, roles and leases.  The store goes on after the revision of the snapshot;
 /// what is older is compacted.
 pub fn restore_into_store(buf: &[u8]) -> EtcdResult<(KvStore, SnapHeader)> {
     let parsed = parse_snap(buf)?;
     let store = KvStore::new();
 
+    for lease in &parsed.leases {
+        store.restore_lease(lease.id, lease.ttl);
+    }
     for kv in &parsed.entries {
         store.restore_key(kv.clone());
     }

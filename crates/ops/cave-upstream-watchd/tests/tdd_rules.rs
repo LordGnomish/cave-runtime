@@ -49,6 +49,21 @@ fn a_quote_in_a_comment_hides_nothing() {
 }
 
 #[test]
+fn a_comment_between_marks_ends_where_it_ends() {
+    let real = "fn a() { todo!() }";
+    for comment in [
+        "/* 5\" */",
+        "/* https://example.com */",
+        "/* a /* \" */ b */",
+    ] {
+        assert_eq!(lines(&format!("{comment} {real}\n")), [1], "{comment}");
+    }
+    assert_eq!(lines(&format!("/*\n/// \"\n*/ {real}\n")), [3]);
+    assert_eq!(lines("/* todo!() */ fn a() {}\n"), [0; 0]);
+    assert_eq!(lines(&format!("let s = \"/*\"; {real}\n")), [1]);
+}
+
+#[test]
 fn the_search_finds_no_stub_in_itself() {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tdd/stub_scan.rs");
     let found = scan_path(file).unwrap();

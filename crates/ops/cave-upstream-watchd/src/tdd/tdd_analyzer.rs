@@ -31,6 +31,7 @@ use std::path::Path;
 
 use crate::tdd::classifier::{FileKind, classify_file, module_of};
 use crate::tdd::git_inspector::{FileChangeKind, GitInspector};
+use crate::tdd::stub_scan::strip_string_literals;
 use crate::tdd::{ClassifiedCommit, CommitKind, TddCompliance, TddDetails, TddError, TddFinding};
 
 /// Stateless façade. Convenience wrapper around [`analyze_tdd_compliance`].
@@ -238,12 +239,14 @@ fn scan_for_ignore_attr<I: GitInspector + ?Sized>(
             .read_at_commit(base, path)
             .map_err(TddError::Git)?
             .unwrap_or_default();
+        // A name is looked for in the code alone, not in a comment.
+        let (before, code) = (strip_string_literals(&before), strip_string_literals(&body));
         let mut old: Vec<&str> = scan_ignore_in_body(path, &before)
             .iter()
             .filter_map(|found| test_below(&before, found))
             .collect();
         for found in scan_ignore_in_body(path, &body) {
-            let name = test_below(&body, &found);
+            let name = test_below(&code, &found);
             match old.iter().position(|old| Some(*old) == name) {
                 Some(at) => drop(old.swap_remove(at)),
                 None => findings.push(found),
@@ -261,7 +264,7 @@ fn test_below<'a>(body: &'a str, found: &TddFinding) -> Option<&'a str> {
     body.lines().skip(*line).find_map(|line| {
         let (before, name) = line.split_once("fn ")?;
         let is_code = before.is_empty() || before.ends_with(' ');
-        (is_code && !before.contains("//")).then(|| name.split(['(', '<']).next().unwrap().trim())
+        is_code.then(|| name.split(['(', '<']).next().unwrap().trim())
     })
 }
 

@@ -71,37 +71,20 @@ pub fn scan_path<P: AsRef<Path>>(path: P) -> std::io::Result<Vec<StubFinding>> {
 }
 
 fn scan_body(path: &Path, body: &str, out: &mut Vec<StubFinding>) {
-    // Mask string-literal contents over the whole body first so the
-    // `in_str` state is tracked across newlines (Rust permits multi-line
-    // strings; per-line masking would let line 2 of a string literal leak
-    // its `todo!()` into the scan). The masker replaces every in-string
-    // byte with a space; the original `body` is still used to print the
+    // Strings and comments are taken out of the whole body at once, for both
+    // may go over many lines. The original `body` is still used to print the
     // human-readable snippet.
     let masked_body = strip_string_literals(body);
     let original_lines: Vec<&str> = body.lines().collect();
 
-    for (idx, masked_line) in masked_body.lines().enumerate() {
-        // Drop trailing `// ...` comments + doc-comments. (Block comments
-        // `/* ... */` are not stripped — the false-positive rate is
-        // negligible because block-comment usage in production Rust is
-        // rare and the gate's safe failure mode is over-report anyway.)
-        let code = match masked_line.split_once("//") {
-            Some((before, _)) => before,
-            None => masked_line,
-        };
+    for (idx, code) in masked_body.lines().enumerate() {
         let original_line = original_lines.get(idx).copied().unwrap_or("");
-        if original_line.trim_start().starts_with("///")
-            || original_line.trim_start().starts_with("//!")
-        {
-            continue;
-        }
-        let stripped = code.trim();
 
         for (kind, needle) in [
             (StubKind::Todo, "todo!("),
             (StubKind::Unimplemented, "unimplemented!("),
         ] {
-            if stripped.contains(needle) {
+            if code.contains(needle) {
                 out.push(StubFinding {
                     path: path.to_path_buf(),
                     line: idx + 1,
@@ -116,8 +99,8 @@ fn scan_body(path: &Path, body: &str, out: &mut Vec<StubFinding>) {
 /// Replace every string literal with spaces (length-preserving), so that a
 /// `contains` check sees only what is code. It knows `"..."` with its escapes,
 /// raw strings with any number of `#`, and a quote as a character, `'"'`. What
-/// follows `//` goes too, and a quote in it begins nothing. Line breaks stay, so
-/// that lines keep their numbers.
+/// follows `//` or stands in `/* ... */` goes too, and a quote in it begins
+/// nothing. Line breaks stay, so that lines keep their numbers.
 pub(crate) fn strip_string_literals(src: &str) -> String {
     let chars: Vec<char> = src.chars().collect();
     let mut out = String::with_capacity(src.len());
@@ -135,8 +118,8 @@ pub(crate) fn strip_string_literals(src: &str) -> String {
     out
 }
 
-/// Whether two states of a Rust file differ only in comments after `//` and in
-/// white space between words. A string counts with all that is in it.
+/// Whether two states of a Rust file differ only in comments and in white space
+/// between words. A string counts with all that is in it.
 pub(crate) fn has_the_same_code(before: &str, after: &str) -> bool {
     code_of(before) == code_of(after)
 }
@@ -168,6 +151,7 @@ fn end_of_literal(chars: &[char], at: usize) -> usize {
             let rest = chars[at..].iter().position(|c| *c == '\n');
             rest.map_or(chars.len(), |length| at + length)
         }
+        '/' if is(at + 1, '*') => end_of_block(chars, at + 2),
         // `'x'` and `'\n'`, but not the lifetime `'x`.
         '\'' if is(at + 1, '\\') => end_after(chars, at + 1, '\''),
         '\'' if is(at + 2, '\'') => at + 3,
@@ -187,6 +171,21 @@ fn end_of_literal(chars: &[char], at: usize) -> usize {
         }
         _ => at,
     }
+}
+
+/// The place after the `*/` that ends a comment. Another one may stand in it.
+fn end_of_block(chars: &[char], mut at: usize) -> usize {
+    let mut open = 1;
+    while open > 0 && at < chars.len() {
+        let (more, step) = match (chars[at], chars.get(at + 1)) {
+            ('/', Some('*')) => (1, 2),
+            ('*', Some('/')) => (-1, 2),
+            _ => (0, 1),
+        };
+        open += more;
+        at += step;
+    }
+    at
 }
 
 /// `br"..."` and `cr"..."` are raw strings, the `r` of `for` is not.

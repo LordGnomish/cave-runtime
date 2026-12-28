@@ -93,7 +93,7 @@ struct Watches {
 
 impl Watches {
     async fn run(mut self, mut requests: Streaming<pb::WatchRequest>) {
-        let mut revisions = self.server.store.revisions();
+        let mut revisions = self.server.store.kept_revisions();
         let mut permissions = self.server.store.auth_changes();
         let period = self.server.progress_interval;
         let mut progress = interval_at(Instant::now() + period, period);
@@ -154,7 +154,7 @@ impl Watches {
             created: true,
             canceled: true,
             cancel_reason: reason,
-            ..self.about(NO_WATCH, store.current_revision())
+            ..self.about(NO_WATCH, store.kept_revision())
         };
         let Ok(start) = u64::try_from(req.start_revision) else {
             let error = EtcdError::RevisionCompacted {
@@ -170,7 +170,7 @@ impl Watches {
         // Nothing is written meanwhile: the watch has what comes after the
         // revision in the answer.
         let watch = store.watch_as(&self.caller, &key, end_of(&end), |writer| {
-            writer.store().current_revision()
+            writer.store().kept_revision()
         });
         let (now, reader) = match watch {
             Ok(watch) => watch,
@@ -222,7 +222,7 @@ impl Watches {
         if self.watches.remove(&id).is_none() {
             return Ok(());
         }
-        let revision = self.server.store.current_revision();
+        let revision = self.server.store.kept_revision();
         self.send(pb::WatchResponse {
             canceled: true,
             ..self.about(id, revision)
@@ -241,17 +241,20 @@ impl Watches {
             let (events, revision, compacted) = {
                 let keys = self.server.store.keys.read();
                 let keys = keys.unwrap_or_else(PoisonError::into_inner);
-                if watched.next > keys.revision {
-                    return Ok(keys.revision);
+                // What is not on the disk yet can still become another change.
+                let kept = self.server.store.kept_revision().min(keys.revision);
+                if watched.next > kept {
+                    return Ok(kept);
                 }
                 if watched.next < keys.compacted {
-                    (Vec::new(), keys.revision, keys.compacted)
+                    (Vec::new(), kept, keys.compacted)
                 } else {
                     let range = Keys::new(&watched.key, &watched.end);
                     let (from, prev_kv) = (watched.next, watched.prev_kv);
-                    let (events, next) = kv::events(&keys, range, from, prev_kv, EVENTS_AT_ONCE);
+                    let (events, next) =
+                        kv::events(&keys, range, from, kept, prev_kv, EVENTS_AT_ONCE);
                     watched.next = next;
-                    (events, keys.revision, 0)
+                    (events, kept, 0)
                 }
             };
             come_to = revision;
@@ -358,7 +361,7 @@ impl Watches {
         self.send(pb::WatchResponse {
             canceled: true,
             cancel_reason,
-            ..self.about(id, self.server.store.current_revision())
+            ..self.about(id, self.server.store.kept_revision())
         })
         .await
     }

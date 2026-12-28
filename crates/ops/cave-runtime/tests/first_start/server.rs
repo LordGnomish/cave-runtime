@@ -134,12 +134,34 @@ impl Server {
         folder.join(format!("local-admin-127.0.0.1-{port}.token"))
     }
 
-    /// Sends `signal` ("TERM") to the server, which has to end by it, and
-    /// returns all it wrote.
-    pub fn end_by(mut self, signal: &str, number: i32) -> String {
+    fn signal(&self, signal: &str) {
         let id = self.child.id().to_string();
         let sent = Command::new("kill").args(["-s", signal, &id]).status();
         assert!(sent.unwrap().success());
+    }
+
+    /// Stops the server, with all its threads, while `work` is done.
+    #[cfg(target_os = "linux")]
+    pub fn pause_for<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.signal("STOP");
+        let threads = format!("/proc/{}/task", self.child.id());
+        let runs = |thread: std::io::Result<std::fs::DirEntry>| {
+            let state = std::fs::read_to_string(thread.unwrap().path().join("stat"));
+            // It is behind the name, which is in brackets.
+            state.is_ok_and(|state| !state.rsplit(") ").next().unwrap().starts_with('T'))
+        };
+        while std::fs::read_dir(&threads).unwrap().any(runs) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let done = work();
+        self.signal("CONT");
+        done
+    }
+
+    /// Sends `signal` ("TERM") to the server, which has to end by it, and
+    /// returns all it wrote.
+    pub fn end_by(mut self, signal: &str, number: i32) -> String {
+        self.signal(signal);
         let ended = self.child.wait().unwrap();
         let output = self.stop();
         assert_eq!(ended.signal(), Some(number), "{ended}:\n{output}");

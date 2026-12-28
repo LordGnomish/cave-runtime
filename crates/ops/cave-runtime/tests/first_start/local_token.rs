@@ -308,8 +308,8 @@ fn no_secret_in_what_the_program_writes() {
     for (name, secret) in [
         ("key", key.trim_end()),
         ("token", signature),
-        ("session", &cookies["cave_session"]),
-        ("token of the page", &cookies["cave_csrf"]),
+        ("session", &cookies["__Host-cave_session"]),
+        ("token of the page", &cookies["__Host-cave_csrf"]),
         ("first password", &made),
         ("password", chosen),
     ] {

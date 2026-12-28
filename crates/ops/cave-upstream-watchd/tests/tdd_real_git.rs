@@ -160,7 +160,7 @@ fn real_git_ignore_attribute_is_detected() {
 fn a_change_of_comments_is_no_code() {
     let dir = init_repo();
     let file = "crates/cave-foo/src/parser.rs";
-    let old = "/// Reads [`x`].\npub fn parse() -> &'static str { \"a // b\" }\n";
+    let old = "/// Reads [`x`].\n/* https://example.com */ pub fn parse() -> &'static str { \"a // b\" }\n";
     commit_file(dir.path(), file, old, "feat: what was there");
     let passes = |name: &str, body: &str| {
         git(dir.path(), &["checkout", "-q", "-b", name, "main"]);
@@ -172,7 +172,7 @@ fn a_change_of_comments_is_no_code() {
     };
     assert!(passes(
         "comments",
-        "// Reads `x`.\npub fn parse() -> &'static str {\n    \"a // b\" // here\n}\n"
+        "// Reads `x`.\n/* a // b */ pub fn parse() -> &'static str {\n    \"a // b\" // here\n}\n"
     ));
     for (name, from, to) in [
         ("string", "a // b", "a // c"),
@@ -205,6 +205,7 @@ fn an_ignored_test_that_was_there_is_not_new() {
     assert!(!refused(moved));
     // Another one instead of it, one more, and one of the same name elsewhere.
     assert!(refused("#[test]\n#[ignore = \"later\"]\nfn other() {}\n"));
+    assert!(refused("#[ignore]\n/* fn old() */\nfn other() {}\n"));
     assert!(refused(&format!(
         "{old}#[test]\n#[ignore]\nfn other() {{}}\n"
     )));

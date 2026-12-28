@@ -20,6 +20,7 @@ pub fn list_identities(
     ctx: &RequestCtx,
 ) -> Result<Vec<IdentityRow>, NetViewError> {
     let endpoints = super::nodes::list_endpoints(state, ctx)?;
+    only_in_examples!(state);
     use std::collections::BTreeMap;
     let mut by_id: BTreeMap<u64, (String, u32)> = BTreeMap::new();
     for e in &endpoints {

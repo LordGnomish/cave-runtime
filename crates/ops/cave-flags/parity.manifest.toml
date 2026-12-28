@@ -11,7 +11,7 @@
 org         = "Unleash"
 repo        = "unleash"
 version     = "v5.0.0"
-source_sha  = "v5.0.0"  # Unleash 5.0.0 release tag (TypeScript monorepo)
+source_sha  = "2010e5d3459437558d9e04744645455ebc3c1e1c"
 name        = "Unleash"
 license     = "Apache-2.0"
 language    = "TypeScript"
