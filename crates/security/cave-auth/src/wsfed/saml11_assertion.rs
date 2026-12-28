@@ -233,16 +233,12 @@ pub fn parse_minimal(xml: &str) -> Result<Saml11Assertion, WsFedError> {
         match event {
             Event::Start(e) | Event::Empty(e) => {
                 let name = e.name();
-                let local = std::str::from_utf8(name.as_ref())
-                    .unwrap_or("")
-                    .rsplit(':')
-                    .next()
-                    .unwrap_or("");
+                let local = name.as_ref().rsplit(':').next().unwrap_or("");
                 match local {
                     "Assertion" => {
                         for attr in tag_attributes(&e) {
                             let attr = attr.map_err(WsFedError::Parse)?;
-                            let key = std::str::from_utf8(attr.key.as_ref()).unwrap_or("");
+                            let key = attr.key.as_ref();
                             let val = attr_value(&attr)
                                 .map_err(|err| WsFedError::Parse(err.to_string()))?
                                 .into_owned();
@@ -261,7 +257,7 @@ pub fn parse_minimal(xml: &str) -> Result<Saml11Assertion, WsFedError> {
                     "Conditions" => {
                         for attr in tag_attributes(&e) {
                             let attr = attr.map_err(WsFedError::Parse)?;
-                            let key = std::str::from_utf8(attr.key.as_ref()).unwrap_or("");
+                            let key = attr.key.as_ref();
                             let val = attr_value(&attr)
                                 .map_err(|err| WsFedError::Parse(err.to_string()))?
                                 .into_owned();
@@ -289,7 +285,7 @@ pub fn parse_minimal(xml: &str) -> Result<Saml11Assertion, WsFedError> {
                     "AuthenticationStatement" => {
                         for attr in tag_attributes(&e) {
                             let attr = attr.map_err(WsFedError::Parse)?;
-                            let key = std::str::from_utf8(attr.key.as_ref()).unwrap_or("");
+                            let key = attr.key.as_ref();
                             let val = attr_value(&attr)
                                 .map_err(|err| WsFedError::Parse(err.to_string()))?
                                 .into_owned();
@@ -307,7 +303,7 @@ pub fn parse_minimal(xml: &str) -> Result<Saml11Assertion, WsFedError> {
                     "NameIdentifier" => {
                         for attr in tag_attributes(&e) {
                             let attr = attr.map_err(WsFedError::Parse)?;
-                            let key = std::str::from_utf8(attr.key.as_ref()).unwrap_or("");
+                            let key = attr.key.as_ref();
                             let val = attr_value(&attr)
                                 .map_err(|err| WsFedError::Parse(err.to_string()))?
                                 .into_owned();
@@ -330,7 +326,7 @@ pub fn parse_minimal(xml: &str) -> Result<Saml11Assertion, WsFedError> {
                         let mut name = None;
                         for attr in tag_attributes(&e) {
                             let attr = attr.map_err(WsFedError::Parse)?;
-                            let key = std::str::from_utf8(attr.key.as_ref()).unwrap_or("");
+                            let key = attr.key.as_ref();
                             let val = attr_value(&attr)
                                 .map_err(|err| WsFedError::Parse(err.to_string()))?
                                 .into_owned();
@@ -354,11 +350,7 @@ pub fn parse_minimal(xml: &str) -> Result<Saml11Assertion, WsFedError> {
             }
             Event::End(e) => {
                 let name = e.name();
-                let local = std::str::from_utf8(name.as_ref())
-                    .unwrap_or("")
-                    .rsplit(':')
-                    .next()
-                    .unwrap_or("");
+                let local = name.as_ref().rsplit(':').next().unwrap_or("");
                 if local == "Attribute" {
                     if let Some(n) = current_attr_name.take() {
                         a.attributes

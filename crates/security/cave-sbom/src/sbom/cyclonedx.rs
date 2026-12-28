@@ -171,7 +171,7 @@ fn ctype_from_str(s: Option<&str>) -> ComponentType {
 
 // ── XML shape (best-effort, hand-rolled with quick-xml events) ─────────────
 
-/// The raw bytes of one XML text node.
+/// One XML text node as it is written.
 ///
 /// Since quick-xml 0.38 the reader reports every reference (`&amp;`,
 /// `&#x20;`, …) as its own `Event::GeneralRef` between the `Event::Text`
@@ -180,7 +180,7 @@ fn ctype_from_str(s: Option<&str>) -> ComponentType {
 /// the node is trimmed as a whole.
 #[derive(Default)]
 struct TextNode {
-    raw: Vec<u8>,
+    raw: String,
 }
 
 impl TextNode {
@@ -190,36 +190,33 @@ impl TextNode {
         use quick_xml::events::Event;
         match event {
             Event::Text(text) => {
-                self.raw.extend_from_slice(text);
+                self.raw.push_str(text);
                 true
             }
             Event::GeneralRef(reference) => {
-                self.raw.push(b'&');
-                self.raw.extend_from_slice(reference);
-                self.raw.push(b';');
+                self.raw.push('&');
+                self.raw.push_str(reference);
+                self.raw.push(';');
                 true
             }
             _ => false,
         }
     }
 
-    /// Ends the current node and returns its bytes without the XML
+    /// Ends the current node and returns it without the XML
     /// whitespace around them; `None` if nothing but whitespace was
     /// absorbed.
-    fn take(&mut self) -> Option<Vec<u8>> {
+    fn take(&mut self) -> Option<String> {
         let raw = std::mem::take(&mut self.raw);
-        let is_ws = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
-        let start = raw.iter().position(|b| !is_ws(b))?;
-        let end = raw.iter().rposition(|b| !is_ws(b))? + 1;
-        Some(raw[start..end].to_vec())
+        let node = raw.trim_matches([' ', '\t', '\r', '\n']);
+        (!node.is_empty()).then(|| node.to_owned())
     }
 }
 
-/// Decodes a text node as UTF-8 and resolves the predefined entities
-/// and character references in it.
-fn unescape_text(raw: &[u8]) -> Result<std::borrow::Cow<'_, str>, quick_xml::Error> {
-    let decoded = std::str::from_utf8(raw).map_err(quick_xml::encoding::EncodingError::from)?;
-    Ok(quick_xml::escape::unescape(decoded)?)
+/// Resolves the predefined entities and character references in a text
+/// node.
+fn unescape_text(raw: &str) -> Result<std::borrow::Cow<'_, str>, quick_xml::Error> {
+    Ok(quick_xml::escape::unescape(raw)?)
 }
 
 /// Parse CycloneDX XML — minimal but spec-faithful for `bom > components > component`
@@ -268,12 +265,12 @@ pub fn parse_xml(input: &[u8]) -> Result<IngestResult, CycloneDxError> {
         }
         match event {
             Ok(Event::Start(e)) => {
-                let local = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                let local = e.local_name().as_ref().to_owned();
                 path.push(local.clone());
                 if local == "bom" {
                     for attr in e.attributes().flatten() {
-                        let key = String::from_utf8_lossy(attr.key.as_ref()).to_string();
-                        let val = String::from_utf8_lossy(attr.value.as_ref()).to_string();
+                        let key = attr.key.as_ref().to_owned();
+                        let val = attr.value.as_ref().to_owned();
                         if key == "version" {
                             spec_version = Some(val);
                         } else if key == "serialNumber" {
@@ -285,8 +282,8 @@ pub fn parse_xml(input: &[u8]) -> Result<IngestResult, CycloneDxError> {
                     let mut ctype = "library".to_string();
                     let mut bom_ref = String::new();
                     for attr in e.attributes().flatten() {
-                        let key = String::from_utf8_lossy(attr.key.as_ref()).to_string();
-                        let val = String::from_utf8_lossy(attr.value.as_ref()).to_string();
+                        let key = attr.key.as_ref().to_owned();
+                        let val = attr.value.as_ref().to_owned();
                         if key == "type" {
                             ctype = val;
                         } else if key == "bom-ref" {
@@ -308,8 +305,8 @@ pub fn parse_xml(input: &[u8]) -> Result<IngestResult, CycloneDxError> {
                 } else if local == "dependency" {
                     let mut bom_ref = String::new();
                     for attr in e.attributes().flatten() {
-                        let key = String::from_utf8_lossy(attr.key.as_ref()).to_string();
-                        let val = String::from_utf8_lossy(attr.value.as_ref()).to_string();
+                        let key = attr.key.as_ref().to_owned();
+                        let val = attr.value.as_ref().to_owned();
                         if key == "ref" {
                             bom_ref = val;
                         }
@@ -332,7 +329,7 @@ pub fn parse_xml(input: &[u8]) -> Result<IngestResult, CycloneDxError> {
                 }
             }
             Ok(Event::End(e)) => {
-                let local = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                let local = e.local_name().as_ref().to_owned();
                 if local == "component" {
                     if let Some(c) = current_component.take() {
                         if in_metadata_component {

@@ -334,6 +334,11 @@ fn exc_c14n_keeps_attribute_values_with_references_and_whitespace() {
                 "<r a=\"x\ty\nz&#10;w\"/>",
                 value("<r a=\"x\ty\nz\nw\"></r>"),
             ),
+            // A carriage return, in both places.
+            (
+                r#"<r a="x&#13;y">a&#13;b'c"d</r>"#,
+                value("<r a=\"x\ry\">a\rb&apos;c&quot;d</r>"),
+            ),
             (r#"<r a="a & b"/>"#, Read::ParseError),
             (r#"<r a="&foo;"/>"#, Read::ParseError),
         ],
