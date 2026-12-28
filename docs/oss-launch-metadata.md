@@ -85,6 +85,11 @@ added in the launch-eve sweep); the spec above is the brief.
 
 ## 5. v0.1.0 release notes (draft)
 
+> **Note (2026-12-24).** The text stays as it was published. Some of it was a
+> goal and is not there yet: a hybrid handshake on a port, the data plane, a
+> port for streams, and a bootstrap of several nodes in production. [What runs
+> today](../README.md#what-runs-today) says what is.
+
 ```markdown
 # Cave Runtime v0.1.0 — first public release
 

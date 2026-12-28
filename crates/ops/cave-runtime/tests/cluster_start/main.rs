@@ -27,6 +27,27 @@ fn init(home: &Path, folder: &Path, address: &str) {
     assert!(output.status.success(), "{output:?}");
 }
 
+#[test]
+fn init_says_that_fewer_than_three_nodes_are_for_trying_out() {
+    let home = TempDir::new().unwrap();
+    for (peers, warns) in [
+        ("", true),
+        ("2:192.0.2.2:6443", true),
+        ("2:192.0.2.2:6443,3:192.0.2.3:6443", false),
+    ] {
+        let folder = home.path().join(format!("cluster-{}", peers.len()));
+        let mut command = program(home.path());
+        command.args(["cluster", "init", "--advertise-address", "192.0.2.1:6443"]);
+        if !peers.is_empty() {
+            command.args(["--bootstrap-strategy", "multi", "--peers", peers]);
+        }
+        let output = command.arg("--data-dir").arg(folder).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let said = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(said.contains("for trying out"), warns, "{peers}: {said}");
+    }
+}
+
 /// Both ports are those the system picks.
 const ANY: &str = "127.0.0.1:0";
 

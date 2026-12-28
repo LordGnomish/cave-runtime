@@ -1,5 +1,10 @@
 # CAVE Platform Runbook §00 — Executive Summary
 
+> **This is the plan of a platform and not what `cave-runtime` does today.**
+> Commands, components and automatic repairs in it are goals, unless a section
+> says that it was tried. [What runs today](../../README.md#what-runs-today)
+> has the parts that the program starts.
+
 **CAVE (Cloud-Agnostic Virtualized Environment)** is a sovereign, open-source Internal Developer Platform (IDP) designed to eliminate vendor lock-in while delivering enterprise-grade developer experience across multiple infrastructure targets. This document provides the executive overview of the platform's architecture, principles, components, and operational model.
 
 ---

@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `cluster init` says that a cluster of one or two nodes is for trying out, and
+  how to name three.
 - The ports of a cluster, 6443 and 2379, agree on keys with X25519 and ML-KEM-768
   together (`X25519MLKEM768`). A client that cannot gets a classical group, so
   nothing has to be changed. The nodes talk to each other the same way. What the

@@ -1,5 +1,10 @@
 # CAVE Platform Runbook §01 — Architecture Principles
 
+> **This is the plan of a platform and not what `cave-runtime` does today.**
+> Commands, components and automatic repairs in it are goals, unless a section
+> says that it was tried. [What runs today](../../README.md#what-runs-today)
+> has the parts that the program starts.
+
 **Domain:** caveplatform.dev
 **Platform:** Cloud-Agnostic Virtualized Environment (CAVE)
 **Last Updated:** 2026-03-06

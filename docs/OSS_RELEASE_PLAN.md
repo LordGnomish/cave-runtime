@@ -86,6 +86,14 @@ git commit -m "feat: Cave Runtime — sovereign cloud OS in Rust (initial OSS re
 
 ---
 
+## Not promised at the release
+
+What the program does not do yet is not said of it: see [What runs
+today](../README.md#what-runs-today). That holds for healing itself, three
+copies of everything, post-quantum handshakes, and ports for Kafka and Pulsar.
+
+---
+
 ## Notes
 
 This document will be updated after the ADR audit sprint (targeted completion: 2026-04-23).
