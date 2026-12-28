@@ -11,4 +11,17 @@ random number and no library but the standard one, so that every decision can be
 read and tried by itself. The file, the clock and the network are in
 `cave-runtime`, `src/raft_core.rs` and `src/raft_driver.rs`.
 
-`tests/rules.rs` has each rule by itself.
+`tests/rules.rs` has each rule by itself. `tests/simulation` has clusters of
+three and five nodes in which everything goes wrong that can: letters are lost,
+late, twice or in another order, nodes stop at any point and come back with what
+is on their disk, disks refuse a write, the network is cut. After every step the
+promises of Raft are looked at. A run is the same each time, by its number:
+
+```bash
+cargo test -p cave-quorum --test simulation
+CAVE_QUORUM_RUNS=1000000 cargo test --release -p cave-quorum --test simulation
+```
+
+The second test there does one thing otherwise than the rules say, one after the
+other, and asks that a run finds out. `CAVE_QUORUM_STORIES=1` with
+`-- --nocapture` tells what has happened in those runs.
