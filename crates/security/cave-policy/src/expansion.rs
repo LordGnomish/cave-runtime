@@ -6,11 +6,11 @@
 //! (gatekeeper v3.22.2, source_sha eda110bdaf2510288dccd73a1be4dd0c6442a4aa):
 //!
 //!   - `pkg/expansion/system.go`  — [`ExpansionSystem::expand`] /
-//!     [`expand_resource`] / [`ExpansionSystem::upsert_template`] (ValidateTemplate)
-//!     / [`mock_name_for_resource`] / [`ensure_owner_reference`] /
-//!     [`ExpansionSystem::expand_recursive`] with `MAX_RECURSION_DEPTH`.
+//!     `expand_resource` / [`ExpansionSystem::upsert_template`] (ValidateTemplate)
+//!     / `mock_name_for_resource` / `ensure_owner_reference` /
+//!     `ExpansionSystem::expand_recursive` with `MAX_RECURSION_DEPTH`.
 //!   - `pkg/expansion/db.go`      — matchers/generators adjacency maps,
-//!     [`TemplateDb::templates_for_gvk`], and the cycle-detection graph. The
+//!     `TemplateDb::templates_for_gvk`, and the cycle-detection graph. The
 //!     upstream delegates cycle/SCC detection to `dominikbraun/graph`; we port
 //!     the standard primitive (DFS-based directed-cycle detection) in-crate per
 //!     ADR-RUNTIME-SANDBOX-NO-FFI-001 — no new workspace dependency.

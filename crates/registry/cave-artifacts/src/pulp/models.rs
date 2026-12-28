@@ -429,8 +429,10 @@ pub struct PythonPackage {
 #[serde(rename_all = "lowercase")]
 pub enum PythonPackageType {
     Sdist,
-    Bdist_wheel,
-    Bdist_egg,
+    #[serde(rename = "bdist_wheel")]
+    BdistWheel,
+    #[serde(rename = "bdist_egg")]
+    BdistEgg,
 }
 
 /// OCI/Container image.

@@ -12,7 +12,7 @@
 //! signing material.
 //!
 //! Production cave deployments target the public good Fulcio
-//! (https://fulcio.sigstore.dev), but the client also supports a
+//! (<https://fulcio.sigstore.dev>), but the client also supports a
 //! cave-internal Fulcio for sovereign installs.
 
 use crate::error::{Result, SignError};

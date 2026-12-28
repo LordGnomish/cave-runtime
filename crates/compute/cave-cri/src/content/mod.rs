@@ -19,7 +19,7 @@
 //!   writers leave no trace.
 //!
 //! Garbage collection: a content blob is GC-eligible iff no
-//! [`leases::Lease`] references it (see sibling `leases/` module).
+//! `leases::Lease` references it (see sibling `leases/` module).
 //! That coupling is intentional — the upstream container ecosystem
 //! lives on the assumption that content can't be reaped while a
 //! lease holds it open.

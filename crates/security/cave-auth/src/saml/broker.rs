@@ -119,7 +119,7 @@ impl SamlBroker {
     ///
     /// `idp_keys` are the keys of the IdP the user was sent to. The request
     /// is found by `InResponseTo`, and everything
-    /// [`verify_response`](super::web_sso::verify_response) checks is
+    /// [`verify_response`] checks is
     /// checked for that request. A Response that is refused leaves the
     /// request waiting; one that is accepted answers it.
     ///

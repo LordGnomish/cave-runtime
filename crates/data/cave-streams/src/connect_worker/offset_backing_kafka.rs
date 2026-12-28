@@ -36,8 +36,8 @@
 //!
 //! ## TODO(S2→S1)
 //!
-//! A bridge that adapts cave-streams' production [`crate::producer::Producer`]
-//! + [`crate::consumer::Consumer`] onto `KafkaOffsetTopicClient` is
+//! A bridge that adapts cave-streams' production `crate::producer::Producer`
+//! + `crate::consumer::Consumer` onto `KafkaOffsetTopicClient` is
 //! intentionally not shipped here because Producer/Consumer are
 //! parameterised on `StreamStorage` (broker-internal); plugging them
 //! requires extending consumer_group/kafka_wire surfaces which S1

@@ -4,7 +4,7 @@ Written by `scripts/build-parity-index.py` from the `parity.manifest.toml` of
 the crates; a change here is lost. `docs/parity/parity-index.json` has the same
 and more.
 
-- Crates: 115, of which 27 follow no project (`infra_only`)
+- Crates: 116, of which 27 follow no project (`infra_only`)
 - `fill_ratio` of 0.95 or more: 83
 - `honest_ratio` of 0.95 or more: 12
 
@@ -84,7 +84,7 @@ A field without a value is `—`.
 | `cave-logs` | 1.0000 | 0.8750 | 1.0000 | grafana/loki | v3.4.0 | 24084b3dd801 | 2026-05-28 |
 | `cave-mesh` | 1.0000 | 0.9730 | — | istio/istio | 1.30.0 | badd809ed7d5 | 2026-05-19 |
 | `cave-metrics` | 1.0000 | 0.9000 | 1.0000 | prometheus/prometheus | v3.3.0 | 3c49e69330ce | 2026-05-28 |
-| `cave-net` | 1.0000 | 0.9851 | 1.0000 | cilium/cilium | v1.19.3 | f5eb641b1850 | 2026-05-28 |
+| `cave-net` | 0.9853 | 0.9851 | 1.0000 | cilium/cilium | v1.20.6 | 377d3a6afa35 | 2026-05-28 |
 | `cave-oncall` | 1.0000 | 0.8889 | — | grafana/oncall | v1.10.0 | 73a073d3d146 | 2026-05-19 |
 | `cave-pam` | 1.0000 | 0.6875 | 1.0000 | gravitational/teleport | v17.0.4 | 627fdd550bce | 2026-05-30 |
 | `cave-permission` | 1.0000 | 0.4091 | 1.0000 | casbin/casbin | v3.10.0 | 0fe9505818b1 | 2026-05-30 |
@@ -99,6 +99,7 @@ A field without a value is `—`.
 | `cave-rdbms` | 1.0000 | 0.9130 | 1.0000 | postgres/postgres | 16.0 | c372fbbd8e91 | 2026-05-28 |
 | `cave-rdbms-operator` | 1.0000 | 1.0000 | — | cloudnative-pg/cloudnative-pg | 1.24.0 | 5fe5bb6b9292 | 2026-05-21 |
 | `cave-registry` | 0.0000 | 0.0000 | — | distribution/distribution | v3.1.1 | 9a8d98b67974 | 2026-05-12 |
+| `cave-rights` | — | — | — | — | — | — | — |
 | `cave-rollouts` | 0.9677 | 0.6774 | 0.9677 | argoproj/argo-rollouts | v1.9.0 | 838d4e792be6 | 2026-05-28 |
 | `cave-runbook` | 0.0000 | 0.0000 | — | LordGnomish/cave-runtime | v0.1.0 | — | 2026-05-12 |
 | `cave-runtime` | 0.0000 | 0.0000 | — | LordGnomish/cave-runtime | v0.1.0 | — | 2026-05-12 |

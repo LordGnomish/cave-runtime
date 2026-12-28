@@ -92,7 +92,7 @@ pub fn is_valid_e164(p: &str) -> bool {
 }
 
 /// SMS body renderer — upstream's `format_sms_body` produces a fixed-shape
-/// "[OnCall] <severity> <title>" line plus a deep link, capped at 160 chars.
+/// `[OnCall] <severity> <title>` line plus a deep link, capped at 160 chars.
 pub fn render_sms_body(alert: &Alert) -> String {
     let sev = format!("{:?}", alert.severity);
     let base = format!("[OnCall] {} {}", sev, alert.title);

@@ -3,7 +3,7 @@
 //! Prometheus metric registry — Cilium-parity port of `pkg/metrics/metrics.go`.
 //!
 //! Wire-faithful: every metric name and every subsystem here matches the
-//! upstream constants in `pkg/metrics/metrics.go` v1.19.3. Exposition
+//! upstream constants in `pkg/metrics/metrics.go` v1.20.6. Exposition
 //! follows the Prometheus text format:
 //!
 //! ```text
@@ -127,7 +127,7 @@ pub struct MetricDef {
 }
 
 impl MetricDef {
-    /// Full Prometheus name, e.g. `cilium_agent_bootstrap_seconds`.
+    /// Full Prometheus name, e.g. `cilium_agent_api_process_time_seconds`.
     pub fn full_name(&self) -> String {
         if self.subsystem.is_empty() {
             format!("{}_{}", self.namespace, self.name)
@@ -138,8 +138,7 @@ impl MetricDef {
 }
 
 /// Canonical Cilium agent metric table — every `Name:` from
-/// `pkg/metrics/metrics.go` v1.19.3, with subsystem and kind preserved.
-/// Order follows upstream definition order.
+/// `pkg/metrics/metrics.go` v1.20.6, with subsystem and kind preserved.
 pub fn registry() -> Vec<MetricDef> {
     use subsystem as s;
     use Kind::*;
@@ -154,27 +153,26 @@ pub fn registry() -> Vec<MetricDef> {
         MetricDef { namespace: NS, subsystem: s::WORKQUEUE, name: "longest_running_processor_seconds",  help: "How many seconds the longest running processor has been running.", kind: Gauge },
         MetricDef { namespace: NS, subsystem: s::WORKQUEUE, name: "retries_total",                      help: "Total number of retries handled by workqueue.",        kind: Counter },
         // ── agent ────────────────────────────────────────────────────────
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "bootstrap_seconds",                   help: "Duration of the agent bootstrap sequence.",            kind: Gauge },
         MetricDef { namespace: NS, subsystem: s::AGENT,    name: "api_process_time_seconds",            help: "Duration of API calls.",                               kind: Histogram },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "endpoint_regenerations_total",        help: "Total number of endpoint regenerations.",              kind: Counter },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "endpoint_state",                      help: "Count of endpoints managed by this agent, labeled by state.", kind: Gauge },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "endpoint_regeneration_time_stats_seconds", help: "Endpoint regeneration time stats.",               kind: Histogram },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "policy",                              help: "Number of policies currently loaded.",                 kind: Gauge },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "policy_max_revision",                 help: "Highest policy revision processed by this agent.",     kind: Gauge },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "policy_change_total",                 help: "Number of policy changes by outcome.",                 kind: Counter },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "policy_endpoint_enforcement_status",  help: "Number of endpoints labeled by policy enforcement status.", kind: Gauge },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "policy_implementation_delay",         help: "Time taken to implement a policy update from kube-apiserver.", kind: Histogram },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "policy_incremental_update_duration",  help: "Time it takes to do an incremental policy update.",    kind: Histogram },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "identity",                            help: "Number of identities currently allocated.",            kind: Gauge },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "identity_label_sources",              help: "Count of identities by their label source.",           kind: Gauge },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "event_ts",                            help: "Last seen event timestamp by source.",                 kind: Gauge },
+        MetricDef { namespace: NS, subsystem: "",    name: "endpoint_regenerations_total",        help: "Total number of endpoint regenerations.",              kind: Counter },
+        MetricDef { namespace: NS, subsystem: "",    name: "endpoint_state",                      help: "Count of endpoints managed by this agent, labeled by state.", kind: Gauge },
+        MetricDef { namespace: NS, subsystem: "",    name: "endpoint_regeneration_time_stats_seconds", help: "Endpoint regeneration time stats.",               kind: Histogram },
+        MetricDef { namespace: NS, subsystem: "",    name: "policy",                              help: "Number of policies currently loaded.",                 kind: Gauge },
+        MetricDef { namespace: NS, subsystem: "",    name: "policy_max_revision",                 help: "Highest policy revision processed by this agent.",     kind: Gauge },
+        MetricDef { namespace: NS, subsystem: "",    name: "policy_change_total",                 help: "Number of policy changes by outcome.",                 kind: Counter },
+        MetricDef { namespace: NS, subsystem: "",    name: "policy_endpoint_enforcement_status",  help: "Number of endpoints labeled by policy enforcement status.", kind: Gauge },
+        MetricDef { namespace: NS, subsystem: "",    name: "policy_implementation_delay",         help: "Time taken to implement a policy update from kube-apiserver.", kind: Histogram },
+        MetricDef { namespace: NS, subsystem: "",    name: "policy_incremental_update_duration",  help: "Time it takes to do an incremental policy update.",    kind: Histogram },
+        MetricDef { namespace: NS, subsystem: "",    name: "identity",                            help: "Number of identities currently allocated.",            kind: Gauge },
+        MetricDef { namespace: NS, subsystem: "",    name: "identity_label_sources",              help: "Count of identities by their label source.",           kind: Gauge },
+        MetricDef { namespace: NS, subsystem: "",    name: "event_ts",                            help: "Last seen event timestamp by source.",                 kind: Gauge },
         // ── k8s ──────────────────────────────────────────────────────────
-        MetricDef { namespace: NS, subsystem: s::K8S,      name: "k8s_event_lag_seconds",               help: "Lag between event timestamp and processing time.",     kind: Histogram },
+        MetricDef { namespace: NS, subsystem: "",      name: "k8s_event_lag_seconds",               help: "Lag between event timestamp and processing time.",     kind: Gauge },
         // ── proxy / l7 (under agent) ─────────────────────────────────────
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "proxy_redirects",                     help: "Number of redirects installed for endpoints.",         kind: Gauge },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "policy_l7_total",                     help: "Number of total L7 requests/responses.",               kind: Counter },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "proxy_upstream_reply_seconds",        help: "Roundtrip latencies of upstream replies via proxy.",   kind: Histogram },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "proxy_datapath_update_timeout_total", help: "Number of datapath update timeouts due to FQDN IP updates.", kind: Counter },
+        MetricDef { namespace: NS, subsystem: "",    name: "proxy_redirects",                     help: "Number of redirects installed for endpoints.",         kind: Gauge },
+        MetricDef { namespace: NS, subsystem: "",    name: "policy_l7_total",                     help: "Number of total L7 requests/responses.",               kind: Counter },
+        MetricDef { namespace: NS, subsystem: "",    name: "proxy_upstream_reply_seconds",        help: "Roundtrip latencies of upstream replies via proxy.",   kind: Histogram },
+        MetricDef { namespace: NS, subsystem: "",    name: "proxy_datapath_update_timeout_total", help: "Number of datapath update timeouts due to FQDN IP updates.", kind: Counter },
         // ── datapath conntrack ───────────────────────────────────────────
         MetricDef { namespace: NS, subsystem: s::DATAPATH, name: "conntrack_gc_runs_total",             help: "Number of conntrack GC runs by status.",               kind: Counter },
         MetricDef { namespace: NS, subsystem: s::DATAPATH, name: "conntrack_gc_key_fallbacks_total",    help: "Number of CT garbage collector key fallbacks.",        kind: Counter },
@@ -185,14 +183,14 @@ pub fn registry() -> Vec<MetricDef> {
         MetricDef { namespace: NS, subsystem: s::DATAPATH, name: "conntrack_dump_resets_total",         help: "Number of conntrack table dump resets.",               kind: Counter },
         MetricDef { namespace: NS, subsystem: s::DATAPATH, name: "signals_handled_total",               help: "Number of datapath signals handled.",                  kind: Counter },
         // ── service / lb ─────────────────────────────────────────────────
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "services_events_total",               help: "Number of services events.",                           kind: Counter },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "service_implementation_delay",        help: "Service implementation delay.",                        kind: Histogram },
+        MetricDef { namespace: NS, subsystem: "",    name: "services_events_total",               help: "Number of services events.",                           kind: Counter },
+        MetricDef { namespace: NS, subsystem: "",    name: "service_implementation_delay",        help: "Service implementation delay.",                        kind: Histogram },
         // ── controllers ──────────────────────────────────────────────────
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "controllers_runs_total",              help: "Number of controller runs.",                           kind: Counter },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "controllers_runs_duration_seconds",   help: "Duration of controller runs.",                         kind: Histogram },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "subprocess_start_total",              help: "Number of subprocesses started.",                      kind: Counter },
-        MetricDef { namespace: NS, subsystem: s::K8S,      name: "kubernetes_events_total",             help: "Number of Kubernetes events processed.",               kind: Counter },
-        MetricDef { namespace: NS, subsystem: s::K8S,      name: "kubernetes_events_received_total",    help: "Number of Kubernetes events received.",                kind: Counter },
+        MetricDef { namespace: NS, subsystem: "",    name: "controllers_runs_total",              help: "Number of controller runs.",                           kind: Counter },
+        MetricDef { namespace: NS, subsystem: "",    name: "controllers_runs_duration_seconds",   help: "Duration of controller runs.",                         kind: Histogram },
+        MetricDef { namespace: NS, subsystem: "",    name: "subprocess_start_total",              help: "Number of subprocesses started.",                      kind: Counter },
+        MetricDef { namespace: NS, subsystem: "",      name: "kubernetes_events_total",             help: "Number of Kubernetes events processed.",               kind: Counter },
+        MetricDef { namespace: NS, subsystem: "",      name: "kubernetes_events_received_total",    help: "Number of Kubernetes events received.",                kind: Counter },
         // ── k8s client ───────────────────────────────────────────────────
         MetricDef { namespace: NS, subsystem: s::K8S_CLIENT, name: "api_latency_time_seconds",          help: "Duration of K8s API calls by host and method.",        kind: Histogram },
         MetricDef { namespace: NS, subsystem: s::K8S_CLIENT, name: "rate_limiter_duration_seconds",     help: "Duration spent in K8s client rate limiter.",           kind: Histogram },
@@ -200,8 +198,8 @@ pub fn registry() -> Vec<MetricDef> {
         // ── k8s terminating endpoints ────────────────────────────────────
         MetricDef { namespace: NS, subsystem: s::K8S,      name: "terminating_endpoints_events_total",  help: "Total terminating endpoints events.",                  kind: Counter },
         // ── ipam ─────────────────────────────────────────────────────────
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "ipam_events_total",                   help: "IPAM events count.",                                   kind: Counter },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "ipam_capacity",                       help: "IPAM capacity by family.",                             kind: Gauge },
+        MetricDef { namespace: NS, subsystem: "",    name: "ipam_events_total",                   help: "IPAM events count.",                                   kind: Counter },
+        MetricDef { namespace: NS, subsystem: "",    name: "ipam_capacity",                       help: "IPAM capacity by family.",                             kind: Gauge },
         // ── kvstore ──────────────────────────────────────────────────────
         MetricDef { namespace: NS, subsystem: s::KVSTORE,  name: "operations_duration_seconds",         help: "Duration of kvstore operations.",                      kind: Histogram },
         MetricDef { namespace: NS, subsystem: s::KVSTORE,  name: "events_queue_seconds",                help: "How long events spend in the kvstore event queue.",    kind: Histogram },
@@ -215,27 +213,32 @@ pub fn registry() -> Vec<MetricDef> {
         MetricDef { namespace: NS, subsystem: s::FQDN,     name: "active_ips",                          help: "Number of IPs being tracked for FQDNs.",               kind: Gauge },
         MetricDef { namespace: NS, subsystem: s::FQDN,     name: "alive_zombie_connections",            help: "Number of alive connections to FQDN zombie IPs.",      kind: Gauge },
         // ── policy selector cache ────────────────────────────────────────
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "selectors",                           help: "Number of selectors in cache.",                        kind: Gauge },
+        MetricDef { namespace: NS, subsystem: s::FQDN,    name: "selectors",                           help: "Number of selectors in cache.",                        kind: Gauge },
         // ── api limiter ──────────────────────────────────────────────────
-        MetricDef { namespace: NS, subsystem: s::API_LIMITER, name: "semaphore_rejected_total",         help: "Number of API limiter semaphore rejections.",          kind: Counter },
+        MetricDef { namespace: NS, subsystem: s::FQDN, name: "semaphore_rejected_total",         help: "Number of API limiter semaphore rejections.",          kind: Counter },
         MetricDef { namespace: NS, subsystem: s::API_LIMITER, name: "wait_history_duration_seconds",    help: "Histogram of API limiter wait history.",               kind: Histogram },
-        MetricDef { namespace: NS, subsystem: s::API_LIMITER, name: "wait_duration_seconds",            help: "Duration spent in API limiter wait.",                  kind: Histogram },
-        MetricDef { namespace: NS, subsystem: s::API_LIMITER, name: "processing_duration_seconds",      help: "Duration of API processing.",                          kind: Histogram },
+        MetricDef { namespace: NS, subsystem: s::API_LIMITER, name: "wait_duration_seconds",            help: "Duration spent in API limiter wait.",                  kind: Gauge },
+        MetricDef { namespace: NS, subsystem: s::API_LIMITER, name: "processing_duration_seconds",      help: "Duration of API processing.",                          kind: Gauge },
         MetricDef { namespace: NS, subsystem: s::API_LIMITER, name: "requests_in_flight",               help: "Number of API requests in flight.",                    kind: Gauge },
         MetricDef { namespace: NS, subsystem: s::API_LIMITER, name: "rate_limit",                       help: "Rate limit value.",                                    kind: Gauge },
         MetricDef { namespace: NS, subsystem: s::API_LIMITER, name: "adjustment_factor",                help: "API limiter rate adjustment factor.",                  kind: Gauge },
         MetricDef { namespace: NS, subsystem: s::API_LIMITER, name: "processed_requests_total",         help: "Number of API requests processed.",                    kind: Counter },
-        MetricDef { namespace: NS, subsystem: s::API_LIMITER, name: "endpoint_propagation_delay_seconds", help: "Delay between policy update and endpoint propagation.", kind: Histogram },
+        MetricDef { namespace: NS, subsystem: "", name: "endpoint_propagation_delay_seconds", help: "Delay between policy update and endpoint propagation.", kind: Histogram },
         // ── bpf syscall + map ────────────────────────────────────────────
         MetricDef { namespace: NS, subsystem: s::BPF,      name: "syscall_duration_seconds",            help: "Duration of bpf() syscall by operation.",              kind: Histogram },
         MetricDef { namespace: NS, subsystem: s::BPF,      name: "map_ops_total",                       help: "Number of bpf map operations.",                        kind: Counter },
         MetricDef { namespace: NS, subsystem: s::BPF,      name: "map_capacity",                        help: "Capacity of bpf maps by name.",                        kind: Gauge },
-        MetricDef { namespace: NS, subsystem: s::AGENT,    name: "version",                             help: "Cilium agent version.",                                kind: Gauge },
+        MetricDef { namespace: NS, subsystem: "",    name: "version",                             help: "Cilium agent version.",                                kind: Gauge },
         // ── nodes / health ───────────────────────────────────────────────
         MetricDef { namespace: NS, subsystem: "",          name: "node_health_connectivity_status",     help: "Node connectivity status by reachability.",            kind: Gauge },
         MetricDef { namespace: NS, subsystem: "",          name: "node_health_connectivity_latency_seconds", help: "Node connectivity latency.",                       kind: Histogram },
         // ── errors_warnings_total (lowercase namespace constant) ─────────
         MetricDef { namespace: NS, subsystem: "",          name: "errors_warnings_total",               help: "Number of errors and warnings logged by the agent.",   kind: Counter },
+        // ── new in 1.20 ──────────────────────────────────────────────────
+        MetricDef { namespace: NS, subsystem: "", name: "endpoint_component_status", help: "Number of endpoints by the state of a component.", kind: Gauge },
+        MetricDef { namespace: NS, subsystem: "", name: "endpoint_detached_selector_policy_time_stats_seconds", help: "Time spent with a selector policy that is detached.", kind: Histogram },
+        MetricDef { namespace: NS, subsystem: "", name: "policy_missing_proxy_redirects", help: "Number of proxy redirects that policies ask for and that are missing.", kind: Gauge },
+        MetricDef { namespace: NS, subsystem: "", name: "kubernetes_resource_sync_duration", help: "Time until the resources of Kubernetes were read.", kind: Gauge },
     ]
 }
 
@@ -296,12 +299,12 @@ mod tests {
     use crate::cilium_test_ctx;
 
     #[test]
-    fn registry_has_all_seventy_three_upstream_metrics() {
+    fn registry_has_all_seventy_six_upstream_metrics() {
         let (_c, _t) =
             cilium_test_ctx!("pkg/metrics/metrics.go", "Registry.Count", "tenant-met-cnt");
-        // 73 metrics is the canonical count parsed from upstream
-        // pkg/metrics/metrics.go @ v1.19.3 (every line matching `Name: "…"`).
-        assert_eq!(registry().len(), 73, "metric count drifted from upstream");
+        // 76 metrics is the canonical count parsed from upstream
+        // pkg/metrics/metrics.go @ v1.20.6 (every line matching `Name: "…"`).
+        assert_eq!(registry().len(), 76, "metric count drifted from upstream");
     }
 
     #[test]
@@ -376,10 +379,10 @@ mod tests {
             registry().iter().map(|m| m.full_name()).collect();
         // sample of 10 well-known metrics that absolutely must be present
         for n in [
-            "cilium_agent_bootstrap_seconds",
-            "cilium_agent_endpoint_state",
-            "cilium_agent_policy",
-            "cilium_agent_identity",
+            "cilium_agent_api_process_time_seconds",
+            "cilium_endpoint_state",
+            "cilium_policy",
+            "cilium_identity",
             "cilium_datapath_conntrack_gc_runs_total",
             "cilium_bpf_syscall_duration_seconds",
             "cilium_bpf_map_ops_total",
@@ -402,7 +405,7 @@ mod tests {
         let counters = r.iter().filter(|m| m.kind == Kind::Counter).count();
         let gauges = r.iter().filter(|m| m.kind == Kind::Gauge).count();
         let hists = r.iter().filter(|m| m.kind == Kind::Histogram).count();
-        assert_eq!(counters + gauges + hists, 73);
+        assert_eq!(counters + gauges + hists, 76);
         assert!(counters > 0 && gauges > 0 && hists > 0);
     }
 
@@ -418,14 +421,11 @@ mod tests {
         let mut empty_labels = BTreeMap::new();
         // No labels, scalar value
         empty_labels.clear();
-        values.insert(
-            "cilium_agent_policy".to_string(),
-            (empty_labels.clone(), 5.0),
-        );
+        values.insert("cilium_policy".to_string(), (empty_labels.clone(), 5.0));
         let out = render_exposition(&defs, &values);
-        assert!(out.contains("# HELP cilium_agent_policy"));
-        assert!(out.contains("# TYPE cilium_agent_policy gauge"));
-        assert!(out.contains("cilium_agent_policy 5"));
+        assert!(out.contains("# HELP cilium_policy"));
+        assert!(out.contains("# TYPE cilium_policy gauge"));
+        assert!(out.contains("cilium_policy 5"));
     }
 
     #[test]
@@ -436,14 +436,9 @@ mod tests {
         let mut labels = BTreeMap::new();
         labels.insert("outcome".to_string(), "success".to_string());
         labels.insert("source".to_string(), "k8s".to_string());
-        values.insert(
-            "cilium_agent_policy_change_total".to_string(),
-            (labels, 42.0),
-        );
+        values.insert("cilium_policy_change_total".to_string(), (labels, 42.0));
         let out = render_exposition(&defs, &values);
-        assert!(
-            out.contains("cilium_agent_policy_change_total{outcome=\"success\",source=\"k8s\"} 42")
-        );
+        assert!(out.contains("cilium_policy_change_total{outcome=\"success\",source=\"k8s\"} 42"));
     }
 
     #[test]

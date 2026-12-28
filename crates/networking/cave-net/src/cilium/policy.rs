@@ -23,7 +23,7 @@
 //! * `cidr_rule.except` is *subtracted* from `cidr` — an IP that is in cidr
 //!   AND in any except block is **not** matched.
 //! * The distilled [`PolicyMap`] keys (peer_identity, port, proto, dir) and
-//!   maps them to an [`Allow`]/[`Deny`] verdict plus an optional L7
+//!   maps them to an `Allow`/`Deny` verdict plus an optional L7
 //!   redirect port (mirrors upstream `MapStateEntry`).
 
 use crate::cilium::identity::{

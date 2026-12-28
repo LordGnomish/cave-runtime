@@ -8,7 +8,7 @@
 //! Each PhysicalPlan node lowers from a LogicalPlan node. The MVP
 //! ships the eight operators the user spec lists: scan / filter /
 //! project / aggregate / sort / limit / cross-join / hash-join. The
-//! executor runs row-at-a-time over Vec<Row>; swapping to vectorized
+//! executor runs row-at-a-time over `Vec<Row>`; swapping to vectorized
 //! Arrow batches is a v0.2 milestone.
 
 use crate::error::Result;

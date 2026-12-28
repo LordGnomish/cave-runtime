@@ -9,56 +9,9 @@
 //! nothing. `anonymous`, `default` and `fake` are not names of a tenant.
 
 use crate::jwt_middleware::JwtClaims;
-
-/// A role that means something to the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    PlatformAdmin,
-    /// Reads and writes in the modules, like a developer: a token does not say
-    /// which module it is for.
-    ModuleAdmin,
-    Developer,
-    Viewer,
-    Auditor,
-    TenantAdmin,
-    TenantDeveloper,
-    TenantViewer,
-}
-
-impl Role {
-    /// The role with this name; `None` is a name that gives nothing.
-    pub fn named(name: &str) -> Option<Self> {
-        if name == "CAVE_PLATFORM_ADMIN" {
-            return Some(Self::PlatformAdmin);
-        }
-        let name = name.replace('_', "-");
-        Some(match name.strip_prefix("cave-").unwrap_or(&name) {
-            "platform-admin" => Self::PlatformAdmin,
-            "module-admin" => Self::ModuleAdmin,
-            "developer" => Self::Developer,
-            "platform-viewer" | "viewer" => Self::Viewer,
-            "auditor" => Self::Auditor,
-            "tenant-admin" => Self::TenantAdmin,
-            "tenant-developer" => Self::TenantDeveloper,
-            "tenant-viewer" => Self::TenantViewer,
-            _ => return None,
-        })
-    }
-
-    /// The one of its names that is written down.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::PlatformAdmin => "platform_admin",
-            Self::ModuleAdmin => "module_admin",
-            Self::Developer => "developer",
-            Self::Viewer => "viewer",
-            Self::Auditor => "auditor",
-            Self::TenantAdmin => "tenant_admin",
-            Self::TenantDeveloper => "tenant_developer",
-            Self::TenantViewer => "tenant_viewer",
-        }
-    }
-}
+pub(crate) use cave_rights::access::NO_TENANTS;
+use cave_rights::access::{self as rights, Somebody};
+pub use cave_rights::access::{Role, is_tenant};
 
 /// Who may use a route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -86,70 +39,36 @@ pub enum Access {
 impl Access {
     /// Whether one of the roles of `claims` is enough.
     pub fn is_for(self, claims: Option<&JwtClaims>) -> bool {
-        if self == Self::Everybody {
-            return true;
+        self.decided().is_for(claims.map(somebody).as_ref())
+    }
+
+    /// The same for [`cave_rights`], which knows no claims.
+    fn decided(self) -> rights::Access {
+        match self {
+            Self::Everybody => rights::Access::Everybody,
+            Self::SignedIn => rights::Access::SignedIn,
+            Self::TenantReader => rights::Access::TenantReader,
+            Self::TenantWriter => rights::Access::TenantWriter,
+            Self::TenantAdmin => rights::Access::TenantAdmin,
+            Self::Auditor => rights::Access::Auditor,
+            Self::Reader => rights::Access::Reader,
+            Self::Writer => rights::Access::Writer,
+            Self::PlatformAdmin => rights::Access::PlatformAdmin,
         }
-        let Some(claims) = claims else {
-            return false;
-        };
-        let has_tenant = tenant_of(claims).is_some();
-        let mut roles = claims.roles.iter().filter_map(|name| Role::named(name));
-        self == Self::SignedIn || roles.any(|role| self.is_for_role(role, has_tenant))
-    }
-
-    fn is_for_role(self, role: Role, has_tenant: bool) -> bool {
-        use Role::*;
-        let of_the_platform = match self {
-            Self::Everybody | Self::SignedIn => return true,
-            Self::PlatformAdmin | Self::TenantAdmin => role == PlatformAdmin,
-            Self::Writer | Self::TenantWriter => {
-                matches!(role, PlatformAdmin | ModuleAdmin | Developer)
-            }
-            Self::Reader | Self::TenantReader => {
-                matches!(role, PlatformAdmin | ModuleAdmin | Developer | Viewer)
-            }
-            Self::Auditor => {
-                matches!(
-                    role,
-                    PlatformAdmin | ModuleAdmin | Developer | Viewer | Auditor
-                )
-            }
-        };
-        let of_a_tenant = match self {
-            Self::TenantAdmin => role == TenantAdmin,
-            Self::TenantWriter => matches!(role, TenantAdmin | TenantDeveloper),
-            Self::TenantReader => matches!(role, TenantAdmin | TenantDeveloper | TenantViewer),
-            _ => false,
-        };
-        of_the_platform || (has_tenant && of_a_tenant)
     }
 }
 
-/// The names under which the logs, the traces and the metrics keep what is of
-/// no tenant.
-pub(crate) const NO_TENANTS: [&str; 3] = ["anonymous", "default", "fake"];
-
-/// The tenant in the token. An empty name, one with blanks around it or a
-/// character that cannot be in a header, and a reserved one are none.
-fn tenant_of(claims: &JwtClaims) -> Option<&str> {
-    claims.tenant_id.as_deref().filter(|name| is_tenant(name))
-}
-
-/// Whether a tenant can have this name.
-pub fn is_tenant(name: &str) -> bool {
-    !name.is_empty()
-        && name.trim() == name
-        && !name.chars().any(char::is_control)
-        && !NO_TENANTS.contains(&name)
+fn somebody(claims: &JwtClaims) -> Somebody<'_> {
+    Somebody {
+        roles: &claims.roles,
+        tenant: claims.tenant_id.as_deref(),
+    }
 }
 
 /// The tenant that somebody is bound to: whoever reads in the whole platform
 /// is bound to none, and may name one.
 pub fn bound_to(claims: &JwtClaims) -> Option<&str> {
-    match Access::Reader.is_for(Some(claims)) {
-        true => None,
-        false => tenant_of(claims),
-    }
+    rights::bound_to(&somebody(claims))
 }
 
 #[cfg(test)]
