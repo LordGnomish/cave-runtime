@@ -41,6 +41,35 @@ the runtime hits `v1.0`.
 - **The pages of the administrator show no examples any more.** What stood in
   most tables below `/admin` was the same on every server and came from the
   source. They are empty until they are connected to the modules, and say so.
+- **The cookies of the portal have other names**, `__Host-cave_session` and
+  `__Host-cave_csrf`, so that no other host of the domain can set them. The one
+  of a sign-in that has begun has the prefix as well. Everybody signs in once
+  more. A script that sends the token of the page reads the new name.
+- A link to the portal on another site, in a mail or a chat, finds the session.
+  A form that is sent after the session has ended leads to the sign-in.
+- A proxy in front of the server can ask for a name and a password itself: they
+  do not hide the session any more.
+- A code that comes twice ends the session that it has begun. The codes are in
+  the memory of one server: two servers behind one address have to get the
+  sign-in and its callback at the same one.
+- An ID token has `preferred_username` in the place of `name`, and `auth_time`.
+  It is there when `openid` was asked for. The realm takes `S256` only.
+- The log has a line `cave_runtime::audit` for what the registry, signed requests
+  to the store and webhooks change, for every sign-in that was right, and for
+  every 401 and 403. What the front door refuses has the reason in `why`. Without
+  `RUST_LOG` it also has the warnings of cave-auth, such as the reason why nobody
+  is signed in, once a minute.
+- A webhook without a secret is refused at once. At most 64 webhooks are read at
+  the same time, with 100 MiB together, and each has a minute; for more the
+  answer is 503 with `Retry-After`.
+- `/metrics` has the names and passwords that were right, wrong or not looked at
+  (`cave_password_checks_total`), the people, their sessions, and whether the
+  server has its people (`cave_people_readable`). `observability/` has a
+  dashboard and two alerts for them.
+- The log says once when a request has `X-Forwarded-For` and
+  `CAVE_TRUSTED_PROXIES` does not name the proxy.
+- The place of whoever changes a password is free for others as soon as the
+  present one was right.
 - **Requests that are not carried out say so.** Many routes of the modules for
   artifacts, deployments, rollouts, pipelines, feature flags, backups, clusters,
   runbooks, streams, dashboards and access requests answered success and did
@@ -85,9 +114,9 @@ the runtime hits `v1.0`.
     `CAVE_ALLOWED_ORIGINS` names the address, or at the computer of the server.
     Whoever comes by plain `http` from elsewhere gets a page that says so.
   - A change from a browser needs the token of the page, the value of the cookie
-    `cave_csrf`, in the header `X-CSRF-Token` or in the field `csrf_token`. The
-    server puts the field into every form of its pages. A request with a token in
-    `Authorization` needs none.
+    `__Host-cave_csrf`, in the header `X-CSRF-Token` or in the field
+    `csrf_token`. The server puts the field into every form of its pages. A
+    request with a token in `Authorization` needs none.
   - **Fewer paths answer without a session or a token.** `/health`, `/ready`,
     `/livez`, `/api/health`, `/api/modules`, `/api/portal/health`, the parity
     figures, `/api/auth/whoami`, `/api/auth/password` and
@@ -97,8 +126,7 @@ the runtime hits `v1.0`.
   - **Developer mode is a cargo feature**, `developer-mode`, that no release is
     built with. A program without it does not start with `CAVE_DEV_MODE=true`.
   - The log has a line `cave_runtime::audit` for what somebody with a session or a
-    token changes, and for what their roles do not allow. The image registry,
-    requests that are signed for the store, and webhooks are not in it yet.
+    token changes, and for what their roles do not allow.
   - `/admin/people` in the portal and `cavectl user` add and remove people, set
     their roles, tenant and password, and disable them. They are in
     `people.json` in the data folder, passwords as Argon2id. A password has 15
