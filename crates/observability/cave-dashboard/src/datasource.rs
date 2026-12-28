@@ -122,7 +122,11 @@ pub fn health_check_url(ds: &DataSource) -> Option<String> {
 /// authorities have signed or, when `jsonData.tlsCACert` has one in PEM, those of
 /// the own authority of the data source and no others.
 fn client_of(ds: &DataSource, seconds: u64) -> Result<reqwest::Client, String> {
-    let mut client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(seconds));
+    // Another crate of a program can turn the library of the system on in
+    // `reqwest`, which then goes by other authorities and other rules.
+    let mut client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .timeout(std::time::Duration::from_secs(seconds));
     if let Some(pem) = ds.json_data.get("tlsCACert").and_then(|v| v.as_str()) {
         let own = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
             .map_err(|e| format!("tlsCACert: {e}"))?;
