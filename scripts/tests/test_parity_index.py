@@ -68,6 +68,13 @@ class Check(unittest.TestCase):
                 if figure:
                     self.assertEqual(entry["behavioral_parity"], 0.8)
 
+    def test_a_list_of_what_is_ported_alone_gives_no_ratio(self):
+        """It would be 100 % of what somebody has chosen to name."""
+        self.tests_of_etcd(*["ported"] * 14)
+        self.assertNotIn("behavioral_parity", self.write()["cave-etcd"])
+        self.tests_of_etcd("partial", *["ported"] * 14)
+        self.assertIn("behavioral_parity", self.write()["cave-etcd"])
+
     def test_the_table_has_the_figures_of_the_index(self):
         table = self.root / TABLE
         crates = self.write()
