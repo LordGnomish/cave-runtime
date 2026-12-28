@@ -46,6 +46,7 @@ snap = "1"
 parking_lot = "0.13"
 
 [dev-dependencies]
+hex = { workspace = true }
 proptest = "1"
 tokio = { workspace = true }
 tempfile = "3"
