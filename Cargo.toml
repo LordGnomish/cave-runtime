@@ -101,7 +101,7 @@ dashmap = "6"
 flate2 = "1"
 futures = "0.3"
 lz4_flex = "0.14"
-petgraph = "0.6"
+petgraph = "0.8"
 snap = "1"
 tokio-util = { version = "0.7", features = ["full"] }
 zstd = "0.13"
