@@ -35,14 +35,19 @@ pub fn decided<A: Copy>(
     // HEAD is answered by the handler of GET.
     let reads = matches!(method, "GET" | "HEAD");
     let method = if reads { "GET" } else { method };
-    let one = ones
-        .iter()
-        .find(|(of, pattern, _)| *of == method && fits(pattern, path));
-    if let Some((_, _, access)) = one {
-        return Some(*access);
+    for (of, pattern, access) in ones {
+        if *of == method && fits(pattern, path) {
+            return Some(*access);
+        }
     }
-    let around = groups.iter().filter(|(group, ..)| is_below(path, group));
-    let (_, read, write) = around.max_by_key(|(group, ..)| group.len())?;
+    let mut longest: Option<&Group<A>> = None;
+    for group in groups {
+        // Of two that are the same the last one counts.
+        if is_below(path, group.0) && longest.is_none_or(|one| one.0.len() <= group.0.len()) {
+            longest = Some(group);
+        }
+    }
+    let (_, read, write) = longest?;
     Some(if reads { *read } else { *write })
 }
 
@@ -60,6 +65,8 @@ fn fits(pattern: &str, path: &str) -> bool {
 
 /// Whether `path` is `group` or below it.
 pub fn is_below(path: &str, group: &str) -> bool {
-    let rest = path.strip_prefix(group);
-    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    match path.strip_prefix(group) {
+        Some(rest) => rest.is_empty() || rest.starts_with('/'),
+        None => false,
+    }
 }

@@ -98,8 +98,15 @@ impl Access {
             return false;
         };
         let has_tenant = tenant_of(who).is_some();
-        let mut roles = who.roles.iter().filter_map(|name| Role::named(name));
-        self == Self::SignedIn || roles.any(|role| self.is_for_role(role, has_tenant))
+        if self == Self::SignedIn {
+            return true;
+        }
+        for name in who.roles {
+            if Role::named(name).is_some_and(|role| self.is_for_role(role, has_tenant)) {
+                return true;
+            }
+        }
+        false
     }
 
     fn is_for_role(self, role: Role, has_tenant: bool) -> bool {
@@ -142,10 +149,20 @@ fn tenant_of<'a>(who: &Somebody<'a>) -> Option<&'a str> {
 
 /// Whether a tenant can have this name.
 pub fn is_tenant(name: &str) -> bool {
-    !name.is_empty()
-        && name.trim() == name
-        && !name.chars().any(char::is_control)
-        && !NO_TENANTS.contains(&name)
+    if name.is_empty() || name.trim() != name {
+        return false;
+    }
+    for letter in name.chars() {
+        if letter.is_control() {
+            return false;
+        }
+    }
+    for reserved in NO_TENANTS {
+        if name == reserved {
+            return false;
+        }
+    }
+    true
 }
 
 /// The tenant that somebody is bound to: whoever reads in the whole platform

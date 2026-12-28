@@ -7,8 +7,6 @@
 //!   * `pkg/registry/rbac/validation/rule.go` (whom a binding names) and
 //!     `policy_comparator.go` (`Covers`).
 
-use std::collections::HashSet;
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Rule {
     pub api_groups: Vec<String>,
@@ -52,55 +50,81 @@ pub fn subject_matches(
     user: &str,
     groups: &[String],
 ) -> bool {
-    subjects.iter().any(|s| match s.kind.as_str() {
-        "User" => s.name == user,
-        "Group" => groups.iter().any(|g| g == &s.name),
-        "ServiceAccount" => {
-            // Without a namespace it is one of the namespace of the binding.
-            let namespace = match s.namespace.as_str() {
-                "" => namespace,
-                own => own,
-            };
-            !namespace.is_empty() && user == format!("system:serviceaccount:{namespace}:{}", s.name)
+    for subject in subjects {
+        let is_it = match subject.kind.as_str() {
+            "User" => subject.name == user,
+            "Group" => has(groups, &subject.name),
+            "ServiceAccount" => {
+                // Without a namespace it is one of the namespace of the binding.
+                let namespace = match subject.namespace.as_str() {
+                    "" => namespace,
+                    own => own,
+                };
+                let account = user.strip_prefix("system:serviceaccount:");
+                !namespace.is_empty()
+                    && account
+                        .is_some_and(|account| is_pair(account, namespace, ':', &subject.name))
+            }
+            _ => false,
+        };
+        if is_it {
+            return true;
         }
-        _ => false,
-    })
+    }
+    false
 }
 
 pub fn rule_allows(rules: &[Rule], request: &Request) -> bool {
-    let one_of = |list: &[String], value: &str| list.iter().any(|x| x == "*" || x == value);
-    rules.iter().any(|r| {
-        one_of(&r.verbs, request.verb)
-            && one_of(&r.api_groups, request.group)
-            && resource_matches(r, request)
+    for rule in rules {
+        if has_or_star(&rule.verbs, request.verb)
+            && has_or_star(&rule.api_groups, request.group)
+            && resource_matches(rule, request)
             // A request that names no object is not about one of these.
-            && (r.resource_names.is_empty() || r.resource_names.iter().any(|name| name == request.name))
-    })
+            && (rule.resource_names.is_empty() || has(&rule.resource_names, request.name))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Resources match: `pods` matches `pods` and none of its subresources; for a
 /// request of a subresource, `pods/status`, `*/status` or `*` has to be there
 /// (`evaluation_helpers.go::ResourceMatches`).
 fn resource_matches(rule: &Rule, request: &Request) -> bool {
-    let has = |list: &[String], value: &str| list.iter().any(|x| x == value);
     let (resource, subresource) = (request.resource, request.subresource);
-    if has(&rule.resources, "*") {
-        return true;
-    }
     if subresource.is_empty() {
-        return has(&rule.resources, resource);
+        return has_or_star(&rule.resources, resource);
     }
-    has(&rule.resources, &format!("{resource}/{subresource}"))
-        || has(&rule.resources, &format!("*/{subresource}"))
-        || has(&rule.resources, resource)
-            && (has(&rule.subresources, "*") || has(&rule.subresources, subresource))
+    let by_itself = has_or_star(&rule.subresources, subresource);
+    for one in &rule.resources {
+        if one == "*"
+            || is_pair(one, resource, '/', subresource)
+            || is_pair(one, "*", '/', subresource)
+            || by_itself && one == resource
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn path_rule_allows(rules: &[Rule], verb: &str, path: &str) -> bool {
-    rules.iter().any(|r| {
-        r.verbs.iter().any(|v| v == "*" || v == verb)
-            && r.non_resource_urls.iter().any(|url| path_covers(url, path))
-    })
+    for rule in rules {
+        if has_or_star(&rule.verbs, verb) && one_covers(&rule.non_resource_urls, path) {
+            return true;
+        }
+    }
+    false
+}
+
+fn one_covers(urls: &[String], path: &str) -> bool {
+    for url in urls {
+        if path_covers(url, path) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether a path in a rule gives `path`, which can also be the path of another
@@ -109,6 +133,27 @@ pub fn path_rule_allows(rules: &[Rule], verb: &str, path: &str) -> bool {
 /// `policy_comparator.go::nonResourceURLCovers`).
 fn path_covers(url: &str, path: &str) -> bool {
     url == path || url.ends_with('*') && path.starts_with(url.trim_end_matches('*'))
+}
+
+fn has(list: &[String], value: &str) -> bool {
+    for one in list {
+        if one == value {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_or_star(list: &[String], value: &str) -> bool {
+    has(list, "*") || has(list, value)
+}
+
+/// Whether `text` is `first`, `between` and `second`, one after the other.
+fn is_pair(text: &str, first: &str, between: char, second: &str) -> bool {
+    match text.strip_prefix(first) {
+        Some(rest) => rest.strip_prefix(between) == Some(second),
+        None => false,
+    }
 }
 
 // ── What gives more than somebody has ─────────────────────────────────────────
@@ -129,108 +174,135 @@ pub fn not_covered(held: &[Rule], wanted: &[Rule]) -> Vec<Rule> {
     for rule in wanted {
         // Without names of subresources by themselves it is as good as its
         // pieces.
-        if rule.subresources.is_empty() && held.iter().any(|one| covers(one, rule)) {
+        if rule.subresources.is_empty() && one_rule_covers(held, rule) {
             continue;
         }
-        let few_enough = left.checked_sub(number_of_pieces(rule));
-        left = few_enough.unwrap_or_default();
-        let mut pieces = pieces(rule);
-        if few_enough.is_none() {
-            missing.extend(pieces.next());
+        let count = number_of_pieces(rule);
+        if count > left {
+            missing.push(piece(rule, 0));
             return missing;
         }
-        for piece in pieces {
-            if !held.iter().any(|rule| covers(rule, &piece)) && !missing.contains(&piece) {
+        left -= count;
+        let mut n = 0;
+        while n < count {
+            let piece = piece(rule, n);
+            if !one_rule_covers(held, &piece) && !missing.contains(&piece) {
                 missing.push(piece);
             }
             if missing.len() == MOST_MISSING {
                 return missing;
             }
+            n += 1;
         }
     }
     missing
 }
 
-fn number_of_pieces(rule: &Rule) -> usize {
-    let resources = rule.resources.len() + usize::from(!rule.subresources.is_empty());
-    let names = rule.resource_names.len().max(1);
-    let of_resources = [resources, rule.verbs.len(), names].into_iter();
-    of_resources
-        .fold(rule.api_groups.len(), usize::saturating_mul)
-        .saturating_add(
-            rule.non_resource_urls
-                .len()
-                .saturating_mul(rule.verbs.len()),
-        )
+fn one_rule_covers(held: &[Rule], wanted: &Rule) -> bool {
+    for rule in held {
+        if covers(rule, wanted) {
+            return true;
+        }
+    }
+    false
 }
 
-/// A rule in pieces that have at most one group, resource, verb and name, or
-/// one path and one verb (`policy_comparator.go::BreakdownRule`). Each is made
-/// when it is asked for.
-fn pieces(rule: &Rule) -> impl Iterator<Item = Rule> + '_ {
+fn number_of_pieces(rule: &Rule) -> usize {
+    pieces_of_resources(rule)
+        .saturating_add((rule.non_resource_urls.len()).saturating_mul(rule.verbs.len()))
+}
+
+fn pieces_of_resources(rule: &Rule) -> usize {
     // Subresources that are given by themselves can be any of them. To hold
     // every resource is enough for that, and nothing less is.
-    let every = (!rule.subresources.is_empty()).then_some("*");
-    let resources = move || rule.resources.iter().map(String::as_str).chain(every);
-    let names = move || {
-        let all = rule.resource_names.is_empty().then(Vec::new);
-        let each = rule.resource_names.iter().map(|name| vec![name.clone()]);
-        all.into_iter().chain(each)
-    };
-    let of_resources = rule.api_groups.iter().flat_map(move |group| {
-        resources().flat_map(move |resource| {
-            rule.verbs.iter().flat_map(move |verb| {
-                names().map(move |names| Rule {
-                    api_groups: vec![group.clone()],
-                    resources: vec![resource.into()],
-                    verbs: vec![verb.clone()],
-                    resource_names: names,
-                    ..Default::default()
-                })
-            })
-        })
-    });
-    let of_paths = rule.non_resource_urls.iter().flat_map(move |url| {
-        rule.verbs.iter().map(move |verb| Rule {
-            non_resource_urls: vec![url.clone()],
-            verbs: vec![verb.clone()],
+    let resources = rule.resources.len() + usize::from(!rule.subresources.is_empty());
+    (rule.api_groups.len())
+        .saturating_mul(resources)
+        .saturating_mul(rule.verbs.len())
+        .saturating_mul(rule.resource_names.len().max(1))
+}
+
+/// Piece `n` of the [`number_of_pieces`] of a rule. Each has at most one group,
+/// resource, verb and name, or one path and one verb
+/// (`policy_comparator.go::BreakdownRule`). The last of these changes first.
+fn piece(rule: &Rule, n: usize) -> Rule {
+    let verbs = rule.verbs.len();
+    let of_resources = pieces_of_resources(rule);
+    if n >= of_resources {
+        let n = n - of_resources;
+        return Rule {
+            non_resource_urls: vec![rule.non_resource_urls[n / verbs].clone()],
+            verbs: vec![rule.verbs[n % verbs].clone()],
             ..Default::default()
-        })
-    });
-    of_resources.chain(of_paths)
+        };
+    }
+    let names = rule.resource_names.len().max(1);
+    let (n, name) = (n / names, n % names);
+    let (n, verb) = (n / verbs, n % verbs);
+    let resources = rule.resources.len() + usize::from(!rule.subresources.is_empty());
+    let (group, resource) = (n / resources, n % resources);
+    Rule {
+        api_groups: vec![rule.api_groups[group].clone()],
+        resources: vec![match rule.resources.get(resource) {
+            Some(resource) => resource.clone(),
+            None => "*".into(),
+        }],
+        verbs: vec![rule.verbs[verb].clone()],
+        resource_names: match rule.resource_names.get(name) {
+            Some(name) => vec![name.clone()],
+            None => vec![],
+        },
+        ..Default::default()
+    }
 }
 
 /// Whether every one of `wanted` is in `held`.
 fn contains_all(held: &[String], wanted: &[String]) -> bool {
-    match wanted {
-        [one] => held.contains(one),
-        _ => {
-            let held: HashSet<&String> = held.iter().collect();
-            wanted.iter().all(|one| held.contains(one))
+    if let [one] = wanted {
+        return has(held, one);
+    }
+    // Both can be long, so `held` is not looked through for each.
+    let mut held: Vec<&str> = held.iter().map(String::as_str).collect();
+    held.sort_unstable();
+    for one in wanted {
+        if held.binary_search(&one.as_str()).is_err() {
+            return false;
         }
     }
+    true
 }
 
 /// Whether `rule` gives all of `piece` (`policy_comparator.go::ruleCovers`).
 fn covers(rule: &Rule, piece: &Rule) -> bool {
-    let all = |held: &[String], wanted: &[String]| {
-        held.iter().any(|x| x == "*") || contains_all(held, wanted)
-    };
-    let resource = |wanted: &String| match wanted.split_once('/') {
-        _ if rule.resources.iter().any(|x| x == "*" || x == wanted) => true,
-        Some((_, subresource)) => rule.resources.contains(&format!("*/{subresource}")),
-        None => false,
-    };
-    let path = |wanted: &String| {
-        let mut urls = rule.non_resource_urls.iter();
-        urls.any(|url| path_covers(url, wanted))
-    };
-    let names = rule.resource_names.is_empty()
+    let all = |held: &[String], wanted: &[String]| has(held, "*") || contains_all(held, wanted);
+    if !all(&rule.verbs, &piece.verbs) || !all(&rule.api_groups, &piece.api_groups) {
+        return false;
+    }
+    for resource in &piece.resources {
+        if !resource_covered(&rule.resources, resource) {
+            return false;
+        }
+    }
+    for path in &piece.non_resource_urls {
+        if !one_covers(&rule.non_resource_urls, path) {
+            return false;
+        }
+    }
+    rule.resource_names.is_empty()
         || !piece.resource_names.is_empty()
-            && contains_all(&rule.resource_names, &piece.resource_names);
-    all(&rule.verbs, &piece.verbs)
-        && all(&rule.api_groups, &piece.api_groups)
-        && piece.resources.iter().all(resource)
-        && piece.non_resource_urls.iter().all(path)
-        && names
+            && contains_all(&rule.resource_names, &piece.resource_names)
+}
+
+/// Whether a resource of another rule, `pods` or `pods/status`, is in `held`.
+fn resource_covered(held: &[String], wanted: &str) -> bool {
+    let subresource = wanted.split_once('/').map(|(_, subresource)| subresource);
+    for one in held {
+        if one == "*" || one == wanted {
+            return true;
+        }
+        if subresource.is_some_and(|subresource| is_pair(one, "*", '/', subresource)) {
+            return true;
+        }
+    }
+    false
 }
