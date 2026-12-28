@@ -183,6 +183,12 @@ the runtime hits `v1.0`.
   takes more than one packet came about 40 ms later before.
 - The ports of a cluster ask a client over HTTP/2 once a minute whether it is
   there, and let it go when it does not answer for 20 seconds.
+- Many can come at once. The ports 8080, 6443 and 2379 had room for 128
+  connections that the server has not taken yet. When more came in one moment,
+  the next ones waited for a second or two, and a request that came in pieces
+  could lose its beginning, for which the answer is 400, or its connection. There
+  is room now for as many as the system allows: on Linux `net.core.somaxconn`,
+  4096 if nobody has set it.
 - The apiserver on port 8080 and on the ports of a cluster has the objects, the
   patches and the subresources of Kubernetes 1.34, see the changelog of
   cave-apiserver. Who reads may read the schemas below `/openapi`; every write

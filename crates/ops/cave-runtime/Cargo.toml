@@ -167,7 +167,8 @@ async-trait = { workspace = true }
 # Reads the token of the page in a form (the WHATWG URL standard). In the
 # workspace through axum.
 form_urlencoded = "1"
-# What a server on `[::]` listens on. In the workspace through tokio.
+# For how many who wait there is room, and what a server on `[::]` listens on.
+# In the workspace through tokio.
 socket2 = "0.6"
 
 ipnet = { version = "2", features = ["serde"] }
