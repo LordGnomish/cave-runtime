@@ -107,7 +107,7 @@ pub fn handle_issue_selfsigned(
     // Derive fingerprint from the PEM.
     let mut h = Sha256::new();
     h.update(result.certificate_pem.as_bytes());
-    let fingerprint = format!("{:x}", h.finalize());
+    let fingerprint = hex::encode(h.finalize());
 
     // The "primary" domain is the first DNS name or the CN.
     let domain = req

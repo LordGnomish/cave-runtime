@@ -32,7 +32,7 @@ tonic-prost = "0.14"
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
-sha2 = "0.10"
+sha2 = "0.11"
 proptest = "1"
 tower = { version = "0.5", features = ["util"] }
 tempfile = "3"

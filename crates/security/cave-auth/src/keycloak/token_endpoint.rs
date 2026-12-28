@@ -1474,7 +1474,7 @@ mod tests {
     fn expected_token(header: &str, claims: &str) -> String {
         use base64::Engine;
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha256;
 
         let message = format!(

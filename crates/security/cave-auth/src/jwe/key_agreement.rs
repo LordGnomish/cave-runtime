@@ -195,14 +195,14 @@ const IV_KW: [u8; 8] = [0xA6; 8];
 
 fn aes_key_wrap(kek: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, KeyAgreementError> {
     use aes::Aes256;
-    use aes::cipher::generic_array::GenericArray;
-    use aes::cipher::{BlockEncrypt, KeyInit};
+    use aes::cipher::{BlockCipherEncrypt, KeyInit};
     if plaintext.len() % 8 != 0 || plaintext.is_empty() {
         return Err(KeyAgreementError::Kw(
             "plaintext length must be a positive multiple of 8".into(),
         ));
     }
-    let cipher = Aes256::new(kek.into());
+    let cipher = Aes256::new_from_slice(kek)
+        .map_err(|e| KeyAgreementError::Kw(format!("wrapping key invalid: {e}")))?;
     let n = plaintext.len() / 8;
     let mut a = IV_KW;
     let mut r: Vec<[u8; 8]> = (0..n)
@@ -217,7 +217,7 @@ fn aes_key_wrap(kek: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, KeyAgreementErr
             let mut buf = [0u8; 16];
             buf[..8].copy_from_slice(&a);
             buf[8..].copy_from_slice(ri);
-            let mut block = *GenericArray::from_slice(&buf);
+            let mut block = aes::Block::from(buf);
             cipher.encrypt_block(&mut block);
             a.copy_from_slice(&block[..8]);
             let t = (n * j + i + 1) as u64;
@@ -237,14 +237,14 @@ fn aes_key_wrap(kek: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, KeyAgreementErr
 
 fn aes_key_unwrap(kek: &[u8], wrapped: &[u8]) -> Result<Vec<u8>, KeyAgreementError> {
     use aes::Aes256;
-    use aes::cipher::generic_array::GenericArray;
-    use aes::cipher::{BlockDecrypt, KeyInit};
+    use aes::cipher::{BlockCipherDecrypt, KeyInit};
     if wrapped.len() % 8 != 0 || wrapped.len() < 24 {
         return Err(KeyAgreementError::Kw(
             "wrapped key length must be at least 24 and a multiple of 8".into(),
         ));
     }
-    let cipher = Aes256::new(kek.into());
+    let cipher = Aes256::new_from_slice(kek)
+        .map_err(|e| KeyAgreementError::Kw(format!("wrapping key invalid: {e}")))?;
     let n = wrapped.len() / 8 - 1;
     let mut a = [0u8; 8];
     a.copy_from_slice(&wrapped[..8]);
@@ -265,7 +265,7 @@ fn aes_key_unwrap(kek: &[u8], wrapped: &[u8]) -> Result<Vec<u8>, KeyAgreementErr
             let mut buf = [0u8; 16];
             buf[..8].copy_from_slice(&a_xor);
             buf[8..].copy_from_slice(ri);
-            let mut block = *GenericArray::from_slice(&buf);
+            let mut block = aes::Block::from(buf);
             cipher.decrypt_block(&mut block);
             a.copy_from_slice(&block[..8]);
             ri.copy_from_slice(&block[8..]);

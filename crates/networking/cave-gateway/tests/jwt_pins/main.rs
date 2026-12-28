@@ -20,7 +20,7 @@ use cave_gateway::models::{Consumer, JwtAlgorithm, JwtCredential};
 use cave_gateway::plugins::jwt::{JwtPlugin, verify_jwt_es256, verify_jwt_hs256, verify_jwt_rs256};
 use cave_gateway::plugins::{GatewayPlugin, PluginCtx, PluginResult};
 use cave_gateway::store::{GatewayStore, SharedStore};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
 

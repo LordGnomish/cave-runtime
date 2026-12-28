@@ -57,7 +57,7 @@ pub fn hash(entry: &CustodyEntry) -> String {
     h.update(entry.at.to_rfc3339().as_bytes());
     h.update(b"|");
     h.update(entry.prev_hash.as_bytes());
-    format!("{:x}", h.finalize())
+    hex::encode(h.finalize())
 }
 
 /// Verify that a chain is well-formed — every entry after the first has
@@ -94,7 +94,7 @@ pub fn build_evidence_item(
 ) -> EvidenceItem {
     let mut h = Sha256::new();
     h.update(payload);
-    let hex = format!("{:x}", h.finalize());
+    let hex = hex::encode(h.finalize());
     let actor_s: String = actor.into();
     let _genesis = CustodyEntry::genesis(actor_s.clone(), "collect");
     EvidenceItem {

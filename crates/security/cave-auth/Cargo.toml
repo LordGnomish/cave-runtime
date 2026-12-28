@@ -64,11 +64,11 @@ sha2          = { workspace = true, features = ["oid"] }
 hex           = { workspace = true }
 # UMA 2.0 + Token Exchange (RFC 8693) + DPoP (RFC 9449) + JWE (RFC 7516) — src/{uma,token_exchange,dpop,jwe}/
 sha1    = "0.11"
-aes-gcm = { version = "0.10", features = ["zeroize"] }
-aes     = { version = "0.8", features = ["zeroize"] }
-cbc     = { version = "0.1", features = ["alloc"] }
-cipher  = { version = "0.4", features = ["block-padding", "alloc"] }
-hmac    = "0.12"
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+aes     = { version = "0.9", features = ["zeroize"] }
+cbc     = { version = "0.2", features = ["alloc"] }
+cipher  = { version = "0.5", features = ["block-padding", "alloc"] }
+hmac    = "0.13"
 # OAuth/OIDC endpoints (oauth_endpoints/): URL-encoding + form deser for /auth + /par + /token
 urlencoding      = "2.1"
 serde_urlencoded = "0.7"

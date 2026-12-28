@@ -12,7 +12,7 @@
 //! ([`SigningKey::for_dev_mode`]).
 
 use cave_core::secret_key::{self, SecretKeyError};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde::Serialize;
 use sha2::Sha256;

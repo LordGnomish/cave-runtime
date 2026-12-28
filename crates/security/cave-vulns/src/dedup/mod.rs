@@ -96,7 +96,7 @@ pub fn hash_code_for(f: &Finding, scanner: Option<&str>) -> String {
         h.update(field.value(f).as_bytes());
         h.update(b"|");
     }
-    format!("{:x}", h.finalize())
+    hex::encode(h.finalize())
 }
 
 /// Stable unique_id_from_tool key — None if the field isn't set.

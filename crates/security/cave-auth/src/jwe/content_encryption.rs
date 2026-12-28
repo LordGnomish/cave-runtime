@@ -8,6 +8,7 @@
 //!   - `A128CBC-HS256` — AES-128-CBC + HMAC-SHA-256 (key=32B split: HMAC|enc, iv=16B,
 //!     tag=16B). RFC 7518 §5.2.3.
 
+use aes_gcm::aead::consts::U12;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use serde::{Deserialize, Serialize};
@@ -127,6 +128,10 @@ fn check_lens(alg: ContentEncAlg, cek: &[u8], iv: &[u8]) -> Result<(), ContentEn
 
 // ── A256GCM ──────────────────────────────────────────────────────────────────
 
+fn gcm_nonce(iv: &[u8]) -> Result<Nonce<U12>, ContentEncError> {
+    Nonce::try_from(iv).map_err(|e| ContentEncError::Crypto(format!("iv invalid: {e}")))
+}
+
 fn encrypt_a256gcm(
     cek: &[u8],
     iv: &[u8],
@@ -135,10 +140,10 @@ fn encrypt_a256gcm(
 ) -> Result<(Vec<u8>, Vec<u8>), ContentEncError> {
     let cipher = Aes256Gcm::new_from_slice(cek)
         .map_err(|e| ContentEncError::Crypto(format!("cek invalid: {e}")))?;
-    let nonce = Nonce::from_slice(iv);
+    let nonce = gcm_nonce(iv)?;
     let blob = cipher
         .encrypt(
-            nonce,
+            &nonce,
             Payload {
                 msg: plaintext,
                 aad,
@@ -164,11 +169,11 @@ fn decrypt_a256gcm(
     }
     let cipher = Aes256Gcm::new_from_slice(cek)
         .map_err(|e| ContentEncError::Crypto(format!("cek invalid: {e}")))?;
-    let nonce = Nonce::from_slice(iv);
+    let nonce = gcm_nonce(iv)?;
     let mut blob = ciphertext.to_vec();
     blob.extend_from_slice(auth_tag);
     cipher
-        .decrypt(nonce, Payload { msg: &blob, aad })
+        .decrypt(&nonce, Payload { msg: &blob, aad })
         .map_err(|_| ContentEncError::HmacMismatch)
 }
 
@@ -182,7 +187,7 @@ fn decrypt_a256gcm(
 use aes::Aes128;
 use cbc::{Decryptor, Encryptor};
 use cipher::block_padding::Pkcs7;
-use cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use hmac::{Hmac, Mac};
 type HmacSha256 = Hmac<Sha256>;
 type Aes128CbcEnc = Encryptor<Aes128>;
@@ -202,8 +207,9 @@ fn encrypt_a128cbc_hs256(
     buf.extend_from_slice(plaintext);
     buf.resize(plaintext.len() + pad_len, pad_len as u8); // PKCS#7
     let msg_len = plaintext.len();
-    let _ = Aes128CbcEnc::new(enc_key.into(), iv.into())
-        .encrypt_padded_mut::<Pkcs7>(&mut buf, msg_len)
+    let _ = Aes128CbcEnc::new_from_slices(enc_key, iv)
+        .map_err(|e| ContentEncError::Crypto(e.to_string()))?
+        .encrypt_padded::<Pkcs7>(&mut buf, msg_len)
         .map_err(|e| ContentEncError::Crypto(e.to_string()))?;
     let ciphertext = buf;
     let auth_tag = hmac_tag(mac_key, aad, iv, &ciphertext)?;
@@ -223,8 +229,9 @@ fn decrypt_a128cbc_hs256(
         return Err(ContentEncError::HmacMismatch);
     }
     let mut buf = ciphertext.to_vec();
-    let plaintext = Aes128CbcDec::new(enc_key.into(), iv.into())
-        .decrypt_padded_mut::<Pkcs7>(&mut buf)
+    let plaintext = Aes128CbcDec::new_from_slices(enc_key, iv)
+        .map_err(|e| ContentEncError::Crypto(e.to_string()))?
+        .decrypt_padded::<Pkcs7>(&mut buf)
         .map_err(|e| ContentEncError::Crypto(e.to_string()))?;
     Ok(plaintext.to_vec())
 }
@@ -235,8 +242,8 @@ fn hmac_tag(
     iv: &[u8],
     ciphertext: &[u8],
 ) -> Result<Vec<u8>, ContentEncError> {
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(mac_key)
-        .map_err(|e| ContentEncError::Crypto(e.to_string()))?;
+    let mut mac =
+        HmacSha256::new_from_slice(mac_key).map_err(|e| ContentEncError::Crypto(e.to_string()))?;
     let al = (aad.len() as u64 * 8).to_be_bytes();
     mac.update(aad);
     mac.update(iv);

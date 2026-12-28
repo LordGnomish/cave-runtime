@@ -37,7 +37,6 @@ hex = "0.4"
 
 # Crypto (presigned URLs, SSE-C, SigV4)
 ring = { workspace = true }
-hmac = "0.12"
 
 # IDs & time
 uuid = { workspace = true }
