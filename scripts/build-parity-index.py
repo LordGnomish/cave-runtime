@@ -334,7 +334,7 @@ def parse_manifest(path: Path):
 
 def parse_behavioral(path: Path):
     """Read `[behavioral_parity]` + `[[upstream_test]]` entries and
-    return per-status counts. Returns {} when there are too few for a figure."""
+    return per-status counts. Returns {} when they give no figure."""
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
@@ -391,7 +391,9 @@ def parse_behavioral(path: Path):
             partial += 1
         elif cur_status == "missing":
             missing += 1
-    if total < FEWEST_TESTS:
+    # Nor is it one when nothing is named that is missing: then the list says what
+    # was ported, and not how much of the upstream that is.
+    if total < FEWEST_TESTS or ported == total:
         return {}
     return {
         "behavioral_parity": ported / total,
