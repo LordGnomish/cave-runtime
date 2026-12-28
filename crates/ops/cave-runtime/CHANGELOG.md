@@ -172,6 +172,7 @@ the runtime hits `v1.0`.
   - Leases are there after a restart, and their whole time begins anew. An older
     version cannot read a snapshot with leases: section 4.13 of the runbook says
     how to go back to one.
+  - Users and roles are saved like keys.
   - A watch hears of a change when it is on the disk, and a reader is answered
     then.
 - The layers that clients push are in a folder of the server,

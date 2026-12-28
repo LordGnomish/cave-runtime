@@ -1106,7 +1106,7 @@ The leases of etcd are there as well, and the whole time of each begins anew.
 
 | File | What is in it |
 |---|---|
-| `etcd/snapshot.bin` | every key and lease, and the users and roles of etcd; written at every start, every minute and at the end |
+| `etcd/snapshot.bin` | every key and lease, and the users and roles of etcd; written at every start, every minute, at the end, and with every change of the users and roles |
 | `etcd/wal.log` | every change of a key. It grows, and nothing makes it shorter |
 | `apiserver/snapshot.json`, `apiserver/wal.log` | the same for the objects of the apiserver. If more than 4096 changes wait at once, this log lacks some; the next snapshot has them |
 | `*.kept-1`, `*.kept-2` … | a snapshot that a start has gone through the whole log over, if anything in it was different afterwards |
@@ -1115,11 +1115,10 @@ The leases of etcd are there as well, and the whole time of each begins anew.
 Nothing reads or removes the last two. A line with `WARN` names each of them when
 it is written.
 
-An end by SIGTERM keeps everything. After a `kill -9` two things can be missing:
-the last objects of the apiserver, which answers before it writes, and what has
-changed in the users and roles of etcd since the last snapshot. A transaction in
-etcd, or a delete of several keys, that was being written and has no answer yet is
-there as a whole or not at all.
+An end by SIGTERM keeps everything. After a `kill -9` the last objects of the
+apiserver can be missing, which answers before it writes. The users and roles of
+etcd are saved like keys. A transaction in etcd, or a delete of several keys, that
+was being written and has no answer yet is there as a whole or not at all.
 
 A copy of these files is a backup, also one that is made while the cluster runs.
 

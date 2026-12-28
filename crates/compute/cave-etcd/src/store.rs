@@ -204,6 +204,8 @@ pub struct KvStore {
     kept_revision: watch::Sender<u64>,
     /// Somebody writes a log, and says what is kept.
     has_log: AtomicBool,
+    /// Which of [`KvStore::auth_state`] is on the disk.
+    kept_auth: AtomicU64,
     /// The leases that came or went since the log has asked, and how often that
     /// has happened.
     lease_changes: Mutex<(BTreeSet<i64>, u64)>,
@@ -292,6 +294,7 @@ impl KvStore {
             keys: RwLock::new(Mvcc::starting_at(1)),
             kept_revision: watch::Sender::new(1),
             has_log: AtomicBool::new(false),
+            kept_auth: AtomicU64::new(0),
             lease_changes: Mutex::default(),
             watch_tx,
             watch_configs: DashMap::new(),
@@ -372,8 +375,18 @@ impl KvStore {
 
     /// Whether everything that has changed so far is kept.
     pub fn is_kept(&self) -> bool {
+        // A request takes the users first and the keys then.
+        let has_log = self.has_log.load(Ordering::SeqCst);
+        if has_log && self.kept_auth.load(Ordering::SeqCst) < self.auth_state() {
+            return false;
+        }
         let _nobody_else = self.writer();
         self.kept_revision() >= self.current_revision() && self.lease_changes().0.is_empty()
+    }
+
+    /// The users and roles of this [`KvStore::auth_state`] are on the disk.
+    pub fn auth_is_kept(&self, state: u64) {
+        self.kept_auth.fetch_max(state, Ordering::SeqCst);
     }
 
     fn lease_changes(&self) -> MutexGuard<'_, (BTreeSet<i64>, u64)> {
@@ -389,9 +402,11 @@ impl KvStore {
         }
     }
 
-    /// The revision, and a number that goes up when a lease comes or goes.
-    pub fn state(&self) -> (u64, u64) {
-        (self.current_revision(), self.lease_changes().1)
+    /// The revision, a number that goes up when a lease comes or goes, and
+    /// [`KvStore::auth_state`].
+    pub fn state(&self) -> (u64, u64, u64) {
+        let leases = self.lease_changes().1;
+        (self.current_revision(), leases, self.auth_state())
     }
 
     /// The leases that came or went since the last time, with the TTL of those

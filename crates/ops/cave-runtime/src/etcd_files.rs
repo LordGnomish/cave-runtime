@@ -5,7 +5,8 @@
 //!
 //! * `etcd/snapshot.bin` has what there is at one moment: every key with its
 //!   revisions, the leases, and the users and roles ([`cave_etcd::snap_db`]). It
-//!   is written at every start, every minute and at the end.
+//!   is written at every start, every minute, at the end, and before the answer to
+//!   a change of the users and roles, which are not in the log.
 //! * `etcd/wal.log` is the log. It has a record of every change of a key, over
 //!   all runs of the program, and is only ever written at its end. Whoever asks
 //!   for a change has the answer when the record is on the disk ([`keeping`]).
@@ -688,6 +689,7 @@ impl EtcdLog {
             numbers,
             lacks_keys: false,
             waits: false,
+            auth: None,
             store,
         };
         if let Some(before) = before {
@@ -773,6 +775,9 @@ struct Writer {
     /// It does not get what was deleted among them. The next snapshot that is
     /// written says so.
     waits: bool,
+    /// The [`KvStore::auth_state`] of the last snapshot. Users and roles are not
+    /// in the log, so a change of them asks for a snapshot at once.
+    auth: Option<u64>,
 }
 
 impl Writer {
@@ -822,6 +827,7 @@ impl Writer {
                 self.store.is_kept_up_to(revision);
             }
             // A snapshot has what the log could not take.
+            snapshot |= self.auth != Some(self.store.auth_state());
             snapshot |= self.gap || self.waits || asks.iter().any(|ask| ask.snapshot);
             let done = match snapshot {
                 true => self.snapshot().await,
@@ -954,8 +960,10 @@ impl Writer {
     async fn snapshot(&mut self) -> Result<()> {
         let mark = mark(self.store.current_revision());
         self.append(&mark).await?;
+        let auth = self.store.auth_state();
         persist_etcd_snapshot(&self.data_dir, &self.store).await?;
-        self.waits = false;
+        (self.waits, self.auth) = (false, Some(auth));
+        self.store.auth_is_kept(auth);
         Ok(())
     }
 }
@@ -967,6 +975,17 @@ pub fn keeping(routes: Router, store: Arc<KvStore>, log: EtcdLog) -> Router {
     routes.layer(from_fn_with_state((store, log), until_it_is_kept))
 }
 
+/// They are answered with success if it is so already, and that can be from a
+/// request before that did not get to the disk.
+const SAY_THAT_IT_IS_SO: [&str; 6] = [
+    "/etcdserverpb.Auth/AuthEnable",
+    "/etcdserverpb.Auth/AuthDisable",
+    "/etcdserverpb.Auth/UserGrantRole",
+    "/api/etcd/v3/auth/enable",
+    "/api/etcd/v3/auth/disable",
+    "/api/etcd/v3/auth/user/grant",
+];
+
 async fn until_it_is_kept(
     State((store, log)): State<(Arc<KvStore>, EtcdLog)>,
     request: Request,
@@ -974,13 +993,15 @@ async fn until_it_is_kept(
 ) -> Response {
     let before = store.state();
     let is_grpc = is_grpc(&request);
+    let says_so = SAY_THAT_IT_IS_SO.contains(&request.uri().path());
     let response = next.run(request).await;
     // Also for one that has changed nothing: it can tell of a change that
     // somebody else has made at this moment.
     if store.is_kept() {
         return response;
     }
-    let has_changed = store.state() != before;
+    let says_so = says_so && response.status().is_success();
+    let has_changed = says_so || store.state() != before;
     match log.is_kept().await {
         Ok(()) => response,
         Err(_) if !has_changed => response,
@@ -1620,6 +1641,7 @@ mod tests {
             numbers: Log::default(),
             lacks_keys: false,
             waits: false,
+            auth: Some(store.auth_state()),
             store: store.clone(),
         };
         tokio::spawn(writer.run());
@@ -1826,5 +1848,62 @@ mod tests {
             .unwrap();
         let written = std::fs::read(files.log()).unwrap();
         assert_eq!(leases_in(None, written).await, [(7, 60, keys(&["a"]))]);
+    }
+
+    /// They are in the snapshot alone, so an answer waits for one.
+    #[tokio::test]
+    async fn users_wait_for_a_snapshot() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let (store, found) = restore(folder.path()).await.unwrap();
+        let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default());
+        let log = log.await.unwrap();
+        let in_its_way = Files::of(folder.path()).folder.join("snapshot.bin.tmp");
+        std::fs::create_dir(&in_its_way).unwrap();
+        let ann = cave_etcd::models::AuthUserAddRequest {
+            name: "ann".into(),
+            password: "ann's".into(),
+        };
+        store.user_add(&ann).unwrap();
+        for _ in 0..2 {
+            assert!(log.is_kept().await.is_err());
+        }
+        std::fs::remove_dir(&in_its_way).unwrap();
+        log.is_kept().await.unwrap();
+        let (again, _) = restore(folder.path()).await.unwrap();
+        assert_eq!(again.auth_snapshot().unwrap().users.len(), 1);
+    }
+
+    /// Whoever asks again after a 500 is told the same, until it is on the disk.
+    #[tokio::test]
+    async fn a_change_of_users_that_is_asked_for_again_is_not_kept_either() {
+        use tower::ServiceExt;
+        let folder = tempfile::TempDir::new().unwrap();
+        let (store, found) = restore(folder.path()).await.unwrap();
+        let root = |name: &str| cave_etcd::models::AuthUserAddRequest {
+            name: name.into(),
+            password: "a password".into(),
+        };
+        store.user_add(&root("root")).unwrap();
+        let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default());
+        let log = log.await.unwrap();
+        let routes = cave_etcd::routes::create_router(store.clone());
+        let routes = keeping(routes, store.clone(), log);
+        let ask = async |path: &str, body: serde_json::Value| {
+            let request = Request::post(format!("/api/etcd/v3/auth/{path}"))
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()));
+            let answer = routes.clone().oneshot(request.unwrap()).await;
+            answer.unwrap().status().as_u16()
+        };
+        let in_its_way = Files::of(folder.path()).folder.join("snapshot.bin.tmp");
+        std::fs::create_dir(&in_its_way).unwrap();
+        let grant = serde_json::json!({"user": "root", "role": "root"});
+        for _ in 0..2 {
+            assert_eq!(ask("user/grant", grant.clone()).await, 500);
+        }
+        std::fs::remove_dir(&in_its_way).unwrap();
+        assert_eq!(ask("user/grant", grant).await, 200);
+        let (again, _) = restore(folder.path()).await.unwrap();
+        assert_eq!(again.auth_snapshot().unwrap().users[0].roles, ["root"]);
     }
 }
