@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! PodDisruptionBudget controller — gates voluntary disruption.
 //!
-//! Upstream: [`pkg/controller/disruption`]. The full controller computes
+//! Upstream: `pkg/controller/disruption`. The full controller computes
 //! `disruptionsAllowed` from `minAvailable` / `maxUnavailable`, accounts for
 //! unhealthy pods, and writes a `PodDisruptionBudgetStatus`.
 

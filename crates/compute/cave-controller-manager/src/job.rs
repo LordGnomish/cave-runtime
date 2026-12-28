@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Job controller — runs N pods to completion (with optional parallelism).
 //!
-//! Upstream: [`pkg/controller/job`]. The full controller implements indexed
+//! Upstream: `pkg/controller/job`. The full controller implements indexed
 //! jobs, backoff per index, suspended jobs, success/failure policies, and
 //! the active-deadline timer.
 

@@ -16,9 +16,9 @@ pub mod dataplane;
 pub mod models;
 pub mod routes;
 
-/// Cilium-parity batch (numeric identity allocator, L7 policy,
-/// ClusterMesh, Hubble flow log + topology, L7 proxy redirect).
-/// Pinned to cilium/cilium v1.19.3.
+// Cilium-parity batch (numeric identity allocator, L7 policy,
+// ClusterMesh, Hubble flow log + topology, L7 proxy redirect).
+// Pinned to cilium/cilium v1.19.3.
 pub mod cilium;
 
 /// 2026-05-14 eBPF userspace simulation. Closes the `behavioral_parity`
@@ -28,8 +28,8 @@ pub mod cilium;
 /// surfaces. Not a packet emulator — see `ebpf_sim/mod.rs`.
 pub mod ebpf_sim;
 
-/// The network of real pods on one node: addresses, a bridge, port mappings,
-/// and the CNI plugins of an operator who has some.
+// The network of real pods on one node: addresses, a bridge, port mappings,
+// and the CNI plugins of an operator who has some.
 #[cfg(target_os = "linux")]
 pub mod pod_network;
 

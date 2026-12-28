@@ -4,7 +4,7 @@
 //!
 //! Mirrors `staging/src/k8s.io/apiserver/pkg/admission/initializer/` in
 //! kubernetes/kubernetes v1.36.0. Upstream centralises the construction
-//! of admission plugins through an [`Initializer`] chain: each plugin
+//! of admission plugins through an `Initializer` chain: each plugin
 //! that needs shared state (informers, authorizer, REST mapper, …)
 //! declares its dependencies via marker traits like
 //! `WantsExternalKubeInformerFactory` and the initializer chain wires

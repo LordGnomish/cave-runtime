@@ -6,7 +6,7 @@
 //!   {"log":"message\n","stream":"stdout","time":"2024-01-01T00:00:00Z"}
 //!
 //! Rotation: when the active log exceeds max_size_bytes, it is renamed to
-//! <name>.1.log, existing rotated files are shifted (.1→.2, etc.), and files
+//! `<name>.1.log`, existing rotated files are shifted (.1→.2, etc.), and files
 //! beyond max_files are deleted.
 
 use crate::error::{CriError, CriResult};

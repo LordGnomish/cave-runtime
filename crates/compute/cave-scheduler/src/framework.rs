@@ -586,7 +586,7 @@ impl Framework {
     /// Run every PreFilter plugin in order. First non-Success-non-Skip aborts.
     ///
     /// `Skip` records this plugin's matching Filter to be skipped this cycle
-    /// (via [`CycleState::mark_filter_skipped`]). `PreFilterResult.node_names`
+    /// (via `CycleState::mark_filter_skipped`). `PreFilterResult.node_names`
     /// from each plugin are intersected and returned.
     pub fn run_pre_filters(
         &self,

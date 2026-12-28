@@ -3,7 +3,7 @@
 //! Iceberg Schema — typed column list with stable field ids.
 //!
 //! Mirrors apache/iceberg-rust crates/iceberg/src/spec/schema.rs and
-//! the spec at https://iceberg.apache.org/spec/#schemas.
+//! the spec at <https://iceberg.apache.org/spec/#schemas.>
 
 use crate::table_format::iceberg::error::{IcebergError, IcebergResult};
 use crate::table_format::iceberg::tenant::{default_tenant_id, validate_tenant_id};

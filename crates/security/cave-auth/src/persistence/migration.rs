@@ -11,7 +11,7 @@
 use chrono::{DateTime, Utc};
 
 /// A single forward-only schema migration. `up_sql` runs verbatim under
-/// the [`MigrationRunner`]'s transaction; we deliberately have no
+/// the `MigrationRunner`'s transaction; we deliberately have no
 /// `down_sql` field because Keycloak's `keycloak-model-jpa-changelog`
 /// is forward-only and downgrades require a snapshot restore.
 #[derive(Debug, Clone, PartialEq, Eq)]

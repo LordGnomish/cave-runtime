@@ -64,7 +64,7 @@ impl Semaphore {
         self.capacity.saturating_sub(self.inner.available_permits())
     }
 
-    /// Permits currently available — at most [`capacity`].
+    /// Permits currently available — at most `capacity`.
     pub fn available_permits(&self) -> usize {
         self.inner.available_permits()
     }

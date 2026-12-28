@@ -13,7 +13,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// In-memory registration store — a placeholder for the sqlite-backed
-/// [`crate::store::SqliteEntryStore`].
+/// `crate::store::SqliteEntryStore`.
 #[derive(Default)]
 pub struct InMemoryEntryStore {
     inner: Arc<DashMap<String, RegistrationEntry>>,

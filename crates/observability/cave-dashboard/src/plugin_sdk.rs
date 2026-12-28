@@ -6,7 +6,7 @@
 //!
 //! Upstream plugins are out-of-process binaries that speak gRPC against
 //! the Grafana plugin host. The MVP cave-dashboard build statically
-//! links datasources via the [`crate::datasource::Datasource`] trait;
+//! links datasources via the `crate::datasource::Datasource` trait;
 //! this module adds the plugin-discovery + plugin-manifest shape so
 //! third-party Rust crates can register their own back-ends through
 //! the same surface (without forcing a gRPC dependency on the runtime).

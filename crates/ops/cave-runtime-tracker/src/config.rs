@@ -98,7 +98,7 @@ impl TrackerConfig {
         Self::expand_tilde(&self.output_dir, std::env::var("HOME").ok().as_deref())
     }
 
-    /// Pure-function variant of [`expanded_output_dir`] — explicit
+    /// Pure-function variant of `expanded_output_dir` — explicit
     /// `$HOME` keeps it unit-testable without mutating the process env.
     pub fn expand_tilde(raw: &str, home: Option<&str>) -> String {
         if let Some(rest) = raw.strip_prefix("~/")
