@@ -1402,15 +1402,36 @@ pub(crate) mod apiserver_persist {
         /// returns when the log is complete.
         async fn logged<T>(
             dir: &Path,
-            store: ResourceStore,
+            store: impl Into<Arc<ResourceStore>>,
             work: impl AsyncFn(&ResourceStore) -> T,
         ) -> T {
-            let store = Arc::new(store);
+            let store: Arc<ResourceStore> = store.into();
             let log = ApiserverLog::open(dir, store.clone(), Log::default());
             let log = log.await.unwrap();
             let result = work(&store).await;
             log.is_kept(store.version()).await.unwrap();
             result
+        }
+
+        /// More changes at once than the log is told of: they are on the disk
+        /// all the same.
+        #[tokio::test]
+        async fn many_changes_at_once_are_there_after_a_restart() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let snapshot = tmp.path().join("apiserver/snapshot.json");
+            let kept = logged(tmp.path(), ResourceStore::new(), async |store| {
+                for i in 0..6000 {
+                    store.create(ns_resource(&format!("n-{i}"))).unwrap();
+                }
+                while !snapshot.exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                held(store)
+            });
+            let kept = tokio::time::timeout(std::time::Duration::from_secs(60), kept).await;
+            let restored = restore(tmp.path()).await.unwrap();
+            assert_eq!(restored.count("Namespace"), 6000);
+            assert_eq!(held(&restored), kept.expect("a snapshot is written"));
         }
 
         /// A committed entry is a change like any other: the log has it.
