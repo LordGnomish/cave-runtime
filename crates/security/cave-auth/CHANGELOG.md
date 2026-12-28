@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- What each role may do is decided in the crate `cave-rights`, whose names
+  `access` passes on.
 - `jsonwebtoken` 12. A header parameter that is not known is passed over,
   whatever its type is (RFC 7515 section 4); one that was no text was a reason
   to refuse the token before. An empty secret is no key for HMAC.
