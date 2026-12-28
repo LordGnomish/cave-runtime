@@ -1,0 +1,25 @@
+# Written by observability/generate.py. What to do is in
+# docs/runbook/11-numbers-and-alerts.md.
+groups:
+  - name: cave-auth
+    rules:
+      - alert: CaveNobodySignsIn
+        expr: |-
+          cave_people_readable{job="cave-runtime"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Nobody can sign in at {{ $labels.instance }}"
+          description: "The server does not have its people. Programs with a token go on."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavenobodysignsin
+      - alert: CaveWrongPasswords
+        expr: |-
+          sum by (instance) (rate(cave_password_checks_total{job="cave-runtime",result="wrong"}[5m])) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Many wrong passwords come to {{ $labels.instance }}"
+          description: "{{ $value | humanize }} come in a second. The server forgets one in a second, so soon everybody waits for the sign-in."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavewrongpasswords

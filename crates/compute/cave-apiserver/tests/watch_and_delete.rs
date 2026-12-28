@@ -581,6 +581,52 @@ async fn an_owner_in_the_foreground_goes_when_nothing_names_it_any_more() {
     }
 }
 
+/// An owner waits in the foreground only for what belongs to it. Kubernetes takes
+/// the finalizer away as well (`deletionFinalizersForGarbageCollection` in
+/// `registry/generic/registry/store.go` of k8s.io/apiserver).
+#[tokio::test]
+async fn an_owner_does_not_wait_for_nothing() {
+    let server = Server::start().await;
+    let path = |name: &str| format!("{MAPS}/{name}");
+    let delete = |name: &str, policy: &str| {
+        let options = json!({ "propagationPolicy": policy });
+        let (server, path) = (&server, path(name));
+        async move { server.send("DELETE", &path, options).await }
+    };
+    // What belongs to it is let go after all.
+    let owner = server.create(MAPS, map("owner", Value::Null)).await;
+    let waits = json!({ "finalizers": ["example.com/wait"] });
+    server.create(MAPS, owned("below", &owner, waits)).await;
+    delete("owner", "Foreground").await;
+    assert!(server.exists(&path("owner")).await);
+    let (code, _) = delete("owner", "Orphan").await;
+    assert_eq!(code, 200);
+    assert!(!server.exists(&path("owner")).await);
+    let (_, below) = server.send("GET", &path("below"), Value::Null).await;
+    assert_eq!(below["metadata"].get("ownerReferences"), None, "{below}");
+
+    // It was made with the finalizer, and nothing belongs to it. That is so for
+    // one that goes because of another one, too.
+    let of_its_own = json!({ "finalizers": ["foregroundDeletion"] });
+    for policy in ["Background", "Foreground", "Orphan"] {
+        let mut alone = map("alone", Value::Null);
+        alone["metadata"]["finalizers"] = of_its_own["finalizers"].clone();
+        server.create(MAPS, alone).await;
+        delete("alone", policy).await;
+        assert!(!server.exists(&path("alone")).await, "{policy}");
+    }
+    for policy in ["Background", "Foreground"] {
+        let top = server.create(MAPS, map("top", Value::Null)).await;
+        server
+            .create(MAPS, owned("under", &top, of_its_own.clone()))
+            .await;
+        delete("top", policy).await;
+        for name in ["under", "top"] {
+            assert!(!server.exists(&path(name)).await, "{policy}: {name}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_namespace_takes_everything_in_it_along() {
     let server = Server::start().await;
@@ -823,4 +869,26 @@ async fn the_namespaces_are_not_deleted_all_at_once() {
     };
     assert!(!verbs("namespaces").contains(&json!("deletecollection")));
     assert!(verbs("pods").contains(&json!("deletecollection")));
+}
+
+/// What is not on the disk is not there any more when the power goes.
+#[tokio::test]
+async fn a_watch_hears_of_a_change_when_it_is_kept() {
+    let server = Server::start().await;
+    let start = server.store.version();
+    server.store.has_a_log(start);
+    let path = format!("{MAPS}?watch=true&resourceVersion={start}");
+    let mut lines = server.watch(&path).await;
+    server.create(MAPS, map("one", Value::Null)).await;
+    let first = server.store.version();
+    server.create(MAPS, map("two", Value::Null)).await;
+    let soon = tokio::time::timeout(Duration::from_millis(200), lines.next());
+    assert!(soon.await.is_err(), "nothing is kept yet");
+
+    server.store.is_kept_up_to(first);
+    assert_eq!(lines.short().await, "ADDED one");
+    let soon = tokio::time::timeout(Duration::from_millis(200), lines.next());
+    assert!(soon.await.is_err(), "the second one is not kept yet");
+    server.store.is_kept_up_to(server.store.version());
+    assert_eq!(lines.short().await, "ADDED two");
 }

@@ -91,8 +91,11 @@ const REACH_OF_A_LOG: u64 = 1 << 40;
 pub struct ResourceStore {
     state: RwLock<State>,
     watch_bus: EventBus<WatchEvent>,
-    /// The version of the last change, for whoever waits for one.
-    latest: tokio::sync::watch::Sender<u64>,
+    /// The version of the last change, for whoever writes a log.
+    changed: tokio::sync::watch::Sender<u64>,
+    /// The version of the last change that is kept: on the disk, if there is a
+    /// log. A watch hears of a change then, and not before.
+    kept: tokio::sync::watch::Sender<u64>,
     turns: Arc<Turns>,
     /// The requests that are about this store.
     pub(crate) queue: Queue,
@@ -177,6 +180,8 @@ struct State {
     services: u64,
     /// The highest version of a change that is not in `changes` any more.
     forgotten: u64,
+    /// Somebody writes a log, and says what is kept.
+    has_log: bool,
 }
 
 /// One change, as the store remembers it for a while.
@@ -293,9 +298,11 @@ impl ResourceStore {
                 changes_size: 0,
                 services: 0,
                 forgotten: 1,
+                has_log: false,
             }),
             watch_bus: EventBus::new(WATCH_BUS_CAPACITY),
-            latest: tokio::sync::watch::Sender::new(1),
+            changed: tokio::sync::watch::Sender::new(1),
+            kept: tokio::sync::watch::Sender::new(1),
             turns: Arc::default(),
             queue: Queue::default(),
         }
@@ -372,7 +379,10 @@ impl ResourceStore {
             before: before.map(|stored| stored.object),
             size,
         });
-        self.latest.send_replace(version);
+        if !state.has_log {
+            self.kept.send_replace(version);
+        }
+        self.changed.send_replace(version);
         // This fails only if nobody listens.
         let _ = self.watch_bus.publish(WatchEvent {
             event_type,
@@ -643,11 +653,16 @@ impl ResourceStore {
                 "this namespace may not be deleted".into(),
             ));
         }
-        let marked = marked(&stored, kind, how, now);
+        // Those that are let go do not belong to it any more.
+        let has_below = how.propagation != Propagation::Orphan && state.has_dependents(&stored);
+        let mut marked = marked(&stored, kind, how, now);
+        if !has_below {
+            remove_finalizer(&mut marked, FOREGROUND);
+        }
         let waits = !items(&marked, &["metadata", "finalizers"]).is_empty()
             || grace_of(&marked) > 0
             || kind.kind == "Namespace" && (state.has_content(name) || waits_for_others(&marked))
-            || how.propagation == Propagation::Foreground && !state.dependents(&stored).is_empty();
+            || how.propagation == Propagation::Foreground && has_below;
         if how.dry_run {
             return Ok(Deleted {
                 object: Arc::new(marked),
@@ -658,8 +673,8 @@ impl ResourceStore {
             self.release_dependents(&mut state, &stored);
         }
         if !waits {
-            // An object that goes at once was never marked.
-            let last = if kind.kind == "Pod" {
+            // One that was never marked goes as it was.
+            let last = if kind.kind == "Pod" || is_marked(&stored) {
                 marked
             } else {
                 Value::clone(&stored)
@@ -673,9 +688,8 @@ impl ResourceStore {
                 gone: true,
             });
         }
-        let mut marked = marked;
         let foreground = how.propagation == Propagation::Foreground;
-        if foreground && !state.dependents(&stored).is_empty() {
+        if foreground && has_below {
             add_finalizer(&mut marked, FOREGROUND);
         }
         let object = if same_but_version(&stored, &marked) {
@@ -760,8 +774,8 @@ impl ResourceStore {
         Ok((version, objects.into_values().collect()))
     }
 
-    /// The changes of a kind after `version`, and the version up to which these
-    /// are all.
+    /// The changes of a kind after `version` that are kept, and the version up to
+    /// which these are all.
     pub fn changes_since(
         &self,
         kind: &Kind,
@@ -776,19 +790,63 @@ impl ResourceStore {
                 oldest: state.forgotten,
             });
         }
-        let first = state
-            .changes
-            .partition_point(|change| change.version <= version);
-        let changes = state.changes.range(first..).filter(|change| {
-            change.kind.stored == kind.stored
+        let until = match state.has_log {
+            true => version.max(*self.kept.borrow()),
+            false => state.last_change,
+        };
+        let changes = state.changes_after(version).filter(|change| {
+            change.version <= until
+                && change.kind.stored == kind.stored
                 && (namespace.is_empty() || change.namespace == namespace)
         });
-        Ok((state.last_change, changes.cloned().collect()))
+        Ok((until, changes.cloned().collect()))
     }
 
-    /// Tells the version of every change, the last one if several came at once.
-    pub fn latest(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.latest.subscribe()
+    /// Tells the version of every change that is kept, the last one if several
+    /// came at once.
+    pub fn kept(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.kept.subscribe()
+    }
+
+    // ── For whoever writes a log ──────────────────────────────────────────
+
+    /// From now on a change is kept when [`is_kept_up_to`](Self::is_kept_up_to)
+    /// says so; until now those up to `version` are.
+    pub fn has_a_log(&self, version: u64) {
+        let mut state = self.write();
+        state.has_log = true;
+        self.kept.send_replace(version);
+    }
+
+    /// Everything up to this version is on the disk.
+    pub fn is_kept_up_to(&self, version: u64) {
+        self.kept.send_if_modified(|kept| {
+            let is_more = version > *kept;
+            *kept = version.max(*kept);
+            is_more
+        });
+    }
+
+    /// Tells the version of every change, kept or not.
+    pub fn changed(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    /// The version after which the store remembers every change.
+    pub fn remembered_since(&self) -> u64 {
+        self.read().forgotten
+    }
+
+    /// All changes after `version`, and the version of the last one.
+    pub fn all_changes_since(&self, version: u64) -> Result<(u64, Vec<Arc<Change>>), Forgotten> {
+        let state = self.read();
+        if version < state.forgotten {
+            return Err(Forgotten {
+                oldest: state.forgotten,
+            });
+        }
+        let changes = state.changes_after(version).cloned().collect();
+        Ok((state.last_change, changes))
     }
 
     // ── What follows from a change ────────────────────────────────────────
@@ -947,6 +1005,8 @@ impl ResourceStore {
         let mut marked = marked(&object, kind, &how, now);
         if !below.is_empty() {
             add_finalizer(&mut marked, FOREGROUND);
+        } else if !state.has_dependents(&object) {
+            remove_finalizer(&mut marked, FOREGROUND);
         }
         let waits =
             !items(&marked, &["metadata", "finalizers"]).is_empty() || grace_of(&marked) > 0;
@@ -1173,6 +1233,12 @@ impl State {
         let before = self.resources.remove(key)?;
         self.index.remove(key, &before.object);
         Some(before)
+    }
+
+    /// The changes behind a version that are remembered, the oldest first.
+    fn changes_after(&self, version: u64) -> impl Iterator<Item = &Arc<Change>> {
+        let before = |change: &Arc<Change>| change.version <= version;
+        self.changes.range(self.changes.partition_point(before)..)
     }
 
     /// Keeps a change for the watches, and forgets the oldest ones.
@@ -1571,6 +1637,9 @@ fn add_finalizer(object: &mut Value, name: &str) {
 
 fn remove_finalizer(object: &mut Value, name: &str) {
     let mut finalizers = items(object, &["metadata", "finalizers"]).to_vec();
+    if !finalizers.iter().any(|finalizer| finalizer == name) {
+        return;
+    }
     finalizers.retain(|finalizer| finalizer != name);
     let finalizers = (!finalizers.is_empty()).then_some(finalizers.into());
     set(object, &["metadata", "finalizers"], finalizers);

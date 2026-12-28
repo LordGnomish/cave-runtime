@@ -21,6 +21,7 @@
 org     = "grafana"
 repo    = "oncall"
 version = "v1.10.0"
+source_sha = "73a073d3d1467a39be228304eb5b809f29033965"
 name    = "Grafana OnCall"
 license = "AGPL-3.0"
 language= "Python"
@@ -35,7 +36,6 @@ total          = 18
 fill_ratio     = 1.0
 honest_ratio   = 0.8889          # (mapped 12 + skipped 4) / 18 — partial excluded
 parity_ratio_source = "manifest"
-source_sha     = "d7c4a3b2e5f1c8a9b6e3d7c4a3b2e5f1c8a9b6e3"  # v1.10.0 tag sha (grafana/oncall)
 last_audit     = "2026-05-19"
 infra_only     = false
 
@@ -133,38 +133,6 @@ local_name    = "validate_rotation"
 file          = "src/engine.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
-
-[[tests]]
-upstream_test = "tests/test_schedules.py::test_current_oncall_with_override"
-local_test    = "test_current_oncall_with_override"
-
-[[tests]]
-upstream_test = "tests/test_schedules.py::test_weekly_rotation_boundary"
-local_test    = "test_current_oncall_weekly_rotation_boundary"
-
-[[tests]]
-upstream_test = "tests/test_schedules.py::test_upcoming_shifts"
-local_test    = "test_upcoming_shifts"
-
-[[tests]]
-upstream_test = "tests/test_alerts.py::test_dedupe_fingerprint"
-local_test    = "test_dedupe_fingerprint"
-
-[[tests]]
-upstream_test = "tests/test_alerts.py::test_evaluate_silences_match"
-local_test    = "test_evaluate_silences_match"
-
-[[tests]]
-upstream_test = "tests/test_alerts.py::test_evaluate_silences_no_match"
-local_test    = "test_evaluate_silences_no_match"
-
-[[tests]]
-upstream_test = "tests/test_escalation.py::test_next_escalation_step_progression"
-local_test    = "test_next_escalation_step_progression"
-
-[[tests]]
-upstream_test = "tests/test_rotation.py::test_validate_rotation_empty_users"
-local_test    = "test_validate_rotation_empty_users"
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
 

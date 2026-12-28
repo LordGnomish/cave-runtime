@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A watch hears of a change when it is kept (`ResourceStore::has_a_log`,
+  `is_kept_up_to`). Without a log that is at once. Whoever writes a log takes the
+  changes from `all_changes_since`. `latest` is `kept` now.
 - At most 200 changes and 400 reads are waiting or worked on at the same time, as
   in kube-apiserver; the next one gets a 429 with `Retry-After`. A request that
   waits has no thread meanwhile (`ResourceStore::turn`).

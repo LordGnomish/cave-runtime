@@ -839,45 +839,54 @@ impl Call {
             self.kind.kind,
             "Endpoints" | "Event" | "LimitRange" | "Service" | "Lease"
         ) || self.kind.group == super::kinds::RBAC;
-        if creates
-            && self.subresource.is_empty()
-            && version(&object) == 0
-            && self.stored(&self.name).is_err()
-        {
-            if let Some(refusal) = &self.no_create {
-                return Ok(refusal.clone().into_response());
+        let may_make = creates && self.subresource.is_empty() && version(&object) == 0;
+        // It can come or go between the look at it and the write.
+        for _ in 0..MOST_ROUNDS {
+            if may_make && self.stored(&self.name).is_err() {
+                if let Some(refusal) = &self.no_create {
+                    return Ok(refusal.clone().into_response());
+                }
+                let mut object = object.clone();
+                set(
+                    &mut object,
+                    &["metadata", "name"],
+                    Some(self.name.as_str().into()),
+                );
+                let writer = Writer {
+                    manager: &options.manager,
+                    subresource: "",
+                    at: Utc::now(),
+                };
+                track(&Value::Null, &mut object, self.kind, writer);
+                match self.store_new(object, false, options.dry_run) {
+                    Err(refusal) if refusal.already_exists() => {}
+                    stored => {
+                        let answer = self.one(StatusCode::CREATED, &*stored?);
+                        return Ok(with_warnings(answer, &warnings));
+                    }
+                }
             }
-            let mut object = object.clone();
-            set(
-                &mut object,
-                &["metadata", "name"],
-                Some(self.name.as_str().into()),
-            );
-            let writer = Writer {
-                manager: &options.manager,
-                subresource: "",
-                at: Utc::now(),
-            };
-            track(&Value::Null, &mut object, self.kind, writer);
-            match self.store_new(object, false, options.dry_run) {
-                // Somebody else was faster: it is an update now.
-                Err(refusal) if refusal.already_exists() => {}
-                stored => {
-                    let answer = self.one(StatusCode::CREATED, &*stored?);
+            // Of these only somebody who knows the last state writes the next.
+            if matches!(self.kind.kind, "Lease" | "PodDisruptionBudget") && version(&object) == 0 {
+                let mut errors = Errors::default();
+                let why = "must be specified for an update";
+                errors.invalid("metadata.resourceVersion", &0.into(), why);
+                let (plural, group) = (self.kind.plural, self.kind.group);
+                return Err(Refusal::invalid_kind(plural, group, &self.name, errors));
+            }
+            match self.replace(&options, |_, _| Ok((object.clone(), true))) {
+                Err(refusal) if may_make && refusal.code == StatusCode::NOT_FOUND => {}
+                written => {
+                    let answer = self.one(StatusCode::OK, &*written?);
                     return Ok(with_warnings(answer, &warnings));
                 }
             }
         }
-        // Of these only somebody who knows the last state writes the next.
-        if matches!(self.kind.kind, "Lease" | "PodDisruptionBudget") && version(&object) == 0 {
-            let mut errors = Errors::default();
-            let why = "must be specified for an update";
-            errors.invalid("metadata.resourceVersion", &0.into(), why);
-            let (plural, group) = (self.kind.plural, self.kind.group);
-            return Err(Refusal::invalid_kind(plural, group, &self.name, errors));
-        }
-        let written = self.replace(&options, |_, _| Ok((object.clone(), true)))?;
-        Ok(with_warnings(self.one(StatusCode::OK, &written), &warnings))
+        Err(Refusal::conflict(
+            self.kind,
+            &self.name,
+            crate::store::OBJECT_MODIFIED,
+        ))
     }
 
     /// If a node writes it: whether it may make `new` of `old`.
@@ -1571,7 +1580,7 @@ fn set_condition(pod: &mut Value, mut condition: Value) {
     set(pod, &["status", "conditions"], Some(conditions.into()));
 }
 
-/// How often an apply looks again whether its object is there.
+/// How often an apply or an update looks again whether its object is there.
 const MOST_ROUNDS: usize = 100;
 
 /// Refuses an object that is too large to be stored. One that is there already
@@ -1827,7 +1836,7 @@ fn default_timeout() -> Duration {
 struct Watch {
     call: Call,
     filter: Filter,
-    latest: tokio::sync::watch::Receiver<u64>,
+    kept: tokio::sync::watch::Receiver<u64>,
     /// All changes up to this version have been sent.
     seen: u64,
     waiting: VecDeque<Bytes>,
@@ -1864,7 +1873,7 @@ impl Call {
         }
         let now = tokio::time::Instant::now();
         let mut watch = Watch {
-            latest: self.store.latest(),
+            kept: self.store.kept(),
             bookmarks: self.flag("allowWatchBookmarks"),
             filter,
             seen: asked,
@@ -1924,7 +1933,7 @@ impl Watch {
                 return None;
             }
             // From here on a new change wakes the wait below.
-            self.latest.borrow_and_update();
+            self.kept.borrow_and_update();
             match self
                 .call
                 .store
@@ -1948,7 +1957,7 @@ impl Watch {
                 }
             }
             tokio::select! {
-                changed = self.latest.changed() => {
+                changed = self.kept.changed() => {
                     // The store is gone, and nothing will change any more.
                     if changed.is_err() {
                         return None;

@@ -2171,3 +2171,24 @@ async fn what_raft_does_not_carry_is_refused() {
     assert_eq!(server.0.current_revision(), 1);
     assert!(server.0.lease_leases().leases.is_empty());
 }
+
+/// What is not on the disk can become another change, if the power goes.
+#[tokio::test]
+async fn an_event_is_sent_when_its_change_is_kept() {
+    let server = Server::new();
+    server.0.has_a_log();
+    ok(server.put(NOBODY, "early").await);
+    let mut watch = keys("\0", "\0");
+    watch["start_revision"] = json!(1);
+    let made = ok(server.post(NOBODY, "watch", watch).await);
+    let query = format!("?watch_id={}", made["watch_id"]);
+    let mut stream = server.stream(NOBODY, &query).await.ok().unwrap();
+    ok(server.put(NOBODY, "late").await);
+    for (key, revision) in [("early", 2), ("late", 3)] {
+        let soon = tokio::time::timeout(Duration::from_millis(200), stream.next());
+        assert!(soon.await.is_err(), "{key} is not kept yet");
+        server.0.is_kept_up_to(revision);
+        let event = next(&mut stream).await.unwrap();
+        assert!(event.contains(&bytes(key)), "{event}");
+    }
+}

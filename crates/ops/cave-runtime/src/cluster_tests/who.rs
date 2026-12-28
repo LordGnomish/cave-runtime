@@ -294,6 +294,25 @@ async fn a_port_that_is_taken_is_an_error() {
     assert!(format!("{error:#}").contains(expected), "{error:#}");
 }
 
+/// After a restart the nodes and their parts come back at once. This test has
+/// the only thread, so nobody takes their connections meanwhile.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn many_who_come_at_once_wait_at_both_ports() {
+    let most = fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap();
+    // The system has room for so many, and for 128 when a server does not ask.
+    let many = most.trim().parse::<usize>().unwrap().min(300);
+    let cluster = Running::new().await;
+    for port in [cluster.ports.etcd, cluster.ports.apiserver] {
+        let come = |waiting| {
+            let client = TcpStream::connect_timeout(&port, Duration::from_secs(5));
+            client.unwrap_or_else(|e| panic!("{port} has room for {waiting}: {e}"))
+        };
+        let clients: Vec<_> = (0..many).map(come).collect();
+        assert_eq!(clients.len(), many);
+    }
+}
+
 /// What somebody can send and how long they can take before they have said who
 /// they are.
 #[tokio::test]
@@ -388,13 +407,24 @@ async fn no_session_is_taken_up_again() {
     }
 }
 
+/// A client with the cryptography of this program.
 pub(super) fn tls(ca: &[u8], identity: Option<&str>) -> Arc<rustls::ClientConfig> {
+    let provider = crate::cluster_tls::provider();
+    tls_with(provider, rustls::DEFAULT_VERSIONS, ca, identity)
+}
+
+pub(super) fn tls_with(
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+    ca: &[u8],
+    identity: Option<&str>,
+) -> Arc<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     for certificate in rustls_pemfile::certs(&mut &*ca) {
         roots.add(certificate.unwrap()).unwrap();
     }
-    let config = rustls::ClientConfig::builder_with_provider(crate::cluster_tls::provider())
-        .with_safe_default_protocol_versions()
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(versions)
         .unwrap()
         .with_root_certificates(roots);
     Arc::new(match identity {
@@ -409,7 +439,7 @@ pub(super) fn tls(ca: &[u8], identity: Option<&str>) -> Arc<rustls::ClientConfig
 }
 
 /// A connection to one of the ports after its handshake.
-fn connected(
+pub(super) fn connected(
     config: &Arc<rustls::ClientConfig>,
     address: SocketAddr,
 ) -> (ClientConnection, TcpStream) {

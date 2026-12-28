@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Build `docs/parity/parity-index.json` from on-disk `parity.manifest.toml`
-files.
+Build `docs/parity/parity-index.json` and the table `docs/PARITY_INDEX.md` from
+on-disk `parity.manifest.toml` files. With `--check` it writes nothing and ends
+with 1 when one of them is not up to date.
 
 Source-of-truth ordering (Fix-A 2026-05-13 → themed-paths 2026-05-27):
 
@@ -29,6 +30,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 AUDIT_PATH = REPO_ROOT / "docs" / "parity" / "full-audit-2026-05-01.md"
 OUT_PATH = REPO_ROOT / "docs" / "parity" / "parity-index.json"
+TABLE_PATH = REPO_ROOT / "docs" / "PARITY_INDEX.md"
+
+# A share of fewer tests of the upstream than this is no figure: one of one
+# would be 100 %.
+FEWEST_TESTS = 5
 
 ROW_RE = re.compile(r"^\|(.+)\|$")
 
@@ -328,7 +334,7 @@ def parse_manifest(path: Path):
 
 def parse_behavioral(path: Path):
     """Read `[behavioral_parity]` + `[[upstream_test]]` entries and
-    return per-status counts. Returns {} when the block is absent."""
+    return per-status counts. Returns {} when there are too few for a figure."""
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
@@ -385,7 +391,7 @@ def parse_behavioral(path: Path):
             partial += 1
         elif cur_status == "missing":
             missing += 1
-    if total == 0:
+    if total < FEWEST_TESTS:
         return {}
     return {
         "behavioral_parity": ported / total,
@@ -511,6 +517,36 @@ def overlay_workspace(crates):
     return overlay
 
 
+def table(index):
+    """The figures of the index as Markdown, for whoever reads the repository."""
+    crates = index["crates"]
+    figure = lambda entry, key: "—" if entry.get(key) is None else f"{entry[key]:.4f}"
+    ported = [entry for entry in crates.values() if not entry.get("infra_only")]
+    high = lambda key: sum((entry.get(key) or 0) >= 0.95 for entry in ported)
+    lines = [
+        "# Parity index",
+        "",
+        "Written by `scripts/build-parity-index.py` from the `parity.manifest.toml` of",
+        "the crates; a change here is lost. `docs/parity/parity-index.json` has the same",
+        "and more.",
+        "",
+        f"- Crates: {len(crates)}, of which {len(crates) - len(ported)} follow no project (`infra_only`)",
+        f"- `fill_ratio` of 0.95 or more: {high('fill_ratio')}",
+        f"- `honest_ratio` of 0.95 or more: {high('honest_ratio')}",
+        "",
+        "A field without a value is `—`.",
+        "",
+        "| Crate | fill | honest | ADR-justified | Upstream | Version | Commit | Last audit |",
+        "|---|---:|---:|---:|---|---|---|---|",
+    ]
+    for name, entry in sorted(crates.items()):
+        cells = [f"`{name}`", *(figure(entry, key) for key in ("fill_ratio", "honest_ratio", "adr_justified_ratio"))]
+        cells += [entry.get("upstream") or "—", entry.get("upstream_version") or "—"]
+        cells += [(entry.get("source_sha") or "—")[:12], entry.get("last_audit") or "—"]
+        lines.append(f"| {' | '.join(cells)} |")
+    return "\n".join(lines) + "\n"
+
+
 def differences(old, new):
     """The crates whose entry is another one, but for the last commit: that is
     of the history, and a checkout or a squash gives it another value."""
@@ -549,10 +585,14 @@ def main():
         changed = differences(json.loads(OUT_PATH.read_text()), json.loads(json.dumps(out)))
         for name in changed:
             print(f"the index has another entry than the manifest: {name}", file=sys.stderr)
+        if not TABLE_PATH.is_file() or TABLE_PATH.read_text() != table(out):
+            changed.append(TABLE_PATH.name)
+            print(f"{TABLE_PATH.relative_to(REPO_ROOT)} has other figures than the manifests", file=sys.stderr)
         return 1 if changed else 0
 
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(json.dumps(out, indent=2, sort_keys=True))
+    TABLE_PATH.write_text(table(out))
 
     by_tier = {}
     for entry in crates.values():

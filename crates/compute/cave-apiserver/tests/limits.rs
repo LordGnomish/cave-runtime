@@ -674,3 +674,33 @@ async fn an_update_makes_or_changes_whatever_happens_meanwhile() {
         delete.await.unwrap();
     }
 }
+
+/// Whoever deletes all objects of a kind waits for nobody's turn. An update that
+/// may make its object is done all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_update_is_done_whenever_somebody_deletes_its_object() {
+    let server = Server::new();
+    let store = server.store.clone();
+    let deletes = tokio::task::spawn_blocking(move || {
+        let kind = by_kind("LimitRange").unwrap();
+        for n in 0..1000 {
+            let now = chrono::Utc::now();
+            let _ = store.delete_object(kind, "default", "a", &Deletion::default(), now);
+            // At another moment of the next update each time.
+            std::thread::sleep(Duration::from_micros(n * 7 % 500));
+        }
+    });
+    let path = "/api/v1/namespaces/default/limitranges/a";
+    for n in 0.. {
+        if deletes.is_finished() {
+            break;
+        }
+        // An update that changes nothing has nothing to write.
+        let limits = json!({ "apiVersion": "v1", "kind": "LimitRange",
+            "metadata": { "name": "a", "labels": { "n": n.to_string() } },
+            "spec": { "limits": [] } });
+        let (code, answer) = server.send("PUT", path, JSON, &limits).await;
+        assert!(matches!(code, 200 | 201), "{answer}");
+    }
+    deletes.await.unwrap();
+}

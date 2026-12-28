@@ -4,7 +4,7 @@
 //! good enough.
 
 use super::PeopleError;
-use crate::access::Role;
+use crate::access::{NO_TENANTS, Role};
 use crate::passwords::{LONGEST, one_form};
 
 /// NIST SP 800-63B-4, section 3.1.1.2: a password that is all somebody needs
@@ -62,6 +62,11 @@ pub fn roles(roles: &[String], tenant: Option<&str>) -> Result<Vec<String>, Peop
             Some(_) => {}
         }
     }
+    if let Some(name) = tenant.filter(|name| NO_TENANTS.contains(name)) {
+        return invalid(format!(
+            "{name} is no tenant: the logs and the traces keep under this name what is of none"
+        ));
+    }
     match tenant.is_none_or(is_tenant) {
         true => Ok(kept),
         false => invalid(
@@ -73,6 +78,14 @@ pub fn roles(roles: &[String], tenant: Option<&str>) -> Result<Vec<String>, Peop
 
 const ROLES: &str = "platform_admin, module_admin, developer, viewer, auditor, tenant_admin, \
                      tenant_developer, tenant_viewer";
+
+/// Whether `text` is one piece, written twice or more; the last time it can break
+/// off.
+fn is_repeated(text: &str) -> bool {
+    let text: Vec<char> = text.chars().collect();
+    let again = |length: usize| text[length..] == text[..text.len() - length];
+    (1..=text.len() / 2).any(again)
+}
 
 /// As `cave_kernel::ns::TenantId` has it.
 fn is_tenant(name: &str) -> bool {
@@ -98,8 +111,18 @@ pub fn password(name: &str, password: &str) -> Result<(), PeopleError> {
     }
     // The name alone, written as often as it takes, is the first one to try.
     let rest = form.to_lowercase().replace(&name.to_lowercase(), "");
-    match rest.chars().any(char::is_alphanumeric) {
-        true => Ok(()),
-        false => invalid("a password is more than the name"),
+    if !rest.chars().any(char::is_alphanumeric) {
+        return invalid("a password is more than the name");
+    }
+    let known = include_str!("known_passwords.txt").lines();
+    let mut known = known.filter(|line| !line.starts_with('#'));
+    if known.any(|known| known == form.to_lowercase()) {
+        return invalid(
+            "many people have had this password, and it is among the first to be tried",
+        );
+    }
+    match is_repeated(&form) {
+        true => invalid("a password is more than the same again and again"),
+        false => Ok(()),
     }
 }

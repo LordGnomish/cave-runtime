@@ -5,7 +5,9 @@ to the other pods of the node, to the node and out to the internet, and ports
 of the node that lead to the pod. This page says what a node needs, what works
 and what does not work yet.
 
-The kubelet does not call the module yet. The rest of `cave-net` (what
+`cave-runtime --run-pods` gives every pod its network with it
+([One computer](runbook/06-one-computer.md)), and tells it of policies and other
+nodes. The rest of `cave-net` (what
 `/api/net/policies` and `/api/net/services` store, flows, the Cilium port) is a
 model in memory and changes nothing on the node.
 
@@ -83,8 +85,9 @@ network.detach(&container_id).await?;
 | Rules for what a pod may send | table `bridge cave0_pods` |
 | Addresses and what is attached | `pod-network.json` in the data folder |
 | Tunnel to nodes behind a router | `cave0x` |
-| Routes to other nodes | `proto 201` |
+| Routes to other nodes | `proto 201`, with a metric that follows from the name of the bridge |
 | The last state of the cluster | `policies.json`, `nodes.json` there |
+| What the programs are told, while they run | a folder in `/run/cave-net` |
 
 Interfaces, routes and tables of others are not touched. These settings of the
 kernel are changed and stay changed after `remove`, because others may have
@@ -107,7 +110,12 @@ taken only when it has all their addresses and the same first one, which is
 their gateway. If the file is damaged, `open` refuses to go on and leaves it as
 it is. One process at a time can have the folder, and the bridge belongs to one
 folder: a second program with another folder is refused. When a folder is gone
-for good, the error says how to take its bridge away.
+for good, the error says how to take its bridge away. A second network on the
+same node needs a folder, a bridge and a range of its own.
+
+When the disk is full, rules are still changed, policies and nodes still count,
+and nothing leads to a pod that goes any more; its address is free when there is
+room again. `warnings` names the files that are out of date.
 
 ### Between pods
 
@@ -175,11 +183,14 @@ and the throughput of one connection was the same with and without policies
   also on a node without a tunnel. A service outside the cluster on UDP 8474
   needs another `tunnel_port`. Clients outside may have that port themselves.
 - **The tunnel does not encrypt.** Who can read the network between the nodes
-  can read what pods send each other. With routes it is the same.
+  can read what pods send each other. With routes it is the same. That network
+  has to be a trusted one also for who can send there: the nodes know each
+  other by their addresses and nothing else.
 - A pod that sends more than fits through the tunnel is told so by its own node
   and sends less, so the MTU of the pods stays that of the network.
 - A node that cannot be used is named in the answer: its range overlaps with
-  another one, somebody else has a route to it, or there is no way. The others
+  another one or with a network of this node, somebody else has a route to it,
+  the tunnel cannot be made, or there is no way. The others
   are reached all the same, and a route of somebody else is not touched.
 - The routes stay while a node is away, and go when it leaves the cluster. The
   nodes are kept in `nodes.json`, so a restart changes nothing.
@@ -222,6 +233,9 @@ A firewall that drops incoming packets has to accept `cave0` as well if pods
 are to reach services of the node.
 
 ## CNI plugins
+
+`cave-runtime --run-pods` does not look for them: its pods are always on the
+bridge. This is for a program that leaves `cni_conf_dir` as it is.
 
 When there is configuration in `/etc/cni/net.d`, new pods get their network from
 the [CNI](https://github.com/containernetworking/cni) plugins it names, in
@@ -274,7 +288,8 @@ before it cleans up.
   fails with what `ip` says (`Exchange full`).
 - **Encryption between nodes.** WireGuard would give it.
 - **Finding out what the cluster looks like.** Somebody has to tell the nodes,
-  pods and policies; there is no watch of the API server here.
+  pods and policies, as `cave-runtime` does; there is no watch of the API server
+  in the module.
 - **Services.** No cluster addresses and no node ports of services; no DNS.
 - **Mapped ports on `localhost`.** From the node, use one of its addresses. A
   mapping that asks for a loopback address is refused.

@@ -23,7 +23,7 @@
         "same_subject": true,
         "ends_with_the_subject_token": false,
         "bound": false,
-        "act": false
+        "act": null
       }
     },
     {
@@ -48,7 +48,7 @@
         "same_subject": true,
         "ends_with_the_subject_token": true,
         "bound": false,
-        "act": false
+        "act": null
       }
     },
     {
@@ -73,7 +73,7 @@
         "same_subject": true,
         "ends_with_the_subject_token": true,
         "bound": false,
-        "act": false
+        "act": null
       }
     },
     {
@@ -193,7 +193,7 @@
         "same_subject": true,
         "ends_with_the_subject_token": false,
         "bound": false,
-        "act": false
+        "act": null
       }
     },
     {
@@ -219,7 +219,7 @@
         "same_subject": true,
         "ends_with_the_subject_token": false,
         "bound": false,
-        "act": false
+        "act": null
       }
     },
     {
@@ -378,7 +378,7 @@
         "same_subject": true,
         "ends_with_the_subject_token": false,
         "bound": false,
-        "act": false
+        "act": null
       }
     },
     {
@@ -451,7 +451,7 @@
         "same_subject": true,
         "ends_with_the_subject_token": false,
         "bound": false,
-        "act": false
+        "act": null
       }
     },
     {
@@ -471,7 +471,83 @@
       }
     },
     {
-      "name": "an actor",
+      "name": "an actor that the token names",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "bob",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:access_token"
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "Bearer",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": true,
+        "bound": false,
+        "act": {
+          "sub": "bob"
+        }
+      }
+    },
+    {
+      "name": "an actor that signed in at the client",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "bob at req",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:access_token"
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "Bearer",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": true,
+        "bound": false,
+        "act": {
+          "sub": "bob"
+        }
+      }
+    },
+    {
+      "name": "an actor of another client",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "bob elsewhere",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:access_token"
+      },
+      "status": 403,
+      "answer": {
+        "error": "access_denied"
+      }
+    },
+    {
+      "name": "an actor and a token that names nobody",
       "client": "req",
       "request": {
         "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
@@ -480,7 +556,197 @@
         "audience": [
           "target"
         ],
+        "actor_token": "bob",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:access_token"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "an actor and a token that names somebody else",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting else",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "bob",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:access_token"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "an actor at the client that the token names",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting at req",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "bob at req",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:access_token"
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "Bearer",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": true,
+        "bound": false,
+        "act": {
+          "sub": "bob",
+          "client_id": "req"
+        }
+      }
+    },
+    {
+      "name": "an actor at another client than that",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting at req",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "bob",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:access_token"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "an actor of another issuer",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting there",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "bob",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:access_token"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "somebody who acts for themselves",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting self",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
         "actor_token": "own",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:access_token"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "an actor that nobody has signed",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "garbage",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:access_token"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "an actor without its type",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "bob"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "an ID token as the actor",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "bob",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:id_token"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "a JWT as the actor",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "bob",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:jwt"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "the type of an actor and no actor",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
         "actor_token_type": "urn:ietf:params:oauth:token-type:access_token"
       },
       "status": 200,
@@ -494,11 +760,78 @@
         "same_subject": true,
         "ends_with_the_subject_token": false,
         "bound": false,
-        "act": false
+        "act": null
       }
     },
     {
-      "name": "an actor without its type",
+      "name": "an ID token asked for with an actor",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "bob",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "requested_token_type": "urn:ietf:params:oauth:token-type:id_token"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "a bound actor without a proof",
+      "client": "bound",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "bob bound",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:access_token"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "a bound actor with a proof",
+      "client": "bound",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "acting",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "actor_token": "bob bound",
+        "actor_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "proof": true
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "DPoP",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target"
+        ],
+        "azp": "bound",
+        "same_subject": true,
+        "ends_with_the_subject_token": true,
+        "bound": true,
+        "act": {
+          "sub": "bob"
+        }
+      }
+    },
+    {
+      "name": "a scope that the client has",
       "client": "req",
       "request": {
         "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
@@ -507,7 +840,7 @@
         "audience": [
           "target"
         ],
-        "actor_token": "own"
+        "scope": "email"
       },
       "status": 200,
       "answer": {
@@ -520,7 +853,110 @@
         "same_subject": true,
         "ends_with_the_subject_token": false,
         "bound": false,
-        "act": false
+        "act": null
+      }
+    },
+    {
+      "name": "a scope that it does not have",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "scope": "other"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_scope"
+      }
+    },
+    {
+      "name": "one of two that it does not have",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "scope": "email other"
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_scope"
+      }
+    },
+    {
+      "name": "a scope twice",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "scope": "email email"
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "Bearer",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": false,
+        "bound": false,
+        "act": null
+      }
+    },
+    {
+      "name": "the scope of OpenID Connect",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "scope": "openid"
+      },
+      "status": 200,
+      "answer": {
+        "token_type": "Bearer",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "aud": [
+          "target"
+        ],
+        "azp": "req",
+        "same_subject": true,
+        "ends_with_the_subject_token": false,
+        "bound": false,
+        "act": null
+      }
+    },
+    {
+      "name": "an empty scope",
+      "client": "req",
+      "request": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "front",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "audience": [
+          "target"
+        ],
+        "scope": ""
+      },
+      "status": 400,
+      "answer": {
+        "error": "invalid_scope"
       }
     },
     {
@@ -595,7 +1031,7 @@
         "same_subject": true,
         "ends_with_the_subject_token": true,
         "bound": true,
-        "act": false
+        "act": null
       }
     },
     {
@@ -621,7 +1057,7 @@
         "same_subject": true,
         "ends_with_the_subject_token": false,
         "bound": true,
-        "act": false
+        "act": null
       }
     }
   ]
