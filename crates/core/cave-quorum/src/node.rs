@@ -2,6 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! The rules. The numbers in brackets are sections of the paper of 2014.
 
+use crate::state::follow_each_other;
 use crate::{
     AppendEntriesArgs, AppendEntriesReply, LogEntry, LogIndex, NodeId, PersistentState,
     RequestVoteArgs, RequestVoteReply, Term, Write,
@@ -182,7 +183,10 @@ impl Node {
 
     /// A leader says that it is there, and what comes into the log. That is a
     /// success if and only if the term of the leader is not over and the log has the
-    /// entry in front of the new ones (5.3).
+    /// entry in front of the new ones (5.3). Then the log is the same as that of the
+    /// leader up to the last new entry, and up to there at most counts as kept what
+    /// does so for the leader. Nothing that counts as kept goes or changes. A message
+    /// that does not fit together, or that asks for that, changes nothing.
     pub fn append_entries(&self, args: AppendEntriesArgs) -> Step<AppendEntriesReply> {
         let current_term = self.persistent.current_term;
         let refused = |term| AppendEntriesReply {
@@ -191,22 +195,24 @@ impl Node {
             conflict_index: 0,
         };
         let mut step = self.stays(refused(current_term));
-        if args.term < current_term {
+        let is_led_by_this_one = self.role == Role::Leader && args.term == current_term;
+        if args.term < current_term || is_led_by_this_one || !fits_together(&args) {
             return step;
         }
         let voted_for = self.vote_in(args.term);
         step.follows(Some(args.leader_id));
         step.write = self.writes(args.term, voted_for);
         step.answer = refused(args.term);
-        if args.prev_log_index > 0 && !self.persistent.has(args.prev_log_index, args.prev_log_term)
-        {
+        if !self.persistent.has(args.prev_log_index, args.prev_log_term) {
+            // Where the leader tries again: at the end of this log, or one entry
+            // further in front.
             let last = self.persistent.last_log_index();
             step.answer.conflict_index = last.min(args.prev_log_index - 1);
             return step;
         }
 
-        let log = &self.persistent.log;
         let mut entries = args.entries;
+        let last_new = args.prev_log_index + entries.len() as LogIndex;
         let mut there = 0;
         while there < entries.len()
             && self
@@ -215,22 +221,20 @@ impl Node {
         {
             there += 1;
         }
-        let mut last = self.persistent.last_log_index();
         if there < entries.len() {
-            // One takes the place of another one, or comes to the end.
-            let place = (entries[there].index - 1) as usize;
-            let entries = entries.split_off(there);
-            last = entries.last().map_or(last, |entry| entry.index);
+            let keep = args.prev_log_index + there as LogIndex;
+            if keep < self.commit_index {
+                return self.stays(refused(current_term));
+            }
             step.write = Some(Write {
                 current_term: args.term,
                 voted_for,
-                keep: place.min(log.len()) as LogIndex,
-                entries,
+                keep,
+                entries: entries.split_off(there),
             });
         }
-        if args.leader_commit > self.commit_index {
-            step.next.commit_index = args.leader_commit.min(last);
-        }
+        let is_kept = args.leader_commit.min(last_new);
+        step.next.commit_index = self.commit_index.max(is_kept);
         step.answer.success = true;
         step
     }
@@ -484,6 +488,20 @@ impl Node {
         }
         self.commit_index
     }
+}
+
+/// Whether a leader can have sent this: the entries stand behind the one that the
+/// message names and behind each other, and none is from a later term than the
+/// leader. In front of the first entry there is the index 0 with the term 0.
+fn fits_together(args: &AppendEntriesArgs) -> bool {
+    let last_term = match args.entries.last() {
+        Some(entry) => entry.term,
+        None => args.prev_log_term,
+    };
+    let is_behind_something = args.prev_log_index > 0 || args.prev_log_term == 0;
+    is_behind_something
+        && last_term <= args.term
+        && follow_each_other(&args.entries, args.prev_log_index, args.prev_log_term)
 }
 
 /// Yes if and only if the log of a candidate is at least as new as another one: its

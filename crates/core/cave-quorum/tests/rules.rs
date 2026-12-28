@@ -2,10 +2,14 @@
 // Copyright 2026 Cave Runtime contributors
 //! Each rule by itself, in a node that somebody writes to.
 
+#[path = "simulation/draw.rs"]
+mod draw;
+
 use cave_quorum::{
     AppendEntriesArgs, AppendEntriesReply, LogEntry, LogIndex, Node, NodeId, PersistentState,
     RequestVoteArgs, RequestVoteReply, Role, Term,
 };
+use draw::Draw;
 
 /// Entries with these terms, from the first place on.
 fn log(terms: &[Term]) -> Vec<LogEntry> {
@@ -223,6 +227,7 @@ fn an_append_makes_the_log_the_same_up_to_its_last_entry() {
         assert!(step.waits_anew);
         assert_eq!(node.take(step), has_it(4), "{what}");
         assert_eq!(terms(&node), after, "{what}");
+        assert!(node.persistent.is_sound());
         assert_eq!((node.role, node.leader_id), (Role::Follower, Some(2)));
     }
 }
@@ -237,6 +242,116 @@ fn what_is_on_the_disk_is_not_written_again() {
         assert_eq!(node.take(step), has_it(2));
         assert_eq!(terms(&node), [1, 2]);
     }
+}
+
+/// What stands behind the last new entry can be from a leader that is gone.
+#[test]
+fn kept_is_what_the_leader_has_shown_to_be_the_same() {
+    let mut node = node(3, 1, &[1, 1, 1, 1]);
+    for (prev, new, commit, kept) in [
+        ((1, 1), &[][..], 9, 1),
+        ((1, 1), &[1], 9, 2),
+        // It only goes up.
+        ((1, 1), &[], 1, 2),
+        ((2, 1), &[2], 3, 3),
+    ] {
+        let step = node.append_entries(append(3, prev, new, commit));
+        assert_eq!(node.take(step), has_it(3));
+        assert_eq!(node.commit_index, kept, "{prev:?} {new:?} {commit}");
+    }
+    assert_eq!(terms(&node), [1, 1, 2]);
+}
+
+#[test]
+fn nothing_that_is_kept_goes() {
+    let mut node = node(3, 2, &[1, 1, 2]);
+    let step = node.append_entries(append(2, (3, 2), &[], 2));
+    node.take(step);
+    assert_eq!(node.commit_index, 2);
+    let before = format!("{node:?}");
+    for new in [&[3][..], &[1, 3], &[3, 3, 3, 3]] {
+        let step = node.append_entries(append(3, (0, 0), new, 4));
+        assert!(step.write.is_none());
+        assert_eq!(node.take(step), tries_again_at(0, 2));
+        assert_eq!(format!("{node:?}"), before);
+    }
+    // What is behind it can go.
+    let step = node.append_entries(append(3, (2, 1), &[3], 2));
+    assert_eq!(node.take(step), has_it(3));
+    assert_eq!(terms(&node), [1, 1, 3]);
+}
+
+#[test]
+fn a_message_that_does_not_fit_together_changes_nothing() {
+    let with = |change: &dyn Fn(&mut AppendEntriesArgs)| {
+        let mut args = append(3, (2, 1), &[2, 3], 3);
+        change(&mut args);
+        args
+    };
+    for (what, args) in [
+        ("a gap", with(&|args| drop(args.entries.remove(0)))),
+        (
+            "a gap further back",
+            with(&|args| args.entries[1].index = 5),
+        ),
+        ("the index 0", with(&|args| args.entries[0].index = 0)),
+        ("one twice", with(&|args| args.entries[1].index = 3)),
+        (
+            "an earlier term behind",
+            with(&|args| args.entries[1].term = 1),
+        ),
+        (
+            "an earlier term in front",
+            with(&|args| args.entries[0].term = 0),
+        ),
+        (
+            "a term that is not yet",
+            with(&|args| args.entries[1].term = 4),
+        ),
+        (
+            "a later term in front of it",
+            with(&|args| {
+                args.entries.clear();
+                args.prev_log_term = 4;
+            }),
+        ),
+        (
+            "a term in front of the first entry",
+            with(&|args| {
+                (args.prev_log_index, args.entries) = (0, entries(0, &[2]));
+            }),
+        ),
+        (
+            "an index behind the last number",
+            with(&|args| {
+                args.prev_log_index = LogIndex::MAX;
+                args.entries[0].index = 0;
+            }),
+        ),
+    ] {
+        let mut node = node(3, 2, &[1, 1]);
+        let before = format!("{node:?}");
+        let step = node.append_entries(args);
+        assert!(step.write.is_none(), "{what}");
+        assert!(!step.waits_anew, "{what}");
+        assert_eq!(node.take(step), tries_again_at(0, 2), "{what}");
+        assert_eq!(format!("{node:?}"), before, "{what}");
+    }
+    let mut node = node(3, 2, &[1, 1]);
+    let step = node.append_entries(with(&|_| {}));
+    assert_eq!(node.take(step), has_it(3));
+}
+
+#[test]
+fn a_leader_has_no_other_one_in_its_term() {
+    let mut leader = leader(3, 1, &[1]);
+    let step = leader.append_entries(append(2, (0, 0), &[], 0));
+    assert_eq!(leader.take(step), tries_again_at(0, 2));
+    assert_eq!((leader.role, leader.leader_id), (Role::Leader, Some(1)));
+    // But one in the next.
+    let step = leader.append_entries(append(3, (0, 0), &[], 0));
+    assert_eq!(leader.take(step), has_it(3));
+    assert_eq!((leader.role, leader.leader_id), (Role::Follower, Some(2)));
 }
 
 // ── Answers to a leader ──────────────────────────────────────────────────────
@@ -333,5 +448,130 @@ fn what_was_carried_out_is_not_given_out_again() {
         let given: Vec<_> = node.take_committed_entries();
         assert_eq!(given, state.log[begins_behind as usize..], "{applied:?}");
         assert!(node.take_committed_entries().is_empty());
+    }
+}
+
+#[test]
+fn a_state_that_cannot_be_is_known() {
+    let sound = |current_term, log| {
+        let voted_for = None;
+        let state = PersistentState {
+            current_term,
+            voted_for,
+            log,
+        };
+        state.is_sound()
+    };
+    assert!(sound(0, vec![]));
+    assert!(sound(3, log(&[1, 1, 3])));
+    assert!(!sound(2, log(&[1, 1, 3])), "a term that is not yet");
+    assert!(!sound(3, log(&[1, 2, 1])), "an earlier term behind");
+    assert!(!sound(3, entries(1, &[1])), "the first one is missing");
+    let mut gap = log(&[1, 1, 1]);
+    gap.remove(1);
+    assert!(!sound(3, gap), "a gap");
+}
+
+// ── Whatever comes ───────────────────────────────────────────────────────────
+
+/// Messages that make sense and messages that do not, in any order. Whatever they
+/// are, the node stays one that can be, and keeps its word.
+#[test]
+fn a_node_keeps_its_word_whatever_comes() {
+    for number in 0..5_000 {
+        let mut draw = Draw::new(number);
+        let mut node = node(3, 0, &[]);
+        for step in 0..60 {
+            let before = node.clone();
+            let what = whatever(&mut draw, &mut node);
+            let told = format!("messages {number}, {step}: {what}\n{before:?}\n{node:?}");
+            assert!(node.persistent.is_sound(), "no state of a node: {told}");
+            let (was, is) = (&before.persistent, &node.persistent);
+            assert!(was.current_term <= is.current_term, "{told}");
+            let same_term = was.current_term == is.current_term;
+            let kept_its_vote = was.voted_for.is_none() || was.voted_for == is.voted_for;
+            assert!(!same_term || kept_its_vote, "a second vote: {told}");
+            assert!(before.commit_index <= node.commit_index, "{told}");
+            let kept = before.commit_index as usize;
+            assert_eq!(is.log[..kept], was.log[..kept], "{told}");
+            assert!(node.commit_index <= is.last_log_index(), "{told}");
+        }
+    }
+}
+
+fn whatever(draw: &mut Draw, node: &mut Node) -> String {
+    let small = |draw: &mut Draw| draw.below(6) as u64;
+    match draw.below(8) {
+        0 => {
+            let args = asks(
+                draw.one_of(&[2, 3]),
+                small(draw),
+                (small(draw), small(draw)),
+            );
+            let step = node.request_vote(&args);
+            format!("{args:?}: {:?}", node.take(step))
+        }
+        1 | 2 => {
+            let term = small(draw);
+            let prev = (small(draw), small(draw));
+            let new: Vec<Term> = (0..draw.below(3)).map(|_| small(draw)).collect();
+            let mut args = append(term, prev, &new, small(draw));
+            if draw.is(100) {
+                args.entries.reverse();
+            }
+            let told = format!("{args:?}");
+            let last = args.entries.last().map(|entry| (entry.index, entry.term));
+            let step = node.append_entries(args);
+            let log = node.persistent.log.clone();
+            let reply = node.take(step);
+            match reply.success {
+                true => {
+                    let (index, term) = last.unwrap_or(prev);
+                    assert!(node.persistent.has(index, term), "{told}: {reply:?}");
+                }
+                false => assert_eq!(node.persistent.log, log, "{told}: {reply:?}"),
+            }
+            format!("{told}: {reply:?}")
+        }
+        3 => {
+            // The log fits more often this way.
+            let term = node.persistent.current_term.max(1);
+            let prev = draw.below(node.persistent.log.len() + 1) as LogIndex;
+            let prev_term = node.persistent.log_at(prev).map_or(0, |entry| entry.term);
+            let args = append(term, (prev, prev_term), &[term], small(draw));
+            let told = format!("{args:?}");
+            let step = node.append_entries(args);
+            format!("{told}: {:?}", node.take(step))
+        }
+        4 => {
+            let reply = vote(small(draw), draw.is(700));
+            let step = node.vote_reply(draw.one_of(&[2, 3]), &reply);
+            node.take(step);
+            format!("{reply:?}")
+        }
+        5 => {
+            let (term, hint) = (small(draw), small(draw));
+            let reply = draw.one_of(&[true, false]);
+            let reply = match reply {
+                true => has_it(term),
+                false => tries_again_at(hint, term),
+            };
+            let (from, prev, entries) = (draw.one_of(&[2, 3]), small(draw), draw.below(4));
+            let step = node.append_reply(from, &reply, prev, entries);
+            node.take(step);
+            format!("{reply:?} to {prev} and {entries} entries, from {from}")
+        }
+        6 => {
+            // Not so often that all terms are over.
+            if node.persistent.current_term >= 6 || draw.is(700) {
+                return "nothing".into();
+            }
+            let step = node.election_timeout();
+            format!("time is up: {:?}", node.take(step))
+        }
+        _ => match node.propose(vec![0, 0]) {
+            Some(step) => format!("a change at {}", node.take(step)),
+            None => "nothing".into(),
+        },
     }
 }

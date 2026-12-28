@@ -66,6 +66,13 @@ impl PersistentState {
         }
     }
 
+    /// Yes if and only if this can be the state of a node: the entries have the
+    /// indexes 1, 2, 3 and so on, no term is lower than the one in front of it, and
+    /// none is later than the current one.
+    pub fn is_sound(&self) -> bool {
+        follow_each_other(&self.log, 0, 0) && self.last_log_term() <= self.current_term
+    }
+
     /// The state is afterwards what the disk has when `write` is on it: the term
     /// and the vote are those of `write`, and the log is its first `keep` entries
     /// with the new ones behind them.
@@ -75,4 +82,18 @@ impl PersistentState {
         self.log.truncate(write.keep as usize);
         self.log.extend(write.entries);
     }
+}
+
+/// Yes if and only if the entries can stand behind one with the index `index` and
+/// the term `term`: each index is the next one, and no term is lower than the one
+/// in front of it.
+pub(crate) fn follow_each_other(entries: &[LogEntry], index: LogIndex, term: Term) -> bool {
+    let (mut index, mut term) = (index, term);
+    for entry in entries {
+        if index.checked_add(1) != Some(entry.index) || entry.term < term {
+            return false;
+        }
+        (index, term) = (entry.index, entry.term);
+    }
+    true
 }
