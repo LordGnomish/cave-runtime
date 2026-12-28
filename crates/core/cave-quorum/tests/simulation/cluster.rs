@@ -30,6 +30,8 @@ pub struct Otherwise {
     pub looks_at_the_index_only: bool,
     /// After a start a node carries out everything from the first entry on.
     pub begins_at_the_first_entry: bool,
+    /// A leader takes no entry by itself, and waits for the next change.
+    pub waits_for_the_next_change: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -730,9 +732,9 @@ impl Cluster {
             match leader {
                 None => self.time_is_up(round % self.machines.len())?,
                 Some(leader) => {
-                    // What is from earlier terms counts as kept with something new.
-                    let disk = &self.machines[leader].disk;
-                    if disk.last_log_term() != disk.current_term {
+                    let node = self.machines[leader].node.as_ref();
+                    let needs_one = node.is_some_and(Node::needs_an_entry);
+                    if needs_one && !self.otherwise.waits_for_the_next_change {
                         self.change(leader)?;
                     }
                     self.send(leader)?;
@@ -751,7 +753,7 @@ impl Cluster {
                 return Ok(());
             }
         }
-        Err("the nodes do not come to the same log again".into())
+        Err("the nodes do not come to the same log with all of it carried out".into())
     }
 
     fn is_settled(&self) -> bool {

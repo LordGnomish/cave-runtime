@@ -403,6 +403,14 @@ impl Node {
         Some(step)
     }
 
+    /// Yes if and only if this node leads and has no entry of its own term yet. What
+    /// is left from earlier terms counts as kept only together with one (5.4.2), and
+    /// somebody can have had an answer for it already. So a leader does not wait for
+    /// the next change: it proposes an entry that changes nothing (8).
+    pub fn needs_an_entry(&self) -> bool {
+        self.role == Role::Leader && self.persistent.last_log_term() < self.persistent.current_term
+    }
+
     /// Gives out every entry that counts as kept, once, in the order of the log, and
     /// none that does not.
     pub fn take_committed_entries(&mut self) -> Vec<LogEntry> {

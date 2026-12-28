@@ -411,6 +411,39 @@ fn an_entry_is_kept_when_more_than_half_have_it() {
 }
 
 /// The log of the others can be another one by now.
+/// What is from earlier terms counts together with something new, and not alone.
+#[test]
+fn a_leader_needs_an_entry_for_what_is_left_from_others() {
+    let mut node = node(3, 3, &[1, 3]);
+    assert!(!node.needs_an_entry(), "it follows");
+    let step = node.append_entries(append(3, (2, 3), &[], 1));
+    node.take(step);
+    let step = node.election_timeout();
+    node.take(step);
+    assert!(!node.needs_an_entry(), "it stands for election");
+    let step = node.vote_reply(2, &vote(4, true));
+    node.take(step);
+    assert!(node.needs_an_entry());
+    // Everybody has the entry 2, and it still does not count.
+    for other in [2, 3] {
+        let step = node.append_reply(other, &has_it(4), 2, 0);
+        node.take(step);
+    }
+    assert_eq!(node.commit_index, 1);
+    assert!(node.needs_an_entry());
+
+    let step = node.propose(Vec::new()).expect("it leads");
+    node.take(step);
+    assert!(!node.needs_an_entry(), "one is enough");
+    let step = node.append_reply(2, &has_it(4), 2, 1);
+    node.take(step);
+    assert_eq!(node.commit_index, 3);
+    assert!(
+        leader(3, 0, &[]).needs_an_entry(),
+        "every term begins with one"
+    );
+}
+
 #[test]
 fn an_answer_counts_in_the_term_that_it_is_from() {
     let mut leader = leader(3, 4, &[]);

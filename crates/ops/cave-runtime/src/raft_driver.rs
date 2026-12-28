@@ -231,7 +231,11 @@ pub async fn run_driver(handle: RaftHandle, client: reqwest::Client) {
     loop {
         tick.tick().await;
         let now = Instant::now();
-        let outbounds = match handle.core.lock().await.tick(now) {
+        let mut core = handle.core.lock().await;
+        core.begin_term(now);
+        let outbounds = core.tick(now);
+        drop(core);
+        let outbounds = match outbounds {
             Ok(outbounds) => outbounds,
             Err(e) => {
                 let error = format!("{e:#}");

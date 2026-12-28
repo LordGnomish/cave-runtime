@@ -261,6 +261,56 @@ async fn the_driver_outlives_a_write_that_fails() {
     panic!("the node does not stand for election");
 }
 
+// ── A new leader ─────────────────────────────────────────────────────────────
+
+/// Somebody can have had an answer for the last entries of the leader before. All
+/// nodes see them without another change.
+#[test]
+fn a_new_leader_begins_with_an_entry_that_changes_nothing() {
+    let folder = TempDir::new().unwrap();
+    let mut core = node(&folder, 1);
+    let now = Instant::now();
+    core.handle_append_entries(append(entries(1, 2)), now)
+        .unwrap();
+    core.begin_term(now);
+    assert_eq!(core.log_len(), 2, "it follows");
+    core.become_leader_for_test(now);
+    let second = Duration::from_secs(1);
+    {
+        let _refuses = Refuses::of(&core);
+        core.begin_term(now);
+        assert_eq!(core.log_len(), 2);
+    }
+    // Each try that fails is a line in the log, so there is not one at every turn.
+    core.begin_term(now + second / 2);
+    assert_eq!(core.log_len(), 2);
+    for later in [second, second * 3] {
+        core.begin_term(now + later);
+        assert_eq!(core.log_len(), 3, "one is enough");
+    }
+    let entry = core.persistent.log_at(3).unwrap();
+    let command = RaftCommand::decode(&entry.command).unwrap();
+    assert_eq!((entry.term, command), (2, RaftCommand::NoOp));
+}
+
+#[tokio::test]
+async fn the_driver_lets_a_new_leader_begin() {
+    let folder = TempDir::new().unwrap();
+    let mut core = node(&folder, 1);
+    core.become_leader_for_test(Instant::now());
+    let handle = RaftHandle {
+        core: Arc::new(tokio::sync::Mutex::new(core)),
+        registry: Arc::new(PeerRegistry::new(1, "https://127.0.0.1:1".into())),
+    };
+    let driver = tokio::spawn(run_driver(handle.clone(), reqwest::Client::new()));
+    let begun = Instant::now();
+    while handle.core.lock().await.log_len() == 0 {
+        assert!(begun.elapsed() < Duration::from_secs(20), "it does not");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    driver.abort();
+}
+
 // ── What is on the disk ──────────────────────────────────────────────────────
 
 /// After a power cut a file has its new content only if that was synced, and its

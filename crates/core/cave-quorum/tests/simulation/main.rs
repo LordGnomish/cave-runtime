@@ -142,6 +142,10 @@ fn without_one_of_the_rules_a_run_breaks_a_promise() {
             begins_at_the_first_entry: true,
             ..nothing
         },
+        Otherwise {
+            waits_for_the_next_change: true,
+            ..nothing
+        },
     ];
     for otherwise in otherwise {
         match first_broken(RUNS, otherwise) {

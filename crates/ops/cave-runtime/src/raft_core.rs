@@ -10,6 +10,7 @@
 //! members that come and go while the cluster runs (4), a log that is cut off at
 //! a snapshot (5), and reads that all nodes agree on (6.4).
 
+use crate::raft_command::RaftCommand;
 use anyhow::{Context, Result};
 use cave_quorum::{Node, Step, Write};
 use std::fs::{self, File};
@@ -75,6 +76,8 @@ pub struct RaftCore {
     /// the others wait.
     heartbeat_interval: Duration,
     next_heartbeat_deadline: Instant,
+    /// Before that a new leader does not try again to write its first entry.
+    next_first_entry: Instant,
 
     /// What has become of this node.
     pub numbers: crate::metrics::raft::Raft,
@@ -169,6 +172,7 @@ impl RaftCore {
             rng_state: derive_rng_seed(local_id),
             heartbeat_interval: Duration::from_millis(50),
             next_heartbeat_deadline: now,
+            next_first_entry: now,
             numbers: Default::default(),
         };
         core.reset_election_deadline(now);
@@ -302,6 +306,20 @@ impl RaftCore {
             return Err(refused);
         }
         Ok(self.node.take(step))
+    }
+
+    /// A new leader takes an entry that changes nothing, because what is left from
+    /// earlier terms counts as kept only together with one of its own. The host asks
+    /// for this before every [`RaftCore::tick`]. If the disk does not take the entry,
+    /// the next try is a second later.
+    pub fn begin_term(&mut self, now: Instant) {
+        if !self.needs_an_entry() || now < self.next_first_entry {
+            return;
+        }
+        let nothing = RaftCommand::NoOp.encode().unwrap_or_default();
+        if self.propose(nothing).is_err() {
+            self.next_first_entry = now + Duration::from_secs(1);
+        }
     }
 
     /// Every entry that counts as kept, once. The host carries them out.

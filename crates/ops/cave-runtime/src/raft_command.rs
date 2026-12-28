@@ -20,9 +20,10 @@
 //! ## NoOp entries
 //!
 //! Per Raft Section 8 ("Client interaction"), a fresh leader
-//! commits a no-op entry at the start of its term so its read-index
-//! reflects the new term. The apply daemon ignores `NoOp` rather
-//! than rejecting it — it is a valid Raft event with no
+//! commits a no-op entry at the start of its term
+//! (`RaftCore::begin_term`): what is left from earlier terms counts
+//! as kept only together with it. The apply daemon ignores `NoOp`
+//! rather than rejecting it — it is a valid Raft event with no
 //! state-machine side effect.
 
 use serde::{Deserialize, Serialize};
@@ -64,8 +65,8 @@ pub enum RaftCommand {
         name: String,
     },
     /// New-leader marker. Per Raft §8 a fresh leader commits one to
-    /// re-anchor the read-index without changing state-machine
-    /// state. The apply daemon recognises and ignores it.
+    /// find out what is kept, without changing state-machine state.
+    /// The apply daemon recognises and ignores it.
     NoOp,
 }
 
