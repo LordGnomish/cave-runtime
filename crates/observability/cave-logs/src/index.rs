@@ -57,7 +57,7 @@ impl ChunkMeta {
         // Size the bloom filter for approximately `num_entries` items with
         // a 1% false-positive rate.
         let items = num_entries.max(64) as usize;
-        let mut bloom = Bloom::new_for_fp_rate(items, 0.01);
+        let mut bloom = Bloom::new_for_fp_rate(items, 0.01).expect("a filter for one item or more");
         for line in lines {
             bloom.set(*line);
         }
