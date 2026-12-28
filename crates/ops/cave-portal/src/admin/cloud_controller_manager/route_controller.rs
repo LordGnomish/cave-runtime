@@ -20,6 +20,7 @@ pub fn list_routes(
     ctx: &RequestCtx,
 ) -> Result<Vec<RouteRow>, CloudControllerViewError> {
     let nodes = super::node_controller::list_nodes(state, ctx)?;
+    only_in_examples!(state);
     Ok(nodes
         .into_iter()
         .enumerate()

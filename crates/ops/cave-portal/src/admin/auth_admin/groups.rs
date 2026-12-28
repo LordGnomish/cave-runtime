@@ -4,9 +4,10 @@
 //! `/admin/auth/groups` — Group tree + member management. Visual
 //! port of `js/apps/admin-ui/src/groups/GroupsSection.tsx`.
 
-use super::{AuthAdminError, render_admin_nav, require_platform};
+use super::{AuthAdminError, not_connected, render_admin_nav, require_platform};
 use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_full};
+use crate::admin::state::AdminState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupNode {
@@ -86,8 +87,12 @@ fn render_node(node: &GroupNode, depth: usize) -> String {
     out
 }
 
-pub fn render(ctx: &RequestCtx) -> Result<String, AuthAdminError> {
+pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AuthAdminError> {
     require_platform(ctx)?;
+    only_in_examples!(
+        state,
+        not_connected(ctx, "/admin/auth/groups", "Groups and who is in them")
+    );
     let groups = seeded_groups();
     let mut tree = String::from(r#"<ul class="text-sm">"#);
     for g in &groups {
@@ -141,13 +146,13 @@ mod tests {
     #[test]
     fn render_blocks_tenant_admin() {
         let ctx = RequestCtx::developer_as("acme", &[], Persona::TenantAdmin);
-        assert!(render(&ctx).is_err());
+        assert!(render(&AdminState::seeded(), &ctx).is_err());
     }
 
     #[test]
     fn render_emits_create_group_button() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("Create group"));
         assert!(html.contains("/admin/auth/groups/new"));
     }
@@ -155,7 +160,7 @@ mod tests {
     #[test]
     fn render_shows_add_member_and_remove_actions() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("add member"));
         assert!(html.contains("remove"));
     }
@@ -163,7 +168,7 @@ mod tests {
     #[test]
     fn render_indents_children_under_parents() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         // sre is a child group nested under platform.
         assert!(html.contains("sre"));
         assert!(html.contains("acme"));

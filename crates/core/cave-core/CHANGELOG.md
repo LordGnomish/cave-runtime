@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `tls` (feature `tls`): the one provider of cryptography for TLS, aws-lc-rs, with
+  `X25519MLKEM768` first and classical groups after it.
 - `temporary_folder`: a folder for the temporary files of a process, with a lock
   on it. It is removed at the end, and what a killed process has left behind at
   the next start.

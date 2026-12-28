@@ -5,7 +5,10 @@
 
 use crate::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use std::io::Write;
+use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, Instant};
 
 const HTML: &str = "Accept: text/html,*/*;q=0.8\r\n";
 
@@ -154,6 +157,31 @@ fn the_log_says_who_has_done_what() {
     assert_eq!(status, 202);
     let hook = "X-Gitlab-Token: something\r\n";
     assert_eq!(server.ask("POST", "/api/deploy/webhook", hook, "{}").0, 401);
+    // A page of another origin, and a form that comes after the session.
+    let elsewhere = format!("{ada}Origin: https://www.example.org\r\n");
+    let path = "/api/auth/password";
+    assert_eq!(server.ask("POST", path, &elsewhere, "{}").0, 403);
+    let late = format!("{HTML}{FORM}");
+    assert_eq!(server.ask("POST", "/admin/people", &late, "a=1").0, 303);
+    // Somebody who has to wait after some wrong tries, and goes away.
+    let token = "/service/token";
+    let body = "grant_type=password&username=ada&password=wrong";
+    for _ in 0..4 {
+        assert_eq!(server.ask("POST", token, FORM, body).0, 401);
+    }
+    let length = body.len();
+    let mut client = TcpStream::connect(server.address).unwrap();
+    write!(
+        client,
+        "POST {token} HTTP/1.1\r\nHost: x\r\n{FORM}Content-Length: {length}\r\n\r\n{body}"
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    drop(client);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !server.output.lock().unwrap().contains("\"gone\"") && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let output = server.stop();
     let lines: Vec<Value> = output
         .lines()
@@ -175,12 +203,26 @@ fn the_log_says_who_has_done_what() {
         ("refused", None, "GET", "/admin/people"),
         ("done", Some("admin"), "POST", "/v2/{*path}"),
         ("refused", None, "POST", "/api/deploy/webhook"),
+        ("refused", None, "POST", "/api/auth/password"),
+        ("refused", None, "POST", "/admin/people"),
+        ("gone", None, "POST", "/service/token"),
     ] {
         assert!(
             is_there(message, by, method, route),
             "{message} {by:?} {method} {route}: {lines:#?}"
         );
     }
+    assert!(!is_there("done", None, "POST", "/admin/people"));
+    // Section 4 wants the reason as well.
+    let why = |by: Option<&str>, route: &str| {
+        let is = |fields: &&Value| fields["by"].as_str() == by && fields["route"] == route;
+        let mut refused = lines.iter().map(|line| &line["fields"]);
+        let refused = refused.find(|fields| fields["message"] == "refused" && is(fields));
+        refused.unwrap()["why"].as_str().unwrap_or_default()
+    };
+    assert!(why(Some("ada"), "/admin/people").contains("platform_admin"));
+    assert!(why(None, "/api/auth/password").contains("another origin"));
+    assert!(why(None, "/api/deploy/webhook").contains("signature"));
     let signed_in = |name: &str| {
         let is = |line: &&Value| {
             line["fields"]["message"] == "signed in" && line["fields"]["by"] == name

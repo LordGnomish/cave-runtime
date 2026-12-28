@@ -22,6 +22,7 @@ pub fn list_services(
     ctx: &RequestCtx,
 ) -> Result<Vec<ServiceRow>, KialiViewError> {
     let edges = super::topology::list_edges(state, ctx)?;
+    only_in_examples!(state);
     // Aggregate destination side of every edge into one service row.
     use std::collections::BTreeMap;
     let mut acc: BTreeMap<String, (u32, u64)> = BTreeMap::new();

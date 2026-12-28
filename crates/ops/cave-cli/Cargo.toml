@@ -37,7 +37,7 @@ tokio.workspace = true
 uuid.workspace = true
 
 # Where the server listens unless it is told otherwise.
-cave-core = { path = "../../core/cave-core" }
+cave-core = { path = "../../core/cave-core", features = ["tls"] }
 
 # In-process dispatchers (eksik-sweep 2026-05-24):
 cave-bench = { path = "../../security/cave-bench" }

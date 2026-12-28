@@ -12,7 +12,7 @@ repo       = "terraform"
 version    = "v1.12.1"
 source_sha = "1af16f86d5c9a3ecac25cfe30d0a7c10b95cfb5e"
 name       = "HashiCorp Terraform"
-license    = "BSL-1.1"
+license    = "BUSL-1.1"
 language   = "Go"
 url        = "https://github.com/hashicorp/terraform"
 

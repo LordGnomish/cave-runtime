@@ -387,3 +387,20 @@ fn what_is_left_of_a_block_is_written_as_ranges() {
         assert!(!nothing.contains("pods_"), "{nothing}");
     }
 }
+
+/// Policies of namespaces without a pod on this node are the business of
+/// others.
+#[test]
+fn policies_are_read_where_there_is_a_pod() {
+    let state = one_policy(json!({"podSelector": {}, "ingress": [{"from": [
+        {"ipBlock": {"cidr": "nonsense"}}]}]}));
+    let at = |ns: &str| {
+        let pod = LocalPod {
+            namespace: ns.into(),
+            name: "p".into(),
+            ips: vec!["10.0.0.10".parse().unwrap()],
+        };
+        Compiled::new(&state, &[pod]).problems.len()
+    };
+    assert_eq!((at("n0"), at("n1")), (1, 0));
+}

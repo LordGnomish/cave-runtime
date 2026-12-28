@@ -18,7 +18,7 @@
 //! any other one. What the registry gives for a token is not good for longer
 //! than that token.
 
-use super::{Settings, origin};
+use super::{Settings, Why, origin};
 use crate::sign_in::{Address, Refused};
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Path, Query, Request, State};
@@ -27,7 +27,7 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
-use axum::{Form, Router};
+use axum::{Extension, Form, Router};
 use cave_artifacts::harbor::Writer;
 use cave_artifacts::harbor::models::{V2Op, classify_v2_path};
 use cave_auth::jwt_middleware::{JwtClaims, basic_password};
@@ -173,7 +173,8 @@ fn challenge(settings: &Settings, host: &Authority, wanted: &[Scope], wrong: &st
         _ => ("UNAUTHORIZED", "authentication required"),
     };
     let error = json!({ "errors": [{ "code": code, "message": message }] });
-    (StatusCode::UNAUTHORIZED, headers, Json(error)).into_response()
+    let error = (Extension(Why(message)), Json(error));
+    (StatusCode::UNAUTHORIZED, headers, error).into_response()
 }
 
 pub fn router(settings: Arc<Settings>) -> Router {

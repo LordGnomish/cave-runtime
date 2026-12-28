@@ -53,8 +53,9 @@ pub const CALLBACK: &str = "/auth/callback";
 pub const LOGOUT: &str = "/auth/logout";
 
 /// What the browser keeps between the steps 1 and 3. The name ends with `state`:
-/// each tab can begin a sign-in, and one does not take the place of another.
-const BEGUN: &str = "cave_sign_in_";
+/// each tab can begin a sign-in, and one does not take the place of another. It
+/// has the prefix of the cookies of a session, which is for the whole host.
+const BEGUN: &str = "__Host-cave_sign_in_";
 /// How much of that it keeps, in bytes. The oldest goes for a new one: a proxy
 /// takes no more than some thousand in a line.
 const ROOM: usize = 4 * 1024;
@@ -278,7 +279,7 @@ struct Asked {
 
 /// Takes out of the browser what it keeps for the sign-in with `state`.
 fn forget(state: impl Display, answer: &mut Response) {
-    let over = format!("{BEGUN}{state}=; Path=/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
+    let over = format!("{BEGUN}{state}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
     session::add_cookie(answer, &over);
 }
 
@@ -325,7 +326,7 @@ async fn login(
     ));
     // `Lax`: a realm elsewhere leads back to the callback from its own site.
     let begun = format!(
-        "{name}={value}; Path=/auth; HttpOnly; Secure; SameSite=Lax; Max-Age={TIME_TO_SIGN_IN}"
+        "{name}={value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={TIME_TO_SIGN_IN}"
     );
     session::add_cookie(&mut answer, &begun);
     let mut kept = begun.len();

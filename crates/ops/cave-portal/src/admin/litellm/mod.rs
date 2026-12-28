@@ -14,7 +14,7 @@ pub use types::{
 };
 
 use crate::admin::permission::{Permission, RequestCtx};
-use crate::admin::render::{escape, page_shell_full};
+use crate::admin::render::{escape, not_connected, page_shell_full};
 use crate::admin::state::AdminState;
 
 pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, LiteLlmViewError> {
@@ -23,13 +23,21 @@ pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, LiteLlmVie
     let r = routes::list(state, ctx)?.len();
     let k = api_keys::list_active(state, ctx)?.len();
     let b = budgets::list(state, ctx)?.len();
-    let body = format!(
+    let figures = format!(
         r#"<section class="grid grid-cols-4 gap-3 mb-4">
   <div class="bg-white rounded shadow p-3"><div class="text-xs text-gray-500">models</div><div class="text-2xl font-bold">{m}</div></div>
   <div class="bg-white rounded shadow p-3"><div class="text-xs text-gray-500">routes</div><div class="text-2xl font-bold">{r}</div></div>
   <div class="bg-white rounded shadow p-3"><div class="text-xs text-gray-500">active keys</div><div class="text-2xl font-bold">{k}</div></div>
   <div class="bg-white rounded shadow p-3"><div class="text-xs text-gray-500">budgets</div><div class="text-2xl font-bold">{b}</div></div>
-</section>
+</section>"#
+    );
+    // Nobody has counted in a server, so a zero would be made up.
+    let figures = match state.is_seeded() {
+        true => figures,
+        false => not_connected("How many models, routes, keys and budgets there are"),
+    };
+    let body = format!(
+        r#"{figures}
 <nav class="flex gap-4 mb-3 text-sm">
   <a class="text-blue-700 underline" href="/admin/litellm/models?tenant_id={tid}">models</a>
   <a class="text-blue-700 underline" href="/admin/litellm/routes?tenant_id={tid}">routes</a>
@@ -37,10 +45,6 @@ pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, LiteLlmVie
   <a class="text-blue-700 underline" href="/admin/litellm/budgets?tenant_id={tid}">budgets</a>
   <a class="text-blue-700 underline" href="/admin/litellm/monitoring?tenant_id={tid}">monitoring</a>
 </nav>"#,
-        m = m,
-        r = r,
-        k = k,
-        b = b,
         tid = escape(ctx.tenant.as_str()),
     );
     Ok(page_shell_full(

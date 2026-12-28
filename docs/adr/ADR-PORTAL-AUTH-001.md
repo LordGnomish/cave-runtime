@@ -28,8 +28,8 @@ are:
 - Section 4, audit: the log of the program has a line for every change, for every
   answer 401 or 403, and for every sign-in, right or wrong. It has none for what
   only reads. The name is missing where the server does not know it: with a
-  signature only, or without a session. The lines do not go to cave-metrics or
-  cave-trace.
+  signature only, or without a session. What the front door refuses has the
+  reason. The lines do not go to cave-metrics or cave-trace.
 - Section 5: the endpoints of the realm that the discovery document names, and
   `/service/token` of the image registry, answer without a session as well. They
   look themselves at who asks, and so do a webhook with a signature and a request

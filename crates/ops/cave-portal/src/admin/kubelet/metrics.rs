@@ -44,6 +44,7 @@ pub fn list_metrics(
     ctx: &RequestCtx,
 ) -> Result<Vec<NodeMetricsRow>, KubeletViewError> {
     let nodes = super::nodes::list_nodes(state, ctx)?;
+    only_in_examples!(state);
     Ok(nodes
         .into_iter()
         .map(|n| {
@@ -90,9 +91,14 @@ pub fn render_section(state: &AdminState, ctx: &RequestCtx) -> Result<String, Ku
     Ok(format!(
         r#"<section id="kubelet-metrics" class="mt-6">
   <h2 class="text-lg font-semibold mb-2">Per-node metrics ({n})</h2>
-  <p class="text-xs text-gray-500 mb-2">Derived numbers (250m + 512Mi per Running pod). A live cluster would query metrics-server <code>/apis/metrics.k8s.io/v1beta1/nodes</code>.</p>
+  {note}
   {tbl}
 </section>"#,
+        note = match state.is_seeded() {
+            true =>
+                r#"<p class="text-xs text-gray-500 mb-2">Derived numbers (250m + 512Mi per Running pod). A live cluster would query metrics-server <code>/apis/metrics.k8s.io/v1beta1/nodes</code>.</p>"#,
+            false => "",
+        },
         n = rows.len(),
         tbl = table(
             &["node", "cpu", "memory", "disk read", "disk write"],

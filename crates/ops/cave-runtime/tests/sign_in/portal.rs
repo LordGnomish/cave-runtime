@@ -144,7 +144,7 @@ fn a_sign_in_in_one_tab_leaves_the_others_alone() {
     }
     let begun = |browser: &Browser| {
         let all = browser.cookies.iter();
-        let all = all.filter(|(name, _)| name.starts_with("cave_sign_in_"));
+        let all = all.filter(|(name, _)| name.starts_with("__Host-cave_sign_in_"));
         all.map(|(name, value)| name.len() + value.len()).sum()
     };
     assert_eq!(begun(&browser), 0);
@@ -334,9 +334,12 @@ fn where_a_browser_keeps_no_cookie_the_page_says_so() {
         let (status, answer) = begin(&host);
         assert_eq!(status, 302, "{host}: {answer}");
         let to = header(&answer, "location").unwrap();
-        let name = format!("cave_sign_in_{}", parameter(to, "state"));
+        let name = format!("__Host-cave_sign_in_{}", parameter(to, "state"));
         let line = cookie_line(&answer, &name);
-        assert!(line.contains("; Secure"), "{line}");
+        assert!(
+            line.contains("; Secure") && line.contains("; Path=/;"),
+            "{line}"
+        );
         let scheme = if host.starts_with("portal") {
             "https"
         } else {

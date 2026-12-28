@@ -9,11 +9,13 @@
 //!   It belongs to one session: another one's does not count.
 //!
 //! The prefix `__Host-` (RFC 6265bis, section 4.1.3.2) keeps other hosts of the
-//! domain from setting them. Both are for `https` and for pages of the same site only. They are good for
-//! [`HOW_LONG`]: while somebody uses the session its end moves, and the browser
-//! gets the cookies again.
+//! domain from setting them. Both are for `https` and for pages of the same site
+//! only. They are good for [`HOW_LONG`]: while somebody uses the session its end
+//! moves, and the browser gets the cookies again.
 
 use super::{Address, Refused, SignIn, not_issued};
+use crate::front_door::Why;
+use axum::Extension;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -158,8 +160,9 @@ pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     found.next().is_none().then_some(value)
 }
 
-fn refused(status: StatusCode, error: &str) -> Response {
-    (status, Json(json!({ "error": error }))).into_response()
+fn refused(status: StatusCode, error: &'static str) -> Response {
+    let why = Extension(Why(error));
+    (status, why, Json(json!({ "error": error }))).into_response()
 }
 
 /// Lets a change through that a page of the session `key` has sent.
