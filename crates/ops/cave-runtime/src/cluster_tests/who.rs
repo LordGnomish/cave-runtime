@@ -294,6 +294,25 @@ async fn a_port_that_is_taken_is_an_error() {
     assert!(format!("{error:#}").contains(expected), "{error:#}");
 }
 
+/// After a restart the nodes and their parts come back at once. This test has
+/// the only thread, so nobody takes their connections meanwhile.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn many_who_come_at_once_wait_at_both_ports() {
+    let most = fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap();
+    // The system has room for so many, and for 128 when a server does not ask.
+    let many = most.trim().parse::<usize>().unwrap().min(300);
+    let cluster = Running::new().await;
+    for port in [cluster.ports.etcd, cluster.ports.apiserver] {
+        let come = |waiting| {
+            let client = TcpStream::connect_timeout(&port, Duration::from_secs(5));
+            client.unwrap_or_else(|e| panic!("{port} has room for {waiting}: {e}"))
+        };
+        let clients: Vec<_> = (0..many).map(come).collect();
+        assert_eq!(clients.len(), many);
+    }
+}
+
 /// What somebody can send and how long they can take before they have said who
 /// they are.
 #[tokio::test]

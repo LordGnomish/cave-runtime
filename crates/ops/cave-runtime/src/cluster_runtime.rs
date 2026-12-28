@@ -50,7 +50,7 @@ use crate::raft_transport::{
     Peer, PeerRegistry, RaftListenerState, election_timer_loop, handle_members,
     handle_raft_message, heartbeat_loop,
 };
-use crate::{cluster, cluster_access, cluster_defaults, cluster_files, cluster_tls};
+use crate::{cluster, cluster_access, cluster_defaults, cluster_files, cluster_tls, listener};
 
 const ETCD_PORT: u16 = 2379;
 const APISERVER_PORT: u16 = 6443;
@@ -515,7 +515,7 @@ impl Ports {
 }
 
 fn listen(address: SocketAddr) -> Result<TcpListener> {
-    TcpListener::bind(address).with_context(|| format!("cannot listen on {address}"))
+    listener::bind(address).with_context(|| format!("cannot listen on {address}"))
 }
 
 /// How a port speaks HTTP/2.
