@@ -396,10 +396,12 @@ fn non_resource_rule_allows(rules: &[PolicyRule], nra: &NonResourceAttributes) -
     })
 }
 
-/// Upstream supports a trailing `*` wildcard suffix on NonResourceURL paths
-/// (validation.go::ValidateNonResourceURL).
+/// Whether a path in a rule gives `path`, which can also be the path of another
+/// rule. Stars at the end stand for whatever comes there, one as well as two
+/// (`evaluation_helpers.go::NonResourceURLMatches`,
+/// `policy_comparator.go::nonResourceURLCovers`).
 fn path_covers(url: &str, path: &str) -> bool {
-    url == path || url.strip_suffix('*').is_some_and(|p| path.starts_with(p))
+    url == path || url.ends_with('*') && path.starts_with(url.trim_end_matches('*'))
 }
 
 // ── What gives more than somebody has ─────────────────────────────────────────

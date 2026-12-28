@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A rule with a path is handed on by what it gives. Several stars at the end of
+  a path are the same as one, as in Kubernetes.
 - Requests that are large or unusual get an answer soon, and others do not wait
   for it. The time for a list grows with its length, no longer with its square.
   The work is done beside the threads that serve the network, and the store is
