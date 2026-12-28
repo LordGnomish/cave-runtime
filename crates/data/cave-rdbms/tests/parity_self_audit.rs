@@ -50,10 +50,10 @@ fn gate_2_source_sha_pinned() {
     let m = read_manifest();
     assert!(
         m.contains("source_sha"),
-        "manifest must declare source_sha = \"REL_16_0\" (postgres v16.0 release tag)"
+        "manifest must declare source_sha, the commit of postgres 16.0"
     );
     assert!(
-        m.contains("REL_16_0") || m.contains("\"16.0\""),
+        m.contains("c372fbbd8e911f2412b80a8c39d7079366565d67"),
         "source_sha must pin postgres 16.0 release"
     );
 }

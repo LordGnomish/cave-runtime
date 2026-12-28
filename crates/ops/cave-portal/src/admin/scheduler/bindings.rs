@@ -23,6 +23,7 @@ pub fn list_bindings(
     use crate::admin::permission::Permission;
     use crate::admin::state::scope;
     ctx.authorise(Permission::SchedulerRead)?;
+    only_in_examples!(state);
     let guard = state.kubelet_pods.read().unwrap();
     let pods = scope(&guard, &ctx.tenant, |r| &r.tenant);
     let mut out: Vec<BindingRow> = pods

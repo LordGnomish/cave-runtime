@@ -20,6 +20,7 @@ pub fn list_load_balancers(
     ctx: &RequestCtx,
 ) -> Result<Vec<LbServiceRow>, CloudControllerViewError> {
     let vols = super::volume_controller::list_volumes(state, ctx)?;
+    only_in_examples!(state);
     Ok(vols
         .into_iter()
         .enumerate()

@@ -111,16 +111,6 @@ async fn not_everybody_can_wait_at_once() {
     here.push(pace.begin(address("192.0.2.2")).await.unwrap());
     here.remove(0).right();
     here.push(pace.begin(address("192.0.2.1")).await.unwrap());
-
-    let pace = Pace::new(MANY);
-    let mut here = vec![];
-    for number in 0..1024 {
-        let from = format!("198.51.{}.{}", number / 256, number % 256);
-        here.push(pace.begin(address(&from)).await.unwrap());
-    }
-    assert!(pace.begin(address("192.0.2.1")).await.is_err());
-    here.remove(0).right();
-    assert!(pace.begin(address("192.0.2.1")).await.is_ok());
 }
 
 /// Those who wait take no place from anybody: whoever has the right password
@@ -159,6 +149,60 @@ async fn the_right_password_gets_in_beside_many_wrong_ones() {
             }
         }
     }
+}
+
+/// The addresses take turns, so that somebody at another one waits for as many
+/// tries as there are addresses.
+#[tokio::test(start_paused = true)]
+async fn the_addresses_take_turns() {
+    let pace = Pace::new(1);
+    let look = Duration::from_millis(20);
+    let mut others = tokio::task::JoinSet::new();
+    for number in 0..8 * 256 {
+        let pace = pace.clone();
+        let from = address(&format!("192.0.2.{}", number % 8));
+        others.spawn(async move {
+            let one = pace.begin(from).await.unwrap();
+            tokio::time::sleep(look).await;
+            one.right();
+        });
+    }
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    for _ in 0..3 {
+        let before = Instant::now();
+        pace.begin(address("198.51.100.1")).await.unwrap().right();
+        assert!(before.elapsed() <= look * 9, "{:?}", before.elapsed());
+    }
+    // Whoever goes away while others are looked at leaves no gap.
+    others.abort_all();
+    while others.join_next().await.is_some() {}
+    let before = Instant::now();
+    pace.begin(address("198.51.100.1")).await.unwrap().right();
+    assert_eq!(before.elapsed(), Duration::ZERO);
+}
+
+/// A customer has a network of 56 bits as often as one of 64 (RFC 6177), and all
+/// of it is one place. Others can have the rest of it, so it takes more.
+#[tokio::test(start_paused = true)]
+async fn many_networks_of_one_customer_count_together() {
+    let pace = Pace::new(MANY);
+    let from = |number: u32| format!("2001:db8:0:{number:x}::1");
+    for number in 0..10 {
+        assert_eq!(wrong(&pace, &from(number)).await, Duration::ZERO);
+    }
+    for number in 10..60 {
+        wrong(&pace, &from(number)).await;
+    }
+    assert!(wrong(&pace, &from(100)).await >= Duration::from_secs(4));
+    // Another network of 56 bits.
+    assert_eq!(wrong(&pace, &from(0x100)).await, Duration::ZERO);
+    let pace = Pace::new(MANY);
+    let mut here = vec![];
+    for number in 0..256 {
+        here.push(pace.begin(address(&from(number))).await.unwrap());
+    }
+    assert!(pace.begin(address(&from(1))).await.is_err());
+    assert!(pace.begin(address(&from(0x100))).await.is_ok());
 }
 
 /// Those who come together with the right password get in one after the other.

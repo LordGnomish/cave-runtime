@@ -6,8 +6,8 @@
 
 | Repo                                          | Version          | Source SHA                                       | License    |
 |:----------------------------------------------|:-----------------|:-------------------------------------------------|:-----------|
-| `falcosecurity/falco`                         | `0.43.1`         | `2c5f1ee9a4f3b5d6c7e8f9a0b1c2d3e4f5a6b7c8`       | Apache-2.0 |
-| `falcosecurity/plugins/k8saudit`              | `k8saudit-0.7.0` | `9b5c1a2e7f4d6a8b3c5d9e1f2a7b4c6d8e0f1a3b`       | Apache-2.0 |
+| `falcosecurity/falco`                         | `0.43.1`         | `ce1de5597be047f9cd48a131794ac35bdfa5f97a`       | Apache-2.0 |
+| `falcosecurity/plugins/k8saudit`              | `k8saudit-0.7.0` | `e1047e145de8d0eb225468adf7940c7acb0e882e`       | Apache-2.0 |
 
 ## Parity
 

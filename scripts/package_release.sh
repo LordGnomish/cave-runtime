@@ -27,6 +27,7 @@ FILES=(
 for file in "${FILES[@]}"; do
   [ -s "$file" ] || { echo "missing or empty: $file" >&2; exit 1; }
 done
+[ -d "$ROOT/LICENSES" ] || { echo "missing: $ROOT/LICENSES" >&2; exit 1; }
 
 NAME=cave-runtime-$TAG-$TARGET
 mkdir -p "$OUT"
@@ -35,6 +36,7 @@ WORK=$(mktemp -d "$OUT/.packing.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 mkdir "$WORK/$NAME"
 cp "${FILES[@]}" "$WORK/$NAME/"
+cp -R "$ROOT/LICENSES" "$WORK/$NAME/"
 chmod 755 "$WORK/$NAME/cave-runtime" "$WORK/$NAME/cavectl"
 
 # The files of an archive belong to root. macOS has another tar, and shasum only.

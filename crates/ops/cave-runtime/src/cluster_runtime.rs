@@ -44,13 +44,14 @@ use crate::apiserver_log::{self, ApiserverLog};
 use crate::cluster::ClusterManifest;
 use crate::cluster_tls::{Authority, Doorkeeper, NOBODYS_TIME, WithoutCertificate};
 use crate::etcd_files::{self, EtcdLog};
+use crate::metrics;
 use crate::raft_core::RaftCore;
 use crate::raft_driver::{self, RaftHandle};
 use crate::raft_transport::{
     Peer, PeerRegistry, RaftListenerState, election_timer_loop, handle_members,
     handle_raft_message, heartbeat_loop,
 };
-use crate::{cluster, cluster_access, cluster_defaults, cluster_files, cluster_tls};
+use crate::{cluster, cluster_access, cluster_defaults, cluster_files, cluster_tls, listener};
 
 const ETCD_PORT: u16 = 2379;
 const APISERVER_PORT: u16 = 6443;
@@ -65,6 +66,8 @@ pub struct ClusterRuntime {
     /// What keeps the files of etcd, once the ports are open.
     etcd_log: Arc<OnceLock<EtcdLog>>,
     pub apiserver_store: Arc<cave_apiserver::store::ResourceStore>,
+    /// What keeps the files of the apiserver, once the ports are open.
+    pub apiserver_log: apiserver_log::Later,
     pub bootstrap_tokens: Vec<String>,
     /// Whose certificates count at the two ports.
     pub authority: Authority,
@@ -73,6 +76,8 @@ pub struct ClusterRuntime {
     /// Raft consensus state machine (shared via Mutex; the driver task
     /// + HTTP handlers all lock through this).
     pub raft: RaftHandle,
+    /// What this node measures.
+    pub numbers: metrics::cluster::Cluster,
 }
 
 impl ClusterRuntime {
@@ -174,6 +179,8 @@ impl ClusterRuntime {
         let raft_core =
             RaftCore::load_or_init(local_id, member_ids, &dd, std::time::Instant::now())
                 .context("raft core init")?;
+        let of_raft = (!manifest.peers.is_empty()).then_some(&raft_core.numbers);
+        let numbers = metrics::cluster::Cluster::new(&dd, of_raft, peer_registry.clone());
         let raft = RaftHandle {
             core: Arc::new(tokio::sync::Mutex::new(raft_core)),
             registry: peer_registry.clone(),
@@ -185,11 +192,13 @@ impl ClusterRuntime {
             etcd_found,
             etcd_log: Arc::default(),
             apiserver_store,
+            apiserver_log: Arc::default(),
             bootstrap_tokens,
             authority,
             ca_key_pem,
             peer_registry,
             raft,
+            numbers,
         }))
     }
 
@@ -224,7 +233,13 @@ impl ClusterRuntime {
         // Whoever has the ports is the only one who writes these files.
         // It has the snapshot from before in it, which nobody needs any more.
         let found = std::mem::take(&mut self.etcd_found);
-        let etcd_log = EtcdLog::open(&self.data_dir, self.etcd_store.clone(), found).await?;
+        let etcd_log = EtcdLog::open(
+            &self.data_dir,
+            self.etcd_store.clone(),
+            found,
+            self.numbers.logs.etcd.clone(),
+        )
+        .await?;
         let _ = self.etcd_log.set(etcd_log.clone());
         // The keys of a lease go when its time is over. One node of several
         // that did it would have other keys than the rest.
@@ -280,7 +295,12 @@ impl ClusterRuntime {
                 Some(std::sync::Arc::new(bridge) as cave_etcd::raft_bridge::SharedRaftBridge)
             };
         // From here on a change of the apiserver is on the disk before its answer.
-        let api_log = ApiserverLog::open(&self.data_dir, self.apiserver_store.clone()).await?;
+        let log = ApiserverLog::open(
+            &self.data_dir,
+            self.apiserver_store.clone(),
+            self.numbers.logs.apiserver.clone(),
+        );
+        let _ = self.apiserver_log.set(log.await?);
 
         // Background: a snapshot of the apiserver's store every 60s. The one of
         // etcd is up to its log.
@@ -333,8 +353,7 @@ impl ClusterRuntime {
         let etcd_routes = etcd_files::keeping(etcd_routes, self.etcd_store.clone(), etcd_log);
         let etcd_routes = cluster_access::etcd(etcd_routes, &self.manifest.cluster_name);
         let access = Access::new(self.apiserver_store.clone());
-        let api_routes =
-            cluster_access::apiserver(self.routes_of_the_apiserver(Some(api_log)), access);
+        let api_routes = cluster_access::apiserver(self.routes_of_the_apiserver(), access);
         serve("cave-etcd", etcd, etcd_tls, Http2::OF_ETCD, etcd_routes)?;
         serve(
             "cave-apiserver",
@@ -388,7 +407,7 @@ impl ClusterRuntime {
     }
 
     /// The routes on port 6443. `cluster_access` stands in front of them.
-    pub(crate) fn routes_of_the_apiserver(&self, log: Option<ApiserverLog>) -> Router {
+    pub(crate) fn routes_of_the_apiserver(&self) -> Router {
         let routes = apiserver_router(
             self.apiserver_store.clone(),
             self.bootstrap_tokens.clone(),
@@ -397,10 +416,8 @@ impl ClusterRuntime {
             self.peer_registry.clone(),
         );
         // What nodes say to each other about Raft waits for no disk.
-        let routes = match log {
-            Some(log) => apiserver_log::keeping(routes, self.apiserver_store.clone(), log),
-            None => routes,
-        };
+        let (store, log) = (self.apiserver_store.clone(), self.apiserver_log.clone());
+        let routes = apiserver_log::keeping(routes, store, log);
         // Mount the Raft-consensus routes (RPC + leader-info + propose).
         // They live on the same TLS listener so a peer's CA-pinned reqwest
         // client reaches them without a separate trust store.
@@ -490,8 +507,17 @@ pub struct Ports {
     pub etcd: SocketAddr,
 }
 
+impl Ports {
+    /// The apiserver as its certificate names it, with the port it has.
+    pub fn address(&self, manifest: &ClusterManifest) -> String {
+        let host = manifest.advertise_address.rsplit_once(':');
+        let host = host.map_or(&*manifest.advertise_address, |(host, _)| host);
+        format!("{host}:{}", self.apiserver.port())
+    }
+}
+
 fn listen(address: SocketAddr) -> Result<TcpListener> {
-    TcpListener::bind(address).with_context(|| format!("cannot listen on {address}"))
+    listener::bind(address).with_context(|| format!("cannot listen on {address}"))
 }
 
 /// How a port speaks HTTP/2.
@@ -1251,6 +1277,7 @@ pub(crate) mod apiserver_persist {
     mod tests {
         use super::*;
         use crate::apiserver_log::ApiserverLog;
+        use crate::metrics::disk::Log;
         use cave_apiserver::resources::{Namespace, ObjectMeta};
 
         fn encode_record(event: &WatchEvent) -> Result<Vec<u8>> {
@@ -1379,7 +1406,8 @@ pub(crate) mod apiserver_persist {
             work: impl AsyncFn(&ResourceStore) -> T,
         ) -> T {
             let store = Arc::new(store);
-            let log = ApiserverLog::open(dir, store.clone()).await.unwrap();
+            let log = ApiserverLog::open(dir, store.clone(), Log::default());
+            let log = log.await.unwrap();
             let result = work(&store).await;
             log.is_kept(store.version()).await.unwrap();
             result
@@ -1394,8 +1422,9 @@ pub(crate) mod apiserver_persist {
                 kv: Arc::default(),
                 resources: Arc::default(),
             };
-            let log = ApiserverLog::open(tmp.path(), targets.resources.clone()).await;
-            let log = log.unwrap();
+            let resources = targets.resources.clone();
+            let log = ApiserverLog::open(tmp.path(), resources, Log::default());
+            let log = log.await.unwrap();
             for (index, phase) in [(1, "Active"), (2, "Terminating")] {
                 let mut resource = serde_json::to_value(ns_resource("applied")).unwrap();
                 resource["status"]["phase"] = phase.into();
@@ -2163,7 +2192,12 @@ mod tests {
         // Start just the WAL writer, drive a few PUTs, and wait until they are
         // written.
         let wal_path = dd.join("etcd/wal.log");
-        let log = EtcdLog::open(&dd, rt.etcd_store.clone(), rt.etcd_found.clone());
+        let log = EtcdLog::open(
+            &dd,
+            rt.etcd_store.clone(),
+            rt.etcd_found.clone(),
+            rt.numbers.logs.etcd.clone(),
+        );
         let log = log.await.unwrap();
 
         for i in 0..5u32 {

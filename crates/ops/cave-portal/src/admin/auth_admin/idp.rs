@@ -5,9 +5,10 @@
 //! `admin_idp` endpoints. Visual port of
 //! `js/apps/admin-ui/src/identity-providers/IdentityProvidersSection.tsx`.
 
-use super::{AuthAdminError, render_admin_nav, require_platform};
+use super::{AuthAdminError, not_connected, render_admin_nav, require_platform};
 use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_full, table_html};
+use crate::admin::state::AdminState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdpRow {
@@ -48,8 +49,12 @@ pub fn seeded_idps() -> Vec<IdpRow> {
     ]
 }
 
-pub fn render(ctx: &RequestCtx) -> Result<String, AuthAdminError> {
+pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AuthAdminError> {
     require_platform(ctx)?;
+    only_in_examples!(
+        state,
+        not_connected(ctx, "/admin/auth/idp", "Providers of identities")
+    );
     let idps = seeded_idps();
     let rows: Vec<Vec<String>> = idps
         .iter()
@@ -135,13 +140,13 @@ mod tests {
     #[test]
     fn render_blocks_tenant_admin() {
         let ctx = RequestCtx::developer_as("acme", &[], Persona::TenantAdmin);
-        assert!(render(&ctx).is_err());
+        assert!(render(&AdminState::seeded(), &ctx).is_err());
     }
 
     #[test]
     fn render_lists_add_provider_options() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("OpenID Connect"));
         assert!(html.contains("SAML v2.0"));
         assert!(html.contains("Google"));
@@ -150,7 +155,7 @@ mod tests {
     #[test]
     fn render_marks_disabled_idps_visibly() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("Okta"));
         assert!(html.contains("disabled"));
     }

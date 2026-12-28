@@ -160,7 +160,13 @@ async fn a_mapped_udp_port_follows_the_pod(node: &Node, family: Family) {
             node::leave_out("a_mapped_udp_port_follows_the_pod: the second pod was left out: the program conntrack is not installed");
         } else {
             // Within a second: the pod is ready when `attach` returns.
-            assert_eq!(ask_udp(&client, address, 5353).unwrap(), id);
+            let answer = ask_udp(&client, address, 5353);
+            assert_eq!(
+                answer.ok().as_deref(),
+                Some(id),
+                "{:?}",
+                net.warnings().await
+            );
         }
         net.detach(id).await.unwrap();
         assert!(ask_udp(&client, address, 5353).is_err());
@@ -427,9 +433,11 @@ async fn a_pod_sends_only_from_its_own_addresses(node: &Node, family: Family) {
         add.push("nodad");
     }
     run("ip", &add);
+    // On another port: the end of the connection above may still be on its way.
+    let _other = node::serve(&b, family, 81);
     let at_b = Sniffer::new(&b);
-    assert!(node::ask_from(&a, Some(extra.parse().unwrap()), b_ip, 80).is_err());
-    assert_eq!(at_b.frames_with_port(80), 0, "nothing of it arrives");
+    assert!(node::ask_from(&a, Some(extra.parse().unwrap()), b_ip, 81).is_err());
+    assert_eq!(at_b.frames_with_port(81), 0, "nothing of it arrives");
     let own = Some(of(family, &a_ips));
     node::ask_from(&a, own, b_ip, 80).unwrap();
 

@@ -11,6 +11,7 @@
 
 use crate::cluster_files;
 use crate::cluster_runtime::apiserver_persist::{encode_change, end_of_records, persist_snapshot};
+use crate::metrics::disk::Log;
 use anyhow::{Context, Result, anyhow};
 use axum::Router;
 use axum::extract::{Request, State};
@@ -21,8 +22,8 @@ use cave_apiserver::api::refusal::Refusal;
 use cave_apiserver::store::ResourceStore;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::fs::{File, OpenOptions};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
@@ -54,7 +55,7 @@ impl ApiserverLog {
     /// Keeps what changes in `store` from now on, and what has changed since it
     /// was filled from the disk. Whoever calls this has the ports of the cluster,
     /// so no other program writes this file.
-    pub async fn open(data_dir: &Path, store: Arc<ResourceStore>) -> Result<Self> {
+    pub async fn open(data_dir: &Path, store: Arc<ResourceStore>, numbers: Log) -> Result<Self> {
         let folder = data_dir.join("apiserver");
         let path = folder.join("wal.log");
         let failed = || format!("open {}", path.display());
@@ -72,10 +73,16 @@ impl ApiserverLog {
                 "the log of the apiserver goes on behind a part of a record"
             );
         }
-        Self::on(data_dir, store, file).await.with_context(failed)
+        let log = Self::on(data_dir, store, file, numbers).await;
+        log.with_context(failed)
     }
 
-    async fn on(data_dir: &Path, store: Arc<ResourceStore>, file: File) -> io::Result<Self> {
+    async fn on(
+        data_dir: &Path,
+        store: Arc<ResourceStore>,
+        file: File,
+        numbers: Log,
+    ) -> io::Result<Self> {
         let written = store.remembered_since();
         store.has_a_log(written);
         let length = file.metadata().await?.len();
@@ -91,6 +98,7 @@ impl ApiserverLog {
             length,
             written,
             told,
+            numbers,
         };
         tokio::spawn(writer.run());
         Ok(Self { progress })
@@ -120,6 +128,7 @@ struct Writer {
     /// in its place has it.
     written: u64,
     told: watch::Sender<Progress>,
+    numbers: Log,
 }
 
 impl Writer {
@@ -183,6 +192,7 @@ impl Writer {
         let version = match in_the_log {
             Ok(version) => version,
             Err(e) => {
+                self.numbers.failures.inc();
                 let snapshot = persist_snapshot(&self.data_dir, &self.store).await;
                 snapshot.with_context(|| format!("write the log: {e}"))?
             }
@@ -201,9 +211,12 @@ impl Writer {
             }
             // Somebody can have emptied it.
             self.length = self.length.min(length);
+            let begun = Instant::now();
             self.file.write_all(records).await?;
             self.file.flush().await?;
-            self.file.sync_data().await
+            self.file.sync_data().await?;
+            self.numbers.sync.observe(begun.elapsed().as_secs_f64());
+            io::Result::Ok(())
         };
         match written.await {
             Ok(()) => self.length += records.len() as u64,
@@ -218,30 +231,50 @@ impl Writer {
 
 // ── The answers ──────────────────────────────────────────────────────────────
 
-/// The `routes` of the apiserver, with the answer when what has changed until
-/// then is on the disk.
-pub fn keeping(routes: Router, store: Arc<ResourceStore>, log: ApiserverLog) -> Router {
+/// Whether the program is alive, and what nodes say to each other, is no matter of
+/// the disk. Whether it is ready is one, as in etcd: `/readyz` there reads what a
+/// write has to be done for, and `/livez` does not (`etcdhttp/health.go`).
+const WAIT_FOR_NO_DISK: &[&str] = &["/healthz", "/livez", "/version", "/raft/message"];
+
+/// A log that is not open yet. The ports of the cluster open it, and port 8080,
+/// which has the same objects, opens after them.
+pub type Later = Arc<OnceLock<ApiserverLog>>;
+
+/// The `routes` of the apiserver behind [`until_it_is_kept`].
+pub fn keeping(routes: Router, store: Arc<ResourceStore>, log: Later) -> Router {
     routes.layer(from_fn_with_state((store, log), until_it_is_kept))
 }
 
-async fn until_it_is_kept(
-    State((store, log)): State<(Arc<ResourceStore>, ApiserverLog)>,
+/// Every parameter of that name says so: which of several counts is not known here.
+fn is_dry_run(query: &str) -> bool {
+    let parameters = query.split('&').filter(|p| p.starts_with("dryRun="));
+    let is_all = parameters.map(|parameter| parameter == "dryRun=All");
+    is_all.reduce(|a, b| a && b).unwrap_or(false)
+}
+
+/// Lets a request through, and the answer when what has changed until then is on
+/// the disk. As long as there is no log that is at once.
+pub async fn until_it_is_kept(
+    State((store, log)): State<(Arc<ResourceStore>, Later)>,
     request: Request,
     next: Next,
 ) -> Response {
-    let reads = matches!(*request.method(), Method::GET | Method::HEAD);
+    let log = match log.get() {
+        Some(log) if !WAIT_FOR_NO_DISK.contains(&request.uri().path()) => log,
+        _ => return next.run(request).await,
+    };
+    let query = request.uri().query().unwrap_or_default();
+    let reads = matches!(*request.method(), Method::GET | Method::HEAD) || is_dry_run(query);
     let before = store.version();
     let response = next.run(request).await;
     let now = store.version();
     // Also for one that has changed nothing: it can tell of a change that
     // somebody else has made at this moment.
-    let Err(e) = log.is_kept(now).await else {
-        return response;
-    };
-    if reads || now == before || !response.status().is_success() {
+    let is_kept = log.is_kept(now).await.is_ok();
+    if is_kept || reads || now == before || !response.status().is_success() {
         return response;
     }
-    let message = format!("this has changed, but it is not on the disk: {e:#}");
+    let message = "this has changed, but it is not on the disk; the log of the server says why";
     Refusal::internal(message).into_response()
 }
 

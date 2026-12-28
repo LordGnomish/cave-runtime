@@ -19,11 +19,9 @@ pub struct MemberRow {
     pub state: &'static str, // "Leader" | "Follower" | "Candidate"
 }
 
-pub fn list_members(
-    _state: &AdminState,
-    ctx: &RequestCtx,
-) -> Result<Vec<MemberRow>, EtcdViewError> {
+pub fn list_members(state: &AdminState, ctx: &RequestCtx) -> Result<Vec<MemberRow>, EtcdViewError> {
     ctx.authorise(Permission::EtcdRead)?;
+    only_in_examples!(state);
     Ok(vec![
         MemberRow {
             id: "8211f1d0f64f3269",

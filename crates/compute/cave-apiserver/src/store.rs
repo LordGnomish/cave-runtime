@@ -1154,12 +1154,13 @@ impl State {
         Some(before)
     }
 
-    /// Keeps a change for the watches, and forgets the oldest ones.
+    /// The changes behind a version that are remembered, the oldest first.
     fn changes_after(&self, version: u64) -> impl Iterator<Item = &Arc<Change>> {
         let before = |change: &Arc<Change>| change.version <= version;
         self.changes.range(self.changes.partition_point(before)..)
     }
 
+    /// Keeps a change for the watches, and forgets the oldest ones.
     fn remember(&mut self, change: Change) {
         self.changes_size += change.size;
         self.changes.push_back(Arc::new(change));
