@@ -20,7 +20,7 @@ use std::time::Duration;
 const AGENT: &str = "CAVE_NET_TEST_AGENT";
 
 #[derive(Serialize, Deserialize)]
-enum Order {
+pub(crate) enum Order {
     Open {
         data_dir: PathBuf,
         number: u8,
@@ -38,9 +38,10 @@ enum Order {
     Policies(ClusterState),
     Repair,
     Remove,
+    Key,
 }
 
-fn ranges(number: u8) -> Vec<ipnet::IpNet> {
+pub(crate) fn ranges(number: u8) -> Vec<ipnet::IpNet> {
     let mut ranges = vec![format!("10.77.{number}.0/24").parse().unwrap()];
     if node::has_ipv6() {
         ranges.push(format!("fd77:0:0:{number}::/64").parse().unwrap());
@@ -75,6 +76,7 @@ fn the_program_of_a_node() {
                         "never" => Tunnel::Never,
                         _ => Tunnel::WhenNeeded,
                     };
+                    config.encrypt = tunnel == "encrypted";
                     net = Some(NodeNetwork::open(config, &running).await?);
                     Ok(json!(null))
                 }
@@ -98,6 +100,7 @@ fn the_program_of_a_node() {
                     .await
                     .map(|p| json!(p)),
                 Order::Repair => net.as_ref().unwrap().repair().await.map(done),
+                Order::Key => net.as_ref().unwrap().public_key().await.map(|k| json!(k)),
                 Order::Remove => net.as_ref().unwrap().remove().await.map(done),
             }
         });
@@ -109,14 +112,15 @@ fn the_program_of_a_node() {
     }
 }
 
-struct Agent {
+pub(crate) struct Agent {
     number: u8,
-    ns: PathBuf,
+    pub(crate) ns: PathBuf,
     child: Child,
     orders: ChildStdin,
     answers: BufReader<ChildStdout>,
-    data_dir: PathBuf,
+    pub(crate) data_dir: PathBuf,
     addresses: Vec<IpAddr>,
+    pub(crate) key: Option<String>,
 }
 
 impl Agent {
@@ -237,10 +241,11 @@ impl Agent {
             answers,
             data_dir,
             addresses,
+            key: None,
         }
     }
 
-    fn try_tell(&mut self, order: &Order) -> Result<serde_json::Value, String> {
+    pub(crate) fn try_tell(&mut self, order: &Order) -> Result<serde_json::Value, String> {
         writeln!(self.orders, "{}", serde_json::to_string(order).unwrap()).unwrap();
         loop {
             let mut line = String::new();
@@ -259,13 +264,13 @@ impl Agent {
         }
     }
 
-    fn tell(&mut self, order: &Order) -> serde_json::Value {
+    pub(crate) fn tell(&mut self, order: &Order) -> serde_json::Value {
         let number = self.number;
         self.try_tell(order)
             .unwrap_or_else(|e| panic!("node {number}: {e}"))
     }
 
-    fn open(&mut self, tunnel: &str, running: &[&str]) {
+    pub(crate) fn open(&mut self, tunnel: &str, running: &[&str]) {
         let order = Order::Open {
             data_dir: self.data_dir.clone(),
             number: self.number,
@@ -273,9 +278,11 @@ impl Agent {
             running: running.iter().map(|s| s.to_string()).collect(),
         };
         self.tell(&order);
+        let key = self.try_tell(&Order::Key).ok();
+        self.key = key.and_then(|k| serde_json::from_value(k).unwrap());
     }
 
-    fn attach(&mut self, node: &Node, pod: &Pod) -> OnNode {
+    pub(crate) fn attach(&mut self, node: &Node, pod: &Pod) -> OnNode {
         let ns = node.namespace(&pod.container_id);
         let ips = self.tell(&Order::Attach {
             pod: pod.clone(),
@@ -287,15 +294,16 @@ impl Agent {
         }
     }
 
-    fn info(&self) -> NodeInfo {
+    pub(crate) fn info(&self) -> NodeInfo {
         NodeInfo {
             name: format!("node{}", self.number),
             pod_cidrs: ranges(self.number),
             addresses: self.addresses.clone(),
+            public_key: self.key.clone(),
         }
     }
 
-    fn know(&mut self, nodes: &[NodeInfo]) -> Vec<String> {
+    pub(crate) fn know(&mut self, nodes: &[NodeInfo]) -> Vec<String> {
         let own = format!("node{}", self.number);
         let problems = self.tell(&Order::Nodes(ClusterNodes {
             own,
@@ -304,7 +312,7 @@ impl Agent {
         serde_json::from_value(problems).unwrap()
     }
 
-    fn ip(&self, args: &str) -> String {
+    pub(crate) fn ip(&self, args: &str) -> String {
         let name = format!("node{}", self.number);
         let args: Vec<&str> = ["-n", &name].into_iter().chain(args.split(' ')).collect();
         run("ip", &args)
@@ -318,23 +326,23 @@ impl Drop for Agent {
     }
 }
 
-struct OnNode {
-    ns: PathBuf,
-    ips: Vec<IpAddr>,
+pub(crate) struct OnNode {
+    pub(crate) ns: PathBuf,
+    pub(crate) ips: Vec<IpAddr>,
 }
 
-fn pod(id: &str) -> Pod {
+pub(crate) fn pod(id: &str) -> Pod {
     Pod::new(id, "default", id, id)
 }
 
 /// The network between the nodes, and the nodes with a pod each.
-struct Site {
-    nodes: Vec<Agent>,
-    pods: Vec<OnNode>,
+pub(crate) struct Site {
+    pub(crate) nodes: Vec<Agent>,
+    pub(crate) pods: Vec<OnNode>,
 }
 
 impl Site {
-    fn new(node: &Node, tunnel: &str) -> Self {
+    pub(crate) fn new(node: &Node, tunnel: &str) -> Self {
         for (net, third) in [("lan", 1), ("far", 2)] {
             // A bridge without an address of its own takes that of a port, and a
             // node that moves away would take the address of the router along.
@@ -398,17 +406,17 @@ impl Site {
     }
 
     /// Tells every node of all the others.
-    fn introduce(&mut self) -> Vec<String> {
+    pub(crate) fn introduce(&mut self) -> Vec<String> {
         let all: Vec<NodeInfo> = self.nodes.iter().map(Agent::info).collect();
         self.nodes.iter_mut().flat_map(|n| n.know(&all)).collect()
     }
 
-    fn ip(&self, n: usize, family: Family) -> IpAddr {
+    pub(crate) fn ip(&self, n: usize, family: Family) -> IpAddr {
         crate::of(family, &self.pods[n].ips)
     }
 
     /// Every pod reaches every other one, and is seen with its own address.
-    fn all_reach_each_other(&self, family: Family) {
+    pub(crate) fn all_reach_each_other(&self, family: Family) {
         let servers: Vec<_> = self
             .pods
             .iter()
@@ -705,6 +713,7 @@ async fn a_node_that_cannot_be_used_is_named_and_the_others_work(node: &Node) {
         name: name.into(),
         pod_cidrs: vec![range.parse().unwrap()],
         addresses: vec!["172.16.1.99".parse().unwrap()],
+        public_key: None,
     };
     let nodes = [
         all[0].clone(),
