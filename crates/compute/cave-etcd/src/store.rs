@@ -8,6 +8,7 @@
 use crate::auth::AuthStore;
 use crate::error::{EtcdError, EtcdResult};
 use crate::kv::{self, Change};
+use crate::metrics::Numbers;
 use crate::models::*;
 use crate::mvcc::{Keys, Mvcc};
 use crate::pb;
@@ -275,6 +276,7 @@ pub struct KvStore {
     compaction_watermark: AtomicU64,
     /// Background-task cancel flag for the periodic lease expirer.
     bg_cancel: AtomicBool,
+    numbers: Arc<Numbers>,
 }
 
 impl KvStore {
@@ -326,7 +328,12 @@ impl KvStore {
             defrag_history: RwLock::new(Vec::new()),
             compaction_watermark: AtomicU64::new(0),
             bg_cancel: AtomicBool::new(false),
+            numbers: Arc::default(),
         }
+    }
+
+    pub(crate) fn numbers(&self) -> &Arc<Numbers> {
+        &self.numbers
     }
 
     /// Waits for the others who change the store, and keeps them out.
@@ -548,6 +555,7 @@ impl KvStore {
 
     /// The same, for a client that sends etcd's own message.
     pub fn kv_range(&self, req: &pb::RangeRequest) -> EtcdResult<pb::RangeResponse> {
+        self.numbers.range();
         let keys = self.keys();
         kv::range(&keys, keys.revision, req)
     }
@@ -645,6 +653,7 @@ impl KvStore {
             keys: vec![],
         };
         self.add_lease(lease);
+        self.numbers.granted.inc();
         LeaseGrantResponse {
             header: self.header(),
             id,
@@ -696,6 +705,7 @@ impl KvStore {
         let mut change = Change::begin(self);
         change.delete_keys_of_lease(lease_id);
         change.end();
+        self.numbers.revoked.inc();
         Ok(())
     }
 
@@ -710,6 +720,7 @@ impl KvStore {
             .ok_or(EtcdError::LeaseNotFound(req.id))?;
         lease.granted_at = Utc::now();
         self.lease_clock.insert(req.id, Instant::now());
+        self.numbers.renewed.inc();
         let ttl = lease.ttl;
         Ok(LeaseKeepAliveResponse {
             header: self.header(),
@@ -762,7 +773,9 @@ impl KvStore {
             // Somebody can have renewed it since. Nobody does it now.
             let writer = self.writer();
             if self.leases.get(&id).is_some_and(|lease| is_over(&lease)) {
-                let _ = writer.lease_revoke(id);
+                if writer.lease_revoke(id).is_ok() {
+                    self.numbers.expired.inc();
+                }
             }
         }
     }
@@ -1155,6 +1168,7 @@ impl KvStore {
             keys: vec![],
         };
         self.add_lease(lease);
+        self.numbers.granted.inc();
         Ok(LeaseGrantResponse {
             header: self.header(),
             id,
@@ -1755,6 +1769,12 @@ impl KvStore {
     /// About how many bytes the keys and their history take.
     pub fn estimated_db_bytes(&self) -> u64 {
         self.keys().size()
+    }
+
+    /// What the status says of it. The file of an etcd without keys has a page,
+    /// too.
+    pub(crate) fn db_size(&self) -> u64 {
+        4096 + self.estimated_db_bytes()
     }
 
     // ── deeper-002: compaction watermark ──────────────────────────────

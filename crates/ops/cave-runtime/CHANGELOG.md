@@ -34,10 +34,27 @@ the runtime hits `v1.0`.
   list of the controllers is that of those there are.
 - The log has the warnings and errors of every part, also when `RUST_LOG` is not
   set. Before, it had only what the server itself and its HTTP layer say.
+- `/metrics` has the store of etcd with the names of etcd 3.7.5, and the port of
+  etcd (2379) has `/metrics` for those who may use it. The names, types, labels
+  and buckets are compared with those of the original in a test.
 - `/metrics` has the stores of a cluster and Raft: whether there is a leader,
   which nodes are heard, how long a change takes to be committed and to be on the
   disk, what could not be written, the room on the disk, the age of the
   snapshots, and when the certificates end. Ten alerts look at them.
+- `cave_raft_driver_up` says whether a node still sends messages of Raft, and
+  `CaveRaftStopped` and `CaveSnapshotMissing` are two alerts more. The totals of
+  committed and applied proposals have no series after a start until the node
+  knows them. Whether another node is heard does not depend on the clock of the
+  computer. The question of a browser about another origin has the route
+  `preflight`, and no longer `refused`.
+- Equal requests without a session are one line of the log in a minute, and a
+  second one says with `again` how many more there were. What somebody with a
+  session or a token does has a line each time, as before.
+  `cave_log_lines_folded_total` counts what has no line of its own.
+- `/metrics` has the parts of a node with `--run-pods`: which are ready, how often
+  each has started, and how many warnings the network of the pods has. Three
+  alerts look at them. It also has the leases of etcd that were granted, renewed,
+  revoked and expired.
 - **The pages of the administrator show no examples any more.** What stood in
   most tables below `/admin` was the same on every server and came from the
   source. They are empty until they are connected to the modules, and say so.

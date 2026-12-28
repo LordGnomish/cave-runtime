@@ -239,6 +239,7 @@ async fn main() -> anyhow::Result<()> {
         cluster,
         local,
         page: metrics.page,
+        quiet: metrics.http.quiet,
     };
     serve(cli, app, started, signing_key, data_dir, dev_mode, files).await
 }
@@ -251,6 +252,8 @@ struct Started {
     local: Local,
     /// The page of numbers, which gets those of the cluster.
     page: metrics::Page,
+    /// The lines of the log about requests without a session.
+    quiet: Arc<front_door::quiet::Quiet>,
 }
 
 /// What the parts of a node have in common with the routes.
@@ -261,6 +264,7 @@ struct Local {
     kubelet: Arc<cave_kubelet::agent::KubeletState>,
     cri: Arc<cave_cri::routes::CriState>,
     board: parts::Board,
+    numbers: metrics::node::Node,
 }
 
 impl Default for Local {
@@ -271,6 +275,7 @@ impl Default for Local {
             kubelet: cave_kubelet::new_state(),
             cri: cave_cri::new_state(),
             board: Default::default(),
+            numbers: Default::default(),
         }
     }
 }
@@ -703,6 +708,9 @@ async fn modules(
     let mut of_people = Registry::default();
     front_door.sign_in().register(&mut of_people);
     metrics.page.add(Arc::new(of_people));
+    let mut of_node = Registry::default();
+    local.numbers.register(&mut of_node, local.board.clone());
+    metrics.page.add(Arc::new(of_node));
     let app = front_door::before(app, front_door, &metrics.http)
         // Middleware
         .layer(axum::middleware::from_fn(api_no_cache_layer))
@@ -737,6 +745,7 @@ async fn serve(
         cluster,
         local,
         page,
+        quiet,
     } = started;
     let mut opened = None;
     match &cluster {
@@ -746,7 +755,7 @@ async fn serve(
                 data_dir = %cluster.data_dir.display(),
                 "production-mode cluster detected — starting dedicated TLS listeners"
             );
-            page.add(cluster.numbers.part.clone());
+            cluster.numbers.show_on(&page);
             let ports = cluster.clone().open_ports().await;
             let ports = ports.context("the cluster does not start")?;
             info!(apiserver = %ports.apiserver, etcd = %ports.etcd, "the ports of the cluster are open");
@@ -837,6 +846,7 @@ async fn serve(
     if let Err(e) = temporary_files.remove() {
         tracing::warn!(error = %e, "temporary files stay behind");
     }
+    quiet.end();
     match ended {
         Ok(signal) => {
             info!(%signal, "CAVE Runtime ends");

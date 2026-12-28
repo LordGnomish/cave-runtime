@@ -11,6 +11,7 @@ mod http;
 mod keys;
 mod leases;
 mod maintenance;
+mod numbers;
 mod several_nodes;
 mod streams;
 mod users;

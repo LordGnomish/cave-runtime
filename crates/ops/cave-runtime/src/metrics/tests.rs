@@ -6,6 +6,7 @@ use super::*;
 use crate::cluster::init;
 use crate::cluster_runtime::ClusterRuntime;
 use crate::front_door::{self, Allowed, Settings};
+use crate::parts::Board;
 use crate::sign_in::SignIn;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
@@ -19,6 +20,7 @@ use chrono::Utc;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -221,6 +223,22 @@ async fn a_request_counts_for_the_pattern_of_its_route() {
     }
 }
 
+/// A browser asks what a page of another origin may do. The answer is no
+/// refusal, and no module gives it.
+#[tokio::test]
+async fn a_question_of_a_browser_is_no_refusal() {
+    let server = Server::new();
+    let mut ask = server.request("OPTIONS", "/api/tracker/issues", "");
+    let headers = ask.headers_mut();
+    headers.insert("origin", "https://portal.example.com".parse().unwrap());
+    headers.insert("access-control-request-method", "POST".parse().unwrap());
+    let answer = server.app.clone().oneshot(ask).await.unwrap();
+    assert_eq!(answer.status(), 200);
+    let (_, numbers) = server.numbers(None).await;
+    let of = |route| value(&numbers, &requests("OPTIONS", route, 200));
+    assert_eq!((of("preflight"), of("refused")), (Some(1.0), None));
+}
+
 #[tokio::test]
 async fn a_client_that_goes_away_counts_too() {
     let server = Server::new();
@@ -314,6 +332,46 @@ async fn the_numbers_of_the_process_are_those_of_the_system() {
     assert!(of(&after, "cave_runtime_tasks") >= 0.0);
 }
 
+// ── The parts of a node ─────────────────────────────────────────────────────
+
+#[tokio::test(start_paused = true)]
+async fn a_part_of_a_node_is_ready_or_not_and_has_its_starts() {
+    let node = super::node::Node::default();
+    let mut registry = Registry::default();
+    let board = Board::default();
+    node.register(&mut registry, board.clone());
+    // A server that runs no pods has no such parts.
+    assert_eq!(text(&registry), "");
+
+    let mut parts = crate::parts::Parts::new(board);
+    parts.begin("names", |run| async move {
+        run.ready();
+        run.stop.cancelled().await;
+        Ok(())
+    });
+    parts.begin("services", |_| async { Err("nobody is there".into()) });
+    let of = |name: &str, part: &str| {
+        let series = format!(r#"{name}{{part="{part}"}}"#);
+        value(&text(&registry), &series)
+    };
+    while of("cave_part_starts_total", "services") != Some(3.0) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(of("cave_part_ready", "names"), Some(1.0));
+    assert_eq!(of("cave_part_starts_total", "names"), Some(1.0));
+    assert_eq!(of("cave_part_ready", "services"), Some(0.0));
+    parts.stop().await;
+    assert_eq!(of("cave_part_ready", "names"), Some(0.0));
+
+    // Nobody has looked at the network yet.
+    let warnings = || value(&text(&registry), "cave_pod_network_warnings");
+    assert_eq!(warnings(), None);
+    for number in [Some(2), Some(0), None] {
+        node.network_has(number);
+        assert_eq!(warnings(), number.map(|number| number as f64));
+    }
+}
+
 // ── The list of the names ───────────────────────────────────────────────────
 
 /// Every name that the program has.
@@ -324,9 +382,17 @@ fn observability(file: &str) -> PathBuf {
     folder.join(file)
 }
 
-/// `name | type | labels | what it is` for each name in `numbers`.
+/// `name | type | labels | bounds of the buckets | what it is` for each name in
+/// `numbers`.
 fn names(numbers: &str) -> BTreeSet<String> {
-    let mut found: BTreeMap<&str, (&str, &str, BTreeSet<&str>)> = BTreeMap::new();
+    #[derive(Default)]
+    struct Name<'a> {
+        kind: &'a str,
+        about: &'a str,
+        labels: BTreeSet<&'a str>,
+        bounds: Vec<&'a str>,
+    }
+    let mut found: BTreeMap<&str, Name> = BTreeMap::new();
     let mut about = "";
     let mut current = "";
     for line in numbers.lines() {
@@ -335,23 +401,33 @@ fn names(numbers: &str) -> BTreeSet<String> {
         } else if let Some(line) = line.strip_prefix("# TYPE ") {
             let (name, kind) = line.split_once(' ').unwrap();
             current = name;
-            let before = found.insert(name, (kind, about, BTreeSet::new()));
+            let new = Name {
+                kind,
+                about,
+                ..Name::default()
+            };
+            let before = found.insert(name, new);
             assert!(before.is_none(), "{name} is there twice");
         } else {
             let labels = line.split_once('{').map_or("", |(_, rest)| rest);
-            // No value in the numbers of these tests has `="` in it.
-            let labels = labels
-                .split("=\"")
-                .map(|part| part.rsplit(['"', ',']).next());
-            let labels = labels
-                .flatten()
-                .filter(|label| !matches!(*label, "" | "le") && !label.contains(['}', ' ']));
-            found.get_mut(current).unwrap().2.extend(labels);
+            let name = found.get_mut(current).unwrap();
+            // No value in the numbers of these tests has a comma or a quotation
+            // mark in it.
+            for label in labels.split(',').filter(|label| !label.is_empty()) {
+                let (label, value) = label.split_once("=\"").unwrap();
+                let value = value.split('"').next().unwrap();
+                if label != "le" {
+                    name.labels.insert(label);
+                } else if !name.bounds.contains(&value) {
+                    name.bounds.push(value);
+                }
+            }
         }
     }
-    let line = |(name, (kind, about, labels)): (_, (_, _, BTreeSet<&str>))| {
-        let labels = labels.into_iter().collect::<Vec<_>>().join(",");
-        format!("{name} | {kind} | {labels} | {about}")
+    let line = |(name, of): (&str, Name)| {
+        let labels = of.labels.into_iter().collect::<Vec<_>>().join(",");
+        let (kind, bounds, about) = (of.kind, of.bounds.join(","), of.about);
+        format!("{name} | {kind} | {labels} | {bounds} | {about}")
     };
     found.into_iter().map(line).collect()
 }
@@ -373,7 +449,25 @@ async fn every_name_is_in_the_list() {
     let peers = "2:127.0.0.1:1";
     init(folder.path(), "c", "127.0.0.1:0", "multi", peers, 1, false).unwrap();
     let cluster = ClusterRuntime::load(Some(folder.path())).await;
-    numbers += &text(&cluster.unwrap().unwrap().numbers.part);
+    let cluster = cluster.unwrap().unwrap();
+    let call = Request::post("/etcdserverpb.Maintenance/Status")
+        .version(axum::http::Version::HTTP_2)
+        .header(header::CONTENT_TYPE, "application/grpc")
+        // A message without anything in it.
+        .body(Body::from(vec![0; 5]));
+    let answer = cluster.routes_of_etcd(None).oneshot(call.unwrap()).await;
+    to_bytes(answer.unwrap().into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let (node, board) = (super::node::Node::default(), Board::default());
+    let mut of_node = Registry::default();
+    node.register(&mut of_node, board.clone());
+    node.network_has(Some(0));
+    let mut parts = crate::parts::Parts::new(board);
+    parts.begin("names", |_| std::future::pending());
+    numbers += &text(&of_node);
+    numbers += &text(&cluster.numbers.part);
+    numbers += &text(&cluster.numbers.etcd);
     let is = names(&numbers);
     let file = observability(LIST);
     if std::env::var_os("CAVE_WRITE_METRICS").is_some() {
@@ -390,6 +484,49 @@ async fn every_name_is_in_the_list() {
     );
 }
 
+/// The names that the originals have, with the type, the labels and the bounds of
+/// each.
+fn originals() -> BTreeMap<String, (String, BTreeSet<String>, String)> {
+    let mut found = BTreeMap::new();
+    for (file, text) in all("originals") {
+        if !file.ends_with(".txt") {
+            continue;
+        }
+        for line in text.lines().filter(|line| !line.starts_with('#')) {
+            let parts: Vec<_> = line.split('|').map(str::trim).collect();
+            let labels = parts[2].split(',').map(str::to_owned).collect();
+            let (kind, bounds) = (parts[1].to_owned(), parts[3].to_owned());
+            found.insert(parts[0].to_owned(), (kind, labels, bounds));
+        }
+    }
+    found
+}
+
+/// A dashboard that somebody has for an original works here, too.
+#[test]
+fn a_name_of_an_original_means_the_same() {
+    let originals = originals();
+    let list = std::fs::read_to_string(observability(LIST)).unwrap();
+    for line in list.lines() {
+        let [name, kind, labels, bounds, _] = line.split(" | ").collect::<Vec<_>>()[..] else {
+            panic!("{line}");
+        };
+        // Those of the process are of the client library, which each of them has.
+        if name.starts_with("cave_") || name.starts_with("process_") {
+            assert!(!originals.contains_key(name), "{name}");
+            continue;
+        }
+        let (of, has, theirs) = originals
+            .get(name)
+            .unwrap_or_else(|| panic!("no original has {name}, so it begins with cave_"));
+        assert_eq!((kind, bounds), (&**of, &**theirs), "{name}");
+        let labels = labels.split(',').filter(|label| !label.is_empty());
+        for label in labels {
+            assert!(has.contains(label), "{name} has no {label} there");
+        }
+    }
+}
+
 // ── The dashboards and the alerts ───────────────────────────────────────────
 
 /// The labels of each series that Prometheus can have, by its name.
@@ -399,7 +536,7 @@ fn series() -> BTreeMap<String, BTreeSet<String>> {
     // Prometheus makes this one itself.
     series.insert("up".to_owned(), BTreeSet::new());
     for line in list.lines() {
-        let [name, kind, labels, _] = line.split(" | ").collect::<Vec<_>>()[..] else {
+        let [name, kind, labels, ..] = line.split(" | ").collect::<Vec<_>>()[..] else {
             panic!("{line}");
         };
         let labels: BTreeSet<_> = labels.split(',').map(str::to_owned).collect();

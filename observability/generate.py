@@ -87,7 +87,19 @@ PARTS = {
                         "{{code}}",
                     )
                 ],
-                "401 is no token, or one that does not count; 403 is one whose roles are not enough.",
+                "401 is no token, or one that does not count; 403 is one whose roles are not enough; "
+                "303 leads a browser to the sign-in.",
+            ),
+            panel(
+                "Requests that share a line of the log",
+                "reqps",
+                [
+                    (
+                        'rate(cave_log_lines_folded_total{job="$job"}[$__rate_interval])',
+                        "{{instance}}",
+                    )
+                ],
+                "Without a session, and like one of the last minute. The log has their number.",
             ),
             panel(
                 "Time to the answer",
@@ -318,6 +330,79 @@ PARTS = {
                 "One is written every minute.",
             ),
             panel(
+                "Calls of etcd",
+                "reqps",
+                [
+                    (
+                        "sum by (grpc_method) "
+                        '(rate(grpc_server_handled_total{job="$job"}[$__rate_interval]))',
+                        "{{grpc_method}}",
+                    )
+                ],
+                "Over gRPC, as etcdctl and kube-apiserver ask.",
+            ),
+            panel(
+                "Calls of etcd that failed",
+                "reqps",
+                [
+                    (
+                        "sum by (grpc_method, grpc_code) (rate("
+                        'grpc_server_handled_total{job="$job",grpc_code!~"OK|Canceled"}'
+                        "[$__rate_interval]))",
+                        "{{grpc_code}} {{grpc_method}}",
+                    )
+                ],
+                "",
+            ),
+            panel(
+                "Changes in etcd",
+                "ops",
+                [
+                    ('rate(etcd_mvcc_put_total{job="$job"}[$__rate_interval])', "{{instance}} put"),
+                    (
+                        'rate(etcd_mvcc_delete_total{job="$job"}[$__rate_interval])',
+                        "{{instance}} delete",
+                    ),
+                    ('rate(etcd_mvcc_txn_total{job="$job"}[$__rate_interval])', "{{instance}} txn"),
+                ],
+                "",
+            ),
+            panel(
+                "Keys and history of etcd",
+                "bytes",
+                [('etcd_mvcc_db_total_size_in_bytes{job="$job"}', "{{instance}}")],
+                "In memory. A compaction makes it smaller.",
+            ),
+            panel(
+                "Leases of etcd",
+                "ops",
+                [
+                    (
+                        f'rate(etcd_debugging_{name}_total{{job="$job"}}[$__rate_interval])',
+                        "{{instance}} " + what,
+                    )
+                    for name, what in [
+                        ("lease_granted", "granted"),
+                        ("lease_renewed", "renewed"),
+                        ("lease_revoked", "revoked"),
+                        ("server_lease_expired", "expired"),
+                    ]
+                ],
+                "An expired lease is revoked, too. Its keys are gone with it.",
+            ),
+            panel(
+                "Watches of etcd",
+                "short",
+                [('etcd_debugging_mvcc_watcher_total{job="$job"}', "{{instance}}")],
+                "",
+            ),
+            panel(
+                "Revisions that a watch lags behind",
+                "short",
+                [('cave_etcd_watch_lag_revisions{job="$job"}', "{{instance}}")],
+                "Of the slowest client. It is 0 when all have everything.",
+            ),
+            panel(
                 "Time until a certificate ends",
                 "s",
                 [
@@ -346,6 +431,14 @@ PARTS = {
                 "critical",
                 "{{ $labels.instance }} hears less than half of the cluster",
                 "Nodes that are there, itself included: {{ $value }}. No change of etcd is carried out.",
+            ),
+            alert(
+                "CaveRaftStopped",
+                f'cave_raft_driver_up{{job="{JOB}"}} == 0',
+                "1m",
+                "critical",
+                "{{ $labels.instance }} takes no part in Raft any more",
+                "It asks for no votes and leads nobody, until the server starts again.",
             ),
             alert(
                 "CaveLeaderChanges",
@@ -405,12 +498,82 @@ PARTS = {
                 "{{ $labels.file }} is {{ $value | humanizeDuration }} old.",
             ),
             alert(
+                "CaveSnapshotMissing",
+                "\n  or\n".join(
+                    f'(cave_data_folder_size_bytes{{job="{JOB}"}} unless on (job, instance)\n'
+                    f'  cave_store_file_size_bytes{{job="{JOB}",file="{file}"}})'
+                    for file in ["etcd/snapshot.bin", "apiserver/snapshot.json"]
+                ),
+                "10m",
+                "warning",
+                "{{ $labels.instance }} has no snapshot of one of its stores",
+                "Its data folder does not have both snapshots.",
+            ),
+            alert(
+                "CaveWatchLags",
+                f'min_over_time(cave_etcd_watch_lag_revisions{{job="{JOB}"}}[10m]) > 1000',
+                "0m",
+                "warning",
+                "A client of {{ $labels.instance }} does not keep up with its watch",
+                "It has been {{ $value }} revisions behind or more for ten minutes.",
+            ),
+            alert(
                 "CaveCertificateEnds",
                 f'cave_certificate_expiration_timestamp_seconds{{job="{JOB}"}} - time() < 21 * 24 * 3600',
                 "1h",
                 "warning",
                 "The certificate {{ $labels.certificate }} of {{ $labels.instance }} ends soon",
                 "It ends in {{ $value | humanizeDuration }}.",
+            ),
+        ],
+    },
+    "cave-node": {
+        "title": "Cave / the pods of one computer",
+        "about": "What runs in the server with --run-pods; without it there is nothing here",
+        "panels": [
+            panel(
+                "Parts that are ready",
+                "short",
+                [('cave_part_ready{job="$job"}', "{{instance}} {{part}}")],
+                "1 is yes. The log says why one is not.",
+            ),
+            panel(
+                "Starts of the parts",
+                "short",
+                [('increase(cave_part_starts_total{job="$job"}[1h])', "{{instance}} {{part}}")],
+                "Within an hour. A part that ends starts again by itself.",
+            ),
+            panel(
+                "Warnings of the pod network",
+                "short",
+                [('cave_pod_network_warnings{job="$job"}', "{{instance}}")],
+                "Looked at every half a minute. The log says each one once.",
+            ),
+        ],
+        "alerts": [
+            alert(
+                "CavePartNotReady",
+                f'cave_part_ready{{job="{JOB}"}} == 0',
+                "10m",
+                "critical",
+                "{{ $labels.part }} of {{ $labels.instance }} is not ready",
+                "Pods, services or names there are not as the cluster says.",
+            ),
+            alert(
+                "CavePartRestarts",
+                f'increase(cave_part_starts_total{{job="{JOB}"}}[1h]) > 4',
+                "0m",
+                "warning",
+                "{{ $labels.part }} of {{ $labels.instance }} ends again and again",
+                "It has started {{ $value | humanize }} times within an hour.",
+            ),
+            alert(
+                "CavePodNetworkTrouble",
+                f'cave_pod_network_warnings{{job="{JOB}"}} > 0',
+                "15m",
+                "warning",
+                "The pod network of {{ $labels.instance }} has trouble",
+                "Things that are wrong: {{ $value }}. The log says which.",
             ),
         ],
     },

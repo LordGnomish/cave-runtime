@@ -36,10 +36,37 @@ the job has to be `cave-runtime`, because the alerts look for it. The dashboards
 are in [`observability/dashboards`](../../observability/dashboards), for
 "Import" in Grafana.
 
+The ports of a cluster have `/metrics` too. That of etcd (2379) shows what an
+etcd shows, for whoever may use it, by the certificate:
+
+```bash
+CAVE=~/.cave
+curl -s --cacert "$CAVE/pki/ca.crt" --cert "$CAVE/pki/admin.crt" \
+  --key "$CAVE/pki/admin.key" https://127.0.0.1:2379/metrics
+```
+
+A dashboard for etcd works with it. The same numbers are at 8080, so one job is
+enough; with two, a sum over all jobs counts them twice.
+
 In `cave_http_requests_total` the label `route` is the pattern of a route. It is
-`refused` for a request that the front door has not let in, `none` where there
-is no route, and `other` when the server has more than 5000 of these series
+`refused` for a request that the front door has not let in, `preflight` for the
+question of a browser what a page of another origin may do, `none` where there is
+no route, and `other` when the server has more than 5000 of these series
 already. The status 499 is a client that has gone before there was an answer.
+
+## The lines about requests in the log
+
+A line of `cave_runtime::audit` says who has done what (`done`), or was not let
+do it (`refused`), and why. `gone` is a client that has not waited for the
+answer. For somebody with a session or a token there is one each time, and so
+there is for everything that was done.
+
+The others without a session have one line for the same client, route and answer
+in a minute. If there were more of them, a second line comes when the minute is
+over, with their number in `again`. So the number of requests is that of the
+lines and of `again` together, and `cave_log_lines_folded_total` counts what is
+in `again`. The log looks after 1000 such lines at once; the requests of more
+clients are counted together.
 
 ## Alerts
 
@@ -47,7 +74,7 @@ already. The status 499 is a client that has gone before there was an answer.
 
 Prometheus has got no numbers from the server for two minutes.
 
-1. Does it run, and does it answer? `curl -i http://127.0.0.1:8080/livez` says
+1. Does it run, and does it answer? `curl -i http://127.0.0.1:8080/healthz` says
    `ok` without a token.
 2. If it does, Prometheus is not let in: its page "Target health" shows a 401 or
    403. Look whether the file of the token is there and whether Prometheus may
@@ -122,6 +149,19 @@ there does not have to be a [CaveNoLeader](#cavenoleader).
    [CaveNodeGone](#cavenodegone) names them.
 2. Do not take nodes out of `cluster.json` to get a majority. The nodes that are
    gone can have changes that the others do not have.
+
+### CaveRaftStopped
+
+The part of the server that sends the messages of Raft has ended on this node,
+which it does when the node cannot write down its vote. The node still answers
+the others, but never leads, and a leader that it was does not come back by
+itself.
+
+1. The log has `raft consensus driver ended` with the reason. Most often there is
+   no room on the disk ([CaveDiskAlmostFull](#cavediskalmostfull)), or
+   `raft/state.bin` in the data folder cannot be written.
+2. Mend that, and start the server again. As long as more than half of the nodes
+   run, the cluster goes on in the meantime.
 
 ### CaveLeaderChanges
 
@@ -203,6 +243,32 @@ A snapshot is written every minute, and the last one is older than ten.
 3. Nothing is lost while the log is written ([CaveStoreNotWritten](#cavestorenotwritten)
    says when it is not). A start takes longer, because it repeats the log.
 
+### CaveSnapshotMissing
+
+The data folder does not have `etcd/snapshot.bin` and
+`apiserver/snapshot.json`, both of which are written every minute.
+
+1. `ls -l ~/.cave/etcd ~/.cave/apiserver` shows which one is missing.
+2. If it was never written, the log says why, as for
+   [CaveSnapshotOld](#cavesnapshotold).
+3. If somebody has taken it away, leave the server running: it writes a new one
+   from its memory. With a start before that, the server has only what is in the
+   log.
+
+### CaveWatchLags
+
+A client of etcd takes the events of its watch more slowly than they come, and
+has been 1000 revisions behind or more for ten minutes. It holds up nobody else
+and misses nothing, but what it knows is old; and if what it has not read is
+compacted, its watch ends and it has to begin anew.
+
+1. `ss -tnp | grep 2379` shows the clients. The one with much in `Send-Q` is the
+   one that does not read.
+2. Look at that program: at its processor and its log. Start it again if it
+   hangs.
+3. If it runs well and is only slow, let it watch less: one prefix and not all
+   keys.
+
 ### CaveCertificateEnds
 
 A certificate in `pki/` of the data folder ends within three weeks. After its
@@ -238,6 +304,40 @@ folder belong to another cluster.
 
 The authority itself cannot be made anew this way. All certificates of the
 cluster are signed by it, so that needs a new cluster.
+
+### CavePartNotReady
+
+With `--run-pods` the server is a node, and each part of that runs on its own:
+the network of the pods, its policies, the way to other nodes, services, names,
+the kubelet, the controllers and the scheduler. One of them has not been ready
+for ten minutes.
+
+1. `/health` names the parts and how each is. It is asked like `/metrics`
+   [above](#reading-the-numbers), with a token. The log has the reason, as
+   `it is not ready:` or `starts again in`, with the name of the part.
+2. The parts wait for `network`: if it is not ready, mend that first.
+3. A program or a part of the kernel that is missing is in
+   [runbook 06](06-one-computer.md) with the package it is from.
+
+### CavePartRestarts
+
+A part has ended and started again more than four times within an hour. In
+between it does its work, so nobody may have noticed.
+
+1. The log has `starts again in` with the name of the part and the reason.
+2. If the reason is `it panicked`, that is a mistake in the program: please
+   report it with these lines.
+
+### CavePodNetworkTrouble
+
+The network of the pods works, but something is not as it should be, for a
+quarter of an hour.
+
+1. The log has a line `the network of the pods:` for each thing that is wrong,
+   with what it means. It says it once, when it begins.
+2. Often another program has changed the rules of the firewall or the bridge. The
+   server mends its own every half a minute; what belongs to others it only
+   names.
 
 ### CaveNobodySignsIn
 

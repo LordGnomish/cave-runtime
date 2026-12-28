@@ -119,7 +119,7 @@ pub async fn look(State(settings): State<Arc<Settings>>, request: Request, next:
             StatusCode::FORBIDDEN,
             "this is from a page of another origin; CAVE_ALLOWED_ORIGINS can name it",
         );
-        super::Line::about(&request).write(&refused);
+        super::Line::about(&settings, &request).write(&refused);
         return refused;
     }
     next.run(request).await

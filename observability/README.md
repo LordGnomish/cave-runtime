@@ -5,6 +5,7 @@ What the server says about itself at `/metrics`, and what to make of it.
 | File | What it is |
 | --- | --- |
 | `metrics.txt` | every name that the program has: type, labels, meaning. Made from the program by the test `every_name_is_in_the_list` of cave-runtime |
+| `originals/` | the names of the originals, read from programs that ran; a test compares ours with them |
 | `generate.py` | the source of the two folders |
 | `dashboards/<crate>.json` | a dashboard for Grafana 10 or newer |
 | `alerts/<crate>.yml` | a group of rules for Prometheus |

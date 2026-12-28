@@ -212,6 +212,7 @@ async fn handle_propose(
 /// `client` shows the certificate of this node and checks that the other side
 /// is the host in the address of the peer (`cluster_tls::client`).
 pub async fn run_driver(handle: RaftHandle, client: reqwest::Client) -> Result<()> {
+    let _runs = handle.core.lock().await.numbers.driver_runs();
     let mut tick = tokio::time::interval(Duration::from_millis(50));
     tick.tick().await; // skip immediate first tick
     loop {

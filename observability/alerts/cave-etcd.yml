@@ -24,6 +24,16 @@ groups:
           summary: "{{ $labels.instance }} hears less than half of the cluster"
           description: "Nodes that are there, itself included: {{ $value }}. No change of etcd is carried out."
           runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavenomajority
+      - alert: CaveRaftStopped
+        expr: |-
+          cave_raft_driver_up{job="cave-runtime"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} takes no part in Raft any more"
+          description: "It asks for no votes and leads nobody, until the server starts again."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#caveraftstopped
       - alert: CaveLeaderChanges
         expr: |-
           increase(etcd_server_leader_changes_seen_total{job="cave-runtime"}[15m]) >= 4
@@ -94,6 +104,30 @@ groups:
           summary: "{{ $labels.instance }} writes no snapshots"
           description: "{{ $labels.file }} is {{ $value | humanizeDuration }} old."
           runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavesnapshotold
+      - alert: CaveSnapshotMissing
+        expr: |-
+          (cave_data_folder_size_bytes{job="cave-runtime"} unless on (job, instance)
+            cave_store_file_size_bytes{job="cave-runtime",file="etcd/snapshot.bin"})
+            or
+          (cave_data_folder_size_bytes{job="cave-runtime"} unless on (job, instance)
+            cave_store_file_size_bytes{job="cave-runtime",file="apiserver/snapshot.json"})
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} has no snapshot of one of its stores"
+          description: "Its data folder does not have both snapshots."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavesnapshotmissing
+      - alert: CaveWatchLags
+        expr: |-
+          min_over_time(cave_etcd_watch_lag_revisions{job="cave-runtime"}[10m]) > 1000
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A client of {{ $labels.instance }} does not keep up with its watch"
+          description: "It has been {{ $value }} revisions behind or more for ten minutes."
+          runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavewatchlags
       - alert: CaveCertificateEnds
         expr: |-
           cave_certificate_expiration_timestamp_seconds{job="cave-runtime"} - time() < 21 * 24 * 3600

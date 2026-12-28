@@ -8,6 +8,7 @@
 //!   what a page of the server may do.
 //! - [`proxies`] says from which address a request is.
 //! - [`registry`] is the way in for `docker` and the like.
+//! - [`quiet`] writes who has done what, or was not let do it, into the log.
 //!
 //! A request to the store (`/s3`) can be signed for the store instead of having
 //! a token; the store then looks at the signature.
@@ -23,6 +24,7 @@
 
 mod origin;
 mod proxies;
+pub mod quiet;
 mod registry;
 mod table;
 mod webhook;
@@ -51,6 +53,7 @@ use cave_store::s3::Admitted;
 use cave_store::s3::access::is_signed;
 use chrono::Utc;
 use proxies::Proxies;
+use quiet::{Quiet, Said};
 use serde_json::json;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -80,6 +83,7 @@ pub struct Settings {
     proxies: Proxies,
     webhook_secret: String,
     webhooks: Bodies,
+    quiet: Arc<Quiet>,
 }
 
 impl Settings {
@@ -105,6 +109,7 @@ impl Settings {
             proxies: Proxies::default(),
             webhook_secret,
             webhooks: Bodies::default(),
+            quiet: Arc::default(),
         })
     }
 
@@ -129,7 +134,10 @@ impl Settings {
 
 /// Puts the front door before `modules`.
 pub fn before(modules: Router, settings: Settings, requests: &Requests) -> Router {
-    let settings = Arc::new(settings);
+    let settings = Arc::new(Settings {
+        quiet: requests.quiet.clone(),
+        ..settings
+    });
     let cors = settings.origins().cors();
     modules
         .merge(registry::router(settings.clone()))
@@ -144,17 +152,22 @@ pub fn before(modules: Router, settings: Settings, requests: &Requests) -> Route
         ))
 }
 
-/// Lets a request through if whoever sends it may use the route.
-async fn who(State(settings): State<Arc<Settings>>, mut request: Request, next: Next) -> Response {
+/// From where a request is.
+fn address_of(settings: &Settings, request: &Request) -> Address {
     let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
     let peer = peer.map(|ConnectInfo(address)| address.ip());
-    let address = peer.map(|peer| settings.proxies.who_asks(peer, request.headers()));
-    request.extensions_mut().insert(Address(address));
+    Address(peer.map(|peer| settings.proxies.who_asks(peer, request.headers())))
+}
+
+/// Lets a request through if whoever sends it may use the route.
+async fn who(State(settings): State<Arc<Settings>>, mut request: Request, next: Next) -> Response {
+    let address = address_of(&settings, &request);
+    request.extensions_mut().insert(address);
     let route = request.extensions().get::<MatchedPath>().cloned();
     // Where there is no route, the answer is the page that says so.
     let is_a_page = (route.as_ref()).is_none_or(|route| table::is_a_page(route.as_str()));
     let browser = Browser::of(&settings, &request);
-    let mut line = Line::about(&request);
+    let mut line = Line::about(&settings, &request);
     line.by = browser
         .as_ref()
         .map(|browser| browser.who.claims.sub.clone());
@@ -193,6 +206,8 @@ async fn who(State(settings): State<Arc<Settings>>, mut request: Request, next: 
 /// do what, and why. It is written when this is dropped, so it is there as well
 /// for a client that goes away: what it has asked for can be done all the same.
 struct Line {
+    quiet: Arc<Quiet>,
+    from: Address,
     method: Method,
     route: Option<MatchedPath>,
     /// Not there for somebody who has not shown who they are, or with a signature
@@ -202,8 +217,10 @@ struct Line {
 }
 
 impl Line {
-    fn about(request: &Request) -> Self {
+    fn about(settings: &Settings, request: &Request) -> Self {
         Self {
+            quiet: settings.quiet.clone(),
+            from: address_of(settings, request),
             method: request.method().clone(),
             route: request.extensions().get().cloned(),
             by: None,
@@ -219,16 +236,28 @@ impl Line {
 
 impl Drop for Line {
     fn drop(&mut self) {
-        let (method, by) = (&self.method, self.by.as_deref());
-        let route = self.route.as_ref().map_or("", MatchedPath::as_str);
-        let only_reads = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
-        let status = self.answer.map(|(status, _)| status.as_u16());
+        let only_reads = matches!(self.method, Method::GET | Method::HEAD | Method::OPTIONS);
+        let status = self.answer.map(|(status, _)| status);
         let why = self.answer.and_then(|(_, why)| Some(why?.0));
-        if why.is_some() || matches!(status, Some(401 | 403)) {
-            tracing::info!(target: AUDIT, by, %method, route, status, why, "refused");
-        } else if !only_reads {
-            let what = if status.is_some() { "done" } else { "gone" };
-            tracing::info!(target: AUDIT, by, %method, route, status, "{what}");
+        let what = match status.map(|status| status.as_u16()) {
+            _ if why.is_some() => "refused",
+            Some(401 | 403) => "refused",
+            _ if only_reads => return,
+            Some(_) => "done",
+            None => "gone",
+        };
+        let route = self.route.as_ref().map_or("", MatchedPath::as_str);
+        let said = Said {
+            what,
+            method: self.method.clone(),
+            route: route.to_owned(),
+            status: status.map(|status| status.as_u16()),
+            why,
+        };
+        let is_done = status.is_some_and(|status| status.is_success());
+        match &self.by {
+            None if !is_done => self.quiet.say(self.from, said),
+            by => said.write(by.as_deref(), None),
         }
     }
 }

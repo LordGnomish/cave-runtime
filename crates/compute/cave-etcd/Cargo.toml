@@ -27,6 +27,8 @@ crc32fast = "1"
 prost = "0.14"
 tonic = { version = "0.14", default-features = false, features = ["codegen"] }
 tonic-prost = "0.14"
+http-body = "1"
+prometheus-client = "0.26"
 
 [build-dependencies]
 tonic-prost-build = "0.14"

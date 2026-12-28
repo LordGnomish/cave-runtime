@@ -177,7 +177,8 @@ impl ClusterRuntime {
             RaftCore::load_or_init(local_id, member_ids, &dd, std::time::Instant::now())
                 .context("raft core init")?;
         let of_raft = (!manifest.peers.is_empty()).then_some(&raft_core.numbers);
-        let numbers = metrics::cluster::Cluster::new(&dd, of_raft, peer_registry.clone());
+        let numbers =
+            metrics::cluster::Cluster::new(&dd, of_raft, peer_registry.clone(), &etcd_store);
         let raft = RaftHandle {
             core: Arc::new(tokio::sync::Mutex::new(raft_core)),
             registry: peer_registry.clone(),
@@ -405,6 +406,7 @@ impl ClusterRuntime {
         bridge: Option<cave_etcd::raft_bridge::SharedRaftBridge>,
     ) -> Router {
         etcd_router_with_bridge(self.etcd_store.clone(), bridge)
+            .merge(self.numbers.page_of_etcd().router())
     }
 
     /// The routes on port 6443. `cluster_access` stands in front of them.

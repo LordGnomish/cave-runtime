@@ -86,6 +86,7 @@ pub mod maintenance;
 pub mod maintenance_v2;
 pub mod membership_audit;
 pub mod membership_v2;
+pub mod metrics;
 pub mod models;
 mod mvcc;
 pub mod pb;

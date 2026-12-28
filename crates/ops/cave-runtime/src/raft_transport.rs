@@ -49,7 +49,7 @@ use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::{debug, info, warn};
 
 /// Cluster-unique node identifier. Single-node clusters always use `1`.
@@ -135,6 +135,8 @@ pub struct PeerRegistry {
     /// `node_id → (Peer, last_seen_unix_ms)`. `last_seen_unix_ms = 0` means
     /// "never heard from since registry creation".
     inner: DashMap<NodeId, (Peer, i64)>,
+    /// The same by a clock that nobody sets back.
+    heard: DashMap<NodeId, Instant>,
 }
 
 impl PeerRegistry {
@@ -144,6 +146,7 @@ impl PeerRegistry {
             local_url: local_url.clone(),
             current_term: AtomicU64::new(0),
             inner: DashMap::new(),
+            heard: DashMap::new(),
         };
         // Local node always present.
         me.inner.insert(
@@ -166,7 +169,25 @@ impl PeerRegistry {
     pub fn note_heartbeat(&self, from: NodeId) {
         if let Some(mut entry) = self.inner.get_mut(&from) {
             entry.1 = now_unix_ms();
+            self.heard.insert(from, Instant::now());
         }
+    }
+
+    /// Whether another node has said within this time that it is there.
+    pub fn is_heard(&self, id: NodeId, within: Duration) -> bool {
+        let heard = self.heard.get(&id);
+        heard.is_some_and(|heard| heard.elapsed() < within)
+    }
+
+    /// The clock of the computer says something else than the time that has
+    /// passed.
+    #[cfg(test)]
+    pub fn heard_long_ago(&self, id: NodeId) {
+        let hour = Duration::from_secs(3600);
+        self.note_heartbeat(id);
+        self.inner.get_mut(&id).expect("a known node").1 += hour.as_millis() as i64;
+        let ago = Instant::now().checked_sub(Duration::from_secs(60));
+        self.heard.insert(id, ago.expect("up for a minute"));
     }
 
     pub fn snapshot(&self) -> Vec<MembersRow> {
@@ -343,7 +364,7 @@ pub struct MembersListResponse {
 /// `client` shows the certificate of this node and checks that the other side
 /// is the host in the address of the peer (`cluster_tls::client`).
 pub async fn heartbeat_loop(registry: Arc<PeerRegistry>, client: reqwest::Client) {
-    let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.tick().await;
     loop {
         tick.tick().await;
@@ -377,21 +398,13 @@ pub async fn heartbeat_loop(registry: Arc<PeerRegistry>, client: reqwest::Client
 /// — it just keeps the term counter alive so a future log-replication
 /// path can observe staleness. Returns when the registry is dropped.
 pub async fn election_timer_loop(registry: Arc<PeerRegistry>, timeout_ms: u64) -> Result<()> {
-    let mut tick = tokio::time::interval(std::time::Duration::from_millis(timeout_ms.max(500)));
+    let mut tick = tokio::time::interval(Duration::from_millis(timeout_ms.max(500)));
     tick.tick().await;
     loop {
         tick.tick().await;
-        let now = now_unix_ms();
-        let mut saw_peer_heartbeat = false;
-        for row in registry.snapshot() {
-            if row.is_local || row.last_seen_unix_ms == 0 {
-                continue;
-            }
-            if (now - row.last_seen_unix_ms) < timeout_ms as i64 {
-                saw_peer_heartbeat = true;
-                break;
-            }
-        }
+        let timeout = Duration::from_millis(timeout_ms);
+        let ids = registry.known_peer_ids();
+        let saw_peer_heartbeat = ids.iter().any(|id| registry.is_heard(*id, timeout));
         // Only bump the term when we have peers AND none of them recently
         // checked in. A single-node cluster never bumps.
         let other_peer_count = registry.known_peer_ids().len() - 1;

@@ -8,6 +8,7 @@
 //! revision, however many keys it changes, and none if it changes nothing.
 
 use crate::error::{EtcdError, EtcdResult};
+use crate::metrics::Operations;
 use crate::models::{self, EventType, KeyValue, WatchEvent};
 use crate::mvcc::{Entry, Keys, Mvcc, Rev};
 use crate::pb;
@@ -427,6 +428,8 @@ fn is_so(compare: &pb::Compare, kv: &pb::KeyValue, own_value: &[u8]) -> bool {
 /// anything is changed, those of the transactions within included.
 struct Taken<'a> {
     succeeded: bool,
+    /// So many comparisons were made: none after the first that does not hold.
+    compared: u64,
     ops: Vec<Step<'a>>,
 }
 
@@ -438,9 +441,12 @@ enum Step<'a> {
 }
 
 fn taken<'a>(keys: &Mvcc, req: &'a pb::TxnRequest, budget: &mut Budget) -> EtcdResult<Taken<'a>> {
-    let mut succeeded = true;
+    let (mut succeeded, mut compared) = (true, 0);
     for c in &req.compare {
-        succeeded = succeeded && compare(keys, c, budget)?;
+        if succeeded {
+            succeeded = compare(keys, c, budget)?;
+            compared += 1;
+        }
     }
     let ops = if succeeded {
         &req.success
@@ -457,7 +463,11 @@ fn taken<'a>(keys: &Mvcc, req: &'a pb::TxnRequest, budget: &mut Budget) -> EtcdR
         })
     };
     let ops = ops.map(step).collect::<EtcdResult<_>>()?;
-    Ok(Taken { succeeded, ops })
+    Ok(Taken {
+        succeeded,
+        compared,
+        ops,
+    })
 }
 
 // ── Changing ───────────────────────────────────────────────────────────────
@@ -470,6 +480,7 @@ pub(crate) struct Change<'a> {
     /// The last revision there is.
     before: u64,
     events: Vec<WatchEvent>,
+    done: Operations,
 }
 
 impl<'a> Change<'a> {
@@ -481,6 +492,7 @@ impl<'a> Change<'a> {
             before: keys.revision,
             keys,
             events: Vec::new(),
+            done: Operations::default(),
         }
     }
 
@@ -511,6 +523,8 @@ impl<'a> Change<'a> {
         let lease = kept.as_ref().filter(|_| req.ignore_lease);
         let lease = lease.map_or(Some(req.lease), |kv| kv.lease);
         let lease = lease.filter(|lease| *lease != 0);
+        self.done.puts += 1;
+        self.done.put_bytes += req.key.len() + value.len();
         let next = self.next();
         let (kv, before) = self.keys.put(next, &req.key, value, lease);
         let before = before.map(Arc::unwrap_or_clone);
@@ -526,6 +540,7 @@ impl<'a> Change<'a> {
     }
 
     pub fn delete_range(&mut self, req: &pb::DeleteRangeRequest) -> pb::DeleteRangeResponse {
+        self.done.deletes += 1;
         let range = Keys::new(&req.key, &req.range_end);
         let keys: Vec<Vec<u8>> = self.keys.live(range).map(|kv| kv.key.clone()).collect();
         let before = self.delete(&keys);
@@ -627,9 +642,12 @@ impl<'a> Change<'a> {
     }
 
     fn carry_out(&mut self, taken: Taken) -> pb::TxnResponse {
+        // etcd looks for what it compares with a range.
+        self.done.ranges += taken.compared;
         let ops = taken.ops.into_iter().map(|op| match op {
             // Only a range that was not checked can have no answer.
             Step::Range(req) => {
+                self.done.ranges += 1;
                 let resp = range(&self.keys, self.revision(), req);
                 Response::ResponseRange(resp.unwrap_or_default())
             }
@@ -651,6 +669,7 @@ impl<'a> Change<'a> {
     /// Makes it the last revision, if anything has changed, and tells those who
     /// watch.
     pub fn end(mut self) {
+        self.store.numbers().add(&self.done);
         if self.events.is_empty() {
             return;
         }

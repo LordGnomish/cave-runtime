@@ -14,6 +14,7 @@
 pub mod cluster;
 pub mod disk;
 pub mod http;
+pub mod node;
 mod process;
 pub mod raft;
 
@@ -76,6 +77,12 @@ impl Page {
     }
 }
 
+fn the_process() -> Arc<Registry> {
+    let mut registry = Registry::default();
+    process::register(&mut registry);
+    Arc::new(registry)
+}
+
 /// The parts that every server has: the process, and the front door.
 pub struct Parts {
     pub page: Page,
@@ -85,9 +92,7 @@ pub struct Parts {
 impl Parts {
     pub fn new() -> Self {
         let page = Page::default();
-        let mut registry = Registry::default();
-        process::register(&mut registry);
-        page.add(Arc::new(registry));
+        page.add(the_process());
         let mut registry = Registry::default();
         let http = http::Requests::register(&mut registry);
         page.add(Arc::new(registry));

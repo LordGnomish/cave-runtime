@@ -12,6 +12,7 @@ use super::{caller, Answer, Server, LARGEST_MESSAGE};
 use crate::auth::{end_of, Caller, Reader};
 use crate::error::EtcdError;
 use crate::kv;
+use crate::metrics::Stream;
 use crate::models::EventType;
 use crate::mvcc::Keys;
 use crate::pb::watch_create_request::FilterType;
@@ -51,6 +52,7 @@ impl Watch for Server {
             answers,
             watches: BTreeMap::new(),
             next_id: 0,
+            numbers: self.store.numbers().stream(),
         };
         tokio::spawn(watches.run(req.into_inner()));
         Ok(Response::new(ReceiverStream::new(stream)))
@@ -89,6 +91,7 @@ struct Watches {
     answers: mpsc::Sender<Result<pb::WatchResponse, Status>>,
     watches: BTreeMap<i64, Watched>,
     next_id: i64,
+    numbers: Stream,
 }
 
 impl Watches {
@@ -120,6 +123,8 @@ impl Watches {
             if sent.is_err() {
                 return;
             }
+            self.numbers.has(self.watches.len());
+            self.numbers.has_sent();
         }
     }
 
@@ -238,6 +243,7 @@ impl Watches {
             let Some(watched) = self.watches.get_mut(&id) else {
                 return Ok(come_to);
             };
+            let first = watched.next;
             let (events, revision, compacted) = {
                 let keys = self.server.store.keys.read();
                 let keys = keys.unwrap_or_else(PoisonError::into_inner);
@@ -292,6 +298,7 @@ impl Watches {
                 events,
                 ..self.about(id, until.min(revision))
             };
+            self.numbers.sends(first, answer.events.len());
             for answer in fragments(answer, fragment) {
                 self.send(answer).await?;
             }
