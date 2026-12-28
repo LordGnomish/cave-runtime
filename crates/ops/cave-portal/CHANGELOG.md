@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `/account/password` has a part for the account at a provider elsewhere, where the
+  server has one, and `/admin/people` shows who has such an account.
 - **The pages of a new server are empty.** Users, clusters, rules and figures that
   were examples from the source are gone from every server; only the tests of
   this crate have them (feature `examples`). A table without rows says what would

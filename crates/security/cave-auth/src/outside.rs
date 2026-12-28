@@ -74,12 +74,15 @@ pub struct Sent<'a> {
     pub verifier: &'a str,
 }
 
+/// What came of the last question, or why nothing did.
+type Asked = Result<Arc<Known>, String>;
+
 pub struct Provider {
     issuer: String,
     client_id: String,
     secret: Option<String>,
     http: reqwest::Client,
-    known: Mutex<Option<(Instant, Result<Arc<Known>, String>)>>,
+    known: Mutex<Option<(Instant, Asked)>>,
 }
 
 impl fmt::Debug for Provider {
@@ -255,7 +258,7 @@ impl Provider {
     /// waits for that.
     async fn known(&self) -> Result<Arc<Known>, OutsideError> {
         let mut known = self.known.lock().await;
-        let is_good = |since: &Instant, known: &Result<_, _>| {
+        let is_good = |since: &Instant, known: &Asked| {
             let lasts = known.as_ref().map_or(NONE_LASTS, |_| DOCUMENT_LASTS);
             since.elapsed() < lasts
         };
