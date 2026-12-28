@@ -297,6 +297,36 @@ async fn only_a_node_of_the_control_plane_speaks_there() {
     assert_eq!(core.current_term(), 0);
 }
 
+/// What one node of several has promised to the others is not forgotten: without
+/// it there is no start.
+#[tokio::test]
+async fn a_node_that_cannot_read_what_it_has_promised_does_not_start() {
+    let folder = TempDir::new().unwrap();
+    let peers = "2:127.0.0.1:1,3:127.0.0.1:2";
+    init(
+        folder.path(),
+        CLUSTER,
+        "127.0.0.1:0",
+        "multi",
+        peers,
+        1,
+        false,
+    )
+    .unwrap();
+    let state = folder.path().join("raft/state.bin");
+    fs::create_dir(folder.path().join("raft")).unwrap();
+    fs::write(&state, "{").unwrap();
+    let Err(error) = ClusterRuntime::load(Some(folder.path())).await else {
+        panic!("it starts");
+    };
+    let error = format!("{error:#}");
+    assert!(error.contains(state.to_str().unwrap()), "{error}");
+    assert_eq!(fs::read_to_string(&state).unwrap(), "{");
+    // Without the file it is a new node.
+    fs::remove_file(&state).unwrap();
+    assert!(ClusterRuntime::load(Some(folder.path())).await.is_ok());
+}
+
 /// Three nodes that know each other by their certificates choose a leader, and
 /// what is written there is on all of them.
 #[tokio::test(flavor = "multi_thread")]

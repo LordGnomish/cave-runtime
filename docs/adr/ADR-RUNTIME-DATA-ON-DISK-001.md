@@ -61,6 +61,7 @@ what they can count on, nor somebody who changes a file what they have to do.
 | `etcd/wal.log` | every change of a key or a lease | records, one after the other, each with the number of its kind |
 | `apiserver/snapshot.json` | the objects | JSON |
 | `apiserver/wal.log` | every change of an object | records of JSON |
+| `raft/state.bin` | with several nodes: the term, the vote and the log of Raft | JSON |
 
 With #83 comes `people.json`, and with [#94][94] the folders of containers and
 pods. The same goes for them.

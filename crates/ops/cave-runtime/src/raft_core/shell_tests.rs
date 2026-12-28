@@ -261,3 +261,63 @@ async fn the_driver_outlives_a_write_that_fails() {
     }
     panic!("the node does not stand for election");
 }
+
+// ── A file that cannot be read ───────────────────────────────────────────────
+
+/// Neither is it taken for the file of a new node, nor written over.
+#[test]
+fn a_state_that_cannot_be_read_ends_the_start() {
+    for (what, text) in [
+        ("an empty file", ""),
+        ("a part of it", r#"{"current_term":7,"voted_for":2,"lo"#),
+        ("zeros", "\0\0\0\0\0\0"),
+        ("another file", r#"{"version":1}"#),
+        (
+            "a gap in the log",
+            r#"{"current_term":7,"voted_for":2,"log":[{"term":1,"index":2,"command":[]}]}"#,
+        ),
+        (
+            "an entry of a term that is not yet",
+            r#"{"current_term":7,"voted_for":2,"log":[{"term":8,"index":1,"command":[]}]}"#,
+        ),
+    ] {
+        let folder = TempDir::new().unwrap();
+        let state_path = node(&folder, 1).state_path.clone();
+        fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+        fs::write(&state_path, text).unwrap();
+        let folder = folder.path().join("1");
+        let started = RaftCore::load_or_init(1, vec![1, 2, 3], &folder, Instant::now());
+        let error = match started {
+            Ok(core) => panic!("{what}: a node in term {}", core.current_term()),
+            Err(error) => format!("{error:#}"),
+        };
+        for word in [state_path.to_str().unwrap(), "docs/runbook/04"] {
+            assert!(error.contains(word), "{what}: {error}");
+        }
+        assert_eq!(fs::read_to_string(&state_path).unwrap(), text, "{what}");
+    }
+}
+
+/// What the runbook says to do then: the node gets the file of the one that leads.
+#[test]
+fn a_node_goes_on_with_the_state_of_the_leader() {
+    let folder = TempDir::new().unwrap();
+    let now = Instant::now();
+    let (mut leader, mut broken) = (node(&folder, 1), node(&folder, 2));
+    leader.become_leader_for_test(now);
+    leader.propose(b"a".to_vec()).unwrap();
+    let args = to(&mut leader, 2);
+    broken.handle_append_entries(args, now).unwrap();
+    fs::write(&broken.state_path, "").unwrap();
+
+    fs::copy(&leader.state_path, &broken.state_path).unwrap();
+    let mut again = node(&folder, 2);
+    assert_eq!(again.persistent, leader.persistent);
+    // It has no vote for somebody else in the term of that leader.
+    let reply = again.handle_request_vote(asks(3, leader.current_term()), now);
+    assert!(!reply.unwrap().vote_granted);
+    leader.propose(b"b".to_vec()).unwrap();
+    let args = to(&mut leader, 2);
+    assert!(again.handle_append_entries(args, now).unwrap().success);
+    assert_eq!(again.persistent.log, leader.persistent.log);
+}

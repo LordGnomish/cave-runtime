@@ -7,6 +7,7 @@ use super::{
     AppendEntriesArgs, AppendEntriesReply, LogEntry, LogIndex, NodeId, PersistentState,
     RequestVoteArgs, RequestVoteReply, Term,
 };
+use anyhow::{Result, bail};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The state as it is after a write: the entries that stay, and the new ones.
@@ -18,7 +19,8 @@ pub struct Saved<'a> {
     pub log: [&'a [LogEntry]; 2],
 }
 
-pub fn read_state(bytes: &[u8]) -> serde_json::Result<PersistentState> {
+/// The state in a file, if it can be one.
+pub fn read_state(bytes: &[u8]) -> Result<PersistentState> {
     #[derive(Deserialize)]
     struct Saved {
         current_term: Term,
@@ -31,11 +33,15 @@ pub fn read_state(bytes: &[u8]) -> serde_json::Result<PersistentState> {
         voted_for,
         log,
     } = serde_json::from_slice(bytes)?;
-    Ok(PersistentState {
+    let state = PersistentState {
         current_term,
         voted_for,
         log,
-    })
+    };
+    if !state.is_sound() {
+        bail!("its entries or terms are not one after the other");
+    }
+    Ok(state)
 }
 
 #[derive(Serialize, Deserialize)]

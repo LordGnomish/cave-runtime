@@ -12,6 +12,7 @@
 
 use anyhow::{Context, Result};
 use cave_quorum::{Node, Step, Write};
+use std::io::ErrorKind;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -95,9 +96,21 @@ impl std::ops::DerefMut for RaftCore {
     }
 }
 
+/// Why there is no start with a state that nobody can read, and what the operator
+/// can do.
+fn unreadable(state: &Path) -> String {
+    format!(
+        "cannot read the state of Raft {}. It says what this node has promised to the others: \
+         without it the node could vote twice, or lose a change that was answered. Leave the file \
+         where it is, and give the node the state of the one that leads, as section 4.13 of \
+         docs/runbook/04-kubernetes-infrastructure.md says",
+        state.display()
+    )
+}
+
 impl RaftCore {
     /// The node with what is in `<data_dir>/raft/state.bin`, or a new one if there
-    /// is no such file.
+    /// is no such file. One that cannot be read is an error, and stays as it is.
     pub fn load_or_init(
         local_id: NodeId,
         members: Vec<NodeId>,
@@ -105,26 +118,20 @@ impl RaftCore {
         now: Instant,
     ) -> Result<Self> {
         let state_path = data_dir.join("raft").join("state.bin");
-        let persistent = if state_path.exists() {
-            let bytes = std::fs::read(&state_path)
-                .with_context(|| format!("read {}", state_path.display()))?;
-            match form::read_state(&bytes) {
-                Ok(s) => {
-                    info!(
-                        path = %state_path.display(),
-                        term = s.current_term,
-                        log_len = s.log.len(),
-                        "raft persistent state restored"
-                    );
-                    s
-                }
-                Err(e) => {
-                    warn!(error = %e, "raft state.bin parse failed — starting fresh");
-                    PersistentState::default()
-                }
+        let persistent = match std::fs::read(&state_path) {
+            Ok(bytes) => {
+                let state = form::read_state(&bytes);
+                let state = state.with_context(|| unreadable(&state_path))?;
+                info!(
+                    path = %state_path.display(),
+                    term = state.current_term,
+                    log_len = state.log.len(),
+                    "raft persistent state restored"
+                );
+                state
             }
-        } else {
-            PersistentState::default()
+            Err(e) if e.kind() == ErrorKind::NotFound => PersistentState::default(),
+            Err(e) => return Err(e).with_context(|| unreadable(&state_path)),
         };
         let mut core = Self {
             node: Node::new(local_id, members, persistent, (0, 0)),
