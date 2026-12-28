@@ -53,6 +53,10 @@ the runtime hits `v1.0`.
   revision; a range at a revision that is still to come is refused with 400; a
   store that was put back from a snapshot has nothing from before it.
 - The server chooses the number of a lease at random.
+- Leases are in a snapshot (`snap_db`, version 3, only if there are any). After a
+  start the whole time of a lease is ahead of it.
+- A watch hears of a change when it is kept (`KvStore::has_a_log`,
+  `is_kept_up_to`). Without a log that is at once.
 - Envelopes (`kms`, `kms_v2`, `kms_chain`) have a new random key and nonce for
   each value, and both the value and its key are sealed with AES-256-GCM. The
   wire format of `kms_v2` is version 2, and envelopes from before are not

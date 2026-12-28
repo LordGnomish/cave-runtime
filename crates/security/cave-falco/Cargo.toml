@@ -11,7 +11,7 @@ org        = "falcosecurity"
 repo       = "falco"
 version    = "0.43.1"
 # falcosecurity/falco @ 0.43.1 — Apache-2.0
-source_sha = "2c5f1ee9a4f3b5d6c7e8f9a0b1c2d3e4f5a6b7c8"
+source_sha = "ce1de5597be047f9cd48a131794ac35bdfa5f97a"
 license    = "Apache-2.0"
 
 [dependencies]

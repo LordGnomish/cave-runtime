@@ -233,15 +233,23 @@ async fn a_value_with_records_in_it_is_a_value() {
 /// such a value, or the one behind it. What it lacks can be there as zeros.
 #[tokio::test]
 async fn a_value_with_a_record_in_it_stays_one_when_the_log_is_cut_off() {
-    let newer = Record {
-        op: PUT,
-        revision: 9,
-        key: b"k",
-        value: b"inside",
-        older: false,
-        continues: false,
+    // One whose checksum is text, as the value of a request over HTTP is.
+    let newer = |n: u32| {
+        let value = format!("inside {n}");
+        let record = Record {
+            op: PUT,
+            revision: 9,
+            key: b"k",
+            value: value.as_bytes(),
+            older: false,
+            continues: false,
+            lease: None,
+        };
+        record.encode()
     };
-    for inside in [newer.encode(), put(9, "k", "inside")] {
+    let is_text = |record: &Vec<u8>| std::str::from_utf8(record).is_ok();
+    let newer = (0..).map(newer).find(is_text).unwrap();
+    for inside in [newer, put(9, "k", "inside")] {
         let copy = String::from_utf8([&inside, &b"and more"[..]].concat()).unwrap();
         let folder = a_folder(None, b"");
         let (store, log) = start(&folder).await;

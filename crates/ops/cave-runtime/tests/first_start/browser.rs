@@ -72,7 +72,7 @@ impl<'a> Browser<'a> {
         if !cookies.is_empty() {
             headers += &format!("Cookie: {}\r\n", cookies.join("; "));
         }
-        if let Some(token) = self.cookies.get("cave_csrf") {
+        if let Some(token) = self.cookies.get("__Host-cave_csrf") {
             headers += &format!("X-CSRF-Token: {token}\r\n");
         }
         headers

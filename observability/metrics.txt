@@ -5,11 +5,15 @@ cave_data_folder_size_bytes | gauge |  | Size of the disk of the data folder.
 cave_http_request_duration_seconds | histogram | route | Time from a request to the front door to the beginning of the answer.
 cave_http_requests_in_flight | gauge |  | Requests to the front door whose answer has not begun.
 cave_http_requests_total | counter | code,method,route | Requests to the front door, by method, pattern of the route and status; 499 is a client that has gone before the answer.
+cave_password_checks_total | counter | result | Names and passwords that were sent, by what has come of them; nobody has looked at those with too_many and failed.
+cave_people | gauge |  | People who are kept, disabled ones too.
+cave_people_readable | gauge |  | Whether the server has its people and can read them: with 0 nobody signs in.
 cave_raft_commit_duration_seconds | histogram |  | Time from a proposal at this node until it is applied here.
 cave_raft_log_entries | gauge |  | Entries in the log of Raft, which has all since the cluster was made.
 cave_raft_term | gauge |  | The term of Raft.
 cave_runtime_build_info | gauge | version | The version of the program.
 cave_runtime_tasks | gauge |  | Tasks of the program that have not ended.
+cave_sessions | gauge | kind | Sessions that go on, at the portal and at the image registry.
 cave_store_file_modified_timestamp_seconds | gauge | file | When a file in the data folder was written last, since unix epoch in seconds.
 cave_store_file_size_bytes | gauge | file | Size of a file in the data folder.
 cave_store_write_failures_total | counter | store | How often something that has changed could not be written to the log of its store.

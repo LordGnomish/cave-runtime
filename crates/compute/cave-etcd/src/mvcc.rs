@@ -217,14 +217,8 @@ impl Mvcc {
             EventType::Delete => self.live.remove(key),
         };
         let lease = before.and_then(|kv| kv.lease);
-        if let Some(lease) = lease.filter(|lease| kv.lease != Some(*lease)) {
-            if let Some(keys) = self.by_lease.get_mut(&lease) {
-                keys.remove(key);
-                if keys.is_empty() {
-                    self.by_lease.remove(&lease);
-                }
-            }
-        }
+        self.detach(&kv.key, lease.filter(|lease| kv.lease != Some(*lease)));
+        let key = &kv.key;
         if let Some(lease) = kv.lease {
             self.by_lease.entry(lease).or_default().insert(key.clone());
         }
@@ -239,6 +233,45 @@ impl Mvcc {
     pub fn restore(&mut self, kv: KeyValue) {
         let next = self.next_in(kv.mod_revision);
         self.keep(next, EventType::Put, Arc::new(kv));
+    }
+
+    /// Changes the lease of a key, and nothing else about it. For a store that
+    /// is put back.
+    pub fn attach(&mut self, key: &[u8], lease: Option<i64>) {
+        let Some(before) = self.live.get(key) else {
+            return;
+        };
+        let kv = Arc::new(KeyValue {
+            lease,
+            ..KeyValue::clone(before)
+        });
+        let lease_before = before.lease;
+        self.detach(key, lease_before);
+        if let Some(lease) = lease {
+            self.by_lease.entry(lease).or_default().insert(key.to_vec());
+        }
+        let last = self.index.get(key).and_then(|revs| revs.last());
+        if let Some(entry) = last.and_then(|rev| self.history.get_mut(rev)) {
+            entry.kv = kv.clone();
+        }
+        self.live.insert(key.to_vec(), kv);
+    }
+
+    fn detach(&mut self, key: &[u8], lease: Option<i64>) {
+        let Some(lease) = lease else {
+            return;
+        };
+        if let Some(keys) = self.by_lease.get_mut(&lease) {
+            keys.remove(key);
+            if keys.is_empty() {
+                self.by_lease.remove(&lease);
+            }
+        }
+    }
+
+    /// The leases that keys are attached to.
+    pub fn leases(&self) -> impl Iterator<Item = i64> + '_ {
+        self.by_lease.keys().copied()
     }
 
     /// The number of the next change in a revision that is put back.
