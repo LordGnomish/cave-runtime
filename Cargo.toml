@@ -61,7 +61,6 @@ uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 anyhow = "1"
-config = "0.14"
 clap = { version = "4", features = ["derive"] }
 # Cryptography
 sha2 = "0.10"
