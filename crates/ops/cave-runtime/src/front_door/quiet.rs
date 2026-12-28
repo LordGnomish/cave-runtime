@@ -96,10 +96,32 @@ impl Quiet {
             drop(minute);
         });
     }
+
+    /// Writes the numbers of the minutes that are not over yet. The program
+    /// calls it when it ends, because nothing is dropped then.
+    pub fn end(&self) {
+        let lines = std::mem::take(&mut *self.lines());
+        for (key, again) in lines {
+            write_more(&key, again);
+        }
+    }
+}
+
+/// Writes how many more there were, if there were any.
+fn write_more(key: &Key, again: u64) {
+    match key {
+        _ if again == 0 => {}
+        Some((_, said)) => said.write(None, Some(again)),
+        None => tracing::info!(
+            target: AUDIT,
+            again,
+            "requests without a session that have no line of their own"
+        ),
+    }
 }
 
 /// The time in which a line is not written again. It is over when this is
-/// dropped, also if the program ends before.
+/// dropped.
 struct Minute {
     quiet: Arc<Quiet>,
     key: Key,
@@ -108,15 +130,7 @@ struct Minute {
 impl Drop for Minute {
     fn drop(&mut self) {
         let again = self.quiet.lines().remove(&self.key);
-        match (again, &self.key) {
-            (None | Some(0), _) => {}
-            (again, Some((_, said))) => said.write(None, again),
-            (again, None) => tracing::info!(
-                target: AUDIT,
-                again,
-                "requests without a session that have no line of their own"
-            ),
-        }
+        write_more(&self.key, again.unwrap_or(0));
     }
 }
 

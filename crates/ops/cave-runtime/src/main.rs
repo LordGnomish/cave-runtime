@@ -239,6 +239,7 @@ async fn main() -> anyhow::Result<()> {
         cluster,
         local,
         page: metrics.page,
+        quiet: metrics.http.quiet,
     };
     serve(cli, app, started, signing_key, data_dir, dev_mode, files).await
 }
@@ -251,6 +252,8 @@ struct Started {
     local: Local,
     /// The page of numbers, which gets those of the cluster.
     page: metrics::Page,
+    /// The lines of the log about requests without a session.
+    quiet: Arc<front_door::quiet::Quiet>,
 }
 
 /// What the parts of a node have in common with the routes.
@@ -742,6 +745,7 @@ async fn serve(
         cluster,
         local,
         page,
+        quiet,
     } = started;
     let mut opened = None;
     match &cluster {
@@ -842,6 +846,7 @@ async fn serve(
     if let Err(e) = temporary_files.remove() {
         tracing::warn!(error = %e, "temporary files stay behind");
     }
+    quiet.end();
     match ended {
         Ok(signal) => {
             info!(%signal, "CAVE Runtime ends");
