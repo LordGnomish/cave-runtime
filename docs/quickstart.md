@@ -183,7 +183,14 @@ Nothing has to be set. This is what a start looks at:
 | `CAVE_WEBHOOK_SECRET` | | a webhook needs a token |
 | `CAVE_TRUSTED_PROXIES` | | the address of a request is the one its connection is from |
 | `CAVE_STORE_SECRET` | | a new key at every start, which only the server knows |
-| `RUST_LOG` | | `cave_runtime=info,tower_http=info` |
+| `CAVE_RUN_PODS` | `--run-pods` | this computer runs no pods |
+| `RUST_LOG` | | `warn,cave_runtime=info,tower_http=info` |
+
+With `--run-pods` a Linux computer runs what somebody applies, and the server is
+root there. **Whoever may make a pod can then become root on the computer**, every
+`platform_admin` among them. Read
+[One computer that runs what you apply](runbook/06-one-computer.md) before the
+first start.
 
 The data folder belongs to the user the server runs as, or to root, and is on
 a disk that keeps the owner and the permissions of a file. The server looks at
@@ -219,7 +226,8 @@ takes the two users that are shown on it, and `POST /api/auth/token` gives
 everyone who asks a token for any name and with any role, without a password.
 Leave it off on a server that anybody else can reach. Tokens count in the mode
 they were given out in: after the next start without `CAVE_DEV_MODE` the ones
-from this mode are worth nothing.
+from this mode are worth nothing. The objects of Kubernetes that port 8080 has in
+this mode are not those of a cluster, and are gone when the server ends.
 
 What a token is good for is up to the roles in it: `viewer` reads, `developer`
 reads and writes in the modules, `platform_admin` does everything, and
