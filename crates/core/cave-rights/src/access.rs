@@ -175,11 +175,24 @@ pub fn is_tenant(name: &str) -> bool {
     true
 }
 
-/// The tenant that somebody is bound to. Whoever is bound to one gets that one
-/// and no other: it is the one they are in, and it is valid. Whoever reads in
-/// the whole platform is bound to none, and may name one.
-pub fn bound_to<'a>(who: &Somebody<'a>) -> Option<&'a str> {
-    match Access::Reader.is_for(Some(who)) {
+/// The tenant that somebody is bound to who is let in with `access`. Whoever is
+/// bound to one gets that one and no other: it is the one they are in, and it is
+/// valid. Whoever may do the same in the whole platform is bound to none, and may
+/// name one.
+///
+/// So whoever reads in the whole platform and writes in one tenant writes in that
+/// one, and reads in each.
+pub fn bound_to<'a>(who: &Somebody<'a>, access: Access) -> Option<&'a str> {
+    let in_all = match access {
+        Access::TenantWriter | Access::Writer => Access::Writer,
+        Access::TenantAdmin | Access::PlatformAdmin => Access::PlatformAdmin,
+        Access::Everybody
+        | Access::SignedIn
+        | Access::TenantReader
+        | Access::Auditor
+        | Access::Reader => Access::Reader,
+    };
+    match in_all.is_for(Some(who)) {
         true => None,
         false => tenant_of(who),
     }

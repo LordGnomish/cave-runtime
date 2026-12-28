@@ -65,10 +65,10 @@ fn somebody(claims: &JwtClaims) -> Somebody<'_> {
     }
 }
 
-/// The tenant that somebody is bound to: whoever reads in the whole platform
-/// is bound to none, and may name one.
-pub fn bound_to(claims: &JwtClaims) -> Option<&str> {
-    rights::bound_to(&somebody(claims))
+/// The tenant that somebody is bound to who is let in with `access`: whoever may do
+/// the same in the whole platform is bound to none, and may name one.
+pub fn bound_to(claims: &JwtClaims, access: Access) -> Option<&str> {
+    rights::bound_to(&somebody(claims), access.decided())
 }
 
 #[cfg(test)]
@@ -163,13 +163,20 @@ mod tests {
     }
 
     #[test]
-    fn only_who_reads_everywhere_may_name_a_tenant() {
-        assert_eq!(
-            bound_to(&claims(&["tenant_admin"], Some("acme"))),
-            Some("acme")
-        );
-        assert_eq!(bound_to(&claims(&["platform_admin"], Some("acme"))), None);
-        assert_eq!(bound_to(&claims(&[], None)), None);
+    fn only_who_may_do_it_everywhere_may_name_a_tenant() {
+        let [reads, writes] = [Access::TenantReader, Access::TenantWriter];
+        for (roles, access, expected) in [
+            (&["tenant_admin"][..], writes, Some("acme")),
+            (&["platform_admin"], writes, None),
+            (&["viewer"], reads, None),
+            // Whoever reads everywhere and writes in one tenant writes in that one.
+            (&["viewer", "tenant_developer"], reads, None),
+            (&["viewer", "tenant_developer"], writes, Some("acme")),
+        ] {
+            let claims = claims(roles, Some("acme"));
+            assert_eq!(bound_to(&claims, access), expected, "{roles:?} {access:?}");
+        }
+        assert_eq!(bound_to(&claims(&[], None), reads), None);
     }
 
     #[test]
@@ -188,7 +195,7 @@ mod tests {
             let signed_in = [Access::Everybody, Access::SignedIn];
             assert_eq!(may(&["tenant_admin"], Some(name)), signed_in, "{name:?}");
             let claims = claims(&["tenant_admin"], Some(name));
-            assert_eq!(bound_to(&claims), None, "{name:?}");
+            assert_eq!(bound_to(&claims, Access::TenantAdmin), None, "{name:?}");
         }
         // For the platform the name plays no part.
         assert_eq!(may(&["platform_admin"], Some("default")), ALL);

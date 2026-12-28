@@ -279,10 +279,14 @@ async fn there_is_no_second_list_of_people() {
 const HERE: &str = "127.0.0.1:8080";
 
 fn token(key: &SigningKey, role: &str, tenant: Option<&str>) -> String {
+    token_with(key, &[role], tenant)
+}
+
+fn token_with(key: &SigningKey, roles: &[&str], tenant: Option<&str>) -> String {
     key.sign(&JwtClaims {
         sub: "somebody".into(),
         email: "somebody@example.com".into(),
-        roles: vec![role.into()],
+        roles: roles.iter().map(|role| role.to_string()).collect(),
         tenant_id: tenant.map(str::to_owned),
         exp: Utc::now().timestamp() as usize + 60,
     })
@@ -477,6 +481,33 @@ async fn the_logs_of_a_tenant_are_for_the_tenant() {
         send(&app, "POST", "/loki/api/v1/push", &[]).await.status(),
         401
     );
+}
+
+/// With a role for the whole platform and one in a tenant the one counts that lets
+/// somebody in.
+#[tokio::test]
+async fn whoever_reads_everywhere_and_writes_in_one_tenant_writes_in_that_one() {
+    let key = key();
+    let app = door(&key, "");
+    let (push, tail) = ("/loki/api/v1/push", "/loki/api/v1/tail");
+    for (roles, method, path, expected) in [
+        (["viewer", "tenant_developer"], "POST", push, "acme"),
+        (["viewer", "tenant_admin"], "POST", push, "acme"),
+        (["viewer", "tenant_developer"], "GET", tail, "other"),
+        (["developer", "tenant_viewer"], "POST", push, "other"),
+    ] {
+        let bearer = format!("Bearer {}", token_with(&key, &roles, Some("acme")));
+        let headers = [
+            ("authorization", bearer.as_str()),
+            ("x-scope-orgid", "other"),
+        ];
+        let answer = send(&app, method, path, &headers).await;
+        assert_eq!(
+            json_of(answer).await["tenant"],
+            expected,
+            "{roles:?} {path}"
+        );
+    }
 }
 
 #[tokio::test]
