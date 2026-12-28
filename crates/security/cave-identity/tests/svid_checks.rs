@@ -298,6 +298,21 @@ fn a_leaf_is_what_the_spiffe_document_says() {
         unknown.set_criticality(true);
         p.custom_extensions.push(unknown);
     }));
+    // Beside its name one that cannot be read: a URI whose bytes are no text.
+    let names = |second: &[u8]| {
+        let mut names = Vec::new();
+        for name in [WHO.as_bytes(), second] {
+            names.extend([0x86, name.len() as u8]);
+            names.extend(name);
+        }
+        let mut content = vec![0x30, names.len() as u8];
+        content.append(&mut names);
+        CustomExtension::from_oid_content(&[2, 5, 29, 17], content)
+    };
+    assert!(!is_good(&ca, |p| {
+        p.subject_alt_names.clear();
+        p.custom_extensions.push(names(&[0xff, 0xfe]));
+    }));
 }
 
 /// The owner of a leaf is not an authority.

@@ -32,6 +32,7 @@ zstd = { workspace = true }
 regex = { workspace = true }
 
 [dev-dependencies]
+hex = { workspace = true }
 cave-core = { path = "../../core/cave-core", features = ["http-testing"] }
 proptest = "1"
 tokio = { workspace = true }

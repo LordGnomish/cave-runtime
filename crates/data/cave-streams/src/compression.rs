@@ -168,6 +168,27 @@ mod tests {
     const PAYLOAD: &[u8] =
         b"The quick brown fox jumps over the lazy dog. Kafka message compression test.";
 
+    /// What is stored has to be read by later versions as well. The first was
+    /// made with lz4_flex 0.11, the second with zstd 1.5.7.
+    #[test]
+    fn what_was_compressed_before_is_still_read() {
+        let text = "a line of a log, and a line of a log again\n".repeat(8);
+        for (codec, stored) in [
+            (
+                Codec::Lz4,
+                "58010000f00561206c696e65206f662061206c6f672c20616e640b000815007f20616761696e0a2b00ff1560616761696e0a",
+            ),
+            (
+                Codec::Zstd,
+                "28b52ffd0058450100e061206c696e65206f662061206c6f672c20616e642020616761696e0a03001b4ea9206767623799",
+            ),
+        ] {
+            let stored = hex::decode(stored).unwrap();
+            let read = decompress(codec, &stored).unwrap();
+            assert_eq!(read, text.as_bytes(), "{codec:?}");
+        }
+    }
+
     fn roundtrip(codec: Codec) {
         let compressed = compress(codec, PAYLOAD).unwrap();
         if codec != Codec::None {
