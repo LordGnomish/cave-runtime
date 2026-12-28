@@ -1124,6 +1124,28 @@ async fn equal_requests_without_a_session_are_one_line_in_a_minute() {
     assert_eq!(log.take(), [Value::Null; 0]);
 }
 
+/// The server ends without waiting for the minute.
+#[tokio::test(start_paused = true)]
+async fn the_number_of_equal_requests_is_written_at_the_end_as_well() {
+    let parts = Parts::new();
+    let modules = Router::new().route("/admin/vault", get(echo));
+    let app = before(modules, settings(&key(), ""), &parts.http);
+    let log = Log::begin();
+    for _ in 0..5 {
+        let request = from("192.0.2.1", "GET", "/admin/vault", None);
+        app.clone().oneshot(request).await.unwrap();
+    }
+    assert_eq!(log.take().len(), 1);
+    parts.http.quiet.end();
+    let last = log.take();
+    assert_eq!(last.len(), 1, "{last:#?}");
+    assert_eq!(last[0]["again"], 4);
+    // It is written once.
+    parts.http.quiet.end();
+    a_minute().await;
+    assert_eq!(log.take(), [Value::Null; 0]);
+}
+
 /// Who has done something, or was not let do it, can be counted by the lines.
 #[tokio::test(start_paused = true)]
 async fn what_somebody_with_a_token_does_has_a_line_each_time() {
