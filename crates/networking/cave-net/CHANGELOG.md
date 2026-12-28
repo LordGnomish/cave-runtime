@@ -32,6 +32,10 @@ the runtime hits `v1.0`.
 - Network policies pass every case of Kubernetes 1.38, over TCP, UDP and SCTP.
   Tested with the CNI plugins 1.10.0, `nft` 1.1.7, `conntrack` 1.4.9 and Linux
   7.4.
+- `encrypt` in the settings of the pod network: what goes to the pods of other
+  nodes is encrypted with the WireGuard of the kernel, or does not go. It needs
+  the program `wg`. `NodeInfo` has a `public_key` for it, and `NodeNetwork` says
+  that of its node.
 - The routes say what is so: `GET /api/net/pods` lists the pods of that network
   (503 while it is not running), and nobody gets an address over HTTP any
   more. The model of policies looks at peers, ports, egress and every policy, and its addresses

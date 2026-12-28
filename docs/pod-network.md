@@ -86,6 +86,8 @@ network.detach(&container_id).await?;
 | Rules for what a pod may send | table `bridge cave0_pods` |
 | Addresses and what is attached | `pod-network.json` in the data folder |
 | Tunnel to nodes behind a router | `cave0x` |
+| Encrypted way to all other nodes, with `encrypt` | `cave0w` |
+| The private key for that, for nobody but root | `wireguard.key` in the data folder |
 | Routes to other nodes | `proto 201`, with a metric that follows from the name of the bridge |
 | The last state of the cluster | `policies.json`, `nodes.json` there |
 | What the programs are told, while they run | a folder in `/run/cave-net` |
@@ -183,8 +185,8 @@ and the throughput of one connection was the same with and without policies
   or a service leads there, goes to pods and not to other nodes or outside,
   also on a node without a tunnel. A service outside the cluster on UDP 8474
   needs another `tunnel_port`. Clients outside may have that port themselves.
-- **The tunnel does not encrypt.** Who can read the network between the nodes
-  can read what pods send each other. With routes it is the same. That network
+- **Neither the tunnel nor a route encrypts.** Who can read the network between the nodes
+  can read what pods send each other. Without `encrypt` that network
   has to be a trusted one also for who can send there: the nodes know each
   other by their addresses and nothing else.
 - A pod that sends more than fits through the tunnel is told so by its own node
@@ -200,6 +202,39 @@ and the throughput of one connection was the same with and without policies
 
 On one machine with four cores, one connection moved about 14 Gbit/s between
 nodes over a route and 5 Gbit/s through the tunnel.
+
+### Encryption between nodes
+
+With `encrypt` in the settings, what goes to the pods of other nodes is
+encrypted by the WireGuard of the kernel. Why it is made like this is in
+[ADR-RUNTIME-POD-ENCRYPTION-001](adr/ADR-RUNTIME-POD-ENCRYPTION-001.md).
+
+- It needs WireGuard in the kernel (Linux 5.6 or later) and the program `wg`
+  (package `wireguard-tools`), and UDP port 8475 (`encryption_port`) open
+  between the nodes.
+- Each node makes its own key when it needs one. The private one stays in
+  `wireguard.key`. `public_key` gives the other one, which the other nodes have
+  to be told as `public_key` of `NodeInfo`. Nothing does that by itself yet, and
+  `cave-runtime` has no setting for `encrypt`.
+- Every other node is reached like that, near or far, and `tunnel` does not
+  count. A node may send from its own pod ranges only.
+- What is for the pods of another node goes out encrypted or not at all. A node
+  without a key, or with that of another one, is named in the answer, and there
+  is no way to its pods. The same is true where `wg` or the kernel cannot do it.
+  A way that works is not given up when something fails later.
+- It is switched on or off on every node. Until all have done it and know the
+  keys, pods of different nodes do not reach each other. A node that does not
+  encrypt says so when it is told the key of one that does. What its pods send
+  is in clear, and the other node does not take it.
+- A node knows which ranges are those of other nodes once it has been told of
+  them, and after a restart from `nodes.json`. Before the first time it treats
+  such an address like any other outside.
+- For a new key, delete the file and open the network again. The others do not
+  reach the pods of this node until they know the new one.
+- Not encrypted: what goes to the address of a node, also from a pod or from a
+  pod with `hostNetwork`, and what stays on one node.
+- The key exchange is X25519 alone. Who records the packets could read them
+  later with a computer that solves such curves.
 
 ### To the outside and from there
 
@@ -287,7 +322,8 @@ before it cleans up.
 
 - **More than 1023 pods.** A bridge of Linux has no more ports; `attach` then
   fails with what `ip` says (`Exchange full`).
-- **Encryption between nodes.** WireGuard would give it.
+- **Keys of the nodes in the cluster.** With `encrypt`, somebody has to tell
+  each node the keys of the others.
 - **Finding out what the cluster looks like.** Somebody has to tell the nodes,
   pods and policies, as `cave-runtime` does; there is no watch of the API server
   in the module.
