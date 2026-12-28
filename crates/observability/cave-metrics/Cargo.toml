@@ -37,7 +37,7 @@ regex = { workspace = true }
 reqwest = { workspace = true }
 
 # Protobuf (remote_write / remote_read / OTLP)
-prost = "0.13"
+prost = "0.14"
 
 # Snappy compression (remote_write)
 snap = "1"
