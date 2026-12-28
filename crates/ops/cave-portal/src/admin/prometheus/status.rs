@@ -31,6 +31,7 @@ pub fn list_service_discovery(
     ctx: &RequestCtx,
 ) -> Result<Vec<ServiceDiscoveryRow>, PrometheusViewError> {
     let targets = super::targets::list_targets(state, ctx)?;
+    only_in_examples!(state);
     let mut counts: std::collections::BTreeMap<&'static str, u32> =
         std::collections::BTreeMap::new();
     for t in &targets {
@@ -54,10 +55,11 @@ pub fn list_service_discovery(
 }
 
 pub fn list_alertmanagers(
-    _state: &AdminState,
+    state: &AdminState,
     ctx: &RequestCtx,
 ) -> Result<Vec<AlertmanagerRow>, PrometheusViewError> {
     ctx.authorise(Permission::PrometheusRead)?;
+    only_in_examples!(state);
     Ok(vec![
         AlertmanagerRow {
             url: "http://alertmanager-0.observability.svc:9093",

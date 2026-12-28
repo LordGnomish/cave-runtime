@@ -5,7 +5,7 @@
 //! What is on the page comes from the server, which also takes the forms.
 
 use crate::admin::permission::RequestCtx;
-use crate::admin::render::{escape, page_shell_full, table_html};
+use crate::admin::render::{escape, page_shell_full, table_of_the_server};
 use cave_auth::people::{About, LEAST_CHARACTERS};
 
 /// The roles there are, and what each may do ([`cave_auth::access`]).
@@ -145,7 +145,7 @@ pub fn page(ctx: &RequestCtx, people: &[About], wrong: Option<&str>) -> String {
   </form>
 </section>"#,
         wrong = wrong.map(problem).unwrap_or_default(),
-        table = table_html(&headers, &rows),
+        table = table_of_the_server(&headers, &rows, "Nobody can sign in yet."),
         roles = role_boxes(&[]),
         tenant = tenant(""),
         password = new_password(),
@@ -168,6 +168,13 @@ mod tests {
             added: 0,
             sessions: 2,
         }
+    }
+
+    #[test]
+    fn a_page_without_people_says_nothing_of_pages_that_are_not_connected() {
+        let html = page(&RequestCtx::developer("acme", &[]), &[], None);
+        assert!(!html.contains("not connected"));
+        assert!(html.contains("Nobody can sign in yet."));
     }
 
     #[test]

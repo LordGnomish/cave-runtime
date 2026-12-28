@@ -63,6 +63,7 @@
 use crate::cluster_access::{grpc_error, is_grpc};
 use crate::cluster_files::{self, Begins, Records};
 use crate::cluster_runtime::persist_etcd_snapshot;
+use crate::metrics::disk::Log;
 use anyhow::{Context, Result, anyhow, bail};
 use axum::Router;
 use axum::extract::{Request, State};
@@ -645,7 +646,12 @@ struct Ask {
 impl EtcdLog {
     /// Keeps what changes in `store` from now on. Whoever calls this has the
     /// ports of the cluster, so no other program writes these files.
-    pub async fn open(data_dir: &Path, store: Arc<KvStore>, found: Found) -> Result<Self> {
+    pub async fn open(
+        data_dir: &Path,
+        store: Arc<KvStore>,
+        found: Found,
+        numbers: Log,
+    ) -> Result<Self> {
         let files = Files::of(data_dir);
         let log = files.log();
         let failed = || format!("open {}", log.display());
@@ -679,6 +685,7 @@ impl EtcdLog {
             length: whole,
             revision: store.current_revision(),
             gap: false,
+            numbers,
             lacks_keys: false,
             waits: false,
             store,
@@ -760,6 +767,7 @@ struct Writer {
     revision: u64,
     /// The log could not take what came after that revision.
     gap: bool,
+    numbers: Log,
     /// The log lacks keys that have not changed since. It gets all there are.
     lacks_keys: bool,
     /// It does not get what was deleted among them. The next snapshot that is
@@ -918,13 +926,22 @@ impl Writer {
             } else if length > self.length {
                 self.file.set_len(self.length).await?;
             }
+            let begun = Instant::now();
             self.file.write_all(records).await?;
             self.file.flush().await?;
-            self.file.sync_data().await
+            let written = Instant::now();
+            self.numbers.write.observe((written - begun).as_secs_f64());
+            self.file.sync_data().await?;
+            self.numbers.sync.observe(written.elapsed().as_secs_f64());
+            io::Result::Ok(())
         };
         match written.await {
-            Ok(()) => self.length += records.len() as u64,
+            Ok(()) => {
+                self.length += records.len() as u64;
+                self.numbers.bytes.inc_by(records.len() as i64);
+            }
             Err(e) => {
+                self.numbers.failures.inc();
                 self.gap = true;
                 let _ = self.file.set_len(self.length).await;
                 return Err(e);
@@ -1241,7 +1258,7 @@ mod tests {
         let folder = tempfile::TempDir::new().unwrap();
         let log = Files::of(folder.path()).log();
         let (store, found) = restore(folder.path()).await.unwrap();
-        let first = EtcdLog::open(folder.path(), store.clone(), found).await;
+        let first = EtcdLog::open(folder.path(), store.clone(), found, Log::default()).await;
         let first = first.unwrap();
         let (second, found) = restore(folder.path()).await.unwrap();
         store.put(&cave_etcd::models::PutRequest {
@@ -1252,13 +1269,15 @@ mod tests {
         });
         first.is_kept().await.unwrap();
         let written = std::fs::read(&log).unwrap();
-        let error = EtcdLog::open(folder.path(), second, found).await;
+        let error = EtcdLog::open(folder.path(), second, found, Log::default()).await;
         let error = format!("{:#}", error.unwrap_err());
         assert!(error.contains("start this one again"), "{error}");
         assert_eq!(std::fs::read(&log).unwrap(), written);
         let (third, found) = restore(folder.path()).await.unwrap();
         assert_eq!(third.current_revision(), store.current_revision());
-        EtcdLog::open(folder.path(), third, found).await.unwrap();
+        EtcdLog::open(folder.path(), third, found, Log::default())
+            .await
+            .unwrap();
     }
 
     // ── Whole revisions ──────────────────────────────────────────────────
@@ -1300,7 +1319,7 @@ mod tests {
         async fn of(prepare: impl FnOnce(&KvStore), last: impl FnOnce(&KvStore)) -> Self {
             let folder = tempfile::TempDir::new().unwrap();
             let (store, found) = restore(folder.path()).await.unwrap();
-            let log = EtcdLog::open(folder.path(), store.clone(), found);
+            let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default());
             let log = log.await.unwrap();
             let file = Files::of(folder.path()).log();
             prepare(&store);
@@ -1455,7 +1474,7 @@ mod tests {
     async fn what_only_a_snapshot_can_have_waits_for_one() {
         let folder = tempfile::TempDir::new().unwrap();
         let (store, found) = restore(folder.path()).await.unwrap();
-        let log = EtcdLog::open(folder.path(), store.clone(), found);
+        let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default());
         let log = log.await.unwrap();
         // The draft of a snapshot has this name.
         let in_its_way = Files::of(folder.path()).folder.join("snapshot.bin.tmp");
@@ -1598,6 +1617,7 @@ mod tests {
             length: 0,
             revision: store.current_revision(),
             gap: false,
+            numbers: Log::default(),
             lacks_keys: false,
             waits: false,
             store: store.clone(),
@@ -1723,7 +1743,7 @@ mod tests {
         last[30..34].fill(0);
         std::fs::write(files.log(), [&first[..], &last].concat()).unwrap();
         let (store, found) = restore(folder.path()).await.unwrap();
-        let log = EtcdLog::open(folder.path(), store.clone(), found);
+        let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default());
         let _log = log.await.unwrap();
         let written = std::fs::read(files.log()).unwrap();
         // Without a snapshot the revisions are new ones.
@@ -1770,7 +1790,7 @@ mod tests {
         let folder = tempfile::TempDir::new().unwrap();
         let files = Files::of(folder.path());
         let (store, found) = restore(folder.path()).await.unwrap();
-        let log = EtcdLog::open(folder.path(), store.clone(), found);
+        let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default());
         let log = log.await.unwrap();
         let lease = cave_etcd::models::LeaseGrantRequest {
             ttl: 60,
@@ -1801,7 +1821,9 @@ mod tests {
         std::fs::create_dir(&files.folder).unwrap();
         std::fs::write(files.snapshot(), save_from_store(&store, 0)).unwrap();
         let (store, found) = restore(folder.path()).await.unwrap();
-        let _log = EtcdLog::open(folder.path(), store, found).await.unwrap();
+        let _log = EtcdLog::open(folder.path(), store, found, Log::default())
+            .await
+            .unwrap();
         let written = std::fs::read(files.log()).unwrap();
         assert_eq!(leases_in(None, written).await, [(7, 60, keys(&["a"]))]);
     }
