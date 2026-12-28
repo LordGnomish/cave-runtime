@@ -21,9 +21,11 @@
 //! ## Idempotency contract
 //!
 //! Raft guarantees each committed index is delivered exactly once
-//! per node and in-order. The daemon does *not* re-deliver, but the
-//! state-machine adapters call sites with idempotent semantics
-//! anyway — an `ApiserverUpsert` is a last-writer-wins replace of the
+//! per node and in-order. That is so across a restart, too: the files of
+//! etcd say up to which entry their changes go (`etcd_files`), and the
+//! core goes on behind it. What was cut off with the end of a write is
+//! delivered again, so the state-machine adapters call sites with
+//! idempotent semantics anyway — an `ApiserverUpsert` is a last-writer-wins replace of the
 //! whole object, whatever version it names, `KvStore::put` bumps the
 //! revision regardless of prior value, and both deletes are no-ops on a
 //! missing key. That way a manual snapshot-then-replay path can
@@ -47,6 +49,7 @@ use crate::raft_core::{LogEntry, LogIndex, ProposeError, Role};
 use cave_apiserver::error::ApiError;
 use cave_apiserver::resources::Resource;
 use cave_apiserver::store::{ResourceStore, WatchEventType};
+use cave_etcd::cindex::ConsistentEntry;
 use cave_etcd::models::{DeleteRangeRequest, PutRequest};
 use cave_etcd::store::KvStore;
 use std::sync::Arc;
@@ -192,7 +195,14 @@ pub fn apply_one_notify(
 
 /// Apply one log entry to the local state machine. Public so unit
 /// tests can drive it without spinning up a daemon.
+///
+/// The store of etcd notes with the change how far it is in the log of
+/// Raft, and its files keep both, so a start goes on behind that entry.
+/// One that this version cannot read does not count as carried out, because
+/// a later version may know what to do with it.
 pub fn apply_one(entry: &LogEntry, t: &ApplyTargets, m: &ApplyMetrics) -> Result<(), ApplyError> {
+    let (index, term) = (entry.index, entry.term);
+    let done = ConsistentEntry { index, term };
     let cmd = RaftCommand::decode(&entry.command)?;
     debug!(index = entry.index, summary = %cmd.summary(), "applying");
     match cmd {
@@ -203,7 +213,9 @@ pub fn apply_one(entry: &LogEntry, t: &ApplyTargets, m: &ApplyMetrics) -> Result
                 lease,
                 prev_kv: false,
             };
-            let _ = t.kv.put(&req);
+            let writer = t.kv.writer();
+            let _ = writer.put(&req);
+            writer.has_carried_out(done);
             m.etcd_puts.fetch_add(1, Ordering::Relaxed);
         }
         RaftCommand::EtcdDelete { key, range_end } => {
@@ -212,9 +224,14 @@ pub fn apply_one(entry: &LogEntry, t: &ApplyTargets, m: &ApplyMetrics) -> Result
                 range_end,
                 prev_kv: false,
             };
-            let _ = t.kv.delete_range(&req);
+            let writer = t.kv.writer();
+            let _ = writer.delete_range(&req);
+            writer.has_carried_out(done);
             m.etcd_deletes.fetch_add(1, Ordering::Relaxed);
         }
+        // The apiserver has files of its own, which say nothing about Raft. So nobody
+        // knows after a start whether an object was carried out, and these entries
+        // are carried out again, with everything behind them.
         RaftCommand::ApiserverUpsert { resource } => {
             // serde_json::Value → typed Resource via the `#[serde(tag = "kind")]`
             // enum. A malformed payload is logged but never crashes the daemon.
@@ -235,6 +252,7 @@ pub fn apply_one(entry: &LogEntry, t: &ApplyTargets, m: &ApplyMetrics) -> Result
             m.apiserver_deletes.fetch_add(1, Ordering::Relaxed);
         }
         RaftCommand::NoOp => {
+            t.kv.writer().has_carried_out(done);
             m.noops.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -948,6 +966,52 @@ mod tests {
             "typed-decode is not a wire decode error"
         );
         assert_eq!(snap.noops, 1);
+    }
+
+    /// A start goes on behind the last entry that counts. A later version may know
+    /// what to do with a command that this one cannot read, and nothing says of an
+    /// object of the apiserver that it was carried out. So nothing counts from the
+    /// first of them on.
+    #[test]
+    fn what_is_in_front_of_an_object_or_an_unknown_command_counts_as_carried_out() {
+        let put = |key: &str| RaftCommand::EtcdPut {
+            key: key.into(),
+            value: "x".into(),
+            lease: None,
+        };
+        let delete = RaftCommand::EtcdDelete {
+            key: "k".into(),
+            range_end: None,
+        };
+        let object = RaftCommand::ApiserverDelete {
+            kind: "ConfigMap".into(),
+            namespace: "default".into(),
+            name: "c".into(),
+        };
+        let unknown = br#"{"type":"OfALaterVersion"}"#.to_vec();
+        for another in [object.encode().unwrap(), unknown] {
+            let (t, m) = targets();
+            let commands = [put("k"), delete.clone(), RaftCommand::NoOp];
+            let commands = commands.map(|command| command.encode().unwrap());
+            let commands = commands
+                .into_iter()
+                .chain([another, put("l").encode().unwrap()]);
+            let counts = (1..).zip(commands).map(|(index, command)| {
+                let term = 4;
+                let _ = apply_one(
+                    &LogEntry {
+                        term,
+                        index,
+                        command,
+                    },
+                    &t,
+                    &m,
+                );
+                t.kv.carried_out().index
+            });
+            assert_eq!(counts.collect::<Vec<_>>(), [1, 2, 3, 3, 3]);
+            assert_eq!(t.kv.carried_out().term, 4);
+        }
     }
 
     // ── End-to-end via the apply loop ─────────────────────────────────────

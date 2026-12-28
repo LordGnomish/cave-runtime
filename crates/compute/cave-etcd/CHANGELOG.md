@@ -55,6 +55,10 @@ the runtime hits `v1.0`.
 - The server chooses the number of a lease at random.
 - Leases are in a snapshot (`snap_db`, version 3, only if there are any). After a
   start the whole time of a lease is ahead of it.
+- With several nodes a snapshot says which entry of the log of Raft it goes up to
+  (`snap_db`, version 4), so that a start carries out what is behind it and
+  nothing else (`Writer::has_carried_out`, `KvStore::carried_out`). An older
+  version does not read such a snapshot.
 - A watch hears of a change when it is kept (`KvStore::has_a_log`,
   `is_kept_up_to`). Without a log that is at once.
 - Envelopes (`kms`, `kms_v2`, `kms_chain`) have a new random key and nonce for

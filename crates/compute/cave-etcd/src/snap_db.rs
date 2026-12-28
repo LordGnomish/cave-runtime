@@ -30,12 +30,17 @@
 //! the users and roles has the length 0 if there are none. It is written only when
 //! there are leases.
 //!
+//! Version 4 is the same, and `raft_term` and `raft_index` say which entry of the log
+//! of Raft it goes up to. In the versions before they say nothing: the term is 1, and
+//! the index is the revision. It is written only by a node that is one of several.
+//!
 //! Mirrors etcd
 //!   `server/etcdserver/api/snap/db.go` (file layout),
 //!   `server/etcdserver/server.go#applySnapshot` (restore-from-snapshot
 //!   startup path).
 
 use crate::auth::AuthSnapshot;
+use crate::cindex::ConsistentEntry;
 use crate::error::{EtcdError, EtcdResult};
 use crate::models::KeyValue;
 use crate::store::KvStore;
@@ -48,6 +53,9 @@ pub const SNAP_VERSION_AUTH: u16 = 2;
 /// The version of a snapshot with leases. It has a place for users and roles, too,
 /// which is empty where there are none.
 pub const SNAP_VERSION_LEASES: u16 = 3;
+/// The version of a snapshot that says which entry of the log of Raft it goes up to.
+/// It has the places for users and roles and for leases, too.
+pub const SNAP_VERSION_CARRIED_OUT: u16 = 4;
 pub const HASH_LEN: usize = 32;
 
 /// Snapshot metadata header — read directly from `snap.db`.
@@ -61,6 +69,18 @@ pub struct SnapHeader {
     pub raft_index: u64,
     pub revision: u64,
     pub entry_count: u64,
+}
+
+impl SnapHeader {
+    /// With several nodes: everything up to this entry of the log of Raft is in it. The
+    /// index is 0 if it names none.
+    pub fn carried_out(&self) -> ConsistentEntry {
+        if self.version < SNAP_VERSION_CARRIED_OUT {
+            return ConsistentEntry::default();
+        }
+        let (index, term) = (self.raft_index, self.raft_term);
+        ConsistentEntry { index, term }
+    }
 }
 
 /// Parsed snap.db payload.
@@ -112,6 +132,15 @@ impl SnapBuilder {
         }
     }
 
+    /// See [`SnapHeader::carried_out`]. With the index 0 it names none.
+    pub fn with_carried_out(mut self, entry: ConsistentEntry) -> Self {
+        if entry.index > 0 {
+            self.header.version = SNAP_VERSION_CARRIED_OUT;
+            self = self.with_raft(entry.term, entry.index);
+        }
+        self
+    }
+
     pub fn with_leases(mut self, leases: Vec<SavedLease>) -> Self {
         self.leases = leases;
         self
@@ -150,6 +179,7 @@ impl SnapBuilder {
         self.header.entry_count = self.entries.len() as u64;
         // One without leases is for a program from before there were any in it.
         self.header.version = match (&self.auth, self.leases.is_empty()) {
+            _ if self.header.version == SNAP_VERSION_CARRIED_OUT => SNAP_VERSION_CARRIED_OUT,
             (_, false) => SNAP_VERSION_LEASES,
             (Some(_), true) => SNAP_VERSION_AUTH,
             (None, true) => SNAP_VERSION,
@@ -178,7 +208,7 @@ impl SnapBuilder {
             out.extend_from_slice(&(auth.len() as u32).to_be_bytes());
             out.extend_from_slice(auth);
         }
-        if self.header.version == SNAP_VERSION_LEASES {
+        if self.header.version >= SNAP_VERSION_LEASES {
             out.extend_from_slice(&(self.leases.len() as u64).to_be_bytes());
             for lease in &self.leases {
                 out.extend_from_slice(&lease.id.to_be_bytes());
@@ -221,7 +251,7 @@ pub fn parse_snap(buf: &[u8]) -> EtcdResult<ParsedSnap> {
     }
     let version = u16::from_be_bytes(body[p..p + 2].try_into().unwrap());
     p += 2;
-    if !(SNAP_VERSION..=SNAP_VERSION_LEASES).contains(&version) {
+    if !(SNAP_VERSION..=SNAP_VERSION_CARRIED_OUT).contains(&version) {
         return Err(EtcdError::SnapshotDecode(format!(
             "unsupported version {version}"
         )));
@@ -291,7 +321,7 @@ pub fn parse_snap(buf: &[u8]) -> EtcdResult<ParsedSnap> {
         p += 4 + len;
     }
     let mut leases = Vec::new();
-    if version == SNAP_VERSION_LEASES {
+    if version >= SNAP_VERSION_LEASES {
         let mut next = || {
             let number = body.get(p..).and_then(<[u8]>::first_chunk::<8>);
             let number = number.ok_or_else(|| EtcdError::SnapshotDecode("leases truncated".into()));
@@ -356,6 +386,7 @@ pub fn save_from_store(store: &KvStore, cluster_id: u64) -> Vec<u8> {
         .map(|r| r.kvs)
         .unwrap_or_default();
     let mut leases = store.leases_and_ttls();
+    let carried_out = store.carried_out();
     drop(nobody_else);
     leases.sort_unstable();
     let leases = leases.into_iter().map(|(id, ttl)| SavedLease { id, ttl });
@@ -364,7 +395,8 @@ pub fn save_from_store(store: &KvStore, cluster_id: u64) -> Vec<u8> {
         .with_raft(term, index)
         .with_revision(revision)
         .with_auth(auth.as_ref())
-        .with_leases(leases.collect());
+        .with_leases(leases.collect())
+        .with_carried_out(carried_out);
     b.extend_entries(entries);
     b.encode()
 }
@@ -385,6 +417,7 @@ pub fn restore_into_store(buf: &[u8]) -> EtcdResult<(KvStore, SnapHeader)> {
     }
     store.continue_after(parsed.header.revision);
     store.begins_at(parsed.header.revision);
+    store.restore_carried_out(parsed.header.carried_out());
 
     if let Some(auth) = parsed.auth {
         store.restore_auth(auth)?;
@@ -718,6 +751,25 @@ mod tests {
         let parsed = parse_snap(&buf).unwrap();
         assert_eq!(parsed.header.raft_term, 7);
         assert_eq!(parsed.header.raft_index, 99);
+    }
+
+    /// Those of an older program have the term 1 and the revision there, which is no
+    /// entry; and one node alone writes what such a program reads.
+    #[test]
+    fn a_node_of_several_says_which_entry_of_raft_it_goes_up_to() {
+        let store = KvStore::new();
+        populate_store(&store, 3);
+        let alone = parse_snap(&save_from_store(&store, 1)).unwrap().header;
+        assert_eq!((alone.version, alone.raft_term), (SNAP_VERSION, 1));
+        assert_eq!(alone.raft_index, store.current_revision());
+        assert_eq!(alone.carried_out(), ConsistentEntry::default());
+
+        let entry = ConsistentEntry { index: 1, term: 4 };
+        store.writer().has_carried_out(entry);
+        let (restored, header) = restore_into_store(&save_from_store(&store, 1)).unwrap();
+        assert_eq!(header.version, SNAP_VERSION_CARRIED_OUT);
+        assert_eq!(header.revision, store.current_revision());
+        assert_eq!(restored.carried_out(), entry);
     }
 
     #[test]

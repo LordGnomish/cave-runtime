@@ -176,9 +176,19 @@ impl ClusterRuntime {
             }
         }
         member_ids.sort();
+        let done = etcd_store.carried_out();
+        let (applied, now) = ((done.index, done.term), std::time::Instant::now());
         let raft_core =
-            RaftCore::load_or_init(local_id, member_ids, &dd, std::time::Instant::now())
-                .context("raft core init")?;
+            RaftCore::load(local_id, member_ids, &dd, applied, now).context("raft core init")?;
+        if raft_core.last_applied() != done.index {
+            warn!(
+                index = done.index,
+                term = done.term,
+                "etcd has changes up to this entry of another log of Raft than raft/state.bin; \
+                 those of the log that is there are carried out from its first entry on"
+            );
+            etcd_store.restore_carried_out(Default::default());
+        }
         let of_raft = (!manifest.peers.is_empty()).then_some(&raft_core.numbers);
         let numbers = metrics::cluster::Cluster::new(&dd, of_raft, peer_registry.clone());
         let raft = RaftHandle {

@@ -51,6 +51,7 @@
 //! | 8 | Put of a key that has a lease |
 //! | 9 | Lease: the key is its ID, the value its TTL, eight bytes each |
 //! | 10 | End of a lease: the key is its ID |
+//! | 11 | Raft: the key is the index and the term of an entry in its log, eight bytes each; the revision is that of its change |
 //! | 0 to 3 | the same as 4 to 7, from a program from before there were checksums: only the 1 is behind the value, and one from before there were marks has not written that either |
 //!
 //! What one request has changed is one revision and one record, so a write that is
@@ -60,6 +61,13 @@
 //!
 //! A lease that comes or goes has no revision of its own. So all of them behind the
 //! mark are repeated, and the order says what is last.
+//!
+//! With several nodes the changes come from the log of Raft, `raft/state.bin`, and a
+//! start goes on behind the last entry whose change is here. The snapshot says which
+//! one that is for its keys. In this log a record of kind 11 is in front of every
+//! change: with the change everything up to its entry is carried out. If the change is
+//! cut off, the entry does not count, and is carried out again. If this log does not go
+//! on behind the snapshot without a hole, only the entry of the snapshot counts.
 
 use crate::cluster_access::{grpc_error, is_grpc};
 use crate::cluster_files::{self, Begins, Records};
@@ -71,11 +79,13 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
+use cave_etcd::cindex::ConsistentEntry;
 use cave_etcd::models::{EventType, KeyValue, RangeRequest, WatchConfig, WatchEvent};
 use cave_etcd::snap_db::restore_into_store;
 use cave_etcd::store::KvStore;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::fs::{File, OpenOptions};
@@ -98,6 +108,7 @@ const CHANGES: u8 = 3;
 const PUT_WITH_LEASE: u8 = 4;
 const LEASE: u8 = 5;
 const END_OF_LEASE: u8 = 6;
+const CARRIED_OUT: u8 = 7;
 
 /// A record with a checksum has this much more as its kind.
 const WITH_CHECKSUM: u8 = 4;
@@ -225,6 +236,21 @@ fn record_of_lease(id: i64, ttl: Option<i64>, revision: u64) -> Vec<u8> {
     .encode()
 }
 
+/// A record that everything up to this entry of the log of Raft is carried out when
+/// the store has this revision.
+fn record_of_carried_out(entry: ConsistentEntry, revision: u64) -> Vec<u8> {
+    Record {
+        op: CARRIED_OUT,
+        revision,
+        key: &[entry.index.to_le_bytes(), entry.term.to_le_bytes()].concat(),
+        value: b"",
+        older: false,
+        continues: false,
+        lease: None,
+    }
+    .encode()
+}
+
 fn mark(revision: u64) -> Vec<u8> {
     Record {
         op: MARK,
@@ -244,7 +270,7 @@ fn op_of(kind: u8) -> Option<(u8, bool)> {
         PUT..=CHANGES => Some((kind, false)),
         _ => {
             let op = kind.checked_sub(WITH_CHECKSUM)?;
-            (op <= END_OF_LEASE).then_some((op, true))
+            (op <= CARRIED_OUT).then_some((op, true))
         }
     }
 }
@@ -273,6 +299,7 @@ fn header(bytes: &[u8]) -> Option<(usize, bool)> {
         CHANGES => key_len == 0,
         LEASE => (key_len, value_len) == (8, 8),
         END_OF_LEASE => (key_len, value_len) == (8, 0),
+        CARRIED_OUT => (key_len, value_len) == (16, 0),
         _ => true,
     };
     (older || fits && length == parts + behind).then_some((4 + length, older))
@@ -329,6 +356,13 @@ fn key_and_value(bytes: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
 
 fn number_in(bytes: &[u8]) -> Option<i64> {
     bytes.try_into().ok().map(i64::from_le_bytes)
+}
+
+fn entry_in(bytes: &[u8]) -> Option<ConsistentEntry> {
+    let (index, term) = bytes.split_first_chunk()?;
+    let (index, term) = (u64::from_le_bytes(*index), term.try_into().ok()?);
+    let term = u64::from_le_bytes(term);
+    Some(ConsistentEntry { index, term })
 }
 
 /// The record in `body`, which is what stands behind its length. `None` if the
@@ -411,6 +445,8 @@ pub struct Found {
     length: u64,
     /// Where its last whole record ends.
     whole: u64,
+    /// The entry of the log of Raft that it names last, whether that counts or not.
+    carried_out: ConsistentEntry,
     /// The snapshot that the whole log was repeated over, if there was one.
     before: Option<Before>,
 }
@@ -494,7 +530,8 @@ pub async fn restore(data_dir: &Path) -> Result<(Arc<KvStore>, Found)> {
     let (all, read) = read(&bytes);
     let (places, all): (Vec<usize>, Vec<Record>) = all.into_iter().unzip();
     // The next change comes after everything that somebody can have seen.
-    let highest = all.iter().map(|record| record.revision).max();
+    let but_for_raft = all.iter().filter(|record| record.op != CARRIED_OUT);
+    let highest = but_for_raft.map(|record| record.revision).max();
     store.continue_after(highest.unwrap_or(0));
 
     let is_its_mark = |saved| move |r: &Record| r.op == MARK && r.revision <= saved;
@@ -542,12 +579,26 @@ pub async fn restore(data_dir: &Path) -> Result<(Arc<KvStore>, Found)> {
         }
     }
     store.forget_unknown_leases();
+    let changes = all.iter().filter(|r| matches!(r.op, PUT | DELETE));
+    let reached = changes.map(|change| change.revision).max().max(saved);
+    let mut of_raft = all.iter().rev().filter(|r| r.op == CARRIED_OUT).peekable();
+    let last_named = of_raft.peek().and_then(|record| entry_in(record.key));
+    let counts = of_raft.find(|record| Some(record.revision) <= reached);
+    // If the log lacks something behind the snapshot, that is in the log of Raft.
+    let goes_on = its_mark.is_some() && read.unread <= repeated_from;
+    let counts = counts.filter(|_| goes_on);
+    if let Some(entry) = counts.and_then(|record| entry_in(record.key))
+        && entry.index > store.carried_out().index
+    {
+        store.restore_carried_out(entry);
+    }
     if repeated > 0 {
         info!(repeated, bytes = bytes.len(), "cave-etcd log repeated");
     }
     let found = Found {
         length: bytes.len() as u64,
         whole: read.whole as u64,
+        carried_out: last_named.unwrap_or_default(),
         before,
     };
     Ok((Arc::new(store), found))
@@ -664,6 +715,7 @@ impl EtcdLog {
         let Found {
             length,
             whole,
+            carried_out,
             before,
         } = found;
         if file.metadata().await.with_context(failed)?.len() != length {
@@ -696,6 +748,13 @@ impl EtcdLog {
             before.keep(&files.snapshot()).await?;
             let records = [records_of_leases(&writer.store), before.lacking].concat();
             writer.append(&records).await.with_context(failed)?;
+        }
+        // What it names last can be about a change that was cut off, or about another
+        // log of Raft.
+        let is_carried_out = writer.store.carried_out();
+        if is_carried_out != carried_out {
+            let record = record_of_carried_out(is_carried_out, writer.revision);
+            writer.append(&record).await.with_context(failed)?;
         }
         writer.snapshot().await?;
         writer.store.is_kept_up_to(writer.revision);
@@ -754,6 +813,8 @@ struct Gathered {
     revision: u64,
     /// The leases that are among them.
     leases: Vec<i64>,
+    /// The entries of the log of Raft that are, each at the revision of its change.
+    of_raft: BTreeMap<u64, ConsistentEntry>,
 }
 
 struct Writer {
@@ -805,12 +866,14 @@ impl Writer {
                 records,
                 revision,
                 leases,
+                of_raft,
             } = self.gather(first);
             let mut written = self.append(&records).await;
             if written.is_ok() {
                 (self.revision, self.gap) = (revision, false);
             } else {
                 self.store.put_back_lease_changes(leases);
+                self.store.put_back_carried_out(of_raft);
             }
             if self.lacks_keys {
                 self.waits = true;
@@ -873,6 +936,7 @@ impl Writer {
         }
         let revision = self.store.current_revision();
         let leases = self.store.take_lease_changes();
+        let of_raft = self.store.take_carried_out();
         drop(nobody_else);
         let last = events.last().map_or(self.revision, |e| e.kv.mod_revision);
         let revisions = events.chunk_by(|a, b| a.kv.mod_revision == b.kv.mod_revision);
@@ -883,8 +947,19 @@ impl Writer {
             let records = leases.into_iter();
             records.flat_map(|(id, ttl)| record_of_lease(id, ttl, revision))
         };
+        // The last entry of Raft that belongs to these revisions.
+        let named = |revisions: RangeInclusive<u64>| {
+            let last = of_raft.range(revisions).next_back();
+            let last = last.filter(|_| !self.lacks_changes());
+            last.map_or(Vec::new(), |(at, entry)| record_of_carried_out(*entry, *at))
+        };
         let mut records: Vec<u8> = of_leases(come).collect();
-        records.extend(revisions.flat_map(record_of));
+        records.extend(named(0..=self.revision));
+        for changes in revisions {
+            let revision = changes[0].kv.mod_revision;
+            records.extend(named(revision..=revision));
+            records.extend(record_of(changes));
+        }
         // What is not among the events has a revision, too, and nobody else gets
         // that one after a restart.
         if last < revision {
@@ -895,7 +970,15 @@ impl Writer {
             records,
             revision,
             leases: leases.into_iter().map(|(id, _)| id).collect(),
+            of_raft,
         }
+    }
+
+    /// Something that has changed is not in the log, and will be in the next snapshot
+    /// alone. So nothing behind it counts as carried out before there is one, and that
+    /// says itself how far it goes.
+    fn lacks_changes(&self) -> bool {
+        self.lacks_keys || self.waits
     }
 
     /// What has changed from a revision on; `None` if some of it is compacted.
@@ -1516,6 +1599,251 @@ mod tests {
         assert!(state_of(&again) == state_of(&store));
     }
 
+    // ── How far it is in the log of Raft ─────────────────────────────────
+
+    /// What the entry of the log of Raft with this index does.
+    fn carry_out(store: &KvStore, index: u64) {
+        let writer = store.writer();
+        let put = |key| drop(writer.put(&put_request(key, &index.to_string())));
+        match index % 6 {
+            _ if index == 1 => put("ONCE"),
+            1 | 5 => put("a"),
+            2 => put("b"),
+            3 => drop(writer.delete_range(&delete_request("b", "\0"))),
+            // Nothing is there, so there is no revision either.
+            4 => drop(writer.delete_range(&delete_request("c", "\0"))),
+            // What a new leader begins with.
+            _ => {}
+        }
+        writer.has_carried_out(ConsistentEntry { index, term: 3 });
+    }
+
+    /// What some entries have left: the files, and for each entry the store and the
+    /// snapshot with it.
+    struct Entries {
+        folder: tempfile::TempDir,
+        states: Vec<String>,
+        snapshots: Vec<Vec<u8>>,
+        /// Where what they have written begins.
+        begin: usize,
+        log: Vec<u8>,
+    }
+
+    impl Entries {
+        const LAST: u64 = 12;
+
+        /// So many of them are written at once.
+        async fn of(at_once: u64) -> Self {
+            let folder = tempfile::TempDir::new().unwrap();
+            let (store, found) = restore(folder.path()).await.unwrap();
+            let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default());
+            let log = log.await.unwrap();
+            let file = Files::of(folder.path()).log();
+            let begin = std::fs::read(&file).unwrap().len();
+            let mut states = vec![state_of(&store)];
+            let mut snapshots = vec![save_from_store(&store, 0)];
+            for index in 1..=Self::LAST {
+                carry_out(&store, index);
+                states.push(state_of(&store));
+                snapshots.push(save_from_store(&store, 0));
+                if index % at_once == 0 {
+                    log.is_kept().await.unwrap();
+                }
+            }
+            Self {
+                log: std::fs::read(&file).unwrap(),
+                folder,
+                states,
+                snapshots,
+                begin,
+            }
+        }
+
+        /// What a start finds with so much of the log and with the snapshot that was
+        /// made after this entry.
+        async fn start(&self, length: usize, snapshot: usize) -> (Arc<KvStore>, Found) {
+            self.start_with(&self.log[..length], snapshot).await
+        }
+
+        async fn start_with(&self, log: &[u8], snapshot: usize) -> (Arc<KvStore>, Found) {
+            let files = Files::of(self.folder.path());
+            std::fs::write(files.log(), log).unwrap();
+            std::fs::write(files.snapshot(), &self.snapshots[snapshot]).unwrap();
+            restore(self.folder.path()).await.unwrap()
+        }
+
+        /// The node goes on with all entries that are not carried out yet.
+        async fn go_on(&self, store: &Arc<KvStore>, found: Found) {
+            let folder = self.folder.path();
+            let log = EtcdLog::open(folder, store.clone(), found, Log::default());
+            let log = log.await.unwrap();
+            for index in store.carried_out().index + 1..=Self::LAST {
+                carry_out(store, index);
+            }
+            log.is_kept().await.unwrap();
+        }
+    }
+
+    /// Wherever the last write is cut off, and also when the snapshot is newer than
+    /// the log: it is the store that there was with the entry that it names.
+    #[tokio::test]
+    async fn a_start_has_the_changes_up_to_the_entry_that_it_names() {
+        for at_once in [1, 4] {
+            let entries = Entries::of(at_once).await;
+            for length in entries.begin..=entries.log.len() {
+                // Every record is longer than three bytes, so all of them meet it.
+                let snapshot = [0, 5, 9][length % 3];
+                let (store, _) = entries.start(length, snapshot).await;
+                let named = store.carried_out().index as usize;
+                let what = format!("{length} of the log, snapshot {snapshot}: {named}");
+                assert!(named >= snapshot, "{what}");
+                assert_eq!(state_of(&store), entries.states[named], "{what}");
+            }
+            let (store, _) = entries.start(entries.log.len(), 0).await;
+            assert_eq!(store.carried_out().index, Entries::LAST);
+        }
+    }
+
+    /// So a node that was stopped has every revision that the others have.
+    #[tokio::test]
+    async fn a_node_that_was_stopped_goes_on_like_one_that_was_not() {
+        let entries = Entries::of(4).await;
+        let whole = entries.log.len();
+        for length in (entries.begin..whole).step_by(23).chain([whole]) {
+            let (store, found) = entries.start(length, 0).await;
+            entries.go_on(&store, found).await;
+            let last = entries.states.last().unwrap();
+            assert_eq!(&state_of(&store), last, "{length}");
+            let (again, _) = restore(entries.folder.path()).await.unwrap();
+            assert_eq!(&state_of(&again), last, "{length}");
+            assert_eq!(again.carried_out().index, Entries::LAST, "{length}");
+        }
+    }
+
+    /// The keys with their values, without the revisions.
+    fn values(store: &KvStore) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let all = everything(store).into_iter();
+        all.map(|kv| (kv.key, kv.value)).collect()
+    }
+
+    /// After a power cut a write can have zeros in its middle, and its end is there.
+    /// Then a change is missing in front of entries that are named.
+    #[tokio::test]
+    async fn a_change_that_is_missing_in_the_log_is_carried_out_again() {
+        let entries = Entries::of(Entries::LAST).await;
+        let (whole, _) = entries.start(entries.log.len(), 0).await;
+        let (records, _) = read(&entries.log);
+        let mut hidden = 0;
+        for (at, record) in records.iter().filter(|(at, _)| *at >= entries.begin) {
+            let mut log = entries.log.clone();
+            log[*at..at + record.encode().len()].fill(0);
+            let (store, found) = entries.start_with(&log, 0).await;
+            hidden += usize::from(values(&store) != values(&whole));
+            entries.go_on(&store, found).await;
+            assert_eq!(values(&store), values(&whole), "{at}: {record:?}");
+            let (again, _) = restore(entries.folder.path()).await.unwrap();
+            assert_eq!(values(&again), values(&whole), "{at}: {record:?}");
+            assert_eq!(again.carried_out().index, Entries::LAST);
+        }
+        assert!(hidden > 1);
+    }
+
+    /// Somebody has removed the log once, and puts an older snapshot back, or none.
+    #[tokio::test]
+    async fn what_a_log_does_not_reach_back_to_is_carried_out_again() {
+        let entries = Entries::of(1).await;
+        let (whole, _) = entries.start(entries.log.len(), 0).await;
+        let (records, _) = read(&entries.log);
+        let is_later = |(_, record): &&(usize, Record)| {
+            record.op == CARRIED_OUT && entry_in(record.key).unwrap().index == 5
+        };
+        let (later, _) = *records.iter().find(is_later).unwrap();
+        for with_a_snapshot in [true, false] {
+            let (mut store, mut found) = entries.start_with(&entries.log[later..], 0).await;
+            if !with_a_snapshot {
+                let folder = entries.folder.path();
+                std::fs::remove_file(Files::of(folder).snapshot()).unwrap();
+                (store, found) = restore(folder).await.unwrap();
+            }
+            assert_ne!(values(&store), values(&whole));
+            entries.go_on(&store, found).await;
+            assert_eq!(values(&store), values(&whole), "{with_a_snapshot}");
+        }
+    }
+
+    /// An entry whose change was cut off, and then the node is alone and changes
+    /// something without Raft: that is not the change of the entry.
+    #[tokio::test]
+    async fn an_entry_without_its_change_does_not_count_later_either() {
+        let entries = Entries::of(1).await;
+        let (records, _) = read(&entries.log);
+        let of_raft = records.iter().filter(|(_, r)| r.op == CARRIED_OUT);
+        let mut dangling = 0;
+        for (at, record) in of_raft {
+            let length = at + record.encode().len();
+            let (store, found) = entries.start(length, 0).await;
+            let before = store.carried_out();
+            let last_named = entry_in(record.key).unwrap();
+            dangling += usize::from(before != last_named);
+            let folder = entries.folder.path();
+            let log = EtcdLog::open(folder, store.clone(), found, Log::default());
+            let log = log.await.unwrap();
+            store.put(&put_request("a", "without Raft"));
+            log.is_kept().await.unwrap();
+            let (again, _) = restore(folder).await.unwrap();
+            assert_eq!(again.carried_out(), before, "{last_named:?}");
+        }
+        assert!(dangling > 3);
+    }
+
+    /// What was compacted before the log had it is in the next snapshot alone.
+    #[tokio::test]
+    async fn what_waits_for_a_snapshot_is_not_named_before() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let (store, found) = restore(folder.path()).await.unwrap();
+        let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default());
+        let log = log.await.unwrap();
+        carry_out(&store, 1);
+        log.is_kept().await.unwrap();
+        let in_its_way = Files::of(folder.path()).folder.join("snapshot.bin.tmp");
+        std::fs::create_dir(&in_its_way).unwrap();
+        for index in 2..=9000 {
+            carry_out(&store, index);
+        }
+        store.compact(store.current_revision());
+        for index in 9001..=9003 {
+            carry_out(&store, index);
+            assert!(log.is_kept().await.is_err());
+            let (now, _) = restore(folder.path()).await.unwrap();
+            assert_eq!(now.carried_out().index, 1);
+        }
+        std::fs::remove_dir(&in_its_way).unwrap();
+        for index in 9004..=9006 {
+            carry_out(&store, index);
+            log.is_kept().await.unwrap();
+            let (now, _) = restore(folder.path()).await.unwrap();
+            assert_eq!(now.carried_out().index, index);
+            assert_eq!(state_of(&now), state_of(&store));
+        }
+    }
+
+    /// The files of one node alone are as they were.
+    #[tokio::test]
+    async fn without_raft_there_is_no_entry() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let (store, found) = restore(folder.path()).await.unwrap();
+        let log = EtcdLog::open(folder.path(), store.clone(), found, Log::default());
+        let log = log.await.unwrap();
+        store.put(&put_request("a", "x"));
+        log.snapshot().await.unwrap();
+        let files = Files::of(folder.path());
+        let written = std::fs::read(files.log()).unwrap();
+        assert!(read(&written).0.iter().all(|(_, r)| r.op != CARRIED_OUT));
+        let snapshot = std::fs::read(files.snapshot()).unwrap();
+        let (_, header) = restore_into_store(&snapshot).unwrap();
+        assert_eq!(header.version, cave_etcd::snap_db::SNAP_VERSION);
+    }
+
     // ── Leases ───────────────────────────────────────────────────────────
 
     /// What a start finds: the leases with their TTL, and the keys of each.
@@ -1652,11 +1980,14 @@ mod tests {
             id: Some(7),
         };
         store.writer().lease_grant(&lease).unwrap();
+        carry_out(&store, 1);
         for _ in 0..2 {
             assert!(log.is_kept().await.is_err());
             assert!(!store.is_kept());
         }
         assert_eq!(store.take_lease_changes(), [(7, Some(60))]);
+        let entry = ConsistentEntry { index: 1, term: 3 };
+        assert_eq!(store.take_carried_out(), [(2, entry)].into());
     }
 
     // ── What a record says about itself ──────────────────────────────────

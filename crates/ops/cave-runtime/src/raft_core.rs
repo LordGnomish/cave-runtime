@@ -134,10 +134,15 @@ fn unreadable(state: &Path) -> String {
 impl RaftCore {
     /// The node with what is in `<data_dir>/raft/state.bin`, or a new one if there
     /// is no such file. One that cannot be read is an error, and stays as it is.
-    pub fn load_or_init(
+    ///
+    /// `applied` is the last entry whose change the stores have, with its index and
+    /// its term. The entries behind it are given out, or all if the log does not
+    /// have that one: then it is another log.
+    pub fn load(
         local_id: NodeId,
         members: Vec<NodeId>,
         data_dir: &Path,
+        applied: (LogIndex, Term),
         now: Instant,
     ) -> Result<Self> {
         let state_path = data_dir.join("raft").join("state.bin");
@@ -157,7 +162,7 @@ impl RaftCore {
             Err(e) => return Err(e).with_context(|| unreadable(&state_path)),
         };
         let mut core = Self {
-            node: Node::new(local_id, members, persistent, (0, 0)),
+            node: Node::new(local_id, members, persistent, applied),
             state_path,
             election_deadline: now,
             timeout_range_ms: (150, 300),
@@ -367,6 +372,16 @@ impl RaftCore {
 
 #[cfg(test)]
 impl RaftCore {
+    /// With stores that are empty.
+    pub fn load_or_init(
+        local_id: NodeId,
+        members: Vec<NodeId>,
+        data_dir: &Path,
+        now: Instant,
+    ) -> Result<Self> {
+        Self::load(local_id, members, data_dir, (0, 0), now)
+    }
+
     pub fn new_for_test(
         local_id: NodeId,
         members: Vec<NodeId>,
