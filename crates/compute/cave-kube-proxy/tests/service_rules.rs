@@ -667,9 +667,12 @@ fn no_new_connection_is_lost_in_thousands_of_changes() {
         |net| async move {
             const CHAIN: &str = "inet cave_services all4/shop/web/tcp/80";
             let (_api, client) = begin(&net, 3).await;
-            for affinity in ["None", "ClientIP"] {
+            // Each with an address of its own: the client has some 28,000 ports for
+            // one, and none of them comes back in this time.
+            const MOST: usize = 1500;
+            for (affinity, ip) in [("None", "192.0.2.10"), ("ClientIP", "192.0.2.11")] {
                 let spec = json!({
-                    "clusterIP": "192.0.2.10", "ports": http_port(), "sessionAffinity": affinity,
+                    "clusterIP": ip, "ports": http_port(), "sessionAffinity": affinity,
                 });
                 put_service(&client, "shop", "web", spec).await;
                 endpoints(&client, "web", json!([pod(0), pod(1)])).await;
@@ -689,10 +692,13 @@ fn no_new_connection_is_lost_in_thousands_of_changes() {
                     let stopped = Arc::clone(&stop);
                     clients.push(net.inside("outside", move || {
                         let (mut count, mut lost) = (0, Vec::new());
-                        while !stopped.load(Ordering::Relaxed) {
-                            let to = "192.0.2.10:80".parse().unwrap();
+                        while count + lost.len() < MOST && !stopped.load(Ordering::Relaxed) {
+                            let to = format!("{ip}:80").parse().unwrap();
                             match std::net::TcpStream::connect_timeout(&to, WAIT) {
-                                Ok(stream) => count += talk(&stream).map_or(0, |_| 1),
+                                Ok(stream) => {
+                                    talk(&stream).unwrap();
+                                    count += 1;
+                                }
                                 Err(error) => lost.push(error.kind()),
                             }
                             std::thread::sleep(Duration::from_millis(2));
@@ -703,9 +709,9 @@ fn no_new_connection_is_lost_in_thousands_of_changes() {
                 let changes = net.inside("node", move || quickly(&change, 4 * SECOND));
                 let changes = changes.join().unwrap();
                 stop.store(true, Ordering::Relaxed);
-                let each: Vec<(i32, Vec<ErrorKind>)> =
+                let each: Vec<(usize, Vec<ErrorKind>)> =
                     clients.into_iter().map(|c| c.join().unwrap()).collect();
-                let count: i32 = each.iter().map(|(count, _)| count).sum();
+                let count: usize = each.iter().map(|(count, _)| count).sum();
                 let lost: Vec<&ErrorKind> = each.iter().flat_map(|(_, lost)| lost).collect();
                 assert!(count > 100 && changes > 100, "{count} in {changes} changes");
                 assert!(
