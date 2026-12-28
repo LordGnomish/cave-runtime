@@ -773,3 +773,25 @@ async fn the_namespaces_are_not_deleted_all_at_once() {
     assert!(!verbs("namespaces").contains(&json!("deletecollection")));
     assert!(verbs("pods").contains(&json!("deletecollection")));
 }
+
+/// What is not on the disk is not there any more when the power goes.
+#[tokio::test]
+async fn a_watch_hears_of_a_change_when_it_is_kept() {
+    let server = Server::start().await;
+    let start = server.store.version();
+    server.store.has_a_log(start);
+    let path = format!("{MAPS}?watch=true&resourceVersion={start}");
+    let mut lines = server.watch(&path).await;
+    server.create(MAPS, map("one", Value::Null)).await;
+    let first = server.store.version();
+    server.create(MAPS, map("two", Value::Null)).await;
+    let soon = tokio::time::timeout(Duration::from_millis(200), lines.next());
+    assert!(soon.await.is_err(), "nothing is kept yet");
+
+    server.store.is_kept_up_to(first);
+    assert_eq!(lines.short().await, "ADDED one");
+    let soon = tokio::time::timeout(Duration::from_millis(200), lines.next());
+    assert!(soon.await.is_err(), "the second one is not kept yet");
+    server.store.is_kept_up_to(server.store.version());
+    assert_eq!(lines.short().await, "ADDED two");
+}
