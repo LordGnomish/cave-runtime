@@ -29,6 +29,7 @@
 #   * Added adr_justified_ratio = 1.0 per ADR-RUNTIME-PARITY-100-PCT-001.
 
 [upstream]
+method = "ported"
 org        = "backstage"
 repo       = "backstage"
 version    = "v1.50.3"

@@ -8,6 +8,7 @@
 # disaster recovery replication) that runs on top of it.
 
 [upstream]
+method = "reimplemented"
 org     = "etcd-io"
 repo    = "etcd"
 version = "v3.7.5"

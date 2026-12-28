@@ -10,6 +10,7 @@
 # `nobl9/sloctl` CLI (v0.22.0) is a secondary surface to track.
 
 [upstream]
+method = "reimplemented"
 org        = "nobl9"
 repo       = "nobl9-go"
 version    = "v0.126.1"

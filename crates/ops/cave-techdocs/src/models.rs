@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from backstage/backstage, Apache-2.0: Copyright the authors of backstage/backstage
 //! TechDocs data models — port of Backstage TechDocs types.
 //!
 //! Upstream: @backstage/techdocs-common TechDocsMetadata, EntityName, EntityMetadata

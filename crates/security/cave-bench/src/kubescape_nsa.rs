@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from kubescape/kubescape, Apache-2.0: Copyright the authors of kubescape/kubescape
 //! Kubescape — NSA Kubernetes Hardening Guide controls (C-00xx).
 //!
 //! Upstream: kubescape/kubescape v4.0.8 + kubescape/regolibrary.

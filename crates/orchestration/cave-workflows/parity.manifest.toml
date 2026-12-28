@@ -4,6 +4,7 @@
 # Repointed from n8n auto-init skeleton to Argo Workflows.
 
 [upstream]
+method = "reimplemented"
 org        = "argoproj"
 repo       = "argo-workflows"
 version    = "v4.0.5"

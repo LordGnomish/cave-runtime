@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from google/gvisor, Apache-2.0: Copyright The gVisor Authors
 // NOTICE: Sentry config schema adapted from google/gvisor pkg/sentry/* (Apache-2.0).
 //! gVisor Sentry — user-space kernel.
 //!

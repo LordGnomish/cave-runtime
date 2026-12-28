@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from cilium/cilium, Apache-2.0: Copyright Authors of Cilium
 //! Prometheus metric registry — Cilium-parity port of `pkg/metrics/metrics.go`.
 //!
 //! Wire-faithful: every metric name and every subsystem here matches the

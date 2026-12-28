@@ -21,6 +21,7 @@
 # below — both are real upstreams per ADR-147 multi-upstream pattern, but the
 # parity tooling needs a single [upstream] for license + source_sha.
 [upstream]
+method = "reimplemented"
 org        = "apache"
 repo       = "iceberg-rust"
 version    = "0.4.0"

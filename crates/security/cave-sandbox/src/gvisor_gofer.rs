@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from google/gvisor, Apache-2.0: Copyright The gVisor Authors
 // NOTICE: descriptor schema adapted from google/gvisor runsc/fsgofer/* (Apache-2.0).
 //! gVisor Gofer — 9P file server proxy (runsc/fsgofer/).
 //!

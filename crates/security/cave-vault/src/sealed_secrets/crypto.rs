@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from bitnami-labs/sealed-secrets, Apache-2.0: Copyright the authors of bitnami-labs/sealed-secrets
 //! Sealed Secrets hybrid encryption — `pkg/crypto/crypto.go` port.
 //!
 //! Upstream uses RSA-OAEP-SHA256 to wrap an ephemeral AES-256-GCM session key,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-// Source: Galkan/zap-cli@v0.10.0  (Apache-2.0 community CLI for ZAP)
+// Ported in part from Grunny/zap-cli, MIT: Copyright the authors of Grunny/zap-cli
+// Source: Grunny/zap-cli@v0.10.0  (MIT community CLI for ZAP)
 //
 //! `zap-cli` compatibility surface. Parses the subcommand syntax of the
 //! community ZAP CLI so the same Bash automation can drive cave-dast.

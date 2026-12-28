@@ -32,6 +32,7 @@
 #   * last_audit = "2026-05-19".
 
 [upstream]
+method = "ported"
 org        = "etcd-io"
 repo       = "etcd"
 version    = "v3.7.5"

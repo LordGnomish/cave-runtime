@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! MongoDB → PostgreSQL SQL translation (FerretDB-style clean-room).
+//! MongoDB → PostgreSQL SQL translation (as FerretDB does it).
 //!
 //! This is the heart of the cave-docdb *hybrid* strategy: the MongoDB
 //! wire-protocol surface (OP_MSG / BSON, see [`crate::wire`]) is paired with a

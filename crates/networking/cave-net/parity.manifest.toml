@@ -42,6 +42,7 @@ in_memory_only = ["src/cilium/", "src/ebpf_sim/", "src/dataplane.rs"]
 mapped_reaching_kernel = 0     # of the [[mapped]] entries
 
 [upstream]
+method = "ported"
 org        = "cilium"
 repo       = "cilium"
 version    = "v1.19.3"

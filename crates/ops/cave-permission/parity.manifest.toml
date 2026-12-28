@@ -14,6 +14,7 @@
 #   out-of-scope per ADR-RUNTIME-PARITY-100-PCT-001 §5.
 
 [upstream]
+method = "ported"
 org     = "casbin"
 repo    = "casbin"
 version = "v3.10.0"

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from redis/redis, BSD-3-Clause: Copyright the authors of redis/redis
 //! Redis Cluster — slot routing, gossip, migration, epoch tracking.
 //!
 //! Ports `src/cluster.c` and `src/cluster_slot_stats.c` from upstream

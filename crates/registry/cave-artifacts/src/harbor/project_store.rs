@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from goharbor/harbor, Apache-2.0: Copyright Project Harbor Authors
 // Source: goharbor/harbor@c80058d52f555c9bd4552ea14c9d3e73ba0e4b12 src/pkg/project/manager.go + dao/project.go
 //! In-memory project store backing the Harbor Admin API
 //! (`/api/v2.0/projects/…`). Mirrors goharbor/harbor's

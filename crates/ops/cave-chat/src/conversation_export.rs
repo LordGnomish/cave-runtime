@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from danny-avila/LibreChat, MIT: Copyright the authors of danny-avila/LibreChat
 //! Conversation export to plain text / markdown.
 //!
 //! Faithful line-port of danny-avila/LibreChat v0.7.6

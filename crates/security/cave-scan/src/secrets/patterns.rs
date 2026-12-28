@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from gitleaks/gitleaks, MIT: Copyright (c) 2019 Zachary Rice
 // Source: gitleaks/gitleaks@9febafb config/gitleaks.toml
 //! Built-in secret regex patterns.
 //!

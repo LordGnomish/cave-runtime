@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from vmware-tanzu/velero, Apache-2.0: Copyright The Velero Contributors
 //! Resource / namespace include-exclude filtering engine.
 //!
 //! Faithful line-port of Velero `pkg/util/collections/includes_excludes.go`

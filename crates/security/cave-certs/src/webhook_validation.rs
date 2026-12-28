@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from cert-manager/cert-manager, Apache-2.0: Copyright The cert-manager Authors
 //! cert-manager webhook admission validation engine (pure logic).
 //!
 //! Faithful line-port of cert-manager v1.17.2

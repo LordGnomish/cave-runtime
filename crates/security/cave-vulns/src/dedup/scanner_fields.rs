@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from DefectDojo/django-DefectDojo, BSD-3-Clause: Copyright the authors of DefectDojo/django-DefectDojo
 //! Per-scanner hash-field tuples — DefectDojo's HASHCODE_FIELDS_PER_SCANNER.
 //!
 //! Source: DefectDojo/django-DefectDojo@6eab8738

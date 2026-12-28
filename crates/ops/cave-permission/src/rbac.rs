@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from casbin/casbin, Apache-2.0: Copyright 2017 The casbin Authors
 //! Casbin RBAC role manager + rbac_api role-graph queries.
 //!
 //! Line-port of casbin v3.10.0 (Apache-2.0):

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from cilium/cilium, Apache-2.0: Copyright Authors of Cilium
 //! Userspace simulation of Cilium's IPv4 load-balancer datapath.
 //!
 //! Cite: cilium/bpf/lib/lb.h (v1.19.3) — `lb4_lookup_service`,

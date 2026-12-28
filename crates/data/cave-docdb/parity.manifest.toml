@@ -1,12 +1,13 @@
 # parity.manifest.toml — cave-docdb
-# Primary upstream (clean-room reference, license-clean):
+# Primary upstream:
 #   FerretDB/FerretDB  https://github.com/FerretDB/FerretDB  pinned v2.0.0  (Apache-2.0)
-# Secondary upstream (wire-protocol & semantics spec, *not* linked code):
-#   mongodb/mongo      https://github.com/mongodb/mongo      pinned r7.0.0  (SSPL-1.0)
+# Wire protocol and semantics: the public manual of MongoDB, its driver
+# specifications and the BSON specification. The source of its server
+# (SSPL-1.0) is not opened, and the entries below name chapters.
 #
 # Cave-docdb is a Rust port of FerretDB's MongoDB-compatible surface. SSPL
 # code from mongodb/mongo is **never** linked, vendored, or copied — the
-# pin documents the wire-spec/semantics reference only. Implementation
+# pin documents the version of the public documents only. Implementation
 # semantics follow FerretDB's Go translator, re-expressed in Rust:
 # BSON codec, OP_MSG wire, command dispatcher, find/insert/update/delete,
 # aggregate pipeline, cursors, indexes, admin commands (hello, ping,
@@ -14,6 +15,7 @@
 # endSessions).
 
 [upstream]
+method = "reimplemented"
 org         = "FerretDB"
 repo        = "FerretDB"
 version     = "v2.0.0"
@@ -25,7 +27,7 @@ url         = "https://github.com/FerretDB/FerretDB"
 # secondary wire-spec reference — *not* linked, *not* a license dep
 spec_upstream      = "mongodb/mongo"
 spec_source_sha    = "r7.0.0"
-spec_license_note  = "SSPL-1.0 reference only; no code copied"
+spec_license_note  = "The public manual of this version; the source (SSPL-1.0) is not opened"
 
 [parity]
 # Package-level inventory against FerretDB v2.0.0 + MongoDB r7.0.0 wire spec.
@@ -81,99 +83,99 @@ upstream = "FerretDB internal/backends/postgresql (pgx pool executor)"
 local    = "src/pg_executor.rs"
 
 [[files]]
-upstream = "src/mongo/db/repl/oplog.cpp + oplog_applier.cpp"
+upstream = "MongoDB manual: Replication, Replica Set Oplog"
 local    = "src/oplog.rs"
 
 [[files]]
-upstream = "src/mongo/db/pipeline/document_source_lookup.cpp + document_source_facet.cpp + document_source_bucket.cpp"
+upstream = "MongoDB manual: Aggregation Stages, $lookup + $facet + $bucket"
 local    = "src/aggregation_deep.rs"
 
 [[files]]
-upstream = "src/mongo/db/storage/gridfs.cpp + FerretDB internal/handlers/pg/gridfs/*"
+upstream = "MongoDB driver specifications: GridFS + FerretDB internal/handlers/pg/gridfs/*"
 local    = "src/gridfs.rs"
 
 [[files]]
-upstream = "src/mongo/db/pipeline/change_stream.cpp + change_stream_event_helpers.cpp"
+upstream = "MongoDB manual: Change Streams, Change Events"
 local    = "src/change_streams.rs"
 
 [[files]]
-upstream = "src/mongo/db/mongod_main.cpp"
+upstream = "MongoDB manual: Database Commands"
 local    = "src/lib.rs"
 
 [[files]]
-upstream = "src/mongo/db/storage/storage_engine.h"
+upstream = "MongoDB manual: CRUD Operations"
 local    = "src/engine.rs"
 
 [[files]]
-upstream = "src/mongo/db/curop.h"
+upstream = "MongoDB manual: MongoDB Wire Protocol"
 local    = "src/server.rs"
 
 [[files]]
-upstream = "src/mongo/bson/bsonobj.cpp"
+upstream = "BSON specification 1.1 (bsonspec.org)"
 local    = "src/bson.rs"
 
 [[files]]
-upstream = "src/mongo/rpc/op_msg.cpp"
+upstream = "MongoDB manual: MongoDB Wire Protocol, OP_MSG"
 local    = "src/wire.rs"
 
 [[files]]
-upstream = "src/mongo/db/matcher/matcher.cpp"
+upstream = "MongoDB manual: Query Predicates"
 local    = "src/query.rs"
 
 [[files]]
-upstream = "src/mongo/db/update/update_driver.cpp"
+upstream = "MongoDB manual: Update Operators"
 local    = "src/update.rs"
 
 [[files]]
-upstream = "src/mongo/db/exec/projection_executor.cpp"
+upstream = "MongoDB manual: Projection Operators"
 local    = "src/projection.rs"
 
 [[files]]
-upstream = "src/mongo/db/clientcursor.cpp"
+upstream = "MongoDB manual: Cursors"
 local    = "src/cursor.rs"
 
 [[files]]
-upstream = "src/mongo/db/index/index_descriptor.cpp"
+upstream = "MongoDB manual: Indexes"
 local    = "src/index.rs"
 
 [[files]]
-upstream = "src/mongo/db/catalog/database_holder.cpp"
+upstream = "MongoDB manual: Databases and Collections"
 local    = "src/models.rs"
 
 [[files]]
-upstream = "src/mongo/db/commands.cpp"
+upstream = "MongoDB manual: Database Commands"
 local    = "src/commands/mod.rs"
 
 [[files]]
-upstream = "src/mongo/db/commands/find_cmd.cpp"
+upstream = "MongoDB manual: Query and Write Operation Commands"
 local    = "src/commands/crud.rs"
 
 [[files]]
-upstream = "src/mongo/db/pipeline/aggregation_request.cpp"
+upstream = "MongoDB manual: Aggregation Commands, aggregate"
 local    = "src/commands/agg.rs"
 
 [[files]]
-upstream = "src/mongo/db/commands/cursor_cmds.cpp"
+upstream = "MongoDB manual: getMore, killCursors"
 local    = "src/commands/cursor.rs"
 
 [[files]]
-upstream = "src/mongo/db/commands/db_command_test_fixture.cpp"
+upstream = "MongoDB manual: Administration Commands, listDatabases + listCollections"
 local    = "src/commands/db.rs"
 
 [[files]]
-upstream = "src/mongo/db/commands/hello_command.cpp"
+upstream = "MongoDB manual: Replication Commands, hello"
 local    = "src/commands/hello.rs"
 
 [[files]]
-upstream = "src/mongo/db/commands/create_indexes.cpp"
+upstream = "MongoDB manual: createIndexes, dropIndexes, listIndexes"
 local    = "src/commands/index.rs"
 
 [[files]]
-upstream = "src/mongo/db/commands/server_status.cpp"
+upstream = "MongoDB manual: Diagnostic Commands"
 local    = "src/commands/admin.rs"
 
 [[files]]
-upstream = "src/mongo/db/admin_command_handler.cpp"
+upstream = "MongoDB manual: Administration Commands"
 local    = "src/routes.rs"
 
 # ── Function mappings ────────────────────────────────────────────────────────

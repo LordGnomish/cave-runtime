@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from apache/pulsar, Apache-2.0: Copyright 2017-2024 The Apache Software Foundation
 //! Pulsar IO connector framework — parallel to Kafka Connect.
 //!
 //! upstream: apache/pulsar — pulsar-io/.../{Source, Sink, FunctionWorker,

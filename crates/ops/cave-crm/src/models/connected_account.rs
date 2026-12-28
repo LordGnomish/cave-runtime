@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from twentyhq/twenty, AGPL-3.0: Copyright the authors of twentyhq/twenty
 //
 //! Twenty CRM ConnectedAccount — `packages/twenty-server/src/modules/connected-account/standard-objects/connected-account.workspace-entity.ts`
 //!

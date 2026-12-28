@@ -3,6 +3,7 @@
 # Pinned to the latest v2.x stable release at 2026-04-26.
 
 [upstream]
+method = "ported"
 org        = "openbao"
 repo       = "openbao"
 version    = "v2.5.4"

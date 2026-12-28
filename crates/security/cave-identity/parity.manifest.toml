@@ -22,6 +22,7 @@
 #   - SPIFFE Workload-API hot-restart / cgroup-v1 inspection → Linux-only
 
 [upstream]
+method = "ported"
 org        = "spiffe"
 repo       = "spire"
 version    = "v1.15.0"

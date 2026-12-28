@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from spiffe/spire, Apache-2.0: Copyright The SPIFFE Project & Scytale, Inc
 // NOTICE: upstream is spiffe/spire (Apache-2.0). Issuance + rotation flow
 // line-ported from pkg/server/ca/ca.go::SignX509SVID +
 // pkg/common/x509svid/x509svid.go.
