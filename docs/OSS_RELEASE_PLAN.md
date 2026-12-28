@@ -78,7 +78,7 @@ git commit -m "feat: Cave Runtime — sovereign cloud OS in Rust (initial OSS re
 - [ ] `docs/adr/` pruned to OSS-safe set (28 ADRs)
 - [ ] `README.md` updated for public audience
 - [ ] `CONTRIBUTING.md` written
-- [ ] `LICENSE` file present (Apache 2.0 recommended)
+- [x] `LICENSE` file present (AGPL-3.0-or-later)
 - [ ] CI workflow (GitHub Actions) added for `cargo test --workspace`
 - [ ] `Cargo.toml` workspace metadata clean (no internal registry paths)
 - [ ] `deploy/` directory reviewed — remove infra-specific manifests

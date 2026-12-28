@@ -3,7 +3,7 @@
 ## Current: Pre-Release (Target: May 21, 2026)
 
 ### OSS launch readiness
-- [x] LICENSE (Apache-2.0)
+- [x] LICENSE (AGPL-3.0-or-later)
 - [x] NOTICE (upstream attribution summary)
 - [x] CODE_OF_CONDUCT.md (Contributor Covenant v2.1)
 - [x] AUTHORS, CREDITS.md

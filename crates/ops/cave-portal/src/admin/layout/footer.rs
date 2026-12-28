@@ -36,7 +36,8 @@ mod tests {
         assert!(html.contains("3 nodes · leader: node1"));
         assert!(html.contains("Charter"));
         assert!(html.contains("Support"));
-        assert!(html.contains("AGPL-3.0-or-later"));
+        assert!(html.contains("<span>AGPL-3.0-or-later</span>"));
+        assert!(html.contains(r#"href="https://github.com/LordGnomish/cave-runtime/issues""#));
     }
 
     #[test]

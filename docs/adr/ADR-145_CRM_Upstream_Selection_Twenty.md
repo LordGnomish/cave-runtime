@@ -1,6 +1,8 @@
 # ADR-145 — CRM Upstream Selection: Twenty
 
 - **Status:** Accepted
+- **Note (2026-12-24):** the workspace, and cave-crm with it, is under
+  AGPL-3.0-or-later. Where the text below says Apache-2.0 for them, this counts.
 - **Date:** 2026-05-05
 - **Decision owner:** Burak Tartan
 - **Implemented by:** `crates/cave-crm/` (function-based, ADR-147 naming)
