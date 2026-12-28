@@ -5,6 +5,7 @@ and licences come from a small server on the loopback address.
 
     python3 -m unittest discover -s scripts/tests
 """
+import base64
 import http.server
 import io
 import json
@@ -342,6 +343,18 @@ class World(unittest.TestCase):
     def test_the_names_are_looked_up_at_the_tag_also_when_the_pin_is_wrong(self):
         self.write("TestPut", sha="a1b2c3d4e5" * 4)
         self.assertEqual(self.run_script("tests").returncode, 0)
+
+    def test_a_free_licence_that_github_does_not_name_is_known_by_its_words(self):
+        for words in (
+            "PostgreSQL Database Management System\nPermission to use, copy, modify, and distribute this software and its",
+            "Permission to use, copy, modify, and/or distribute this software for any\npurpose with or without fee",
+        ):
+            with self.subTest(words=words):
+                content = base64.b64encode(words.encode()).decode()
+                self.licence = {"license": {"spdx_id": "NOASSERTION"}, "content": content}
+                self.write("TestPut")
+                result = self.run_script("tests")
+                self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_sources_whose_licence_does_not_allow_it_are_not_opened(self):
         for licence in (
