@@ -2,7 +2,7 @@
 
 **Upstream**: [BerriAI/litellm](https://github.com/BerriAI/litellm) @ `v1.85.1` (commit `f9c2a417a530a8369aeed96d259992040739c0f0`)
 **Last audit**: 2026-05-21
-**ADR**: [ADR-153 — cave-llm-gateway MVP scope and provider matrix](../../docs/adr/0153-cave-llm-gateway-mvp.md)
+**ADR**: [ADR-153 — cave-llm-gateway MVP scope and provider matrix](../../../docs/adr/ADR-153_LLM_Gateway_MVP.md)
 
 ## 8-gate summary
 

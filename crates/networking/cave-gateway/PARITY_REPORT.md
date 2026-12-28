@@ -60,4 +60,4 @@ Bonus gate 9 (Charter v2 surface integrity): `cave_gateway::{GatewayState, admin
 
 ## ADR
 
-- [ADR-RUNTIME-API-GATEWAY-CONSOLIDATION-001 — Kong + Gravitee into cave-gateway](../../docs/adr/ADR-RUNTIME-API-GATEWAY-CONSOLIDATION-001-kong-gravitee-into-cave-gateway.md)
+- [ADR-RUNTIME-API-GATEWAY-CONSOLIDATION-001 — Kong + Gravitee into cave-gateway](../../../docs/adr/ADR-RUNTIME-API-GATEWAY-CONSOLIDATION-001-kong-gravitee-into-cave-gateway.md)
