@@ -1,0 +1,160 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Copyright 2026 Cave Runtime contributors
+
+-- Which line of a table of routes is about a request. What a table gives, `A`, is up to whoever has
+-- it.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.rights.specs.Texts use EachOf, Text, begins_with, is_empty, same
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- One route. `*` in its path is any one part.
+pub record One (A : Type 0) : Type 0 where
+  pub method : Text
+  pub path : Text
+  pub gives : A
+
+abbrev pub one : {A : Type 0} (method path : Text) → A → One A
+one method path it = record { method = method; path = path; gives = it }
+
+-- A path and everything below it: what is given to whoever reads there, and to whoever does
+-- anything else
+pub record Group (A : Type 0) : Type 0 where
+  pub path : Text
+  pub read : A
+  pub write : A
+
+abbrev pub group : {A : Type 0} (path : Text) (read write : A) → Group A
+group path read write = record { path = path; read = read; write = write }
+
+-- ---- What a line is about
+
+abbrev pub put : ℕ → List Text → List Text
+put a [] = [ [ a ] ]
+put a (part ∷ rest) = (a ∷ part) ∷ rest
+
+-- What the slashes of a path keep apart: `/a/b` has three parts, and the first one is empty.
+abbrev pub parts : Text → List Text
+parts [] = [ [] ]
+parts (a ∷ path) = cond (eqb a b'/') ([] ∷ parts path) (put a (parts path))
+
+-- Both have as many parts, and each part of the pattern is `*` or the one of the path.
+abbrev pub Fit : (pattern path : List Text) → Type 0
+Fit [] [] = Unit {0}
+Fit [] (_ ∷ _) = ⊥
+Fit (_ ∷ _) [] = ⊥
+Fit (its ∷ pattern) (part ∷ path) = ((its ≡ bytes "*") ⊎ (its ≡ part)) × Fit pattern path
+
+abbrev pub Reads : (method : Text) → Type 0
+Reads method = (method ≡ bytes "GET") ⊎ (method ≡ bytes "HEAD")
+
+-- HEAD is answered by the handler of GET, so the line for GET is about it, and a line for HEAD is
+-- about nothing.
+abbrev pub IsAbout : {A : Type 0} → One A → (method path : Text) → Type 0
+IsAbout it method path =
+    ((Reads method × (it.method ≡ bytes "GET")) ⊎ ((Reads method → ⊥) × (it.method ≡ method)))
+    × Fit (parts it.path) (parts path)
+
+-- `/api/v1` itself, and whatever stands behind it and a slash. `/api/v1x` is beside it, not below.
+abbrev pub IsBelow : (path group : Text) → Type 0
+IsBelow path group = (path ≡ group) ⊎ ((rest : Text) × (path ≡ group ++ (bytes "/" ++ rest)))
+
+-- ---- What decides
+
+-- The first line that is about the request
+abbrev pub IsFirst : {A : Type 0} (method path : Text) → List (One A) → One A → Type 0
+IsFirst {A} method path ones it =
+    (before : List (One A)) × (after : List (One A)) × (ones ≡ before ++ (it ∷ after))
+    × EachOf (λ other. IsAbout other method path → ⊥) before
+    × IsAbout it method path
+
+-- The group with the longest path of those that the path is in, and the last one if there are two
+-- with the same
+abbrev pub IsLongest : {A : Type 0} (path : Text) → List (Group A) → Group A → Type 0
+IsLongest {A} path groups it =
+    (before : List (Group A)) × (after : List (Group A)) × (groups ≡ before ++ (it ∷ after))
+    × EachOf (λ other. IsBelow path other.path → length other.path ≤ length it.path) before
+    × IsBelow path it.path
+    × EachOf (λ other. IsBelow path other.path → length other.path < length it.path) after
+
+abbrev pub IsInNone : {A : Type 0} (method path : Text) → List (One A) → Type 0
+IsInNone method path = EachOf λ it. IsAbout it method path → ⊥
+
+-- A line for the route decides, and if there is none, the longest group. `none` is the answer if
+-- the route is in neither.
+abbrev pub Decides :
+    {A : Type 0} (method path : Text) → List (One A) → List (Group A) → Option A → Type 0
+Decides {A} method path ones groups (some it) =
+    ((line : One A) × IsFirst method path ones line × (it ≡ line.gives))
+    ⊎ (IsInNone method path ones × ((its : Group A) × IsLongest path groups its
+      × ((Reads method × (it ≡ its.read)) ⊎ ((Reads method → ⊥) × (it ≡ its.write)))))
+Decides method path ones groups none =
+    IsInNone method path ones × EachOf (λ its. IsBelow path its.path → ⊥) groups
+
+-- What is given for a route: what the table says, and `otherwise` if and only if the route is in
+-- neither list
+abbrev pub IsGiven :
+    {A : Type 0} (method path : Text) → List (One A) → List (Group A) → (otherwise given : A) → Type 0
+IsGiven method path ones groups otherwise given =
+    Decides method path ones groups (some given)
+    ⊎ (Decides method path ones groups none × (given ≡ otherwise))
+
+-- ---- The answers of the program
+
+abbrev pub reads : (method : Text) → Bool
+reads method = same method (bytes "GET") || same method (bytes "HEAD")
+
+abbrev pub fit : (pattern path : List Text) → Bool
+fit [] [] = true
+fit [] (_ ∷ _) = false
+fit (_ ∷ _) [] = false
+fit (its ∷ pattern) (part ∷ path) = (same its (bytes "*") || same its part) && fit pattern path
+
+abbrev pub fits : (pattern path : Text) → Bool
+fits pattern path = fit (parts pattern) (parts path)
+
+abbrev pub is_below : (path group : Text) → Bool
+is_below path [] = is_empty path || begins_with path (bytes "/")
+is_below [] (_ ∷ _) = false
+is_below (a ∷ path) (b ∷ group) = eqb a b && is_below path group
+
+abbrev pub first_line : {A : Type 0} (method path : Text) → List (One A) → Option A
+first_line _ _ [] = none
+first_line method path (it ∷ rest) =
+    cond (same it.method method && fits it.path path) (some it.gives) (first_line method path rest)
+
+abbrev pub is_as_long : {A : Type 0} → Option (Group A) → Group A → Bool
+is_as_long none _ = true
+is_as_long (some longest) it = leb (length longest.path) (length it.path)
+
+abbrev pub longest :
+    {A : Type 0} (path : Text) (groups : List (Group A)) (so_far : Option (Group A))
+    → Option (Group A)
+longest path [] so_far = so_far
+longest path (it ∷ rest) so_far =
+    longest path rest (cond (is_below path it.path && is_as_long so_far it) (some it) so_far)
+
+abbrev pub given_by : {A : Type 0} (reads : Bool) → Option (Group A) → Option A
+given_by _ none = none
+given_by reads (some it) = some (cond reads it.read it.write)
+
+abbrev pub or_else : {A : Type 0} → Option A → Option A → Option A
+or_else (some it) _ = some it
+or_else none other = other
+
+abbrev pub decided : {A : Type 0} (method path : Text) → List (One A) → List (Group A) → Option A
+decided method path ones groups =
+    or_else (first_line (cond (reads method) (bytes "GET") method) path ones)
+      (given_by (reads method) (longest path groups none))
+
+abbrev pub who_may_use :
+    {A : Type 0} (method path : Text) → List (One A) → List (Group A) → (otherwise : A) → A
+who_may_use method path ones groups otherwise =
+    elim (decided method path ones groups) [ some it ↦ it | none ↦ otherwise ]

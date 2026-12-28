@@ -1,0 +1,15 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Copyright 2026 Cave Runtime contributors
+
+-- What `trim` takes for a blank and what `is_control` is true of is what specs/Access.antt says.
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Text.Char use is_control as controls, is_whitespace
+from Rattle.rights.specs.Access use is_blank, is_control
+from std.Path use refl, ◌≡◌
+
+pub is_blank-is : (letter : ℕ) → is_blank letter ≡ is_whitespace letter
+is_blank-is _ = refl
+
+pub is_control-is : (letter : ℕ) → is_control letter ≡ controls letter
+is_control-is _ = refl

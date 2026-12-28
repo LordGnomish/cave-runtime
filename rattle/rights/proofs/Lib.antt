@@ -1,0 +1,13 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Copyright 2026 Cave Runtime contributors
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Access
+pub mod Library
+pub mod Routes
+pub mod Rules
+pub mod Texts
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

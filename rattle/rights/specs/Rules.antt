@@ -1,0 +1,335 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Copyright 2026 Cave Runtime contributors
+
+-- What the rules of roles and cluster roles give, as in Kubernetes v1.36.0:
+-- `pkg/apis/rbac/v1/evaluation_helpers.go` (what a rule matches),
+-- `pkg/registry/rbac/validation/rule.go` (whom a binding names) and `policy_comparator.go`
+-- (`Covers`).
+
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.rights.specs.Texts use
+    EachOf, Has, OneOf, Text, begins_with, each_of, for_each, has, is_empty, one_of, same
+from native.Bool use eqb, ltb
+from native.List use length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- One rule of a role. What it gives is the verbs on the resources of the groups, and the verbs on
+-- the paths.
+pub record Rule : Type 0 where
+  pub api_groups : List Text
+  -- `pods`, or with a subresource `pods/status`
+  pub resources : List Text
+  pub verbs : List Text
+  -- The names of the objects that it is about. None is all of them.
+  pub resource_names : List Text
+  -- Subresources of all its `resources`. A rule that is stored has none of these.
+  pub subresources : List Text
+  -- The paths that are no resource
+  pub non_resource_urls : List Text
+
+abbrev pub rule : (groups resources verbs names subresources paths : List Text) → Rule
+rule groups resources verbs names subresources paths = record {
+  api_groups = groups;
+  resources = resources;
+  verbs = verbs;
+  resource_names = names;
+  subresources = subresources;
+  non_resource_urls = paths;
+}
+
+-- A request about an object, or about all of a kind. What it does not name is empty.
+pub record Request : Type 0 where
+  pub verb : Text
+  pub group : Text
+  pub resource : Text
+  -- `status` or `exec` for example
+  pub subresource : Text
+  pub name : Text
+
+abbrev pub asks : (verb group resource subresource name : Text) → Request
+asks verb group resource subresource name = record {
+  verb = verb;
+  group = group;
+  resource = resource;
+  subresource = subresource;
+  name = name;
+}
+
+-- Whom a binding names
+pub record Subject : Type 0 where
+  pub kind : Text
+  pub name : Text
+  pub namespace : Text
+
+abbrev pub subject : (kind name namespace : Text) → Subject
+subject kind name namespace = record { kind = kind; name = name; namespace = namespace }
+
+-- ---- What a rule gives
+
+abbrev pub star : Text
+star = bytes "*"
+
+abbrev pub HasOrStar : List Text → Text → Type 0
+HasOrStar list text = Has list star ⊎ Has list text
+
+-- `pods/status`
+abbrev pub below : (resource subresource : Text) → Text
+below resource subresource = resource ++ (bytes "/" ++ subresource)
+
+-- `pods` is given by `pods` and by `*`. `pods/status` is a resource of its own: `pods/status`,
+-- `*/status` and `*` give it, and `pods` does only in a rule that has `status` or `*` among its
+-- subresources.
+abbrev pub GivesResource : Rule → (resource subresource : Text) → Type 0
+GivesResource it resource [] = HasOrStar it.resources resource
+GivesResource it resource (a ∷ more) =
+    let subresource : Text = a ∷ more in
+    Has it.resources star
+    ⊎ Has it.resources (below resource subresource)
+    ⊎ Has it.resources (below star subresource)
+    ⊎ (HasOrStar it.subresources subresource × Has it.resources resource)
+
+-- The rule has the verb, the group and the resource, each of them or a star, and the name or no
+-- names. So a rule with names does not give a request without one.
+abbrev pub Gives : Rule → Request → Type 0
+Gives it request =
+    HasOrStar it.verbs request.verb
+    × HasOrStar it.api_groups request.group
+    × GivesResource it request.resource request.subresource
+    × ((it.resource_names ≡ []) ⊎ Has it.resource_names request.name)
+
+-- One or more stars, and nothing else
+abbrev pub AreStars : Text → Type 0
+AreStars text = text ≢ [] × EachOf (λ letter. letter ≡ b'*') text
+
+-- `/a` gives `/a`. `/a*` gives `/a` and whatever else begins with it, and `/a**` gives the same.
+abbrev pub CoversPath : (url path : Text) → Type 0
+CoversPath url path =
+    (url ≡ path)
+    ⊎ ((beginning : Text) × (stars : Text) × (rest : Text) × (url ≡ beginning ++ stars)
+        × AreStars stars
+        × (path ≡ beginning ++ rest))
+
+abbrev pub GivesPath : Rule → (verb path : Text) → Type 0
+GivesPath it verb path =
+    HasOrStar it.verbs verb × OneOf (λ url. CoversPath url path) it.non_resource_urls
+
+-- One rule is enough, and two do not help each other.
+abbrev pub Allows : List Rule → Request → Type 0
+Allows rules request = OneOf (λ it. Gives it request) rules
+
+abbrev pub AllowsPath : List Rule → (verb path : Text) → Type 0
+AllowsPath rules verb path = OneOf (λ it. GivesPath it verb path) rules
+
+-- ---- Whom a binding names
+
+-- The name that a service account has as a user
+abbrev pub account : (namespace name : Text) → Text
+account namespace name = bytes "system:serviceaccount:" ++ (namespace ++ (bytes ":" ++ name))
+
+-- A service account without a namespace is one in the namespace of the binding.
+abbrev pub its_namespace : Subject → (of_binding : Text) → Text
+its_namespace it of_binding = cond (is_empty it.namespace) of_binding it.namespace
+
+-- The subject names this person: by their name, by one of their groups, or as the service account
+-- that they are. A service account that is in no namespace at all is nobody.
+abbrev pub Names : Subject → (of_binding user : Text) (groups : List Text) → Type 0
+Names it of_binding user groups =
+    ((it.kind ≡ bytes "User") × (it.name ≡ user))
+    ⊎ ((it.kind ≡ bytes "Group") × Has groups it.name)
+    ⊎ ((it.kind ≡ bytes "ServiceAccount")
+        × its_namespace it of_binding ≢ []
+        × (user ≡ account (its_namespace it of_binding) it.name))
+
+-- One of the subjects of a binding names this person.
+abbrev pub NamesOne : List Subject → (of_binding user : Text) (groups : List Text) → Type 0
+NamesOne subjects of_binding user groups = OneOf (λ it. Names it of_binding user groups) subjects
+
+-- ---- The answers of the program
+
+abbrev pub has_or_star : List Text → Text → Bool
+has_or_star list text = has list star || has list text
+
+abbrev pub resource_matches :
+    (resources subresources : List Text) (resource subresource : Text) → Bool
+resource_matches resources _ resource [] = has_or_star resources resource
+resource_matches resources subresources resource (a ∷ more) =
+    let subresource : Text = a ∷ more in
+    has resources star
+    || has resources (below resource subresource)
+    || has resources (below star subresource)
+    || has_or_star subresources subresource && has resources resource
+
+abbrev pub gives : Rule → Request → Bool
+gives it request =
+    has_or_star it.verbs request.verb
+    && has_or_star it.api_groups request.group
+    && resource_matches it.resources it.subresources request.resource request.subresource
+    && (is_empty it.resource_names || has it.resource_names request.name)
+
+abbrev pub rule_allows : List Rule → Request → Bool
+rule_allows rules request = one_of (λ it. gives it request) rules
+
+abbrev pub ends_in_star : Text → Bool
+ends_in_star [] = false
+ends_in_star [ a ] = eqb a b'*'
+ends_in_star (_ ∷ (b ∷ text)) = ends_in_star (b ∷ text)
+
+-- A text without the stars at its end
+abbrev pub without_stars : Text → Text
+without_stars [] = []
+without_stars (a ∷ text) =
+    let rest : Text = without_stars text in cond (eqb a b'*' && is_empty rest) [] (a ∷ rest)
+
+abbrev pub path_covers : (url path : Text) → Bool
+path_covers url path = same url path || ends_in_star url && begins_with path (without_stars url)
+
+abbrev pub one_covers : (urls : List Text) (path : Text) → Bool
+one_covers urls path = one_of (λ url. path_covers url path) urls
+
+abbrev pub path_rule_allows : List Rule → (verb path : Text) → Bool
+path_rule_allows rules verb path =
+    one_of (λ it. has_or_star it.verbs verb && one_covers it.non_resource_urls path) rules
+
+abbrev pub is_named : Subject → (of_binding user : Text) → (groups : List Text) → Bool
+is_named it of_binding user groups =
+    cond (same it.kind (bytes "User")) (same it.name user)
+      (cond (same it.kind (bytes "Group")) (has groups it.name)
+        (same it.kind (bytes "ServiceAccount")
+          && not (is_empty (its_namespace it of_binding))
+          && same user (account (its_namespace it of_binding) it.name)))
+
+abbrev pub subject_matches : List Subject → (of_binding user : Text) (groups : List Text) → Bool
+subject_matches subjects of_binding user groups =
+    one_of (λ it. is_named it of_binding user groups) subjects
+
+-- ---- What somebody may hand on
+
+abbrev pub has_all : (held wanted : List Text) → Bool
+has_all held wanted = each_of (has held) wanted
+
+abbrev pub all_or_star : (held wanted : List Text) → Bool
+all_or_star held wanted = has held star || has_all held wanted
+
+-- What is behind the first slash: `status` of `pods/status`
+abbrev pub behind_slash : Text → Option Text
+behind_slash [] = none
+behind_slash (a ∷ text) = cond (eqb a b'/') (some text) (behind_slash text)
+
+abbrev pub has_every : List Text → (subresource : Option Text) → Bool
+has_every _ none = false
+has_every list (some subresource) = has list (below star subresource)
+
+-- Whether a resource of another rule, `pods` or `pods/status`, is in `held`. For `pods/status` also
+-- `*/status` is enough.
+abbrev pub resource_covered : (held : List Text) (wanted : Text) → Bool
+resource_covered held wanted =
+    has held star || has held wanted || has_every held (behind_slash wanted)
+
+-- Whether one rule gives all of another
+abbrev pub covers : (held wanted : Rule) → Bool
+covers held wanted =
+    all_or_star held.verbs wanted.verbs
+    && all_or_star held.api_groups wanted.api_groups
+    && each_of (resource_covered held.resources) wanted.resources
+    && each_of (one_covers held.non_resource_urls) wanted.non_resource_urls
+    && (is_empty held.resource_names
+      || not (is_empty wanted.resource_names) && has_all held.resource_names wanted.resource_names)
+
+abbrev pub one_rule_covers : (held : List Rule) (wanted : Rule) → Bool
+one_rule_covers held wanted = one_of (λ it. covers it wanted) held
+
+-- The resources of a rule, one for each piece. Subresources that stand by themselves can be of any
+-- of them, so they are one more, and to hold every resource is what is asked for them.
+abbrev pub resources_apart : Rule → List Text
+resources_apart it = it.resources ++ cond (is_empty it.subresources) [] [ star ]
+
+abbrev pub names_apart : List Text → List (List Text)
+names_apart [] = [ [] ]
+names_apart (name ∷ more) = for_each (name ∷ more) λ one. [ [ one ] ]
+
+-- A rule is taken apart into pieces: each has one group, one resource, one verb and one name if
+-- there are any ..
+abbrev pub pieces_of_resources : Rule → List Rule
+pieces_of_resources it =
+    for_each it.api_groups λ group.
+      for_each (resources_apart it) λ resource.
+        for_each it.verbs λ verb.
+          for_each (names_apart it.resource_names) λ names.
+            [ rule [ group ] [ resource ] [ verb ] names [] [] ]
+
+-- .. or one path and one verb.
+abbrev pub pieces_of_paths : Rule → List Rule
+pieces_of_paths it =
+    for_each it.non_resource_urls λ path.
+      for_each it.verbs λ verb. [ rule [] [] [ verb ] [] [] [ path ] ]
+
+abbrev pub pieces : Rule → List Rule
+pieces it = pieces_of_resources it ++ pieces_of_paths it
+
+abbrev pub same_list : (one other : List Text) → Bool
+same_list [] [] = true
+same_list [] (_ ∷ _) = false
+same_list (_ ∷ _) [] = false
+same_list (a ∷ one) (b ∷ other) = same a b && same_list one other
+
+abbrev pub same_rule : (one other : Rule) → Bool
+same_rule one other =
+    same_list one.api_groups other.api_groups
+    && same_list one.resources other.resources
+    && same_list one.verbs other.verbs
+    && same_list one.resource_names other.resource_names
+    && same_list one.subresources other.subresources
+    && same_list one.non_resource_urls other.non_resource_urls
+
+-- What is missing when these pieces have been looked at too, one after the other: each that no rule
+-- of `held` gives is added, unless it is there already. Six are enough.
+abbrev pub look_at : (held pieces missing : List Rule) → List Rule
+look_at held [] missing = missing
+look_at held (piece ∷ rest) missing =
+    let now : List Rule =
+          cond (one_rule_covers held piece || one_of (λ one. same_rule one piece) missing)
+            missing (missing ++ [ piece ]) in
+    cond (eqb (length now) 6) now (look_at held rest now)
+
+-- The same for rules. One that a rule of `held` gives whole is not taken apart. Of all others
+-- together no more than `left` pieces are looked at. The first piece of a rule that has more than
+-- are left counts as missing, whoever has it.
+abbrev pub look : (held wanted : List Rule) → (left : ℕ) → (missing : List Rule) → List Rule
+look held [] left missing = missing
+look held (it ∷ rest) left missing =
+    cond (is_empty it.subresources && one_rule_covers held it) (look held rest left missing)
+      (cond (ltb left (length (pieces it))) (missing ++ take 1 (pieces it))
+        (let now : List Rule = look_at held (pieces it) missing in
+          cond (eqb (length now) 6) now (look held rest (left - length (pieces it)) now)))
+
+-- Some of what `wanted` gives and `held` does not
+abbrev pub not_covered : (held wanted : List Rule) → List Rule
+not_covered held wanted = look held wanted 10_000 []
+
+-- ---- What that is good for
+
+abbrev pub NoSlash : Text → Type 0
+NoSlash = EachOf λ letter. letter ≢ b'/'
+
+-- The resource of a request has no slash: what is behind one is its subresource.
+abbrev pub IsRequest : Request → Type 0
+IsRequest request = NoSlash request.resource
+
+-- Whoever has the rules `held` may do whatever `wanted` gives.
+abbrev pub GivesAll : (held wanted : List Rule) → Type 0
+GivesAll held wanted =
+    ((request : Request) → IsRequest request → Allows wanted request → Allows held request)
+    × ((verb path : Text) → AllowsPath wanted verb path → AllowsPath held verb path)
+
+-- A rule as it is stored: a subresource stands in `resources`, behind a slash, and is not empty,
+-- and a rule with the names of objects has no paths.
+abbrev pub IsStored : Rule → Type 0
+IsStored it =
+    (it.subresources ≡ [])
+    × ((it.resource_names ≡ []) ⊎ (it.non_resource_urls ≡ []))
+    × EachOf (λ resource. behind_slash resource ≢ some []) it.resources

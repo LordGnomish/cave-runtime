@@ -1,0 +1,281 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Copyright 2026 Cave Runtime contributors
+
+-- What each role may do.
+
+from Prim.Native.Nat use ℕ
+from Rattle.rights.specs.Texts use
+    EachOf, Has, OneOf, Text, behind, each_of, has, is_empty, one_of, same
+from Rattle.rights.types use access-Access as Access, access-Role as Role
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The names of the roles
+
+abbrev pub names : Role → List Text
+names Role.PlatformAdmin = [ bytes "platform-admin" ]
+names Role.ModuleAdmin = [ bytes "module-admin" ]
+names Role.Developer = [ bytes "developer" ]
+names Role.Viewer = [ bytes "viewer", bytes "platform-viewer" ]
+names Role.Auditor = [ bytes "auditor" ]
+names Role.TenantAdmin = [ bytes "tenant-admin" ]
+names Role.TenantDeveloper = [ bytes "tenant-developer" ]
+names Role.TenantViewer = [ bytes "tenant-viewer" ]
+
+-- An underscore is as good as a hyphen.
+abbrev pub with_hyphens : Text → Text
+with_hyphens = map λ letter. cond (eqb letter b'_') b'-' letter
+
+-- A role is known by its names, by `cave-` and one of them, and the administrator of the platform
+-- by one name more.
+abbrev pub IsNameOf : (name : Text) → Role → Type 0
+IsNameOf name role =
+    Has (names role) (with_hyphens name)
+    ⊎ OneOf (λ its. bytes "cave-" ++ its ≡ with_hyphens name) (names role)
+    ⊎ ((name ≡ bytes "CAVE_PLATFORM_ADMIN") × (role ≡ Role.PlatformAdmin))
+
+-- ---- What a role is enough for, besides what is for everybody and for whoever is signed in
+
+abbrev pub enough_for : Role → List Access
+enough_for Role.PlatformAdmin =
+    [ Access.PlatformAdmin, Access.Writer, Access.Reader, Access.Auditor,
+      Access.TenantAdmin, Access.TenantWriter, Access.TenantReader ]
+enough_for Role.ModuleAdmin =
+    [ Access.Writer, Access.Reader, Access.Auditor, Access.TenantWriter, Access.TenantReader ]
+enough_for Role.Developer =
+    [ Access.Writer, Access.Reader, Access.Auditor, Access.TenantWriter, Access.TenantReader ]
+enough_for Role.Viewer = [ Access.Reader, Access.Auditor, Access.TenantReader ]
+enough_for Role.Auditor = [ Access.Auditor ]
+enough_for Role.TenantAdmin = [ Access.TenantAdmin, Access.TenantWriter, Access.TenantReader ]
+enough_for Role.TenantDeveloper = [ Access.TenantWriter, Access.TenantReader ]
+enough_for Role.TenantViewer = [ Access.TenantReader ]
+
+-- These are roles in the tenant that somebody is in. The others are for the whole platform.
+abbrev pub is_in_a_tenant : Role → Bool
+is_in_a_tenant Role.TenantAdmin = true
+is_in_a_tenant Role.TenantDeveloper = true
+is_in_a_tenant Role.TenantViewer = true
+is_in_a_tenant _ = false
+
+-- What is for the whole platform, and not for one tenant
+abbrev pub for_the_platform : List Access
+for_the_platform = [ Access.PlatformAdmin, Access.Writer, Access.Reader, Access.Auditor ]
+
+-- Whoever may write may read, and so on: whoever is let in for the one is let in for each of these.
+abbrev pub includes : Access → List Access
+includes Access.PlatformAdmin =
+    [ Access.PlatformAdmin, Access.Writer, Access.Reader, Access.Auditor,
+      Access.TenantAdmin, Access.TenantWriter, Access.TenantReader, Access.SignedIn, Access.Everybody ]
+includes Access.Writer =
+    [ Access.Writer, Access.Reader, Access.Auditor,
+      Access.TenantWriter, Access.TenantReader, Access.SignedIn, Access.Everybody ]
+includes Access.Reader =
+    [ Access.Reader, Access.Auditor, Access.TenantReader, Access.SignedIn, Access.Everybody ]
+includes Access.Auditor = [ Access.Auditor, Access.SignedIn, Access.Everybody ]
+includes Access.TenantAdmin =
+    [ Access.TenantAdmin, Access.TenantWriter, Access.TenantReader, Access.SignedIn, Access.Everybody ]
+includes Access.TenantWriter = [ Access.TenantWriter, Access.TenantReader, Access.SignedIn, Access.Everybody ]
+includes Access.TenantReader = [ Access.TenantReader, Access.SignedIn, Access.Everybody ]
+includes Access.SignedIn = [ Access.SignedIn, Access.Everybody ]
+includes Access.Everybody = [ Access.Everybody ]
+
+-- ---- The names of the tenants
+
+-- The name of a tenant is looked at by its letters: the numbers that its characters have in
+-- Unicode.
+abbrev pub Letters : Type 0
+Letters = List ℕ
+
+abbrev pub is_between : (least most letter : ℕ) → Bool
+is_between least most letter = leb least letter && leb letter most
+
+abbrev pub is_blank : (letter : ℕ) → Bool
+is_blank letter =
+    is_between 0x09 0x0d letter
+    || eqb letter 0x20
+    || eqb letter 0x85
+    || eqb letter 0xa0
+    || eqb letter 0x1680
+    || is_between 0x2000 0x200a letter
+    || is_between 0x2028 0x2029 letter
+    || eqb letter 0x202f
+    || eqb letter 0x205f
+    || eqb letter 0x3000
+
+abbrev pub is_control : (letter : ℕ) → Bool
+is_control letter = ltb letter 0x20 || is_between 0x7f 0x9f letter
+
+-- Under these names the logs, the traces and the metrics keep what is of no tenant.
+abbrev pub no_tenants : List Letters
+no_tenants = [ bytes "anonymous", bytes "default", bytes "fake" ]
+
+-- It is not empty, has no blank at its beginning or end and no control character, and is none of
+-- those.
+abbrev pub IsTenant : Letters → Type 0
+IsTenant name =
+    name ≢ []
+    × ((first : ℕ) (rest : Letters) → name ≡ first ∷ rest → is_blank first ≡ false)
+    × ((front : Letters) (last : ℕ) → name ≡ front ++ [ last ] → is_blank last ≡ false)
+    × EachOf (λ letter. is_control letter ≡ false) name
+    × (Has no_tenants name → ⊥)
+
+-- ---- Who may use what
+
+-- Whoever is signed in: the names of the roles, and the name of the tenant if there is one
+pub record Somebody : Type 0 where
+  pub roles : List Text
+  pub tenant : Option Letters
+
+abbrev pub somebody : List Text → Option Letters → Somebody
+somebody roles tenant = record { roles = roles; tenant = tenant }
+
+abbrev pub IsIn : Somebody → Letters → Type 0
+IsIn who name = (who.tenant ≡ some name) × IsTenant name
+
+-- A name in the list of somebody's roles gives what the role with this name is enough for, and a
+-- role in a tenant only with a valid tenant. A name that is no role gives nothing.
+abbrev pub RoleGives : Somebody → (name : Text) → Access → Type 0
+RoleGives who name access =
+    (role : Role) × IsNameOf name role
+    × OneOf (λ one. one ≡ access) (enough_for role)
+    × (is_in_a_tenant role ≡ true → (tenant : Letters) × IsIn who tenant)
+
+-- `none` is nobody.
+abbrev pub IsFor : Access → Option Somebody → Type 0
+IsFor access none = access ≡ Access.Everybody
+IsFor access (some who) =
+    (access ≡ Access.Everybody)
+    ⊎ (access ≡ Access.SignedIn)
+    ⊎ OneOf (λ name. RoleGives who name access) who.roles
+
+-- The same as in one tenant, but in the whole platform. What is for whoever is signed in is to
+-- read.
+abbrev pub in_all : Access → Access
+in_all Access.TenantWriter = Access.Writer
+in_all Access.Writer = Access.Writer
+in_all Access.TenantAdmin = Access.PlatformAdmin
+in_all Access.PlatformAdmin = Access.PlatformAdmin
+in_all _ = Access.Reader
+
+-- Whoever is let in with this access and bound to a tenant is in it, and may not do the same in
+-- the whole platform.
+abbrev pub IsBoundTo : Somebody → Access → Letters → Type 0
+IsBoundTo who access name = IsIn who name × (IsFor (in_all access) (some who) → ⊥)
+
+-- ---- The answers of the program
+
+abbrev pub without_cave : Text → Text
+without_cave name = elim (behind (bytes "cave-") name) [ some rest ↦ rest | none ↦ name ]
+
+abbrev pub known : Text → Option Role
+known name =
+    cond (same name (bytes "platform-admin")) (some Role.PlatformAdmin)
+      (cond (same name (bytes "module-admin")) (some Role.ModuleAdmin)
+        (cond (same name (bytes "developer")) (some Role.Developer)
+          (cond (same name (bytes "platform-viewer") || same name (bytes "viewer")) (some Role.Viewer)
+            (cond (same name (bytes "auditor")) (some Role.Auditor)
+              (cond (same name (bytes "tenant-admin")) (some Role.TenantAdmin)
+                (cond (same name (bytes "tenant-developer")) (some Role.TenantDeveloper)
+                  (cond (same name (bytes "tenant-viewer")) (some Role.TenantViewer) none)))))))
+
+-- The role with this name; `none` is a name that gives nothing.
+abbrev pub named : Text → Option Role
+named name =
+    cond (same name (bytes "CAVE_PLATFORM_ADMIN")) (some Role.PlatformAdmin)
+      (known (without_cave (with_hyphens name)))
+
+-- The one of its names that is written down
+abbrev pub name_of : Role → Text
+name_of Role.PlatformAdmin = bytes "platform_admin"
+name_of Role.ModuleAdmin = bytes "module_admin"
+name_of Role.Developer = bytes "developer"
+name_of Role.Viewer = bytes "viewer"
+name_of Role.Auditor = bytes "auditor"
+name_of Role.TenantAdmin = bytes "tenant_admin"
+name_of Role.TenantDeveloper = bytes "tenant_developer"
+name_of Role.TenantViewer = bytes "tenant_viewer"
+
+abbrev pub administers : Role → Bool
+administers Role.PlatformAdmin = true
+administers _ = false
+
+abbrev pub writes : Role → Bool
+writes Role.PlatformAdmin = true
+writes Role.ModuleAdmin = true
+writes Role.Developer = true
+writes _ = false
+
+abbrev pub reads : Role → Bool
+reads Role.Viewer = true
+reads role = writes role
+
+abbrev pub audits : Role → Bool
+audits Role.Auditor = true
+audits role = reads role
+
+abbrev pub of_the_platform : Access → Role → Bool
+of_the_platform Access.Everybody _ = true
+of_the_platform Access.SignedIn _ = true
+of_the_platform Access.PlatformAdmin role = administers role
+of_the_platform Access.TenantAdmin role = administers role
+of_the_platform Access.Writer role = writes role
+of_the_platform Access.TenantWriter role = writes role
+of_the_platform Access.Reader role = reads role
+of_the_platform Access.TenantReader role = reads role
+of_the_platform Access.Auditor role = audits role
+
+abbrev pub of_a_tenant : Access → Role → Bool
+of_a_tenant Access.TenantAdmin Role.TenantAdmin = true
+of_a_tenant Access.TenantWriter Role.TenantAdmin = true
+of_a_tenant Access.TenantWriter Role.TenantDeveloper = true
+of_a_tenant Access.TenantReader Role.TenantAdmin = true
+of_a_tenant Access.TenantReader Role.TenantDeveloper = true
+of_a_tenant Access.TenantReader Role.TenantViewer = true
+of_a_tenant _ _ = false
+
+abbrev pub is_for_role : Access → Role → (has_tenant : Bool) → Bool
+is_for_role access role has_tenant =
+    of_the_platform access role || has_tenant && of_a_tenant access role
+
+abbrev pub is_for_known : Access → Option Role → (has_tenant : Bool) → Bool
+is_for_known _ none _ = false
+is_for_known access (some role) has_tenant = is_for_role access role has_tenant
+
+abbrev pub begins_with_blank : Letters → Bool
+begins_with_blank [] = false
+begins_with_blank (letter ∷ _) = is_blank letter
+
+abbrev pub ends_in_blank : Letters → Bool
+ends_in_blank [] = false
+ends_in_blank [ letter ] = is_blank letter
+ends_in_blank (_ ∷ (letter ∷ rest)) = ends_in_blank (letter ∷ rest)
+
+abbrev pub is_tenant : Letters → Bool
+is_tenant name =
+    not (is_empty name)
+    && not (begins_with_blank name)
+    && not (ends_in_blank name)
+    && each_of (λ letter. not (is_control letter)) name
+    && not (has no_tenants name)
+
+abbrev pub tenant_of : Somebody → Option Letters
+tenant_of who = elim who.tenant [ some name ↦ cond (is_tenant name) (some name) none | none ↦ none ]
+
+abbrev pub is_some : {A : Type 0} → Option A → Bool
+is_some none = false
+is_some (some _) = true
+
+abbrev pub is_for : Access → Option Somebody → Bool
+is_for Access.Everybody _ = true
+is_for _ none = false
+is_for Access.SignedIn (some _) = true
+is_for access (some who) =
+    one_of (λ name. is_for_known access (named name) (is_some (tenant_of who))) who.roles
+
+abbrev pub bound_to : Somebody → Access → Option Letters
+bound_to who access = cond (is_for (in_all access) (some who)) none (tenant_of who)

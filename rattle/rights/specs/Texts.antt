@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Copyright 2026 Cave Runtime contributors
+
+-- Texts and lists, as the rules, the routes and the roles speak of them.
+
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- A text is the list of its bytes.
+abbrev pub Text : Type 0
+Text = List ℕ
+
+-- One of the list is like that.
+abbrev pub OneOf : {A : Type 0} → (A → Type 0) → List A → Type 0
+OneOf _ [] = ⊥
+OneOf Is (one ∷ rest) = Is one ⊎ OneOf Is rest
+
+-- Each of the list is like that.
+abbrev pub EachOf : {A : Type 0} → (A → Type 0) → List A → Type 0
+EachOf _ [] = Unit {0}
+EachOf Is (one ∷ rest) = Is one × EachOf Is rest
+
+-- The text is in the list.
+abbrev pub Has : List Text → Text → Type 0
+Has list text = OneOf (λ one. one ≡ text) list
+
+-- ---- The same as answers
+
+abbrev pub one_of : {A : Type 0} → (A → Bool) → List A → Bool
+one_of _ [] = false
+one_of is (one ∷ rest) = is one || one_of is rest
+
+abbrev pub each_of : {A : Type 0} → (A → Bool) → List A → Bool
+each_of _ [] = true
+each_of is (one ∷ rest) = is one && each_of is rest
+
+abbrev pub is_empty : {A : Type 0} → List A → Bool
+is_empty [] = true
+is_empty (_ ∷ _) = false
+
+abbrev pub same : (one other : Text) → Bool
+same [] [] = true
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+same (a ∷ one) (b ∷ other) = eqb a b && same one other
+
+abbrev pub has : List Text → Text → Bool
+has list text = one_of (λ one. same one text) list
+
+abbrev pub begins_with : (text beginning : Text) → Bool
+begins_with _ [] = true
+begins_with [] (_ ∷ _) = false
+begins_with (a ∷ text) (b ∷ beginning) = eqb a b && begins_with text beginning
+
+-- What is left of a text behind this beginning
+abbrev pub behind : (beginning text : Text) → Option Text
+behind [] text = some text
+behind (_ ∷ _) [] = none
+behind (a ∷ beginning) (b ∷ text) = cond (eqb a b) (behind beginning text) none
+
+-- What is given for each of the list, one after the other
+abbrev pub for_each : {A B : Type 0} → List A → (A → List B) → List B
+for_each [] _ = []
+for_each (one ∷ rest) gives = gives one ++ for_each rest gives
