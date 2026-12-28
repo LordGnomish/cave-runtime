@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 /// Supports two forms (per ADR-147 §3 multi-upstream consolidation):
 ///   * Legacy single-upstream: top-level `[upstream]` table.
 ///   * Multi-upstream: top-level `[[upstreams]]` array of tables.
+///
 /// At least one form must be present; if both are present the single
 /// `[upstream]` is treated as additional and merged into the array.
 #[derive(Debug, Clone, Serialize, Deserialize)]
