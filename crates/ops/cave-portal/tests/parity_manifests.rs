@@ -212,7 +212,7 @@ fn the_reason_is_shown_as_text() {
     write(
         ws.path(),
         "crates/ops/cave-odd/parity.manifest.toml",
-        "\"<b>\" = 1\n\"<b>\" = 2\n",
+        "module = \"<b>\"\n",
     );
     let index = build_parity_index_at(ws.path());
     assert!(index.problems[0].reason.contains("<b>"), "{index:?}");
