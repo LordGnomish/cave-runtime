@@ -88,6 +88,7 @@ Accepted by the autopilot; see [ADR lifecycle](#adr-lifecycle).
 | [ADR-RUNTIME-RELEASE-001](ADR-RUNTIME-RELEASE-001.md) | What a release has, the image, and no installer yet |
 | [ADR-RUNTIME-REVIEWS-001](ADR-RUNTIME-REVIEWS-001.md) | How the autopilot's pull requests are read and merged |
 | [ADR-RUNTIME-METRICS-001](ADR-RUNTIME-METRICS-001.md) | One address for the numbers of the program |
+| [ADR-RUNTIME-POD-ENCRYPTION-001](ADR-RUNTIME-POD-ENCRYPTION-001.md) | Encryption between the nodes of a pod network, with WireGuard |
 | [ADR-RUNTIME-TLS-PROVIDER-001](ADR-RUNTIME-TLS-PROVIDER-001.md) | One library for TLS, with a hybrid key exchange |
 | [ADR-RUNTIME-RATTLE-001](ADR-RUNTIME-RATTLE-001.md) | Decisions are proved in Rattle, one after the other |
 

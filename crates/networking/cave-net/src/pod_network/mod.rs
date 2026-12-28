@@ -19,6 +19,7 @@
 mod bridge;
 mod cni;
 mod config;
+mod encryption;
 mod error;
 mod ledger;
 mod netns;

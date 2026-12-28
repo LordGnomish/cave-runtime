@@ -273,6 +273,7 @@ fn routed(
     text.push_str("	}\n");
     strangers(text, settings);
     for_nodes(text, settings);
+    only_encrypted(text, settings);
     let local: Vec<IpAddr> = attachments.iter().flat_map(|a| a.pod_ips()).collect();
     policies.write(text, bridge, &local);
     // Every packet between pods leaves by the interface it came in by, and the
@@ -330,7 +331,47 @@ fn strangers(text: &mut String, settings: &RuleSettings<'_>) {
         }
         let _ = writeln!(text, "		iifname \"{}\" drop", tunnel.device);
     }
+    if let Some(encryption) = &settings.others.encryption {
+        let device = &encryption.device;
+        for range in &encryption.ranges {
+            let family = family(range.addr().is_ipv4());
+            let _ = writeln!(
+                text,
+                "		iifname != \"{device}\" iifname != \"lo\" {family} saddr {range} drop\n		\
+                 iifname \"{device}\" {family} saddr {range} accept"
+            );
+        }
+        let _ = writeln!(text, "		iifname \"{device}\" drop");
+    }
     text.push_str("	}\n");
+}
+
+/// What is for the pods of other nodes goes out encrypted or not at all, also
+/// when there is no way to them, or somebody has changed the routes.
+fn only_encrypted(text: &mut String, settings: &RuleSettings<'_>) {
+    let Some(encryption) = &settings.others.encryption else {
+        return;
+    };
+    text.push_str("	chain only_encrypted {\n");
+    for range in &encryption.ranges {
+        let family = family(range.addr().is_ipv4());
+        let _ = writeln!(
+            text,
+            "		{family} daddr {range} oifname != \"{}\" drop",
+            encryption.device
+        );
+    }
+    text.push_str("	}\n");
+    for hook in ["forward", "output"] {
+        let _ = write!(
+            text,
+            "	chain encrypted_{hook} {{
+		type filter hook {hook} priority -1; policy accept;
+		jump only_encrypted
+	}}
+"
+        );
+    }
 }
 
 /// The port of the tunnel is for the nodes. What a pod sends there, or a
@@ -476,6 +517,7 @@ fn family(ipv4: bool) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::nodes::EncryptionRules;
     use super::super::types::{Pod, PortMapping, PortProtocol, Provider};
     use super::*;
 
@@ -568,6 +610,36 @@ mod tests {
         assert!(load_with(&[], &[pod.clone()]).contains("10.77.0.2"));
         pod.state = AttachmentState::Detaching;
         assert!(!load_with(&[], &[pod]).contains("10.77.0.2"));
+    }
+
+    #[test]
+    fn pods_of_other_nodes_are_reached_encrypted_only() {
+        let ranges = [Range::new("10.77.0.0/24".parse().unwrap()).unwrap()];
+        let others = Others {
+            encryption: Some(EncryptionRules {
+                device: "cave0w".into(),
+                ranges: vec!["10.77.2.0/24".parse().unwrap()],
+            }),
+            ..Others::default()
+        };
+        let settings = RuleSettings {
+            bridge: "cave0",
+            ranges: &ranges,
+            masquerade: true,
+            no_masquerade_to: &[],
+            others: &others,
+            tunnel_port: 8474,
+        };
+        let text = load(&settings, &[], &Compiled::default());
+        for line in [
+            "ip daddr 10.77.2.0/24 oifname != \"cave0w\" drop",
+            "iifname != \"cave0w\" iifname != \"lo\" ip saddr 10.77.2.0/24 drop",
+            "iifname \"cave0w\" ip saddr 10.77.2.0/24 accept",
+            "iifname \"cave0w\" drop",
+        ] {
+            assert!(text.contains(&format!("\t\t{line}\n")), "{line} in {text}");
+        }
+        assert!(!load_with(&[], &[]).contains("cave0w"));
     }
 
     #[test]

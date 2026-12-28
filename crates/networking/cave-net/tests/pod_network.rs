@@ -13,6 +13,8 @@
 
 #[path = "pod_network/cni.rs"]
 mod cni;
+#[path = "pod_network/encryption.rs"]
+mod encryption;
 #[path = "pod_network/node.rs"]
 mod node;
 #[path = "pod_network/nodes.rs"]

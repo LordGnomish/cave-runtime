@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 //! The programs that change the network of the node: `ip` and `bridge` of
-//! iproute2, `nft`, and `conntrack` where it is installed.
+//! iproute2, `nft`, `conntrack` where it is installed, and `wg` when nodes
+//! encrypt.
 
 use super::error::{NetworkError, Result};
 use rustix::fs::{flock, FlockOperation};
@@ -23,6 +24,8 @@ pub(crate) struct Tools {
     bridge: Option<PathBuf>,
     nft: Option<PathBuf>,
     conntrack: Option<PathBuf>,
+    /// Only the encryption between nodes needs it.
+    wg: Option<PathBuf>,
     timeout: Duration,
     scripts: PathBuf,
     next_script: AtomicU64,
@@ -55,6 +58,7 @@ impl Tools {
             bridge: find("bridge", "iproute2").ok(),
             nft: find("nft", "nftables").ok(),
             conntrack: find("conntrack", "conntrack").ok(),
+            wg: find("wg", "wireguard-tools").ok(),
             timeout,
             scripts,
             next_script: AtomicU64::new(0),
@@ -213,6 +217,73 @@ impl Tools {
             not_before: hangs.then(|| Instant::now() + LEFT_ALONE),
         });
         *self.conntrack_trouble() = trouble;
+    }
+
+    fn wg_program(&self) -> Result<&Path> {
+        match &self.wg {
+            Some(path) => Ok(path),
+            None => Err(missing("wg", "wireguard-tools")),
+        }
+    }
+
+    /// Writes a new private key to a file. It goes there from `wg` directly.
+    pub(crate) fn make_key(&self, path: &Path) -> Result<()> {
+        let wg = self.wg_program()?;
+        let trouble = || NetworkError::io(format!("write {}", path.display()));
+        let new = path.with_extension("key.new");
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&new)
+            .map_err(trouble())?;
+        let mut command = Command::new(wg);
+        command
+            .arg("genkey")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null());
+        command.stdout(file.try_clone().map_err(trouble())?);
+        let output = output_within(&mut command, self.timeout)
+            .map_err(|e| e.about(&describe(wg, &["genkey"])))?;
+        if !output.status.success() {
+            return Err(failure(wg, &["genkey"], &output, ""));
+        }
+        file.sync_all().map_err(trouble())?;
+        std::fs::rename(&new, path).map_err(trouble())?;
+        let dir = path.parent().unwrap_or(Path::new("."));
+        File::open(dir)
+            .and_then(|dir| dir.sync_all())
+            .map_err(trouble())
+    }
+
+    /// The public key that belongs to the private one in a file.
+    pub(crate) fn public_key(&self, path: &Path) -> Result<String> {
+        let wg = self.wg_program()?;
+        let bad = |reason: String| NetworkError::BadFile {
+            path: path.into(),
+            reason,
+        };
+        let file = File::open(path).map_err(|e| bad(e.to_string()))?;
+        let mut command = Command::new(wg);
+        command.arg("pubkey").env("LC_ALL", "C").stdin(file);
+        let output = output_within(command.stdout(Stdio::piped()), self.timeout)
+            .map_err(|e| e.about(&describe(wg, &["pubkey"])))?;
+        if !output.status.success() {
+            return Err(bad(failure(wg, &["pubkey"], &output, "").to_string()));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    /// Asks for one thing. Not for everything at once: the private key would
+    /// be in the answer.
+    pub(crate) fn ask_wg(&self, device: &str, what: &str) -> Result<String> {
+        self.run(self.wg_program()?, &["show", device, what])
+    }
+
+    pub(crate) fn set_wg(&self, device: &str, args: &[&str]) -> Result<()> {
+        let args: Vec<&str> = ["set", device].iter().chain(args).copied().collect();
+        self.run_script(self.wg_program()?, &args, "")
     }
 
     fn run(&self, program: &Path, args: &[&str]) -> Result<String> {

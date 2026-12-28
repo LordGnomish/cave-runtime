@@ -7,8 +7,10 @@
 //! Nothing is asked for or learned over the tunnel: who is at its other end
 //! follows from the pod range of that node, on every node in the same way. The
 //! idea is that of the backends `host-gw` and `vxlan` of flannel (Apache-2.0).
+//! When the nodes encrypt, all of that is replaced by the way of `encryption`.
 
 use super::bridge::{addresses, kernel_has_ipv6, prepare_for_ipv6, text, Bridge, ALIAS};
+use super::encryption::{self, Encryption, Peer};
 use super::error::{NetworkError, Result};
 use super::range::Range;
 use super::rules;
@@ -17,7 +19,7 @@ use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 /// The nodes of the cluster as the API server knows them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -35,6 +37,10 @@ pub struct NodeInfo {
     pub pod_cidrs: Vec<IpNet>,
     /// The addresses of type `InternalIP` in `status.addresses`.
     pub addresses: Vec<IpAddr>,
+    /// What `NodeNetwork::public_key` says on that node, for the encryption
+    /// between nodes.
+    #[serde(default)]
+    pub public_key: Option<String>,
 }
 
 /// Where the nodes come from: whoever watches the API server.
@@ -73,6 +79,7 @@ struct Way {
 enum Hop {
     Direct { via: IpAddr, device: String },
     Tunnel { node: IpAddr, hardware: String },
+    Encrypted { key: String, end: SocketAddr },
 }
 
 /// What the rules have to know of the other nodes.
@@ -83,6 +90,14 @@ pub(crate) struct Others {
     /// Of all nodes, also those that have no way.
     pub(crate) addresses: BTreeSet<IpAddr>,
     pub(crate) tunnel: Option<TunnelRules>,
+    pub(crate) encryption: Option<EncryptionRules>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct EncryptionRules {
+    pub(crate) device: String,
+    /// Of all other nodes, also those that have no way.
+    pub(crate) ranges: Vec<IpNet>,
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +113,11 @@ pub(crate) struct Plan {
     ways: Vec<(String, Way)>,
     /// The address of this node that the tunnel begins at.
     own_end: Option<IpAddr>,
+    /// The ranges of all other nodes that are not in use here, with a way or
+    /// without.
+    known: Vec<IpNet>,
+    /// When the nodes encrypt; nothing in it when this node has no key.
+    own_key: Option<String>,
     pub(crate) problems: Vec<String>,
 }
 
@@ -148,12 +168,25 @@ impl Plan {
             let mut told = o.addresses.iter().copied();
             told.find(|a| here.iter().any(|h| h.addr() == *a))
         });
+        if let Some(encryption) = &bridge.encryption {
+            plan.find_own_key(tools, encryption, own);
+        }
         let mut taken = own_ranges;
         for node in cluster.nodes.iter().filter(|n| n.name != cluster.own) {
+            if bridge.encryption.is_none() && node.public_key.is_some() {
+                plan.problems.push(format!(
+                    "node {}: it encrypts what it sends to pods and this node does not, so their pods do not reach each other",
+                    node.name
+                ));
+            }
             for range in &node.pod_cidrs {
                 let range = range.trunc();
                 if range.addr().is_ipv6() && !kernel_has_ipv6() {
                     continue;
+                }
+                let is_used = |other: &IpNet| overlap(other, &range);
+                if !taken.iter().any(is_used) && !near.iter().any(|(net, _)| is_used(net)) {
+                    plan.known.push(range);
                 }
                 let way = plan.way(tools, bridge, node, range, own_end, &taken, &foreign, &near);
                 match way {
@@ -161,7 +194,13 @@ impl Plan {
                         taken.push(range);
                         plan.ways.push((node.name.clone(), Way { range, hop }));
                     }
-                    Err(reason) => plan.problems.push(format!("node {}: {reason}", node.name)),
+                    Err(reason) => {
+                        // What is wrong with a node is so for all its ranges.
+                        let problem = format!("node {}: {reason}", node.name);
+                        if !plan.problems.contains(&problem) {
+                            plan.problems.push(problem);
+                        }
+                    }
                 }
             }
         }
@@ -181,7 +220,7 @@ impl Plan {
         foreign: &[(IpNet, String)],
         near: &[(IpNet, String)],
     ) -> std::result::Result<Hop, String> {
-        let overlaps = |other: &IpNet| other.contains(&range) || range.contains(other);
+        let overlaps = |other: &IpNet| overlap(other, &range);
         if let Some(other) = taken.iter().find(|t| overlaps(t)) {
             return Err(format!(
                 "its pod range {range} overlaps with {other}, which another node has"
@@ -196,6 +235,9 @@ impl Plan {
             return Err(format!(
                 "its pod range {range} overlaps with a network of this node: {what}"
             ));
+        }
+        if let Some(encryption) = &bridge.encryption {
+            return self.encrypted_way(encryption, node, own_end);
         }
         if bridge.tunnel != Tunnel::Always {
             let same_family = node
@@ -232,6 +274,61 @@ impl Plan {
         })
     }
 
+    fn find_own_key(&mut self, tools: &Tools, encryption: &Encryption, own: Option<&NodeInfo>) {
+        match encryption.public_key(tools) {
+            Err(error) => self.problems.push(format!(
+                "this node has no key, so there is no way to the pods of other nodes: {error}"
+            )),
+            Ok(key) => {
+                if let Some(own) = own.filter(|o| o.public_key.as_ref() != Some(&key)) {
+                    self.problems.push(format!(
+                        "node {}: the cluster does not have its key {key} yet, so the other nodes do not reach its pods",
+                        own.name
+                    ));
+                }
+                self.own_key = Some(key);
+            }
+        }
+    }
+
+    fn encrypted_way(
+        &self,
+        encryption: &Encryption,
+        node: &NodeInfo,
+        own_end: Option<IpAddr>,
+    ) -> std::result::Result<Hop, String> {
+        let key = match &node.public_key {
+            None => {
+                return Err("its key is not known, so there is no encrypted way to its pods".into())
+            }
+            Some(key) if !encryption::is_public_key(key) => {
+                return Err(format!("what it has as its key is none: {key:?}"))
+            }
+            Some(key) if self.own_key.as_ref() == Some(key) => {
+                return Err("it has the key of this node, and each node needs its own".into())
+            }
+            Some(key) => key,
+        };
+        let has_it = |(name, way): &&(String, Way)| {
+            *name != node.name && matches!(&way.hop, Hop::Encrypted { key: k, .. } if k == key)
+        };
+        if let Some((other, _)) = self.ways.iter().find(has_it) {
+            return Err(format!(
+                "it has the same key as node {other}, and each node needs its own"
+            ));
+        }
+        let Some(own_end) = own_end else {
+            return Err("this node has no address that it could send from".into());
+        };
+        let Some(end) = encryption::end_of(&node.addresses, own_end, encryption.port) else {
+            return Err(format!("it has no address of the family of {own_end}"));
+        };
+        Ok(Hop::Encrypted {
+            key: key.clone(),
+            end,
+        })
+    }
+
     pub(crate) fn others(&self, bridge: &Bridge, cluster: &ClusterNodes) -> Others {
         let mut nodes = BTreeSet::new();
         let mut ranges = Vec::new();
@@ -254,12 +351,20 @@ impl Plan {
                 nodes: nodes.into_iter().collect(),
                 ranges,
             }),
+            encryption: bridge.encryption.is_some().then(|| EncryptionRules {
+                device: encryption::device_name(&bridge.name),
+                ranges: self.known.clone(),
+            }),
         }
     }
 
     /// Brings the tunnel and the routes to what they have to be. A node that
     /// fails is named and does not keep the others from being reached.
     pub(crate) fn carry_out(&mut self, tools: &Tools, bridge: &Bridge) -> Result<()> {
+        if let Some(encryption) = &bridge.encryption {
+            return self.carry_out_encrypted(tools, bridge, encryption);
+        }
+        delete_if_ours(tools, &encryption::device_name(&bridge.name))?;
         let device = tunnel_name(&bridge.name);
         let needs_tunnel = self
             .ways
@@ -267,11 +372,7 @@ impl Plan {
             .any(|(_, w)| matches!(w.hop, Hop::Tunnel { .. }));
         let made = match self.own_end {
             Some(own) if needs_tunnel => ensure_tunnel(tools, bridge, &device, own),
-            // One of somebody else is in nobody's way.
-            _ => match delete_tunnel(tools, &device) {
-                Err(NetworkError::ForeignInterface { .. }) => Ok(()),
-                done => done,
-            },
+            _ => delete_if_ours(tools, &device),
         };
         // As long as the tunnel of before is there, its routes work, and they
         // go with it.
@@ -322,6 +423,70 @@ impl Plan {
         self.problems.append(&mut problems);
         have.remove_all_but(&wanted, &left_alone, tools, bridge)
     }
+
+    /// The same when the nodes encrypt. What cannot be done leaves a way that
+    /// is encrypted already as it is, and no other one.
+    fn carry_out_encrypted(
+        &mut self,
+        tools: &Tools,
+        bridge: &Bridge,
+        encryption: &Encryption,
+    ) -> Result<()> {
+        let device = encryption::device_name(&bridge.name);
+        let mut peers: BTreeMap<String, Peer> = BTreeMap::new();
+        for (_, way) in &self.ways {
+            if let Hop::Encrypted { key, end } = &way.hop {
+                let peer = peers.entry(key.clone()).or_insert_with(|| Peer {
+                    end: *end,
+                    ranges: BTreeSet::new(),
+                });
+                peer.ranges.insert(way.range);
+            }
+        }
+        let have = Existing::read(tools, bridge, None)?;
+        let mut wanted = Existing::default();
+        let mut left_alone = Vec::new();
+        let encrypted = |range: &IpNet| {
+            let mut routes = have.routes.iter();
+            routes.any(|(net, _, on)| net == range && *on == device)
+        };
+        let made = match &self.own_key {
+            Some(key) => encryption.ensure(tools, bridge, key, &peers),
+            // This is said already.
+            None => {
+                left_alone.extend(self.known.iter().copied().filter(|r| encrypted(r)));
+                self.ways.clear();
+                Ok(())
+            }
+        };
+        let mut problems = Vec::new();
+        if let Err(error) = &made {
+            if self.ways.is_empty() {
+                problems.push(format!("the encryption between nodes: {error}"));
+            }
+            for (node, way) in std::mem::take(&mut self.ways) {
+                problems.push(format!(
+                    "node {node}: the encrypted way to its pod range {} could not be made: {error}",
+                    way.range
+                ));
+                if encrypted(&way.range) {
+                    left_alone.push(way.range);
+                }
+            }
+        }
+        for (node, way) in &self.ways {
+            let lines = way.lines(&device, bridge);
+            if !have.routes.contains(&lines.route_key) {
+                if let Err(error) = tools.ip(&lines.route) {
+                    problems.push(format!("node {node}: {error}"));
+                }
+            }
+            wanted.routes.insert(lines.route_key);
+        }
+        self.problems.append(&mut problems);
+        have.remove_all_but(&wanted, &left_alone, tools, bridge)?;
+        delete_if_ours(tools, &tunnel_name(&bridge.name))
+    }
 }
 
 struct Lines {
@@ -332,9 +497,17 @@ struct Lines {
 }
 
 /// Range, gateway and device of a route.
-type RouteKey = (IpNet, IpAddr, String);
+type RouteKey = (IpNet, Option<IpAddr>, String);
 
 impl Way {
+    /// What this node sends itself has to come from an address that the other
+    /// one answers through the tunnel.
+    fn from(&self, bridge: &Bridge) -> String {
+        let mut own = bridge.ranges.iter();
+        own.find(|r| r.is_ipv4() == self.range.addr().is_ipv4())
+            .map_or(String::new(), |r| format!(" src {}", r.gateway()))
+    }
+
     fn lines(&self, tunnel: &str, bridge: &Bridge) -> Lines {
         let range = self.range;
         match &self.hop {
@@ -343,7 +516,17 @@ impl Way {
                     "route replace {range} via {via} dev {device} {}\n",
                     our_routes(&bridge.name)
                 ),
-                route_key: (range, *via, device.clone()),
+                route_key: (range, Some(*via), device.clone()),
+                neighbour: None,
+                end: None,
+            },
+            Hop::Encrypted { .. } => Lines {
+                route: format!(
+                    "route replace {range} dev {tunnel}{} {}\n",
+                    self.from(bridge),
+                    our_routes(&bridge.name)
+                ),
+                route_key: (range, None, tunnel.into()),
                 neighbour: None,
                 end: None,
             },
@@ -354,19 +537,13 @@ impl Way {
                     IpAddr::V4(first) => first.into(),
                     IpAddr::V6(_) => IpAddr::V6(rules::link_local_of(hardware)),
                 };
-                // What this node sends itself has to come from an address that
-                // the other one answers through the tunnel.
-                let own = bridge
-                    .ranges
-                    .iter()
-                    .find(|r| r.is_ipv4() == range.addr().is_ipv4());
-                let from = own.map_or(String::new(), |r| format!(" src {}", r.gateway()));
+                let from = self.from(bridge);
                 Lines {
                     route: format!(
                         "route replace {range} via {via} dev {tunnel} onlink{from} {}\n",
                         our_routes(&bridge.name)
                     ),
-                    route_key: (range, via, tunnel.into()),
+                    route_key: (range, Some(via), tunnel.into()),
                     neighbour: Some((via, hardware.clone())),
                     end: Some((hardware.clone(), *node)),
                 }
@@ -406,8 +583,8 @@ impl Existing {
             if !is_ours(&route, &bridge.name) {
                 continue;
             }
-            let gateway = text(&route, "gateway").parse();
-            if let (Some(net), Ok(gateway)) = (destination(&route), gateway) {
+            let gateway = text(&route, "gateway").parse().ok();
+            if let Some(net) = destination(&route) {
                 let device = text(&route, "dev").to_string();
                 existing.routes.insert((net, gateway, device));
             }
@@ -481,7 +658,16 @@ pub(crate) fn remove(tools: &Tools, bridge: &Bridge) -> Result<()> {
         tools,
         bridge,
     )?;
+    delete_if_ours(tools, &encryption::device_name(&bridge.name))?;
     delete_tunnel(tools, &device)
+}
+
+/// One of somebody else is in nobody's way.
+fn delete_if_ours(tools: &Tools, device: &str) -> Result<()> {
+    match delete_tunnel(tools, device) {
+        Err(NetworkError::ForeignInterface { .. }) => Ok(()),
+        done => done,
+    }
 }
 
 fn ensure_tunnel(tools: &Tools, bridge: &Bridge, device: &str, own: IpAddr) -> Result<()> {
@@ -594,7 +780,8 @@ fn used_here(tools: &Tools, bridge: &Bridge) -> Result<Vec<(IpNet, String)>> {
     for route in routes(tools)? {
         let device = text(&route, "dev");
         let connected = route.get("gateway").is_none() && route.get("via").is_none();
-        if !connected || device.is_empty() || device == bridge.name || leads_nowhere(&route) {
+        let ours = device == bridge.name || is_ours(&route, &bridge.name);
+        if !connected || device.is_empty() || ours || leads_nowhere(&route) {
             continue;
         }
         used.extend(destination(&route).map(|net| (net, format!("{net} on {device}"))));
@@ -633,6 +820,10 @@ fn foreign_routes(tools: &Tools, bridge: &Bridge) -> Result<Vec<(IpNet, String)>
             Some((net, way))
         })
         .collect())
+}
+
+fn overlap(one: &IpNet, other: &IpNet) -> bool {
+    one.contains(other) || other.contains(one)
 }
 
 fn list(ranges: &[IpNet]) -> String {

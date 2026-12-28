@@ -29,6 +29,12 @@ pub struct NodeNetworkConfig {
     pub tunnel: Tunnel,
     /// The UDP port of the tunnel, the same on every node.
     pub tunnel_port: u16,
+    /// Whether what goes to the pods of other nodes is encrypted, with
+    /// WireGuard. It is the same on every node, and `tunnel` does not count
+    /// then. Each node has to be told the `public_key` of the others.
+    pub encrypt: bool,
+    /// The UDP port of that, the same on every node.
+    pub encryption_port: u16,
     /// Where an operator puts CNI configuration. The first usable file there
     /// is used in place of the bridge; the folder is looked at once, when the
     /// network is opened.
@@ -50,6 +56,8 @@ impl NodeNetworkConfig {
             no_masquerade_to: Vec::new(),
             tunnel: Tunnel::default(),
             tunnel_port: 8474,
+            encrypt: false,
+            encryption_port: 8475,
             cni_conf_dir: "/etc/cni/net.d".into(),
             cni_bin_dirs: vec!["/opt/cni/bin".into()],
             program_timeout: Duration::from_secs(30),

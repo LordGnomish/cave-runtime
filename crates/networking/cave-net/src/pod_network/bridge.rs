@@ -13,6 +13,7 @@
 //! hardware address, and a frame for an unknown address goes to no pod. So a
 //! pod gets the frames that are for it and broadcasts, not those of others.
 
+use super::encryption::Encryption;
 use super::error::{NetworkError, Result};
 use super::netns::NetNs;
 use super::nodes::{self, Others, Tunnel};
@@ -45,6 +46,7 @@ pub(crate) struct Bridge {
     pub(crate) owner: String,
     pub(crate) tunnel: Tunnel,
     pub(crate) tunnel_port: u16,
+    pub(crate) encryption: Option<Encryption>,
 }
 
 impl Bridge {
