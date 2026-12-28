@@ -158,7 +158,6 @@ pub struct CertificateStatus {
     pub revision: u64,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Condition {
     #[serde(rename = "type")]
