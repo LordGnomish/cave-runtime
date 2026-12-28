@@ -170,6 +170,11 @@ fn is_in_its_time(certificate: &X509Certificate<'_>) -> bool {
 /// The one URI a certificate is for.
 fn id_of<'a>(certificate: &'a X509Certificate<'_>) -> Option<&'a str> {
     let names = certificate.subject_alternative_name().ok()??;
+    // A name that cannot be read might be another ID.
+    let is_unreadable = |name: &GeneralName<'_>| matches!(name, GeneralName::Invalid(..));
+    if names.value.general_names.iter().any(is_unreadable) {
+        return None;
+    }
     let mut uris = names
         .value
         .general_names

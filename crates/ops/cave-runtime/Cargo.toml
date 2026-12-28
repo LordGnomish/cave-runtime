@@ -154,7 +154,7 @@ axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12"] }
 # Reads the name and the groups in the certificate of a client. rcgen has it
 # in the tree already.
-x509-parser = "0.16"
+x509-parser = "0.18"
 # Compares the token for new nodes in constant time.
 ring = { workspace = true }
 tower = { workspace = true }

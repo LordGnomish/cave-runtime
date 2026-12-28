@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Source: keycloak/keycloak@v22.0.0 services/src/main/java/org/keycloak/federation/kerberos/impl/SPNEGOAuthenticator.java + libgssapi @ crates.io 0.7 (https://github.com/estokes/libgssapi) + RFC 4178/2743/2744
+// Source: keycloak/keycloak@v22.0.0 services/src/main/java/org/keycloak/federation/kerberos/impl/SPNEGOAuthenticator.java + libgssapi @ crates.io 0.11 (https://github.com/estokes/libgssapi) + RFC 4178/2743/2744
 
 //! libgssapi server-side wiring. The pure-Rust ASN.1 layer in
 //! [`super::gssapi`] / [`super::spnego`] decodes the wire format;
@@ -196,9 +196,7 @@ fn accept_security_context_impl(
     // Optional keytab override — set KRB5_KTNAME before acquiring credentials.
     let _guard = keytab_path.map(KrbKtnameGuard::set);
 
-    let mech_set = OidSet::new().map_err(|e| GssapiError::Gssapi(format!("OidSet::new: {e}")))?;
-    mech_set
-        .add(&GSS_MECH_KRB5)
+    let mech_set = OidSet::singleton(GSS_MECH_KRB5)
         .map_err(|e| GssapiError::Gssapi(format!("OidSet::add krb5: {e}")))?;
 
     // Server credentials — name=None means "use the default keytab principal".
@@ -207,7 +205,7 @@ fn accept_security_context_impl(
 
     let mut server = ServerCtx::new(Some(cred));
     let out = server
-        .step(input_token)
+        .step(input_token, None)
         .map_err(|e| GssapiError::Gssapi(format!("ServerCtx::step: {e}")))?;
 
     if server.is_complete() {
@@ -237,15 +235,13 @@ fn init_security_context_impl(target_name: &str) -> Result<InitiatedContext, Gss
     use libgssapi::name::Name;
     use libgssapi::oid::{GSS_MECH_KRB5, GSS_NT_KRB5_PRINCIPAL, OidSet};
 
-    let name = Name::new(target_name.as_bytes(), Some(&GSS_NT_KRB5_PRINCIPAL))
+    let name = Name::new(target_name.as_bytes(), Some(GSS_NT_KRB5_PRINCIPAL))
         .map_err(|e| GssapiError::Gssapi(format!("Name::new: {e}")))?;
     let canonical = name
-        .canonicalize(Some(&GSS_MECH_KRB5))
+        .canonicalize(Some(GSS_MECH_KRB5))
         .map_err(|e| GssapiError::Gssapi(format!("Name::canonicalize: {e}")))?;
 
-    let mech_set = OidSet::new().map_err(|e| GssapiError::Gssapi(format!("OidSet::new: {e}")))?;
-    mech_set
-        .add(&GSS_MECH_KRB5)
+    let mech_set = OidSet::singleton(GSS_MECH_KRB5)
         .map_err(|e| GssapiError::Gssapi(format!("OidSet::add krb5: {e}")))?;
 
     let cred = Cred::acquire(None, None, CredUsage::Initiate, Some(&mech_set))
@@ -255,7 +251,7 @@ fn init_security_context_impl(target_name: &str) -> Result<InitiatedContext, Gss
         Some(cred),
         canonical,
         CtxFlags::GSS_C_MUTUAL_FLAG | CtxFlags::GSS_C_SEQUENCE_FLAG,
-        Some(&GSS_MECH_KRB5),
+        Some(GSS_MECH_KRB5),
     );
     let out = client
         .step(None, None)

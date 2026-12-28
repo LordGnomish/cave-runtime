@@ -49,7 +49,7 @@ bitflags      = "2"
 p256          = { workspace = true }
 # Certificates: X.509 of attestation statements and of SAML signers
 # (src/x509.rs). The version `rcgen` has in the lock file.
-x509-parser   = "0.16"
+x509-parser   = "0.18"
 # ECDSA XML signing — XMLDSig ECDSA-SHA{256,384,512} per RFC 4051 §2.2.3
 # (r||s raw concatenation, NOT DER). Real signers/verifiers for P-384/P-521.
 p384          = { workspace = true }

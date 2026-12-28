@@ -43,7 +43,7 @@ cave-core = { path = "../../core/cave-core", features = ["tls"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 sha2 = { workspace = true }
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
-x509-parser = "0.16"
+x509-parser = "0.18"
 nix = { version = "0.32", features = ["fs", "hostname", "mount", "resource", "user"] }
 rustix = { version = "1", features = ["fs", "thread"] }
 
