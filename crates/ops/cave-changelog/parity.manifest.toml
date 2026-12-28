@@ -8,6 +8,7 @@
 org     = "twisted"
 repo    = "towncrier"
 version = "25.8.0"
+source_sha = "762c8f28d625979812db33b9446c24bee701ba0b"
 
 [module]
 name        = "cave-changelog"
@@ -40,4 +41,3 @@ source_root = "src"
 infra_only = true
 ratio       = 0.0        # honest: 0.0 means upstream parity NOT yet measured
 last_audit  = "2026-05-12"
-

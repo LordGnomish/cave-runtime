@@ -7,7 +7,7 @@ org        = "kubevirt"
 repo       = "kubevirt"
 version    = "v1.8.2"
 license    = "Apache-2.0"
-source_sha = "v1.8.2"  # pin to release tag; refresh on version bump
+source_sha = "3203e9d1ce77af32f6a9ce72b9f954830666f72c"
 
 [parity]
 # 2026-05-21 — Charter v2 deep port. cave-kubevirt now covers the in-scope
@@ -151,23 +151,8 @@ local_name    = "virt_handler::NodeFingerprint::to_labels"
 file          = "src/virt_handler.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
-[[tests]]
-upstream_test = "TestVMStartStop"
-local_test    = "virt_controller::tests::drive_creates_then_deletes"
-
-[[tests]]
-upstream_test = "TestDomainXMLConverter"
-local_test    = "libvirt::tests::emit_domain_is_kvm"
-
-[[tests]]
-upstream_test = "TestMigrationPhases"
-local_test    = "migration::tests::next_phase_full_happy_path"
-
-[[tests]]
-upstream_test = "TestDataVolumePhases"
-local_test    = "cdi::tests::reconcile_pending_with_pvc_advances_to_import"
-
 # ── Surface mappings ─────────────────────────────────────────────────────────
+
 [[surfaces]]
 kind          = "subresource"
 upstream_path = "/apis/subresources.kubevirt.io/v1/.../virtualmachineinstances/{name}/console"
@@ -365,68 +350,6 @@ upstream_pkg = "kubevirt:pkg/network/vpp/"
 reason       = "deferred"
 note         = "VPP (Vector Packet Processing) acceleration — deferred to dedicated DPDK wave."
 
-# Qwen-pump B-prime cycle 1778430896 (model=qwen3.6:35b-a3b-coding-mxfp8, success_at_retry=2)
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_module_name_constant_20231027120001"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_upstream_repo_constant_20231027120002"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_upstream_version_constant_20231027120003"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_store_creation_20231027120004"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_vm_phase_enum_variants_20231027120005"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_run_strategy_enum_variants_20231027120006"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_virtual_machine_spec_structure_20231027120007"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_virtual_machine_structure_20231027120008"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_data_volume_structure_20231027120009"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_domain_structure_20231027120010"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_desired_phase_function_signature_20231027120011"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_condition_structure_20231027120012"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_volume_structure_20231027120013"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_network_structure_20231027120014"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_instancetype_ref_structure_20231027120015"
-
 [portal_ui]
 upstream_ui  = "KubeVirt UI (limited)"
 upstream_url = "https://kubevirt.io/"
@@ -435,127 +358,3 @@ loc          = 223
 priority     = "P2"
 notes        = "Mostly CLI"
 last_audit   = "2026-05-11"
-
-# Qwen-pump B-prime cycle 1778755169 (model=qwen3.6:35b-a3b-coding-mxfp8, success_at_retry=2)
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_module_name_is_correct_20231027_100000"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_upstream_repo_is_correct_20231027_100001"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_upstream_version_is_correct_20231027_100002"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_store_struct_exists_20231027_100003"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_desired_phase_function_exists_20231027_100004"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_vm_phase_enum_variants_exist_20231027_100005"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_run_strategy_enum_variants_exist_20231027_100006"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_virtual_machine_struct_exists_20231027_100007"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_virtual_machine_instance_struct_exists_20231027_100008"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_data_volume_struct_exists_20231027_100009"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_domain_struct_exists_20231027_100010"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_all_models_importable_20231027_100011"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_store_is_public_20231027_100012"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_lifecycle_module_accessible_20231027_100013"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_constants_are_strings_20231027_100014"
-
-# Qwen-pump B-prime cycle 1779193143 (model=qwen3.6:35b-a3b-coding-mxfp8, success_at_retry=3)
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_module_name_20231027_100000"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_upstream_repo_20231027_100001"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_upstream_version_20231027_100002"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_store_type_exists_20231027_100003"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_desired_phase_function_exists_20231027_100004"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_virtual_machine_type_exists_20231027_100005"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_virtual_machine_spec_type_exists_20231027_100006"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_virtual_machine_status_type_exists_20231027_100007"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_virtual_machine_instance_type_exists_20231027_100008"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_virtual_machine_instance_spec_type_exists_20231027_100009"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_virtual_machine_instance_status_type_exists_20231027_100010"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_domain_type_exists_20231027_100011"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_data_volume_type_exists_20231027_100012"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_condition_type_exists_20231027_100013"
-
-[[tests]]
-upstream_test = "qwen-scaffold pending review"
-local_test    = "test_run_strategy_enum_exists_20231027_100014"

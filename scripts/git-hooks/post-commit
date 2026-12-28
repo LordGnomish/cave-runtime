@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# .git/hooks/post-commit — regenerate docs/parity/parity-index.json
+# .git/hooks/post-commit — regenerate docs/parity/parity-index.json and docs/PARITY_INDEX.md
 # whenever a commit touched a parity manifest, then stage + amend so
 # the regen lands in the same commit.
 #
@@ -50,7 +50,7 @@ if ! python3 scripts/build-parity-index.py >/dev/null 2>&1; then
 fi
 
 # If the regen produced no diff, we're already in sync — done.
-if git diff --quiet -- docs/parity/parity-index.json; then
+if git diff --quiet -- docs/parity/parity-index.json docs/PARITY_INDEX.md; then
     exit 0
 fi
 
@@ -58,6 +58,6 @@ fi
 # --no-verify skips pre-commit hooks (we're already past them); --no-edit
 # preserves the original commit message.
 echo "[post-commit] amending parity-index.json into the last commit"
-git add docs/parity/parity-index.json
+git add docs/parity/parity-index.json docs/PARITY_INDEX.md
 git commit --amend --no-edit --no-verify >/dev/null
 echo "[post-commit] ✅ parity-index.json now in sync (commit amended)"

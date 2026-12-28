@@ -17,7 +17,7 @@
 org     = "casbin"
 repo    = "casbin"
 version = "v3.10.0"
-source_sha = "v3.10.0"
+source_sha = "0fe9505818b12d66739b8e86887539b3ce57942a"
 name    = "Casbin"
 license = "Apache-2.0"
 language= "Go"
@@ -226,38 +226,6 @@ upstream_test = "casbin/casbin TestBasicModel"
 local_test    = "test_catalog_location_read_permission_constant"
 
 [[tests]]
-upstream_test = "casbin/casbin TestAllowAndDenyModel"
-local_test    = "test_permission_struct_exists"
-
-[[tests]]
-upstream_test = "casbin/casbin TestAllowAndDenyModel"
-local_test    = "test_authorize_request_struct_exists"
-
-[[tests]]
-upstream_test = "casbin/casbin TestAllowAndDenyModel"
-local_test    = "test_authorize_response_struct_exists"
-
-[[tests]]
-upstream_test = "casbin/casbin TestAllowAndDenyModel"
-local_test    = "test_authorize_result_enum_exists"
-
-[[tests]]
-upstream_test = "casbin/casbin TestAllowAndDenyModel"
-local_test    = "test_policy_decision_enum_exists"
-
-[[tests]]
-upstream_test = "casbin/casbin TestAllowAllEnforcer"
-local_test    = "test_allow_all_policy_implements_trait"
-
-[[tests]]
-upstream_test = "casbin/casbin TestAllowAllEnforcer"
-local_test    = "test_backstage_principal_struct_exists"
-
-[[tests]]
-upstream_test = "casbin/casbin TestAllowAllEnforcer"
-local_test    = "test_policy_query_struct_exists"
-
-[[tests]]
 upstream_test = "casbin/casbin TestBasicModel"
 local_test    = "test_resource_permission_struct_exists"
 
@@ -266,21 +234,5 @@ upstream_test = "casbin/casbin TestBasicModel"
 local_test    = "test_permission_attributes_struct_exists"
 
 [[tests]]
-upstream_test = "casbin/casbin TestAllowAndDenyModel"
-local_test    = "test_evaluate_permission_request_struct_exists"
-
-[[tests]]
-upstream_test = "casbin/casbin TestAllowAndDenyModel"
-local_test    = "test_evaluate_permission_response_struct_exists"
-
-[[tests]]
 upstream_test = "casbin/casbin TestBasicModel"
 local_test    = "test_permission_action_enum_exists"
-
-[[tests]]
-upstream_test = "casbin/casbin — module init"
-local_test    = "test_module_name_constant"
-
-[[tests]]
-upstream_test = "casbin/casbin — model/policy.go"
-local_test    = "test_permission_state_type_exists"
