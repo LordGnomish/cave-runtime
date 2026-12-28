@@ -20,26 +20,16 @@
 use crate::sign_in::portal;
 use axum::http::Method;
 use cave_auth::access::Access::{self, *};
+use cave_rights::routes::{self, is_below};
 
 /// Who may use the route `path` with `method`.
 pub fn who_may_use(method: &Method, path: &str) -> Access {
-    decided(method, path).unwrap_or(PlatformAdmin)
+    routes::who_may_use(method.as_str(), path, ONE_BY_ONE, GROUPS, PlatformAdmin)
 }
 
 /// The same; `None` if nobody has decided it.
 pub fn decided(method: &Method, path: &str) -> Option<Access> {
-    // HEAD is answered by the handler of GET.
-    let reads = matches!(*method, Method::GET | Method::HEAD);
-    let method = if reads { "GET" } else { method.as_str() };
-    let one = ONE_BY_ONE
-        .iter()
-        .find(|(of, pattern, _)| *of == method && fits(pattern, path));
-    if let Some((_, _, access)) = one {
-        return Some(*access);
-    }
-    let around = GROUPS.iter().filter(|(group, ..)| is_below(path, group));
-    let (_, read, write) = around.max_by_key(|(group, ..)| group.len())?;
-    Some(if reads { *read } else { *write })
+    routes::decided(method.as_str(), path, ONE_BY_ONE, GROUPS)
 }
 
 /// Whether the answer is a page of the portal, with scripts of its own.
@@ -59,23 +49,6 @@ const PAGES: [&str; 7] = [
 ];
 /// Programs ask these.
 const NO_PAGES: [&str; 2] = ["/admin/realms", "/admin/v1"];
-
-fn fits(pattern: &str, path: &str) -> bool {
-    let (mut pattern, mut path) = (pattern.split('/'), path.split('/'));
-    loop {
-        match (pattern.next(), path.next()) {
-            (None, None) => return true,
-            (Some("*"), Some(_)) => {}
-            (Some(one), Some(other)) if one == other => {}
-            _ => return false,
-        }
-    }
-}
-
-fn is_below(path: &str, group: &str) -> bool {
-    let rest = path.strip_prefix(group);
-    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
 
 pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
     // ── Without a session: section 5 of docs/adr/ADR-PORTAL-AUTH-001.md ──

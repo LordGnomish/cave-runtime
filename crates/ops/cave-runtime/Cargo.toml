@@ -35,6 +35,7 @@ cave-cri = { path = "../../compute/cave-cri" }
 cave-core = { path = "../../core/cave-core", features = ["tls"] }
 cave-kernel = { path = "../../core/cave-kernel" }
 cave-auth = { path = "../../security/cave-auth" }
+cave-rights = { path = "../../core/cave-rights" }
 cave-upstream = { path = "../cave-upstream" }
 # GitOps
 cave-deploy = { path = "../../orchestration/cave-deploy" }

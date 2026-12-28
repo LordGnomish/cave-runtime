@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- What the rules of roles give is decided in the crate `cave-rights`, whose
+  names `rbac` passes on. `PolicyRule` and `Subject` are plain types now, which
+  are not read from JSON; the ones of the objects are in `resources`.
 - A rule with a path is handed on by what it gives. Several stars at the end of
   a path are the same as one, as in Kubernetes.
 - Requests that are large or unusual get an answer soon, and others do not wait

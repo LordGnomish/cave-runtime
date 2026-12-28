@@ -5,13 +5,12 @@
 //! Upstream: kubernetes/kubernetes v1.36.0
 //!   * `staging/src/k8s.io/api/authorization/v1/types.go` (`SubjectAccessReview`).
 //!   * `plugin/pkg/auth/authorizer/rbac/rbac.go` (`RBACAuthorizer.Authorize`).
-//!   * `pkg/apis/rbac/v1/evaluation_helpers.go` (what a rule matches).
-//!   * `pkg/registry/rbac/validation/rule.go` (`VisitRulesFor`) and
-//!     `policy_comparator.go` (`Covers`).
+//!   * `pkg/registry/rbac/validation/rule.go` (`VisitRulesFor`).
 //!
 //! Given a SAR (user, groups, optional resourceAttributes), produce an
 //! allow/deny decision by walking RoleBindings/ClusterRoleBindings against
-//! the registered Roles/ClusterRoles. Verbs match exactly (or `*`).
+//! the registered Roles/ClusterRoles. What a rule gives is decided in
+//! [`cave_rights::rules`].
 //!
 //! The roles and bindings are given one by one, or taken from the store of the
 //! apiserver ([`RbacAuthorizer::from_store`]).
@@ -24,8 +23,10 @@
 
 use crate::resources::{self, Resource};
 use crate::store::ResourceStore;
+pub use cave_rights::rules::{not_covered, Rule as PolicyRule, Subject};
+use cave_rights::rules::{path_rule_allows, rule_allows, subject_matches, Request};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// The API group of roles and bindings, and of the users and groups in them.
@@ -74,32 +75,6 @@ pub struct SubjectAccessReviewStatus {
 pub struct SubjectAccessReview {
     pub spec: SubjectAccessReviewSpec,
     pub status: SubjectAccessReviewStatus,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct PolicyRule {
-    pub api_groups: Vec<String>,
-    /// `pods`, or with a subresource `pods/status`. `*` is all of them, and
-    /// `*/status` the status of every resource.
-    pub resources: Vec<String>,
-    pub verbs: Vec<String>,
-    pub resource_names: Vec<String>,
-    /// Subresources of the `resources` in this rule, by themselves: `status`.
-    /// `*` is all of them. A stored rule has none of these: there a
-    /// subresource stands in `resources`, behind a slash.
-    #[serde(default)]
-    pub subresources: Vec<String>,
-    /// Non-resource URL paths this rule grants access to. Mirrors
-    /// `rbac/v1.PolicyRule.NonResourceURLs`.
-    #[serde(default)]
-    pub non_resource_urls: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Subject {
-    pub kind: String, // "User" | "Group" | "ServiceAccount"
-    pub name: String,
-    pub namespace: String,
 }
 
 #[derive(Debug, Clone)]
@@ -157,7 +132,7 @@ impl RbacAuthorizer {
             bindings.extend(store.list("RoleBinding", namespace));
         }
         for binding in bindings.into_iter().filter_map(stored_binding) {
-            if !subject_matches(&binding, user, groups) {
+            if !subject_matches(&binding.subjects, &binding.namespace, user, groups) {
                 continue;
             }
             if let Some(role) = stored_role(store, &binding) {
@@ -241,11 +216,18 @@ impl RbacAuthorizer {
                 return sar;
             }
         };
+        let request = Request {
+            verb: &attrs.verb,
+            group: &attrs.group,
+            resource: &attrs.resource,
+            subresource: &attrs.subresource,
+            name: &attrs.name,
+        };
         let inner = self.inner.lock().unwrap();
         let spec = &sar.spec;
         let gives = inner
             .bound(&spec.tenant_id, &spec.user, &spec.groups, &attrs.namespace)
-            .find(|(_, role)| rule_allows(&role.rules, &attrs));
+            .find(|(_, role)| rule_allows(&role.rules, &request));
         sar.status = match gives {
             Some((b, _)) => SubjectAccessReviewStatus {
                 allowed: true,
@@ -276,7 +258,7 @@ impl RbacAuthorizer {
         let gives = inner
             .bound(&spec.tenant_id, &spec.user, &spec.groups, "")
             .find(|(b, role)| {
-                b.role_kind == "ClusterRole" && non_resource_rule_allows(&role.rules, &nra)
+                b.role_kind == "ClusterRole" && path_rule_allows(&role.rules, &nra.verb, &nra.path)
             });
         sar.status = match gives {
             Some((b, _)) => SubjectAccessReviewStatus {
@@ -322,7 +304,7 @@ impl RbacInner {
             // Namespaced binding only applies inside its namespace; cluster
             // binding applies anywhere within the same tenant.
             .filter(move |b| b.namespace.is_empty() || b.namespace == namespace)
-            .filter(move |b| subject_matches(b, user, groups))
+            .filter(move |b| subject_matches(&b.subjects, &b.namespace, user, groups))
             .filter_map(|b| Some((b, self.role_of(b)?)))
     }
 
@@ -339,193 +321,6 @@ impl RbacInner {
             _ => None,
         }
     }
-}
-
-/// `validation/rule.go::appliesToUser`.
-fn subject_matches(binding: &Binding, user: &str, groups: &[String]) -> bool {
-    binding.subjects.iter().any(|s| match s.kind.as_str() {
-        "User" => s.name == user,
-        "Group" => groups.iter().any(|g| g == &s.name),
-        "ServiceAccount" => {
-            // Without a namespace it is one of the namespace of the binding.
-            let namespace = match s.namespace.as_str() {
-                "" => &binding.namespace,
-                own => own,
-            };
-            !namespace.is_empty() && user == format!("system:serviceaccount:{namespace}:{}", s.name)
-        }
-        _ => false,
-    })
-}
-
-fn rule_allows(rules: &[PolicyRule], attrs: &ResourceAttributes) -> bool {
-    let one_of = |list: &[String], value: &str| list.iter().any(|x| x == "*" || x == value);
-    rules.iter().any(|r| {
-        one_of(&r.verbs, &attrs.verb)
-            && one_of(&r.api_groups, &attrs.group)
-            && resource_matches(r, attrs)
-            // A request that names no object is not about one of these.
-            && (r.resource_names.is_empty() || r.resource_names.contains(&attrs.name))
-    })
-}
-
-/// Resources match: `pods` matches `pods` and none of its subresources; for a
-/// request of a subresource, `pods/status`, `*/status` or `*` has to be there
-/// (`evaluation_helpers.go::ResourceMatches`).
-fn resource_matches(rule: &PolicyRule, attrs: &ResourceAttributes) -> bool {
-    let has = |list: &[String], value: &str| list.iter().any(|x| x == value);
-    let (resource, subresource) = (&attrs.resource, &attrs.subresource);
-    if has(&rule.resources, "*") {
-        return true;
-    }
-    if subresource.is_empty() {
-        return has(&rule.resources, resource);
-    }
-    has(&rule.resources, &format!("{resource}/{subresource}"))
-        || has(&rule.resources, &format!("*/{subresource}"))
-        || has(&rule.resources, resource)
-            && (has(&rule.subresources, "*") || has(&rule.subresources, subresource))
-}
-
-fn non_resource_rule_allows(rules: &[PolicyRule], nra: &NonResourceAttributes) -> bool {
-    rules.iter().any(|r| {
-        r.verbs.iter().any(|v| v == "*" || v == &nra.verb)
-            && r.non_resource_urls
-                .iter()
-                .any(|url| path_covers(url, &nra.path))
-    })
-}
-
-/// Whether a path in a rule gives `path`, which can also be the path of another
-/// rule. Stars at the end stand for whatever comes there, one as well as two
-/// (`evaluation_helpers.go::NonResourceURLMatches`,
-/// `policy_comparator.go::nonResourceURLCovers`).
-fn path_covers(url: &str, path: &str) -> bool {
-    url == path || url.ends_with('*') && path.starts_with(url.trim_end_matches('*'))
-}
-
-// ── What gives more than somebody has ─────────────────────────────────────────
-
-/// More than this is not said about what is missing.
-const MOST_MISSING: usize = 6;
-
-/// The pieces that rules are taken apart to at most. Rules that name more give
-/// more than somebody has, unless one rule of theirs covers each.
-const MOST_PIECES: usize = 10_000;
-
-/// Some of what `wanted` gives and none of the rules in `held` does, in pieces
-/// of one verb on one resource or path (`policy_comparator.go::Covers`).
-/// Nothing is missing if this is empty.
-pub fn not_covered(held: &[PolicyRule], wanted: &[PolicyRule]) -> Vec<PolicyRule> {
-    let mut missing: Vec<PolicyRule> = Vec::new();
-    let mut left = MOST_PIECES;
-    for rule in wanted {
-        // Without names of subresources by themselves it is as good as its
-        // pieces.
-        if rule.subresources.is_empty() && held.iter().any(|one| covers(one, rule)) {
-            continue;
-        }
-        let few_enough = left.checked_sub(number_of_pieces(rule));
-        left = few_enough.unwrap_or_default();
-        let mut pieces = pieces(rule);
-        if few_enough.is_none() {
-            missing.extend(pieces.next());
-            return missing;
-        }
-        for piece in pieces {
-            if !held.iter().any(|rule| covers(rule, &piece)) && !missing.contains(&piece) {
-                missing.push(piece);
-            }
-            if missing.len() == MOST_MISSING {
-                return missing;
-            }
-        }
-    }
-    missing
-}
-
-fn number_of_pieces(rule: &PolicyRule) -> usize {
-    let resources = rule.resources.len() + usize::from(!rule.subresources.is_empty());
-    let names = rule.resource_names.len().max(1);
-    let of_resources = [resources, rule.verbs.len(), names].into_iter();
-    of_resources
-        .fold(rule.api_groups.len(), usize::saturating_mul)
-        .saturating_add(
-            rule.non_resource_urls
-                .len()
-                .saturating_mul(rule.verbs.len()),
-        )
-}
-
-/// A rule in pieces that have at most one group, resource, verb and name, or
-/// one path and one verb (`policy_comparator.go::BreakdownRule`). Each is made
-/// when it is asked for.
-fn pieces(rule: &PolicyRule) -> impl Iterator<Item = PolicyRule> + '_ {
-    // Subresources that are given by themselves can be any of them. To hold
-    // every resource is enough for that, and nothing less is.
-    let every = (!rule.subresources.is_empty()).then_some("*");
-    let resources = move || rule.resources.iter().map(String::as_str).chain(every);
-    let names = move || {
-        let all = rule.resource_names.is_empty().then(Vec::new);
-        let each = rule.resource_names.iter().map(|name| vec![name.clone()]);
-        all.into_iter().chain(each)
-    };
-    let of_resources = rule.api_groups.iter().flat_map(move |group| {
-        resources().flat_map(move |resource| {
-            rule.verbs.iter().flat_map(move |verb| {
-                names().map(move |names| PolicyRule {
-                    api_groups: vec![group.clone()],
-                    resources: vec![resource.into()],
-                    verbs: vec![verb.clone()],
-                    resource_names: names,
-                    ..Default::default()
-                })
-            })
-        })
-    });
-    let of_paths = rule.non_resource_urls.iter().flat_map(move |url| {
-        rule.verbs.iter().map(move |verb| PolicyRule {
-            non_resource_urls: vec![url.clone()],
-            verbs: vec![verb.clone()],
-            ..Default::default()
-        })
-    });
-    of_resources.chain(of_paths)
-}
-
-/// Whether every one of `wanted` is in `held`.
-fn contains_all(held: &[String], wanted: &[String]) -> bool {
-    match wanted {
-        [one] => held.contains(one),
-        _ => {
-            let held: HashSet<&String> = held.iter().collect();
-            wanted.iter().all(|one| held.contains(one))
-        }
-    }
-}
-
-/// Whether `rule` gives all of `piece` (`policy_comparator.go::ruleCovers`).
-fn covers(rule: &PolicyRule, piece: &PolicyRule) -> bool {
-    let all = |held: &[String], wanted: &[String]| {
-        held.iter().any(|x| x == "*") || contains_all(held, wanted)
-    };
-    let resource = |wanted: &String| match wanted.split_once('/') {
-        _ if rule.resources.iter().any(|x| x == "*" || x == wanted) => true,
-        Some((_, subresource)) => rule.resources.contains(&format!("*/{subresource}")),
-        None => false,
-    };
-    let path = |wanted: &String| {
-        let mut urls = rule.non_resource_urls.iter();
-        urls.any(|url| path_covers(url, wanted))
-    };
-    let names = rule.resource_names.is_empty()
-        || !piece.resource_names.is_empty()
-            && contains_all(&rule.resource_names, &piece.resource_names);
-    all(&rule.verbs, &piece.verbs)
-        && all(&rule.api_groups, &piece.api_groups)
-        && piece.resources.iter().all(resource)
-        && piece.non_resource_urls.iter().all(path)
-        && names
 }
 
 // ── The objects of the apiserver ──────────────────────────────────────────────
