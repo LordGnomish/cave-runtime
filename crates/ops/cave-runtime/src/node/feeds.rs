@@ -341,6 +341,8 @@ fn node_of(node: &Node) -> Option<NodeInfo> {
         name: node.metadata.name.clone().unwrap_or_default(),
         pod_cidrs,
         addresses,
+        // The network does not encrypt yet when this program runs it.
+        public_key: None,
     })
 }
 

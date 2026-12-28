@@ -5,6 +5,7 @@
 use super::bridge::{self, Bridge};
 use super::cni::{self, Network, Record, Runner};
 use super::config::NodeNetworkConfig;
+use super::encryption::Encryption;
 use super::error::{NetworkError, Result};
 use super::ledger::{read_whole, write_whole, Entry, Ledger};
 use super::netns::NetNs;
@@ -99,6 +100,7 @@ struct Loaded {
 
 const POLICIES_FILE: &str = "policies.json";
 const NODES_FILE: &str = "nodes.json";
+const KEY_FILE: &str = "wireguard.key";
 
 impl NodeNetwork {
     /// Starts the network of this node. `running` are the container ids of
@@ -200,6 +202,13 @@ impl NodeNetwork {
     /// why; the others are.
     pub async fn apply_nodes(&self, nodes: ClusterNodes) -> Result<Vec<String>> {
         self.call(move |inner| inner.apply_nodes(nodes)).await
+    }
+
+    /// The key that the other nodes have to know this one by, when they
+    /// encrypt (`NodeInfo::public_key`). The private one stays in a file of the
+    /// data folder.
+    pub async fn public_key(&self) -> Result<Option<String>> {
+        self.call(|inner| inner.public_key()).await
     }
 
     /// Applies the nodes each time a source tells them, until it ends or the
@@ -418,6 +427,10 @@ impl Inner {
                 no_masquerade_to: config.no_masquerade_to.clone(),
                 tunnel: config.tunnel,
                 tunnel_port: config.tunnel_port,
+                encryption: config.encrypt.then(|| Encryption {
+                    key_file: config.data_dir.join(KEY_FILE),
+                    port: config.encryption_port,
+                }),
             },
             ledger,
             tools,
@@ -808,6 +821,13 @@ impl Inner {
             return Ok(vec!["the pods on this node have their network from CNI plugins, and those make the way to other nodes".into()]);
         }
         self.connect_nodes(Some(cluster))
+    }
+
+    fn public_key(&self) -> Result<Option<String>> {
+        // One at a time makes a key.
+        let _turn = lock(&self.connecting);
+        let encryption = self.bridge.encryption.as_ref();
+        encryption.map(|e| e.public_key(&self.tools)).transpose()
     }
 
     /// First the rules, then the way: nothing comes through the tunnel before
