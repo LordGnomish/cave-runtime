@@ -22,8 +22,7 @@ async fn prometheus(name: &str) -> (String, String) {
     let certificate = CertificateParams::new(vec![name.to_owned()]).unwrap();
     let certificate = certificate.signed_by(&key, &ca, &ca_key).unwrap();
     let private = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.serialize_der()));
-    let ring = Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ServerConfig::builder_with_provider(ring)
+    let config = rustls::ServerConfig::builder_with_provider(cave_core::tls::provider())
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
