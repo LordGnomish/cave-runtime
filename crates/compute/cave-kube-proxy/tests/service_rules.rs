@@ -655,6 +655,88 @@ fn open_connections_go_on_while_rules_change() {
     );
 }
 
+/// The rules of a service that the program has made, one after the other in
+/// quick turns, with many new connections: each of them ends at an endpoint.
+/// The kernel remembers where it led the first packet of a connection, so one
+/// that goes wrong there is lost.
+#[test]
+fn no_new_connection_is_lost_in_thousands_of_changes() {
+    on_a_node(
+        "no_new_connection_is_lost_in_thousands_of_changes",
+        3,
+        |net| async move {
+            const CHAIN: &str = "inet cave_services all4/shop/web/tcp/80";
+            let (_api, client) = begin(&net, 3).await;
+            for affinity in ["None", "ClientIP"] {
+                let spec = json!({
+                    "clusterIP": "192.0.2.10", "ports": http_port(), "sessionAffinity": affinity,
+                });
+                put_service(&client, "shop", "web", spec).await;
+                endpoints(&client, "web", json!([pod(0), pod(1)])).await;
+                let rules = Rules::start(client.clone(), config(&net)).await;
+                let listed = net.list(&format!("chain {CHAIN}")).unwrap();
+                rules.stop().await;
+                let line = |l: &str| l.trim().starts_with("meta") || l.trim().contains("goto");
+                let own = listed.lines().filter(|l| line(l));
+                let own = own.map(|l| format!("; add rule {CHAIN} {}", l.trim()));
+                // The same rules again are new ones for the kernel.
+                let change = format!("flush chain {CHAIN}{}\n", own.collect::<String>());
+                assert!(change.contains("numgen random mod 2"), "{listed}");
+
+                let stop = Arc::new(AtomicBool::new(false));
+                let mut clients = Vec::new();
+                for _ in 0..12 {
+                    let stopped = Arc::clone(&stop);
+                    clients.push(net.inside("outside", move || {
+                        let (mut count, mut lost) = (0, Vec::new());
+                        while !stopped.load(Ordering::Relaxed) {
+                            let to = "192.0.2.10:80".parse().unwrap();
+                            match std::net::TcpStream::connect_timeout(&to, WAIT) {
+                                Ok(stream) => count += talk(&stream).map_or(0, |_| 1),
+                                Err(error) => lost.push(error.kind()),
+                            }
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        (count, lost)
+                    }));
+                }
+                let changes = net.inside("node", move || quickly(&change, 4 * SECOND));
+                let changes = changes.join().unwrap();
+                stop.store(true, Ordering::Relaxed);
+                let each: Vec<(i32, Vec<ErrorKind>)> =
+                    clients.into_iter().map(|c| c.join().unwrap()).collect();
+                let count: i32 = each.iter().map(|(count, _)| count).sum();
+                let lost: Vec<&ErrorKind> = each.iter().flat_map(|(_, lost)| lost).collect();
+                assert!(count > 100 && changes > 100, "{count} in {changes} changes");
+                assert!(
+                    lost.is_empty(),
+                    "{affinity}: {lost:?} of {count} in {changes} changes"
+                );
+            }
+        },
+    );
+}
+
+/// Gives `change` to `nft` again and again for as long as `time`, and says how
+/// often.
+fn quickly(change: &str, time: Duration) -> usize {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut nft = Command::new("nft");
+    let nft = nft.arg("-i").stdin(Stdio::piped()).stdout(Stdio::null());
+    let mut nft = nft.spawn().unwrap();
+    let mut to = nft.stdin.take().unwrap();
+    let begin = Instant::now();
+    let mut changes = 0;
+    while begin.elapsed() < time {
+        to.write_all(change.as_bytes()).unwrap();
+        changes += 1;
+    }
+    drop(to);
+    assert!(nft.wait().unwrap().success());
+    changes
+}
+
 #[test]
 fn it_ends_and_starts_again_and_cleans_up() {
     on_a_node(

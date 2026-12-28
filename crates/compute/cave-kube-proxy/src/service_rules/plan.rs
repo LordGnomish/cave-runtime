@@ -497,6 +497,28 @@ mod tests {
         }
     }
 
+    /// While rules are exchanged, a packet in the old rule can find its map
+    /// empty already. It has to go somewhere all the same.
+    #[test]
+    fn a_packet_that_finds_no_endpoint_in_the_map_still_gets_one() {
+        let ips = ["198.51.100.1", "198.51.100.2"];
+        let rules = |spec: Value| {
+            let text = script(json!([service("web", spec)]), json!([slice("IPv4", &ips)]));
+            let of_chain = "add rule inet cave_services all4/shop/web/tcp/80 ";
+            let rules = text.lines().filter_map(|l| l.strip_prefix(of_chain));
+            rules.map(String::from).collect::<Vec<_>>()
+        };
+        let ports = json!([{ "name": "http", "port": 80 }]);
+        let plain = rules(json!({ "clusterIP": "192.0.2.1", "ports": ports }));
+        assert_eq!(plain.len(), 2, "{plain:?}");
+        assert_eq!(plain[1], "meta l4proto tcp dnat ip to 198.51.100.1:8080");
+        let affinity = rules(json!({
+            "clusterIP": "192.0.2.1", "ports": ports, "sessionAffinity": "ClientIP",
+        }));
+        let last = affinity.last().unwrap();
+        assert_eq!(last, "goto to4/shop/web/tcp/80/198.51.100.1/8080");
+    }
+
     #[test]
     fn limits_for_the_values_of_a_service() {
         let spec = |seconds: i64| {
