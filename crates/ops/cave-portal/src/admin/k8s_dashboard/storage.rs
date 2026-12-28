@@ -21,6 +21,7 @@ pub fn list_storage(
     ctx: &RequestCtx,
 ) -> Result<Vec<StorageRow>, K8sDashboardViewError> {
     let workloads = super::workloads::list_workloads(state, ctx)?;
+    only_in_examples!(state);
     let mut out: Vec<StorageRow> = Vec::new();
     // StorageClasses — cluster-wide, just 2.
     out.push(StorageRow {

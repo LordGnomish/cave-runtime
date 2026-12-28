@@ -882,9 +882,17 @@ mod exchange {
     use super::*;
     use cave_auth::token_exchange::grant::GRANT_TYPE;
     use cave_auth::token_exchange::{
-        ExchangeError, ExchangePolicy, ExchangeRequest, SubjectTokenType, SubjectTokenVerifier,
-        TokenExchanger, VerifiedToken,
+        ExchangeError, ExchangePolicy, ExchangeRequest, MayAct, SubjectTokenType,
+        SubjectTokenVerifier, TokenExchanger, VerifiedToken,
     };
+
+    fn may_act(sub: &str) -> MayAct {
+        MayAct {
+            sub: sub.into(),
+            iss: Some("https://idp.example.com".into()),
+            client_id: None,
+        }
+    }
 
     struct Only(&'static str);
 
@@ -908,7 +916,8 @@ mod exchange {
                     issued_to: Some("app".into()),
                     audience: vec![],
                     bound_to: None,
-                    says_who_acts: false,
+                    may_act: (claims["sub"] == "alice").then(|| may_act("svc")),
+                    act: None,
                 })
             } else {
                 Err("another signature".into())
@@ -983,7 +992,8 @@ mod exchange {
                     issued_to: Some("app".into()),
                     audience: vec![],
                     bound_to: None,
-                    says_who_acts: false,
+                    may_act: (token == "one").then(|| may_act("is-two")),
+                    act: None,
                 })
             }
         }
@@ -1020,7 +1030,8 @@ mod exchange {
                     issued_to: Some("app".into()),
                     audience: vec![],
                     bound_to: None,
-                    says_who_acts: false,
+                    may_act: None,
+                    act: None,
                 })
             }
         }
@@ -1050,7 +1061,7 @@ mod exchange {
         let exchanger = TokenExchanger::new("https://idp.example.com", 300)
             .with_verifier(Arc::new(Only("good")));
         let exchange = |audience: &[&str], resource: &[&str]| {
-            let mut request = request(token("alice", "good"), None);
+            let mut request = request(token("carol", "good"), None);
             request.audience = audience.iter().map(|&s| s.to_owned()).collect();
             request.resource = resource.iter().map(|&s| s.to_owned()).collect();
             exchanger.exchange(request, &policy(), chrono::Utc::now())

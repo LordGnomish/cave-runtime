@@ -8,7 +8,8 @@ A pod says `wget http://web` and reaches one of the pods behind the service
 | Names | `cave_dns::cluster` | `web.shop.svc.cluster.local` becomes the address of the service |
 | Addresses | `cave_kube_proxy::service_rules` | a connection to that address goes to one of its endpoints |
 
-`cave-runtime` does not start them yet. The other modules of `cave-dns` are a
+`cave-runtime --run-pods` starts both
+([One computer](runbook/06-one-computer.md)). The other modules of `cave-dns` are a
 DNS server with plugins, and `cave_dns::cluster` does not use them. The other
 modules of `cave-kube-proxy` work in memory and change nothing on the node.
 
@@ -231,9 +232,6 @@ leaves both out.
 
 ## What does not work yet
 
-- **Wiring.** `cave-runtime` starts neither part.
-- **Endpoints.** Both parts read EndpointSlices. Somebody has to make them from
-  services and pods.
 - **Node ports on `localhost`.** From the node, use one of its other addresses.
 - **DNS over TLS or HTTPS, and signatures** for the names of the cluster.
 - **Names of pods that are checked** against the pods there are (`verified` in

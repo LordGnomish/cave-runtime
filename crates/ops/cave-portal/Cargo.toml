@@ -29,6 +29,7 @@ futures = { workspace = true }
 async-stream = "0.3"
 
 [dev-dependencies]
+cave-portal = { path = ".", features = ["examples"] }
 cave-core = { path = "../../core/cave-core", features = ["http-testing"] }
 proptest = "1"
 tempfile = "3"
@@ -37,4 +38,6 @@ tower = { workspace = true }
 httpmock = "0.9"
 
 [features]
+# The examples that the tests of the pages look at. No program has them.
+examples = []
 live-integration = []

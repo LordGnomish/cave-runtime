@@ -24,6 +24,8 @@ pub mod secret_key;
 #[cfg(unix)]
 pub mod temporary_folder;
 pub mod tenant;
+#[cfg(feature = "tls")]
+pub mod tls;
 pub mod types;
 pub mod wal;
 

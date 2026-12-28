@@ -5,9 +5,10 @@
 //! reset-credentials. Visual port of
 //! `js/apps/admin-ui/src/user/UsersSection.tsx`.
 
-use super::{AuthAdminError, render_admin_nav, require_platform};
+use super::{AuthAdminError, not_connected, render_admin_nav, require_platform};
 use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_full, table_html};
+use crate::admin::state::AdminState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminUserRow {
@@ -52,8 +53,9 @@ pub fn seeded_users() -> Vec<AdminUserRow> {
     ]
 }
 
-pub fn render(ctx: &RequestCtx) -> Result<String, AuthAdminError> {
+pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AuthAdminError> {
     require_platform(ctx)?;
+    only_in_examples!(state, not_connected(ctx, "/admin/auth/users", "Users"));
     let users = seeded_users();
     let rows: Vec<Vec<String>> = users
         .iter()
@@ -139,13 +141,13 @@ mod tests {
     #[test]
     fn render_blocks_tenant_admin() {
         let ctx = RequestCtx::developer_as("acme", &[], Persona::TenantAdmin);
-        assert!(render(&ctx).is_err());
+        assert!(render(&AdminState::seeded(), &ctx).is_err());
     }
 
     #[test]
     fn render_emits_add_user_button_and_search_box() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("Add user"));
         assert!(html.contains(r#"name="search""#));
         assert!(html.contains(r#"role="search""#));
@@ -154,7 +156,7 @@ mod tests {
     #[test]
     fn render_shows_impersonate_and_reset_actions() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("impersonate"));
         assert!(html.contains("reset"));
     }
@@ -162,7 +164,7 @@ mod tests {
     #[test]
     fn render_marks_disabled_users_distinctly() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains("disabled"));
     }
 }

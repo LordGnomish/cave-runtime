@@ -342,11 +342,8 @@ struct Synced {
 /// `KUBECONFIG` set to `kubeconfig` and nothing else in the environment that
 /// the client reads.
 fn sync(kubeconfig: &Path, config: KubernetesConfig) -> Synced {
-    // `ring` is the provider this crate asks rustls for in its manifest, and
-    // the one the `cave-runtime` binary installs; rustls 0.23.48 marks it as
-    // deprecated (no post-quantum key exchange).
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // The one that the programs install.
+    cave_core::tls::install();
 
     let passed_on = Arc::new(PassedOn::default());
     let plugins: Vec<Arc<dyn Plugin>> = vec![

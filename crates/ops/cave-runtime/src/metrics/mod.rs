@@ -11,12 +11,15 @@
 //! What is not measured has no line. No label has the name of a person, of a
 //! tenant or of an object.
 
+pub mod cluster;
+pub mod disk;
 pub mod http;
 mod process;
+pub mod raft;
 
 // The numbers of the process are from Linux, and so is the list of the names.
 #[cfg(all(test, target_os = "linux"))]
-mod tests;
+pub mod tests;
 
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode, header};
