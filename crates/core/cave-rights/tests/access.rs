@@ -94,9 +94,28 @@ fn every_choice_of_roles_with_and_without_a_tenant() {
                     });
                 assert_eq!(access.is_for(Some(&who)), expected, "{access:?} {who:?}");
             }
-            let reads_everywhere = chosen().any(|(.., enough)| enough.contains(&Access::Reader));
-            let expected = tenant.filter(|_| is_in_one && !reads_everywhere);
-            assert_eq!(bound_to(&who), expected, "{who:?}");
+            for access in ALL {
+                let everywhere = match access {
+                    Access::TenantWriter | Access::Writer => Access::Writer,
+                    Access::TenantAdmin | Access::PlatformAdmin => Access::PlatformAdmin,
+                    _ => Access::Reader,
+                };
+                let is_in_all = chosen().any(|(.., enough)| enough.contains(&everywhere));
+                let expected = tenant.filter(|_| is_in_one && !is_in_all);
+                assert_eq!(bound_to(&who, access), expected, "{access:?} {who:?}");
+            }
+            // Whoever is let in only by a role in a tenant is in that tenant.
+            for access in [
+                Access::TenantReader,
+                Access::TenantWriter,
+                Access::TenantAdmin,
+            ] {
+                let by_the_platform = chosen()
+                    .any(|(_, _, in_a_tenant, enough)| !in_a_tenant && enough.contains(&access));
+                if access.is_for(Some(&who)) && !by_the_platform {
+                    assert_eq!(bound_to(&who, access), tenant, "{access:?} {who:?}");
+                }
+            }
         }
     }
     for access in ALL {

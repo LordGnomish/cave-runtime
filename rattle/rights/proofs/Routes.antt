@@ -1,0 +1,331 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Copyright 2026 Cave Runtime contributors
+
+-- Which line of a table decides.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.rights.proofs.Texts use each_of-append, each_of-map, same-iff
+from Rattle.rights.specs.Routes use
+    Decides, Fit, Group, IsAbout, IsBelow, IsFirst, IsGiven, IsInNone, IsLongest, One, Reads,
+    decided, first_line, fit, fits, given_by, group, is_as_long, is_below, longest, one, or_else,
+    parts, reads, who_may_use
+from Rattle.rights.specs.Texts use EachOf, Text, same
+from native.Bool use eqb, leb, leb-eq-false_iff, leb-eq-true_iff
+from native.List use length, take, take-length, take_left
+from std.Bool use Bool, cond, false, false≢true, true, true≢false, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+pub is_below-iff : (path group : Text) → (is_below path group ≡ true) ↔ IsBelow path group
+is_below-iff [] [] = grind
+is_below-iff (a ∷ path) [] = grind
+is_below-iff [] (_ ∷ _) = grind
+is_below-iff (a ∷ path) (b ∷ group) = grind (is_below-iff path group)
+
+fit-iff : (pattern path : List Text) → (fit pattern path ≡ true) ↔ Fit pattern path
+fit-iff [] [] = grind
+fit-iff [] (_ ∷ _) = grind
+fit-iff (_ ∷ _) [] = grind
+fit-iff (its ∷ pattern) (part ∷ path) =
+    grind (same-iff its (bytes "*"), same-iff its part, fit-iff pattern path)
+
+fits-iff : (pattern path : Text) → (fits pattern path ≡ true) ↔ Fit (parts pattern) (parts path)
+fits-iff pattern path = fit-iff (parts pattern) (parts path)
+
+reads-iff : (method : Text) → (reads method ≡ true) ↔ Reads method
+reads-iff method = grind (same-iff method (bytes "GET"), same-iff method (bytes "HEAD"))
+
+-- A line is about the route if it has the method, with GET for HEAD, and the path.
+is_about-iff : {A : Type 0} (it : One A) (method path : Text)
+    → ((same it.method (cond (reads method) (bytes "GET") method) && fits it.path path) ≡ true)
+      ↔ IsAbout it method path
+is_about-iff it method path = grind (reads-iff method, same-iff it.method (bytes "GET"),
+    same-iff it.method method, fits-iff it.path path)
+
+mod _ {A : Type 0} (method path : Text) where
+  -- The first line that is about the route, if there is one
+  LineSays : List (One A) → Option A → Type 0
+  LineSays ones (some it) = (line : One A) × IsFirst method path ones line × (it ≡ line.gives)
+  LineSays ones none = IsInNone method path ones
+
+  first_line-says : (ones : List (One A))
+      → LineSays ones (first_line (cond (reads method) (bytes "GET") method) path ones)
+  unfolding LineSays
+  first_line-says [] = tt
+  first_line-says (it ∷ rest) =
+      go (same it.method (cond (reads method) (bytes "GET") method) && fits it.path path) refl
+        (first_line (cond (reads method) (bytes "GET") method) path rest) (first_line-says rest)
+    where
+      go : (is_it : Bool)
+          → (same it.method (cond (reads method) (bytes "GET") method) && fits it.path path) ≡ is_it
+          → (later : Option A) → LineSays rest later
+          → LineSays (it ∷ rest) (cond is_it (some it.gives) later)
+      go true is_so later _ =
+          (it, ([], rest, refl, tt, (is_about-iff it method path).0 is_so), refl)
+      go false not_it (some gives) (line, (before, after, is, others, about), its) = (line,
+          (it ∷ before, after, ap (λ all. it ∷ all) is,
+            (λ about_it. true≢false (sym ((is_about-iff it method path).1 about_it) ∙ not_it),
+              others),
+            about),
+          its)
+      go false not_it none others =
+          (λ about_it. true≢false (sym ((is_about-iff it method path).1 about_it) ∙ not_it), others)
+
+  -- The other way round: the program finds the one of which that is said.
+  finds_line : (before after : List (One A)) (it : One A)
+      → EachOf (λ other. IsAbout other method path → ⊥) before
+      → IsAbout it method path
+      → first_line (cond (reads method) (bytes "GET") method) path (before ++ (it ∷ after))
+        ≡ some it.gives
+  finds_line [] after it _ about = grind only ((is_about-iff it method path).1 about)
+  finds_line (other ∷ before) after it (not_it, others) about =
+      grind (is_about-iff other method path, not_it, finds_line before after it others about)
+
+  finds_no_line : (ones : List (One A))
+      → IsInNone method path ones
+      → first_line (cond (reads method) (bytes "GET") method) path ones ≡ none
+  finds_no_line [] _ = refl
+  finds_no_line (it ∷ rest) (not_it, others) =
+      grind (is_about-iff it method path, not_it, finds_no_line rest others)
+
+mod _ {A : Type 0} (path : Text) where
+  -- The longest group that the path is in, if it is in one
+  GroupSays : List (Group A) → Option (Group A) → Type 0
+  GroupSays groups (some it) = IsLongest path groups it
+  GroupSays groups none = EachOf (λ its. IsBelow path its.path → ⊥) groups
+
+  -- One that the path is not in, or that is shorter, changes nothing.
+  stays : (seen : List (Group A)) (it best : Group A)
+      → IsLongest path seen best
+      → (IsBelow path it.path → length it.path < length best.path)
+      → IsLongest path (seen ++ [ it ]) best
+  stays seen it best (before, after, is, shorter, its_below, strictly) less = (before,
+      after ++ [ it ], ap (λ all. all ++ [ it ]) is ∙ append_assoc before (best ∷ after) [ it ],
+      shorter, its_below, each_of-append _ after [ it ] strictly (less, tt))
+
+  -- One that is as long takes the place.
+  wins : (seen : List (Group A)) (it best : Group A)
+      → IsLongest path seen best
+      → IsBelow path it.path
+      → length best.path ≤ length it.path
+      → IsLongest path (seen ++ [ it ]) it
+  wins seen it best (before, after, is, shorter, its_below, strictly) below longer = (seen, [],
+      refl,
+      subst (EachOf λ other. IsBelow path other.path → length other.path ≤ length it.path) (sym is)
+        (each_of-append _ before (best ∷ after)
+          (each_of-map _ _ (λ other less its. omega only (less its, longer)) before shorter)
+          (λ _. longer,
+            each_of-map _ _ (λ other less its. omega only (less its, longer)) after strictly)),
+      below, tt)
+
+  one_more : (seen : List (Group A)) (it : Group A) (so_far : Option (Group A))
+      → GroupSays seen so_far
+      → GroupSays
+          (seen ++ [ it ])
+          (cond (is_below path it.path && is_as_long so_far it) (some it) so_far)
+  unfolding GroupSays
+  one_more seen it so_far says = go (is_below path it.path) refl so_far says
+    where
+      not_in : is_below path it.path ≡ false → IsBelow path it.path → ⊥
+      not_in not_so below = true≢false (sym ((is_below-iff path it.path).1 below) ∙ not_so)
+
+      go : (below : Bool)
+          → is_below path it.path ≡ below
+          → (so_far : Option (Group A)) → GroupSays seen so_far
+          → GroupSays (seen ++ [ it ]) (cond (below && is_as_long so_far it) (some it) so_far)
+      go true is_so none others = (seen, [], refl,
+          each_of-map _ _ (λ other not_below below. absurd (not_below below)) seen others,
+          (is_below-iff path it.path).0 is_so, tt)
+      go false not_so none others = each_of-append _ seen [ it ] others (not_in not_so, tt)
+      go false not_so (some best) says =
+          stays seen it best says λ below. absurd (not_in not_so below)
+      go true is_so (some best) says = by_length (leb (length best.path) (length it.path)) refl
+        where
+          by_length : (longer : Bool)
+              → leb (length best.path) (length it.path) ≡ longer
+              → GroupSays (seen ++ [ it ]) (cond longer (some it) (some best))
+          by_length true longer =
+              wins seen it best says ((is_below-iff path it.path).0 is_so)
+                ((leb-eq-true_iff _ _).0 longer)
+          by_length false shorter = stays seen it best says λ _. (leb-eq-false_iff _ _).0 shorter
+
+  longest-says : (groups seen : List (Group A)) (so_far : Option (Group A))
+      → GroupSays seen so_far
+      → GroupSays (seen ++ groups) (longest path groups so_far)
+  longest-says [] seen so_far says =
+      subst (λ all. GroupSays all so_far) (sym (append-nil seen)) says
+  longest-says (it ∷ rest) seen so_far says =
+      subst (λ all. GroupSays all (longest path (it ∷ rest) so_far)) (append_assoc seen [ it ] rest)
+        (longest-says rest (seen ++ [ it ])
+          (cond (is_below path it.path && is_as_long so_far it) (some it) so_far)
+          (one_more seen it so_far says))
+
+  -- The other way round: the program finds the one of which that is said.
+  keeps : (after : List (Group A)) (it : Group A)
+      → EachOf (λ other. IsBelow path other.path → length other.path < length it.path) after
+      → longest path after (some it) ≡ some it
+  keeps [] it _ = refl
+  keeps (other ∷ after) it (shorter, later) = grind (is_below-iff path other.path,
+      leb-eq-true_iff (length it.path) (length other.path), keeps after it later)
+
+  finds : (before after : List (Group A)) (it : Group A) (so_far : Option (Group A))
+      → is_as_long so_far it ≡ true
+      → EachOf (λ other. IsBelow path other.path → length other.path ≤ length it.path) before
+      → IsBelow path it.path
+      → EachOf (λ other. IsBelow path other.path → length other.path < length it.path) after
+      → longest path (before ++ (it ∷ after)) so_far ≡ some it
+  finds [] after it so_far as_long _ below later =
+      grind only (as_long, (is_below-iff path it.path).1 below, keeps after it later)
+  finds (other ∷ before) after it so_far as_long (shorter, others) below later =
+      finds before after it _ (go (is_below path other.path && is_as_long so_far other) refl) others
+        below later
+    where
+      go : (takes : Bool)
+          → (is_below path other.path && is_as_long so_far other) ≡ takes
+          → is_as_long (cond takes (some other) so_far) it ≡ true
+      go true is =
+          (leb-eq-true_iff _ _).1 (shorter ((is_below-iff path other.path).0 (grind only is)))
+      go false _ = as_long
+
+  finds_none : (groups : List (Group A))
+      → EachOf (λ its. IsBelow path its.path → ⊥) groups
+      → longest path groups none ≡ none
+  finds_none [] _ = refl
+  finds_none (it ∷ rest) (not_in, others) =
+      grind (is_below-iff path it.path, not_in, finds_none rest others)
+
+decided-says : {A : Type 0} (method path : Text) (ones : List (One A)) (groups : List (Group A))
+    → Decides method path ones groups (decided method path ones groups)
+unfolding LineSays GroupSays
+decided-says {A} method path ones groups =
+    go (first_line (cond (reads method) (bytes "GET") method) path ones)
+      (first_line-says method path ones) (longest path groups none)
+      (longest-says path groups [] none tt) (reads method) refl
+  where
+    go : (line : Option A)
+        → LineSays method path ones line
+        → (best : Option (Group A)) → GroupSays path groups best
+        → (is_read : Bool) → reads method ≡ is_read
+        → Decides method path ones groups (or_else line (given_by is_read best))
+    go (some gives) line _ _ _ _ = inl line
+    go none no_line (some its) best true is_so =
+        inr (no_line, (its, best, inl ((reads-iff method).0 is_so, refl)))
+    go none no_line (some its) best false not_so = inr (no_line, (its, best,
+        inr (λ it_reads. true≢false (sym ((reads-iff method).1 it_reads) ∙ not_so), refl)))
+    go none no_line none in_no_group _ _ = (no_line, in_no_group)
+
+-- The program answers what the table gives, and nothing else: `none` if and only if the route is in
+-- neither list.
+pub decided-iff :
+    {A : Type 0} (method path : Text) (ones : List (One A)) (groups : List (Group A))
+    (answer : Option A)
+    → (decided method path ones groups ≡ answer) ↔ Decides method path ones groups answer
+decided-iff {A} method path ones groups answer =
+    (λ is. subst (Decides method path ones groups) is (decided-says method path ones groups),
+      back answer)
+  where
+    back : (answer : Option A)
+        → Decides method path ones groups answer
+        → decided method path ones groups ≡ answer
+    back none (no_line, no_group) =
+        grind only (finds_no_line method path ones no_line, finds_none path groups no_group)
+    back (some it) (inl (line, (before, after, is, others, about), gives)) =
+        grind only (is, finds_line method path before after line others about, gives)
+    back (some it) (inr (no_line, (its, (before, after, is, shorter, below, later), which))) =
+        grind (is, finds_no_line method path ones no_line,
+          finds path before after its none refl shorter below later, reads-iff method, which)
+
+-- What is given for a route is what the table says, or what stands for all that is in neither list.
+pub who_may_use-iff :
+    {A : Type 0} (method path : Text) (ones : List (One A)) (groups : List (Group A))
+    (otherwise given : A)
+    → (who_may_use method path ones groups otherwise ≡ given)
+      ↔ IsGiven method path ones groups otherwise given
+who_may_use-iff {A} method path ones groups otherwise given =
+    (there (decided method path ones groups) refl, back)
+  where
+    says-iff : (answer : Option A)
+        → (decided method path ones groups ≡ answer) ↔ Decides method path ones groups answer
+    says-iff = decided-iff method path ones groups
+
+    there : (answer : Option A)
+        → decided method path ones groups ≡ answer
+        → who_may_use method path ones groups otherwise ≡ given
+        → IsGiven method path ones groups otherwise given
+    there (some it) is gives = inl ((says-iff (some given)).0 (grind only (is, gives)))
+    there none is gives = inr ((says-iff none).0 is, grind only (is, gives))
+
+    back :
+        IsGiven method path ones groups otherwise given
+        → who_may_use method path ones groups otherwise ≡ given
+    back (inl says) = grind only ((says-iff (some given)).1 says)
+    back (inr (says, is)) = grind only ((says-iff none).1 says, is)
+
+-- HEAD is the same as GET.
+pub head_is_get : {A : Type 0} (path : Text) (ones : List (One A)) (groups : List (Group A))
+    → decided (bytes "HEAD") path ones groups ≡ decided (bytes "GET") path ones groups
+head_is_get path ones groups = refl
+
+-- What a small table gives, by numbers. The line for a route goes before a group, the longer group
+-- before the shorter one, and `/api/v1x` is beside `/api/v1`.
+pub for_example :
+    let ones : List (One ℕ) = [ one (bytes "GET") (bytes "/api/v1/users") 1,
+      one (bytes "POST") (bytes "/api/*/users") 2 ] in
+    let groups : List (Group ℕ) = [ group (bytes "/api/v1") 3 4, group (bytes "/api") 5 6 ] in
+    let gives : (method path : Text) → ℕ = λ method path. who_may_use method path ones groups 7 in
+    (gives (bytes "GET") (bytes "/api/v1/users") ≡ 1)
+    × (gives (bytes "HEAD") (bytes "/api/v1/users") ≡ 1)
+    × (gives (bytes "POST") (bytes "/api/v2/users") ≡ 2)
+    × (gives (bytes "DELETE") (bytes "/api/v1/users") ≡ 4)
+    × (gives (bytes "GET") (bytes "/api/v1/users/7") ≡ 3)
+    × (gives (bytes "GET") (bytes "/api/v1x") ≡ 5)
+    × (gives (bytes "POST") (bytes "/api") ≡ 6)
+    × (gives (bytes "GET") (bytes "/apis") ≡ 7)
+for_example = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- ---- What is below a path
+
+-- `/api/v1x` is not below `/api/v1`, and neither is any other path that goes on without a slash.
+pub beside : (group rest : Text) (letter : ℕ)
+    → letter ≢ b'/'
+    → is_below (group ++ (letter ∷ rest)) group ≡ false
+beside [] rest letter other = grind
+beside (a ∷ group) rest letter other = grind (beside group rest letter other)
+
+in_front : (path group : Text) → IsBelow path group → take (length group) path ≡ group
+in_front path group (inl is) = ap (λ it. take (length group) it) is ∙ take-length group
+in_front path group (inr (rest, is)) =
+    ap (λ it. take (length group) it) is ∙ take_left group (bytes "/" ++ rest)
+
+-- Two groups that a path is in are of different lengths, or they have the same path. So the longest
+-- one is one alone.
+pub no_two : (path one other : Text)
+    → IsBelow path one
+    → IsBelow path other
+    → length one ≡ length other
+    → one ≡ other
+no_two path one other in_one in_other as_long =
+    sym (in_front path one in_one)
+    ∙ ap (λ count. take count path) as_long
+    ∙ in_front path other in_other
+
+some_parts : (path : Text) → (part : Text) × (rest : List Text) × (parts path ≡ part ∷ rest)
+some_parts [] = ([], [], refl)
+some_parts (a ∷ path) =
+    let (part, rest, is) = some_parts path in
+    (cond (eqb a b'/') [] (a ∷ part), cond (eqb a b'/') (parts path) rest, grind)
+
+-- Below a path is what begins with all of its parts.
+pub below-parts : (path group : Text)
+    → (is_below path group ≡ true) ↔ ((more : List Text) × (parts path ≡ parts group ++ more))
+below-parts [] [] = (λ _. ([], refl), λ _. refl)
+below-parts (a ∷ path) [] = (λ below. (parts path, grind), λ all. grind (some_parts path))
+below-parts [] (b ∷ group) = (λ below. absurd (false≢true below), λ all. grind (some_parts group))
+below-parts (a ∷ path) (b ∷ group) =
+    (λ below.
+        let (more, is) = (below-parts path group).0 grind in
+        (more, grind (some_parts path, some_parts group)),
+      λ all. grind (some_parts path, some_parts group, below-parts path group))

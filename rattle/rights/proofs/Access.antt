@@ -1,0 +1,354 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Copyright 2026 Cave Runtime contributors
+
+-- Who may do what by the roles that they have.
+
+from Prim.Native.Nat use ℕ
+from Rattle.rights.proofs.Texts use
+    behind-iff, both, each_of-iff, has-iff, of_each, one_of-iff, one_of-map, same-iff, the_one
+from Rattle.rights.specs.Access use
+    IsBoundTo, IsFor, IsIn, IsNameOf, IsTenant, Letters, RoleGives, Somebody, bound_to,
+    ends_in_blank, enough_for, for_the_platform, in_all, includes, is_blank, is_control, is_for,
+    is_for_known, is_for_role, is_in_a_tenant, is_some, is_tenant, known, name_of, named, names,
+    no_tenants, tenant_of, with_hyphens, without_cave
+from Rattle.rights.specs.Texts use EachOf, Has, OneOf, Text, behind, each_of, same
+from Rattle.rights.types use access-Access as Access, access-Role as Role
+from std.Bool use Bool, false, not, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The names of the roles
+
+-- The name that is written down for a role gives this role.
+pub written_down : (role : Role) → named (name_of role) ≡ some role
+written_down Role.PlatformAdmin = refl
+written_down _ = refl
+
+-- Each name gives its role, by itself and behind `cave-`.
+its_names : (role : Role)
+    → EachOf
+        (λ its.
+          (known (without_cave its) ≡ some role)
+          × (known (without_cave (bytes "cave-" ++ its)) ≡ some role))
+        (names role)
+its_names Role.PlatformAdmin = grind
+its_names _ = grind
+
+known-is : (name : Text) (role : Role) → known name ≡ some role → Has (names role) name
+known-is name role is = grind (same-iff name (bytes "platform-admin"),
+    same-iff name (bytes "module-admin"), same-iff name (bytes "developer"),
+    same-iff name (bytes "platform-viewer"), same-iff name (bytes "viewer"),
+    same-iff name (bytes "auditor"), same-iff name (bytes "tenant-admin"),
+    same-iff name (bytes "tenant-developer"), same-iff name (bytes "tenant-viewer"))
+
+-- A name gives a role if and only if it is one of the names of the role.
+pub named-iff : (name : Text) (role : Role) → (named name ≡ some role) ↔ IsNameOf name role
+named-iff name role = (there (same name (bytes "CAVE_PLATFORM_ADMIN")) refl, back)
+  where
+    written : Text
+    written = with_hyphens name
+
+    there : (is_it : Bool)
+        → same name (bytes "CAVE_PLATFORM_ADMIN") ≡ is_it
+        → named name ≡ some role
+        → IsNameOf name role
+    there true is_it is = inr (inr ((same-iff name (bytes "CAVE_PLATFORM_ADMIN")).0 is_it, grind))
+    there false not_it is = by_name (behind (bytes "cave-") written) refl
+      where
+        by_name : (rest : Option Text) → behind (bytes "cave-") written ≡ rest → IsNameOf name role
+        by_name none no_cave = inl (known-is written role grind)
+        by_name (some rest) cave =
+            let begins : written ≡ bytes "cave-" ++ rest =
+              (behind-iff (bytes "cave-") written rest).0 cave in
+            inr (inl (
+              one_of-map _ _ (λ its is. ap (λ it. bytes "cave-" ++ it) is ∙ sym begins) (names role)
+                (known-is rest role grind)))
+
+    by_known : (is_it : Bool)
+        → same name (bytes "CAVE_PLATFORM_ADMIN") ≡ is_it
+        → known (without_cave written) ≡ some role
+        → named name ≡ some role
+    by_known true is_it is =
+        let whole : name ≡ bytes "CAVE_PLATFORM_ADMIN" =
+          (same-iff name (bytes "CAVE_PLATFORM_ADMIN")).0 is_it in
+        let gives : none ≡ some role =
+          subst (λ it. known (without_cave (with_hyphens it)) ≡ some role) whole is in
+        absurd (grind only gives)
+    by_known false not_it is = grind only (not_it, is)
+
+    back : IsNameOf name role → named name ≡ some role
+    back (inl by_itself) =
+        let (its, _, (gives, is)) =
+          the_one _ (names role) (both _ _ (names role) (its_names role) by_itself) in
+        by_known _ refl (subst (λ it. known (without_cave it) ≡ some role) is gives.0)
+    back (inr (inl with_cave)) =
+        let (its, _, (gives, is)) =
+          the_one _ (names role) (both _ _ (names role) (its_names role) with_cave) in
+        by_known _ refl (subst (λ it. known (without_cave it) ≡ some role) is gives.1)
+    back (inr (inr (is, its_role))) = grind ((same-iff name (bytes "CAVE_PLATFORM_ADMIN")).1 is)
+
+-- ---- The names of the tenants
+
+at_end : (front : Letters) (last : ℕ) → ends_in_blank (front ++ [ last ]) ≡ is_blank last
+at_end [] last = refl
+at_end [ _ ] last = refl
+at_end (_ ∷ (letter ∷ front)) last = at_end (letter ∷ front) last
+
+has_end : (letter : ℕ) (rest : Letters)
+    → (front : Letters) × (last : ℕ) × (letter ∷ rest ≡ front ++ [ last ])
+has_end letter [] = ([], letter, refl)
+has_end letter (next ∷ rest) =
+    let (front, last, is) = has_end next rest in (letter ∷ front, last, ap (λ it. letter ∷ it) is)
+
+pub is_tenant-iff : (name : Letters) → (is_tenant name ≡ true) ↔ IsTenant name
+is_tenant-iff [] =
+    (λ is. absurd (grind only is), λ (not_empty, _, _, _, _). absurd (not_empty refl))
+is_tenant-iff (letter ∷ rest) = (there, back)
+  where
+    name : Letters
+    name = letter ∷ rest
+
+    no_control :
+        (each_of (λ letter. not (is_control letter)) name ≡ true)
+        ↔ EachOf (λ letter. is_control letter ≡ false) name
+    no_control =
+        each_of-iff (λ letter. not (is_control letter)) (λ letter. is_control letter ≡ false)
+          (λ letter. grind only []) name
+
+    there : is_tenant name ≡ true → IsTenant name
+    there is = (λ empty. grind only empty, λ first more at. grind only (is, at),
+        λ front last at. grind only (is, at, at_end front last), no_control.0 (grind only is),
+        λ reserved. grind only (is, (has-iff no_tenants name).1 reserved))
+
+    back : IsTenant name → is_tenant name ≡ true
+    back (_, at_first, at_last, each, not_reserved) =
+        let (front, last, is) = has_end letter rest in
+        let no_blank : ends_in_blank name ≡ false =
+          grind only (is, at_end front last, at_last front last is) in
+        grind (at_first letter rest refl, no_blank, no_control.1 each, has-iff no_tenants name,
+          not_reserved)
+
+-- `acme` can be a tenant, and so can a name with a blank inside. None of the others can: what is of
+-- no tenant is kept under the first three.
+pub for_example :
+    EachOf (λ name. is_tenant name ≡ true) [ bytes "acme", bytes "acme corp" ]
+    × EachOf (λ name. is_tenant name ≡ false) [ bytes "anonymous", bytes "default", bytes "fake",
+        [], bytes " acme", bytes "acme ", bytes "ac" ++ (0x0a ∷ bytes "me") ]
+for_example = (grind only [], grind only [])
+
+-- ---- Who may use what
+
+pub tenant_of-iff : (who : Somebody) (name : Letters) → (tenant_of who ≡ some name) ↔ IsIn who name
+tenant_of-iff who name = go who.tenant refl
+  where
+    go : (tenant : Option Letters)
+        → who.tenant ≡ tenant
+        → (tenant_of who ≡ some name) ↔ IsIn who name
+    go none is = grind only is
+    go (some its) is = grind only (is, is_tenant-iff its, is_tenant-iff name)
+
+enough-iff : (access : Access) (role : Role) (has_tenant : Bool)
+    → (is_for_role access role has_tenant ≡ true) ↔ (
+        (access ≡ Access.Everybody)
+        ⊎ (access ≡ Access.SignedIn)
+        ⊎ (OneOf (λ one. one ≡ access) (enough_for role)
+            × (is_in_a_tenant role ≡ true → has_tenant ≡ true)))
+enough-iff Access.Everybody Role.PlatformAdmin has_tenant = grind
+enough-iff _ _ has_tenant = grind
+
+has_tenant-iff :
+    (who : Somebody) → (is_some (tenant_of who) ≡ true) ↔ ((tenant : Letters) × IsIn who tenant)
+has_tenant-iff who =
+    (go (tenant_of who) refl, λ (tenant, is). ap is_some ((tenant_of-iff who tenant).1 is))
+  where
+    go : (tenant : Option Letters)
+        → tenant_of who ≡ tenant
+        → is_some tenant ≡ true
+        → (tenant : Letters) × IsIn who tenant
+    go none _ is = absurd (grind only is)
+    go (some tenant) its _ = (tenant, (tenant_of-iff who tenant).0 its)
+
+-- What the program finds for one of the names is what the name gives.
+role_gives-iff : (access : Access)
+    → access ≢ Access.Everybody
+    → access ≢ Access.SignedIn
+    → (who : Somebody) (name : Text)
+    → (is_for_known access (named name) (is_some (tenant_of who)) ≡ true)
+      ↔ RoleGives who name access
+role_gives-iff access not_everybody not_signed_in who name = (go (named name) refl, back)
+  where
+    go : (role : Option Role)
+        → named name ≡ role
+        → is_for_known access role (is_some (tenant_of who)) ≡ true
+        → RoleGives who name access
+    go none _ is = absurd (grind only is)
+    go (some role) its is = elim ((enough-iff access role (is_some (tenant_of who))).0 is) [
+      | inl everybody ↦ absurd (not_everybody everybody)
+      | inr (inl signed_in) ↦ absurd (not_signed_in signed_in)
+      | inr (inr (enough, needs)) ↦ (role, (named-iff name role).0 its, enough,
+          λ in_one. (has_tenant-iff who).0 (needs in_one))
+    ]
+
+    back :
+        RoleGives who name access
+        → is_for_known access (named name) (is_some (tenant_of who)) ≡ true
+    back (role, is_name, enough, needs) =
+        subst (λ it. is_for_known access it (is_some (tenant_of who)) ≡ true)
+          (sym ((named-iff name role).1 is_name))
+          ((enough-iff access role _).1
+            (inr (inr (enough, λ in_one. (has_tenant-iff who).1 (needs in_one)))))
+
+-- Whoever is meant is let in, and nobody else is.
+pub is_for-iff :
+    (access : Access) (who : Option Somebody) → (is_for access who ≡ true) ↔ IsFor access who
+is_for-iff Access.Everybody none = (λ _. refl, λ _. refl)
+is_for-iff Access.Everybody (some who) = (λ _. inl refl, λ _. refl)
+is_for-iff Access.SignedIn (some who) = (λ _. inr (inl refl), λ _. refl)
+is_for-iff _ none = grind only []
+is_for-iff access (some who) =
+    let by_role =
+      one_of-iff _ _ (role_gives-iff access (grind only []) (grind only []) who) who.roles in
+    (λ is. inr (inr (by_role.0 is)),
+      λ is. elim is [
+        | inl everybody ↦ absurd (grind only everybody)
+        | inr (inl signed_in) ↦ absurd (grind only signed_in)
+        | inr (inr gives) ↦ by_role.1 gives
+      ])
+
+-- ---- What includes what
+
+-- For each role: what it is enough for includes nothing that it is not enough for.
+no_gap : (role : Role) (access its : Access)
+    → OneOf (λ one. one ≡ its) (includes access)
+    → OneOf (λ one. one ≡ access) (enough_for role)
+    → (its ≡ Access.Everybody)
+      ⊎ (its ≡ Access.SignedIn)
+      ⊎ OneOf (λ one. one ≡ its) (enough_for role)
+no_gap Role.PlatformAdmin Access.Everybody its = grind
+no_gap _ _ its = grind
+
+by_role : (who : Somebody) (access : Access) (name : Text) (role : Role)
+    → OneOf (λ one. one ≡ name) who.roles
+    → IsNameOf name role
+    → OneOf (λ one. one ≡ access) (enough_for role)
+    → (is_in_a_tenant role ≡ true → (tenant : Letters) × IsIn who tenant)
+    → IsFor access (some who)
+by_role who access name role there is_name enough needs = inr (inr (
+      one_of-map _ _
+        (λ one is. (role, subst (λ it. IsNameOf it role) (sym is) is_name, enough, needs)) who.roles
+        there))
+
+-- Whoever may write may read: whoever is let in for something is let in for all that it includes.
+pub includes-gives : (who : Option Somebody) (access its : Access)
+    → OneOf (λ one. one ≡ its) (includes access)
+    → IsFor access who
+    → IsFor its who
+includes-gives none Access.Everybody its = λ within _. grind only within
+includes-gives none _ its = λ _ is. absurd (grind only is)
+includes-gives (some who) access its = λ within is. elim is [
+  | inl everybody ↦ inl (grind only (within, everybody))
+  | inr (inl signed_in) ↦ grind only (within, signed_in)
+  | inr (inr found) ↦
+      let (name, there, (role, is_name, enough, needs)) = the_one _ who.roles found in
+      elim (no_gap role access its within enough) [
+        | inl everybody ↦ inl everybody
+        | inr (inl signed_in) ↦ inr (inl signed_in)
+        | inr (inr also) ↦ by_role who its name role there is_name also needs
+      ]
+]
+
+-- ---- Tenants
+
+-- A role in a tenant is enough for nothing that is for the whole platform.
+in_one_tenant : (role : Role) (access : Access)
+    → is_in_a_tenant role ≡ true
+    → OneOf (λ one. one ≡ access) for_the_platform
+    → OneOf (λ one. one ≡ access) (enough_for role)
+    → ⊥
+in_one_tenant Role.PlatformAdmin _ = grind
+in_one_tenant _ _ = grind
+
+-- Whoever has only roles in a tenant is let in for nothing that is for the whole platform,
+-- whichever tenant it is.
+pub only_in_a_tenant : (who : Somebody)
+    → EachOf (λ name. (role : Role) → IsNameOf name role → is_in_a_tenant role ≡ true) who.roles
+    → (access : Access) → OneOf (λ one. one ≡ access) for_the_platform
+    → IsFor access (some who)
+    → ⊥
+only_in_a_tenant who each access there (inl everybody) = grind only (there, everybody)
+only_in_a_tenant who each access there (inr (inl signed_in)) = grind only (there, signed_in)
+only_in_a_tenant who each access there (inr (inr found)) =
+    let (name, its, (role, is_name, enough, _)) = the_one _ who.roles found in
+    in_one_tenant role access (of_each _ who.roles name each its role is_name) there enough
+
+pub bound_to-iff : (who : Somebody) (access : Access) (name : Letters)
+    → (bound_to who access ≡ some name) ↔ IsBoundTo who access name
+bound_to-iff who access name = go (is_for (in_all access) (some who)) refl
+  where
+    go : (may : Bool)
+        → is_for (in_all access) (some who) ≡ may
+        → (bound_to who access ≡ some name) ↔ IsBoundTo who access name
+    go true may = (λ is. absurd (grind only (is, may)),
+        λ (_, not_so). absurd (not_so ((is_for-iff (in_all access) (some who)).0 may)))
+    go false not_so =
+        (λ is. ((tenant_of-iff who name).0 (grind only (is, not_so)),
+            λ may. grind only (not_so, (is_for-iff (in_all access) (some who)).1 may)),
+          λ (is_in, _). grind only ((tenant_of-iff who name).1 is_in, not_so))
+
+-- Whoever is bound to a tenant is bound to no other one.
+pub no_other : (who : Somebody) (access : Access) (name other : Letters)
+    → IsBoundTo who access name
+    → IsBoundTo who access other
+    → name ≡ other
+no_other who access name other one another = grind only (one.0.0, another.0.0)
+
+-- What a role in a tenant can be enough for
+abbrev pub in_a_tenant : List Access
+in_a_tenant = [ Access.TenantReader, Access.TenantWriter, Access.TenantAdmin ]
+
+-- Whoever may read, write or decide in a tenant may do the same in the whole platform, or is
+-- bound to a tenant.
+pub everywhere_or_bound : (who : Somebody) (access : Access)
+    → OneOf (λ one. one ≡ access) in_a_tenant
+    → IsFor access (some who)
+    → IsFor (in_all access) (some who) ⊎ ((name : Letters) × IsBoundTo who access name)
+everywhere_or_bound who access of_a_tenant is = go (is_for (in_all access) (some who)) refl is
+  where
+    also_there : (role : Role) (it : Access)
+        → OneOf (λ one. one ≡ it) in_a_tenant
+        → OneOf (λ one. one ≡ it) (enough_for role)
+        → (is_in_a_tenant role ≡ true) ⊎ OneOf (λ one. one ≡ in_all it) (enough_for role)
+    also_there Role.PlatformAdmin Access.TenantReader = grind
+    also_there _ _ = grind
+
+    go : (may : Bool)
+        → is_for (in_all access) (some who) ≡ may
+        → IsFor access (some who)
+        → IsFor (in_all access) (some who) ⊎ ((name : Letters) × IsBoundTo who access name)
+    go true may _ = inl ((is_for-iff (in_all access) (some who)).0 may)
+    go false not_so (inl everybody) = absurd (grind only (everybody, of_a_tenant))
+    go false not_so (inr (inl signed_in)) = absurd (grind only (signed_in, of_a_tenant))
+    go false not_so (inr (inr found)) =
+        let (name, there, (role, is_name, enough, needs)) = the_one _ who.roles found in
+        elim (also_there role access of_a_tenant enough) [
+          | inl in_one ↦
+              let (tenant, is_in) = needs in_one in
+              inr (tenant, (is_in,
+                λ may. grind only (not_so, (is_for-iff (in_all access) (some who)).1 may)))
+          | inr also ↦ inl (by_role who (in_all access) name role there is_name also needs)
+        ]
+
+-- So whoever writes in one tenant and not in the whole platform writes in that one, also if they
+-- read everywhere.
+pub writes_in_their_own : (who : Somebody)
+    → IsFor Access.TenantWriter (some who)
+    → (IsFor Access.Writer (some who) → ⊥)
+    → (name : Letters) × (bound_to who Access.TenantWriter ≡ some name)
+writes_in_their_own who writes not_everywhere =
+    elim (everywhere_or_bound who Access.TenantWriter (grind only []) writes) [
+      | inl everywhere ↦ absurd (not_everywhere everywhere)
+      | inr (name, bound) ↦ (name, (bound_to-iff who Access.TenantWriter name).1 bound)
+    ]

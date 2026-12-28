@@ -1,0 +1,141 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Copyright 2026 Cave Runtime contributors
+
+-- The answers about texts and lists are right.
+
+from Rattle.rights.specs.Texts use
+    EachOf, Has, OneOf, Text, begins_with, behind, each_of, for_each, has, one_of, same
+from std.Bool use Bool, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌↔◌
+from std.Option use some
+from std.Path use refl, subst, sym, ◌≡◌
+
+pub same-iff : (one other : Text) → (same one other ≡ true) ↔ (one ≡ other)
+same-iff [] [] = grind
+same-iff [] (_ ∷ _) = grind
+same-iff (_ ∷ _) [] = grind
+same-iff (a ∷ one) (b ∷ other) = grind (same-iff one other)
+
+pub begins_with-iff : (text beginning : Text)
+    → (begins_with text beginning ≡ true) ↔ ((rest : Text) × (text ≡ beginning ++ rest))
+begins_with-iff text [] = (λ _. (text, refl), λ _. refl)
+begins_with-iff [] (_ ∷ _) = grind
+begins_with-iff (a ∷ text) (b ∷ beginning) = grind (begins_with-iff text beginning)
+
+pub behind-iff :
+    (beginning text rest : Text) → (behind beginning text ≡ some rest) ↔ (text ≡ beginning ++ rest)
+behind-iff [] text rest = grind
+behind-iff (_ ∷ _) [] rest = grind
+behind-iff (a ∷ beginning) (b ∷ text) rest = grind (behind-iff beginning text rest)
+
+mod _ {A : Type 0} where
+  pub one_of-iff : (is : A → Bool) (Is : A → Type 0)
+      → ((it : A) → (is it ≡ true) ↔ Is it)
+      → (list : List A) → (one_of is list ≡ true) ↔ OneOf Is list
+  one_of-iff is Is right [] = grind
+  one_of-iff is Is right (it ∷ rest) = grind (right it, one_of-iff is Is right rest)
+
+  pub each_of-iff : (is : A → Bool) (Is : A → Type 0)
+      → ((it : A) → (is it ≡ true) ↔ Is it)
+      → (list : List A) → (each_of is list ≡ true) ↔ EachOf Is list
+  each_of-iff is Is right [] = grind
+  each_of-iff is Is right (it ∷ rest) = grind (right it, each_of-iff is Is right rest)
+
+  pub one_of-map : (Is Also : A → Type 0)
+      → ((it : A) → Is it → Also it)
+      → (list : List A) → OneOf Is list
+      → OneOf Also list
+  one_of-map Is Also so [] none = elim none [ ]
+  one_of-map Is Also so (it ∷ rest) (inl found) = inl (so it found)
+  one_of-map Is Also so (it ∷ rest) (inr later) = inr (one_of-map Is Also so rest later)
+
+  pub one_of-front :
+      (Is : A → Type 0) (front back : List A) → OneOf Is front → OneOf Is (front ++ back)
+  one_of-front Is [] back none = elim none [ ]
+  one_of-front Is (it ∷ rest) back (inl found) = inl found
+  one_of-front Is (it ∷ rest) back (inr later) = inr (one_of-front Is rest back later)
+
+  pub one_of-back :
+      (Is : A → Type 0) (front back : List A) → OneOf Is back → OneOf Is (front ++ back)
+  one_of-back Is [] back found = found
+  one_of-back Is (it ∷ rest) back found = inr (one_of-back Is rest back found)
+
+  -- What is so for each of a list is so for one that is in it.
+  pub both : (Is Also : A → Type 0) (list : List A)
+      → EachOf Is list
+      → OneOf Also list
+      → OneOf (λ it. Is it × Also it) list
+  both Is Also [] _ none = elim none [ ]
+  both Is Also (it ∷ rest) each (inl found) = inl (each.0, found)
+  both Is Also (it ∷ rest) each (inr later) = inr (both Is Also rest each.1 later)
+
+  pub the_one : (Is : A → Type 0) (list : List A)
+      → OneOf Is list
+      → (it : A) × OneOf (λ one. one ≡ it) list × Is it
+  the_one Is [] none = elim none [ ]
+  the_one Is (it ∷ rest) (inl found) = (it, inl refl, found)
+  the_one Is (it ∷ rest) (inr later) =
+      let (one, there, is) = the_one Is rest later in (one, inr there, is)
+
+  pub of_each : (Is : A → Type 0) (list : List A) (it : A)
+      → EachOf Is list
+      → OneOf (λ one. one ≡ it) list
+      → Is it
+  of_each Is (_ ∷ _) it each (inl is) = subst Is is each.0
+  of_each Is (_ ∷ rest) it each (inr later) = of_each Is rest it each.1 later
+  of_each Is [] it _ none = elim none [ ]
+
+  -- What one of a list is, one of any list is that has all of the first.
+  pub one_of-within : (Is : A → Type 0) (list more : List A)
+      → ((it : A) → OneOf (λ one. one ≡ it) list → OneOf (λ one. one ≡ it) more)
+      → OneOf Is list
+      → OneOf Is more
+  one_of-within Is list more all found =
+      let (it, there, is) = the_one Is list found in
+      one_of-map (λ one. one ≡ it) Is (λ _ same. subst Is (sym same) is) more (all it there)
+
+pub one_of-for_each : {A B : Type 0} (Is : B → Type 0) (gives : A → List B) (list : List A)
+    → OneOf (λ it. OneOf Is (gives it)) list
+    → OneOf Is (for_each list gives)
+one_of-for_each Is gives [] none = elim none [ ]
+one_of-for_each Is gives (it ∷ rest) (inl found) =
+    one_of-front Is (gives it) (for_each rest gives) found
+one_of-for_each Is gives (it ∷ rest) (inr later) =
+    one_of-back Is (gives it) (for_each rest gives) (one_of-for_each Is gives rest later)
+
+pub has-iff : (list : List Text) (text : Text) → (has list text ≡ true) ↔ Has list text
+has-iff list text = one_of-iff _ _ (λ one. same-iff one text) list
+
+-- ---- Each of them
+
+mod _ {A : Type 0} where
+  pub each_of-each : (Is : A → Type 0) (list : List A)
+      → ((it : A) → OneOf (λ one. one ≡ it) list → Is it)
+      → EachOf Is list
+  each_of-each Is [] so = tt
+  each_of-each Is (it ∷ rest) so =
+      (so it (inl refl), each_of-each Is rest λ one there. so one (inr there))
+
+  pub each_of-map : (Is Also : A → Type 0)
+      → ((it : A) → Is it → Also it)
+      → (list : List A) → EachOf Is list
+      → EachOf Also list
+  each_of-map Is Also so [] _ = tt
+  each_of-map Is Also so (it ∷ rest) each = (so it each.0, each_of-map Is Also so rest each.1)
+
+  pub each_of-append : (Is : A → Type 0) (front back : List A)
+      → EachOf Is front
+      → EachOf Is back
+      → EachOf Is (front ++ back)
+  each_of-append Is [] back _ later = later
+  each_of-append Is (it ∷ rest) back first later =
+      (first.0, each_of-append Is rest back first.1 later)
+
+pub each_of-for_each : {A B : Type 0} (Is : B → Type 0) (gives : A → List B) (list : List A)
+    → ((it : A) → OneOf (λ one. one ≡ it) list → EachOf Is (gives it))
+    → EachOf Is (for_each list gives)
+each_of-for_each Is gives [] so = tt
+each_of-for_each Is gives (it ∷ rest) so =
+    each_of-append Is (gives it) (for_each rest gives) (so it (inl refl))
+      (each_of-for_each Is gives rest λ one there. so one (inr there))

@@ -1,0 +1,1052 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Copyright 2026 Cave Runtime contributors
+
+-- What a rule gives, and that nobody can hand on more than they have.
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.rights.proofs.Texts use
+    begins_with-iff, both, each_of-append, each_of-each, each_of-for_each, each_of-iff, each_of-map,
+    has-iff, of_each, one_of-back, one_of-for_each, one_of-front, one_of-iff, one_of-map,
+    one_of-within, same-iff, the_one
+from Rattle.rights.specs.Rules use
+    Allows, AllowsPath, AreStars, CoversPath, Gives, GivesAll, GivesPath, GivesResource, HasOrStar,
+    IsRequest, IsStored, Names, NamesOne, NoSlash, Request, Rule, Subject, account, all_or_star,
+    asks, behind_slash, below, covers, ends_in_star, gives, has_all, has_or_star, is_named,
+    its_namespace, look, look_at, names_apart, not_covered, one_rule_covers, path_covers,
+    path_rule_allows, pieces, pieces_of_paths, pieces_of_resources, resource_covered,
+    resource_matches, resources_apart, rule, rule_allows, same_list, same_rule, star, subject,
+    subject_matches, without_stars
+from Rattle.rights.specs.Texts use
+    EachOf, Has, OneOf, Text, begins_with, for_each, is_empty, one_of, same
+from native.Bool use eqb, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use length, length-append, length-take, take
+from std.Bool use Bool, cond, false, false≢true, not, true, true≢false, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, cons≢nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- The answers are right: each is true if and only if the sentence in specs/Rules.antt holds.
+
+has_or_star-iff :
+    (list : List Text) (text : Text) → (has_or_star list text ≡ true) ↔ HasOrStar list text
+has_or_star-iff list text = grind (has-iff list star, has-iff list text)
+
+resource_matches-iff : (it : Rule) (resource subresource : Text)
+    → (resource_matches it.resources it.subresources resource subresource ≡ true)
+      ↔ GivesResource it resource subresource
+resource_matches-iff it resource [] = has_or_star-iff it.resources resource
+resource_matches-iff it resource (a ∷ more) =
+    let subresource : Text = a ∷ more in
+    grind (has-iff it.resources star, has-iff it.resources (below resource subresource),
+      has-iff it.resources (below star subresource), has_or_star-iff it.subresources subresource,
+      has-iff it.resources resource)
+
+gives-iff : (it : Rule) (request : Request) → (gives it request ≡ true) ↔ Gives it request
+gives-iff it request = grind (has_or_star-iff it.verbs request.verb,
+    has_or_star-iff it.api_groups request.group,
+    resource_matches-iff it request.resource request.subresource,
+    has-iff it.resource_names request.name)
+
+pub rule_allows-iff : (rules : List Rule) (request : Request)
+    → (rule_allows rules request ≡ true) ↔ Allows rules request
+rule_allows-iff rules request = one_of-iff _ _ (λ it. gives-iff it request) rules
+
+is_named-iff : (it : Subject) (of_binding user : Text) (groups : List Text)
+    → (is_named it of_binding user groups ≡ true) ↔ Names it of_binding user groups
+is_named-iff it of_binding user groups =
+    (go (same it.kind (bytes "User")) (same it.kind (bytes "Group")) refl refl,
+      λ named. grind (same-iff it.kind (bytes "User"), same-iff it.kind (bytes "Group"),
+        same-iff it.kind (bytes "ServiceAccount"), same-iff it.name user, has-iff groups it.name,
+        same-iff user its_account))
+  where
+    its_account : Text
+    its_account = account (its_namespace it of_binding) it.name
+
+    go : (is_user is_group : Bool)
+        → same it.kind (bytes "User") ≡ is_user
+        → same it.kind (bytes "Group") ≡ is_group
+        → is_named it of_binding user groups ≡ true
+        → Names it of_binding user groups
+    go true _ a _ named =
+        inl ((same-iff it.kind (bytes "User")).0 a, (same-iff it.name user).0 grind)
+    go false true a b named =
+        inr (inl ((same-iff it.kind (bytes "Group")).0 b, (has-iff groups it.name).0 grind))
+    go false false a b named = inr (
+        inr ((same-iff it.kind (bytes "ServiceAccount")).0 grind, grind,
+          (same-iff user its_account).0 grind))
+
+pub subject_matches-iff : (subjects : List Subject) (of_binding user : Text) (groups : List Text)
+    → (subject_matches subjects of_binding user groups ≡ true)
+      ↔ NamesOne subjects of_binding user groups
+subject_matches-iff subjects of_binding user groups =
+    one_of-iff _ _ (λ it. is_named-iff it of_binding user groups) subjects
+
+-- `builder` of the namespace `ci`: a binding in `ci` names it without a namespace, and one in `web`
+-- only with it.
+pub a_service_account :
+    let its : (namespace : Text) → Subject = subject (bytes "ServiceAccount") (bytes "builder") in
+    let user : Text = bytes "system:serviceaccount:ci:builder" in
+    Names (its []) (bytes "ci") user []
+    × Names (its (bytes "ci")) (bytes "web") user []
+    × (Names (its []) (bytes "web") user [] → ⊥)
+a_service_account = (inr (inr (refl, λ is. grind only is, refl)),
+    inr (inr (refl, λ is. grind only is, refl)), λ named. grind only named)
+
+-- ---- Paths
+
+abbrev OnlyStars : Text → Type 0
+OnlyStars = EachOf λ letter. letter ≡ b'*'
+
+-- What is left without the stars at its end, and those stars
+taken_apart : (url : Text)
+    → (stars : Text) × (url ≡ without_stars url ++ stars)
+      × OnlyStars stars
+      × (ends_in_star url ≡ true → stars ≢ [])
+taken_apart [] = ([], refl, tt, grind)
+taken_apart [ a ] = (cond (eqb a b'*') [ a ] [], grind, grind, grind)
+taken_apart (a ∷ (b ∷ url)) =
+    let before = taken_apart (b ∷ url) in
+    let all : Bool = eqb a b'*' && is_empty (without_stars (b ∷ url)) in
+    (cond all (a ∷ before.0) before.0, grind, grind, grind)
+
+ends : (beginning stars : Text) → AreStars stars → ends_in_star (beginning ++ stars) ≡ true
+ends [] [] are = absurd (are.0 refl)
+ends [] [ a ] are = grind
+ends [] (a ∷ (b ∷ stars)) are = grind (ends [] (b ∷ stars))
+ends [ a ] [] are = absurd (are.0 refl)
+ends [ a ] (b ∷ stars) are = ends [] (b ∷ stars) are
+ends (a ∷ (b ∷ beginning)) stars are = ends (b ∷ beginning) stars are
+
+only_stars : (stars : Text) → OnlyStars stars → without_stars stars ≡ []
+only_stars [] _ = refl
+only_stars (a ∷ stars) only = grind (only_stars stars only.1)
+
+in_front : (beginning stars : Text)
+    → OnlyStars stars
+    → (more : Text) × (beginning ≡ without_stars (beginning ++ stars) ++ more)
+in_front [] stars only = ([], grind (only_stars stars only))
+in_front (a ∷ beginning) stars only =
+    let (more, is) = in_front beginning stars only in
+    let all : Bool = eqb a b'*' && is_empty (without_stars (beginning ++ stars)) in
+    (cond all (a ∷ more) more, grind)
+
+path_covers-iff : (url path : Text) → (path_covers url path ≡ true) ↔ CoversPath url path
+path_covers-iff url path = (there (same url path) refl, back)
+  where
+    there :
+        (is_it : Bool) → same url path ≡ is_it → path_covers url path ≡ true → CoversPath url path
+    there true is_it _ = inl ((same-iff url path).0 is_it)
+    there false is_it it_does =
+        let (stars, is, only, any) = taken_apart url in
+        let begins : begins_with path (without_stars url) ≡ true = grind in
+        let (rest, path_is) = (begins_with-iff path (without_stars url)).0 begins in
+        inr (without_stars url, stars, rest, is, (any grind, only), path_is)
+
+    back : CoversPath url path → path_covers url path ≡ true
+    back (inl is_it) = grind ((same-iff url path).1 is_it)
+    back (inr (beginning, stars, rest, is, are, path_is)) =
+        let (more, front) = in_front beginning stars are.1 in
+        let begins =
+          (begins_with-iff path (without_stars url)).1 (more ++ rest, grind append_assoc) in
+        grind (ends beginning stars are)
+
+pub path_rule_allows-iff : (rules : List Rule) (verb path : Text)
+    → (path_rule_allows rules verb path ≡ true) ↔ AllowsPath rules verb path
+path_rule_allows-iff rules verb path =
+    one_of-iff _ _
+      (λ it. grind (has_or_star-iff it.verbs verb,
+        one_of-iff _ _ (λ url. path_covers-iff url path) it.non_resource_urls))
+      rules
+
+-- ---- Stars
+
+-- The two rules of an administrator: with a star for everything they give every request and every
+-- path.
+pub every_request :
+    (request : Request) → Gives (rule [ bytes "*" ] [ bytes "*" ] [ bytes "*" ] [] [] []) request
+every_request record { verb = _; group = _; resource = _; subresource = []; name = _ } =
+    (inl (inl refl), inl (inl refl), inl (inl refl), inl refl)
+every_request record { verb = _; group = _; resource = _; subresource = _ ∷ _; name = _ } =
+    (inl (inl refl), inl (inl refl), inl (inl refl), inl refl)
+
+pub every_path :
+    (verb path : Text) → GivesPath (rule [] [] [ bytes "*" ] [] [] [ bytes "*" ]) verb path
+every_path verb path =
+    (inl (inl refl), inl (inr ([], bytes "*", path, refl, (λ is. grind only is, (refl, tt)), refl)))
+
+-- ---- What somebody may hand on
+
+all_or_star-gives : (held wanted : List Text) (text : Text)
+    → all_or_star held wanted ≡ true
+    → HasOrStar wanted text
+    → HasOrStar held text
+all_or_star-gives held wanted text all found =
+    let every : Has held star ⊎ EachOf (Has held) wanted =
+      grind (has-iff held star, each_of-iff _ _ (has-iff held) wanted) in
+    elim every [
+      | inl is_star ↦ inl is_star
+      | inr each ↦ elim found [
+        | inl is_star ↦ inl (of_each (Has held) wanted star each is_star)
+        | inr is_there ↦ inr (of_each (Has held) wanted text each is_there)
+      ]
+    ]
+
+no_slash : (text : Text) → NoSlash text → behind_slash text ≡ none
+no_slash [] _ = refl
+no_slash (a ∷ text) none_there = grind (no_slash text none_there.1)
+
+first_slash : (resource subresource : Text)
+    → NoSlash resource
+    → behind_slash (below resource subresource) ≡ some subresource
+first_slash [] subresource _ = refl
+first_slash (a ∷ resource) subresource none_there =
+    grind (first_slash resource subresource none_there.1)
+
+resource_covered-gives : (held : List Text) (wanted : Text) (behind : Option Text)
+    → behind_slash wanted ≡ behind
+    → resource_covered held wanted ≡ true
+    → Has held star
+      ⊎ Has held wanted
+      ⊎ ((subresource : Text) × (behind ≡ some subresource) × Has held (below star subresource))
+resource_covered-gives held wanted none is covered = grind (has-iff held star, has-iff held wanted)
+resource_covered-gives held wanted (some behind) is covered =
+    grind (has-iff held star, has-iff held wanted, has-iff held (below star behind))
+
+-- Whoever has a resource that covers another has it in each request without a slash in its
+-- resource.
+resources-give : (held wanted : Rule) (resource subresource : Text)
+    → NoSlash resource
+    → wanted.subresources ≡ []
+    → EachOf (λ one. resource_covered held.resources one ≡ true) wanted.resources
+    → GivesResource wanted resource subresource
+    → GivesResource held resource subresource
+resources-give held wanted resource subresource without plain each = go subresource
+  where
+    covered : (one : Text) → Has wanted.resources one → resource_covered held.resources one ≡ true
+    covered one =
+        of_each (λ one. resource_covered held.resources one ≡ true) wanted.resources one each
+
+    go : (subresource : Text)
+        → GivesResource wanted resource subresource
+        → GivesResource held resource subresource
+    go [] (inl every) =
+        grind (resource_covered-gives held.resources star none refl (covered star every))
+    go [] (inr this) = grind (
+        resource_covered-gives held.resources resource none (no_slash resource without)
+          (covered resource this))
+    go (a ∷ more) (inl every) =
+        grind (resource_covered-gives held.resources star none refl (covered star every))
+    go (a ∷ more) (inr (inl this)) =
+        let subresource : Text = a ∷ more in
+        let one : Text = below resource subresource in
+        grind (
+          resource_covered-gives held.resources one (some subresource)
+            (first_slash resource subresource without) (covered one this))
+    go (a ∷ more) (inr (inr (inl this))) =
+        let subresource : Text = a ∷ more in
+        let one : Text = below star subresource in
+        grind (resource_covered-gives held.resources one (some subresource) refl (covered one this))
+    go (a ∷ more) (inr (inr (inr (its, _)))) = grind
+
+names-give : (held wanted : List Text) (name : Text)
+    → (is_empty held || not (is_empty wanted) && has_all held wanted) ≡ true
+    → (wanted ≡ []) ⊎ Has wanted name
+    → (held ≡ []) ⊎ Has held name
+names-give [] wanted name _ _ = inl refl
+names-give (a ∷ held) [] name covered _ = absurd (false≢true covered)
+names-give (a ∷ held) (b ∷ wanted) name covered (inl empty) = absurd (cons≢nil empty)
+names-give (a ∷ held) (b ∷ wanted) name covered (inr found) =
+    let each = (each_of-iff _ _ (has-iff (a ∷ held)) (b ∷ wanted)).0 covered in
+    inr (of_each (Has (a ∷ held)) (b ∷ wanted) name each found)
+
+-- One rule covers another: then it gives whatever that one gives.
+covers-gives : (held wanted : Rule) (request : Request)
+    → IsRequest request
+    → wanted.subresources ≡ []
+    → covers held wanted ≡ true
+    → Gives wanted request
+    → Gives held request
+covers-gives held wanted request fits plain covered (verb, group, resource, name) =
+    (all_or_star-gives held.verbs wanted.verbs request.verb grind verb,
+      all_or_star-gives held.api_groups wanted.api_groups request.group grind group,
+      resources-give held wanted request.resource request.subresource fits plain
+        ((each_of-iff _ _ (λ one. (λ yes. yes, λ yes. yes)) wanted.resources).0 grind) resource,
+      names-give held.resource_names wanted.resource_names request.name grind name)
+
+-- Of two ways to cut a text in two, one goes further.
+further : (a b c d : Text)
+    → a ++ b ≡ c ++ d
+    → ((more : Text) × (c ≡ a ++ more) × (b ≡ more ++ d))
+      ⊎ ((more : Text) × (a ≡ c ++ more) × (d ≡ more ++ b))
+further [] b c d e = inl (c, refl, e)
+further (x ∷ a) b [] d e = inr (x ∷ a, refl, sym e)
+further (x ∷ a) b (y ∷ c) d e = elim (further a b c d grind) [
+  | inl (more, is, rest) ↦ inl (more, grind, rest)
+  | inr (more, is, rest) ↦ inr (more, grind, rest)
+]
+
+more_stars :
+    (more rest stars : Text) → OnlyStars (more ++ rest) → AreStars stars → AreStars (more ++ stars)
+more_stars [] rest stars only are = are
+more_stars (a ∷ more) rest stars only are =
+    (cons≢nil, (only.0, (more_stars more rest stars only.1 are).1))
+
+-- A path that covers a path covers whatever that one does.
+CoversPath-trans : (held wanted path : Text)
+    → CoversPath held wanted
+    → CoversPath wanted path
+    → CoversPath held path
+CoversPath-trans held wanted path (inl is_it) second =
+    subst (λ it. CoversPath it path) (sym is_it) second
+CoversPath-trans held wanted path first (inl is_it) = subst (CoversPath held) is_it first
+CoversPath-trans held wanted path (inr (a, stars, b, held_is, are, wanted_is))
+      (inr (c, its, d, wanted_is_too, its_are, path_is)) =
+    elim (further a b c its (sym wanted_is ∙ wanted_is_too)) [
+      | inl (more, c_is, _) ↦ inr (a, stars, more ++ d, held_is, are, grind append_assoc)
+      | inr (more, a_is, its_is) ↦
+          let only : OnlyStars (more ++ b) = subst OnlyStars its_is its_are.1 in
+          inr (c, more ++ stars, d, grind append_assoc, more_stars more b stars only are, path_is)
+    ]
+
+covers-gives_path : (held wanted : Rule) (verb path : Text)
+    → covers held wanted ≡ true
+    → GivesPath wanted verb path
+    → GivesPath held verb path
+covers-gives_path held wanted verb path covered (its_verb, its_path) =
+    let each =
+      (each_of-iff _ _
+          (λ url. one_of-iff _ _ (λ one. path_covers-iff one url) held.non_resource_urls)
+          wanted.non_resource_urls).0
+        grind in
+    let (url, _, (held_too, covers_it)) =
+      the_one _ wanted.non_resource_urls (both _ _ wanted.non_resource_urls each its_path) in
+    (all_or_star-gives held.verbs wanted.verbs verb grind its_verb,
+      one_of-map _ _ (λ one covers_url. CoversPath-trans one url path covers_url covers_it)
+        held.non_resource_urls held_too)
+
+-- ---- A rule taken apart gives what it gave.
+
+-- One text of a rule fits what is asked.
+Fits : (text one : Text) → Type 0
+Fits text one = HasOrStar [ one ] text
+
+fits : (list : List Text) (text : Text) → HasOrStar list text → OneOf (Fits text) list
+unfolding Fits
+fits list text (inl is_there) =
+    one_of-map (λ one. one ≡ star) (Fits text) (λ _ is. inl (inl is)) list is_there
+fits list text (inr is_there) =
+    one_of-map (λ one. one ≡ text) (Fits text) (λ _ is. inr (inl is)) list is_there
+
+FitsResource : (resource subresource one : Text) → Type 0
+FitsResource resource subresource one =
+    GivesResource (rule [] [ one ] [] [] [] []) resource subresource
+
+fits_resource : (it : Rule) (resource subresource : Text)
+    → GivesResource it resource subresource
+    → OneOf (FitsResource resource subresource) (resources_apart it)
+unfolding FitsResource
+fits_resource it resource subresource = go subresource
+  where
+    beside : (a : ℕ) (more : Text) (subresources : List Text)
+        → HasOrStar subresources (a ∷ more)
+        → OneOf (FitsResource resource (a ∷ more)) (cond (is_empty subresources) [] [ star ])
+    beside a more [] (inl none_there) = elim none_there [ ]
+    beside a more [] (inr none_there) = elim none_there [ ]
+    beside a more (_ ∷ _) _ = inl (inl (inl refl))
+
+    among : (subresource wanted : Text)
+        → ((one : Text) → one ≡ wanted → FitsResource resource subresource one)
+        → Has it.resources wanted
+        → OneOf (FitsResource resource subresource) (resources_apart it)
+    among subresource wanted so is_there = one_of-front _ it.resources _ (
+        one_of-map (λ one. one ≡ wanted) (FitsResource resource subresource) so it.resources
+          is_there)
+
+    go : (subresource : Text)
+        → GivesResource it resource subresource
+        → OneOf (FitsResource resource subresource) (resources_apart it)
+    go [] (inl every) = among [] star (λ _ is. inl (inl is)) every
+    go [] (inr this) = among [] resource (λ _ is. inr (inl is)) this
+    go (a ∷ more) (inl every) = among (a ∷ more) star (λ _ is. inl (inl is)) every
+    go (a ∷ more) (inr (inl this)) =
+        among (a ∷ more) (below resource (a ∷ more)) (λ _ is. inr (inl (inl is))) this
+    go (a ∷ more) (inr (inr (inl this))) =
+        among (a ∷ more) (below star (a ∷ more)) (λ _ is. inr (inr (inl (inl is)))) this
+    go (a ∷ more) (inr (inr (inr (its, _)))) =
+        one_of-back _ it.resources _ (beside a more it.subresources its)
+
+FitsNames : (name : Text) (names : List Text) → Type 0
+FitsNames name names = (names ≡ []) ⊎ Has names name
+
+fits_names : (names : List Text) (name : Text)
+    → (names ≡ []) ⊎ Has names name
+    → OneOf (FitsNames name) (names_apart names)
+unfolding FitsNames
+fits_names [] name _ = inl (inl refl)
+fits_names (one ∷ more) name (inl empty) = absurd (cons≢nil empty)
+fits_names (one ∷ more) name (inr is_there) =
+    one_of-for_each (FitsNames name) (λ one. [ [ one ] ]) (one ∷ more)
+      (one_of-map (λ one. one ≡ name) (λ one. OneOf (FitsNames name) [ [ one ] ])
+        (λ _ is. inl (inr (inl is))) (one ∷ more) is_there)
+
+-- What a rule gives, one of its pieces gives. The pieces have no subresources by themselves.
+IsPieceFor : Request → Rule → Type 0
+IsPieceFor request piece = (piece.subresources ≡ []) × Gives piece request
+
+pieces-give :
+    (it : Rule) (request : Request) → Gives it request → OneOf (IsPieceFor request) (pieces it)
+unfolding IsPieceFor Fits FitsResource FitsNames
+pieces-give it request (verb, group, resource, name) =
+    one_of-front Is (pieces_of_resources it) (pieces_of_paths it) (
+      one_of-for_each Is _ it.api_groups (
+        one_of-map _ _
+          (λ group fits_group. one_of-for_each Is _ (resources_apart it) (
+            one_of-map _ _
+              (λ resource fits_resource. one_of-for_each Is _ it.verbs (
+                one_of-map _ _
+                  (λ verb fits_verb. one_of-for_each Is _ (names_apart it.resource_names) (
+                    one_of-map _ _
+                      (λ names fits_names.
+                        inl (refl, (fits_verb, fits_group, fits_resource, fits_names)))
+                      (names_apart it.resource_names)
+                      (fits_names it.resource_names request.name name)))
+                  it.verbs (fits it.verbs request.verb verb)))
+              (resources_apart it)
+              (fits_resource it request.resource request.subresource resource)))
+          it.api_groups (fits it.api_groups request.group group)))
+  where
+    Is : Rule → Type 0
+    Is = IsPieceFor request
+
+IsPieceForPath : (verb path : Text) → Rule → Type 0
+IsPieceForPath verb path piece = GivesPath piece verb path
+
+pieces-give_path : (it : Rule) (verb path : Text)
+    → GivesPath it verb path
+    → OneOf (IsPieceForPath verb path) (pieces it)
+unfolding IsPieceForPath Fits
+pieces-give_path it verb path (its_verb, its_path) =
+    one_of-back Is (pieces_of_resources it) (pieces_of_paths it) (
+      one_of-for_each Is _ it.non_resource_urls (
+        one_of-map _ _
+          (λ url covers_it. one_of-for_each Is _ it.verbs (
+            one_of-map _ _ (λ verb fits_verb. inl (fits_verb, inl covers_it)) it.verbs
+              (fits it.verbs verb its_verb)))
+          it.non_resource_urls its_path))
+  where
+    Is : Rule → Type 0
+    Is = IsPieceForPath verb path
+
+-- ---- Nothing is missing: then everything was there.
+
+IsCovered : (held : List Rule) → Rule → Type 0
+IsCovered held it = OneOf (λ one. covers one it ≡ true) held
+
+-- One rule gives it whole, or each of its pieces is given by one.
+IsThere : (held : List Rule) → Rule → Type 0
+IsThere held it = ((it.subresources ≡ []) × IsCovered held it) ⊎ EachOf (IsCovered held) (pieces it)
+
+one_rule_covers-iff :
+    (held : List Rule) (it : Rule) → (one_rule_covers held it ≡ true) ↔ IsCovered held it
+unfolding IsCovered
+one_rule_covers-iff held it = one_of-iff _ _ (λ one. (λ yes. yes, λ yes. yes)) held
+
+look_at-empty : (held pieces missing : List Rule)
+    → look_at held pieces missing ≡ []
+    → (missing ≡ []) × EachOf (IsCovered held) pieces
+look_at-empty held [] missing nothing = (nothing, tt)
+look_at-empty held (piece ∷ rest) missing nothing =
+    let now : List Rule =
+      cond (one_rule_covers held piece || one_of (λ one. same_rule one piece) missing) missing
+        (missing ++ [ piece ]) in
+    let later : look_at held rest now ≡ [] = grind in
+    let (empty, others) = look_at-empty held rest now later in
+    let before : missing ≡ [] = grind in
+    (before, ((one_rule_covers-iff held piece).0 grind, others))
+
+-- What it takes for one rule and the ones after it that nothing is missing
+Passes : (held : List Rule) (it : Rule) (rest : List Rule) (left : ℕ) → Type 0
+Passes held it rest left =
+    ((it.subresources ≡ []) × IsCovered held it × (look held rest left [] ≡ []))
+    ⊎ ((length (pieces it) ≤ left)
+        × EachOf (IsCovered held) (pieces it)
+        × (look held rest (left - length (pieces it)) [] ≡ []))
+
+front-empty : (front back : List Rule) → front ++ back ≡ [] → front ≡ []
+front-empty [] back _ = refl
+front-empty (it ∷ front) back empty = absurd (cons≢nil empty)
+
+-- What is missing stays missing.
+look-keeps : (held wanted : List Rule) (left : ℕ) (missing : List Rule)
+    → look held wanted left missing ≡ []
+    → missing ≡ []
+look-keeps held [] left missing nothing = nothing
+look-keeps held (it ∷ rest) left missing nothing =
+    go (is_empty it.subresources && one_rule_covers held it) (ltb left (length (pieces it))) refl
+      refl (look-keeps held rest)
+  where
+    go : (whole too_many : Bool)
+        → (is_empty it.subresources && one_rule_covers held it) ≡ whole
+        → ltb left (length (pieces it)) ≡ too_many
+        → ((left : ℕ) (missing : List Rule) → look held rest left missing ≡ [] → missing ≡ [])
+        → missing ≡ []
+    go true too_many is_whole _ later = later left missing grind
+    go false true not_whole many _ = front-empty missing (take 1 (pieces it)) grind
+    go false false not_whole few later =
+        let now : List Rule = look_at held (pieces it) missing in
+        (look_at-empty held (pieces it) missing (later (left - length (pieces it)) now grind)).0
+
+look-passes : (held : List Rule) (it : Rule) (rest : List Rule) (left : ℕ)
+    → look held (it ∷ rest) left [] ≡ []
+    → Passes held it rest left
+unfolding Passes
+look-passes held it rest left nothing =
+    go (is_empty it.subresources && one_rule_covers held it) (ltb left (length (pieces it))) refl
+      refl
+  where
+    not_so_many : (its : List Rule) → left < length its → take 1 its ≡ [] → ⊥
+    not_so_many [] many _ = absurd omega
+    not_so_many (_ ∷ _) _ empty = cons≢nil empty
+
+    go : (whole too_many : Bool)
+        → (is_empty it.subresources && one_rule_covers held it) ≡ whole
+        → ltb left (length (pieces it)) ≡ too_many
+        → ((it.subresources ≡ []) × IsCovered held it × (look held rest left [] ≡ []))
+          ⊎ ((length (pieces it) ≤ left)
+              × EachOf (IsCovered held) (pieces it)
+              × (look held rest (left - length (pieces it)) [] ≡ []))
+    go true too_many is_whole _ = inl (grind, (one_rule_covers-iff held it).0 grind, grind)
+    go false true not_whole many =
+        absurd (not_so_many (pieces it) ((ltb-eq-true_iff left (length (pieces it))).0 many) grind)
+    go false false not_whole few =
+        let now : List Rule = look_at held (pieces it) [] in
+        let later : look held rest (left - length (pieces it)) now ≡ [] = grind in
+        let empty = look-keeps held rest (left - length (pieces it)) now later in
+        inr ((ltb-eq-false_iff left (length (pieces it))).0 few,
+          (look_at-empty held (pieces it) [] empty).1,
+          subst (λ now. look held rest (left - length (pieces it)) now ≡ []) empty later)
+
+look-empty : (held wanted : List Rule) (left : ℕ)
+    → look held wanted left [] ≡ []
+    → EachOf (IsThere held) wanted
+unfolding Passes IsThere
+look-empty held [] left nothing = tt
+look-empty held (it ∷ rest) left nothing = elim (look-passes held it rest left nothing) [
+  | inl (plain, covered, later) ↦ (inl (plain, covered), look-empty held rest left later)
+  | inr (_, each, later) ↦ (inr each, look-empty held rest (left - length (pieces it)) later)
+]
+
+-- Whoever may hand on some rules has everything that these give.
+pub nothing_missing :
+    (held wanted : List Rule) → not_covered held wanted ≡ [] → GivesAll held wanted
+unfolding IsCovered IsPieceFor IsPieceForPath IsThere
+nothing_missing held wanted nothing = (of_objects, of_paths)
+  where
+    each : EachOf (IsThere held) wanted
+    each = look-empty held wanted 10_000 nothing
+
+    of_objects :
+        (request : Request) → IsRequest request → Allows wanted request → Allows held request
+    of_objects request fits allowed =
+        let (it, _, (there, its)) =
+          the_one _ wanted (both (IsThere held) (λ it. Gives it request) wanted each allowed) in
+        elim there [
+          | inl (plain, covered) ↦
+              one_of-map _ _ (λ one covers_it. covers-gives one it request fits plain covers_it its)
+                held covered
+          | inr all ↦
+              let (piece, _, (covered, (plain, gives_it))) = the_one _ (pieces it) (
+                both (IsCovered held) (IsPieceFor request) (pieces it) all
+                  (pieces-give it request its)) in
+              one_of-map _ _
+                (λ one covers_it. covers-gives one piece request fits plain covers_it gives_it) held
+                covered
+        ]
+
+    of_paths : (verb path : Text) → AllowsPath wanted verb path → AllowsPath held verb path
+    of_paths verb path allowed =
+        let (it, _, (there, its)) =
+          the_one _ wanted
+            (both (IsThere held) (λ it. GivesPath it verb path) wanted each allowed) in
+        elim there [
+          | inl (_, covered) ↦
+              one_of-map _ _ (λ one covers_it. covers-gives_path one it verb path covers_it its)
+                held covered
+          | inr all ↦
+              let (piece, _, (covered, gives_it)) = the_one _ (pieces it) (
+                both (IsCovered held) (IsPieceForPath verb path) (pieces it) all
+                  (pieces-give_path it verb path its)) in
+              one_of-map _ _
+                (λ one covers_it. covers-gives_path one piece verb path covers_it gives_it) held
+                covered
+        ]
+
+-- ---- The other way round: what somebody has is not refused.
+
+-- What a request names for a resource, `pods` or `pods/status`
+InTwo : Text → Type 0
+InTwo it =
+    (resource : Text) × (subresource : Text) × NoSlash resource
+    × (((it ≡ resource) × (subresource ≡ []))
+        ⊎ ((it ≡ below resource subresource) × (subresource ≢ [])))
+
+in_two : (it : Text) → behind_slash it ≢ some [] → InTwo it
+unfolding InTwo
+in_two [] _ = ([], [], tt, inl (refl, refl))
+in_two (a ∷ it) written = go (eqb a b'/') refl (in_two it)
+  where
+    go : (is_slash : Bool)
+        → eqb a b'/' ≡ is_slash
+        → (behind_slash it ≢ some [] → InTwo it)
+        → InTwo (a ∷ it)
+    go true is _ = ([], it, tt, inr (grind, λ empty. written grind))
+    go false is_not later =
+        let (resource, subresource, without, way) = later λ empty. written grind in
+        (a ∷ resource, subresource, (grind, without),
+          elim way [
+            | inl (is, none_there) ↦ inl (grind, none_there)
+            | inr (is, some_there) ↦ inr (grind, some_there)
+          ])
+
+-- A name that none of these is
+longer : List Text → Text
+longer [] = [ b'a' ]
+longer (one ∷ rest) = one ++ longer rest
+
+is_longer : (list : List Text) (name : Text) → Has list name → length name < length (longer list)
+unfolding longer
+is_longer [] name none_there = elim none_there [ ]
+is_longer (one ∷ rest) name (inl is) = grind (length-append one (longer rest), longer-some rest)
+  where
+    longer-some : (list : List Text) → 0 < length (longer list)
+    longer-some [] = omega
+    longer-some (one ∷ rest) = grind (length-append one (longer rest), longer-some rest)
+is_longer (one ∷ rest) name (inr later) =
+    grind (length-append one (longer rest), is_longer rest name later)
+
+names_of : List Rule → List Text
+names_of held = for_each held λ it. it.resource_names
+
+-- .. in any of these rules
+unused : (held : List Rule) (one : Rule)
+    → OneOf (λ it. it ≡ one) held
+    → Has one.resource_names (longer (names_of held))
+    → ⊥
+unfolding names_of
+unused held one there has_it =
+    let name : Text = longer (names_of held) in
+    let of_all : Has (names_of held) name = one_of-for_each _ _ held (
+      one_of-map _ _ (λ _ is. subst (λ it. Has it.resource_names name) (sym is) has_it) held
+        there) in
+    absurd (omega (is_longer (names_of held) name of_all))
+
+-- Whoever gives all that a piece gives covers it.
+all_or_star-is :
+    (held : List Text) (text : Text) → HasOrStar held text → all_or_star held [ text ] ≡ true
+all_or_star-is held text there = grind (has-iff held star, has-iff held text)
+
+-- `one` and `other` are what a request names for this resource.
+Named : (resource one other : Text) → Type 0
+Named resource one other =
+    NoSlash one
+    × (((resource ≡ one) × (other ≡ [])) ⊎ ((resource ≡ below one other) × (other ≢ [])))
+
+resource_covered-is : (held : Rule) (resource one other : Text)
+    → held.subresources ≡ []
+    → Named resource one other
+    → GivesResource held one other
+    → resource_covered held.resources resource ≡ true
+unfolding Named
+resource_covered-is held resource one [] plain (without, inl (is, _)) given =
+    grind (has-iff held.resources star, has-iff held.resources one)
+resource_covered-is held resource one [] plain (without, inr (_, some_there)) given =
+    absurd (some_there refl)
+resource_covered-is held resource one (a ∷ more) plain (without, inl (_, none_there)) given =
+    absurd (cons≢nil none_there)
+resource_covered-is held resource one (a ∷ more) plain (without, inr (is, _)) given =
+    let other : Text = a ∷ more in
+    grind (has-iff held.resources star, has-iff held.resources (below one other),
+      has-iff held.resources (below star other), first_slash one other without, given)
+
+covers-piece :
+    (held : Rule) (group resource verb : Text) (names : List Text) (one other name : Text)
+    → held.subresources ≡ []
+    → Named resource one other
+    → ((names ≡ []) × (Has held.resource_names name → ⊥)) ⊎ (names ≡ [ name ])
+    → Gives held (asks verb group one other name)
+    → covers held (rule [ group ] [ resource ] [ verb ] names [] []) ≡ true
+covers-piece held group resource verb names one other name plain fits its_names
+      (its_verb, its_group, its_resource, its_name) =
+    let verbs = all_or_star-is held.verbs verb its_verb in
+    let groups = all_or_star-is held.api_groups group its_group in
+    let resources = resource_covered-is held resource one other plain fits its_resource in
+    let named : (is_empty held.resource_names
+          || not (is_empty names) && has_all held.resource_names names)
+        ≡ true =
+      grind (has-iff held.resource_names name) in
+    grind only (verbs, groups, resources, named)
+
+covers-path_piece : (held : Rule) (verb path : Text)
+    → (held.resource_names ≡ []) ⊎ (held.non_resource_urls ≡ [])
+    → GivesPath held verb path
+    → covers held (rule [] [] [ verb ] [] [] [ path ]) ≡ true
+covers-path_piece held verb path about (its_verb, its_path) =
+    let verbs = all_or_star-is held.verbs verb its_verb in
+    let paths =
+      (one_of-iff _ _ (λ url. path_covers-iff url path) held.non_resource_urls).1 its_path in
+    let no_names : held.resource_names ≡ [] = grind in grind only (verbs, paths, no_names)
+
+resource-given : (it : Rule) (resource one other : Text)
+    → Named resource one other
+    → Has it.resources resource
+    → GivesResource it one other
+unfolding Named
+resource-given it resource one [] (_, inl (is, _)) there = inr (subst (Has it.resources) is there)
+resource-given it resource one [] (_, inr (_, some_there)) there = absurd (some_there refl)
+resource-given it resource one (a ∷ more) (_, inl (_, none_there)) there =
+    absurd (cons≢nil none_there)
+resource-given it resource one (a ∷ more) (_, inr (is, _)) there =
+    inr (inl (subst (Has it.resources) is there))
+
+-- A name to ask for: the one of the piece, or if it has none, one that is in no rule of `held`
+ToAskFor : (held : List Rule) (all names : List Text) → Type 0
+ToAskFor held all names =
+    (name : Text) × ((all ≡ []) ⊎ Has all name)
+    × EachOf (λ one. ((names ≡ []) × (Has one.resource_names name → ⊥)) ⊎ (names ≡ [ name ])) held
+
+to_ask_for : (held : List Rule) (all names : List Text)
+    → OneOf (λ one. one ≡ names) (names_apart all)
+    → ToAskFor held all names
+unfolding ToAskFor
+to_ask_for held [] names (inl is) = (longer (names_of held), inl refl,
+    each_of-each _ held λ one there. inl (sym is, unused held one there))
+to_ask_for held [] names (inr none_there) = elim none_there [ ]
+to_ask_for held (one ∷ more) names there =
+    let (name, has_it, is) = by_itself (one ∷ more) there in
+    (name, inr has_it, each_of-each _ held λ _ _. inr is)
+  where
+    by_itself : (all : List Text)
+        → OneOf (λ one. one ≡ names) (for_each all λ one. [ [ one ] ])
+        → (name : Text) × Has all name × (names ≡ [ name ])
+    by_itself [] none_there = elim none_there [ ]
+    by_itself (one ∷ more) (inl is) = (one, inl refl, sym is)
+    by_itself (one ∷ more) (inr later) =
+        let (name, has_it, is) = by_itself more later in (name, inr has_it, is)
+
+object_piece : (held : List Rule)
+    → EachOf IsStored held
+    → (it : Rule) → IsStored it
+    → ((request : Request) → IsRequest request → Gives it request → Allows held request)
+    → (group resource verb : Text) (names : List Text) → Has it.api_groups group
+    → Has (resources_apart it) resource
+    → Has it.verbs verb
+    → OneOf (λ one. one ≡ names) (names_apart it.resource_names)
+    → IsCovered held (rule [ group ] [ resource ] [ verb ] names [] [])
+unfolding IsCovered InTwo Named ToAskFor
+object_piece held stored it (plain, _, written) of_objects group resource verb names a_group
+      a_resource a_verb its_names =
+    let apart : resources_apart it ≡ it.resources = grind append-nil in
+    let in_rule : Has it.resources resource = subst (λ list. Has list resource) apart a_resource in
+    let (one, other, without, way) =
+      in_two resource (of_each _ it.resources resource written in_rule) in
+    let (name, among, fits_all) = to_ask_for held it.resource_names names its_names in
+    let request : Request = asks verb group one other name in
+    let given = resource-given it resource one other (without, way) in_rule in
+    let allowed = of_objects request without (inr a_verb, inr a_group, given, among) in
+    one_of-map _ _
+      (λ one_held its.
+        covers-piece one_held group resource verb names one other name its.0.0 (without, way)
+          its.1.0 its.1.1)
+      held (both _ _ held stored (both _ _ held fits_all allowed))
+
+-- Whoever has what a rule gives has a rule for each of its pieces.
+each_piece : (held : List Rule)
+    → EachOf IsStored held
+    → (it : Rule) → IsStored it
+    → ((request : Request) → IsRequest request → Gives it request → Allows held request)
+    → ((verb path : Text) → GivesPath it verb path → AllowsPath held verb path)
+    → EachOf (IsCovered held) (pieces it)
+unfolding IsCovered
+each_piece held stored it (plain, about, written) of_objects of_paths =
+    each_of-append (IsCovered held) (pieces_of_resources it) (pieces_of_paths it)
+      (each_of-for_each _ _ it.api_groups λ group a_group.
+        each_of-for_each _ _ (resources_apart it) λ resource a_resource.
+          each_of-for_each _ _ it.verbs λ verb a_verb.
+            each_of-for_each _ _ (names_apart it.resource_names) λ names its_names.
+              (object_piece held stored it (plain, about, written) of_objects group resource verb
+                  names a_group a_resource a_verb its_names,
+                tt))
+      (each_of-for_each _ _ it.non_resource_urls λ path a_path.
+        each_of-for_each _ _ it.verbs λ verb a_verb.
+          (one_of-map _ _ (λ one its. covers-path_piece one verb path its.0.1 its.1) held
+              (both _ _ held stored (
+                of_paths verb path
+                  (inr a_verb, one_of-map _ _ (λ _ is. inl is) it.non_resource_urls a_path))),
+            tt))
+
+look_at-nothing : (held its : List Rule) → EachOf (IsCovered held) its → look_at held its [] ≡ []
+look_at-nothing held [] _ = refl
+look_at-nothing held (piece ∷ rest) (covered, others) =
+    grind ((one_rule_covers-iff held piece).1 covered, look_at-nothing held rest others)
+
+look-goes_on : (held : List Rule) (it : Rule) (rest : List Rule) (left : ℕ)
+    → length (pieces it) ≤ left
+    → EachOf (IsCovered held) (pieces it)
+    → look held rest left [] ≡ []
+    → look held rest (left - length (pieces it)) [] ≡ []
+    → look held (it ∷ rest) left [] ≡ []
+look-goes_on held it rest left few covered whole apart =
+    let enough = (ltb-eq-false_iff left (length (pieces it))).1 few in
+    let nothing = look_at-nothing held (pieces it) covered in
+    grind only (enough, nothing, whole, apart)
+
+look-nothing : (held wanted : List Rule) (left : ℕ)
+    → length (for_each wanted pieces) ≤ left
+    → EachOf (λ it. EachOf (IsCovered held) (pieces it)) wanted
+    → look held wanted left [] ≡ []
+look-nothing held [] left _ _ = refl
+look-nothing held (it ∷ rest) left few (covered, others) =
+    let long = length-append (pieces it) (for_each rest pieces) in
+    look-goes_on held it rest left (omega only (few, long)) covered
+      (look-nothing held rest left (omega only (few, long)) others)
+      (look-nothing held rest (left - length (pieces it)) (omega only (few, long)) others)
+
+-- Nothing is refused that somebody has: for rules as they are stored, with no more than 10,000
+-- pieces.
+pub nothing_refused : (held wanted : List Rule)
+    → EachOf IsStored held
+    → EachOf IsStored wanted
+    → length (for_each wanted pieces) ≤ 10_000
+    → GivesAll held wanted
+    → not_covered held wanted ≡ []
+nothing_refused held wanted held_stored wanted_stored few (of_objects, of_paths) =
+    look-nothing held wanted 10_000 few (
+      each_of-each _ wanted λ it there.
+        each_piece held held_stored it (of_each _ wanted it wanted_stored there)
+          (λ request fits gives_it. of_objects request fits (
+            one_of-map _ _ (λ _ is. subst (λ it. Gives it request) (sym is) gives_it) wanted there))
+          λ verb path gives_it. of_paths verb path (
+            one_of-map _ _ (λ _ is. subst (λ it. GivesPath it verb path) (sym is) gives_it) wanted
+              there))
+
+-- ---- More rules never give less.
+
+-- Each of these rules is among the others too.
+abbrev pub IsWithin : (rules more : List Rule) → Type 0
+IsWithin rules more = (it : Rule) → OneOf (λ one. one ≡ it) rules → OneOf (λ one. one ≡ it) more
+
+pub more_rules : (rules more : List Rule) → IsWithin rules more → GivesAll more rules
+more_rules rules more all =
+    (λ request _ allowed. one_of-within (λ it. Gives it request) rules more all allowed,
+      λ verb path allowed. one_of-within (λ it. GivesPath it verb path) rules more all allowed)
+
+look-more : (held more wanted : List Rule)
+    → IsWithin held more
+    → (left left_too : ℕ) → left ≤ left_too
+    → look held wanted left [] ≡ []
+    → look more wanted left_too [] ≡ []
+unfolding Passes IsCovered
+look-more held more [] all left left_too _ _ = refl
+look-more held more (it ∷ rest) all left left_too enough nothing =
+    let count : ℕ = length (pieces it) in
+    let too : (it : Rule) → IsCovered held it → IsCovered more it =
+      λ it. one_of-within (λ one. covers one it ≡ true) held more all in
+    elim (look-passes held it rest left nothing) [
+      | inl (plain, covered, later) ↦
+          let whole = (one_rule_covers-iff more it).1 (too it covered) in
+          let goes_on = look-more held more rest all left left_too enough later in
+          grind only (plain, whole, goes_on)
+      | inr (few, each, later) ↦
+          look-goes_on more it rest left_too (omega only (few, enough))
+            (each_of-map _ _ too (pieces it) each)
+            (look-more held more rest all (left - count) left_too (omega only enough) later)
+            (look-more held more rest all (left - count) (left_too - count) (omega only enough)
+              later)
+    ]
+
+-- Whoever gets more rules may still hand on what they could before.
+pub more_to_hand_on : (held more wanted : List Rule)
+    → IsWithin held more
+    → not_covered held wanted ≡ []
+    → not_covered more wanted ≡ []
+more_to_hand_on held more wanted all = look-more held more wanted all 10_000 10_000 omega
+
+-- ---- What is named of what is missing
+
+same_list-iff : (one other : List Text) → (same_list one other ≡ true) ↔ (one ≡ other)
+same_list-iff [] [] = grind
+same_list-iff [] (_ ∷ _) = grind
+same_list-iff (_ ∷ _) [] = grind
+same_list-iff (a ∷ one) (b ∷ other) = grind (same-iff a b, same_list-iff one other)
+
+-- What is named once is not named again, and that is all that is left out: two pieces are the same
+-- if all of their parts are.
+pub same_rule-iff : (one other : Rule) → (same_rule one other ≡ true) ↔ (one ≡ other)
+same_rule-iff one other = grind (same_list-iff one.api_groups other.api_groups,
+    same_list-iff one.resources other.resources, same_list-iff one.verbs other.verbs,
+    same_list-iff one.resource_names other.resource_names,
+    same_list-iff one.subresources other.subresources,
+    same_list-iff one.non_resource_urls other.non_resource_urls)
+
+look_at-six :
+    (held its missing : List Rule) → length missing < 6 → length (look_at held its missing) ≤ 6
+look_at-six held [] missing few = omega
+look_at-six held (piece ∷ rest) missing few =
+    let now : List Rule =
+      cond (one_rule_covers held piece || one_of (λ one. same_rule one piece) missing) missing
+        (missing ++ [ piece ]) in
+    let size : length now ≤ 6 = grind (length-append missing [ piece ]) in
+    grind (size, look_at-six held rest now)
+
+look-six : (held wanted : List Rule) (left : ℕ) (missing : List Rule)
+    → length missing < 6
+    → length (look held wanted left missing) ≤ 6
+look-six held [] left missing few = omega
+look-six held (it ∷ rest) left missing few =
+    let now : List Rule = look_at held (pieces it) missing in
+    let first : length (missing ++ take 1 (pieces it)) ≤ 6 =
+      omega (few, length-append missing (take 1 (pieces it)), length-take 1 (pieces it)) in
+    grind only (few, first, look_at-six held (pieces it) missing few,
+      look-six held rest left missing few, look-six held rest (left - length (pieces it)) now)
+
+pub at_most_six : (held wanted : List Rule) → length (not_covered held wanted) ≤ 6
+at_most_six held wanted = look-six held wanted 10_000 [] omega
+
+in_either : (Is : Rule → Type 0) (test : Bool) (one other : List Rule)
+    → EachOf Is one
+    → EachOf Is other
+    → EachOf Is (cond test one other)
+in_either Is true one other first _ = first
+in_either Is false one other _ second = second
+
+look_at-names : (Is : Rule → Type 0) (held its missing : List Rule)
+    → EachOf Is missing
+    → ((piece : Rule)
+        → OneOf (λ one. one ≡ piece) its
+        → one_rule_covers held piece ≡ false
+        → Is piece)
+    → EachOf Is (look_at held its missing)
+look_at-names Is held [] missing named _ = named
+look_at-names Is held (piece ∷ rest) missing named so =
+    let now : List Rule =
+      cond (one_rule_covers held piece || one_of (λ one. same_rule one piece) missing) missing
+        (missing ++ [ piece ]) in
+    let each : EachOf Is now = with_it (one_rule_covers held piece) refl in
+    in_either Is (eqb (length now) 6) now (look_at held rest now) each
+      (look_at-names Is held rest now each λ one there. so one (inr there))
+  where
+    with_it : (covered : Bool)
+        → one_rule_covers held piece ≡ covered
+        → EachOf Is (
+            cond
+              (covered || one_of (λ one. same_rule one piece) missing)
+              missing
+              (missing ++ [ piece ]))
+    with_it true _ = named
+    with_it false is_not =
+        in_either Is (one_of (λ one. same_rule one piece) missing) missing (missing ++ [ piece ])
+          named (each_of-append Is missing [ piece ] named (so piece (inl refl) is_not, tt))
+
+look-names : (Is : Rule → Type 0) (held wanted : List Rule) (left : ℕ) (missing : List Rule)
+    → EachOf Is missing
+    → length (for_each wanted pieces) ≤ left
+    → ((piece : Rule)
+        → OneOf (λ one. one ≡ piece) (for_each wanted pieces)
+        → one_rule_covers held piece ≡ false
+        → Is piece)
+    → EachOf Is (look held wanted left missing)
+look-names Is held [] left missing named _ _ = named
+look-names Is held (it ∷ rest) left missing named few so =
+    let long = length-append (pieces it) (for_each rest pieces) in
+    let now : List Rule = look_at held (pieces it) missing in
+    let later : (piece : Rule)
+        → OneOf (λ one. one ≡ piece) (for_each rest pieces)
+        → one_rule_covers held piece ≡ false
+        → Is piece =
+      λ piece there. so piece (one_of-back _ (pieces it) (for_each rest pieces) there) in
+    let each : EachOf Is now =
+      look_at-names Is held (pieces it) missing named
+        λ piece there. so piece (one_of-front _ (pieces it) (for_each rest pieces) there) in
+    in_either Is (is_empty it.subresources && one_rule_covers held it) _ _
+      (look-names Is held rest left missing named (omega only (few, long)) later)
+      (subst
+        (λ many. EachOf Is (
+          cond many (missing ++ take 1 (pieces it))
+            (cond (eqb (length now) 6) now (look held rest (left - length (pieces it)) now))))
+        (sym ((ltb-eq-false_iff left (length (pieces it))).1 (omega only (few, long))))
+        (in_either Is (eqb (length now) 6) now _ each (
+          look-names Is held rest (left - length (pieces it)) now each (omega only (few, long))
+            later)))
+
+-- Whatever is named is a piece of what is wanted that no rule of `held` gives, where there are not
+-- more than 10,000.
+pub named_is_missing : (held wanted : List Rule)
+    → length (for_each wanted pieces) ≤ 10_000
+    → EachOf
+        (λ piece.
+          OneOf (λ one. one ≡ piece) (for_each wanted pieces)
+          × (one_rule_covers held piece ≡ false))
+        (not_covered held wanted)
+named_is_missing held wanted few =
+    look-names _ held wanted 10_000 [] tt few λ piece there is_not. (there, is_not)
+
+-- Of more than 10,000 pieces something is always missing, unless a rule of `held` gives one of the
+-- rules whole.
+not_so_many : (held wanted : List Rule) (left : ℕ)
+    → EachOf (λ it. one_rule_covers held it ≡ false) wanted
+    → look held wanted left [] ≡ []
+    → length (for_each wanted pieces) ≤ left
+unfolding Passes
+not_so_many held [] left _ _ = omega
+not_so_many held (it ∷ rest) left (not_whole, others) nothing =
+    let long = length-append (pieces it) (for_each rest pieces) in
+    elim (look-passes held it rest left nothing) [
+      | inl (_, covered, _) ↦
+          absurd (true≢false (sym ((one_rule_covers-iff held it).1 covered) ∙ not_whole))
+      | inr (few, _, later) ↦
+          omega only (long, few, not_so_many held rest (left - length (pieces it)) others later)
+    ]
+
+pub of_too_many : (held wanted : List Rule)
+    → EachOf (λ it. one_rule_covers held it ≡ false) wanted
+    → 10_000 < length (for_each wanted pieces)
+    → not_covered held wanted ≢ []
+of_too_many held wanted not_whole many nothing =
+    omega (not_so_many held wanted 10_000 not_whole nothing)
+
+-- ---- What is refused although somebody has it
+
+abbrev pub get : Text
+get = bytes "get"
+
+-- A rule with a path and the name of an object gives its path, but whoever has it alone cannot hand
+-- the path on: what is asked for without a name takes a rule without names, as in
+-- `policy_comparator.go::ruleCovers`. No such rule is stored: the API server takes none that has
+-- both paths and names of objects.
+pub a_path_beside_a_name :
+    let held : Rule = rule [] [] [ get ] [ bytes "a" ] [] [ bytes "/a" ] in
+    let wanted : Rule = rule [] [] [ get ] [] [] [ bytes "/a" ] in
+    GivesAll [ held ] [ wanted ] × (not_covered [ held ] [ wanted ] ≡ [ wanted ])
+a_path_beside_a_name = ((λ request _ allowed. grind, λ verb path allowed. grind), refl)
+
+-- A piece does not say of which resource a subresource by itself is. So whoever hands one on has to
+-- have every resource, and here it is refused although nothing is missing. In a rule that is stored
+-- no subresource stands by itself.
+pub a_subresource_by_itself :
+    let held : Rule = rule [ [] ] [ bytes "pods", bytes "pods/status" ] [ get ] [] [] [] in
+    let wanted : Rule = rule [ [] ] [ bytes "pods" ] [ get ] [] [ bytes "status" ] [] in
+    GivesAll [ held ] [ wanted ]
+    × (not_covered [ held ] [ wanted ] ≡ [ rule [ [] ] [ star ] [ get ] [] [] [] ])
+a_subresource_by_itself = ((of_objects, λ verb path allowed. grind), refl)
+  where
+    of_objects : (request : Request)
+        → IsRequest request
+        → Allows [ rule [ [] ] [ bytes "pods" ] [ get ] [] [ bytes "status" ] [] ] request
+        → Allows [ rule [ [] ] [ bytes "pods", bytes "pods/status" ] [ get ] [] [] [] ] request
+    of_objects record { verb = v; group = g; resource = r; subresource = []; name = n } _ allowed =
+        grind
+    of_objects record { verb = v; group = g; resource = r; subresource = a ∷ more; name = n } _
+          allowed =
+        grind
