@@ -116,6 +116,8 @@ struct Weather {
     stop_at_a_write: usize,
     /// Of a thousand stops.
     unreadable: usize,
+    /// How many bytes a leader sends at once. A change has eight.
+    most: usize,
 }
 
 impl Weather {
@@ -137,6 +139,7 @@ impl Weather {
             twice: draw.one_of(&[0, 50, 200]),
             stop_at_a_write: draw.one_of(&[0, 5, 20]),
             unreadable: draw.one_of(&[0, 0, 300]),
+            most: draw.one_of(&[0, 16, 1000]),
         }
     }
 }
@@ -437,7 +440,7 @@ impl Cluster {
         let Some(node) = &self.machines[at].node else {
             return Ok(());
         };
-        for (to, args) in node.appends() {
+        for (to, args) in node.appends(self.weather.most) {
             self.posts(at, to as usize - 1, Message::Appends(args));
         }
         Ok(())

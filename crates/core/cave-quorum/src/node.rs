@@ -205,9 +205,9 @@ impl Node {
         step.answer = refused(args.term);
         if !self.persistent.has(args.prev_log_index, args.prev_log_term) {
             // Where the leader tries again: at the end of this log, or one entry
-            // further in front.
+            // further in front. With nothing in the log that is its first entry.
             let last = self.persistent.last_log_index();
-            step.answer.conflict_index = last.min(args.prev_log_index - 1);
+            step.answer.conflict_index = last.min(args.prev_log_index - 1).max(1);
             return step;
         }
 
@@ -337,10 +337,11 @@ impl Node {
         step
     }
 
-    /// What a leader sends to each of the others, whenever it wants to: all entries
-    /// behind what the other one is known to have, and up to where everything counts
+    /// What a leader sends to each of the others, whenever it wants to: the entries
+    /// behind what the other one is known to have, as many as have `most` bytes
+    /// together but always one if there is one, and up to where everything counts
     /// as kept (5.3). Nobody else sends anything.
-    pub fn appends(&self) -> Vec<(NodeId, AppendEntriesArgs)> {
+    pub fn appends(&self, most: usize) -> Vec<(NodeId, AppendEntriesArgs)> {
         let mut appends = Vec::new();
         if self.role != Role::Leader {
             return appends;
@@ -352,12 +353,21 @@ impl Node {
             }
             let next = self.next_index.get(other).copied().unwrap_or(1);
             let prev = next.saturating_sub(1).min(log.len() as LogIndex);
+            let begin = prev as usize;
+            let (mut end, mut bytes) = (begin, 0_usize);
+            while end < log.len() {
+                bytes = bytes.saturating_add(log[end].command.len());
+                if bytes > most && end > begin {
+                    break;
+                }
+                end += 1;
+            }
             let args = AppendEntriesArgs {
                 term: self.persistent.current_term,
                 leader_id: self.local_id,
                 prev_log_index: prev,
                 prev_log_term: self.persistent.log_at(prev).map_or(0, |entry| entry.term),
-                entries: log[prev as usize..].to_vec(),
+                entries: log[begin..end].to_vec(),
                 leader_commit: self.commit_index,
             };
             appends.push((*other, args));

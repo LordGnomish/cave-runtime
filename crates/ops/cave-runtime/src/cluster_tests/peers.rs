@@ -236,6 +236,22 @@ async fn a_node_speaks_for_itself() {
     assert_eq!((core.current_term(), core.leader()), (6, Some(2)));
 }
 
+/// The largest change that etcd takes, from a leader.
+#[tokio::test]
+async fn a_node_takes_a_change_of_any_size() {
+    let cluster = Running::new().await;
+    let authority = cluster.authority();
+    let two = authority.certificate("system:cave-peer:2", &["system:cave-peers"], |_| {});
+    let two = cluster.client(Some(&two));
+    let mut body = append(2, 1);
+    let command = vec![b'x'; 1536 * 1024];
+    body["entries"] = json!([{ "term": 1, "index": 1, "command": command }]);
+    let rpc = cluster.api("/raft/rpc");
+    let (code, answer) = send(&two, Method::POST, &rpc, &body).await.unwrap();
+    assert_eq!((code, &answer["success"]), (200, &json!(true)), "{answer}");
+    assert_eq!(cluster.runtime.raft.core.lock().await.log_len(), 1);
+}
+
 /// Neither the administrator nor a node of another kind is one of them.
 #[tokio::test]
 async fn only_a_node_of_the_control_plane_speaks_there() {

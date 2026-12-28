@@ -244,6 +244,40 @@ fn what_is_on_the_disk_is_not_written_again() {
     }
 }
 
+/// The leader goes back as far as it has to, at once if this log is much shorter.
+#[test]
+fn a_leader_hears_where_to_try_again() {
+    for (terms, prev, from) in [
+        (&[][..], (9, 3), 1),
+        (&[1, 1], (9, 3), 2),
+        (&[1, 1, 2, 2], (4, 3), 3),
+        (&[1], (1, 3), 1),
+    ] {
+        let mut follower = node(3, 2, terms);
+        let step = follower.append_entries(append(4, prev, &[], 0));
+        let reply = follower.take(step);
+        assert_eq!(reply, tries_again_at(from, 4), "{terms:?}");
+        assert_eq!(follower.leader_id, Some(2));
+    }
+    // It goes there, never behind the one before, and never in front of what the
+    // other one is known to have.
+    let mut leader = leader(3, 1, &[1; 9]);
+    let next = |leader: &Node| leader.next_index.get(&2).copied();
+    assert_eq!(next(&leader), Some(10));
+    for (hint, goes_to) in [(20, 9), (0, 8), (3, 3), (0, 2), (0, 1), (0, 1)] {
+        let step = leader.append_reply(2, &tries_again_at(hint, 2), 0, 0);
+        leader.take(step);
+        assert_eq!(next(&leader), Some(goes_to), "{hint}");
+    }
+    let step = leader.append_reply(2, &has_it(2), 0, 5);
+    leader.take(step);
+    for _ in 0..3 {
+        assert_eq!(next(&leader), Some(6));
+        let step = leader.append_reply(2, &tries_again_at(2, 2), 0, 0);
+        leader.take(step);
+    }
+}
+
 /// What stands behind the last new entry can be from a leader that is gone.
 #[test]
 fn kept_is_what_the_leader_has_shown_to_be_the_same() {
@@ -420,6 +454,36 @@ fn whoever_hears_of_a_later_term_follows_in_it() {
     let step = leader.append_reply(2, &has_it(7), 0, 1);
     leader.take(step);
     assert_eq!(leader.commit_index, 0);
+}
+
+// ── What a leader sends ──────────────────────────────────────────────────────
+
+#[test]
+fn a_message_has_so_many_bytes_or_one_entry() {
+    // Each command has two bytes.
+    let mut leader = leader(3, 1, &[1; 5]);
+    let step = leader.append_reply(2, &tries_again_at(1, 2), 5, 0);
+    leader.take(step);
+    for (most, sent) in [
+        (0, 1),
+        (1, 1),
+        (2, 1),
+        (3, 1),
+        (4, 2),
+        (9, 4),
+        (usize::MAX, 5),
+    ] {
+        let appends = leader.appends(most);
+        let [(2, first), (3, second)] = &appends[..] else {
+            panic!("one for each of the others: {appends:?}");
+        };
+        assert_eq!((first.prev_log_index, first.prev_log_term), (0, 0));
+        assert_eq!(first.entries, log(&vec![1; sent]), "{most}");
+        // The other one is not known to lack anything.
+        assert_eq!((second.prev_log_index, second.prev_log_term), (5, 1));
+        assert!(second.entries.is_empty());
+    }
+    assert!(node(3, 1, &[1]).appends(9).is_empty());
 }
 
 // ── A start ──────────────────────────────────────────────────────────────────

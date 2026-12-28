@@ -23,6 +23,12 @@ pub use cave_quorum::{
 };
 
 pub mod form;
+#[cfg(test)]
+mod shell_tests;
+
+/// How many bytes of changes a leader sends to another node at once. As JSON they
+/// have about four times as many. One change is sent whatever its size.
+const AT_ONCE: usize = 256 * 1024;
 
 /// A message for another node.
 #[derive(Debug, Clone)]
@@ -320,7 +326,7 @@ impl RaftCore {
     }
 
     fn to_the_others(&self) -> Vec<(Outbound, OutboundCtx)> {
-        let appends = self.appends().into_iter();
+        let appends = self.appends(AT_ONCE).into_iter();
         let with_ctx = |(to, args): (NodeId, AppendEntriesArgs)| {
             let ctx = OutboundCtx::Append {
                 prev_log_index: args.prev_log_index,

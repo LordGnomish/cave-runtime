@@ -88,13 +88,19 @@ pub struct ProposeResponse {
     pub current_term: Term,
 }
 
+/// The largest message of another node. A request to etcd has up to 1.5 MiB, and
+/// as JSON in JSON it can be more than twenty times as long.
+const LARGEST_RPC: usize = 48 * 1024 * 1024;
+
 /// Returns a router that mounts `/raft/rpc` + `/api/v1/cluster/leader` +
 /// `/api/v1/cluster/propose`. Use this when building the apiserver
 /// listener.
 pub fn router(handle: RaftHandle) -> Router {
+    use axum::extract::DefaultBodyLimit;
     use axum::routing::{get, post};
+    let rpc = post(handle_raft_rpc).layer(DefaultBodyLimit::max(LARGEST_RPC));
     Router::new()
-        .route("/raft/rpc", post(handle_raft_rpc))
+        .route("/raft/rpc", rpc)
         .route("/api/v1/cluster/leader", get(handle_leader_info))
         .route("/api/v1/cluster/propose", post(handle_propose))
         .with_state(handle)
