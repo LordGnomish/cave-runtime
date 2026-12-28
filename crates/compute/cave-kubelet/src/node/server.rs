@@ -124,7 +124,7 @@ pub async fn open(config: &ServerConfig, pods: &Pods) -> Result<Open, String> {
     let chain = CertificateDer::pem_file_iter(&certificate).map_err(failed)?;
     let chain = chain.collect::<Result<Vec<_>, _>>().map_err(failed)?;
     let key = PrivateKeyDer::from_pem_file(&key).map_err(failed)?;
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = cave_core::tls::provider();
     let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(failed)?;

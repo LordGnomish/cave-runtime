@@ -43,7 +43,8 @@ arc-swap = "1"
 notify = "6"
 
 # TLS stack
-rustls        = { version = "0.23", default-features = false, features = ["ring"] }
+cave-core     = { path = "../../core/cave-core", features = ["tls"] }
+rustls        = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 rustls-pemfile = "2"
 tokio-rustls  = "0.26"
 
@@ -61,7 +62,10 @@ etcd-client = "0.21"
 futures = "0.3"
 
 [dev-dependencies]
+# A certificate for the tests of src/server/dot.rs.
+rcgen = { version = "0.13", features = ["pem"] }
 proptest = "1"
+tempfile = "3"
 # With a clock that tests can move.
 tokio    = { workspace = true, features = ["test-util"] }
 # The canned etcd of `tests/pin_etcd.rs` speaks gRPC, which is HTTP/2 with
