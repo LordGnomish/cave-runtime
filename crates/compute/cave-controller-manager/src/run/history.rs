@@ -44,13 +44,18 @@ fn plain(v: &Value) -> Value {
     }
 }
 
+/// Which version it is; without a number it is older than all others.
+pub fn number(r: &ControllerRevision) -> i64 {
+    r.revision.unwrap_or(0)
+}
+
 pub fn same_data(r: &ControllerRevision, data: &Value) -> bool {
-    r.data.as_ref().is_some_and(|d| plain(&d.0) == plain(data))
+    plain(&r.data.0) == plain(data)
 }
 
 /// The template that a revision keeps.
 pub fn template_of(r: &ControllerRevision) -> Option<PodTemplateSpec> {
-    let mut t = r.data.as_ref()?.0["spec"]["template"].clone();
+    let mut t = r.data.0["spec"]["template"].clone();
     t.as_object_mut()?.remove("$patch");
     serde_json::from_value(t).ok()
 }
@@ -70,7 +75,7 @@ pub fn sort(all: &mut [Revision]) {
             .creation_timestamp
             .as_ref()
             .map_or(0, |t| t.0.as_second());
-        (r.revision, t, r.metadata.name.clone())
+        (number(r), t, r.metadata.name.clone())
     });
 }
 
@@ -102,8 +107,8 @@ pub fn new<O: Kind>(
             owner_references: Some(vec![controller_ref(owner)]),
             ..Default::default()
         },
-        data: Some(RawExtension(data)),
-        revision: number,
+        data: RawExtension(data),
+        revision: Some(number),
     };
     (r, hash)
 }
@@ -111,7 +116,7 @@ pub fn new<O: Kind>(
 /// Gives a revision the highest number again.
 pub async fn renumber(ctx: &Ctx, r: &Revision, number: i64) -> Result<Revision> {
     let mut new = (**r).clone();
-    new.revision = number;
+    new.revision = Some(number);
     Ok(Arc::new(ctx.replace(&ctx.s.revisions, &new).await?))
 }
 

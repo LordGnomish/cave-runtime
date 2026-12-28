@@ -71,10 +71,10 @@ async fn wanted(ctx: &Ctx, ns: &str, o: &OwnerReference) -> Result<Option<(Strin
                 return Ok(None);
             };
             if let Some(d) = owner_in::<Deployment>(&ctx.s.deployments, &rs.metadata) {
-                return some(d.uid(), d.spec.as_ref().and_then(|s| s.replicas));
+                return some(d.uid(), d.spec.replicas);
             }
             let rs: &ReplicaSet = &rs;
-            some(rs.uid(), rs.spec.as_ref().and_then(|s| s.replicas))
+            some(rs.uid(), rs.spec.replicas)
         }
         "StatefulSet" => {
             let s: Option<Arc<StatefulSet>> = ctx
@@ -83,7 +83,7 @@ async fn wanted(ctx: &Ctx, ns: &str, o: &OwnerReference) -> Result<Option<(Strin
                 .get_in(ns, &o.name)
                 .filter(|s| s.uid() == o.uid);
             match s {
-                Some(s) => some(s.uid(), s.spec.as_ref().and_then(|s| s.replicas)),
+                Some(s) => some(s.uid(), s.spec.replicas),
                 None => Ok(None),
             }
         }

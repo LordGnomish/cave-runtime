@@ -90,7 +90,7 @@ pub fn start(ctx: &Arc<Ctx>) -> Work {
 }
 
 fn selector(ds: &DaemonSet) -> Selector {
-    Selector::of(ds.spec.as_ref().map(|s| &s.selector))
+    Selector::of(Some(&ds.spec.selector))
 }
 
 /// What the pods of a DaemonSet put up with, besides what they say themselves.
@@ -213,7 +213,7 @@ async fn sync(ctx: &Ctx, k: &str, q: &WorkQueue<String>, pauses: &Pauses) -> Res
     let Some(ds) = ctx.s.daemon_sets.get(k) else {
         return Ok(());
     };
-    let spec = ds.spec.clone().unwrap_or_default();
+    let spec = ds.spec.clone();
     if selector(&ds).is_empty() {
         ctx.events.named(FROM).warning(
             reference(&*ds),
@@ -291,12 +291,12 @@ async fn revisions(
     let data = history::data_of(&spec.template);
     let (mut same, old): (Vec<_>, Vec<_>) =
         all.into_iter().partition(|r| history::same_data(r, &data));
-    let number = old.iter().map(|r| r.revision).max().unwrap_or(0) + 1;
+    let number = old.iter().map(|r| history::number(r)).max().unwrap_or(0) + 1;
     if let Some(mut current) = same.pop() {
         for twin in same {
             ctx.delete(&ctx.s.revisions, &*twin, None).await?;
         }
-        if current.revision < number {
+        if history::number(&current) < number {
             current = history::renumber(ctx, &current, number).await?;
         }
         return Ok((current, old));

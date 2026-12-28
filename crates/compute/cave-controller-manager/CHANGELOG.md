@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `kube` 5.3 and `k8s-openapi` 0.29, with the types of Kubernetes 1.37. The names
+  of ReplicaSets and revisions stay as they are.
 - Two functions that nobody called and that ended the program are gone:
   `endpointslice::place_topology_hints` and `service::sync_lb_attributes`.
 - Where the server deletes what belongs to a deleted object itself, as
