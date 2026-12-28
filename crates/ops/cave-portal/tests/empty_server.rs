@@ -6,7 +6,9 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::{Router, body::Body, http::Request};
 use cave_auth::jwt_middleware::JwtClaims;
-use cave_portal::admin::runtime_client::{RuntimeClient, RuntimeError};
+use cave_portal::admin::runtime_client::{
+    RuntimeClient, RuntimeError, WireOutcome, probe_data_dir_for_runtime,
+};
 use cave_portal::admin::state::{
     AdminState, KedaScaledObject, KubeletPod, NetEndpoint, SchedulerNode, VaultSecretMeta,
 };
@@ -332,4 +334,18 @@ async fn rows_from_an_earlier_answer_say_so() {
     *cluster.0.lock().unwrap() = Says::Status(503);
     let now = page(&router, "/admin/k8s-dashboard/pods").await;
     assert!(now.contains("web-0") && now.contains("What is here is from before."));
+}
+
+/// There is a cluster, and the portal cannot ask it.
+#[tokio::test]
+async fn a_kubeconfig_that_cannot_be_used_is_a_cluster_that_does_not_answer() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("kubeconfig")).unwrap();
+    std::fs::write(folder.path().join("kubeconfig/admin.kubeconfig"), "nothing").unwrap();
+    let state = Arc::new(AdminState::default());
+    let outcome = probe_data_dir_for_runtime(&state, Some(folder.path()));
+    assert_eq!(outcome, WireOutcome::KubeconfigBroken);
+    let html = page(&router(state), "/admin/k8s-dashboard/pods").await;
+    assert!(html.contains("does not answer when it is asked for pods"));
+    assert!(!html.contains("not connected"));
 }
