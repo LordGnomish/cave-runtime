@@ -41,7 +41,4 @@ cavectl llm-gateway capabilities   # capability-router seed catalogue
 cavectl llm-gateway cost           # cost ledger snapshot
 cavectl llm-gateway cache          # cache stats
 cavectl llm-gateway bench          # trigger cave-llm-tracker bench run
-cavectl llm-gateway routes         # registered routing strategies
-cavectl llm-gateway usage          # per-consumer usage snapshot
-cavectl llm-gateway limits         # rate-limit table
 ```

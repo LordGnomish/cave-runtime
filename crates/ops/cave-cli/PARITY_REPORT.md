@@ -21,7 +21,7 @@ below.
 | `parity_ratio_source`                  | `"infra_only"` |
 | `source_sha`                           | `"v0.1.0"` (cave-runtime workspace version) |
 | `last_audit`                           | `2026-05-19` |
-| SPDX `AGPL-3.0-or-later` coverage      | 100% (53/53 `.rs` files in `src/`) |
+| SPDX `AGPL-3.0-or-later` coverage      | 100% (11/11 `.rs` files in `src/`) |
 | `unimplemented!` / `todo!` in `src/`   | 0 |
 
 ---
@@ -32,10 +32,12 @@ below.
 exposes top-level command groups that each delegate to the per-domain
 crate runtime APIs:
 
-* `cavectl cluster` — init / join / status / destroy (real plumbing landed)
-* `cavectl auth`, `cavectl keda`, `cavectl rdbms`, `cavectl streams`,
-  `cavectl portal` — domain command groups (≥ 30 top-level groups today)
-* `cavectl portal audit` — Charter v2 per-crate matrix dashboard
+* `cavectl get`, `describe`, `apply` and `delete` for the objects of Kubernetes
+* `cavectl etcd`, `scheduler`, `net`, `vulns`, `sbom`, `deploy` and others for
+  single modules
+
+Every command asks for a route that the server has. A test runs each of them
+and compares what it asks for with the routes of the server.
 
 Inspired-by, not ported-from:
 
@@ -51,7 +53,7 @@ No upstream files are mirrored 1:1; the cave-cli source tree is sovereign.
 
 | # | Gate (first-party variant)            | Status | Evidence                                  |
 |---|---------------------------------------|--------|-------------------------------------------|
-| 1 | SPDX `AGPL-3.0-or-later` on every `.rs` | PASS | 53/53 (`gate_1_spdx_full_coverage`)       |
+| 1 | SPDX `AGPL-3.0-or-later` on every `.rs` | PASS | 11/11 (`gate_1_spdx_full_coverage`)       |
 | 2 | `source_sha` pins workspace version    | PASS  | `[upstream].source_sha = "v0.1.0"`        |
 | 3 | `last_audit = "2026-05-19"`            | PASS  | `[parity].last_audit`                     |
 | 4 | `parity_ratio_source = "infra_only"`   | PASS  | `[parity].parity_ratio_source`            |

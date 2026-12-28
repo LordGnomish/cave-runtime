@@ -18,7 +18,7 @@ use cavectl::kube::{self, Kube};
 #[derive(Parser)]
 #[command(
     name = "cavectl",
-    about = "CAVE Runtime CLI — single binary, native + compatibility surfaces (ADR-RUNTIME-CLI-CONSOLIDATION-001)",
+    about = "CAVE Runtime CLI",
     version,
     propagate_version = true
 )]
@@ -58,7 +58,7 @@ enum Commands {
     /// The people who can sign in to the server, their roles and passwords
     User {
         #[command(subcommand)]
-        cmd: cavectl::native::user::UserCmd,
+        cmd: cavectl::user::UserCmd,
     },
     /// Feature flag management (Unleash replacement)
     Flags {
@@ -85,11 +85,6 @@ enum Commands {
         #[command(subcommand)]
         cmd: SbomCmd,
     },
-    /// Container / package registry (Pulp replacement) — legacy alias of `artifacts pulp`.
-    Registry {
-        #[command(subcommand)]
-        cmd: RegistryCmd,
-    },
     /// Artifact platform (Harbor + Pulp + Nexus + Cosign consolidated).
     Artifacts {
         #[command(subcommand)]
@@ -105,11 +100,6 @@ enum Commands {
         #[command(subcommand)]
         cmd: PgCmd,
     },
-    /// RDBMS operator (CloudNativePG cluster lifecycle: list/failover/scale/backup)
-    Rdbms {
-        #[command(subcommand)]
-        cmd: RdbmsCmd,
-    },
     /// Document database (MongoDB-compatible) management
     Docdb {
         #[command(subcommand)]
@@ -119,11 +109,6 @@ enum Commands {
     Cache {
         #[command(subcommand)]
         cmd: CacheCmd,
-    },
-    /// Lakehouse (Iceberg + DataFusion) management
-    Lakehouse {
-        #[command(subcommand)]
-        cmd: LakehouseCmd,
     },
     /// Kafka management (legacy alias of `streams kafka`)
     Kafka {
@@ -160,60 +145,25 @@ enum Commands {
         #[command(subcommand)]
         cmd: UptimeCmd,
     },
-    /// FinOps cost management (OpenCost replacement)
-    Cost {
-        #[command(subcommand)]
-        cmd: CostCmd,
-    },
     /// Team chat (LibreChat replacement)
     Chat {
         #[command(subcommand)]
         cmd: ChatCmd,
-    },
-    /// Workflow automation (n8n replacement)
-    Workflows {
-        #[command(subcommand)]
-        cmd: WorkflowsCmd,
     },
     /// Chaos engineering (Chaos Mesh replacement)
     Chaos {
         #[command(subcommand)]
         cmd: ChaosCmd,
     },
-    /// Policy engine (OPA + OPAL replacement)
-    Policy {
-        #[command(subcommand)]
-        cmd: PolicyCmd,
-    },
-    /// Dynamic security testing (OWASP ZAP replacement)
-    Dast {
-        #[command(subcommand)]
-        cmd: DastCmd,
-    },
     /// Privileged access management (Teleport CE replacement)
     Pam {
         #[command(subcommand)]
         cmd: PamCmd,
     },
-    /// PII detection and redaction (Presidio replacement)
-    Pii {
-        #[command(subcommand)]
-        cmd: PiiCmd,
-    },
     /// Backup and restore (Velero replacement)
     Backup {
         #[command(subcommand)]
         cmd: BackupCmd,
-    },
-    /// Digital forensics (Tetragon consumer)
-    Forensics {
-        #[command(subcommand)]
-        cmd: ForensicsCmd,
-    },
-    /// Performance profiling (Pyroscope replacement)
-    Profiler {
-        #[command(subcommand)]
-        cmd: ProfilerCmd,
     },
     /// Dev metrics (DevLake integration)
     Devlake {
@@ -230,11 +180,6 @@ enum Commands {
     Portal {
         #[command(subcommand)]
         cmd: PortalCmd,
-    },
-    /// Project scaffolding (Backstage scaffolder replacement)
-    Scaffold {
-        #[command(subcommand)]
-        cmd: ScaffoldCmd,
     },
     /// Artifact signing (Sigstore replacement)
     Sign {
@@ -312,11 +257,6 @@ enum Commands {
         #[command(subcommand)]
         cmd: KedaCmd,
     },
-    /// HashiCorp Vault parity — secret backends + audit
-    Vault {
-        #[command(subcommand)]
-        cmd: VaultCmd,
-    },
     /// Istio Ambient service-mesh — sidecar-less L4/L7
     Mesh {
         #[command(subcommand)]
@@ -327,115 +267,30 @@ enum Commands {
         #[command(subcommand)]
         cmd: KamajiCmd,
     },
-    /// Backstage permission framework — RBAC for portal views
-    Permission {
-        #[command(subcommand)]
-        cmd: PermissionCmd,
-    },
-    /// Charter compliance + audit
-    Compliance {
-        #[command(subcommand)]
-        cmd: ComplianceCmd,
-    },
     /// Cluster lifecycle (Kamaji-backed kube clusters)
     Cluster {
         #[command(subcommand)]
         cmd: ClusterCmd,
-    },
-    /// kube-proxy iptables/IPVS dataplane introspection
-    KubeProxy {
-        #[command(subcommand)]
-        cmd: KubeProxyCmd,
-    },
-    /// Tracing pipeline (Tempo/Jaeger parity)
-    Tracing {
-        #[command(subcommand)]
-        cmd: TracingCmd,
-    },
-    /// cave-auth CLI parity
-    Auth {
-        #[command(subcommand)]
-        cmd: AuthCmd,
-    },
-    /// cave-container-scan CLI parity
-    ContainerScan {
-        #[command(subcommand)]
-        cmd: ContainerScanCmd,
-    },
-    /// cave-dashboard CLI parity
-    Dashboard {
-        #[command(subcommand)]
-        cmd: DashboardCmd,
     },
     /// cave-deploy CLI parity
     Deploy {
         #[command(subcommand)]
         cmd: DeployCmd,
     },
-    /// cave-dns CLI parity
-    Dns {
-        #[command(subcommand)]
-        cmd: DnsCmd,
-    },
     /// cave-erp CLI parity
     Erp {
         #[command(subcommand)]
         cmd: ErpCmd,
-    },
-    /// cave-ha CLI parity
-    Ha {
-        #[command(subcommand)]
-        cmd: HaCmd,
-    },
-    /// cave-knative CLI parity
-    Knative {
-        #[command(subcommand)]
-        cmd: KnativeServiceCmd,
-    },
-    /// cave-llm-gateway CLI parity
-    LlmGateway {
-        #[command(subcommand)]
-        cmd: LlmGwCmd,
-    },
-    /// cave-logs CLI parity
-    Logs {
-        #[command(subcommand)]
-        cmd: LogsCmd,
-    },
-    /// cave-metrics CLI parity
-    Metrics {
-        #[command(subcommand)]
-        cmd: MetricsCmd,
     },
     /// cave-pipelines CLI parity
     Pipelines {
         #[command(subcommand)]
         cmd: PipelinesCmd,
     },
-    /// cave-rdbms (engine) CLI parity
-    RdbmsEngine {
-        #[command(subcommand)]
-        cmd: RdbmsEngineCmd,
-    },
     /// cave-rollouts CLI parity
     Rollouts {
         #[command(subcommand)]
         cmd: RolloutsCmd,
-    },
-    /// cave-security CLI parity
-    Security {
-        #[command(subcommand)]
-        cmd: SecurityCmd,
-    },
-    /// cave-store CLI parity
-    Store {
-        #[command(subcommand)]
-        cmd: StoreCmd,
-    },
-    /// cave-trace CLI parity
-    Trace {
-        #[command(subcommand)]
-        cmd: TraceCmd,
     },
     /// cave-tracker CLI parity
     Tracker {
@@ -446,88 +301,6 @@ enum Commands {
     Upstream {
         #[command(subcommand)]
         cmd: UpstreamCmd,
-    },
-    /// cave-admission CLI parity
-    Admission {
-        #[command(subcommand)]
-        cmd: AdmissionCmd,
-    },
-    /// cave-cdc CLI parity
-    Cdc {
-        #[command(subcommand)]
-        cmd: CdcCmd,
-    },
-    /// cave-certs CLI parity
-    Certs {
-        #[command(subcommand)]
-        cmd: CertsCmd,
-    },
-    /// cave-crm CLI parity
-    Crm {
-        #[command(subcommand)]
-        cmd: CrmCmd,
-    },
-    /// cave-crossplane CLI parity
-    Crossplane {
-        #[command(subcommand)]
-        cmd: CrossplaneCmd,
-    },
-    /// cave-gitops-config CLI parity
-    GitopsConfig {
-        #[command(subcommand)]
-        cmd: GitopsCmd,
-    },
-    /// cave-karpenter CLI parity
-    Karpenter {
-        #[command(subcommand)]
-        cmd: KarpenterCmd,
-    },
-    /// cave-kubevirt CLI parity
-    Kubevirt {
-        #[command(subcommand)]
-        cmd: KubevirtCmd,
-    },
-    /// cave-ledger CLI parity
-    Ledger {
-        #[command(subcommand)]
-        cmd: LedgerCmd,
-    },
-    /// cave-oncall CLI parity
-    Oncall {
-        #[command(subcommand)]
-        cmd: OncallCmd,
-    },
-    /// cave-search CLI parity
-    Search {
-        #[command(subcommand)]
-        cmd: SearchCmd,
-    },
-    /// cave-spark-operator CLI parity
-    Spark {
-        #[command(subcommand)]
-        cmd: SparkCmd,
-    },
-    /// cave-jupyter CLI parity
-    Jupyter {
-        #[command(subcommand)]
-        cmd: JupyterCmd,
-    },
-    /// cave-mlflow CLI parity
-    Mlflow {
-        #[command(subcommand)]
-        cmd: MlflowCmd,
-    },
-    /// cave-flux CLI parity
-    Flux {
-        #[command(subcommand)]
-        cmd: FluxCmd,
-    },
-
-    // ── eksik-sweep 2026-05-24: SPIRE identity + CIS bench wiring ────────────
-    /// cave-identity (SPIRE) CLI parity — workload SPIFFE IDs, trust bundle, federation.
-    Identity {
-        #[command(subcommand)]
-        cmd: IdentityCmd,
     },
     /// cave-bench (kube-bench + kubescape) CLI parity — CIS/NSA/MITRE scans (in-process).
     Bench {
@@ -542,61 +315,6 @@ enum Commands {
 }
 
 // ── Per-module subcommand enums ───────────────────────────────────────────────
-
-#[derive(Subcommand)]
-enum AuthCmd {
-    Status,
-    Sessions,
-    Users,
-    /// List authentication realms (Keycloak `realms` resource).
-    Realms,
-    /// List OIDC client registrations.
-    Clients,
-    /// Audit-log of authentication events.
-    Events,
-    /// SAML 2.0 metadata download (`<md:EntityDescriptor>`).
-    SamlMetadata,
-    /// Verify an inbound SAML AuthnRequest by its `ID`.
-    SamlVerifyRequest,
-    /// Show the c14n-canonicalized form of an in-flight document.
-    SamlC14n,
-    // ── LDAP federation (Keycloak federation/ldap parity) ────────────────────
-    /// Bind against the LDAP federation provider and report resultCode.
-    LdapTestConnection,
-    /// Run a full user-federation sync (LDAP → cave user model).
-    LdapSyncUsers,
-    /// Run a group + memberOf sync.
-    LdapSyncGroups,
-    // ── Kerberos / SPNEGO (Keycloak federation/kerberos parity) ──────────────
-    /// Parse the configured keytab file; dump principal + enctype + vno.
-    KerberosValidateKeytab,
-    /// Drive the SPNEGO 401-challenge / Negotiate handshake.
-    KerberosTestSpnego,
-}
-
-#[derive(Subcommand)]
-enum ContainerScanCmd {
-    List,
-    Get,
-    Scan,
-    /// Per-image CVE table (Trivy "Vulnerabilities" tab).
-    Vulnerabilities,
-    /// Deduplicated image roster (Trivy "Images" tab).
-    Images,
-    /// Admission-gate rules derived from scan output.
-    Policies,
-    /// Chronological scan log.
-    History,
-    /// Per-severity roll-up report.
-    Reports,
-}
-
-#[derive(Subcommand)]
-enum DashboardCmd {
-    List,
-    Get,
-    Import,
-}
 
 #[derive(Subcommand)]
 enum DeployCmd {
@@ -693,220 +411,33 @@ enum DeployProjectCmd {
 }
 
 #[derive(Subcommand)]
-enum DnsCmd {
-    Zones,
-    Records,
-    Query,
-}
-
-#[derive(Subcommand)]
 enum ErpCmd {
-    Invoices,
-    Customers,
-    Ledger,
-    /// Per-customer stock view (ERPNext "Stock" tab).
-    Inventory,
-    /// AR waterfall by status.
-    Accounting,
-    /// Relationship-manager directory.
-    Hr,
     /// Per-customer project roll-up.
     Projects,
-}
-
-#[derive(Subcommand)]
-enum HaCmd {
-    Status,
-    Failovers,
-    Trigger,
-}
-
-#[derive(Subcommand)]
-enum KnativeServiceCmd {
-    Services,
-    Revisions,
-    Routes,
-}
-
-#[derive(Subcommand)]
-enum LlmGwCmd {
-    Routes,
-    Usage,
-    Limits,
-}
-
-#[derive(Subcommand)]
-enum LogsCmd {
-    Streams,
-    Query,
-    Sinks,
-}
-
-#[derive(Subcommand)]
-enum MetricsCmd {
-    Series,
-    Query,
-    Scrapers,
 }
 
 #[derive(Subcommand)]
 enum PipelinesCmd {
     List,
     Runs,
-    Trigger,
-}
-
-#[derive(Subcommand)]
-enum RdbmsEngineCmd {
-    Query,
-    Stats,
-    Schemas,
 }
 
 #[derive(Subcommand)]
 enum RolloutsCmd {
     Status,
-    Promote,
-    Abort,
-}
-
-#[derive(Subcommand)]
-enum SecurityCmd {
-    Events,
-    Policies,
-    Audit,
-}
-
-#[derive(Subcommand)]
-enum StoreCmd {
-    Buckets,
-    Objects,
-    Policies,
-}
-
-#[derive(Subcommand)]
-enum TraceCmd {
-    Services,
-    TraceId,
-    Search,
 }
 
 #[derive(Subcommand)]
 enum TrackerCmd {
     Issues,
-    Create,
-    Transition,
 }
 
 #[derive(Subcommand)]
 enum UpstreamCmd {
     List,
-    Check,
-    Bump,
-}
-
-#[derive(Subcommand)]
-enum AdmissionCmd {
-    Decisions,
-    Policies,
-    Audit,
-}
-#[derive(Subcommand)]
-enum CdcCmd {
-    Pipelines,
-    Lag,
-    Snapshot,
-}
-#[derive(Subcommand)]
-enum CertsCmd {
-    List,
-    Issue,
-    Renew,
-}
-#[derive(Subcommand)]
-enum CrmCmd {
-    Accounts,
-    Contacts,
-    Opportunities,
-    /// Per-account next-touch list.
-    Activities,
-    /// Lifecycle workflows.
-    Workflows,
-    /// Per-plan revenue roll-up.
-    Reports,
-}
-
-#[derive(Subcommand)]
-enum SparkCmd {
-    /// Cluster-wide application list (Spark Operator).
-    Applications,
-    /// Scheduled application definitions.
-    Scheduled,
-    /// Completed-application history.
-    History,
-    /// Namespaces submitting Spark jobs.
-    Namespaces,
-    /// Per-application status + metrics.
-    Status,
-}
-
-#[derive(Subcommand)]
-enum JupyterCmd {
-    /// Notebook server list.
-    Servers,
-    /// Active kernel processes.
-    Kernels,
-    /// Notebook documents per user.
-    Notebooks,
-    /// Available kernel environments / images.
-    Environments,
-    /// Open user sessions.
-    Sessions,
-}
-
-#[derive(Subcommand)]
-enum MlflowCmd {
-    /// MLflow experiments.
-    Experiments,
-    /// Individual experiment runs.
-    Runs,
-    /// Registered ML models.
-    Models,
-    /// Model versions in the registry.
-    Versions,
-    /// Model-serving deployments.
-    Deployments,
-}
-
-#[derive(Subcommand)]
-enum FluxCmd {
-    /// HelmRelease CRs reconciled by Flux.
-    HelmReleases,
-    /// Kustomization CRs reconciled by Flux.
-    Kustomizations,
-    /// Source CRs (GitRepository / HelmRepository / OCIRepository).
-    Sources,
-    /// Image-automation CRs.
-    Images,
-    /// Notification provider + alert CRs.
-    Notifications,
 }
 
 // ── eksik-sweep 2026-05-24: SPIRE identity + CIS bench subcommands ─────────────
-
-#[derive(Subcommand)]
-enum IdentityCmd {
-    /// List registration entries (SPIRE `/api/identity/entries`).
-    Entries,
-    /// List attested agents.
-    Agents,
-    /// Fetch own trust bundle (JWKS doc).
-    Bundle,
-    /// List federation relationships.
-    Federation,
-    /// OIDC JWKS keys (for JWT-SVID verifiers).
-    OidcKeys,
-}
 
 #[derive(Subcommand)]
 enum BenchCmd {
@@ -948,69 +479,9 @@ enum FalcoCmd {
     Version,
 }
 #[derive(Subcommand)]
-enum CrossplaneCmd {
-    Claims,
-    Compositions,
-    Providers,
-}
-#[derive(Subcommand)]
-enum GitopsCmd {
-    Apps,
-    Sync,
-    Diff,
-}
-#[derive(Subcommand)]
-enum KarpenterCmd {
-    Nodepools,
-    Nodeclaims,
-    Drift,
-}
-#[derive(Subcommand)]
-enum KubevirtCmd {
-    Vms,
-    Vmis,
-    Migrate,
-}
-#[derive(Subcommand)]
-enum LedgerCmd {
-    Entries,
-    Verify,
-    Export,
-}
-#[derive(Subcommand)]
-enum OncallCmd {
-    Shifts,
-    Rotations,
-    Incidents,
-}
-#[derive(Subcommand)]
-enum SearchCmd {
-    Indexes,
-    Query,
-    Reindex,
-}
-
-#[derive(Subcommand)]
 enum FlagsCmd {
     /// List all feature flags
     List,
-    /// Create a new feature flag
-    Create {
-        /// Flag display name
-        #[arg(long)]
-        name: String,
-        /// Flag key (slug)
-        #[arg(long)]
-        key: String,
-        /// Enable the flag immediately
-        #[arg(long, default_value = "false")]
-        enabled: bool,
-    },
-    /// Toggle a feature flag on/off
-    Toggle {
-        /// Flag key
-        key: String,
-    },
     /// Delete a feature flag
     Delete {
         /// Flag key
@@ -1020,8 +491,6 @@ enum FlagsCmd {
 
 #[derive(Subcommand)]
 enum SecretsCmd {
-    /// List registered secrets
-    List,
     /// Scan content for leaked secrets
     Scan {
         /// Inline content to scan
@@ -1031,43 +500,10 @@ enum SecretsCmd {
         #[arg(long)]
         file: Option<String>,
     },
-    /// Register a new secret
-    Add {
-        /// Secret name
-        #[arg(long)]
-        name: String,
-        /// Secret value
-        #[arg(long)]
-        value: String,
-        /// Secret type (e.g. api_key, db_password, token)
-        #[arg(long, default_value = "generic")]
-        kind: String,
-    },
-    /// Rotate a secret
-    Rotate {
-        /// Secret name
-        name: String,
-    },
 }
 
 #[derive(Subcommand)]
 enum ScanCmd {
-    /// Start a new code scan (SonarQube-style SAST)
-    Start {
-        /// Repository URL or local path
-        #[arg(long)]
-        repo: String,
-        /// Branch to scan
-        #[arg(long, default_value = "main")]
-        branch: String,
-    },
-    /// List code scan jobs
-    List,
-    /// Get scan results
-    Results {
-        /// Scan job ID
-        id: String,
-    },
     /// Scan a container image (Trivy-style)
     Image {
         /// Image reference (e.g. alpine:3.20) or local tarball path
@@ -1079,13 +515,6 @@ enum ScanCmd {
         #[arg(long, default_value = "MEDIUM")]
         severity: String,
     },
-    /// Scan a local filesystem path for installed packages
-    Fs {
-        /// Path to scan
-        path: std::path::PathBuf,
-        #[arg(long = "report-format", default_value = "table")]
-        report_format: String,
-    },
     /// Scan IaC config (Terraform / Kubernetes / Dockerfile / Helm / CloudFormation)
     Config {
         /// Path to a config file or directory
@@ -1093,45 +522,10 @@ enum ScanCmd {
         #[arg(long = "report-format", default_value = "table")]
         report_format: String,
     },
-    /// Scan for committed secrets / credentials
-    Secret {
-        /// Path to scan
-        path: std::path::PathBuf,
-        #[arg(long = "report-format", default_value = "table")]
-        report_format: String,
-    },
-    /// License scan and copyleft summary
-    License {
-        /// Path to scan
-        path: std::path::PathBuf,
-        #[arg(long = "report-format", default_value = "table")]
-        report_format: String,
-    },
-    /// Generate an SBOM (CycloneDX or SPDX)
-    Sbom {
-        /// Target (image ref, fs path, or tarball)
-        target: String,
-        /// SBOM format: cyclonedx | spdx
-        #[arg(long = "report-format", default_value = "cyclonedx")]
-        report_format: String,
-    },
 }
 
 #[derive(Subcommand)]
 enum VulnsCmd {
-    /// Trigger a legacy vulnerability scan (kept for backwards compat).
-    Scan {
-        /// Target (image, repo, or path)
-        #[arg(long)]
-        target: String,
-    },
-    /// List vulnerabilities (legacy endpoint).
-    List,
-    /// Get vulnerability detail (legacy endpoint).
-    Detail {
-        /// Vulnerability ID
-        id: String,
-    },
     /// Finding triage (DefectDojo-parity).
     Finding {
         #[command(subcommand)]
@@ -1259,18 +653,6 @@ enum VulnsReportCmd {
 
 #[derive(Subcommand)]
 enum SbomCmd {
-    /// Generate an SBOM for a project
-    #[command(disable_version_flag = true)] // `--version` is the project's
-    Generate {
-        /// Project name or path
-        #[arg(long)]
-        project: String,
-        /// Version / tag
-        #[arg(long)]
-        version: Option<String>,
-    },
-    /// List SBOMs (legacy)
-    List,
     /// Get SBOM detail (legacy)
     Detail {
         /// SBOM ID
@@ -1360,26 +742,6 @@ enum SbomPolicyCmd {
     List,
 }
 
-#[derive(Subcommand)]
-enum RegistryCmd {
-    /// List images / packages
-    List,
-    /// Push an image or package
-    Push {
-        /// Image reference (e.g. myimage:latest)
-        #[arg(long)]
-        image: String,
-    },
-    /// Pull an image or package
-    Pull {
-        /// Image reference
-        #[arg(long)]
-        image: String,
-    },
-    /// Run garbage collection
-    Gc,
-}
-
 // ── Artifact platform: Harbor + Pulp + Nexus + Cosign ────────────────────────
 
 #[derive(Subcommand)]
@@ -1390,11 +752,6 @@ enum ArtifactsCmd {
     Harbor {
         #[command(subcommand)]
         cmd: HarborCmd,
-    },
-    /// Pulp sub-tree (multi-format repos: RPM/Deb/PyPI/etc).
-    Pulp {
-        #[command(subcommand)]
-        cmd: PulpCmd,
     },
     /// Nexus sub-tree (universal repository: hosted/proxy/group + raw).
     Nexus {
@@ -1416,49 +773,6 @@ enum HarborCmd {
     ProjectCreate {
         #[arg(long)]
         name: String,
-    },
-    /// Push an OCI image (registry/foo:tag).
-    Push {
-        #[arg(long)]
-        image: String,
-    },
-    /// Pull an OCI image.
-    Pull {
-        #[arg(long)]
-        image: String,
-    },
-    /// Trigger a vulnerability scan for a digest.
-    Scan {
-        #[arg(long)]
-        digest: String,
-    },
-}
-
-#[derive(Subcommand)]
-enum PulpCmd {
-    /// Sync content from a remote into the named repository.
-    Sync {
-        #[arg(long)]
-        repository: String,
-        #[arg(long)]
-        remote: String,
-    },
-    /// Publish a repository version.
-    Publish {
-        #[arg(long)]
-        repository: String,
-    },
-    /// Distribute a publication under a base path.
-    Distribute {
-        #[arg(long)]
-        publication: String,
-        #[arg(long)]
-        base_path: String,
-    },
-    /// List content units in a repository.
-    Content {
-        #[arg(long)]
-        repository: String,
     },
 }
 
@@ -1531,14 +845,6 @@ enum CosignCmd {
 
 #[derive(Subcommand)]
 enum GatewayCmd {
-    /// List configured routes
-    Routes,
-    /// List upstream services
-    Services,
-    /// List installed plugins
-    Plugins,
-    /// Show gateway traffic stats
-    Stats,
     /// Gravitee API / plan / application / subscription management
     Gravitee {
         #[command(subcommand)]
@@ -1561,37 +867,9 @@ enum GraviteeCmd {
 }
 
 #[derive(Subcommand)]
-enum VaultCmd {
-    /// List secret backends (kv, pki, transit, ...)
-    Backends,
-    /// List secret paths under a backend
-    List { backend: String },
-    /// Read metadata (no secret value) for a path
-    Meta { backend: String, path: String },
-    /// Show recent audit entries
-    Audit {
-        #[arg(long, default_value = "100")]
-        limit: u32,
-    },
-    /// Seal/unseal status
-    Status,
-}
-
-#[derive(Subcommand)]
 enum MeshCmd {
     /// List AuthorizationPolicy resources
     Policies,
-    /// Inspect one AuthorizationPolicy
-    Get { name: String },
-    /// Show recent flow log entries
-    Flows {
-        #[arg(long, default_value = "100")]
-        limit: u32,
-    },
-    /// Show waypoint proxy status
-    Waypoints,
-    /// Show mTLS peer identity stats
-    Peers,
 }
 
 #[derive(Subcommand)]
@@ -1599,48 +877,6 @@ enum KamajiCmd {
     /// List TenantControlPlanes
     #[command(name = "tcp-list")]
     TcpList,
-    /// Inspect a single TCP (replicas, version, endpoint)
-    #[command(name = "tcp-get")]
-    TcpGet { name: String },
-    /// Scale a TCP to N replicas
-    #[command(name = "tcp-scale")]
-    TcpScale {
-        name: String,
-        #[arg(long)]
-        replicas: u32,
-    },
-    /// Show TCP version upgrade plan
-    #[command(name = "tcp-upgrade-plan")]
-    TcpUpgradePlan {
-        name: String,
-        #[arg(long)]
-        target_version: String,
-    },
-}
-
-#[derive(Subcommand)]
-enum PermissionCmd {
-    /// List subjects (users + groups + service accounts)
-    Subjects,
-    /// List role assignments
-    Assignments,
-    /// Check a single (principal, permission) decision
-    Check {
-        principal: String,
-        permission: String,
-    },
-    /// List supported permission names
-    Catalog,
-}
-
-#[derive(Subcommand)]
-enum ComplianceCmd {
-    /// Per-crate compliance snapshot
-    Snapshot,
-    /// Trigger a refresh of the snapshot cache (no-op if no cache)
-    Refresh,
-    /// Aggregate score + grade letter
-    Score,
 }
 
 #[derive(Subcommand)]
@@ -1649,8 +885,6 @@ enum ClusterCmd {
     List,
     /// Inspect a single cluster (version, nodes, control-plane health)
     Get { name: String },
-    /// Show node list for a cluster
-    Nodes { name: String },
     /// Trigger an upgrade plan
     Upgrade {
         name: String,
@@ -1660,88 +894,7 @@ enum ClusterCmd {
 }
 
 #[derive(Subcommand)]
-enum KubeProxyCmd {
-    /// Show dataplane mode (iptables / ipvs / nftables)
-    Mode,
-    /// List service → backend mappings on this node
-    Services,
-    /// Show sync statistics
-    SyncStats,
-    /// Show recent error events
-    Errors,
-}
-
-#[derive(Subcommand)]
-enum TracingCmd {
-    /// Show trace ingest rate + drop counters
-    Stats,
-    /// List recent service-graph nodes
-    Services,
-    /// Look up a single trace by id
-    Trace { trace_id: String },
-    /// Show retention policy + storage backend status
-    Retention,
-}
-
-#[derive(Subcommand)]
 enum KedaCmd {
-    /// List ScaledObjects in the active tenant
-    #[command(name = "scaledobjects")]
-    ScaledObjects,
-    /// Inspect one ScaledObject (target ref, replica bounds, triggers)
-    #[command(name = "get")]
-    Get {
-        /// ScaledObject name
-        name: String,
-    },
-    /// List the active scaler triggers across all ScaledObjects
-    Scalers,
-    /// Show metric values for a single ScaledObject's scalers
-    Metrics {
-        /// ScaledObject name
-        name: String,
-    },
-    /// Show the recent scale-event log
-    History {
-        /// Maximum events to return
-        #[arg(long, default_value = "50")]
-        limit: u32,
-    },
-    /// Pause auto-scaling (sets autoscaling.keda.sh/paused on the ScaledObject)
-    Pause {
-        /// ScaledObject name
-        name: String,
-    },
-    /// Resume auto-scaling
-    Resume {
-        /// ScaledObject name
-        name: String,
-    },
-    /// List TriggerAuthentication resources in the active tenant
-    #[command(name = "triggerauth-list")]
-    TriggerAuthList,
-    /// Inspect a single TriggerAuthentication (kind, secrets, env mappings)
-    #[command(name = "triggerauth-get")]
-    TriggerAuthGet {
-        /// TriggerAuthentication name
-        name: String,
-    },
-    /// List ScaledJobs in the active tenant
-    #[command(name = "scaledjob-list")]
-    ScaledJobList,
-    /// Inspect a single ScaledJob (parallelism, completions, last run)
-    #[command(name = "scaledjob-get")]
-    ScaledJobGet {
-        /// ScaledJob name
-        name: String,
-    },
-    /// Show per-scaler activity / latency stats for one ScaledObject
-    #[command(name = "scaler-stats")]
-    ScalerStats {
-        /// ScaledObject name
-        name: String,
-    },
-
     // ── 2026-05-12: new admin-portal-backed surface ────────────────────
     /// Pretty-print a ScaledObject's full CRD detail (admin portal-backed)
     #[command(name = "scaledobject-describe")]
@@ -1750,20 +903,6 @@ enum KedaCmd {
         #[arg(long)]
         namespace: String,
         /// ScaledObject name
-        name: String,
-    },
-    /// Apply a ScaledObject from a YAML file
-    #[command(name = "scaledobject-apply")]
-    ScaledObjectApply {
-        /// Path to a ScaledObject YAML manifest
-        #[arg(short, long)]
-        file: String,
-    },
-    /// Delete a ScaledObject by namespace/name
-    #[command(name = "scaledobject-delete")]
-    ScaledObjectDelete {
-        #[arg(long)]
-        namespace: String,
         name: String,
     },
     /// Full ScaledJob detail by namespace/name
@@ -1785,40 +924,6 @@ enum KedaCmd {
 }
 
 #[derive(Subcommand)]
-enum RdbmsCmd {
-    /// List managed Postgres clusters in the active tenant
-    #[command(name = "cluster-list")]
-    ClusterList,
-    /// Inspect a single cluster (instances, primary, replication state, lag)
-    #[command(name = "cluster-get")]
-    ClusterGet {
-        /// Cluster name
-        name: String,
-    },
-    /// Detailed status incl. backups, lag, primary pod, version
-    #[command(name = "cluster-describe")]
-    ClusterDescribe {
-        /// Cluster name
-        name: String,
-    },
-    /// Trigger a manual failover (promotes a replica to primary)
-    #[command(name = "cluster-failover")]
-    ClusterFailover {
-        /// Cluster name
-        name: String,
-    },
-    /// Scale a cluster to N instances (≥1)
-    #[command(name = "cluster-scale")]
-    ClusterScale {
-        /// Cluster name
-        name: String,
-        /// Desired instance count
-        #[arg(long)]
-        instances: u32,
-    },
-}
-
-#[derive(Subcommand)]
 enum PgCmd {
     /// List databases
     Databases,
@@ -1828,12 +933,6 @@ enum PgCmd {
     Pools,
     /// Show slow and active queries
     Queries,
-    /// Trigger a database backup
-    Backup {
-        /// Database name
-        #[arg(long)]
-        database: Option<String>,
-    },
 }
 
 #[derive(Subcommand)]
@@ -1882,109 +981,6 @@ enum DocdbCmd {
 enum CacheCmd {
     /// Health check (redis-cli PING parity)
     Health,
-    /// List keys matching a pattern (redis-cli KEYS pattern)
-    Keys {
-        /// Glob pattern (default `*`)
-        #[arg(long, default_value = "*")]
-        pattern: String,
-    },
-    /// Get a value (redis-cli GET key)
-    Get {
-        /// Key
-        key: String,
-    },
-    /// Set a value (redis-cli SET key value [EX seconds])
-    Set {
-        /// Key
-        key: String,
-        /// Value (JSON-encoded)
-        value: String,
-        /// Optional TTL in seconds
-        #[arg(long)]
-        ttl: Option<u64>,
-    },
-    /// Delete a key (redis-cli DEL key)
-    Del {
-        /// Key
-        key: String,
-    },
-    /// Show server stats (redis-cli INFO subset)
-    Stats,
-    /// List active pub/sub channels (redis-cli PUBSUB CHANNELS)
-    Pubsub,
-    /// Publish a message (redis-cli PUBLISH channel message)
-    Publish {
-        /// Channel name
-        channel: String,
-        /// Message body
-        message: String,
-    },
-}
-
-#[derive(Subcommand)]
-enum LakehouseCmd {
-    /// Health check (Iceberg REST `GET /v1/config` + DataFusion ping parity)
-    Health,
-    /// List catalogs (Iceberg `GET /v1/catalogs`)
-    Catalogs,
-    /// List namespaces in a catalog (Iceberg `GET /v1/{prefix}/namespaces`)
-    Namespaces {
-        #[arg(long)]
-        catalog: String,
-    },
-    /// List tables in a namespace
-    Tables {
-        #[arg(long)]
-        catalog: String,
-        #[arg(long)]
-        namespace: String,
-    },
-    /// Show table metadata (current schema, partition spec, current snapshot)
-    Describe {
-        #[arg(long)]
-        catalog: String,
-        #[arg(long)]
-        namespace: String,
-        #[arg(long)]
-        table: String,
-    },
-    /// List snapshots (time-travel candidates)
-    Snapshots {
-        #[arg(long)]
-        catalog: String,
-        #[arg(long)]
-        namespace: String,
-        #[arg(long)]
-        table: String,
-    },
-    /// Run a DataFusion SQL query
-    Query {
-        /// SQL string; use single quotes around the whole arg
-        sql: String,
-        /// Logical-plan-only — do not execute
-        #[arg(long)]
-        explain: bool,
-    },
-    /// Trigger compaction (small-file consolidation)
-    Compact {
-        #[arg(long)]
-        catalog: String,
-        #[arg(long)]
-        namespace: String,
-        #[arg(long)]
-        table: String,
-    },
-    /// Expire snapshots older than `--older-than-days` (Iceberg `expire_snapshots`)
-    ExpireSnapshots {
-        #[arg(long)]
-        catalog: String,
-        #[arg(long)]
-        namespace: String,
-        #[arg(long)]
-        table: String,
-        #[arg(long, default_value = "7")]
-        older_than_days: u32,
-    },
 }
 
 #[derive(Subcommand)]
@@ -2013,11 +1009,6 @@ enum StreamsCmd {
         #[command(subcommand)]
         cmd: PulsarCmd,
     },
-    /// KRaft mode — controller quorum + metadata log
-    Kraft {
-        #[command(subcommand)]
-        cmd: KraftCmd,
-    },
     /// Kafka Connect — workers, connectors, tasks
     Connect {
         #[command(subcommand)]
@@ -2027,11 +1018,6 @@ enum StreamsCmd {
 
 #[derive(Subcommand)]
 enum ConnectCmd {
-    /// Worker roster + per-worker status
-    Worker {
-        #[command(subcommand)]
-        cmd: ConnectWorkerCmd,
-    },
     /// Connector CRUD + lifecycle
     Connector {
         #[command(subcommand)]
@@ -2045,24 +1031,11 @@ enum ConnectCmd {
 }
 
 #[derive(Subcommand)]
-enum ConnectWorkerCmd {
-    /// List workers in the Connect cluster
-    List,
-    /// Show one worker's owned-connector + owned-task counts
-    Status {
-        /// Worker id (e.g. "worker-1")
-        id: String,
-    },
-}
-
-#[derive(Subcommand)]
 enum ConnectConnectorCmd {
     /// List connectors in the cluster
     List,
     /// Get connector info + tasks
     Get { name: String },
-    /// Get connector source offsets
-    Offsets { name: String },
     /// Create a connector. Each `--config k=v` is a connector property.
     Create {
         /// Connector name
@@ -2086,26 +1059,8 @@ enum ConnectConnectorCmd {
 enum ConnectTaskCmd {
     /// List tasks for one connector
     List { connector: String },
-    /// Show one task's state + failure_trace
-    Status { connector: String, task: u32 },
     /// Restart one task (clears failure_trace)
     Restart { connector: String, task: u32 },
-}
-
-#[derive(Subcommand)]
-enum KraftCmd {
-    /// Describe the current quorum (leader, voters, high-watermark).
-    DescribeQuorum,
-    /// List voters in the controller quorum.
-    Voters,
-    /// Report the current leader id + epoch.
-    Leader,
-    /// Show the metadata log high-water mark + live key count.
-    Log,
-    /// Inspect the materialised cluster-metadata snapshot.
-    Snapshot,
-    /// Show the set of MetadataRecord types the controller supports.
-    Records,
 }
 
 #[derive(Subcommand)]
@@ -2260,8 +1215,6 @@ enum PulsarCmd {
 
 #[derive(Subcommand)]
 enum InfraCmd {
-    /// Show desired infrastructure intent
-    Intent,
     /// Preview planned infrastructure changes
     Plan {
         /// Stack name
@@ -2274,18 +1227,6 @@ enum InfraCmd {
         #[arg(long)]
         stack: Option<String>,
     },
-    /// Destroy infrastructure
-    Destroy {
-        /// Stack name
-        #[arg(long)]
-        stack: Option<String>,
-    },
-    /// Show current infrastructure state
-    State {
-        /// Stack name
-        #[arg(long)]
-        stack: Option<String>,
-    },
     /// Detect infrastructure drift
     Drift,
 }
@@ -2294,28 +1235,6 @@ enum InfraCmd {
 enum AlertsCmd {
     /// List alert rules
     List,
-    /// Create an alert rule
-    Create {
-        /// Alert name
-        #[arg(long)]
-        name: String,
-        /// PromQL expression
-        #[arg(long)]
-        expr: String,
-        /// Severity (critical, warning, info)
-        #[arg(long, default_value = "warning")]
-        severity: String,
-    },
-    /// Silence an alert
-    Silence {
-        /// Alert ID
-        id: String,
-        /// Silence duration (e.g. 2h, 30m)
-        #[arg(long, default_value = "1h")]
-        duration: String,
-    },
-    /// List alert routes / receivers
-    Routes,
 }
 
 #[derive(Subcommand)]
@@ -2352,25 +1271,11 @@ enum IncidentsCmd {
 enum SloCmd {
     /// List SLOs
     List,
-    /// Create an SLO
-    Create {
-        /// SLO name
-        #[arg(long)]
-        name: String,
-        /// Target percentage (e.g. 99.9)
-        #[arg(long)]
-        target: f64,
-        /// Rolling window (e.g. 30d)
-        #[arg(long, default_value = "30d")]
-        window: String,
-    },
     /// Show error budget for an SLO
     Budget {
         /// SLO ID
         id: String,
     },
-    /// Show SLO compliance report
-    Compliance,
 }
 
 #[derive(Subcommand)]
@@ -2379,229 +1284,38 @@ enum UptimeCmd {
     Probes,
     /// Show current status of all probes
     Status,
-    /// Show uptime statistics
-    Stats,
-}
-
-#[derive(Subcommand)]
-enum CostCmd {
-    /// Cost summary by namespace / team
-    Summary,
-    /// Cost breakdown by resource type
-    Breakdown {
-        /// Time period (e.g. 7d, 30d)
-        #[arg(long, default_value = "30d")]
-        period: String,
-    },
-    /// Cost forecast
-    Forecast,
 }
 
 #[derive(Subcommand)]
 enum ChatCmd {
     /// List chat channels
     Channels,
-    /// Send a message to a channel
-    Send {
-        /// Channel name
-        #[arg(long)]
-        channel: String,
-        /// Message text
-        #[arg(long)]
-        message: String,
-    },
-    /// List threads in a channel
-    Threads {
-        /// Channel name
-        #[arg(long)]
-        channel: String,
-    },
-}
-
-#[derive(Subcommand)]
-enum WorkflowsCmd {
-    /// List workflows
-    List,
-    /// Create a new workflow
-    Create {
-        /// Workflow name
-        #[arg(long)]
-        name: String,
-        /// Trigger type (webhook, schedule, manual)
-        #[arg(long, default_value = "manual")]
-        trigger: String,
-    },
-    /// Trigger a workflow run
-    Run {
-        /// Workflow ID
-        id: String,
-    },
-    /// Get workflow run status
-    Status {
-        /// Workflow ID
-        id: String,
-    },
 }
 
 #[derive(Subcommand)]
 enum ChaosCmd {
     /// List chaos experiments
     Experiments,
-    /// List chaos experiment templates
-    Templates,
-    /// Run a chaos experiment
-    Run {
-        /// Template name or ID
-        #[arg(long)]
-        template: String,
-        /// Target namespace
-        #[arg(long)]
-        namespace: Option<String>,
-    },
-}
-
-#[derive(Subcommand)]
-enum PolicyCmd {
-    /// List policies
-    List,
-    /// Evaluate input JSON against policies
-    Evaluate {
-        /// JSON input data
-        #[arg(long)]
-        input: String,
-        /// Policy package to evaluate
-        #[arg(long)]
-        package: Option<String>,
-    },
-    /// View policy audit log
-    Audit,
-}
-
-#[derive(Subcommand)]
-enum DastCmd {
-    /// List DAST scans
-    Scans,
-    /// Start a new DAST scan
-    Start {
-        /// Target URL
-        #[arg(long)]
-        target: String,
-        /// Scan profile (passive, active, full)
-        #[arg(long, default_value = "passive")]
-        profile: String,
-    },
-    /// List DAST findings
-    Findings {
-        /// Filter by scan ID
-        #[arg(long)]
-        scan_id: Option<String>,
-    },
 }
 
 #[derive(Subcommand)]
 enum PamCmd {
     /// List active privileged sessions
     Sessions,
-    /// Check out credentials for a resource
-    Checkout {
-        /// Resource name (e.g. prod-db, k8s-admin)
-        #[arg(long)]
-        resource: String,
-        /// Reason for access
-        #[arg(long)]
-        reason: Option<String>,
-    },
     /// View PAM audit log
     Audit,
-}
-
-#[derive(Subcommand)]
-enum PiiCmd {
-    /// Scan content for PII
-    Scan {
-        /// Inline content to scan
-        #[arg(long, conflicts_with = "file")]
-        content: Option<String>,
-        /// Path to file to scan
-        #[arg(long)]
-        file: Option<String>,
-    },
-    /// List PII findings
-    Findings,
-    /// Redact PII from content
-    Redact {
-        /// Content to redact
-        #[arg(long)]
-        content: String,
-    },
 }
 
 #[derive(Subcommand)]
 enum BackupCmd {
     /// List backups
     List,
-    /// Create a new backup
-    Create {
-        /// Kubernetes namespace to back up
-        #[arg(long)]
-        namespace: Option<String>,
-        /// Backup schedule (cron expression)
-        #[arg(long)]
-        schedule: Option<String>,
-    },
-    /// Restore from a backup
-    Restore {
-        /// Backup ID
-        id: String,
-    },
-    /// List backup policies
-    Policies,
-}
-
-#[derive(Subcommand)]
-enum ForensicsCmd {
-    /// Collect forensic data from a pod
-    Collect {
-        /// Pod name
-        #[arg(long)]
-        pod: String,
-        /// Kubernetes namespace
-        #[arg(long, default_value = "default")]
-        namespace: String,
-    },
-    /// Analyze a collected forensic artifact
-    Analyze {
-        /// Artifact ID
-        id: String,
-    },
-    /// View event timeline for an artifact
-    Timeline {
-        /// Artifact ID
-        id: String,
-    },
-}
-
-#[derive(Subcommand)]
-enum ProfilerCmd {
-    /// List profiling profiles
-    Profiles,
-    /// Get flamegraph for a profile
-    Flamegraph {
-        /// Profile ID
-        id: String,
-    },
-    /// Show top CPU / memory consumers
-    Top,
 }
 
 #[derive(Subcommand)]
 enum DevlakeCmd {
-    /// Show engineering metrics
-    Metrics,
     /// Show DORA metrics
     Dora,
-    /// Show team activity
-    Activity,
 }
 
 #[derive(Subcommand)]
@@ -2616,8 +1330,6 @@ enum AiObsCmd {
 
 #[derive(Subcommand)]
 enum PortalCmd {
-    /// Show developer portal status
-    Status,
     /// Fetch the consolidated portal audit roll-up — five grades
     /// (Structural, Upstream Parity, Honest Parity, Behavioral
     /// Parity, Accessibility) plus crate count + total stub count.
@@ -2683,24 +1395,6 @@ enum DaemonSubCmd {
 }
 
 #[derive(Subcommand)]
-enum ScaffoldCmd {
-    /// Create a new project from a template
-    Create {
-        /// Template name
-        #[arg(long)]
-        template: String,
-        /// New project name
-        #[arg(long)]
-        name: String,
-        /// Output directory
-        #[arg(long, default_value = ".")]
-        output_dir: String,
-    },
-    /// List available scaffold templates
-    Templates,
-}
-
-#[derive(Subcommand)]
 enum SignCmd {
     /// Sign an artifact
     Sign {
@@ -2724,8 +1418,6 @@ enum SignCmd {
 
 #[derive(Subcommand)]
 enum StatusCmd {
-    /// List all CAVE services and their health
-    Services,
     /// Show overall runtime health
     Health,
 }
@@ -3020,22 +1712,6 @@ enum SchedulerCmd {
 enum NetCmd {
     /// List allocated pod IPs
     Pods,
-    /// Allocate a pod IP from the cluster CIDR
-    Alloc {
-        /// Namespace
-        #[arg(long)]
-        namespace: String,
-        /// Pod name
-        #[arg(long)]
-        name: String,
-    },
-    /// Release a pod IP
-    Release {
-        /// Namespace
-        namespace: String,
-        /// Pod name
-        name: String,
-    },
     /// List ClusterIP services
     Services,
     /// Register a ClusterIP service
@@ -3187,18 +1863,9 @@ async fn dispatch_kafka(c: &ApiClient, cmd: KafkaCmd) -> Result<()> {
 /// extension routes (`/api/streams/connect/workers`).
 async fn dispatch_connect(c: &ApiClient, cmd: ConnectCmd) -> Result<()> {
     match cmd {
-        ConnectCmd::Worker { cmd } => match cmd {
-            ConnectWorkerCmd::List => c.get("/api/streams/connect/workers").await,
-            ConnectWorkerCmd::Status { id } => {
-                c.get(&format!("/api/streams/connect/workers/{id}")).await
-            }
-        },
         ConnectCmd::Connector { cmd } => match cmd {
             ConnectConnectorCmd::List => c.get("/connectors").await,
             ConnectConnectorCmd::Get { name } => c.get(&format!("/connectors/{name}")).await,
-            ConnectConnectorCmd::Offsets { name } => {
-                c.get(&format!("/connectors/{name}/offsets")).await
-            }
             ConnectConnectorCmd::Create { name, configs } => {
                 let mut cfg_map = serde_json::Map::new();
                 for kv in &configs {
@@ -3227,10 +1894,6 @@ async fn dispatch_connect(c: &ApiClient, cmd: ConnectCmd) -> Result<()> {
             ConnectTaskCmd::List { connector } => {
                 c.get(&format!("/connectors/{connector}/tasks")).await
             }
-            ConnectTaskCmd::Status { connector, task } => {
-                c.get(&format!("/connectors/{connector}/tasks/{task}/status"))
-                    .await
-            }
             ConnectTaskCmd::Restart { connector, task } => {
                 c.post(
                     &format!("/connectors/{connector}/tasks/{task}/restart"),
@@ -3248,55 +1911,28 @@ async fn run(cli: Cli) -> Result<()> {
     let k = Kube(&c);
 
     match cli.command {
-        Commands::User { cmd } => cavectl::native::user::dispatch(&c, cmd).await,
+        Commands::User { cmd } => cavectl::user::dispatch(&c, cmd).await,
 
         // ── Flags ─────────────────────────────────────────────────────────────
         Commands::Flags { cmd } => match cmd {
-            FlagsCmd::List => c.get("/api/flags").await,
-            FlagsCmd::Create { name, key, enabled } => {
-                c.post("/api/flags", json!({ "name": name, "key": key, "enabled": enabled }))
-                    .await
-            }
-            FlagsCmd::Toggle { key } => {
-                c.post(&format!("/api/flags/{key}/toggle"), json!({})).await
-            }
-            FlagsCmd::Delete { key } => c.delete(&format!("/api/flags/{key}")).await,
+            FlagsCmd::List => c.get("/api/admin/features").await,
+            FlagsCmd::Delete { key } => c.delete(&format!("/api/admin/features/{key}")).await,
         },
 
         // ── Secrets ───────────────────────────────────────────────────────────
         Commands::Secrets { cmd } => match cmd {
-            SecretsCmd::List => c.get("/api/secrets").await,
             SecretsCmd::Scan { content, file } => {
                 let text = resolve_content(content, file).await?;
                 c.post("/api/secrets/scan", json!({ "content": text })).await
-            }
-            SecretsCmd::Add { name, value, kind } => {
-                c.post("/api/secrets", json!({ "name": name, "value": value, "kind": kind }))
-                    .await
-            }
-            SecretsCmd::Rotate { name } => {
-                c.post(&format!("/api/secrets/{name}/rotate"), json!({})).await
             }
         },
 
         // ── Scan ──────────────────────────────────────────────────────────────
         Commands::Scan { cmd } => match cmd {
-            ScanCmd::Start { repo, branch } => {
-                c.post("/api/scan", json!({ "repo": repo, "branch": branch })).await
-            }
-            ScanCmd::List => c.get("/api/scan").await,
-            ScanCmd::Results { id } => c.get(&format!("/api/scan/{id}/results")).await,
             ScanCmd::Image { target, report_format, severity } => {
                 c.post(
                     "/api/scan/image",
                     json!({ "target": target, "format": report_format, "severity": severity }),
-                )
-                .await
-            }
-            ScanCmd::Fs { path, report_format } => {
-                c.post(
-                    "/api/scan/fs",
-                    json!({ "path": path.to_string_lossy(), "format": report_format }),
                 )
                 .await
             }
@@ -3307,36 +1943,10 @@ async fn run(cli: Cli) -> Result<()> {
                 )
                 .await
             }
-            ScanCmd::Secret { path, report_format } => {
-                c.post(
-                    "/api/scan/secret",
-                    json!({ "path": path.to_string_lossy(), "format": report_format }),
-                )
-                .await
-            }
-            ScanCmd::License { path, report_format } => {
-                c.post(
-                    "/api/scan/license",
-                    json!({ "path": path.to_string_lossy(), "format": report_format }),
-                )
-                .await
-            }
-            ScanCmd::Sbom { target, report_format } => {
-                c.post(
-                    "/api/scan/sbom",
-                    json!({ "target": target, "format": report_format }),
-                )
-                .await
-            }
         },
 
         // ── Vulns ─────────────────────────────────────────────────────────────
         Commands::Vulns { cmd } => match cmd {
-            VulnsCmd::Scan { target } => {
-                c.post("/api/vulns/scan", json!({ "target": target })).await
-            }
-            VulnsCmd::List => c.get("/api/vulns").await,
-            VulnsCmd::Detail { id } => c.get(&format!("/api/vulns/{id}")).await,
             VulnsCmd::Health => c.get("/api/vulns/health").await,
             VulnsCmd::ScanTypes => c.get("/api/vulns/scan-types").await,
             VulnsCmd::Finding { cmd } => match cmd {
@@ -3397,10 +2007,6 @@ async fn run(cli: Cli) -> Result<()> {
 
         // ── SBOM ──────────────────────────────────────────────────────────────
         Commands::Sbom { cmd } => match cmd {
-            SbomCmd::Generate { project, version } => {
-                c.post("/api/sbom", json!({ "project": project, "version": version })).await
-            }
-            SbomCmd::List => c.get("/api/sbom").await,
             SbomCmd::Detail { id } => c.get(&format!("/api/sbom/{id}")).await,
             SbomCmd::Ingest { file, project_uuid } => {
                 use base64::Engine;
@@ -3446,19 +2052,6 @@ async fn run(cli: Cli) -> Result<()> {
             },
             SbomCmd::Portfolio => c.get("/api/v1/metrics/portfolio").await,
         },
-
-        // ── Registry (legacy alias of `artifacts pulp`) ──────────────────────
-        Commands::Registry { cmd } => match cmd {
-            RegistryCmd::List => c.get("/api/registry").await,
-            RegistryCmd::Push { image } => {
-                c.post("/api/registry/push", json!({ "image": image })).await
-            }
-            RegistryCmd::Pull { image } => {
-                c.post("/api/registry/pull", json!({ "image": image })).await
-            }
-            RegistryCmd::Gc => c.post("/api/registry/gc", json!({})).await,
-        },
-
         // ── Artifacts (Harbor + Pulp + Nexus + Cosign consolidated) ──────────
         Commands::Artifacts { cmd } => match cmd {
             ArtifactsCmd::Health => c.get("/api/artifacts/health").await,
@@ -3466,42 +2059,6 @@ async fn run(cli: Cli) -> Result<()> {
                 HarborCmd::Projects => c.get("/api/v2.0/projects").await,
                 HarborCmd::ProjectCreate { name } => {
                     c.post("/api/v2.0/projects", json!({ "project_name": name })).await
-                }
-                HarborCmd::Push { image } => {
-                    c.post("/api/registry/push", json!({ "image": image })).await
-                }
-                HarborCmd::Pull { image } => {
-                    c.post("/api/registry/pull", json!({ "image": image })).await
-                }
-                HarborCmd::Scan { digest } => {
-                    c.post("/api/v2.0/scanners/scan", json!({ "digest": digest })).await
-                }
-            },
-            ArtifactsCmd::Pulp { cmd } => match cmd {
-                PulpCmd::Sync { repository, remote } => {
-                    c.post(
-                        "/api/artifacts/repositories/sync",
-                        json!({ "repository": repository, "remote": remote }),
-                    )
-                    .await
-                }
-                PulpCmd::Publish { repository } => {
-                    c.post(
-                        "/api/artifacts/publications",
-                        json!({ "repository": repository }),
-                    )
-                    .await
-                }
-                PulpCmd::Distribute { publication, base_path } => {
-                    c.post(
-                        "/api/artifacts/distributions",
-                        json!({ "publication": publication, "base_path": base_path }),
-                    )
-                    .await
-                }
-                PulpCmd::Content { repository } => {
-                    c.get(&format!("/api/artifacts/content?repository={repository}"))
-                        .await
                 }
             },
             ArtifactsCmd::Nexus { cmd } => match cmd {
@@ -3564,10 +2121,6 @@ async fn run(cli: Cli) -> Result<()> {
 
         // ── Gateway ───────────────────────────────────────────────────────────
         Commands::Gateway { cmd } => match cmd {
-            GatewayCmd::Routes => c.get("/api/gateway/routes").await,
-            GatewayCmd::Services => c.get("/api/gateway/services").await,
-            GatewayCmd::Plugins => c.get("/api/gateway/plugins").await,
-            GatewayCmd::Stats => c.get("/api/gateway/stats").await,
             GatewayCmd::Gravitee { cmd } => match cmd {
                 GraviteeCmd::Apis => c.get("/api/gateway/gravitee/apis").await,
                 GraviteeCmd::Plans => c.get("/api/gateway/gravitee/plans").await,
@@ -3583,50 +2136,7 @@ async fn run(cli: Cli) -> Result<()> {
             PgCmd::Migrations => c.get("/api/pg/migrations").await,
             PgCmd::Pools => c.get("/api/pg/pools").await,
             PgCmd::Queries => c.get("/api/pg/queries").await,
-            PgCmd::Backup { database } => {
-                c.post("/api/pg/backup", json!({ "database": database })).await
-            }
         },
-
-        // ── Rdbms (rdbms-operator: cluster lifecycle) ─────────────────────────
-        Commands::Rdbms { cmd } => match cmd {
-            RdbmsCmd::ClusterList => c.get("/api/rdbms-operator/clusters").await,
-            RdbmsCmd::ClusterGet { name } => {
-                c.get(&format!(
-                    "/api/rdbms-operator/clusters/{}",
-                    urlencode(&name)
-                ))
-                .await
-            }
-            RdbmsCmd::ClusterDescribe { name } => {
-                c.get(&format!(
-                    "/api/rdbms-operator/clusters/{}/describe",
-                    urlencode(&name)
-                ))
-                .await
-            }
-            RdbmsCmd::ClusterFailover { name } => {
-                c.post(
-                    &format!(
-                        "/api/rdbms-operator/clusters/{}/failover",
-                        urlencode(&name)
-                    ),
-                    json!({}),
-                )
-                .await
-            }
-            RdbmsCmd::ClusterScale { name, instances } => {
-                c.post(
-                    &format!(
-                        "/api/rdbms-operator/clusters/{}/scale",
-                        urlencode(&name)
-                    ),
-                    json!({ "instances": instances }),
-                )
-                .await
-            }
-        },
-
         // ── Docdb ─────────────────────────────────────────────────────────────
         Commands::Docdb { cmd } => match cmd {
             DocdbCmd::Health => c.get("/api/docdb/health").await,
@@ -3662,122 +2172,7 @@ async fn run(cli: Cli) -> Result<()> {
         // ── Cache ─────────────────────────────────────────────────────────────
         Commands::Cache { cmd } => match cmd {
             CacheCmd::Health => c.get("/api/cache/health").await,
-            CacheCmd::Keys { pattern } => {
-                c.get(&format!("/api/cache/keys?pattern={}", urlencode(&pattern))).await
-            }
-            CacheCmd::Get { key } => {
-                c.get(&format!("/api/cache/keys/{}", urlencode(&key))).await
-            }
-            CacheCmd::Set { key, value, ttl } => {
-                let parsed: serde_json::Value =
-                    serde_json::from_str(&value).unwrap_or_else(|_| json!(value));
-                c.post(
-                    "/api/cache/keys",
-                    json!({ "key": key, "value": parsed, "ttl": ttl }),
-                )
-                .await
-            }
-            CacheCmd::Del { key } => {
-                c.delete(&format!("/api/cache/keys/{}", urlencode(&key))).await
-            }
-            CacheCmd::Stats => c.get("/api/cache/stats").await,
-            CacheCmd::Pubsub => c.get("/api/cache/pubsub").await,
-            CacheCmd::Publish { channel, message } => {
-                c.post(
-                    "/api/cache/pubsub/publish",
-                    json!({ "channel": channel, "message": message }),
-                )
-                .await
-            }
         },
-
-        // ── Lakehouse (Iceberg + DataFusion) ──────────────────────────────────
-        Commands::Lakehouse { cmd } => match cmd {
-            LakehouseCmd::Health => c.get("/api/lakehouse/health").await,
-            LakehouseCmd::Catalogs => c.get("/api/lakehouse/catalogs").await,
-            LakehouseCmd::Namespaces { catalog } => {
-                c.get(&format!(
-                    "/api/lakehouse/catalogs/{}/namespaces",
-                    urlencode(&catalog)
-                ))
-                .await
-            }
-            LakehouseCmd::Tables { catalog, namespace } => {
-                c.get(&format!(
-                    "/api/lakehouse/catalogs/{}/namespaces/{}/tables",
-                    urlencode(&catalog),
-                    urlencode(&namespace)
-                ))
-                .await
-            }
-            LakehouseCmd::Describe {
-                catalog,
-                namespace,
-                table,
-            } => {
-                c.get(&format!(
-                    "/api/lakehouse/catalogs/{}/namespaces/{}/tables/{}",
-                    urlencode(&catalog),
-                    urlencode(&namespace),
-                    urlencode(&table)
-                ))
-                .await
-            }
-            LakehouseCmd::Snapshots {
-                catalog,
-                namespace,
-                table,
-            } => {
-                c.get(&format!(
-                    "/api/lakehouse/catalogs/{}/namespaces/{}/tables/{}/snapshots",
-                    urlencode(&catalog),
-                    urlencode(&namespace),
-                    urlencode(&table)
-                ))
-                .await
-            }
-            LakehouseCmd::Query { sql, explain } => {
-                c.post(
-                    "/api/lakehouse/query",
-                    json!({ "sql": sql, "explain": explain }),
-                )
-                .await
-            }
-            LakehouseCmd::Compact {
-                catalog,
-                namespace,
-                table,
-            } => {
-                c.post(
-                    &format!(
-                        "/api/lakehouse/catalogs/{}/namespaces/{}/tables/{}/compact",
-                        urlencode(&catalog),
-                        urlencode(&namespace),
-                        urlencode(&table)
-                    ),
-                    json!({}),
-                )
-                .await
-            }
-            LakehouseCmd::ExpireSnapshots {
-                catalog,
-                namespace,
-                table,
-                older_than_days,
-            } => {
-                c.post(
-                    &format!(
-                        "/api/lakehouse/catalogs/{}/namespaces/{}/tables/{}/expire-snapshots",
-                        urlencode(&catalog),
-                        urlencode(&namespace),
-                        urlencode(&table)
-                    ),
-                    json!({ "older_than_days": older_than_days }),
-                )
-                .await
-            }
-        },
-
         // ── Kafka (legacy alias of `streams kafka`) ───────────────────────────
         Commands::Kafka { cmd } => dispatch_kafka(&c, cmd).await,
 
@@ -3785,14 +2180,6 @@ async fn run(cli: Cli) -> Result<()> {
         Commands::Streams { cmd } => match cmd {
             StreamsCmd::Health => c.get("/api/streams/health").await,
             StreamsCmd::Kafka { cmd } => dispatch_kafka(&c, cmd).await,
-            StreamsCmd::Kraft { cmd } => match cmd {
-                KraftCmd::DescribeQuorum => c.get("/api/streams/kraft/describe-quorum").await,
-                KraftCmd::Voters         => c.get("/api/streams/kraft/voters").await,
-                KraftCmd::Leader         => c.get("/api/streams/kraft/leader").await,
-                KraftCmd::Log            => c.get("/api/streams/kraft/log").await,
-                KraftCmd::Snapshot       => c.get("/api/streams/kraft/snapshot").await,
-                KraftCmd::Records        => c.get("/api/streams/kraft/records").await,
-            },
             StreamsCmd::Connect { cmd } => dispatch_connect(&c, cmd).await,
             StreamsCmd::Pulsar { cmd } => match cmd {
                 PulsarCmd::Tenants => c.get("/api/streams/pulsar/tenants").await,
@@ -3868,41 +2255,18 @@ async fn run(cli: Cli) -> Result<()> {
 
         // ── Infra ─────────────────────────────────────────────────────────────
         Commands::Infra { cmd } => match cmd {
-            InfraCmd::Intent => c.get("/api/infra/intent").await,
             InfraCmd::Plan { stack } => {
                 c.post("/api/infra/plan", json!({ "stack": stack })).await
             }
             InfraCmd::Apply { stack } => {
                 c.post("/api/infra/apply", json!({ "stack": stack })).await
             }
-            InfraCmd::Destroy { stack } => {
-                c.post("/api/infra/destroy", json!({ "stack": stack })).await
-            }
-            InfraCmd::State { stack } => match stack {
-                Some(s) => c.get(&format!("/api/infra/state/{s}")).await,
-                None => c.get("/api/infra/state").await,
-            },
             InfraCmd::Drift => c.get("/api/infra/drift").await,
         },
 
         // ── Alerts ────────────────────────────────────────────────────────────
         Commands::Alerts { cmd } => match cmd {
             AlertsCmd::List => c.get("/api/alerts").await,
-            AlertsCmd::Create { name, expr, severity } => {
-                c.post(
-                    "/api/alerts",
-                    json!({ "name": name, "expr": expr, "severity": severity }),
-                )
-                .await
-            }
-            AlertsCmd::Silence { id, duration } => {
-                c.post(
-                    &format!("/api/alerts/{id}/silence"),
-                    json!({ "duration": duration }),
-                )
-                .await
-            }
-            AlertsCmd::Routes => c.get("/api/alerts/routes").await,
         },
 
         // ── Incidents ─────────────────────────────────────────────────────────
@@ -3912,7 +2276,7 @@ async fn run(cli: Cli) -> Result<()> {
                 c.post("/api/incidents", json!({ "title": title, "severity": severity })).await
             }
             IncidentsCmd::Ack { id } => {
-                c.post(&format!("/api/incidents/{id}/ack"), json!({})).await
+                c.post(&format!("/api/incidents/{id}/acknowledge"), json!({})).await
             }
             IncidentsCmd::Resolve { id } => {
                 c.post(&format!("/api/incidents/{id}/resolve"), json!({})).await
@@ -3924,168 +2288,46 @@ async fn run(cli: Cli) -> Result<()> {
 
         // ── SLO ───────────────────────────────────────────────────────────────
         Commands::Slo { cmd } => match cmd {
-            SloCmd::List => c.get("/api/slo").await,
-            SloCmd::Create { name, target, window } => {
-                c.post("/api/slo", json!({ "name": name, "target": target, "window": window }))
-                    .await
-            }
-            SloCmd::Budget { id } => c.get(&format!("/api/slo/{id}/budget")).await,
-            SloCmd::Compliance => c.get("/api/slo/compliance").await,
+            SloCmd::List => c.get("/api/slo/slos").await,
+            SloCmd::Budget { id } => c.get(&format!("/api/slo/slos/{id}/budget")).await,
         },
 
         // ── Uptime ────────────────────────────────────────────────────────────
         Commands::Uptime { cmd } => match cmd {
             UptimeCmd::Probes => c.get("/api/uptime/probes").await,
             UptimeCmd::Status => c.get("/api/uptime/status").await,
-            UptimeCmd::Stats => c.get("/api/uptime/stats").await,
         },
-
-        // ── Cost ──────────────────────────────────────────────────────────────
-        Commands::Cost { cmd } => match cmd {
-            CostCmd::Summary => c.get("/api/cost/summary").await,
-            CostCmd::Breakdown { period } => {
-                c.get(&format!("/api/cost/breakdown?period={period}")).await
-            }
-            CostCmd::Forecast => c.get("/api/cost/forecast").await,
-        },
-
         // ── Chat ──────────────────────────────────────────────────────────────
         Commands::Chat { cmd } => match cmd {
             ChatCmd::Channels => c.get("/api/chat/channels").await,
-            ChatCmd::Send { channel, message } => {
-                c.post("/api/chat/messages", json!({ "channel": channel, "message": message }))
-                    .await
-            }
-            ChatCmd::Threads { channel } => c.get(&format!("/api/chat/threads/{channel}")).await,
         },
-
-        // ── Workflows ─────────────────────────────────────────────────────────
-        Commands::Workflows { cmd } => match cmd {
-            WorkflowsCmd::List => c.get("/api/workflows").await,
-            WorkflowsCmd::Create { name, trigger } => {
-                c.post("/api/workflows", json!({ "name": name, "trigger": trigger })).await
-            }
-            WorkflowsCmd::Run { id } => {
-                c.post(&format!("/api/workflows/{id}/run"), json!({})).await
-            }
-            WorkflowsCmd::Status { id } => c.get(&format!("/api/workflows/{id}/status")).await,
-        },
-
         // ── Chaos ─────────────────────────────────────────────────────────────
         Commands::Chaos { cmd } => match cmd {
             ChaosCmd::Experiments => c.get("/api/chaos/experiments").await,
-            ChaosCmd::Templates => c.get("/api/chaos/templates").await,
-            ChaosCmd::Run { template, namespace } => {
-                c.post(
-                    "/api/chaos/run",
-                    json!({ "template": template, "namespace": namespace }),
-                )
-                .await
-            }
         },
-
-        // ── Policy ────────────────────────────────────────────────────────────
-        Commands::Policy { cmd } => match cmd {
-            PolicyCmd::List => c.get("/api/policy").await,
-            PolicyCmd::Evaluate { input, package } => {
-                let input_val: serde_json::Value = serde_json::from_str(&input)
-                    .unwrap_or(serde_json::Value::String(input));
-                c.post(
-                    "/api/policy/evaluate",
-                    json!({ "input": input_val, "package": package }),
-                )
-                .await
-            }
-            PolicyCmd::Audit => c.get("/api/policy/audit").await,
-        },
-
-        // ── DAST ──────────────────────────────────────────────────────────────
-        Commands::Dast { cmd } => match cmd {
-            DastCmd::Scans => c.get("/api/dast/scans").await,
-            DastCmd::Start { target, profile } => {
-                c.post("/api/dast/scans", json!({ "target": target, "profile": profile })).await
-            }
-            DastCmd::Findings { scan_id } => match scan_id {
-                Some(id) => c.get(&format!("/api/dast/findings?scan_id={id}")).await,
-                None => c.get("/api/dast/findings").await,
-            },
-        },
-
         // ── PAM ───────────────────────────────────────────────────────────────
         Commands::Pam { cmd } => match cmd {
             PamCmd::Sessions => c.get("/api/pam/sessions").await,
-            PamCmd::Checkout { resource, reason } => {
-                c.post("/api/pam/checkout", json!({ "resource": resource, "reason": reason }))
-                    .await
-            }
             PamCmd::Audit => c.get("/api/pam/audit").await,
         },
-
-        // ── PII ───────────────────────────────────────────────────────────────
-        Commands::Pii { cmd } => match cmd {
-            PiiCmd::Scan { content, file } => {
-                let text = resolve_content(content, file).await?;
-                c.post("/api/pii/scan", json!({ "content": text })).await
-            }
-            PiiCmd::Findings => c.get("/api/pii/findings").await,
-            PiiCmd::Redact { content } => {
-                c.post("/api/pii/redact", json!({ "content": content })).await
-            }
-        },
-
         // ── Backup ────────────────────────────────────────────────────────────
         Commands::Backup { cmd } => match cmd {
-            BackupCmd::List => c.get("/api/backup").await,
-            BackupCmd::Create { namespace, schedule } => {
-                c.post("/api/backup", json!({ "namespace": namespace, "schedule": schedule }))
-                    .await
-            }
-            BackupCmd::Restore { id } => {
-                c.post(&format!("/api/backup/{id}/restore"), json!({})).await
-            }
-            BackupCmd::Policies => c.get("/api/backup/policies").await,
+            BackupCmd::List => c.get("/api/backup/backups").await,
         },
-
-        // ── Forensics ─────────────────────────────────────────────────────────
-        Commands::Forensics { cmd } => match cmd {
-            ForensicsCmd::Collect { pod, namespace } => {
-                c.post("/api/forensics/collect", json!({ "pod": pod, "namespace": namespace }))
-                    .await
-            }
-            ForensicsCmd::Analyze { id } => {
-                c.post("/api/forensics/analyze", json!({ "id": id })).await
-            }
-            ForensicsCmd::Timeline { id } => {
-                c.get(&format!("/api/forensics/timeline/{id}")).await
-            }
-        },
-
-        // ── Profiler ──────────────────────────────────────────────────────────
-        Commands::Profiler { cmd } => match cmd {
-            ProfilerCmd::Profiles => c.get("/api/profiler/profiles").await,
-            ProfilerCmd::Flamegraph { id } => {
-                c.get(&format!("/api/profiler/flamegraph/{id}")).await
-            }
-            ProfilerCmd::Top => c.get("/api/profiler/top").await,
-        },
-
         // ── Devlake ───────────────────────────────────────────────────────────
         Commands::Devlake { cmd } => match cmd {
-            DevlakeCmd::Metrics => c.get("/api/devlake/metrics").await,
             DevlakeCmd::Dora => c.get("/api/devlake/dora").await,
-            DevlakeCmd::Activity => c.get("/api/devlake/activity").await,
         },
 
         // ── AI Obs ────────────────────────────────────────────────────────────
         Commands::AiObs { cmd } => match cmd {
             AiObsCmd::Traces => c.get("/api/ai-obs/traces").await,
-            AiObsCmd::Costs => c.get("/api/ai-obs/costs").await,
-            AiObsCmd::Models => c.get("/api/ai-obs/models").await,
+            AiObsCmd::Costs => c.get("/api/ai-obs/stats/costs").await,
+            AiObsCmd::Models => c.get("/api/ai-obs/stats/models").await,
         },
 
         // ── Portal ────────────────────────────────────────────────────────────
         Commands::Portal { cmd } => match cmd {
-            PortalCmd::Status => c.get("/api/portal/status").await,
             PortalCmd::Audit { tenant } => {
                 let t = tenant.unwrap_or_else(|| "default".to_string());
                 c.get(&format!("/admin/_audit.json?tenant_id={t}")).await
@@ -4164,23 +2406,6 @@ source_root = "src"
                 Ok(())
             }
         },
-
-        // ── Scaffold ──────────────────────────────────────────────────────────
-        Commands::Scaffold { cmd } => match cmd {
-            ScaffoldCmd::Create {
-                template,
-                name,
-                output_dir,
-            } => {
-                c.post(
-                    "/api/scaffold",
-                    json!({ "template": template, "name": name, "output_dir": output_dir }),
-                )
-                .await
-            }
-            ScaffoldCmd::Templates => c.get("/api/scaffold/templates").await,
-        },
-
         // ── Sign ──────────────────────────────────────────────────────────────
         Commands::Sign { cmd } => match cmd {
             SignCmd::Sign { artifact, key_id } => {
@@ -4197,7 +2422,6 @@ source_root = "src"
 
         // ── Status ────────────────────────────────────────────────────────────
         Commands::Status { cmd } => match cmd {
-            StatusCmd::Services => c.get("/api/status/services").await,
             StatusCmd::Health => c.get("/health").await,
         },
 
@@ -4462,16 +2686,6 @@ source_root = "src"
         // ── net ───────────────────────────────────────────────────────────────
         Commands::Net { cmd } => match cmd {
             NetCmd::Pods => c.get("/api/net/pods").await,
-            NetCmd::Alloc { namespace, name } => {
-                c.post(
-                    "/api/net/pods",
-                    json!({ "namespace": namespace, "name": name }),
-                )
-                .await
-            }
-            NetCmd::Release { namespace, name } => {
-                c.delete(&format!("/api/net/pods/{namespace}/{name}")).await
-            }
             NetCmd::Services => c.get("/api/net/services").await,
             NetCmd::RegisterService { namespace, name, port, target_port } => {
                 c.post(
@@ -4534,86 +2748,20 @@ source_root = "src"
                 c.get("/api/portal/cloud-controller-manager/health").await
             }
         },
-
-        // ── keda (event-driven autoscaler) ────────────────────────────────────
-        // ── Vault ─────────────────────────────────────────────────────────────
-        Commands::Vault { cmd } => match cmd {
-            VaultCmd::Backends => c.get("/api/vault/backends").await,
-            VaultCmd::List { backend } => {
-                c.get(&format!("/api/vault/backends/{}/paths", urlencode(&backend))).await
-            }
-            VaultCmd::Meta { backend, path } => {
-                c.get(&format!(
-                    "/api/vault/backends/{}/paths/{}",
-                    urlencode(&backend),
-                    urlencode(&path)
-                ))
-                .await
-            }
-            VaultCmd::Audit { limit } => c.get(&format!("/api/vault/audit?limit={limit}")).await,
-            VaultCmd::Status => c.get("/api/vault/status").await,
-        },
-
         // ── Mesh ──────────────────────────────────────────────────────────────
         Commands::Mesh { cmd } => match cmd {
-            MeshCmd::Policies => c.get("/api/mesh/authz").await,
-            MeshCmd::Get { name } => c.get(&format!("/api/mesh/authz/{}", urlencode(&name))).await,
-            MeshCmd::Flows { limit } => c.get(&format!("/api/mesh/flows?limit={limit}")).await,
-            MeshCmd::Waypoints => c.get("/api/mesh/waypoints").await,
-            MeshCmd::Peers => c.get("/api/mesh/peers").await,
+            MeshCmd::Policies => c.get("/api/mesh/authorizationpolicies").await,
         },
 
         // ── Kamaji ────────────────────────────────────────────────────────────
         Commands::Kamaji { cmd } => match cmd {
-            KamajiCmd::TcpList => c.get("/api/kamaji/tcps").await,
-            KamajiCmd::TcpGet { name } => {
-                c.get(&format!("/api/kamaji/tcps/{}", urlencode(&name))).await
-            }
-            KamajiCmd::TcpScale { name, replicas } => {
-                c.post(
-                    &format!("/api/kamaji/tcps/{}/scale", urlencode(&name)),
-                    json!({ "replicas": replicas }),
-                )
-                .await
-            }
-            KamajiCmd::TcpUpgradePlan { name, target_version } => {
-                c.post(
-                    &format!("/api/kamaji/tcps/{}/upgrade-plan", urlencode(&name)),
-                    json!({ "target_version": target_version }),
-                )
-                .await
-            }
+            KamajiCmd::TcpList => c.get("/api/kamaji/tenants").await,
         },
-
-        // ── Permission ────────────────────────────────────────────────────────
-        Commands::Permission { cmd } => match cmd {
-            PermissionCmd::Subjects => c.get("/api/permission/subjects").await,
-            PermissionCmd::Assignments => c.get("/api/permission/assignments").await,
-            PermissionCmd::Check { principal, permission } => {
-                c.post(
-                    "/api/permission/check",
-                    json!({ "principal": principal, "permission": permission }),
-                )
-                .await
-            }
-            PermissionCmd::Catalog => c.get("/api/permission/catalog").await,
-        },
-
-        // ── Compliance ────────────────────────────────────────────────────────
-        Commands::Compliance { cmd } => match cmd {
-            ComplianceCmd::Snapshot => c.get("/api/compliance/snapshot").await,
-            ComplianceCmd::Refresh => c.post("/api/compliance/refresh", json!({})).await,
-            ComplianceCmd::Score => c.get("/api/compliance/score").await,
-        },
-
         // ── Cluster ───────────────────────────────────────────────────────────
         Commands::Cluster { cmd } => match cmd {
             ClusterCmd::List => c.get("/api/cluster/clusters").await,
             ClusterCmd::Get { name } => {
                 c.get(&format!("/api/cluster/clusters/{}", urlencode(&name))).await
-            }
-            ClusterCmd::Nodes { name } => {
-                c.get(&format!("/api/cluster/clusters/{}/nodes", urlencode(&name))).await
             }
             ClusterCmd::Upgrade { name, target_version } => {
                 c.post(
@@ -4622,59 +2770,6 @@ source_root = "src"
                 )
                 .await
             }
-        },
-
-        // ── KubeProxy ─────────────────────────────────────────────────────────
-        Commands::KubeProxy { cmd } => match cmd {
-            KubeProxyCmd::Mode => c.get("/api/kube-proxy/mode").await,
-            KubeProxyCmd::Services => c.get("/api/kube-proxy/services").await,
-            KubeProxyCmd::SyncStats => c.get("/api/kube-proxy/sync-stats").await,
-            KubeProxyCmd::Errors => c.get("/api/kube-proxy/errors").await,
-        },
-
-        // ── Tracing ───────────────────────────────────────────────────────────
-        Commands::Tracing { cmd } => match cmd {
-            TracingCmd::Stats => c.get("/api/tracing/stats").await,
-            TracingCmd::Services => c.get("/api/tracing/services").await,
-            TracingCmd::Trace { trace_id } => {
-                c.get(&format!("/api/tracing/traces/{}", urlencode(&trace_id))).await
-            }
-            TracingCmd::Retention => c.get("/api/tracing/retention").await,
-        },
-
-        // ── Tier1 cavectl batch (2026-05-11): 19 crates ────────────────────────
-        Commands::Auth { cmd } => match cmd {
-            AuthCmd::Status            => c.get("/api/auth/status").await,
-            AuthCmd::Sessions          => c.get("/api/auth/sessions").await,
-            AuthCmd::Users             => c.get("/api/auth/users").await,
-            AuthCmd::Realms            => c.get("/api/auth/realms").await,
-            AuthCmd::Clients           => c.get("/api/auth/clients").await,
-            AuthCmd::Events            => c.get("/api/auth/events").await,
-            AuthCmd::SamlMetadata      => c.get("/api/auth/saml/metadata").await,
-            AuthCmd::SamlVerifyRequest => c.get("/api/auth/saml/verify").await,
-            AuthCmd::SamlC14n          => c.get("/api/auth/saml/c14n").await,
-            // LDAP federation
-            AuthCmd::LdapTestConnection => c.get(cavectl::auth::ldap::PATH_TEST_CONNECTION).await,
-            AuthCmd::LdapSyncUsers      => c.get(cavectl::auth::ldap::PATH_SYNC_USERS).await,
-            AuthCmd::LdapSyncGroups     => c.get(cavectl::auth::ldap::PATH_SYNC_GROUPS).await,
-            // Kerberos / SPNEGO
-            AuthCmd::KerberosValidateKeytab => c.get(cavectl::auth::kerberos::PATH_VALIDATE_KEYTAB).await,
-            AuthCmd::KerberosTestSpnego     => c.get(cavectl::auth::kerberos::PATH_TEST_SPNEGO).await,
-        },
-        Commands::ContainerScan { cmd } => match cmd {
-            ContainerScanCmd::List            => c.get("/api/container-scan/list").await,
-            ContainerScanCmd::Get             => c.get("/api/container-scan/get").await,
-            ContainerScanCmd::Scan            => c.get("/api/container-scan/scan").await,
-            ContainerScanCmd::Vulnerabilities => c.get("/api/container-scan/vulnerabilities").await,
-            ContainerScanCmd::Images          => c.get("/api/container-scan/images").await,
-            ContainerScanCmd::Policies        => c.get("/api/container-scan/policies").await,
-            ContainerScanCmd::History         => c.get("/api/container-scan/history").await,
-            ContainerScanCmd::Reports         => c.get("/api/container-scan/reports").await,
-        },
-        Commands::Dashboard { cmd } => match cmd {
-            DashboardCmd::List => c.get("/api/dashboard/list").await,
-            DashboardCmd::Get => c.get("/api/dashboard/get").await,
-            DashboardCmd::Import => c.get("/api/dashboard/import").await,
         },
         Commands::Deploy { cmd } => match cmd {
             DeployCmd::App { cmd } => match cmd {
@@ -4737,181 +2832,21 @@ source_root = "src"
                 }
             },
         },
-        Commands::Dns { cmd } => match cmd {
-            DnsCmd::Zones => c.get("/api/dns/zones").await,
-            DnsCmd::Records => c.get("/api/dns/records").await,
-            DnsCmd::Query => c.get("/api/dns/query").await,
-        },
         Commands::Erp { cmd } => match cmd {
-            ErpCmd::Invoices   => c.get("/api/erp/invoices").await,
-            ErpCmd::Customers  => c.get("/api/erp/customers").await,
-            ErpCmd::Ledger     => c.get("/api/erp/ledger").await,
-            ErpCmd::Inventory  => c.get("/api/erp/inventory").await,
-            ErpCmd::Accounting => c.get("/api/erp/accounting").await,
-            ErpCmd::Hr         => c.get("/api/erp/hr").await,
             ErpCmd::Projects   => c.get("/api/erp/projects").await,
-        },
-        Commands::Ha { cmd } => match cmd {
-            HaCmd::Status => c.get("/api/ha/status").await,
-            HaCmd::Failovers => c.get("/api/ha/failovers").await,
-            HaCmd::Trigger => c.post("/api/ha/trigger", json!({})).await,
-        },
-        Commands::Knative { cmd } => match cmd {
-            KnativeServiceCmd::Services => c.get("/api/knative/services").await,
-            KnativeServiceCmd::Revisions => c.get("/api/knative/revisions").await,
-            KnativeServiceCmd::Routes => c.get("/api/knative/routes").await,
-        },
-        Commands::LlmGateway { cmd } => match cmd {
-            LlmGwCmd::Routes => c.get("/api/llm-gateway/routes").await,
-            LlmGwCmd::Usage => c.get("/api/llm-gateway/usage").await,
-            LlmGwCmd::Limits => c.get("/api/llm-gateway/limits").await,
-        },
-        Commands::Logs { cmd } => match cmd {
-            LogsCmd::Streams => c.get("/api/logs/streams").await,
-            LogsCmd::Query => c.get("/api/logs/query").await,
-            LogsCmd::Sinks => c.get("/api/logs/sinks").await,
-        },
-        Commands::Metrics { cmd } => match cmd {
-            MetricsCmd::Series => c.get("/api/metrics/series").await,
-            MetricsCmd::Query => c.get("/api/metrics/query").await,
-            MetricsCmd::Scrapers => c.get("/api/metrics/scrapers").await,
         },
         Commands::Pipelines { cmd } => match cmd {
             PipelinesCmd::List => c.get("/api/pipelines/list").await,
             PipelinesCmd::Runs => c.get("/api/pipelines/runs").await,
-            PipelinesCmd::Trigger => c.post("/api/pipelines/trigger", json!({})).await,
-        },
-        Commands::RdbmsEngine { cmd } => match cmd {
-            RdbmsEngineCmd::Query => c.get("/api/rdbms/query").await,
-            RdbmsEngineCmd::Stats => c.get("/api/rdbms/stats").await,
-            RdbmsEngineCmd::Schemas => c.get("/api/rdbms/schemas").await,
         },
         Commands::Rollouts { cmd } => match cmd {
             RolloutsCmd::Status => c.get("/api/rollouts/status").await,
-            RolloutsCmd::Promote => c.post("/api/rollouts/promote", json!({})).await,
-            RolloutsCmd::Abort => c.post("/api/rollouts/abort", json!({})).await,
-        },
-        Commands::Security { cmd } => match cmd {
-            SecurityCmd::Events => c.get("/api/security/events").await,
-            SecurityCmd::Policies => c.get("/api/security/policies").await,
-            SecurityCmd::Audit => c.get("/api/security/audit").await,
-        },
-        Commands::Store { cmd } => match cmd {
-            StoreCmd::Buckets => c.get("/api/store/buckets").await,
-            StoreCmd::Objects => c.get("/api/store/objects").await,
-            StoreCmd::Policies => c.get("/api/store/policies").await,
-        },
-        Commands::Trace { cmd } => match cmd {
-            TraceCmd::Services => c.get("/api/trace/services").await,
-            TraceCmd::TraceId => c.get("/api/trace/trace-id").await,
-            TraceCmd::Search => c.get("/api/trace/search").await,
         },
         Commands::Tracker { cmd } => match cmd {
             TrackerCmd::Issues => c.get("/api/tracker/issues").await,
-            TrackerCmd::Create => c.post("/api/tracker/create", json!({})).await,
-            TrackerCmd::Transition => c.post("/api/tracker/transition", json!({})).await,
         },
         Commands::Upstream { cmd } => match cmd {
             UpstreamCmd::List => c.get("/api/upstream/list").await,
-            UpstreamCmd::Check => c.post("/api/upstream/check", json!({})).await,
-            UpstreamCmd::Bump => c.post("/api/upstream/bump", json!({})).await,
-        },
-        Commands::Admission { cmd } => match cmd {
-            AdmissionCmd::Decisions => c.get("/api/admission/decisions").await,
-            AdmissionCmd::Policies => c.get("/api/admission/policies").await,
-            AdmissionCmd::Audit => c.get("/api/admission/audit").await,
-        },
-        Commands::Cdc { cmd } => match cmd {
-            CdcCmd::Pipelines => c.get("/api/cdc/pipelines").await,
-            CdcCmd::Lag => c.get("/api/cdc/lag").await,
-            CdcCmd::Snapshot => c.get("/api/cdc/snapshot").await,
-        },
-        Commands::Certs { cmd } => match cmd {
-            CertsCmd::List => c.get("/api/certs/list").await,
-            CertsCmd::Issue => c.get("/api/certs/issue").await,
-            CertsCmd::Renew => c.get("/api/certs/renew").await,
-        },
-        Commands::Crm { cmd } => match cmd {
-            CrmCmd::Accounts      => c.get("/api/crm/accounts").await,
-            CrmCmd::Contacts      => c.get("/api/crm/contacts").await,
-            CrmCmd::Opportunities => c.get("/api/crm/opportunities").await,
-            CrmCmd::Activities    => c.get("/api/crm/activities").await,
-            CrmCmd::Workflows     => c.get("/api/crm/workflows").await,
-            CrmCmd::Reports       => c.get("/api/crm/reports").await,
-        },
-        Commands::Crossplane { cmd } => match cmd {
-            CrossplaneCmd::Claims => c.get("/api/crossplane/claims").await,
-            CrossplaneCmd::Compositions => c.get("/api/crossplane/compositions").await,
-            CrossplaneCmd::Providers => c.get("/api/crossplane/providers").await,
-        },
-        Commands::GitopsConfig { cmd } => match cmd {
-            GitopsCmd::Apps => c.get("/api/gitops-config/apps").await,
-            GitopsCmd::Sync => c.get("/api/gitops-config/sync").await,
-            GitopsCmd::Diff => c.get("/api/gitops-config/diff").await,
-        },
-        Commands::Karpenter { cmd } => match cmd {
-            KarpenterCmd::Nodepools => c.get("/api/karpenter/nodepools").await,
-            KarpenterCmd::Nodeclaims => c.get("/api/karpenter/nodeclaims").await,
-            KarpenterCmd::Drift => c.get("/api/karpenter/drift").await,
-        },
-        Commands::Kubevirt { cmd } => match cmd {
-            KubevirtCmd::Vms => c.get("/api/kubevirt/vms").await,
-            KubevirtCmd::Vmis => c.get("/api/kubevirt/vmis").await,
-            KubevirtCmd::Migrate => c.get("/api/kubevirt/migrate").await,
-        },
-        Commands::Ledger { cmd } => match cmd {
-            LedgerCmd::Entries => c.get("/api/ledger/entries").await,
-            LedgerCmd::Verify => c.get("/api/ledger/verify").await,
-            LedgerCmd::Export => c.get("/api/ledger/export").await,
-        },
-        Commands::Oncall { cmd } => match cmd {
-            OncallCmd::Shifts => c.get("/api/oncall/shifts").await,
-            OncallCmd::Rotations => c.get("/api/oncall/rotations").await,
-            OncallCmd::Incidents => c.get("/api/oncall/incidents").await,
-        },
-        Commands::Search { cmd } => match cmd {
-            SearchCmd::Indexes => c.get("/api/search/indexes").await,
-            SearchCmd::Query => c.get("/api/search/query").await,
-            SearchCmd::Reindex => c.get("/api/search/reindex").await,
-        },
-
-        // ── Batch 4 (2026-05-13): new subcommand groups ────────────────────────
-        Commands::Spark { cmd } => match cmd {
-            SparkCmd::Applications => c.get("/api/spark/applications").await,
-            SparkCmd::Scheduled    => c.get("/api/spark/scheduled").await,
-            SparkCmd::History      => c.get("/api/spark/history").await,
-            SparkCmd::Namespaces   => c.get("/api/spark/namespaces").await,
-            SparkCmd::Status       => c.get("/api/spark/status").await,
-        },
-        Commands::Jupyter { cmd } => match cmd {
-            JupyterCmd::Servers      => c.get("/api/jupyter/servers").await,
-            JupyterCmd::Kernels      => c.get("/api/jupyter/kernels").await,
-            JupyterCmd::Notebooks    => c.get("/api/jupyter/notebooks").await,
-            JupyterCmd::Environments => c.get("/api/jupyter/environments").await,
-            JupyterCmd::Sessions     => c.get("/api/jupyter/sessions").await,
-        },
-        Commands::Mlflow { cmd } => match cmd {
-            MlflowCmd::Experiments => c.get("/api/mlflow/experiments").await,
-            MlflowCmd::Runs        => c.get("/api/mlflow/runs").await,
-            MlflowCmd::Models      => c.get("/api/mlflow/models").await,
-            MlflowCmd::Versions    => c.get("/api/mlflow/versions").await,
-            MlflowCmd::Deployments => c.get("/api/mlflow/deployments").await,
-        },
-        Commands::Flux { cmd } => match cmd {
-            FluxCmd::HelmReleases   => c.get("/api/flux/helmreleases").await,
-            FluxCmd::Kustomizations => c.get("/api/flux/kustomizations").await,
-            FluxCmd::Sources        => c.get("/api/flux/sources").await,
-            FluxCmd::Images         => c.get("/api/flux/images").await,
-            FluxCmd::Notifications  => c.get("/api/flux/notifications").await,
-        },
-
-        // ── eksik-sweep 2026-05-24: SPIRE identity (HTTP) + CIS bench (in-process)
-        Commands::Identity { cmd } => match cmd {
-            IdentityCmd::Entries    => c.get("/api/identity/entries").await,
-            IdentityCmd::Agents     => c.get("/api/identity/agents").await,
-            IdentityCmd::Bundle     => c.get("/api/identity/bundle").await,
-            IdentityCmd::Federation => c.get("/api/identity/federation").await,
-            IdentityCmd::OidcKeys   => c.get("/api/identity/oidc/keys").await,
         },
         Commands::Bench { cmd } => {
             use cave_bench::cli::{BenchSubcommand, dispatch as bench_dispatch};
@@ -4948,50 +2883,6 @@ source_root = "src"
         }
 
         Commands::Keda { cmd } => match cmd {
-            KedaCmd::ScaledObjects => c.get("/api/keda/scaledobjects").await,
-            KedaCmd::Get { name } => {
-                c.get(&format!("/api/keda/scaledobjects/{}", urlencode(&name))).await
-            }
-            KedaCmd::Scalers => c.get("/api/keda/scalers").await,
-            KedaCmd::Metrics { name } => {
-                c.get(&format!(
-                    "/api/keda/scaledobjects/{}/metrics",
-                    urlencode(&name)
-                ))
-                .await
-            }
-            KedaCmd::History { limit } => {
-                c.get(&format!("/api/keda/events?limit={limit}")).await
-            }
-            KedaCmd::Pause { name } => {
-                c.post(
-                    &format!("/api/keda/scaledobjects/{}/pause", urlencode(&name)),
-                    json!({}),
-                )
-                .await
-            }
-            KedaCmd::Resume { name } => {
-                c.post(
-                    &format!("/api/keda/scaledobjects/{}/resume", urlencode(&name)),
-                    json!({}),
-                )
-                .await
-            }
-            KedaCmd::TriggerAuthList => c.get("/api/keda/triggerauth").await,
-            KedaCmd::TriggerAuthGet { name } => {
-                c.get(&format!("/api/keda/triggerauth/{}", urlencode(&name))).await
-            }
-            KedaCmd::ScaledJobList => c.get("/api/keda/scaledjobs").await,
-            KedaCmd::ScaledJobGet { name } => {
-                c.get(&format!("/api/keda/scaledjobs/{}", urlencode(&name))).await
-            }
-            KedaCmd::ScalerStats { name } => {
-                c.get(&format!(
-                    "/api/keda/scaledobjects/{}/scaler-stats",
-                    urlencode(&name)
-                ))
-                .await
-            }
             // ── 2026-05-12: admin-portal-backed paths ──────────────────
             KedaCmd::ScaledObjectDescribe { namespace, name } => {
                 c.get(&format!(
@@ -4999,23 +2890,6 @@ source_root = "src"
                     urlencode(&namespace),
                     urlencode(&name)
                 ))
-                .await
-            }
-            KedaCmd::ScaledObjectApply { file } => {
-                let body = tokio::fs::read_to_string(&file).await.map_err(|e| {
-                    anyhow::anyhow!("Failed to read {file}: {e}")
-                })?;
-                c.post("/api/keda/scaledobjects", json!({ "yaml": body })).await
-            }
-            KedaCmd::ScaledObjectDelete { namespace, name } => {
-                c.post(
-                    &format!(
-                        "/admin/keda/scaledobjects/{}/{}/delete",
-                        urlencode(&namespace),
-                        urlencode(&name)
-                    ),
-                    json!({}),
-                )
                 .await
             }
             KedaCmd::ScaledJobDescribe { namespace, name } => {
@@ -5273,85 +3147,6 @@ mod artifacts_parse_tests {
     }
 
     #[test]
-    fn artifacts_harbor_scan_takes_digest() {
-        let cli = parse(&[
-            "cavectl",
-            "artifacts",
-            "harbor",
-            "scan",
-            "--digest",
-            "sha256:abcd",
-        ]);
-        match cli.command {
-            Commands::Artifacts {
-                cmd:
-                    ArtifactsCmd::Harbor {
-                        cmd: HarborCmd::Scan { digest },
-                    },
-            } => {
-                assert_eq!(digest, "sha256:abcd");
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
-    fn artifacts_pulp_sync_requires_repository_and_remote() {
-        let cli = parse(&[
-            "cavectl",
-            "artifacts",
-            "pulp",
-            "sync",
-            "--repository",
-            "r",
-            "--remote",
-            "u",
-        ]);
-        match cli.command {
-            Commands::Artifacts {
-                cmd:
-                    ArtifactsCmd::Pulp {
-                        cmd: PulpCmd::Sync { repository, remote },
-                    },
-            } => {
-                assert_eq!(repository, "r");
-                assert_eq!(remote, "u");
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
-    fn artifacts_pulp_distribute_takes_base_path() {
-        let cli = parse(&[
-            "cavectl",
-            "artifacts",
-            "pulp",
-            "distribute",
-            "--publication",
-            "p",
-            "--base-path",
-            "/x/y",
-        ]);
-        match cli.command {
-            Commands::Artifacts {
-                cmd:
-                    ArtifactsCmd::Pulp {
-                        cmd:
-                            PulpCmd::Distribute {
-                                publication,
-                                base_path,
-                            },
-                    },
-            } => {
-                assert_eq!(publication, "p");
-                assert_eq!(base_path, "/x/y");
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
     fn artifacts_nexus_repo_create_defaults_to_raw() {
         let cli = parse(&[
             "cavectl",
@@ -5519,17 +3314,6 @@ mod artifacts_parse_tests {
             }
         ));
     }
-
-    #[test]
-    fn registry_subcommand_still_works_for_back_compat() {
-        let cli = parse(&["cavectl", "registry", "list"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Registry {
-                cmd: RegistryCmd::List
-            }
-        ));
-    }
 }
 
 #[cfg(test)]
@@ -5541,214 +3325,6 @@ mod batch4_parse_tests {
         Cli::try_parse_from(args).unwrap_or_else(|e| panic!("parse {args:?}: {e}"))
     }
 
-    // ── Expanded auth subcommands ─────────────────────────────────────────────
-    #[test]
-    fn auth_realms_parses() {
-        let cli = parse(&["cavectl", "auth", "realms"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Auth {
-                cmd: AuthCmd::Realms
-            }
-        ));
-    }
-
-    #[test]
-    fn auth_clients_parses() {
-        let cli = parse(&["cavectl", "auth", "clients"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Auth {
-                cmd: AuthCmd::Clients
-            }
-        ));
-    }
-
-    #[test]
-    fn auth_events_parses() {
-        let cli = parse(&["cavectl", "auth", "events"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Auth {
-                cmd: AuthCmd::Events
-            }
-        ));
-    }
-
-    #[test]
-    fn auth_saml_metadata_parses() {
-        let cli = parse(&["cavectl", "auth", "saml-metadata"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Auth {
-                cmd: AuthCmd::SamlMetadata
-            }
-        ));
-    }
-
-    #[test]
-    fn auth_saml_verify_request_parses() {
-        let cli = parse(&["cavectl", "auth", "saml-verify-request"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Auth {
-                cmd: AuthCmd::SamlVerifyRequest
-            }
-        ));
-    }
-
-    #[test]
-    fn auth_saml_c14n_parses() {
-        let cli = parse(&["cavectl", "auth", "saml-c14n"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Auth {
-                cmd: AuthCmd::SamlC14n
-            }
-        ));
-    }
-
-    // ── LDAP federation + Kerberos/SPNEGO sub-commands ───────────────────────
-    #[test]
-    fn auth_ldap_test_connection_parses() {
-        let cli = parse(&["cavectl", "auth", "ldap-test-connection"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Auth {
-                cmd: AuthCmd::LdapTestConnection
-            }
-        ));
-    }
-
-    #[test]
-    fn auth_ldap_sync_users_parses() {
-        let cli = parse(&["cavectl", "auth", "ldap-sync-users"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Auth {
-                cmd: AuthCmd::LdapSyncUsers
-            }
-        ));
-    }
-
-    #[test]
-    fn auth_ldap_sync_groups_parses() {
-        let cli = parse(&["cavectl", "auth", "ldap-sync-groups"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Auth {
-                cmd: AuthCmd::LdapSyncGroups
-            }
-        ));
-    }
-
-    #[test]
-    fn auth_kerberos_validate_keytab_parses() {
-        let cli = parse(&["cavectl", "auth", "kerberos-validate-keytab"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Auth {
-                cmd: AuthCmd::KerberosValidateKeytab
-            }
-        ));
-    }
-
-    #[test]
-    fn auth_kerberos_test_spnego_parses() {
-        let cli = parse(&["cavectl", "auth", "kerberos-test-spnego"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Auth {
-                cmd: AuthCmd::KerberosTestSpnego
-            }
-        ));
-    }
-
-    // ── Expanded container-scan subcommands ───────────────────────────────────
-    #[test]
-    fn container_scan_vulnerabilities_parses() {
-        let cli = parse(&["cavectl", "container-scan", "vulnerabilities"]);
-        assert!(matches!(
-            cli.command,
-            Commands::ContainerScan {
-                cmd: ContainerScanCmd::Vulnerabilities
-            }
-        ));
-    }
-
-    #[test]
-    fn container_scan_images_parses() {
-        let cli = parse(&["cavectl", "container-scan", "images"]);
-        assert!(matches!(
-            cli.command,
-            Commands::ContainerScan {
-                cmd: ContainerScanCmd::Images
-            }
-        ));
-    }
-
-    #[test]
-    fn container_scan_policies_parses() {
-        let cli = parse(&["cavectl", "container-scan", "policies"]);
-        assert!(matches!(
-            cli.command,
-            Commands::ContainerScan {
-                cmd: ContainerScanCmd::Policies
-            }
-        ));
-    }
-
-    #[test]
-    fn container_scan_history_parses() {
-        let cli = parse(&["cavectl", "container-scan", "history"]);
-        assert!(matches!(
-            cli.command,
-            Commands::ContainerScan {
-                cmd: ContainerScanCmd::History
-            }
-        ));
-    }
-
-    #[test]
-    fn container_scan_reports_parses() {
-        let cli = parse(&["cavectl", "container-scan", "reports"]);
-        assert!(matches!(
-            cli.command,
-            Commands::ContainerScan {
-                cmd: ContainerScanCmd::Reports
-            }
-        ));
-    }
-
-    // ── Expanded erp subcommands ──────────────────────────────────────────────
-    #[test]
-    fn erp_inventory_parses() {
-        let cli = parse(&["cavectl", "erp", "inventory"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Erp {
-                cmd: ErpCmd::Inventory
-            }
-        ));
-    }
-
-    #[test]
-    fn erp_accounting_parses() {
-        let cli = parse(&["cavectl", "erp", "accounting"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Erp {
-                cmd: ErpCmd::Accounting
-            }
-        ));
-    }
-
-    #[test]
-    fn erp_hr_parses() {
-        let cli = parse(&["cavectl", "erp", "hr"]);
-        assert!(matches!(cli.command, Commands::Erp { cmd: ErpCmd::Hr }));
-    }
-
     #[test]
     fn erp_projects_parses() {
         let cli = parse(&["cavectl", "erp", "projects"]);
@@ -5758,134 +3334,6 @@ mod batch4_parse_tests {
                 cmd: ErpCmd::Projects
             }
         ));
-    }
-
-    // ── Expanded crm subcommands ──────────────────────────────────────────────
-    #[test]
-    fn crm_activities_parses() {
-        let cli = parse(&["cavectl", "crm", "activities"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Crm {
-                cmd: CrmCmd::Activities
-            }
-        ));
-    }
-
-    #[test]
-    fn crm_workflows_parses() {
-        let cli = parse(&["cavectl", "crm", "workflows"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Crm {
-                cmd: CrmCmd::Workflows
-            }
-        ));
-    }
-
-    #[test]
-    fn crm_reports_parses() {
-        let cli = parse(&["cavectl", "crm", "reports"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Crm {
-                cmd: CrmCmd::Reports
-            }
-        ));
-    }
-
-    // ── streams kraft subcommands ─────────────────────────────────────────────
-    #[test]
-    fn streams_kraft_describe_quorum_parses() {
-        let cli = parse(&["cavectl", "streams", "kraft", "describe-quorum"]);
-        match cli.command {
-            Commands::Streams {
-                cmd:
-                    StreamsCmd::Kraft {
-                        cmd: KraftCmd::DescribeQuorum,
-                    },
-            } => {}
-            other => panic!("wrong variant: {:?}", std::mem::discriminant(&other)),
-        }
-    }
-
-    #[test]
-    fn streams_kraft_voters_parses() {
-        let cli = parse(&["cavectl", "streams", "kraft", "voters"]);
-        match cli.command {
-            Commands::Streams {
-                cmd:
-                    StreamsCmd::Kraft {
-                        cmd: KraftCmd::Voters,
-                    },
-            } => {}
-            other => panic!("wrong variant: {:?}", std::mem::discriminant(&other)),
-        }
-    }
-
-    #[test]
-    fn streams_kraft_leader_parses() {
-        let cli = parse(&["cavectl", "streams", "kraft", "leader"]);
-        match cli.command {
-            Commands::Streams {
-                cmd:
-                    StreamsCmd::Kraft {
-                        cmd: KraftCmd::Leader,
-                    },
-            } => {}
-            other => panic!("wrong variant: {:?}", std::mem::discriminant(&other)),
-        }
-    }
-
-    #[test]
-    fn streams_kraft_snapshot_parses() {
-        let cli = parse(&["cavectl", "streams", "kraft", "snapshot"]);
-        match cli.command {
-            Commands::Streams {
-                cmd:
-                    StreamsCmd::Kraft {
-                        cmd: KraftCmd::Snapshot,
-                    },
-            } => {}
-            other => panic!("wrong variant: {:?}", std::mem::discriminant(&other)),
-        }
-    }
-
-    // ── streams connect subcommands ───────────────────────────────────────────
-    #[test]
-    fn streams_connect_worker_list_parses() {
-        let cli = parse(&["cavectl", "streams", "connect", "worker", "list"]);
-        match cli.command {
-            Commands::Streams {
-                cmd:
-                    StreamsCmd::Connect {
-                        cmd:
-                            ConnectCmd::Worker {
-                                cmd: ConnectWorkerCmd::List,
-                            },
-                    },
-            } => {}
-            other => panic!("wrong variant: {:?}", std::mem::discriminant(&other)),
-        }
-    }
-
-    #[test]
-    fn streams_connect_worker_status_parses() {
-        let cli = parse(&[
-            "cavectl", "streams", "connect", "worker", "status", "worker-1",
-        ]);
-        match cli.command {
-            Commands::Streams {
-                cmd:
-                    StreamsCmd::Connect {
-                        cmd:
-                            ConnectCmd::Worker {
-                                cmd: ConnectWorkerCmd::Status { id },
-                            },
-                    },
-            } => assert_eq!(id, "worker-1"),
-            other => panic!("wrong variant: {:?}", std::mem::discriminant(&other)),
-        }
     }
 
     #[test]
@@ -5915,30 +3363,6 @@ mod batch4_parse_tests {
                         cmd:
                             ConnectCmd::Connector {
                                 cmd: ConnectConnectorCmd::Get { name },
-                            },
-                    },
-            } => assert_eq!(name, "jdbc"),
-            other => panic!("wrong variant: {:?}", std::mem::discriminant(&other)),
-        }
-    }
-
-    #[test]
-    fn streams_connect_connector_offsets_parses() {
-        let cli = parse(&[
-            "cavectl",
-            "streams",
-            "connect",
-            "connector",
-            "offsets",
-            "jdbc",
-        ]);
-        match cli.command {
-            Commands::Streams {
-                cmd:
-                    StreamsCmd::Connect {
-                        cmd:
-                            ConnectCmd::Connector {
-                                cmd: ConnectConnectorCmd::Offsets { name },
                             },
                     },
             } => assert_eq!(name, "jdbc"),
@@ -6094,28 +3518,6 @@ mod batch4_parse_tests {
     }
 
     #[test]
-    fn streams_connect_task_status_parses() {
-        let cli = parse(&[
-            "cavectl", "streams", "connect", "task", "status", "jdbc", "0",
-        ]);
-        match cli.command {
-            Commands::Streams {
-                cmd:
-                    StreamsCmd::Connect {
-                        cmd:
-                            ConnectCmd::Task {
-                                cmd: ConnectTaskCmd::Status { connector, task },
-                            },
-                    },
-            } => {
-                assert_eq!(connector, "jdbc");
-                assert_eq!(task, 0);
-            }
-            other => panic!("wrong variant: {:?}", std::mem::discriminant(&other)),
-        }
-    }
-
-    #[test]
     fn streams_connect_task_restart_parses() {
         let cli = parse(&[
             "cavectl", "streams", "connect", "task", "restart", "jdbc", "1",
@@ -6138,131 +3540,9 @@ mod batch4_parse_tests {
     }
 
     #[test]
-    fn streams_connect_global_format_flag_applies() {
-        let cli = parse(&[
-            "cavectl",
-            "--format",
-            "json",
-            "streams",
-            "connect",
-            "connector",
-            "list",
-        ]);
-        assert!(matches!(cli.format, Format::Json));
-    }
-
-    #[test]
-    fn streams_connect_yaml_format_applies() {
-        let cli = parse(&[
-            "cavectl", "--format", "yaml", "streams", "connect", "worker", "list",
-        ]);
-        assert!(matches!(cli.format, Format::Yaml));
-    }
-
-    #[test]
     fn streams_connect_table_default_format() {
         let cli = parse(&["cavectl", "streams", "connect", "task", "list", "jdbc"]);
         assert!(matches!(cli.format, Format::Table));
-    }
-
-    // ── New top-level groups ──────────────────────────────────────────────────
-    #[test]
-    fn spark_applications_parses() {
-        let cli = parse(&["cavectl", "spark", "applications"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Spark {
-                cmd: SparkCmd::Applications
-            }
-        ));
-    }
-
-    #[test]
-    fn spark_scheduled_parses() {
-        let cli = parse(&["cavectl", "spark", "scheduled"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Spark {
-                cmd: SparkCmd::Scheduled
-            }
-        ));
-    }
-
-    #[test]
-    fn jupyter_servers_parses() {
-        let cli = parse(&["cavectl", "jupyter", "servers"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Jupyter {
-                cmd: JupyterCmd::Servers
-            }
-        ));
-    }
-
-    #[test]
-    fn jupyter_kernels_parses() {
-        let cli = parse(&["cavectl", "jupyter", "kernels"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Jupyter {
-                cmd: JupyterCmd::Kernels
-            }
-        ));
-    }
-
-    #[test]
-    fn mlflow_experiments_parses() {
-        let cli = parse(&["cavectl", "mlflow", "experiments"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Mlflow {
-                cmd: MlflowCmd::Experiments
-            }
-        ));
-    }
-
-    #[test]
-    fn mlflow_models_parses() {
-        let cli = parse(&["cavectl", "mlflow", "models"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Mlflow {
-                cmd: MlflowCmd::Models
-            }
-        ));
-    }
-
-    #[test]
-    fn flux_helmreleases_parses() {
-        let cli = parse(&["cavectl", "flux", "helm-releases"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Flux {
-                cmd: FluxCmd::HelmReleases
-            }
-        ));
-    }
-
-    #[test]
-    fn flux_kustomizations_parses() {
-        let cli = parse(&["cavectl", "flux", "kustomizations"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Flux {
-                cmd: FluxCmd::Kustomizations
-            }
-        ));
-    }
-
-    #[test]
-    fn flux_sources_parses() {
-        let cli = parse(&["cavectl", "flux", "sources"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Flux {
-                cmd: FluxCmd::Sources
-            }
-        ));
     }
 
     // ── 2026-05-15 polish — `cavectl portal audit` ────────────────
@@ -6292,17 +3572,6 @@ mod batch4_parse_tests {
             }
             _ => panic!("wrong variant"),
         }
-    }
-
-    #[test]
-    fn portal_status_still_parses_after_audit_was_added() {
-        let cli = parse(&["cavectl", "portal", "status"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Portal {
-                cmd: PortalCmd::Status
-            }
-        ));
     }
 
     // ── 2026-05-15 Trivy scan subcommands ────────────────────────
@@ -6361,113 +3630,12 @@ mod batch4_parse_tests {
     }
 
     #[test]
-    fn scan_fs_parses_path() {
-        let cli = parse(&["cavectl", "scan", "fs", "/tmp/proj"]);
-        match cli.command {
-            Commands::Scan {
-                cmd:
-                    ScanCmd::Fs {
-                        path,
-                        report_format,
-                    },
-            } => {
-                assert_eq!(path.to_string_lossy(), "/tmp/proj");
-                assert_eq!(report_format, "table");
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
     fn scan_config_parses() {
         let cli = parse(&["cavectl", "scan", "config", "infra/"]);
         assert!(matches!(
             cli.command,
             Commands::Scan {
                 cmd: ScanCmd::Config { .. }
-            }
-        ));
-    }
-
-    #[test]
-    fn scan_secret_parses() {
-        let cli = parse(&["cavectl", "scan", "secret", "."]);
-        assert!(matches!(
-            cli.command,
-            Commands::Scan {
-                cmd: ScanCmd::Secret { .. }
-            }
-        ));
-    }
-
-    #[test]
-    fn scan_license_parses() {
-        let cli = parse(&["cavectl", "scan", "license", "."]);
-        assert!(matches!(
-            cli.command,
-            Commands::Scan {
-                cmd: ScanCmd::License { .. }
-            }
-        ));
-    }
-
-    #[test]
-    fn scan_sbom_cyclonedx_default() {
-        let cli = parse(&["cavectl", "scan", "sbom", "alpine:3.20"]);
-        match cli.command {
-            Commands::Scan {
-                cmd: ScanCmd::Sbom { report_format, .. },
-            } => {
-                assert_eq!(report_format, "cyclonedx")
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
-    fn scan_sbom_spdx_override() {
-        let cli = parse(&[
-            "cavectl",
-            "scan",
-            "sbom",
-            "alpine:3.20",
-            "--report-format",
-            "spdx",
-        ]);
-        match cli.command {
-            Commands::Scan {
-                cmd: ScanCmd::Sbom { report_format, .. },
-            } => {
-                assert_eq!(report_format, "spdx")
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
-    fn scan_start_still_parses_after_trivy_added() {
-        let cli = parse(&["cavectl", "scan", "start", "--repo", "github.com/x/y"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Scan {
-                cmd: ScanCmd::Start { .. }
-            }
-        ));
-    }
-
-    #[test]
-    fn scan_list_still_parses_after_trivy_added() {
-        let cli = parse(&["cavectl", "scan", "list"]);
-        assert!(matches!(cli.command, Commands::Scan { cmd: ScanCmd::List }));
-    }
-
-    #[test]
-    fn scan_results_still_parses_after_trivy_added() {
-        let cli = parse(&["cavectl", "scan", "results", "abc-1"]);
-        assert!(matches!(
-            cli.command,
-            Commands::Scan {
-                cmd: ScanCmd::Results { .. }
             }
         ));
     }
@@ -6633,12 +3801,6 @@ mod sbom_parse_tests {
             }
         ));
     }
-
-    #[test]
-    fn sbom_legacy_list_still_parses() {
-        let cli = parse(&["cavectl", "sbom", "list"]);
-        assert!(matches!(cli.command, Commands::Sbom { cmd: SbomCmd::List }));
-    }
 }
 
 #[cfg(test)]
@@ -6648,17 +3810,6 @@ mod vulns_parse_tests {
 
     fn parse(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).unwrap_or_else(|e| panic!("parse {args:?}: {e}"))
-    }
-
-    #[test]
-    fn legacy_scan_target_parses() {
-        let cli = parse(&["cavectl", "vulns", "scan", "--target", "alpine:3"]);
-        match cli.command {
-            Commands::Vulns {
-                cmd: VulnsCmd::Scan { target },
-            } => assert_eq!(target, "alpine:3"),
-            _ => panic!("wrong variant"),
-        }
     }
 
     #[test]
