@@ -19,6 +19,11 @@ fn parameter<'a>(address: &'a str, name: &str) -> &'a str {
     found.unwrap_or_else(|| panic!("no {name} in {address}")).1
 }
 
+/// An address as it is in the query of another one.
+fn written(address: &str) -> String {
+    address.replace(':', "%3A").replace('/', "%2F")
+}
+
 fn cookie_line<'a>(answer: &'a str, name: &str) -> &'a str {
     let is = |line: &&str| line.starts_with(&format!("set-cookie: {name}="));
     let line = answer.lines().find(is);
@@ -105,6 +110,11 @@ fn a_code_is_for_the_browser_that_has_begun() {
         back.replace(was, state)
     };
     assert_eq!(browser.get(&with_state("another")).0, 400);
+    // The answer of another realm, and one that does not say whose it is.
+    let iss = parameter(&back, "iss");
+    for other in [back.replace(iss, "x"), back.replace("&iss=", "&other=")] {
+        assert_eq!(browser.get(&other).0, 400, "{other}");
+    }
     let mut again = Browser {
         cookies: browser.cookies.clone(),
         ..Browser::new(&server)
@@ -378,6 +388,9 @@ fn the_realm_says_what_it_has() {
         assert_eq!(about[name], format!("{here}{REALM}/{path}"));
     }
     assert_eq!(about["code_challenge_methods_supported"][0], "S256");
+    // RFC 9207.
+    let says_who = "authorization_response_iss_parameter_supported";
+    assert_eq!(about[says_who], true);
     let (status, keys) = server.get(&format!("{REALM}/certs"), None);
     assert_eq!(status, 200);
     let keys: Value = serde_json::from_str(&keys).unwrap();
@@ -406,6 +419,7 @@ fn the_realm_says_what_it_has() {
         };
         let (status, answer) = form.send(&server, "admin", &password, None);
         assert_eq!(status, 303, "{answer}");
+        assert_eq!(parameter(location(&answer), "iss"), written(&here));
         parameter(location(&answer), "code").to_owned()
     };
     let code = || code_without("");
@@ -441,7 +455,7 @@ fn the_realm_says_what_it_has() {
     let claims = part(id, 1);
     assert_eq!(
         (&claims["iss"], &claims["aud"]),
-        (&here.into(), &"portal".into())
+        (&here.as_str().into(), &"portal".into())
     );
     assert_eq!(
         (&claims["nonce"], &claims["preferred_username"]),
@@ -453,11 +467,16 @@ fn the_realm_says_what_it_has() {
     let without = |leave_out: &str| {
         let (status, answer) = redeem(&code_without(leave_out), VERIFIER);
         assert_eq!(status, 200, "{answer}");
-        json(&answer)["id_token"].clone()
+        json(&answer)
     };
-    assert!(without("scope").is_null());
-    let id_token = without("nonce");
-    assert!(part(id_token.as_str().unwrap(), 1).get("nonce").is_none());
+    let no_scope = without("scope");
+    assert!(no_scope.get("id_token").is_none(), "{no_scope}");
+    // An empty one is none (RFC 6749, section 3.3).
+    assert!(no_scope.get("scope").is_none(), "{no_scope}");
+    let no_nonce = without("nonce");
+    assert_eq!(no_nonce["scope"], "openid");
+    let id_token = no_nonce["id_token"].as_str().unwrap();
+    assert!(part(id_token, 1).get("nonce").is_none());
     // The document names one method.
     let (status, refused) = server.ask("GET", &address("plain", ""), "", "");
     assert_eq!(status, 303, "{refused}");

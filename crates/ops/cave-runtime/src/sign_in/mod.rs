@@ -7,6 +7,7 @@
 //! - this has what the sign-in page, the registry and the change of a password
 //!   have in common: who it is, at the pace that [`cave_auth::pace`] allows;
 //! - [`api`] is for programs, `cavectl user` first of all;
+//! - [`outside`] is for an account at a provider elsewhere;
 //! - [`numbers`] is what `/metrics` says about them;
 //! - [`pages`] is the same for the portal.
 //!
@@ -15,6 +16,7 @@
 
 mod api;
 mod numbers;
+pub mod outside;
 mod pages;
 pub mod portal;
 pub mod session;
@@ -31,6 +33,7 @@ use cave_auth::pace::{LONGEST, Pace, TooMany};
 use cave_auth::people::{Gate, Kind, People, PeopleError, SignedIn};
 use cave_auth::signing_key::{SigningKey, SigningKeyError};
 use numbers::Counts;
+pub use outside::Outside;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,6 +44,7 @@ pub struct SignIn {
     pace: Pace,
     counts: Counts,
     origins: Allowed,
+    outside: Option<Arc<Outside>>,
 }
 
 /// Why somebody is not signed in.
@@ -51,19 +55,30 @@ pub enum Refused {
     /// There are no people here: there is no data folder, or it is developer
     /// mode.
     Nobody,
+    /// The password is the one that the server has made for the first
+    /// administrator.
+    ChangeIt,
     TooMany,
     /// The reason is in the log.
     Failed,
 }
 
 impl SignIn {
-    pub fn new(key: SigningKey, people: Option<People>, origins: Allowed) -> Self {
+    pub fn new(
+        key: SigningKey,
+        people: Option<People>,
+        origins: Allowed,
+        outside: Option<Outside>,
+    ) -> Self {
+        let has_people = people.is_some();
         Self {
             cookies: Cookies::new(&key),
             gate: Gate::new(key, people),
             pace: Pace::default(),
             counts: Counts::default(),
             origins,
+            // Its accounts are of the people here.
+            outside: outside.filter(|_| has_people).map(Arc::new),
         }
     }
 
@@ -227,12 +242,14 @@ impl Users for SignIn {
         }
     }
 
-    #[cfg(feature = "developer-mode")]
-    fn more(&self, hidden: &str) -> String {
-        match crate::portal::auth::dev_mode_enabled() {
-            true => crate::portal::developers::buttons(hidden),
-            false => String::new(),
+    fn more(&self, hidden: &str, state: &str) -> String {
+        #[cfg(feature = "developer-mode")]
+        if crate::portal::auth::dev_mode_enabled() {
+            return crate::portal::developers::buttons(hidden);
         }
+        let _ = hidden;
+        let outside = self.outside.as_ref();
+        outside.map_or_else(String::new, |outside| outside.link(state))
     }
 }
 
@@ -264,7 +281,7 @@ impl Refused {
     pub fn status(&self) -> StatusCode {
         match self {
             Self::Wrong => StatusCode::UNAUTHORIZED,
-            Self::Nobody => StatusCode::FORBIDDEN,
+            Self::Nobody | Self::ChangeIt => StatusCode::FORBIDDEN,
             Self::TooMany => StatusCode::TOO_MANY_REQUESTS,
             Self::Failed => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -278,6 +295,9 @@ impl Refused {
                  CAVE_DATA_DIR), and the log says why it does not"
                     .into()
             }
+            Self::ChangeIt => "This password is the one that the server has made. Sign in to the \
+                               portal, which asks for another one"
+                .into(),
             Self::TooMany => TooMany.to_string(),
             Self::Failed => "The server cannot look who it is; the reason is in its log".into(),
         }
@@ -304,7 +324,9 @@ impl From<PeopleError> for Problem {
     fn from(error: PeopleError) -> Self {
         let status = match &error {
             PeopleError::NoSuchPerson => StatusCode::NOT_FOUND,
-            PeopleError::NameTaken | PeopleError::LastAdministrator => StatusCode::CONFLICT,
+            PeopleError::NameTaken | PeopleError::AccountTaken | PeopleError::LastAdministrator => {
+                StatusCode::CONFLICT
+            }
             PeopleError::Invalid(_) => StatusCode::BAD_REQUEST,
             // Not 401: whoever asks can have a good session.
             PeopleError::Wrong => StatusCode::UNPROCESSABLE_ENTITY,
@@ -362,6 +384,7 @@ pub fn router(sign_in: Arc<SignIn>) -> anyhow::Result<Router> {
     let of_people = Router::new()
         .merge(api::router())
         .merge(pages::router())
+        .merge(outside::router(&sign_in))
         .with_state(sign_in.clone());
     Ok(of_people.merge(portal::router(sign_in)?))
 }
@@ -391,7 +414,7 @@ mod tests {
         let password = std::fs::read_to_string(file.unwrap()).unwrap();
         let password = password.trim_end().to_owned();
         let (key, _) = cave_auth::signing_key::in_folder(folder.path()).unwrap();
-        let server = Arc::new(SignIn::new(key, Some(people), Allowed::default()));
+        let server = Arc::new(SignIn::new(key, Some(people), Allowed::default(), None));
         let lock = std::fs::File::create(folder.path().join("people.lock")).unwrap();
         let lock = Flock::lock(lock, FlockArg::LockExclusive).unwrap();
         let changes: Vec<_> = (0..cave_auth::passwords::at_once())

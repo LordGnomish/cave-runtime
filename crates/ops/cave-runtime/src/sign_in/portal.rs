@@ -25,13 +25,14 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
+use cave_auth::cookies::Cookies;
 use cave_auth::jwt_middleware::JwtClaims;
 use cave_auth::keycloak::client::{ClientStore, CreateClientRequest};
 use cave_auth::keycloak::realm::{RealmRequest, RealmStore};
 use cave_auth::keycloak::user::UserStore;
 use cave_auth::oauth_endpoints::id_token::{IdTokens, about};
 use cave_auth::oauth_endpoints::{
-    AuthorizationCode, CodeRedemption, OAuthEndpointsState, authorize,
+    AuthorizationCode, CodeRedemption, Issuer, OAuthEndpointsState, authorize,
 };
 use cave_auth::oidc::{AuthorizationRequest, PkceVerifier};
 use cave_auth::people::Holder;
@@ -51,11 +52,13 @@ const PORTAL: &str = "portal";
 pub const LOGIN: &str = "/auth/login";
 pub const CALLBACK: &str = "/auth/callback";
 pub const LOGOUT: &str = "/auth/logout";
+/// What a browser asks for by itself.
+pub const ICON: &str = "/favicon.ico";
 
 /// What the browser keeps between the steps 1 and 3. The name ends with `state`:
 /// each tab can begin a sign-in, and one does not take the place of another. It
 /// has the prefix of the cookies of a session, which is for the whole host.
-const BEGUN: &str = "__Host-cave_sign_in_";
+pub(super) const BEGUN: &str = "__Host-cave_sign_in_";
 /// How much of that it keeps, in bytes. The oldest goes for a new one: a proxy
 /// takes no more than some thousand in a line.
 const ROOM: usize = 4 * 1024;
@@ -76,24 +79,30 @@ impl Realm {
     /// Ends what a code has begun that somebody sends once more. The codes are in
     /// the memory of this server: another one knows nothing of them.
     async fn used_again(&self, code: &str) {
-        let session = self.endpoints.codes.begun_by(code).await;
-        if let (Some(session), Some(people)) = (session, self.server.gate.people()) {
-            tracing::warn!("a code came twice, and what it had begun has ended");
-            if let Err(error) = people.end(session).await {
-                tracing::error!(%error, "a session goes on that has to end");
-            }
+        if let Some(session) = self.endpoints.codes.begun_by(code).await {
+            self.end(session).await;
+        }
+    }
+
+    async fn end(&self, session: Uuid) {
+        let Some(people) = self.server.gate.people() else {
+            return;
+        };
+        tracing::warn!("a code came twice, and what it had begun has ended");
+        if let Err(error) = people.end(session).await {
+            tracing::error!(%error, "a session goes on that has to end");
         }
     }
 
     /// Begins the session for a code that was right.
     async fn begin(&self, code: &AuthorizationCode, from: Address) -> Result<Begun, Refused> {
         let begun = self.server.session_for(code, from).await?;
-        if let Some(session) = begun.session {
-            let now = Utc::now().timestamp();
-            self.endpoints
-                .codes
-                .has_begun(&code.code, session, now)
-                .await;
+        if let Some(session) = begun.session
+            && !self.endpoints.codes.has_begun(&code.code, session).await
+        {
+            // It has come again while this session was written.
+            self.end(session).await;
+            return Err(Refused::Wrong);
         }
         Ok(begun)
     }
@@ -157,6 +166,7 @@ pub fn router(server: Arc<SignIn>) -> anyhow::Result<Router> {
         .route(LOGIN, get(login))
         .route(CALLBACK, get(callback))
         .route(LOGOUT, post(logout))
+        .route(ICON, get(no_icon))
         .route("/.well-known/openid-configuration", get(discovery))
         .route("/realms/{realm}/protocol/openid-connect/certs", get(certs))
         .route("/realms/{realm}/protocol/openid-connect/token", post(token))
@@ -166,8 +176,15 @@ pub fn router(server: Arc<SignIn>) -> anyhow::Result<Router> {
 
 /// The realm leads a browser back to the address where it is: the portal is at
 /// no other one.
-async fn back_to_here(State(server): State<Arc<SignIn>>, request: Request, next: Next) -> Response {
+async fn back_to_here(
+    State(server): State<Arc<SignIn>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let here = origin(&server, request.uri(), request.headers());
+    if let Some(here) = &here {
+        request.extensions_mut().insert(Issuer(here.clone()));
+    }
     let here = here.map(|here| format!("{here}{CALLBACK}?"));
     let answer = next.run(request).await;
     let to = answer.headers().get(header::LOCATION);
@@ -180,7 +197,7 @@ async fn back_to_here(State(server): State<Arc<SignIn>>, request: Request, next:
 
 /// The scheme, the host and the port the browser has for this server, if it
 /// keeps a cookie with `Secure` there: with `https`, and at this computer.
-fn origin(server: &SignIn, uri: &Uri, headers: &HeaderMap) -> Option<String> {
+pub(super) fn origin(server: &SignIn, uri: &Uri, headers: &HeaderMap) -> Option<String> {
     let host = host(uri, headers)?;
     if server.origins().scheme_for(&host) == "https" {
         return Some(format!("https://{host}").to_ascii_lowercase());
@@ -189,7 +206,7 @@ fn origin(server: &SignIn, uri: &Uri, headers: &HeaderMap) -> Option<String> {
     is_here.then(|| format!("http://{host}"))
 }
 
-fn nowhere() -> Response {
+pub(super) fn nowhere() -> Response {
     let text = "Browsers keep a sign-in only for https, and for http://127.0.0.1 and \
                 http://localhost on the computer of the server. Put a proxy with a certificate in \
                 front of the server, and name its address, like https://portal.example.com, in \
@@ -198,7 +215,7 @@ fn nowhere() -> Response {
 }
 
 /// A small page. `text` is one of the server's own.
-fn said(status: StatusCode, title: &str, text: &str) -> Response {
+pub(super) fn said(status: StatusCode, title: &str, text: &str) -> Response {
     let page = format!(
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"UTF-8\"><title>{title}</title>\
          <style>body{{font-family:sans-serif;max-width:36em;margin:4em auto}}</style></head>\
@@ -209,7 +226,7 @@ fn said(status: StatusCode, title: &str, text: &str) -> Response {
 
 /// A page that goes to `to`, which is an address of this server that
 /// [`login_for`] has made: nothing in it ends the attribute.
-fn ask_again(to: &str) -> Response {
+pub(super) fn ask_again(to: &str) -> Response {
     let page = format!(
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"UTF-8\">\
          <meta http-equiv=\"refresh\" content=\"0;url={to}\"><title>CAVE Runtime</title></head>\
@@ -228,7 +245,7 @@ pub fn found(to: &str) -> Response {
 
 /// Whether `page` is one of this server that somebody can go to. A browser
 /// takes `/\` and `//` for the beginning of another host.
-fn is_a_page_here(page: &str) -> bool {
+pub fn is_a_page_here(page: &str) -> bool {
     let is_plain = |b: u8| b.is_ascii_graphic() && b != b'\\';
     let is_part_of = |path: &str| page.starts_with(path);
     page.starts_with('/')
@@ -240,7 +257,7 @@ fn is_a_page_here(page: &str) -> bool {
 }
 
 /// Where somebody goes who has not asked for a page.
-fn own_page(claims: &JwtClaims) -> String {
+pub(super) fn own_page(claims: &JwtClaims) -> String {
     let tenant = claims.tenant_id.as_deref();
     let is_tenant_admin = claims.roles.iter().any(|role| role == "tenant_admin");
     match tenant.filter(|_| is_tenant_admin) {
@@ -249,7 +266,7 @@ fn own_page(claims: &JwtClaims) -> String {
     }
 }
 
-fn urlencode(text: &str) -> String {
+pub(super) fn urlencode(text: &str) -> String {
     let one = |byte: u8| match byte {
         b if b.is_ascii_alphanumeric() || b"-._~".contains(&b) => char::from(b).to_string(),
         b => format!("%{b:02X}"),
@@ -262,14 +279,73 @@ pub fn login_for(page: &str) -> String {
     format!("{LOGIN}?page={}", urlencode(page))
 }
 
+/// What a browser keeps while somebody signs in.
 #[derive(Serialize, Deserialize)]
-struct Pending {
-    state: String,
-    nonce: String,
-    verifier: String,
-    origin: String,
-    page: Option<String>,
+pub(super) struct Pending {
+    pub state: String,
+    pub nonce: String,
+    pub verifier: String,
+    pub origin: String,
+    pub page: Option<String>,
+    /// Who links an account at a provider with it ([`super::outside`]).
+    #[serde(default)]
+    pub link: Option<Holder>,
     until: i64,
+}
+
+impl Pending {
+    pub fn new(
+        verifier: PkceVerifier,
+        origin: String,
+        page: Option<String>,
+        link: Option<Holder>,
+    ) -> Self {
+        Self {
+            state: Uuid::new_v4().to_string(),
+            nonce: Uuid::new_v4().to_string(),
+            verifier: verifier.0,
+            origin,
+            page,
+            link,
+            until: Utc::now().timestamp() + TIME_TO_SIGN_IN,
+        }
+    }
+
+    /// The one with `state`, if this browser has begun it and it is not too late.
+    pub fn kept(kind: &str, state: &str, headers: &HeaderMap, keys: &Cookies) -> Option<Self> {
+        let now = Utc::now().timestamp();
+        let name = format!("{kind}{state}");
+        let text = cookie(headers, &name).and_then(|value| keys.open(&name, value, now))?;
+        let kept: Self = serde_json::from_str(&text).ok()?;
+        (kept.until > now && kept.state == state).then_some(kept)
+    }
+
+    /// `Lax`: a realm elsewhere leads back to the callback from its own site.
+    pub fn cookie(&self, kind: &str, keys: &Cookies) -> String {
+        let name = format!("{kind}{}", self.state);
+        let value = json!(self).to_string();
+        let value = keys.seal(&name, &value, Utc::now().timestamp());
+        format!("{name}={value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={TIME_TO_SIGN_IN}")
+    }
+
+    pub fn forget(&self, kind: &str, answer: &mut Response) {
+        forget(kind, &self.state, answer);
+    }
+
+    /// Takes the oldest ones out of the browser, so that there is room for one
+    /// that has `kept` bytes.
+    pub fn make_room(kind: &str, headers: &HeaderMap, mut kept: usize, answer: &mut Response) {
+        // A browser sends the oldest first (RFC 6265, section 5.4).
+        for (name, value) in session::cookies_in(headers).into_iter().rev() {
+            let state = name.strip_prefix(kind).map(Uuid::parse_str);
+            if let Some(Ok(state)) = state {
+                kept += name.len() + value.len();
+                if kept > ROOM {
+                    forget(kind, state, answer);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -278,8 +354,8 @@ struct Asked {
 }
 
 /// Takes out of the browser what it keeps for the sign-in with `state`.
-fn forget(state: impl Display, answer: &mut Response) {
-    let over = format!("{BEGUN}{state}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
+fn forget(kind: &str, state: impl Display, answer: &mut Response) {
+    let over = format!("{kind}{state}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
     session::add_cookie(answer, &over);
 }
 
@@ -307,39 +383,19 @@ async fn login(
     let verifier = PkceVerifier::new();
     let callback = format!("{origin}{CALLBACK}");
     let challenge = verifier.challenge();
-    let request = AuthorizationRequest::new(PORTAL.into(), callback, "openid".into(), &challenge);
-    let query = request.to_query_string();
-    let now = Utc::now().timestamp();
-    let begun = Pending {
-        state: request.state,
-        nonce: request.nonce.unwrap_or_default(),
-        verifier: verifier.0,
-        origin: origin.clone(),
-        page,
-        until: now + TIME_TO_SIGN_IN,
+    let begun = Pending::new(verifier, origin.clone(), page, None);
+    let request = AuthorizationRequest {
+        state: begun.state.clone(),
+        nonce: Some(begun.nonce.clone()),
+        ..AuthorizationRequest::new(PORTAL.into(), callback, "openid".into(), &challenge)
     };
-    let name = format!("{BEGUN}{}", begun.state);
-    let value = json!(begun).to_string();
-    let value = realm.server.cookies.seal(&name, &value, now);
+    let query = request.to_query_string();
     let mut answer = found(&format!(
         "{origin}/realms/{REALM}/protocol/openid-connect/auth?{query}"
     ));
-    // `Lax`: a realm elsewhere leads back to the callback from its own site.
-    let begun = format!(
-        "{name}={value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={TIME_TO_SIGN_IN}"
-    );
-    session::add_cookie(&mut answer, &begun);
-    let mut kept = begun.len();
-    // A browser sends the oldest first (RFC 6265, section 5.4).
-    for (name, value) in session::cookies_in(&headers).into_iter().rev() {
-        let state = name.strip_prefix(BEGUN).map(Uuid::parse_str);
-        if let Some(Ok(state)) = state {
-            kept += name.len() + value.len();
-            if kept > ROOM {
-                forget(state, &mut answer);
-            }
-        }
-    }
+    let cookie = begun.cookie(BEGUN, &realm.server.cookies);
+    session::add_cookie(&mut answer, &cookie);
+    Pending::make_room(BEGUN, &headers, cookie.len(), &mut answer);
     answer
 }
 
@@ -349,6 +405,9 @@ struct Answered {
     code: String,
     #[serde(default)]
     state: String,
+    /// Whose answer it is (RFC 9207).
+    #[serde(default)]
+    iss: String,
 }
 
 async fn callback(
@@ -358,16 +417,12 @@ async fn callback(
     Query(answered): Query<Answered>,
 ) -> Response {
     let now = Utc::now().timestamp();
-    let name = format!("{BEGUN}{}", answered.state);
-    let begun = cookie(&headers, &name)
-        .and_then(|value| realm.server.cookies.open(&name, value, now))
-        .and_then(|text| serde_json::from_str::<Pending>(&text).ok())
-        .filter(|begun| begun.until > now && begun.state == answered.state);
+    let begun = Pending::kept(BEGUN, &answered.state, &headers, &realm.server.cookies);
     let again = |status| {
         let text = "This browser has not begun this sign-in, or it was too long ago.";
         said(status, "The sign-in begins again", text)
     };
-    let Some(begun) = begun else {
+    let Some(begun) = begun.filter(|begun| begun.origin == answered.iss) else {
         return again(StatusCode::BAD_REQUEST);
     };
     let callback = format!("{}{CALLBACK}", begun.origin);
@@ -397,11 +452,18 @@ async fn callback(
             return said(refused.status(), title, &refused.text());
         }
     };
-    let page = begun.page.unwrap_or_else(|| own_page(&session.claims));
+    let page = begun.page.clone();
+    let page = page.unwrap_or_else(|| own_page(&session.claims));
     let mut answer = found(&page);
     session::put(&realm.server.cookies, &session, &mut answer);
-    forget(&begun.state, &mut answer);
+    begun.forget(BEGUN, &mut answer);
     answer
+}
+
+/// The portal has none. A browser asks again after a day.
+async fn no_icon() -> Response {
+    let kept = [(header::CACHE_CONTROL, "max-age=86400")];
+    (StatusCode::NO_CONTENT, kept).into_response()
 }
 
 /// Ends the session, which is the one of the realm as well: the realm keeps
@@ -503,8 +565,10 @@ async fn token(
         "access_token": session.token,
         "token_type": "Bearer",
         "expires_in": lasts,
-        "scope": code.scope,
     });
+    if !code.scope.is_empty() {
+        body["scope"] = code.scope.clone().into();
+    }
     if code.scope.split_whitespace().any(|scope| scope == "openid") {
         let mut claims = json!({
             "iss": origin,

@@ -28,7 +28,7 @@ impl Counts {
     pub fn count(&self, refused: Option<&Refused>) {
         let [right, wrong, too_many, failed] = RESULTS;
         let result = match refused {
-            None => right,
+            None | Some(Refused::ChangeIt) => right,
             Some(Refused::Wrong) => wrong,
             Some(Refused::TooMany) => too_many,
             Some(Refused::Nobody | Refused::Failed) => failed,

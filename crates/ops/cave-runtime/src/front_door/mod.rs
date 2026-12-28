@@ -35,7 +35,7 @@ mod tests;
 pub use origin::{Allowed, host};
 
 use crate::metrics::http::{self, Requests};
-use crate::sign_in::{Address, SignIn, portal, session};
+use crate::sign_in::{Address, Outside, SignIn, portal, session};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, MatchedPath, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
@@ -86,7 +86,14 @@ impl Settings {
     /// The settings in the environment of the program.
     pub fn from_environment(key: SigningKey, people: Option<People>) -> anyhow::Result<Self> {
         let of = |name| std::env::var(name).unwrap_or_default();
-        let settings = Self::new(key, people, &of(ALLOWED_ORIGINS), of(WEBHOOK_SECRET))?;
+        let outside = Outside::from_environment()?;
+        let settings = Self::new(
+            key,
+            people,
+            &of(ALLOWED_ORIGINS),
+            of(WEBHOOK_SECRET),
+            outside,
+        )?;
         Ok(Self {
             proxies: Proxies::read(&of(TRUSTED_PROXIES))?,
             ..settings
@@ -98,10 +105,11 @@ impl Settings {
         people: Option<People>,
         origins: &str,
         webhook_secret: String,
+        outside: Option<Outside>,
     ) -> anyhow::Result<Self> {
         let origins = Allowed::read(origins)?;
         Ok(Self {
-            sign_in: Arc::new(SignIn::new(key, people, origins)),
+            sign_in: Arc::new(SignIn::new(key, people, origins, outside)),
             proxies: Proxies::default(),
             webhook_secret,
             webhooks: Bodies::default(),
@@ -110,7 +118,7 @@ impl Settings {
 
     #[cfg(test)]
     pub fn for_tests(key: SigningKey) -> Self {
-        Self::new(key, None, "", String::new()).expect("nothing in it can be wrong")
+        Self::new(key, None, "", String::new(), None).expect("nothing in it can be wrong")
     }
 
     /// How people sign in here.
@@ -158,7 +166,9 @@ async fn who(State(settings): State<Arc<Settings>>, mut request: Request, next: 
     line.by = browser
         .as_ref()
         .map(|browser| browser.who.claims.sub.clone());
-    let mut response = match checked(&settings, route.as_ref(), browser.as_ref(), request).await {
+    let shown = is_a_page && is_for_a_person(&request);
+    let checked = checked(&settings, route.as_ref(), browser.as_ref(), request, shown).await;
+    let mut response = match checked {
         Ok(request) => {
             let token = browser.as_ref().map(|browser| browser.token.clone());
             let_in(
@@ -270,12 +280,14 @@ impl Browser {
     }
 }
 
-/// Lets a change of a browser through that has the token of the page.
+/// Lets a change of a browser through that has the token of the page. `shown`
+/// says that somebody sees the answer.
 async fn checked(
     settings: &Settings,
     route: Option<&MatchedPath>,
     browser: Option<&Browser>,
     request: Request,
+    shown: bool,
 ) -> Result<Request, Response> {
     let Some(browser) = browser else {
         return Ok(request);
@@ -291,7 +303,11 @@ async fn checked(
     if only_reads || !uses_it {
         return Ok(request);
     }
-    session::from_own_page(&settings.sign_in.cookies, &browser.key, request).await
+    let shown = shown.then(|| session::Shown {
+        by: browser.who.claims.sub.clone(),
+        page: page_of_form(&request),
+    });
+    session::from_own_page(&settings.sign_in.cookies, &browser.key, request, shown).await
 }
 
 async fn let_in(
@@ -478,7 +494,8 @@ async fn webhook(settings: &Settings, request: Request, next: Next) -> Response 
         return refused(StatusCode::UNAUTHORIZED, wrong);
     }
     let (parts, body) = request.into_parts();
-    let held = match settings.webhooks.read(body).await {
+    let from = parts.extensions.get().copied().unwrap_or(Address(None));
+    let held = match settings.webhooks.read(from, body).await {
         Ok(held) => held,
         Err(NotRead::TooLong) => {
             return refused(StatusCode::PAYLOAD_TOO_LARGE, "the body is too long");

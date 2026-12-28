@@ -49,7 +49,7 @@ impl Server {
             .route("/api/tracker/broken", get(broken))
             .merge(parts.page.router());
         let mut of_people = Registry::default();
-        let sign_in = SignIn::new(key.clone(), people, Allowed::default());
+        let sign_in = SignIn::new(key.clone(), people, Allowed::default(), None);
         sign_in.register(&mut of_people);
         parts.page.add(Arc::new(of_people));
         let settings = Settings::for_tests(key.clone());

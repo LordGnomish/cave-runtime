@@ -1,24 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Source: keycloak/keycloak@v22.0.0 services/.../oidc/endpoints/AuthorizationEndpoint.java
+// Source: keycloak/keycloak@26.8.4 services/.../oidc/endpoints/AuthorizationEndpointChecker.java
 //
 //! OAuth/OIDC authorization request — parsed parameters + validation
 //! state machine.
 //!
 //! Validation order mirrors Keycloak's `AuthorizationEndpoint.checkClient`
-//! → `checkResponseType` → `checkOIDCParams` → `checkPKCE` pipeline:
+//! → `checkResponseType` → `checkOIDCParams` → `checkPKCEParams` pipeline:
 //! 1. `client_id` must be present and resolve.
-//! 2. `redirect_uri` must be present and exact-match a client whitelist
-//!    entry (Keycloak v22 dropped wildcard match for OIDC).
+//! 2. `redirect_uri` must be present and exactly one that the client has
+//!    registered. (Keycloak also has wildcards, and takes the only address of
+//!    a client for a request without `openid` and without an address.)
 //! 3. `response_type` must be one of the supported combinations
 //!    (`code`, `id_token`, `token`, `code id_token`, `code token`,
-//!    `id_token token`, `code id_token token`, `none`).
-//! 4. If `response_type` contains an implicit/hybrid component then `nonce`
-//!    becomes mandatory (OIDC Core §3.2.2.10 / §3.3.2.11).
+//!    `id_token token`, `code id_token token`, `none`), and `response_mode`
+//!    has to be `query`, the only one there is here.
+//! 4. If `response_type` has `id_token` then `nonce` becomes mandatory (OIDC
+//!    Core §3.2.2.1 / §3.3.2.11).
 //! 5. PKCE: `code_challenge_method` defaults to `plain`; when present
 //!    `code_challenge` must be 43..=128 chars from the unreserved set. A
 //!    public client has to send one ([`require_challenge`]).
 //! 6. `max_age`, `prompt`, `login_hint` are surfaced as parsed fields but
-//!    only `prompt=none` short-circuits (returns `login_required`).
+//!    only `prompt=none` short-circuits (returns `login_required`). A prompt
+//!    that is not one of OIDC Core is refused; Keycloak takes no notice of it,
+//!    and has `create` for whoever wants to register.
+//!
+//! Keycloak checks more that is not here: the scopes of the client
+//! (`invalid_scope`), `resource`, `authorization_details`, `claims`, and how
+//! long a parameter is.
 
 use serde::{Deserialize, Serialize};
 
@@ -85,22 +93,21 @@ pub fn validate(req: AuthzRequest) -> Result<ValidatedAuthzRequest, AuthzError> 
 
     let kinds = parse_response_type(&req.response_type)?;
 
-    // Implicit / hybrid flows require nonce — OIDC Core §3.2.2.10, §3.3.2.11.
-    let has_implicit = kinds
-        .iter()
-        .any(|k| matches!(k, ResponseKind::IdToken | ResponseKind::Token));
-    if has_implicit {
-        let openid = req
-            .scope
-            .as_deref()
-            .map(|s| s.split_whitespace().any(|t| t == "openid"))
-            .unwrap_or(false);
-        if openid && req.nonce.is_none() {
-            return Err(AuthzError::new(
-                "invalid_request",
-                "nonce required for implicit/hybrid flow",
-            ));
-        }
+    // An answer that is somewhere else than the client looks for it is lost.
+    let mode = req.response_mode.as_deref().unwrap_or_default();
+    if !matches!(mode, "" | "query") {
+        return Err(AuthzError::new(
+            "invalid_request",
+            "response_mode has to be query",
+        ));
+    }
+
+    // An ID token in the answer has the nonce — OIDC Core §3.2.2.1, §3.3.2.11.
+    if kinds.contains(&ResponseKind::IdToken) && req.nonce.is_none() {
+        return Err(AuthzError::new(
+            "invalid_request",
+            "nonce required for an ID token in the answer",
+        ));
     }
 
     // `prompt=none` is allowed but the caller (handler) will translate
@@ -193,7 +200,7 @@ pub fn parse_response_type(rt: &str) -> Result<Vec<ResponseKind>, AuthzError> {
     // `none` cannot be combined with anything else (RFC 6749 §4 / OAuth-Multiple-Response-Type).
     if out.contains(&ResponseKind::None) && out.len() > 1 {
         return Err(AuthzError::new(
-            "invalid_request",
+            "unsupported_response_type",
             "'none' cannot be combined",
         ));
     }
@@ -264,7 +271,7 @@ mod tests {
         let mut r = min_req();
         r.response_type = "none code".into();
         let err = validate(r).unwrap_err();
-        assert_eq!(err.error, "invalid_request");
+        assert_eq!(err.error, "unsupported_response_type");
     }
 
     // upstream: keycloak/keycloak AuthorizationEndpointTest.java:emptyClientIdRejected

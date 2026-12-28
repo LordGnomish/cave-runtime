@@ -7,6 +7,10 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **People sign in with an account at a provider of OpenID Connect**, if
+  `CAVE_OIDC_ISSUER` and `CAVE_OIDC_CLIENT_ID` name one. They link it on
+  `/account/password`; an account that nobody has linked opens nothing. The
+  administrator sees who has one on `/admin/people`, and can take it away.
 - The ports of a cluster, 6443 and 2379, agree on keys with X25519 and ML-KEM-768
   together (`X25519MLKEM768`). A client that cannot gets a classical group, so
   nothing has to be changed. The nodes talk to each other the same way. What the
@@ -49,7 +53,8 @@ the runtime hits `v1.0`.
   A form that is sent after the session has ended leads to the sign-in.
 - A proxy in front of the server can ask for a name and a password itself: they
   do not hide the session any more.
-- A code that comes twice ends the session that it has begun. The codes are in
+- A code that comes twice ends the session that it has begun, also one that is
+  still to begin. The codes are in
   the memory of one server: two servers behind one address have to get the
   sign-in and its callback at the same one.
 - An ID token has `preferred_username` in the place of `name`, and `auth_time`.
@@ -60,8 +65,18 @@ the runtime hits `v1.0`.
   `RUST_LOG` it also has the warnings of cave-auth, such as the reason why nobody
   is signed in, once a minute.
 - A webhook without a secret is refused at once. At most 64 webhooks are read at
-  the same time, with 100 MiB together, and each has a minute; for more the
-  answer is 503 with `Retry-After`.
+  the same time, with 100 MiB together, and at most 8 with 50 MiB for one
+  address; each has ten seconds. For more the answer is 503 with `Retry-After`.
+- `docker login` with the password that the first start has made is refused: the
+  portal asks for another one first.
+- A form of a page that is older than the session, after a sign-in in another
+  tab, is there once more to be sent. One with a password leads back to its page.
+- `/favicon.ico` is 204 for everybody, and no refusal in the log any more.
+- An answer of the realm says with `iss` whose it is (RFC 9207), and the portal
+  looks at it.
+- A page of the portal has its window to itself
+  (`Cross-Origin-Opener-Policy: same-origin`).
+- The token endpoint of the realm leaves `scope` out when none was asked for.
 - `/metrics` has the names and passwords that were right, wrong or not looked at
   (`cave_password_checks_total`), the people, their sessions, and whether the
   server has its people (`cave_people_readable`). `observability/` has a

@@ -15,7 +15,10 @@ are:
   it has the certificate, see `docs/quickstart.md`.
 - Section 2, refresh: there is no refresh token. The session slides while it is
   used, for eight hours each time and for 24 hours at most.
-- Section 1, external identity provider: the realm of the server is the only one.
+- Section 1, external identity provider: one, with OpenID Connect. A person links
+  the account there, and the issuer and the subject name it. The provider adds
+  nobody and gives no roles. To sign out here does not sign out there (section 2,
+  logout). There is no SAML in front of the portal.
 - Section 1, API keys and HTTP basic: a program gets the pages of the portal with
   a token of the server in `Authorization`, also as the password of `Basic`.
 - Section 2, `/admin/parity`: there is no such page. The administrator lands on

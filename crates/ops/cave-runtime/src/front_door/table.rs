@@ -11,13 +11,17 @@
 //!   there (`GET`), and who may do anything else. The longest path counts.
 //! - Whatever is in neither is for the administrator of the platform.
 //!
+//! A `GET` changes nothing, whoever asks. A browser sends one for every link,
+//! also for one on another site, and only what changes something has to come
+//! with the token of a page.
+//!
 //! The modules do not keep tenants apart, except the logs, a part of the
 //! traces and the pages of the portal. So the roles in a tenant are for those,
 //! and a module is for the roles of the whole platform. What runs something on
 //! the computer, what holds the state of the cluster, and what gives rights or
 //! has secrets in it is for the administrator.
 
-use crate::sign_in::portal;
+use crate::sign_in::{outside, portal};
 use axum::http::Method;
 use cave_auth::access::Access::{self, *};
 
@@ -84,6 +88,9 @@ pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
     ("GET", portal::LOGIN, Everybody),
     ("GET", portal::CALLBACK, Everybody),
     ("POST", portal::LOGOUT, Everybody),
+    ("GET", outside::BEGIN, Everybody),
+    ("GET", outside::CALLBACK, Everybody),
+    ("GET", portal::ICON, Everybody),
     ("GET", "/healthz", Everybody),
     ("GET", "/readyz", Everybody),
     ("GET", "/.well-known/openid-configuration", Everybody),
@@ -131,6 +138,8 @@ pub const ONE_BY_ONE: &[(&str, &str, Access)] = &[
     // Their own password and sessions.
     ("GET", "/account/password", SignedIn),
     ("POST", "/account/password", SignedIn),
+    ("POST", outside::LINK, SignedIn),
+    ("POST", outside::UNLINK, SignedIn),
     ("GET", "/account/sessions", SignedIn),
     ("POST", "/account/sessions/{id}/revoke", SignedIn),
     ("POST", "/account/sessions/revoke-all", SignedIn),

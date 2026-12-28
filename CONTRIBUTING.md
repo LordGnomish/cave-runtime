@@ -134,6 +134,8 @@ The PR template will surface this automatically. Manual version:
 - [ ] `cargo test --workspace --all-targets` passes; no new `#[ignore]`.
 - [ ] `cargo test -p <crate> --test parity_self_audit` passes for every
       crate touched.
+- [ ] A route for `GET` changes nothing: a browser sends one for every link,
+      without the token of a page.
 - [ ] `parity.manifest.toml` updated where surface changed: `source_sha`,
       `last_audit` (today), `parity_ratio_source = "manifest"`, fill_ratio
       recomputed.

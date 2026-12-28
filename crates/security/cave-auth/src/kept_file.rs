@@ -350,9 +350,17 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> KeptFile<T> {
         })
     }
 
-    /// The lock, if nobody has it.
+    /// The lock, if nobody has it. Whoever does not hear that within a second
+    /// takes it for one that somebody has.
     fn try_alone(&self) -> io::Result<Option<Flock<File>>> {
-        try_lock(&self.lock)
+        let lock = self.lock.clone();
+        let (got, wait) = mpsc::channel();
+        // As in `alone`: the thread gives back what it gets too late.
+        std::thread::Builder::new().spawn(move || {
+            let _ = got.send(try_lock(&lock));
+        })?;
+        wait.recv_timeout(Duration::from_secs(1))
+            .unwrap_or(Ok(None))
     }
 }
 
@@ -422,6 +430,25 @@ fn read<T: DeserializeOwned>(file: &Path) -> Result<(Mark, T), NotRead> {
 mod tests {
     use super::*;
     use crate::log_lines::Lines;
+
+    /// To open the lock can take for ever, on a share whose server is away. Here
+    /// it is a pipe that nobody reads.
+    #[test]
+    fn a_start_with_a_draft_does_not_wait_for_ever() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let mode = nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR;
+        nix::unistd::mkfifo(&folder.path().join("some.lock"), mode).unwrap();
+        let draft = folder.path().join(format!("some.{}", "0".repeat(32)));
+        fs::write(&draft, "").unwrap();
+        let (done, waits) = mpsc::channel();
+        let path = folder.path().to_owned();
+        std::thread::spawn(move || {
+            let _ = done.send(KeptFile::<Vec<u8>>::in_folder(&path, "some").is_ok());
+        });
+        assert_eq!(waits.recv_timeout(Duration::from_secs(20)), Ok(true));
+        // The next start takes it away.
+        assert!(draft.exists());
+    }
 
     #[test]
     fn the_wait_for_the_lock_has_an_end() {

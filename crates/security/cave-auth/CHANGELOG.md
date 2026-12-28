@@ -7,8 +7,21 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `outside::Provider` is a provider elsewhere that people sign in at, from its
+  document to the account.
+- `people::People::link` gives a person an account at a provider elsewhere, by its
+  issuer and its subject; `with_account` finds the person, and `unlink` ends the
+  sessions as well.
+- A start that finds a draft in the data folder waits for the lock for a second at
+  most, also on a share whose server is away.
+- The authorization endpoint is compared with Keycloak 26.8.4. An answer has
+  `iss` where the request has an `Issuer`, and no cache keeps it. An address of a
+  client with a parameter that the answer has, or with a fragment, is refused, and
+  so is a `response_mode` other than `query`. The names of the PKCE methods are
+  compared as they are written.
 - `AuthorizationCodeStore::has_begun` and `begun_by` keep for ten minutes which
-  session a code has begun. A realm with `with_users` takes `S256` only. The
+  session a code has begun, and whether the code came again. A code that nobody
+  redeems goes with the next one that is issued after its time. A realm with `with_users` takes `S256` only. The
   scope of a code is empty when none was asked for.
 - The authorization endpoint has a real page, `sign_in.html`, without a script.
   `OAuthEndpointsState::with_users` gives a realm other users than those of

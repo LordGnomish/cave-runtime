@@ -5,6 +5,7 @@
 //! * `key_set`: the key set of an identity provider: RFC 7517 (JWK),
 //!   RFC 7515 sections 4.1.4 and 4.1.11, RFC 8725.
 //! * `bearer_claims`: `aud`, `nbf`, `typ` and `cnf` of an access token.
+//! * `outside`: a provider elsewhere, from its document to the account.
 //! * `session`: the HS256 session token.
 //! * `id_token`: OpenID Connect Core 1.0, section 3.1.3.7, and the code
 //!   flow around it.
@@ -29,6 +30,7 @@ use serde_json::{Value, json};
 mod bearer_claims;
 mod id_token;
 mod key_set;
+mod outside;
 mod session;
 
 pub const ISSUER: &str = "https://idp.example.com";

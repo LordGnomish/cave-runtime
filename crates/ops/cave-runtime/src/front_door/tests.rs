@@ -6,6 +6,7 @@ use super::table::{GROUPS, ONE_BY_ONE, decided, who_may_use};
 use super::{Settings, before};
 use crate::metrics::Parts;
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::response::Response;
 use axum::routing::{any, get, post};
@@ -19,6 +20,7 @@ use cave_auth::signing_key::{SigningKey, in_folder};
 use chrono::Utc;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -39,7 +41,7 @@ fn key() -> SigningKey {
 }
 
 fn settings(key: &SigningKey, origins: &str) -> Settings {
-    Settings::new(key.clone(), None, origins, WEBHOOK_SECRET.into()).unwrap()
+    Settings::new(key.clone(), None, origins, WEBHOOK_SECRET.into(), None).unwrap()
 }
 
 async fn all_routes() -> BTreeSet<(String, String)> {
@@ -246,6 +248,10 @@ async fn nothing_else_is_open_without_a_session() {
         "POST /realms/{realm}/protocol/openid-connect/auth",
         "POST /realms/{realm}/protocol/openid-connect/token",
     ];
+    // The way to a provider elsewhere, and back.
+    let of_a_provider = ["GET /auth/outside", "GET /auth/outside/callback"];
+    // A browser asks for it by itself, with every page.
+    let of_browsers = ["GET /favicon.ico"];
     let of_the_registry = ["GET /service/token", "POST /service/token"];
     let mut open = BTreeSet::new();
     for (path, name) in all_routes().await {
@@ -256,7 +262,14 @@ async fn nothing_else_is_open_without_a_session() {
             }
         }
     }
-    let expected = [&section_5[..], &of_the_realm, &of_the_registry].concat();
+    let expected = [
+        &section_5[..],
+        &of_the_realm,
+        &of_a_provider,
+        &of_browsers,
+        &of_the_registry,
+    ]
+    .concat();
     let expected = expected.into_iter().map(str::to_owned).collect();
     assert_eq!(open, expected);
 }
@@ -575,7 +588,7 @@ fn an_origin_that_is_none_ends_the_start() {
         "ftp://example.com",
         "https://a/b",
     ] {
-        let error = Settings::new(key(), None, wrong, String::new()).err();
+        let error = Settings::new(key(), None, wrong, String::new(), None).err();
         let error = error.expect(wrong).to_string();
         assert!(error.contains("CAVE_ALLOWED_ORIGINS"), "{error}");
     }
@@ -606,6 +619,9 @@ async fn a_browser_hears_what_an_answer_may_do() {
         assert_eq!(header(&answer, "x-content-type-options"), "nosniff");
         assert_eq!(header(&answer, "x-frame-options"), "DENY");
         assert_eq!(header(&answer, "referrer-policy"), "same-origin");
+        let opener = answer.headers().get("cross-origin-opener-policy");
+        let opener = opener.map(|policy| policy.to_str().unwrap());
+        assert_eq!(opener, is_a_page.then_some("same-origin"), "{path}");
     }
     // Also an answer that no module has seen.
     let refused = send(&app, "GET", "/api/tracker/issues", &[]).await;
@@ -644,7 +660,7 @@ async fn a_webhook_that_cannot_be_good_is_refused_before_its_body() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     let key = key();
-    let without_secret = Settings::new(key.clone(), None, "", String::new()).unwrap();
+    let without_secret = Settings::new(key.clone(), None, "", String::new(), None).unwrap();
     let hook = Router::new().route("/api/deploy/webhook", post(echo));
     let without_secret = before(hook, without_secret, &Parts::new().http);
     let with_secret = door(&key, "");
@@ -687,12 +703,14 @@ async fn a_webhook_that_cannot_be_good_is_refused_before_its_body() {
 async fn webhooks_that_are_read_at_once_have_a_limit() {
     use futures::StreamExt;
     let app = door(&key(), "");
-    let ask = |body: Body| {
+    let ask = |address: u8, body: Body| {
+        let from = SocketAddr::from(([192, 0, 2, address], 1234));
         let request = Request::builder()
             .method("POST")
             .uri("/api/deploy/webhook")
             .header("host", HERE)
             .header("x-hub-signature-256", WEBHOOK_SIGNATURE)
+            .extension(ConnectInfo(from))
             .body(body);
         app.clone().oneshot(request.unwrap())
     };
@@ -706,18 +724,27 @@ async fn webhooks_that_are_read_at_once_have_a_limit() {
         let first = futures::stream::iter([Ok(&WEBHOOK_BODY[..1])]);
         Body::from_stream(first.chain(futures::stream::once(rest)))
     };
-    let mut open: Vec<_> = (0..64).map(|_| Box::pin(ask(slow()))).collect();
-    for one in &mut open {
-        assert!(futures::poll!(one).is_pending());
+    let mut open = Vec::new();
+    for address in 0..8 {
+        // Eight of one address, and others have a place still.
+        let good = ask(address, WEBHOOK_BODY.into()).await.unwrap();
+        assert_eq!(good.status(), 200);
+        for _ in 0..8 {
+            let mut one = Box::pin(ask(address, slow()));
+            assert!(futures::poll!(&mut one).is_pending());
+            open.push(one);
+        }
+        let one_more = ask(address, WEBHOOK_BODY.into()).await.unwrap();
+        assert_eq!(one_more.status(), 503);
+        assert!(!header(&one_more, "retry-after").is_empty());
     }
-    let one_more = ask(WEBHOOK_BODY.into()).await.unwrap();
-    assert_eq!(one_more.status(), 503);
-    assert!(!header(&one_more, "retry-after").is_empty());
+    // All 64 places are taken.
+    assert_eq!(ask(9, WEBHOOK_BODY.into()).await.unwrap().status(), 503);
     sent.send(true).unwrap();
     for one in open {
         assert_eq!(one.await.unwrap().status(), 200);
     }
-    assert_eq!(ask(WEBHOOK_BODY.into()).await.unwrap().status(), 200);
+    assert_eq!(ask(0, WEBHOOK_BODY.into()).await.unwrap().status(), 200);
 }
 
 // ── The registry ────────────────────────────────────────────────────────────

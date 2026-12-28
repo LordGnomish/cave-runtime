@@ -26,13 +26,18 @@ use uuid::Uuid;
 type Server = State<Arc<SignIn>>;
 
 const PEOPLE: &str = "/admin/people";
-const CHANGE_IT: &str = "/account/password";
+pub(super) const CHANGE_IT: &str = "/account/password";
 const SESSIONS: &str = "/account/sessions";
 
 pub fn router() -> Router<Arc<SignIn>> {
     Router::new()
         .route(PEOPLE, get(show_people).post(add))
-        .route("/admin/people/{name}/{what}", post(change))
+        // What is wrong with a change is on a page of this address: whoever comes
+        // back to it, with a reload or after a sign-in, gets the list.
+        .route(
+            "/admin/people/{name}/{what}",
+            post(change).get(async || Redirect::to(PEOPLE)),
+        )
         .route(CHANGE_IT, get(show_password).post(change_password))
         .route(SESSIONS, get(show_sessions))
         .route("/account/sessions/{id}/revoke", post(end))
@@ -118,6 +123,7 @@ async fn change(
             "enable" => people.set_disabled(&name, false).await?,
             "remove" => people.remove(&name).await?,
             "end" => people.end_all(&name).await?,
+            "unlink" => people.unlink(&name).await?,
             _ => {
                 let text = "there is no such change of a person";
                 return Err(Problem(StatusCode::NOT_FOUND, text.into()));
@@ -147,12 +153,23 @@ fn done(
 
 // ── Whoever is signed in ────────────────────────────────────────────────────
 
-async fn show_password(claims: JwtClaims, mine: Mine) -> Html<String> {
-    let ctx = context(&claims);
+async fn show_password(State(server): Server, claims: JwtClaims, mine: Mine) -> Html<String> {
     Html(match mine {
-        Some(_) => password::page(&ctx, None),
-        None => sessions::page_for_a_program(&ctx, CHANGE_IT),
+        Some(_) => password_page(&server, &claims, None),
+        None => sessions::page_for_a_program(&context(&claims), CHANGE_IT),
     })
+}
+
+/// The page with how somebody signs in, and what went wrong.
+fn password_page(server: &SignIn, claims: &JwtClaims, wrong: Option<&str>) -> String {
+    let list = people(server).and_then(|people| Ok(people.list()?));
+    let list = list.unwrap_or_default();
+    let me = list.iter().find(|person| person.name == claims.sub);
+    let elsewhere = server.outside.as_ref().map(|outside| password::Elsewhere {
+        name: &outside.name,
+        subject: me.and_then(|me| Some(me.account.as_ref()?.subject.as_str())),
+    });
+    password::page(&context(claims), wrong, elsewhere)
 }
 
 #[derive(Deserialize)]
@@ -191,7 +208,7 @@ async fn change_password(
                 StatusCode::UNPROCESSABLE_ENTITY => StatusCode::BAD_REQUEST,
                 status => status,
             };
-            let page = password::page(&context(&claims), Some(&text));
+            let page = password_page(&server, &claims, Some(&text));
             (status, Html(page)).into_response()
         }
     }

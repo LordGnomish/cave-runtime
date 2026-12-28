@@ -43,6 +43,19 @@ fn a_link_from_another_site_finds_the_session() {
     assert!(!page.contains("<script"), "{page}");
 }
 
+/// There is none, and that is no refusal.
+#[test]
+fn a_browser_that_asks_for_an_icon_hears_that_there_is_none() {
+    let server = Server::start(program(TempDir::new().unwrap().path()));
+    let (status, answer) = server.ask("GET", "/favicon.ico", "", "");
+    assert_eq!(status, 204, "{answer}");
+    assert!(
+        header(&answer, "cache-control")
+            .unwrap()
+            .contains("max-age")
+    );
+}
+
 /// A proxy that asks for a password itself passes it on.
 #[test]
 fn a_password_for_a_proxy_does_not_hide_the_session() {
@@ -98,6 +111,65 @@ fn a_form_that_comes_after_the_session_leads_to_the_sign_in() {
     assert_eq!(send("").0, 401);
 }
 
+/// Somebody signs in again in another tab, and sends what the old page has.
+#[test]
+fn a_form_of_an_older_session_is_there_once_more() {
+    let (_home, server, password) = first_start();
+    let mut browser = Browser::new(&server);
+    browser.sign_in("/", "admin", &password);
+    let old = browser.cookies["__Host-cave_csrf"].clone();
+    server.ask("POST", "/auth/logout", &browser.headers(), "");
+    browser.sign_in("/", "admin", &password);
+    let new = browser.cookies["__Host-cave_csrf"].clone();
+    assert_ne!(old, new);
+    let headers = browser.headers();
+    let headers = headers.replace(&format!("X-CSRF-Token: {new}\r\n"), "");
+    let here = format!("http://localhost:{}", server.address.port());
+    let headers = format!("{headers}{FORM}Referer: {here}/admin/people\r\n");
+    let send = |path: &str, more: &str, token: &str, field: (&str, &str)| {
+        let fields = form(&[("csrf_token", token), ("role", "viewer"), field]);
+        server.ask("POST", path, &format!("{headers}{more}"), &fields)
+    };
+    let path = "/admin/people/grace/roles?a=1&b=2";
+    let tenant = ("tenant", "\"><b>x");
+    let (status, page) = send(path, HTML, &old, tenant);
+    assert_eq!(status, 403, "{page}");
+    assert!(page.contains("no-store"), "{page}");
+    let field =
+        |name: &str, value: &str| format!(r#"<input type="hidden" name="{name}" value="{value}">"#);
+    for part in [
+        r#"<form method="post" action="/admin/people/grace/roles?a=1&amp;b=2">"#,
+        &field("csrf_token", &new),
+        &field("role", "viewer"),
+        &field("tenant", "&quot;&gt;&lt;b&gt;x"),
+        "as <b>admin</b>",
+    ] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+    assert!(!page.contains(&old), "{page}");
+    // A password is typed again, on the page that has the form.
+    let (status, answer) = send("/admin/people", HTML, &old, ("password", PASSWORD));
+    assert_eq!((status, location(&answer)), (303, "/admin/people"));
+    // A browser takes this one for the address of another host.
+    let elsewhere = headers.replace("/admin/people\r\n", "//www.example.org/\r\n");
+    let fields = form(&[("csrf_token", &old), ("password", PASSWORD)]);
+    let elsewhere = format!("{elsewhere}{HTML}");
+    let (status, answer) = server.ask("POST", "/admin/people", &elsewhere, &fields);
+    assert_eq!((status, header(&answer, "location")), (303, Some("/")));
+    // A program hears what is wrong, and so does whoever sends no token.
+    let (status, answer) = send(path, "", &old, tenant);
+    assert_eq!(status, 403);
+    assert!(answer.contains("X-CSRF-Token"), "{answer}");
+    let (status, answer) = send(path, HTML, "", tenant);
+    assert_eq!(status, 403);
+    assert!(answer.contains("X-CSRF-Token"), "{answer}");
+    let (_, list) = browser.get("/admin/people");
+    assert!(!list.contains("grace"), "{list}");
+    // What answers a form with a page has an address that leads to one.
+    let (status, answer) = browser.get(path);
+    assert_eq!((status, location(&answer)), (303, "/admin/people"));
+}
+
 /// RFC 6749, section 4.1.2.
 #[test]
 fn a_code_that_comes_twice_ends_what_it_has_begun() {
@@ -116,6 +188,30 @@ fn a_code_that_comes_twice_ends_what_it_has_begun() {
     // Somebody who has all of it sends it once more.
     assert_eq!(server.ask("GET", &back, &before, "").0, 400);
     assert_eq!(status(&server, TO_READ, &session), 401);
+}
+
+/// The data folder is busy, so the first answer takes a while.
+#[test]
+fn a_code_that_comes_twice_at_once_begins_nothing() {
+    let (home, server, password) = first_start();
+    let mut browser = Browser::new(&server);
+    let form = browser.sign_in_form("/");
+    let (_, answer) = form.send(&server, "admin", &password, None);
+    let back = location(&answer).to_owned();
+    let headers = browser.headers();
+    let lock = fs::File::create(home.path().join(".cave/people.lock")).unwrap();
+    lock.lock().unwrap();
+    let send = || server.ask("GET", &back, &headers, "");
+    let (first, answer) = std::thread::scope(|scope| {
+        let first = scope.spawn(send);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!first.is_finished());
+        assert_eq!(send().0, 400);
+        lock.unlock().unwrap();
+        first.join().unwrap()
+    });
+    assert_eq!(first, 400, "{answer}");
+    assert!(!answer.contains("__Host-cave_session"), "{answer}");
 }
 
 /// Somebody opens the file with the people to others while the server runs.

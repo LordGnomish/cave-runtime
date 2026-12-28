@@ -65,11 +65,48 @@ impl PasswordPolicy {
 
 pub fn render(ctx: &RequestCtx) -> Result<String, AccountError> {
     require_account_user(ctx)?;
-    Ok(page(ctx, None))
+    Ok(page(ctx, None, None))
+}
+
+/// A provider that people sign in at as well.
+pub struct Elsewhere<'a> {
+    pub name: &'a str,
+    /// The account there, if the person has linked one.
+    pub subject: Option<&'a str>,
+}
+
+fn section(elsewhere: &Elsewhere) -> String {
+    let name = escape(elsewhere.name);
+    let (says, what, label) = match elsewhere.subject {
+        Some(subject) => (
+            format!(
+                "You also sign in with the account {} there.",
+                escape(subject)
+            ),
+            "unlink",
+            "Take it away, and sign me out everywhere",
+        ),
+        None => (
+            "You can sign in there instead of with the password, after you have linked your \
+             account."
+                .into(),
+            "link",
+            "Link my account",
+        ),
+    };
+    format!(
+        r#"<section class="mt-6">
+  <h2 class="text-lg font-semibold mb-2">Signing in · {name}</h2>
+  <p class="text-sm mb-3">{says}</p>
+  <form method="post" action="/account/provider/{what}">
+    <button type="submit" class="px-4 py-2 rounded bg-blue-600 text-white">{label}</button>
+  </form>
+</section>"#
+    )
 }
 
 /// The page for whoever is signed in, with what went wrong with the last try.
-pub fn page(ctx: &RequestCtx, wrong: Option<&str>) -> String {
+pub fn page(ctx: &RequestCtx, wrong: Option<&str>, elsewhere: Option<Elsewhere>) -> String {
     let policy = PasswordPolicy::of_the_server();
     let hints_html: String = policy
         .hints()
@@ -107,7 +144,9 @@ pub fn page(ctx: &RequestCtx, wrong: Option<&str>) -> String {
       <a href="/account/profile" class="px-4 py-2 rounded bg-gray-200 dark:bg-zinc-700">Cancel</a>
     </div>
   </form>
-</section>"#,
+</section>
+{elsewhere}"#,
+        elsewhere = elsewhere.as_ref().map(section).unwrap_or_default(),
         nav = render_account_nav_for(ctx.persona, "/account/password"),
         wrong = wrong.map(problem).unwrap_or_default(),
         hints = hints_html,
@@ -157,7 +196,7 @@ mod tests {
     fn the_page_says_what_was_wrong_to_whoever_is_signed_in() {
         let mut ctx = RequestCtx::developer_as("acme", &[], Persona::Anonymous);
         ctx.principal = "ada".into();
-        let html = page(&ctx, Some("<wrong>"));
+        let html = page(&ctx, Some("<wrong>"), None);
         assert!(html.contains("&lt;wrong&gt;"));
         assert!(html.contains(">ada<"));
         // Only the pages that are for everybody.
@@ -191,5 +230,22 @@ mod tests {
         let html = render(&user_ctx()).unwrap();
         assert!(html.contains(r#"minlength="15""#));
         assert!(html.contains(r#"type="password""#));
+    }
+
+    #[test]
+    fn a_provider_is_there_with_the_way_to_it() {
+        let ctx = user_ctx();
+        let with = |subject| {
+            let name = "<b>Example";
+            page(&ctx, None, Some(Elsewhere { name, subject }))
+        };
+        for (subject, action, other) in [(None, "link", "unlink"), (Some("<i>1"), "unlink", "link")]
+        {
+            let html = with(subject);
+            let form = |what| format!(r#"action="/account/provider/{what}""#);
+            assert!(html.contains(&form(action)) && !html.contains(&form(other)));
+            assert!(!html.contains("<b>Example") && !html.contains("<i>1"));
+        }
+        assert!(!page(&ctx, None, None).contains("/account/provider"));
     }
 }

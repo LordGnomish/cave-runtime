@@ -5,6 +5,8 @@ GET /account/applications | reads | TenantAdmin
 GET /account/password | reads | SignedIn
 POST /account/password | writes | SignedIn
 GET /account/profile | reads | TenantAdmin
+POST /account/provider/link | writes | SignedIn
+POST /account/provider/unlink | writes | SignedIn
 GET /account/sessions | reads | SignedIn
 POST /account/sessions/revoke-all | writes | SignedIn
 POST /account/sessions/{id}/revoke | writes | SignedIn
@@ -140,6 +142,7 @@ GET /admin/oncall | reads | TenantAdmin
 GET /admin/pam | reads | TenantAdmin
 GET /admin/people | reads | PlatformAdmin
 POST /admin/people | writes | PlatformAdmin
+GET /admin/people/{name}/{what} | reads | PlatformAdmin
 POST /admin/people/{name}/{what} | writes | PlatformAdmin
 GET /admin/pg | reads | TenantAdmin
 GET /admin/pipelines | reads | TenantAdmin
@@ -1971,6 +1974,8 @@ GET /attribution | reads | Reader
 GET /auth/callback | reads | Everybody
 GET /auth/login | reads | Everybody
 POST /auth/logout | writes | Everybody
+GET /auth/outside | reads | Everybody
+GET /auth/outside/callback | reads | Everybody
 POST /compatibility/subjects/{subject}/versions/{version} | reads | Reader
 GET /config | reads | Reader
 PUT /config | writes | Writer
@@ -1988,6 +1993,7 @@ PUT /connectors/{name}/resume | writes | PlatformAdmin
 GET /connectors/{name}/status | reads | PlatformAdmin
 GET /connectors/{name}/tasks | reads | PlatformAdmin
 POST /connectors/{name}/tasks/{task_id}/restart | runs | PlatformAdmin
+GET /favicon.ico | reads | Everybody
 GET /federate | reads | Reader
 GET /health | reads | SignedIn
 GET /healthz | reads | Everybody

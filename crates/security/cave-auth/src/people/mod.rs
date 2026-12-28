@@ -12,7 +12,7 @@
 //!
 //! - when the person signs out, there or everywhere;
 //! - when their password or their roles change, or they are disabled or
-//!   removed. That ends all of theirs;
+//!   removed, or lose their account at a provider. That ends all of theirs;
 //! - when its time is over, or there are more than [`MOST_SESSIONS`].
 //!
 //! The list is in the same file, so all of this holds after a restart, and for
@@ -30,7 +30,7 @@ mod rules;
 
 pub use crate::somebody::{Holder, Somebody};
 pub use gate::Gate;
-pub use kept::{FIRST_SIGN_IN, Kind, MOST_SESSIONS, PEOPLE, Session};
+pub use kept::{Account, FIRST_SIGN_IN, Kind, MOST_SESSIONS, PEOPLE, Session};
 pub use rules::LEAST_CHARACTERS;
 
 use crate::checks::OnceAMinute;
@@ -61,6 +61,8 @@ pub enum PeopleError {
     NoSuchPerson,
     #[error("there is somebody with this name")]
     NameTaken,
+    #[error("somebody else has this account")]
+    AccountTaken,
     #[error("{0}")]
     Invalid(String),
     #[error("nobody would be left who can do this: another platform_admin has to be there first")]
@@ -127,6 +129,7 @@ pub struct About {
     pub roles: Vec<String>,
     pub tenant: Option<String>,
     pub disabled: bool,
+    pub account: Option<Account>,
     pub added: i64,
     /// How many sessions go on.
     pub sessions: usize,
@@ -237,6 +240,7 @@ impl People {
                     disabled: false,
                     password: record,
                     has_first_password: true,
+                    account: None,
                     added: Utc::now().timestamp(),
                     changes: 0,
                 });
@@ -256,6 +260,7 @@ impl People {
             roles: person.roles.clone(),
             tenant: person.tenant.clone(),
             disabled: person.disabled,
+            account: person.account.clone(),
             added: person.added,
             sessions: (kept.sessions.iter())
                 .filter(|session| session.person == person.id && session.ends > now)
@@ -312,6 +317,7 @@ impl People {
                 disabled: false,
                 password,
                 has_first_password: false,
+                account: None,
                 added: Utc::now().timestamp(),
                 changes: 0,
             });
@@ -426,17 +432,50 @@ impl People {
             self.passwords.write_to_log(error);
         }
         let right = right?;
-        let person = person.filter(|person| right && !person.disabled);
-        let until = Utc::now().timestamp() + WITHOUT_SESSION;
-        Ok(person.map(|person| SignedIn {
-            claims: claims(person, until),
-            holder: Holder {
-                person: person.id,
-                changes: person.changes,
-                session: None,
-            },
-            has_first_password: person.has_first_password,
-        }))
+        Ok(person.filter(|_| right).and_then(without_session))
+    }
+
+    /// Who has this account at a provider, which has said so a moment ago. The
+    /// person has no session yet.
+    pub fn with_account(&self, account: &Account) -> Result<Option<SignedIn>, PeopleError> {
+        let kept = self.keeper.now()?;
+        Ok(kept.with_account(account).and_then(without_session))
+    }
+
+    /// Gives whoever is signed in an account at a provider, in the place of the
+    /// one they had.
+    pub async fn link(&self, holder: &Holder, account: Account) -> Result<(), PeopleError> {
+        if account.issuer.is_empty() || account.subject.is_empty() {
+            let why = "an account has an issuer and a subject";
+            return Err(PeopleError::Invalid(why.into()));
+        }
+        let holder = holder.clone();
+        self.change(move |kept| {
+            let id = still(kept, &holder).ok_or(PeopleError::NoSuchPerson)?.id;
+            if kept
+                .with_account(&account)
+                .is_some_and(|other| other.id != id)
+            {
+                return Err(PeopleError::AccountTaken);
+            }
+            let person = kept.people.iter_mut().find(|person| person.id == id);
+            person.ok_or(PeopleError::NoSuchPerson)?.account = Some(account);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Takes the account away, and ends all sessions of the person.
+    pub async fn unlink(&self, name: &str) -> Result<(), PeopleError> {
+        let name = name.to_owned();
+        self.change(move |kept| {
+            let person = kept.named_mut(&name)?;
+            person.account = None;
+            let id = person.id;
+            kept.changed(id);
+            Ok(())
+        })
+        .await
     }
 
     /// Begins a session for somebody whose password was right. `None` if the
@@ -603,6 +642,20 @@ fn still<'a>(kept: &'a Kept, holder: &Holder) -> Option<&'a Person> {
         session.is_some_and(|session| session.person == person.id)
     });
     (same && goes_on).then_some(person)
+}
+
+/// The person, if they may sign in.
+fn without_session(person: &Person) -> Option<SignedIn> {
+    let until = Utc::now().timestamp() + WITHOUT_SESSION;
+    (!person.disabled).then(|| SignedIn {
+        claims: claims(person, until),
+        holder: Holder {
+            person: person.id,
+            changes: person.changes,
+            session: None,
+        },
+        has_first_password: person.has_first_password,
+    })
 }
 
 fn claims(person: &Person, until: i64) -> JwtClaims {

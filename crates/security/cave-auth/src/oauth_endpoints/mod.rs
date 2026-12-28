@@ -83,11 +83,29 @@ pub struct CodeRedemption<'a> {
     pub code_verifier: Option<&'a str>,
 }
 
+#[derive(Default)]
+struct Codes {
+    issued: HashMap<String, AuthorizationCode>,
+    used: HashMap<String, Used>,
+}
+
+/// A code that somebody has redeemed.
+struct Used {
+    /// What it has begun, as soon as that is there.
+    session: Option<Uuid>,
+    again: bool,
+    /// How long it is kept here.
+    until: i64,
+}
+
+/// The address of the realm, as the clients know it. What is in front of the
+/// endpoints puts it into the extensions of a request, if it is known.
+#[derive(Debug, Clone)]
+pub struct Issuer(pub String);
+
 #[derive(Clone, Default)]
 pub struct AuthorizationCodeStore {
-    inner: Arc<RwLock<HashMap<String, AuthorizationCode>>>,
-    /// The sessions that codes have begun, and until when they are kept here.
-    begun: Arc<RwLock<HashMap<String, (Uuid, i64)>>>,
+    inner: Arc<RwLock<Codes>>,
 }
 
 impl AuthorizationCodeStore {
@@ -95,31 +113,53 @@ impl AuthorizationCodeStore {
         Self::default()
     }
 
+    /// Keeps a code until it is redeemed. Those whose time is over go.
     pub async fn put(&self, code: AuthorizationCode) {
-        self.inner.write().await.insert(code.code.clone(), code);
+        let now = chrono::Utc::now().timestamp();
+        let mut codes = self.inner.write().await;
+        codes.issued.retain(|_, kept| kept.exp_unix > now);
+        codes.issued.insert(code.code.clone(), code);
     }
 
-    /// Notes which session a code has begun, for [`Self::begun_by`].
-    pub async fn has_begun(&self, code: &str, session: Uuid, now_unix: i64) {
-        let mut begun = self.begun.write().await;
-        begun.retain(|_, (_, until)| *until > now_unix);
-        begun.insert(code.into(), (session, now_unix + USED_CODES));
+    /// Notes which session a code has begun, for [`Self::begun_by`]. `false` if
+    /// the code has come again since [`Self::redeem`]: then the session ends.
+    pub async fn has_begun(&self, code: &str, session: Uuid) -> bool {
+        let mut codes = self.inner.write().await;
+        let Some(used) = codes.used.get_mut(code) else {
+            // Its time here was over before the session was there.
+            return false;
+        };
+        used.session = Some(session);
+        !used.again
     }
 
     /// The session that a code has begun which comes once more. Somebody else
     /// can have it, so the session ends (RFC 6749 section 4.1.2).
     pub async fn begun_by(&self, code: &str) -> Option<Uuid> {
-        self.begun
-            .write()
-            .await
-            .remove(code)
-            .map(|(session, _)| session)
+        let mut codes = self.inner.write().await;
+        let used = codes.used.get_mut(code)?;
+        used.again = true;
+        used.session.take()
     }
 
     /// Removes a code without any check. [`Self::redeem`] is what a token
     /// endpoint needs.
     pub async fn take(&self, code: &str) -> Option<AuthorizationCode> {
-        self.inner.write().await.remove(code)
+        self.inner.write().await.issued.remove(code)
+    }
+
+    /// The same, and the code counts as used from here on.
+    async fn use_up(&self, code: &str, now_unix: i64) -> Option<AuthorizationCode> {
+        let mut codes = self.inner.write().await;
+        let taken = codes.issued.remove(code)?;
+        codes.used.retain(|_, used| used.until > now_unix);
+        let used = Used {
+            session: None,
+            again: false,
+            until: now_unix + USED_CODES,
+        };
+        codes.used.insert(code.into(), used);
+        Some(taken)
     }
 
     /// Redeems a code (RFC 6749 section 4.1.3, RFC 7636 section 4.6): it has
@@ -127,9 +167,6 @@ impl AuthorizationCodeStore {
     /// its end, and the verifier has to belong to the challenge. A verifier
     /// for a code without a challenge is refused too: its challenge did not
     /// arrive.
-    ///
-    /// No endpoint of this crate exchanges codes yet; this is for the one that
-    /// will.
     ///
     /// The code is used up in any case. The caller has authenticated the
     /// client. The error is the `error` of the token response.
@@ -139,7 +176,8 @@ impl AuthorizationCodeStore {
         now_unix: i64,
     ) -> Result<AuthorizationCode, &'static str> {
         const REFUSED: &str = "invalid_grant";
-        let code = self.take(redemption.code).await.ok_or(REFUSED)?;
+        let code = self.use_up(redemption.code, now_unix).await;
+        let code = code.ok_or(REFUSED)?;
         if now_unix >= code.exp_unix
             || code.realm != redemption.realm
             || code.client_id != redemption.client_id
@@ -162,7 +200,7 @@ impl AuthorizationCodeStore {
     }
 
     pub async fn len(&self) -> usize {
-        self.inner.read().await.len()
+        self.inner.read().await.issued.len()
     }
 }
 

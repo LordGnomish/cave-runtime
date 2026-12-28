@@ -4,6 +4,7 @@
 //! and which of their sessions are good.
 #![cfg(unix)]
 
+mod accounts;
 mod keeping;
 mod sessions;
 

@@ -13,16 +13,19 @@
 //! only. They are good for [`HOW_LONG`]: while somebody uses the session its end
 //! moves, and the browser gets the cookies again.
 
+use super::portal::is_a_page_here;
 use super::{Address, Refused, SignIn, not_issued};
 use crate::front_door::Why;
 use axum::Extension;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
+use axum::http::uri::Uri;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Json, Response};
+use axum::response::{Html, IntoResponse, Json, Redirect, Response};
 use cave_auth::cookies::Cookies;
 use cave_auth::jwt_middleware::JwtClaims;
 use cave_auth::people::{Holder, Kind, SignedIn, Sliding};
+use cave_portal::admin::render::escape;
 use chrono::Utc;
 use serde_json::json;
 use std::time::Duration;
@@ -165,11 +168,53 @@ fn refused(status: StatusCode, error: &'static str) -> Response {
     (status, why, Json(json!({ "error": error }))).into_response()
 }
 
+/// For a form whose answer somebody sees.
+pub struct Shown {
+    /// Who is signed in now.
+    pub by: String,
+    /// The page that has sent it.
+    pub page: Option<String>,
+}
+
+/// The form of a page that is older than the session: somebody has signed in
+/// again in another tab. It is there once more, and [`with_page_token`] gives it
+/// the token. Nothing is sent before whoever is signed in now says so.
+fn once_more(shown: &Shown, to: &Uri, fields: &[(String, String)]) -> Response {
+    let why = Extension(Why("a form of an older session"));
+    let is_password = |(name, _): &(String, String)| name.to_ascii_lowercase().contains("password");
+    if fields.iter().any(is_password) {
+        // It is not written into a page.
+        let page = shown.page.as_deref().filter(|page| is_a_page_here(page));
+        let page = page.unwrap_or("/");
+        return (why, Redirect::to(page)).into_response();
+    }
+    let to = to.path_and_query().map_or("/", |to| to.as_str());
+    let field = |(name, value): &(String, String)| {
+        let (name, value) = (escape(name), escape(value));
+        format!(r#"<input type="hidden" name="{name}" value="{value}">"#)
+    };
+    let fields: String = fields.iter().map(field).collect();
+    let page = format!(
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"UTF-8\">\
+         <title>Send it once more</title>\
+         <style>body{{font-family:sans-serif;max-width:36em;margin:4em auto}}</style></head>\
+         <body><h1>Send it once more</h1><p>Somebody has signed in again in this browser since \
+         the page with this form was opened, and nothing has changed yet. It is sent as \
+         <b>{by}</b> now.</p><form method=\"post\" action=\"{to}\">{fields}\
+         <button>Send</button></form><p><a href=\"/\">Leave it</a></p></body></html>\n",
+        by = escape(&shown.by),
+        to = escape(to),
+    );
+    let not_kept = [(header::CACHE_CONTROL, "no-store")];
+    (StatusCode::FORBIDDEN, why, not_kept, Html(page)).into_response()
+}
+
 /// Lets a change through that a page of the session `key` has sent.
 pub async fn from_own_page(
     keys: &Cookies,
     key: &str,
     request: Request,
+    shown: Option<Shown>,
 ) -> Result<Request, Response> {
     let headers = request.headers();
     let kept = cookie(headers, CSRF).unwrap_or_default().to_owned();
@@ -199,11 +244,18 @@ pub async fn from_own_page(
             "the form is too long",
         ));
     };
-    let mut fields = form_urlencoded::parse(&body);
-    let field = fields.find(|(name, _)| name == CSRF_FIELD);
-    match field.is_some_and(|(_, sent)| is_right(&sent)) {
-        true => Ok(Request::from_parts(parts, Body::from(body))),
-        false => no(),
+    let fields = form_urlencoded::parse(&body).into_owned();
+    let (tokens, fields): (Vec<_>, Vec<_>) = fields.partition(|(name, _)| name == CSRF_FIELD);
+    let Some((_, sent)) = tokens.first().filter(|(_, sent)| !sent.is_empty()) else {
+        return no();
+    };
+    if is_right(sent) {
+        return Ok(Request::from_parts(parts, Body::from(body)));
+    }
+    match shown {
+        // The browser has the token of this session, and the page has not.
+        Some(shown) if is_right(&kept) => Err(once_more(&shown, &parts.uri, &fields)),
+        _ => no(),
     }
 }
 

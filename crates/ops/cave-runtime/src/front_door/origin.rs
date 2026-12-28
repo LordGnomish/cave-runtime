@@ -166,11 +166,14 @@ pub struct Page;
 
 /// The headers a browser needs.
 pub async fn headers(mut response: Response) -> Response {
-    let policy = match response.extensions().get::<Page>() {
-        Some(Page) => FOR_A_PAGE,
-        None => FOR_THE_REST,
-    };
+    let is_a_page = response.extensions().get::<Page>().is_some();
     let headers = response.headers_mut();
+    let policy = if is_a_page { FOR_A_PAGE } else { FOR_THE_REST };
+    if is_a_page {
+        // Whoever has opened the window has nothing to do with the page.
+        let own = HeaderValue::from_static("same-origin");
+        headers.insert("cross-origin-opener-policy", own);
+    }
     for (name, value) in [
         (header::CONTENT_SECURITY_POLICY, policy),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
