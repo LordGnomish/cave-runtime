@@ -399,24 +399,33 @@ impl Front<'_> {
     }
 
     /// A chain that takes one of the endpoints.
+    ///
+    /// Its last rule takes the first of them without asking. A packet can be in
+    /// the old rules when new ones come: the kernel goes on with the old chain,
+    /// but the map in it is empty for everybody from that moment on. Without
+    /// another rule the kernel would remember that this connection is led
+    /// nowhere, and all its packets would go the same way.
     fn spread(&self, table: &mut Table, chain: &str, places: &[Place]) {
         let (family, _) = self.family();
         let protocol = self.port.protocol.name();
         let to = format!("meta l4proto {protocol} dnat {family} to");
         let Some(seconds) = self.affinity else {
-            let rule = match places {
-                [place] => format!("{to} {}", target(*place)),
-                _ => {
-                    let places = places.iter().enumerate();
-                    let map: Vec<String> = places
-                        .map(|(i, (ip, port))| format!("{i} : {ip} . {port}"))
-                        .collect();
-                    let count = map.len();
-                    let map = map.join(", ");
-                    format!("{to} numgen random mod {count} map {{ {map} }}")
-                }
-            };
-            return table.chain(chain.into(), vec![rule]);
+            let mut rules = Vec::new();
+            if places.len() > 1 {
+                let places = places.iter().enumerate();
+                let map: Vec<String> = places
+                    .map(|(i, (ip, port))| format!("{i} : {ip} . {port}"))
+                    .collect();
+                let count = map.len();
+                let map = map.join(", ");
+                rules.push(format!("{to} numgen random mod {count} map {{ {map} }}"));
+            }
+            rules.extend(
+                places
+                    .first()
+                    .map(|first| format!("{to} {}", target(*first))),
+            );
+            return table.chain(chain.into(), rules);
         };
         // Each endpoint has a set of the clients that belong to it.
         let mut rules = Vec::new();
@@ -432,8 +441,12 @@ impl Front<'_> {
             table.chain(own, vec![remember, format!("{to} {}", target(*place))]);
         }
         let count = map.len();
+        let first = map
+            .first()
+            .and_then(|first| Some(first.split_once(" : ")?.1.to_string()));
         let map = map.join(", ");
         rules.push(format!("numgen random mod {count} vmap {{ {map} }}"));
+        rules.extend(first);
         table.chain(chain.into(), rules);
     }
 }
