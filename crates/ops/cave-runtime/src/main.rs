@@ -41,6 +41,7 @@ mod cluster_tests;
 mod cluster_tls;
 mod etcd_files;
 mod front_door;
+mod listener;
 mod metrics;
 #[cfg(target_os = "linux")]
 mod node;
@@ -757,8 +758,8 @@ async fn serve(
 
     // `cavectl` asks this port when it is not told another.
     let port = cli.port.unwrap_or_else(|| ServerConfig::default().port);
-    let listener = tokio::net::TcpListener::bind((cli.bind, port))
-        .await
+    let listener = listener::bind((cli.bind, port).into())
+        .and_then(tokio::net::TcpListener::from_std)
         .with_context(|| {
             let address = cli.bind;
             format!("cannot listen on {address} port {port} (--bind and --port name others)")
