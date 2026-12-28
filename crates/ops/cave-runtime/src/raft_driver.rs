@@ -2,9 +2,9 @@
 // Copyright 2026 Cave Runtime contributors
 //! Glue between [`RaftCore`] and the HTTP transport.
 //!
-//! The core ([`crate::raft_core::RaftCore`]) is a pure state machine: it
-//! consumes RPC args and produces RPC replies + outbound side-effects.
-//! This module:
+//! The core ([`crate::raft_core::RaftCore`]) consumes RPC args and produces
+//! RPC replies, with its state on the disk before each, and the messages for
+//! the other nodes. This module:
 //!
 //! * Owns the shared `Arc<Mutex<RaftCore>>`.
 //! * Mounts `POST /raft/rpc` (RequestVote + AppendEntries RPCs over JSON).
@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 /// Shared handle the host passes around. Cheap to clone.
 #[derive(Clone)]

@@ -187,16 +187,6 @@ async fn a_node_speaks_for_itself() {
         (&messages, heartbeat(3, 5)),
         (&messages, add_member(3)),
         (&messages, add_member(1)),
-        (
-            &messages,
-            json!({"type": "RequestVote", "from": 3, "term": 5, "last_log_index": 0,
-                "last_log_term": 0}),
-        ),
-        (
-            &messages,
-            json!({"type": "AppendEntries", "from": 3, "term": 5, "prev_log_index": 0,
-                "prev_log_term": 0, "entries": [], "leader_commit": 0}),
-        ),
     ];
     for (url, body) in &of_another {
         let refused = send(&two, Method::POST, url, body).await;
@@ -207,10 +197,15 @@ async fn a_node_speaks_for_itself() {
             "{message}"
         );
     }
+    // Those of Raft have one way, and this is not it.
+    for body in [vote(2, 5), append(2, 5)] {
+        let (code, answer) = send(&two, Method::POST, &messages, &body).await.unwrap();
+        assert_eq!(code, 422, "{body}");
+        assert!(answer.to_string().contains("unknown variant"), "{answer}");
+    }
     // None of it has been heard.
     let registry = &cluster.runtime.peer_registry;
     assert_eq!(registry.known_peer_ids(), [1]);
-    assert_eq!(registry.current_term(), 0);
     {
         let core = cluster.runtime.raft.core.lock().await;
         assert_eq!(
@@ -224,6 +219,7 @@ async fn a_node_speaks_for_itself() {
         (&messages, add_member(2)),
         (&rpc, vote(2, 5)),
         (&rpc, append(2, 6)),
+        (&messages, heartbeat(2, 7)),
     ] {
         assert_eq!(
             code(send(&two, Method::POST, url, &body).await),
@@ -232,8 +228,14 @@ async fn a_node_speaks_for_itself() {
         );
     }
     assert_eq!(registry.known_peer_ids(), [1, 9]);
-    let core = cluster.runtime.raft.core.lock().await;
-    assert_eq!((core.current_term(), core.leader()), (6, Some(2)));
+    // There is one term, that of Raft, and the list of the nodes has it.
+    {
+        let core = cluster.runtime.raft.core.lock().await;
+        assert_eq!((core.current_term(), core.leader()), (6, Some(2)));
+    }
+    let members = cluster.api("/api/v1/cluster/members");
+    let (_, members) = get(&cluster.administrator(), &members).await.unwrap();
+    assert_eq!(members["current_term"], 6);
 }
 
 /// The largest change that etcd takes, from a leader.
