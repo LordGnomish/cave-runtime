@@ -5,7 +5,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use rustls::ServerConfig;
-use rustls_pemfile::{certs, pkcs8_private_keys};
+use rustls::pki_types::pem::PemObject as _;
+use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
@@ -110,17 +111,12 @@ fn load_tls_config(cert_path: &str, key_path: &str) -> DnsResult<ServerConfig> {
     let key_file = std::fs::File::open(key_path)
         .map_err(|e| DnsError::Tls(format!("open key {key_path}: {e}")))?;
 
-    let certs_der: Vec<_> = certs(&mut std::io::BufReader::new(cert_file))
+    let certs_der: Vec<_> = CertificateDer::pem_reader_iter(cert_file)
         .filter_map(|r| r.ok())
         .collect();
 
-    let keys: Vec<_> = pkcs8_private_keys(&mut std::io::BufReader::new(key_file))
-        .filter_map(|r| r.ok())
-        .collect();
-
-    let key = keys
-        .into_iter()
-        .next()
+    let key = PrivatePkcs8KeyDer::pem_reader_iter(key_file)
+        .find_map(|r| r.ok())
         .ok_or_else(|| DnsError::Tls("no private key found".into()))?;
 
     let config = ServerConfig::builder_with_provider(cave_core::tls::provider())
@@ -128,10 +124,7 @@ fn load_tls_config(cert_path: &str, key_path: &str) -> DnsResult<ServerConfig> {
         .map_err(|e| DnsError::Tls(e.to_string()))?
         .with_no_client_auth()
         .with_single_cert(
-            certs_der
-                .into_iter()
-                .map(rustls::pki_types::CertificateDer::from)
-                .collect(),
+            certs_der,
             rustls::pki_types::PrivateKeyDer::Pkcs8(key.into()),
         )
         .map_err(|e| DnsError::Tls(e.to_string()))?;

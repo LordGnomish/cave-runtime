@@ -10,7 +10,7 @@ use cave_scan_db::sources::{
     FeedPackage, FeedRecord, almalinux, alpine, debian, ghsa, nvd, redhat,
 };
 use cave_scan_db::{
-    Advisory, IacRule, IacRuleDb, LangAdvisoryDb, OsAdvisoryDb, Severity, SledStore, VulnDb,
+    Advisory, IacRule, IacRuleDb, LangAdvisoryDb, OsAdvisoryDb, Severity, SqliteStore, VulnDb,
     Vulnerability,
 };
 
@@ -88,11 +88,11 @@ fn characterize_iac_rule_serde_roundtrip() {
     assert_eq!(back, r);
 }
 
-// ── storage.rs: SledStore ────────────────────────────────────────────────────
+// ── storage.rs: SqliteStore ────────────────────────────────────────────────────
 
 #[test]
-fn characterize_sled_store_vuln_count() {
-    let s = SledStore::temporary().unwrap();
+fn characterize_sqlite_store_vuln_count() {
+    let s = SqliteStore::temporary().unwrap();
     assert_eq!(s.count_vulns().unwrap(), 0);
     assert_eq!(s.count_advisories().unwrap(), 0);
     let v = Vulnerability {
@@ -111,14 +111,14 @@ fn characterize_sled_store_vuln_count() {
 }
 
 #[test]
-fn characterize_sled_store_missing_vuln_returns_none() {
-    let s = SledStore::temporary().unwrap();
+fn characterize_sqlite_store_missing_vuln_returns_none() {
+    let s = SqliteStore::temporary().unwrap();
     assert!(s.get_vuln("CVE-DOES-NOT-EXIST").unwrap().is_none());
 }
 
 #[test]
-fn characterize_sled_store_lang_advisory() {
-    let s = SledStore::temporary().unwrap();
+fn characterize_sqlite_store_lang_advisory() {
+    let s = SqliteStore::temporary().unwrap();
     s.put_advisory(&Advisory {
         vulnerability_id: "GHSA-xyz".into(),
         package_name: "requests".into(),
@@ -138,8 +138,8 @@ fn characterize_sled_store_lang_advisory() {
 }
 
 #[test]
-fn characterize_sled_store_iac_rules_for_provider() {
-    let s = SledStore::temporary().unwrap();
+fn characterize_sqlite_store_iac_rules_for_provider() {
+    let s = SqliteStore::temporary().unwrap();
     let r = IacRule {
         id: "AVD-K8S-0001".into(),
         provider: "kubernetes".into(),
