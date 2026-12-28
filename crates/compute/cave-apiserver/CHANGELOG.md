@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The lock of the store is fair: whoever waits has it after a moment, also while
+  somebody else writes one object after the other.
 - A watch hears of a change when it is kept (`ResourceStore::has_a_log`,
   `is_kept_up_to`). Without a log that is at once. Whoever writes a log takes the
   changes from `all_changes_since`. `latest` is `kept` now.
