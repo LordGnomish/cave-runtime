@@ -13,8 +13,9 @@ pub type One<A> = (&'static str, &'static str, A);
 /// whoever does anything else.
 pub type Group<A> = (&'static str, A, A);
 
-/// What is given for the route `path` with `method`: what the lists say, and
-/// `otherwise` if it is in neither.
+/// What is given for the route `path` with `method`: what [`decided`] says, and
+/// `otherwise` if and only if the route is in neither list. The front door gives
+/// the administrator of the platform for that.
 pub fn who_may_use<A: Copy>(
     method: &str,
     path: &str,
@@ -25,7 +26,12 @@ pub fn who_may_use<A: Copy>(
     decided(method, path, ones, groups).unwrap_or(otherwise)
 }
 
-/// The same; `None` if it is in neither list.
+/// What the lists give for the route `path` with `method`; `None` if and only if
+/// it is in neither.
+///
+/// The first line in `ones` that has the method and the path decides. If there
+/// is none, of all groups that the path is in the one with the longest path
+/// does. `HEAD` is the same as `GET`.
 pub fn decided<A: Copy>(
     method: &str,
     path: &str,
@@ -51,6 +57,8 @@ pub fn decided<A: Copy>(
     Some(if reads { *read } else { *write })
 }
 
+/// Whether both have the same number of parts, and each part of `pattern` is `*`
+/// or the one of `path`.
 fn fits(pattern: &str, path: &str) -> bool {
     let (mut pattern, mut path) = (pattern.split('/'), path.split('/'));
     loop {
@@ -63,7 +71,8 @@ fn fits(pattern: &str, path: &str) -> bool {
     }
 }
 
-/// Whether `path` is `group` or below it.
+/// True if and only if `path` is `group`, or `group` with a `/` and more behind
+/// it.
 pub fn is_below(path: &str, group: &str) -> bool {
     match path.strip_prefix(group) {
         Some(rest) => rest.is_empty() || rest.starts_with('/'),

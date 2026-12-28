@@ -7,6 +7,8 @@
 //!   * `pkg/registry/rbac/validation/rule.go` (whom a binding names) and
 //!     `policy_comparator.go` (`Covers`).
 
+/// One rule of a role: what it gives is the verbs on the resources of the
+/// groups, and the verbs on the paths.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Rule {
     pub api_groups: Vec<String>,
@@ -24,6 +26,7 @@ pub struct Rule {
     pub non_resource_urls: Vec<String>,
 }
 
+/// Whom a binding names.
 #[derive(Debug, Clone)]
 pub struct Subject {
     pub kind: String, // "User" | "Group" | "ServiceAccount"
@@ -43,7 +46,10 @@ pub struct Request<'a> {
     pub name: &'a str,
 }
 
-/// `validation/rule.go::appliesToUser`.
+/// True if and only if one of `subjects` names somebody: a user with the name
+/// `user`, one of `groups`, or a service account that `user` is the name of. A
+/// service account without a namespace is one in `namespace`, and none if that
+/// is empty, too (`validation/rule.go::appliesToUser`).
 pub fn subject_matches(
     subjects: &[Subject],
     namespace: &str,
@@ -74,6 +80,12 @@ pub fn subject_matches(
     false
 }
 
+/// True if and only if one rule has the verb, the group and the resource of the
+/// request, each of them or `*`, and its name or no names.
+///
+/// So a rule without a verb, a group or a resource gives nothing. `pods/status`
+/// is a resource of its own: `pods` does not give it, and `*/status` does. A
+/// rule with names does not give a request without one.
 pub fn rule_allows(rules: &[Rule], request: &Request) -> bool {
     for rule in rules {
         if has_or_star(&rule.verbs, request.verb)
@@ -109,6 +121,10 @@ fn resource_matches(rule: &Rule, request: &Request) -> bool {
     false
 }
 
+/// True if and only if one rule has the verb or `*`, and the path or the
+/// beginning of it with stars behind.
+///
+/// So a rule without a verb or a path gives no path.
 pub fn path_rule_allows(rules: &[Rule], verb: &str, path: &str) -> bool {
     for rule in rules {
         if has_or_star(&rule.verbs, verb) && one_covers(&rule.non_resource_urls, path) {
@@ -167,7 +183,11 @@ const MOST_PIECES: usize = 10_000;
 
 /// Some of what `wanted` gives and none of the rules in `held` does, in pieces
 /// of one verb on one resource or path (`policy_comparator.go::Covers`).
-/// Nothing is missing if this is empty.
+///
+/// If it is empty, `held` allows every request that `wanted` allows. It is not
+/// the other way round: a piece is looked for in one rule of `held` at a time,
+/// and of rules with more than 10,000 pieces something is always missing, unless
+/// one rule of `held` gives each whole. At most six pieces are named.
 pub fn not_covered(held: &[Rule], wanted: &[Rule]) -> Vec<Rule> {
     let mut missing: Vec<Rule> = Vec::new();
     let mut left = MOST_PIECES;

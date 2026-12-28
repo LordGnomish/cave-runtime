@@ -25,6 +25,9 @@ pub enum Role {
 
 impl Role {
     /// The role with this name; `None` is a name that gives nothing.
+    ///
+    /// Each role is known by its [`name`](Self::name), with a hyphen for each
+    /// underscore if you like, and with `cave-` in front of it.
     pub fn named(name: &str) -> Option<Self> {
         if name == "CAVE_PLATFORM_ADMIN" {
             return Some(Self::PlatformAdmin);
@@ -89,7 +92,12 @@ pub struct Somebody<'a> {
 }
 
 impl Access {
-    /// Whether one of the roles of `who` is enough; `None` is nobody.
+    /// True if and only if it is for everybody, or for whoever is signed in and
+    /// `who` is, or one of the roles of `who` is enough.
+    ///
+    /// A role in a tenant gives nothing without a valid tenant, and nothing that
+    /// is for the whole platform. A name that is no role gives nothing. `None`
+    /// is nobody.
     pub fn is_for(self, who: Option<&Somebody>) -> bool {
         if self == Self::Everybody {
             return true;
@@ -147,7 +155,9 @@ fn tenant_of<'a>(who: &Somebody<'a>) -> Option<&'a str> {
     who.tenant.filter(|name| is_tenant(name))
 }
 
-/// Whether a tenant can have this name.
+/// True if and only if a tenant can have this name: it is not empty and not one
+/// of [`NO_TENANTS`], has no blank at its beginning or end, and no control
+/// character.
 pub fn is_tenant(name: &str) -> bool {
     if name.is_empty() || name.trim() != name {
         return false;
@@ -165,8 +175,9 @@ pub fn is_tenant(name: &str) -> bool {
     true
 }
 
-/// The tenant that somebody is bound to: whoever reads in the whole platform
-/// is bound to none, and may name one.
+/// The tenant that somebody is bound to. Whoever is bound to one gets that one
+/// and no other: it is the one they are in, and it is valid. Whoever reads in
+/// the whole platform is bound to none, and may name one.
 pub fn bound_to<'a>(who: &Somebody<'a>) -> Option<&'a str> {
     match Access::Reader.is_for(Some(who)) {
         true => None,
