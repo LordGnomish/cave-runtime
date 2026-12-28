@@ -77,7 +77,7 @@ the runtime hits `v1.0`.
   - Those who wait at the same time wait for one write. On a slow disk a client
     that makes one change after the other notices it.
   - If more changes wait at once than the store remembers, 4096 or 64 MiB, a
-    snapshot is written at once.
+    snapshot is written at once. That is so when a large namespace is deleted.
 - **Requests that are not carried out say so.** Many routes of the modules for
   artifacts, deployments, rollouts, pipelines, feature flags, backups, clusters,
   runbooks, streams, dashboards and access requests answered success and did

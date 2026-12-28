@@ -106,6 +106,32 @@ impl Refusal {
         )
     }
 
+    /// The object that a request would make has `size` bytes.
+    pub fn too_large_object(size: usize, limit: usize) -> Self {
+        Self::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "RequestEntityTooLarge",
+            format!("the object would have {size} bytes as JSON, the limit is {limit}"),
+        )
+    }
+
+    /// Whether it says that there is an object with this name.
+    pub fn already_exists(&self) -> bool {
+        self.reason == "AlreadyExists"
+    }
+
+    /// As many requests are waiting as there may (`--max-requests-inflight`).
+    pub fn too_many_requests() -> Self {
+        Self {
+            details: Some(json!({ "retryAfterSeconds": 1 })),
+            ..Self::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "TooManyRequests",
+                "Too many requests, please try again later.",
+            )
+        }
+    }
+
     /// A patch that cannot be applied to this object.
     pub fn patch_failed() -> Self {
         Self {
