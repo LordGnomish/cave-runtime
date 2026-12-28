@@ -104,10 +104,10 @@ fn scan_values(v: &Value, path: &str, out: &mut Vec<IacFinding>) {
 }
 
 fn has_privileged(v: &Value) -> bool {
-    if let Some(sc) = v.get("securityContext") {
-        if sc.get("privileged").and_then(Value::as_bool) == Some(true) {
-            return true;
-        }
+    if let Some(sc) = v.get("securityContext")
+        && sc.get("privileged").and_then(Value::as_bool) == Some(true)
+    {
+        return true;
     }
     if let Some(map) = v.as_mapping() {
         for (_, child) in map {

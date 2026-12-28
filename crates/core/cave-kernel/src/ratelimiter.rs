@@ -84,7 +84,7 @@ impl TokenBucket {
         }
     }
 
-    /// Like [`try_consume`] but on rejection returns the duration the caller
+    /// Like [`try_consume`](Self::try_consume) but on rejection returns the duration the caller
     /// must wait until `n` tokens will be available given the current refill
     /// rate. Useful for HTTP rate-limit responses that include a
     /// `Retry-After` header — the call site no longer has to redo the deficit
@@ -137,7 +137,11 @@ impl TokenBucket {
                 }
                 (n - st.tokens) / self.cfg.refill_per_sec
             };
-            let dur = Duration::from_secs_f64(needed.max(0.001).min(1.0));
+            let dur = Duration::from_secs_f64(if needed.is_nan() {
+                0.001
+            } else {
+                needed.clamp(0.001, 1.0)
+            });
             tokio::time::sleep(dur).await;
         }
     }

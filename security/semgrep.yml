@@ -1,0 +1,35 @@
+rules:
+  - id: cave-runtime-rust-tls-verification-disabled
+    languages: [rust]
+    severity: ERROR
+    message: TLS verification must not be disabled without explicit, independently reviewed test-only scope.
+    pattern-either:
+      - pattern: $CLIENT.danger_accept_invalid_certs(true)
+      - pattern: $CLIENT.danger_accept_invalid_hostnames(true)
+  - id: cave-runtime-rust-shell-command
+    languages: [rust]
+    severity: ERROR
+    message: Shell command construction requires independent review; prefer parameterized process arguments.
+    pattern-either:
+      - pattern: std::process::Command::new("sh").arg("-c").arg($COMMAND)
+      - pattern: std::process::Command::new("bash").arg("-c").arg($COMMAND)
+      - pattern: Command::new("sh").arg("-c").arg($COMMAND)
+      - pattern: Command::new("bash").arg("-c").arg($COMMAND)
+  - id: cave-runtime-python-unsafe-execution
+    languages: [python]
+    severity: ERROR
+    message: Avoid unsafe dynamic execution or shell interpolation in automation tooling.
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+      - pattern: os.system(...)
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+  - id: cave-runtime-python-unsafe-deserialization
+    languages: [python]
+    severity: ERROR
+    message: Avoid unsafe deserialization in automation tooling.
+    pattern-either:
+      - pattern: pickle.load(...)
+      - pattern: pickle.loads(...)
+      - pattern: yaml.unsafe_load(...)

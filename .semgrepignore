@@ -1,0 +1,3 @@
+# Intentionally no ignore patterns: the source gate requires every tracked
+# Rust and Python file, including tests/. Override Semgrep's default ignores
+# without weakening scanner rules or the independent full-coverage assertion.

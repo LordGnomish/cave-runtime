@@ -4,7 +4,7 @@
 
 //! SARIF v2.1.0 serializer.
 
-use super::{Finding, Report, Severity};
+use super::{Report, Severity};
 use serde_json::{Value, json};
 
 pub fn to_sarif(report: &Report) -> Value {

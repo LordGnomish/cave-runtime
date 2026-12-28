@@ -93,6 +93,15 @@ fn urlencoded(s: &str) -> String {
         .collect()
 }
 
+// Use reqwest's normal certificate/hostname verification for HTTPS. If the
+// configured trust store cannot validate the datasource, surface the error;
+// do not create an alternate client with a different timeout or trust policy.
+fn datasource_client(timeout_seconds: u64) -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(timeout_seconds))
+        .build()
+}
+
 // ─── Health check ─────────────────────────────────────────────────────────────
 
 /// Build a health-check request for a datasource.
@@ -128,11 +137,16 @@ pub async fn check_health(ds: &DataSource) -> DataSourceHealthStatus {
         };
     };
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .danger_accept_invalid_certs(true)
-        .build()
-        .unwrap_or_default();
+    let client = match datasource_client(5) {
+        Ok(client) => client,
+        Err(_) => {
+            return DataSourceHealthStatus {
+                status: "error".into(),
+                message: "Datasource HTTP client initialization failed".into(),
+                details: None,
+            };
+        }
+    };
 
     match client.get(&url).send().await {
         Ok(resp) if resp.status().is_success() => DataSourceHealthStatus {
@@ -233,11 +247,10 @@ pub async fn execute_query(ds: &DataSource, query: &DsQuery) -> QueryResult {
 async fn execute_prometheus_query(ds: &DataSource, ref_id: &str, expr: &str) -> QueryResult {
     let url = prometheus_range_url(&ds.url, expr, "now-1h", "now", "60s");
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .danger_accept_invalid_certs(true)
-        .build()
-        .unwrap_or_default();
+    let client = match datasource_client(30) {
+        Ok(client) => client,
+        Err(_) => return error_result(ref_id, "Datasource HTTP client initialization failed"),
+    };
 
     match client.get(&url).send().await {
         Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
@@ -320,10 +333,10 @@ fn parse_prometheus_response(ref_id: &str, json: &serde_json::Value) -> QueryRes
 
 async fn execute_loki_query(ds: &DataSource, ref_id: &str, expr: &str) -> QueryResult {
     let url = loki_query_url(&ds.url, expr, "now-1h", "now", 1000);
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .unwrap_or_default();
+    let client = match datasource_client(30) {
+        Ok(client) => client,
+        Err(_) => return error_result(ref_id, "Datasource HTTP client initialization failed"),
+    };
 
     match client.get(&url).send().await {
         Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
