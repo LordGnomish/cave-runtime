@@ -774,6 +774,7 @@ dependencies = [
  "cave-core",
  "cave-etcd",
  "cave-kernel",
+ "cave-rights",
  "cel-interpreter",
  "chrono",
  "futures",
@@ -841,6 +842,7 @@ dependencies = [
  "bitflags 2.13.2",
  "byteorder",
  "cave-core",
+ "cave-rights",
  "cbc",
  "chrono",
  "ciborium",
@@ -2299,6 +2301,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cave-rights"
+version = "0.1.0"
+
+[[package]]
 name = "cave-rollouts"
 version = "0.1.0"
 dependencies = [
@@ -2395,6 +2401,7 @@ dependencies = [
  "cave-profiler",
  "cave-rdbms",
  "cave-rdbms-operator",
+ "cave-rights",
  "cave-rollouts",
  "cave-runbook",
  "cave-sbom",
