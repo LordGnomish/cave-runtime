@@ -26,6 +26,7 @@ pub fn list_rules(
     ctx: &RequestCtx,
 ) -> Result<Vec<RuleRow>, PrometheusViewError> {
     ctx.authorise(Permission::PrometheusRead)?;
+    only_in_examples!(state);
     let guard = state.alert_rules.read().unwrap();
     let alert_rules = scope(&guard, &ctx.tenant, |r| &r.tenant);
     let rows: Vec<RuleRow> = alert_rules

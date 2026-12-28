@@ -6,6 +6,7 @@
 org     = "louislam"
 repo    = "uptime-kuma"
 version = "v1.23.0"
+source_sha = "9564550d5fd01daade5b9d0935ca2ac065ea1068"
 name    = "Uptime Kuma"
 license = "MIT"
 language= "JavaScript"
@@ -41,4 +42,3 @@ source_root = "src"
 infra_only = true
 ratio       = 0.0        # honest: 0.0 means upstream parity NOT yet measured
 last_audit  = "2026-05-12"
-

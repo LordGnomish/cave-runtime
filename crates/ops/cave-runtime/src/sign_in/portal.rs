@@ -15,7 +15,7 @@
 //! The realm is in this program, so the portal redeems the code with a call and
 //! not with a request. [`token`] is the same for a request.
 
-use super::session::{self, cookie};
+use super::session::{self, Begun, cookie};
 use super::{Address, Refused, SignIn};
 use crate::front_door::host;
 use axum::extract::{Form, Path, Query, Request, State};
@@ -53,8 +53,9 @@ pub const CALLBACK: &str = "/auth/callback";
 pub const LOGOUT: &str = "/auth/logout";
 
 /// What the browser keeps between the steps 1 and 3. The name ends with `state`:
-/// each tab can begin a sign-in, and one does not take the place of another.
-const BEGUN: &str = "cave_sign_in_";
+/// each tab can begin a sign-in, and one does not take the place of another. It
+/// has the prefix of the cookies of a session, which is for the whole host.
+const BEGUN: &str = "__Host-cave_sign_in_";
 /// How much of that it keeps, in bytes. The oldest goes for a new one: a proxy
 /// takes no more than some thousand in a line.
 const ROOM: usize = 4 * 1024;
@@ -69,6 +70,33 @@ struct Realm {
     server: Arc<SignIn>,
     endpoints: OAuthEndpointsState,
     id_tokens: Arc<IdTokens>,
+}
+
+impl Realm {
+    /// Ends what a code has begun that somebody sends once more. The codes are in
+    /// the memory of this server: another one knows nothing of them.
+    async fn used_again(&self, code: &str) {
+        let session = self.endpoints.codes.begun_by(code).await;
+        if let (Some(session), Some(people)) = (session, self.server.gate.people()) {
+            tracing::warn!("a code came twice, and what it had begun has ended");
+            if let Err(error) = people.end(session).await {
+                tracing::error!(%error, "a session goes on that has to end");
+            }
+        }
+    }
+
+    /// Begins the session for a code that was right.
+    async fn begin(&self, code: &AuthorizationCode, from: Address) -> Result<Begun, Refused> {
+        let begun = self.server.session_for(code, from).await?;
+        if let Some(session) = begun.session {
+            let now = Utc::now().timestamp();
+            self.endpoints
+                .codes
+                .has_begun(&code.code, session, now)
+                .await;
+        }
+        Ok(begun)
+    }
 }
 
 /// Where the portal is, from the point of view of the browsers.
@@ -179,6 +207,17 @@ fn said(status: StatusCode, title: &str, text: &str) -> Response {
     (status, Html(page)).into_response()
 }
 
+/// A page that goes to `to`, which is an address of this server that
+/// [`login_for`] has made: nothing in it ends the attribute.
+fn ask_again(to: &str) -> Response {
+    let page = format!(
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"UTF-8\">\
+         <meta http-equiv=\"refresh\" content=\"0;url={to}\"><title>CAVE Runtime</title></head>\
+         <body><p><a href=\"{to}\">Go on</a></p></body></html>\n"
+    );
+    ([(header::CACHE_CONTROL, "no-store")], Html(page)).into_response()
+}
+
 /// A redirect with the status that the ADR names.
 pub fn found(to: &str) -> Response {
     let Ok(to) = HeaderValue::from_str(to) else {
@@ -224,7 +263,7 @@ pub fn login_for(page: &str) -> String {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Begun {
+struct Pending {
     state: String,
     nonce: String,
     verifier: String,
@@ -240,7 +279,7 @@ struct Asked {
 
 /// Takes out of the browser what it keeps for the sign-in with `state`.
 fn forget(state: impl Display, answer: &mut Response) {
-    let over = format!("{BEGUN}{state}=; Path=/auth; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
+    let over = format!("{BEGUN}{state}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
     session::add_cookie(answer, &over);
 }
 
@@ -255,6 +294,13 @@ async fn login(
     if let Some(Extension(claims)) = claims {
         return found(&page.unwrap_or_else(|| own_page(&claims)));
     }
+    // A link on another site: the browser has left the cookie out. When the
+    // server's own page asks once more, it sends it.
+    let site = headers.get("sec-fetch-site").map(HeaderValue::as_bytes);
+    if site == Some(b"cross-site") {
+        let to = page.map_or_else(|| LOGIN.into(), |page| login_for(&page));
+        return ask_again(&to);
+    }
     let Some(origin) = origin(&realm.server, &uri, &headers) else {
         return nowhere();
     };
@@ -264,7 +310,7 @@ async fn login(
     let request = AuthorizationRequest::new(PORTAL.into(), callback, "openid".into(), &challenge);
     let query = request.to_query_string();
     let now = Utc::now().timestamp();
-    let begun = Begun {
+    let begun = Pending {
         state: request.state,
         nonce: request.nonce.unwrap_or_default(),
         verifier: verifier.0,
@@ -280,7 +326,7 @@ async fn login(
     ));
     // `Lax`: a realm elsewhere leads back to the callback from its own site.
     let begun = format!(
-        "{name}={value}; Path=/auth; HttpOnly; Secure; SameSite=Lax; Max-Age={TIME_TO_SIGN_IN}"
+        "{name}={value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={TIME_TO_SIGN_IN}"
     );
     session::add_cookie(&mut answer, &begun);
     let mut kept = begun.len();
@@ -315,7 +361,7 @@ async fn callback(
     let name = format!("{BEGUN}{}", answered.state);
     let begun = cookie(&headers, &name)
         .and_then(|value| realm.server.cookies.open(&name, value, now))
-        .and_then(|text| serde_json::from_str::<Begun>(&text).ok())
+        .and_then(|text| serde_json::from_str::<Pending>(&text).ok())
         .filter(|begun| begun.until > now && begun.state == answered.state);
     let again = |status| {
         let text = "This browser has not begun this sign-in, or it was too long ago.";
@@ -333,13 +379,16 @@ async fn callback(
         code_verifier: Some(&begun.verifier),
     };
     let code = realm.endpoints.codes.redeem(&redemption, now).await;
+    if code.is_err() {
+        realm.used_again(&answered.code).await;
+    }
     let code = code
         .ok()
         .filter(|code| code.nonce.as_ref() == Some(&begun.nonce));
     let Some(code) = code else {
         return again(StatusCode::BAD_REQUEST);
     };
-    let session = match realm.server.session_for(&code, from).await {
+    let session = match realm.begin(&code, from).await {
         Ok(session) => session,
         // The person has changed a moment ago.
         Err(Refused::Wrong) => return again(StatusCode::BAD_REQUEST),
@@ -439,41 +488,46 @@ async fn token(
     };
     let code = match realm.endpoints.codes.redeem(&redemption, now).await {
         Ok(code) => code,
-        Err(error) => return refused(error),
+        Err(error) => {
+            realm.used_again(&grant.code).await;
+            return refused(error);
+        }
     };
-    let session = match realm.server.session_for(&code, from).await {
+    let session = match realm.begin(&code, from).await {
         Ok(session) => session,
         Err(Refused::Wrong) => return refused("invalid_grant"),
         Err(refused) => return refused.into_response(),
     };
     let lasts = session.ends() - now;
-    let id_token = realm.id_tokens.sign(&json!({
-        "iss": origin,
-        "sub": code.user_sub,
-        "aud": code.client_id,
-        "exp": now + lasts.min(5 * 60),
-        "iat": now,
-        "nonce": code.nonce,
-        "name": session.claims.sub,
-        "email": session.claims.email,
-    }));
-    let body = json!({
+    let mut body = json!({
         "access_token": session.token,
         "token_type": "Bearer",
         "expires_in": lasts,
         "scope": code.scope,
-        "id_token": id_token,
     });
+    if code.scope.split_whitespace().any(|scope| scope == "openid") {
+        let mut claims = json!({
+            "iss": origin,
+            "sub": code.user_sub,
+            "aud": code.client_id,
+            "exp": now + lasts.min(5 * 60),
+            "iat": now,
+            "auth_time": code.signed_in(),
+            "preferred_username": session.claims.sub,
+            "email": session.claims.email,
+        });
+        // The page of the sign-in sends an empty one for none.
+        if let Some(nonce) = code.nonce.filter(|nonce| !nonce.is_empty()) {
+            claims["nonce"] = nonce.into();
+        }
+        body["id_token"] = realm.id_tokens.sign(&claims).into();
+    }
     answer(StatusCode::OK, body)
 }
 
 impl SignIn {
     /// Begins the session for a code that was right.
-    async fn session_for(
-        &self,
-        code: &AuthorizationCode,
-        from: Address,
-    ) -> Result<session::Begun, Refused> {
+    async fn session_for(&self, code: &AuthorizationCode, from: Address) -> Result<Begun, Refused> {
         let Some(holder) = &code.holder else {
             return self.session_of_developer(&code.user_sub);
         };
@@ -481,10 +535,11 @@ impl SignIn {
     }
 
     #[cfg(feature = "developer-mode")]
-    fn session_of_developer(&self, sub: &str) -> Result<session::Begun, Refused> {
+    fn session_of_developer(&self, sub: &str) -> Result<Begun, Refused> {
         let claims = crate::portal::developers::claims(sub).ok_or(Refused::Nobody)?;
         let token = self.gate.key().sign(&claims).map_err(super::not_issued)?;
-        Ok(session::Begun {
+        Ok(Begun {
+            session: None,
             key: claims.sub.clone(),
             claims,
             token,
@@ -492,7 +547,7 @@ impl SignIn {
     }
 
     #[cfg(not(feature = "developer-mode"))]
-    fn session_of_developer(&self, _: &str) -> Result<session::Begun, Refused> {
+    fn session_of_developer(&self, _: &str) -> Result<Begun, Refused> {
         Err(Refused::Nobody)
     }
 }

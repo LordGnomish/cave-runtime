@@ -7,7 +7,7 @@
 
 use super::{AccountError, account_chrome::render_account_nav_for, require_account_user};
 use crate::admin::permission::{Permission, RequestCtx};
-use crate::admin::render::{escape, page_shell_of, table_html};
+use crate::admin::render::{escape, page_shell_of, table_of_the_server};
 use crate::admin::state::{AdminState, AuthSession, scope};
 
 /// List sessions belonging to the *signed-in caller*. We filter the
@@ -39,6 +39,10 @@ pub fn list_my_sessions(
     .collect();
     Ok(rows)
 }
+
+const SIGN_OUT_OF_ALL: &str = r#"<form method="post" action="/account/sessions/revoke-all" class="mb-3">
+    <button type="submit" class="px-3 py-1 rounded bg-red-700 text-white">Sign out of all sessions</button>
+  </form>"#;
 
 /// The page with the sessions that are in the state of the portal.
 pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AccountError> {
@@ -97,15 +101,19 @@ pub fn page(ctx: &RequestCtx, sessions: &[Row]) -> String {
     Sessions currently authenticated against your account.
     Upstream: <a class="text-blue-700 underline" href="https://www.keycloak.org/documentation">Keycloak Account Console</a>.
   </p>
-  <form method="post" action="/account/sessions/revoke-all" class="mb-3">
-    <button type="submit" class="px-3 py-1 rounded bg-red-700 text-white">Sign out of all sessions</button>
-  </form>
+  {all}
   {tbl}
 </section>"#,
         nav = render_account_nav_for(ctx.persona, "/account/sessions"),
-        tbl = table_html(
+        all = if sessions.is_empty() {
+            ""
+        } else {
+            SIGN_OUT_OF_ALL
+        },
+        tbl = table_of_the_server(
             &["signed in at", "from", "since", "until", "action"],
-            &table_rows
+            &table_rows,
+            "You are signed in nowhere."
         ),
     );
     page_shell_of(ctx, "/account/sessions", "Sessions", &body)
@@ -135,6 +143,13 @@ mod tests {
     }
 
     #[test]
+    fn a_page_without_sessions_says_nothing_of_pages_that_are_not_connected() {
+        let html = page(&user_ctx(), &[]);
+        assert!(!html.contains("not connected"));
+        assert!(html.contains("You are signed in nowhere."));
+    }
+
+    #[test]
     fn render_blocks_anonymous() {
         let s = AdminState::seeded();
         let ctx = RequestCtx::developer_as("acme", &[], Persona::Anonymous);
@@ -144,6 +159,13 @@ mod tests {
     #[test]
     fn render_includes_sign_out_of_all_button() {
         let s = AdminState::seeded();
+        let html = render(&s, &user_ctx()).unwrap();
+        assert!(!html.contains("revoke-all"), "without a session");
+
+        let mut mine = s.auth_sessions.read().unwrap()[0].clone();
+        mine.tenant = user_ctx().tenant;
+        mine.principal = user_ctx().principal;
+        s.auth_sessions.write().unwrap().push(mine);
         let html = render(&s, &user_ctx()).unwrap();
         assert!(html.contains("Sign out of all sessions"));
         assert!(html.contains("/account/sessions/revoke-all"));
@@ -161,8 +183,7 @@ mod tests {
             assert!(html.contains("/account/sessions/"));
             assert!(html.contains("Sign out"));
         } else {
-            // Empty table still renders the all-sessions button.
-            assert!(html.contains("Sign out of all sessions"));
+            assert!(html.contains("You are signed in nowhere."));
         }
     }
 

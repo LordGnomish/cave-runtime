@@ -4,9 +4,11 @@
 
 #![allow(dead_code)]
 
-use super::layer::{gzip, sha256, Layer};
-use super::registry::{TestRegistry, OCI_CONFIG, OCI_LAYER_GZIP, OCI_MANIFEST};
-use serde_json::{json, Value};
+use super::layer::Layer;
+use super::layer::{gzip, sha256};
+use super::registry::TestRegistry;
+use super::registry::{OCI_CONFIG, OCI_LAYER_GZIP, OCI_MANIFEST};
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,15 +22,50 @@ const PROGRAMS: [&str; 18] = [
 /// Put the image `library/<name>:v1` into `registry` and return its
 /// reference. It runs a script with the shell.
 pub fn serve(registry: &TestRegistry, name: &str) -> String {
-    serve_with(registry, name, json!({}))
+    serve_with(registry, name, serde_json::json!({}))
 }
 
 /// The same with more in its configuration.
 pub fn serve_with(registry: &TestRegistry, name: &str, more: Value) -> String {
+    serve_also(registry, name, more, &[])
+}
+
+/// The same with `programs` of this computer in `/bin`, and what they need.
+pub fn serve_also(
+    registry: &TestRegistry,
+    name: &str,
+    more: Value,
+    programs: &[(&str, &Path)],
+) -> String {
     let name = format!("library/{name}");
-    let (layer, diff_id) = base_layer();
+    let mut layers = vec![base_layer().clone()];
+    if !programs.is_empty() {
+        let files: Vec<PathBuf> = programs
+            .iter()
+            .map(|(_, file)| file.to_path_buf())
+            .collect();
+        let mut layer = Layer::new();
+        for (name, file) in programs {
+            layer = layer.program(&format!("bin/{name}"), &std::fs::read(file).unwrap());
+        }
+        for library in libraries(&files) {
+            let name = library.to_str().unwrap().trim_start_matches('/');
+            layer = layer.program(name, &std::fs::read(&library).unwrap());
+        }
+        let tar = layer.tar();
+        layers.push((gzip(&tar), sha256(&tar)));
+    }
+    let diff_ids: Vec<&String> = layers.iter().map(|(_, id)| id).collect();
+    let blobs = layers.iter().map(|(layer, _)| {
+        serde_json::json!({
+            "mediaType": OCI_LAYER_GZIP,
+            "digest": registry.put_blob(&name, layer),
+            "size": layer.len()
+        })
+    });
+    let blobs: Vec<Value> = blobs.collect();
     let here = cave_cri::manifest_list::Platform::for_containers();
-    let mut config = json!({
+    let mut config = serde_json::json!({
         "Entrypoint": ["/bin/sh", "-c"],
         "Cmd": ["sleep 100000"],
         "Env": ["PATH=/bin"],
@@ -37,15 +74,15 @@ pub fn serve_with(registry: &TestRegistry, name: &str, more: Value) -> String {
     for (key, value) in more.as_object().unwrap() {
         config[key] = value.clone();
     }
-    let document = json!({
+    let document = serde_json::json!({
         "architecture": here.architecture,
         "variant": here.variant,
         "os": "linux",
         "config": config,
-        "rootfs": {"type": "layers", "diff_ids": [diff_id]}
+        "rootfs": {"type": "layers", "diff_ids": diff_ids}
     });
     let document = document.to_string().into_bytes();
-    let manifest = json!({
+    let manifest = serde_json::json!({
         "schemaVersion": 2,
         "mediaType": OCI_MANIFEST,
         "config": {
@@ -53,11 +90,7 @@ pub fn serve_with(registry: &TestRegistry, name: &str, more: Value) -> String {
             "digest": registry.put_blob(&name, &document),
             "size": document.len()
         },
-        "layers": [{
-            "mediaType": OCI_LAYER_GZIP,
-            "digest": registry.put_blob(&name, layer),
-            "size": layer.len()
-        }]
+        "layers": blobs
     });
     let manifest = manifest.to_string().into_bytes();
     registry.put_manifest(&name, "v1", OCI_MANIFEST, &manifest);

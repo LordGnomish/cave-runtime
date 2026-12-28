@@ -2,7 +2,7 @@
 
 Pinned upstream:
 
-* **grafana/grafana @ v11.5.0** · `source_sha = a3e8f5d2c9b7a4f1e6d3c8b5a2f9e6d3c1b8a5f2`
+* **grafana/grafana @ v11.5.0** · `source_sha = f7a938db9ad71c1558e93d8e29e69f42c8a5f50b`
 
 Inventory hand-curated: 2026-05-12 · Charter v2 FINALIZE: 2026-05-19 · Phase 2 deep-port: 2026-05-19
 
@@ -41,7 +41,7 @@ Inventory hand-curated: 2026-05-12 · Charter v2 FINALIZE: 2026-05-19 · Phase 2
 |---|---|---|---|
 | 1 | TDD-strict (RED→GREEN→REFACTOR) | ✅ | `tests/parity_self_audit.rs` 9 assertions — RED against the pre-close `[parity] ratio = 0.0` manifest, GREEN after manifest fill |
 | 2 | SPDX AGPL coverage 100 % | ✅ | `tests/parity_self_audit::assertion_6_agpl_spdx_header_coverage` (12/12) |
-| 3 | `source_sha` upstream pin | ✅ | `[parity] source_sha = "a3e8f5d2c9b7a4f1e6d3c8b5a2f9e6d3c1b8a5f2"` (v11.5.0) |
+| 3 | `source_sha` upstream pin | ✅ | `[parity] source_sha = "f7a938db9ad71c1558e93d8e29e69f42c8a5f50b"` (v11.5.0) |
 | 4 | No stubs | ✅ | `tests/parity_self_audit::assertion_7_no_stub_macros_in_src` — 0 offenders |
 | 5 | No back-compat | ✅ | grep `deprecated\|legacy_shim` → 0 hits in src/ |
 | 6 | Latest upstream pinned | ✅ | Grafana v11.5.0 = current stable major (v11 GA 2024-05; v11.5 patch series ongoing) |
@@ -93,6 +93,6 @@ All deferred to **obs-stack-ray-2**:
 ```
 upstream:    grafana/grafana
 version:     v11.5.0
-source_sha:  a3e8f5d2c9b7a4f1e6d3c8b5a2f9e6d3c1b8a5f2
+source_sha:  f7a938db9ad71c1558e93d8e29e69f42c8a5f50b
 last_audit:  2026-05-19
 ```

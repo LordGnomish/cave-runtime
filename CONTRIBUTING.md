@@ -6,9 +6,9 @@ but the rules are simple, machine-checkable, and the same for everyone.
 
 ## TL;DR
 
-1. Read three ADRs: [CHARTER-001](docs/adr/ADR-CHARTER-001.md),
-   [GOLDEN-001](docs/adr/ADR-GOLDEN-001-upstream-parity.md),
-   [GOLDEN-003](docs/adr/ADR-GOLDEN-003-no-backcompat-pqc.md).
+1. Read the [eight gates](README.md#charter-v2-8-gates-per-crate) and the
+   decisions in [docs/adr/](docs/adr/README.md). The records CHARTER-001,
+   GOLDEN-001 and GOLDEN-003, which some texts name, are not in the repository.
 2. Pick an upstream feature. Find the upstream test for it. Port that
    test as `[RED]`. See it fail.
 3. Implement until it passes. Commit as `[GREEN]`.
@@ -101,7 +101,10 @@ the ADR is merged:
 5. RED → GREEN as above.
 6. Regenerate `docs/parity/parity-index.json` via
    `python3 scripts/build-parity-index.py`.
-7. Update [NOTICE](NOTICE) with the new upstream attribution if needed.
+7. A project that no crate has followed yet goes into
+   `packaging/upstreams.toml` with its licence and copyright. Then run
+   `python3 scripts/attribution.py`, which writes the lists in
+   [NOTICE](NOTICE) and `docs/upstream-attribution.md`.
 
 ### Signing in to a server you have built
 

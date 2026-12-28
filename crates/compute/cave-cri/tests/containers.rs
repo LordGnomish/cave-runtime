@@ -1287,6 +1287,29 @@ async fn an_end_is_heard_though_the_monitor_stands_still() {
     assert_eq!((ended.exit_code, ended.message), (Some(3), None));
 }
 
+/// A disk that is busy holds a monitor up for a while. How the container ended
+/// is worth that wait.
+#[tokio::test]
+async fn a_monitor_that_is_late_still_tells_how_it_ended() {
+    let name = "a_monitor_that_is_late_still_tells_how_it_ended";
+    let Some(world) = World::new(name).await else {
+        return;
+    };
+    let (engine, image) = (world.engine(), world.shell().await);
+    let id = world.start(world.request(WAITS), &image).await;
+    world.until_line(id, "ready").await;
+    let monitor = monitor_of(engine.state(id).await.unwrap().pid.unwrap());
+
+    kill(monitor, Signal::SIGSTOP).unwrap();
+    let_go(&world, id).await;
+    let goes_on = async {
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        kill(monitor, Signal::SIGCONT).unwrap();
+    };
+    let (heard, ()) = tokio::join!(engine.wait(id), goes_on);
+    assert_eq!(heard.unwrap().exit_code, Some(3));
+}
+
 /// The log of a container can be on a disk of its own, and that can stand
 /// still, like that of a server that is gone. The end of the container is
 /// known all the same.

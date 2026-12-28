@@ -6,7 +6,7 @@ org        = "ollama"
 repo       = "ollama"
 version    = "v0.3.0"
 license    = "MIT"
-source_sha = "v0.3.0"   # ollama/ollama latest stable release tag
+source_sha = "bbf8f102ee06bd6b149e4999571c0844aa47b12f"
 
 [parity]
 # 2026-05-19 Charter v2 deep-port — cave-local-llm covers the in-scope

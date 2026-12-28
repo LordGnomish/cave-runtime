@@ -53,7 +53,11 @@ fn upstream_version_is_pinned_v1_19_4() {
 fn source_sha_present_and_matches_version() {
     let m = manifest_text();
     let sha = extract_after(&m, "\nsource_sha ").or_else(|| extract_after(&m, "\nsource_sha="));
-    assert_eq!(sha.as_deref(), Some("v1.19.4"), "source_sha pins the tag");
+    assert_eq!(
+        sha.as_deref(),
+        Some("95e477fdcfd35d438b135f4d981ee20ce3016ac3"),
+        "source_sha is the commit of the version"
+    );
 }
 
 #[test]

@@ -340,6 +340,40 @@ fn test_persistence_across_open() {
     assert_eq!(r.len(), 1);
 }
 
+/// Two stores in one folder, as two programs have them: each waits for the
+/// other, and no entry of the index is lost.
+#[test]
+fn test_two_stores_in_one_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    std::thread::scope(|scope| {
+        for who in ["A", "B"] {
+            let store = SqliteStore::open(dir.path()).unwrap();
+            scope.spawn(move || {
+                for n in 0..50 {
+                    let id = format!("CVE-{who}-{n}");
+                    store
+                        .put_advisory(&mk_adv(&id, "debian:12", "openssl", "*", "3"))
+                        .unwrap();
+                }
+            });
+        }
+    });
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let found = store.advisories_for_pkg("debian:12", "openssl").unwrap();
+    assert_eq!((found.len(), store.count_advisories().unwrap()), (100, 100));
+}
+
+/// A file that is none of SQLite is an error, and it stays as it is.
+#[test]
+fn test_another_file_in_its_place_is_not_written_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("scan.sqlite");
+    let text = "something else\n".repeat(400);
+    std::fs::write(&file, &text).unwrap();
+    assert!(SqliteStore::open(dir.path()).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}
+
 #[test]
 fn test_match_purl_unknown_ecosystem_returns_empty() {
     let s = SqliteStore::temporary().unwrap();

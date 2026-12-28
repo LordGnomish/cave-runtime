@@ -4,7 +4,7 @@
 //! must carry the canonical 2026-05-19 close-out fields:
 //!
 //!   1. upstream version == "v10.4.1" (SonarQube)
-//!   2. source_sha inline-table present (sonarqube + trivy pins)
+//!   2. sonarqube and trivy are pinned, each to its commit
 //!   3. fill_ratio measured, >= 0.80 (cave-scan Charter floor)
 //!   4. parity_ratio_source == "manifest"
 //!   5. last_audit == "2026-05-19"
@@ -14,7 +14,7 @@
 //!   9. every .rs file under crates/cave-scan carries the AGPL SPDX header
 //!
 //! cave-scan is dual-upstream (SonarQube + Trivy). The primary [upstream]
-//! block pins SonarQube; the source_sha inline-table records both.
+//! block pins SonarQube; [[secondary_upstreams]] pins the other.
 
 use std::fs;
 use std::path::PathBuf;
@@ -51,24 +51,20 @@ fn upstream_version_is_pinned_v10_4_1() {
 }
 
 #[test]
-fn upstream_source_sha_is_inline_table_with_sonarqube_and_trivy() {
+fn sonarqube_and_trivy_have_their_own_source_sha() {
     let m = manifest_text();
-    // Inline-table form: source_sha = { sonarqube = "v10.4.1", trivy = "v0.70.0" }
-    let line = m
-        .lines()
-        .find(|l| l.trim_start().starts_with("source_sha"))
-        .unwrap_or("");
-    assert!(
-        line.contains("sonarqube") && line.contains("trivy"),
-        "[upstream] source_sha must be an inline-table pinning BOTH \
-         sonarqube=v10.4.1 and trivy=v0.70.0 (got {:?})",
-        line
-    );
-    assert!(
-        line.contains("v10.4.1") && line.contains("v0.70.0"),
-        "[upstream] source_sha must pin the explicit version tags (got {:?})",
-        line
-    );
+    for (name, sha) in [
+        (
+            "sonarqube v10.4.1",
+            "edc71bbf870662c4c93623b51e7d098aeaf971b6",
+        ),
+        ("trivy v0.70.0", "8a3177aedf7ee0864920eb1852eef031cd3742b8"),
+    ] {
+        assert!(
+            m.contains(&format!("source_sha = \"{sha}\"")),
+            "{name} has to be pinned to its commit {sha}"
+        );
+    }
 }
 
 #[test]

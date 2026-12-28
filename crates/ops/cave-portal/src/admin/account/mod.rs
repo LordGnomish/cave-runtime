@@ -44,6 +44,18 @@ pub fn require_account_user(ctx: &RequestCtx) -> Result<(), AccountError> {
     Ok(())
 }
 
+/// A page whose settings nobody has. It has no forms: no route takes them.
+pub fn not_connected(ctx: &RequestCtx, path: &str, what: &str) -> String {
+    let title = path.trim_start_matches('/');
+    let body =
+        account_chrome::render_account_nav(path) + &crate::admin::render::not_connected(what);
+    let title = format!(
+        "{title} · {}",
+        crate::admin::render::escape(ctx.tenant.as_str())
+    );
+    crate::admin::render::page_shell_full(ctx, path, &title, &body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

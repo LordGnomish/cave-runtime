@@ -110,8 +110,8 @@ cavectl user list
 ```
 
 `cavectl` asks for the passwords; a password has 15 characters or more.
-`cavectl user --help` shows the rest. Everybody changes their own password at
-`/account/password`.
+`cavectl user --help` shows the rest. A password that many people
+have had is refused. Everybody changes their own password at `/account/password`.
 
 The sign-in is OpenID Connect with an authorization code and PKCE: the server
 has a realm of its own, `/.well-known/openid-configuration`, with these people as
@@ -183,7 +183,14 @@ Nothing has to be set. This is what a start looks at:
 | `CAVE_WEBHOOK_SECRET` | | a webhook needs a token |
 | `CAVE_TRUSTED_PROXIES` | | the address of a request is the one its connection is from |
 | `CAVE_STORE_SECRET` | | a new key at every start, which only the server knows |
-| `RUST_LOG` | | `cave_runtime=info,tower_http=info` |
+| `CAVE_RUN_PODS` | `--run-pods` | this computer runs no pods |
+| `RUST_LOG` | | `warn,cave_runtime=info,tower_http=info` |
+
+With `--run-pods` a Linux computer runs what somebody applies, and the server is
+root there. **Whoever may make a pod can then become root on the computer**, every
+`platform_admin` among them. Read
+[One computer that runs what you apply](runbook/06-one-computer.md) before the
+first start.
 
 The data folder belongs to the user the server runs as, or to root, and is on
 a disk that keeps the owner and the permissions of a file. The server looks at
@@ -219,7 +226,8 @@ takes the two users that are shown on it, and `POST /api/auth/token` gives
 everyone who asks a token for any name and with any role, without a password.
 Leave it off on a server that anybody else can reach. Tokens count in the mode
 they were given out in: after the next start without `CAVE_DEV_MODE` the ones
-from this mode are worth nothing.
+from this mode are worth nothing. The objects of Kubernetes that port 8080 has in
+this mode are not those of a cluster, and are gone when the server ends.
 
 What a token is good for is up to the roles in it: `viewer` reads, `developer`
 reads and writes in the modules, `platform_admin` does everything, and
@@ -243,6 +251,9 @@ for twelve hours.
 ```bash
 docker login 127.0.0.1:8080 -u ada
 ```
+
+A person has 50 of these at once, and the next one ends the oldest. So a build
+system signs in once and not for every job, or a push breaks off.
 
 A program without a person takes a token as the password, and the name does not
 count then. The sign-in lasts as long as the token does. With this one that is
