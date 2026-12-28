@@ -8,9 +8,12 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use cave_auth::jwt_middleware::{AuthState, make_auth_middleware};
+use hmac::{Hmac, KeyInit, Mac};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde_json::{Value, json};
+use sha2::Sha256;
 use tower::ServiceExt;
 
 use crate::{now, with};
@@ -19,12 +22,19 @@ async fn answer(secret: &str, header: &Header, changed: Value) -> StatusCode {
     let claims = json!({
         "sub": "user-1", "email": "user@example.com", "roles": [], "exp": now() + 300,
     });
-    let token = encode(
-        header,
-        &with(claims, changed),
-        &EncodingKey::from_secret(secret.as_bytes()),
-    )
-    .expect("a token");
+    let claims = with(claims, changed);
+    let token = match EncodingKey::from_secret(secret.as_bytes()) {
+        Ok(key) => encode(header, &claims, &key).expect("a token"),
+        // The library does not sign with an empty key. Others do.
+        Err(_) => {
+            let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+            let text = format!("{}.{}", part(json!(header)), part(claims));
+            let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("any length");
+            mac.update(text.as_bytes());
+            let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+            format!("{text}.{signature}")
+        }
+    };
     let state = Arc::new(AuthState {
         jwt_secret: secret.to_owned(),
         bypass_paths: vec![],

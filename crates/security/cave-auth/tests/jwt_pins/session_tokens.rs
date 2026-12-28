@@ -197,23 +197,18 @@ async fn signature_part_that_is_not_base64url_is_refused() {
     assert!(reason.starts_with("Base64 error: "), "{reason}");
 }
 
-/// A header parameter outside RFC 7515 is accepted when its value is text.
-/// With a value of any other JSON type the header is not read.
+/// A header parameter that is not known is passed over, whatever its type is
+/// (RFC 7515 section 4).
 #[tokio::test]
-async fn unknown_header_parameters_have_to_be_text() {
-    let (status, body) = send(
-        app(),
-        bearer("/api/auth/me", fixtures::SESSION_HEADER_EXTRA_TEXT),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, stored_claims());
-
-    let reason = refusal(fixtures::SESSION_HEADER_EXTRA_NUMBER).await;
-    assert!(
-        reason.starts_with("JSON error: invalid type: integer `1`, expected a string"),
-        "{reason}"
-    );
+async fn unknown_header_parameters_are_passed_over() {
+    for token in [
+        fixtures::SESSION_HEADER_EXTRA_TEXT,
+        fixtures::SESSION_HEADER_EXTRA_NUMBER,
+    ] {
+        let (status, body) = send(app(), bearer("/api/auth/me", token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, stored_claims());
+    }
 }
 
 /// RFC 7519 section 4.1.5: a token is not accepted before its `nbf`.

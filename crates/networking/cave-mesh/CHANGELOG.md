@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `jsonwebtoken` 12. A header parameter that is not known is passed over,
+  whatever its type is (RFC 7515 section 4); one that was no text was a reason
+  to refuse the token before. An empty secret is no key for HMAC.
 - The seven counters `cave_mesh_*_total` have their names: they were exported
   with `_total` twice.
 - A token needs an `exp`, and one whose `nbf` has not come is refused.

@@ -68,7 +68,7 @@ fn everybody(key: &str) -> Vec<Somebody> {
             tenant_id: tenant.map(str::to_owned),
             exp: chrono::Utc::now().timestamp() as usize + 3600,
         };
-        let key = EncodingKey::from_secret(key.as_bytes());
+        let key = EncodingKey::from_secret(key.as_bytes()).unwrap();
         let token = encode(&Header::default(), &claims, &key).unwrap();
         all.push(Somebody {
             name: format!("{role} {tenant:?}"),

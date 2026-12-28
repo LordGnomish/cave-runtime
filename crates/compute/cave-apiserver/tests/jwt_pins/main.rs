@@ -235,17 +235,12 @@ fn signature_part_that_is_not_base64url_is_refused() {
     }
 }
 
-/// A header parameter outside RFC 7515 is accepted when its value is text.
-/// With a value of any other JSON type the header is not read.
+/// A header parameter that is not known is passed over, whatever its type is
+/// (RFC 7515 section 4).
 #[test]
-fn unknown_header_parameters_have_to_be_text() {
-    let claims = issuer()
-        .verify(fixtures::HEADER_EXTRA_TEXT, AUDIENCE, TENANT)
-        .expect("a text parameter is accepted");
-    assert_eq!(claims, stored_claims());
-    let message = jwt_error(fixtures::HEADER_EXTRA_NUMBER);
-    assert!(
-        message.starts_with("JSON error: invalid type: integer `1`, expected a string"),
-        "{message}"
-    );
+fn unknown_header_parameters_are_passed_over() {
+    for token in [fixtures::HEADER_EXTRA_TEXT, fixtures::HEADER_EXTRA_NUMBER] {
+        let claims = issuer().verify(token, AUDIENCE, TENANT);
+        assert_eq!(claims.expect("it is accepted"), stored_claims());
+    }
 }

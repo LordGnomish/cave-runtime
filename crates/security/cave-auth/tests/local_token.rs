@@ -53,7 +53,7 @@ impl Home {
     fn claims(&self) -> JwtClaims {
         let text = fs::read_to_string(self.file()).unwrap();
         let token = text.strip_suffix('\n').unwrap();
-        let key = DecodingKey::from_secret(self.key.as_str().as_bytes());
+        let key = DecodingKey::from_secret(self.key.as_str().as_bytes()).unwrap();
         let mut rules = Validation::new(Algorithm::HS256);
         // The clock of these tests is `NOW`.
         rules.validate_exp = false;

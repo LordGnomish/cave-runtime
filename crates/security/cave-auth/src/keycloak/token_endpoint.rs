@@ -289,7 +289,7 @@ impl KeycloakTokenService {
     /// key as well: they have other claims and no audience.
     fn read<T: DeserializeOwned + Clone>(token: &str, rules: &Validation) -> Option<T> {
         let key = signing_key::current().ok()?;
-        let key = DecodingKey::from_secret(key.as_str().as_bytes());
+        let key = DecodingKey::from_secret(key.as_str().as_bytes()).ok()?;
         decode(token, &key, rules).map(|d| d.claims).ok()
     }
 

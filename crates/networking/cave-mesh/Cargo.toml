@@ -32,3 +32,5 @@ rcgen              = "0.13"
 
 [dev-dependencies]
 proptest = "1"
+base64 = { workspace = true }
+ring = { workspace = true }

@@ -37,8 +37,9 @@ impl SigningKey {
 
     /// A token that says `claims`.
     pub fn sign(&self, claims: &impl Serialize) -> Result<String, SigningKeyError> {
-        let key = EncodingKey::from_secret(self.0.as_bytes());
-        encode(&Header::new(Algorithm::HS256), claims, &key).map_err(SigningKeyError::NotSigned)
+        EncodingKey::from_secret(self.0.as_bytes())
+            .and_then(|key| encode(&Header::new(Algorithm::HS256), claims, &key))
+            .map_err(SigningKeyError::NotSigned)
     }
 
     /// The key for developer mode. In that mode everybody who asks gets a

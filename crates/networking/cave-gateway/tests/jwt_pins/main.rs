@@ -130,16 +130,16 @@ fn hs256_refuses_a_token_that_carries_an_audience() {
     }
 }
 
-/// A header parameter outside RFC 7515 is accepted when its value is text.
-/// With a value of any other JSON type the header is not read.
+/// A header parameter that is not known is passed over, whatever its type is
+/// (RFC 7515 section 4).
 #[test]
-fn hs256_unknown_header_parameters_have_to_be_text() {
+fn hs256_unknown_header_parameters_are_passed_over() {
     assert!(verify_jwt_hs256(
         fixtures::HS256_HEADER_EXTRA_TEXT,
         HS256_SECRET,
         true
     ));
-    assert!(!verify_jwt_hs256(
+    assert!(verify_jwt_hs256(
         fixtures::HS256_HEADER_EXTRA_NUMBER,
         HS256_SECRET,
         true
@@ -549,17 +549,17 @@ async fn access_phase_halts_on_claims_it_cannot_read() {
     }
 }
 
-/// A header parameter outside RFC 7515 is accepted when its value is text.
-/// With a value of any other JSON type the header is not read.
+/// A header parameter that is not known is passed over, whatever its type is
+/// (RFC 7515 section 4).
 #[tokio::test]
-async fn access_phase_unknown_header_parameters_have_to_be_text() {
+async fn access_phase_unknown_header_parameters_are_passed_over() {
     assert_eq!(
         access_phase(fixtures::HS256_HEADER_EXTRA_TEXT, json!({})).await,
         "continue iss=fixture-key alg=HS256"
     );
     assert_eq!(
         access_phase(fixtures::HS256_HEADER_EXTRA_NUMBER, json!({})).await,
-        "halt 401 Bad token; invalid JWT"
+        "continue iss=fixture-key alg=HS256"
     );
 }
 

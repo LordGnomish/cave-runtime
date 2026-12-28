@@ -223,6 +223,10 @@ fn read_key_set(document: &[u8]) -> Result<JwkSet, String> {
             continue;
         }
         match serde_json::from_value::<Jwk>(entry.clone()) {
+            // Of a type or with a curve that nothing here verifies with.
+            Ok(key) if matches!(key.algorithm, AlgorithmParameters::Other(_)) => {
+                debug!(kid, "JWKS entry left out");
+            }
             Ok(key) => keys.push(key),
             Err(error) => debug!(kid, %error, "JWKS entry left out"),
         }

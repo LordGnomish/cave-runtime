@@ -298,11 +298,11 @@ async fn cache_returns_the_keys_of_the_document() {
     assert_eq!(cache.refresh().await.expect("a second fetch").keys, keys);
 }
 
-/// A header parameter outside RFC 7515 whose value is not text keeps the
-/// header from being read.
+/// A header parameter that is not known is passed over, whatever its type is
+/// (RFC 7515 section 4).
 #[tokio::test]
-async fn token_with_a_numeric_header_parameter_is_refused() {
-    assert_refused(
+async fn unknown_header_parameters_are_passed_over() {
+    assert_accepted(
         document(vec![key_a()]),
         fixtures::PROVIDER_HEADER_EXTRA_NUMBER,
     )

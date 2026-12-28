@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `jsonwebtoken` 12. A header parameter that is not known is passed over,
+  whatever its type is (RFC 7515 section 4); one that was no text was a reason
+  to refuse the token before. An empty secret is no key for HMAC.
 - `AuthorizationCodeStore::has_begun` and `begun_by` keep for ten minutes which
   session a code has begun. A realm with `with_users` takes `S256` only. The
   scope of a code is empty when none was asked for.

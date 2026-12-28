@@ -254,14 +254,14 @@ mod tests {
         }
     }
 
-    /// A header parameter outside RFC 7515 is accepted when its value is
-    /// text. With a value of any other JSON type the header is not read.
+    /// A header parameter that is not known is passed over, whatever its type
+    /// is (RFC 7515 section 4).
     #[tokio::test]
-    async fn whoami_unknown_header_parameters_have_to_be_text() {
-        let (status, who) = whoami_with(Some(stored("STORED_HEADER_EXTRA_TEXT"))).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(who["sub"], json!("fixture-admin@example.com"));
-        let (status, _) = whoami_with(Some(stored("STORED_HEADER_EXTRA_NUMBER"))).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    async fn whoami_unknown_header_parameters_are_passed_over() {
+        for name in ["STORED_HEADER_EXTRA_TEXT", "STORED_HEADER_EXTRA_NUMBER"] {
+            let (status, who) = whoami_with(Some(stored(name))).await;
+            assert_eq!(status, StatusCode::OK, "{name}");
+            assert_eq!(who["sub"], json!("fixture-admin@example.com"), "{name}");
+        }
     }
 }

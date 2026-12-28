@@ -3,6 +3,7 @@
 //! The key that HS256 tokens are checked with: `CAVE_MESH_JWT_SECRET`, and
 //! without it no token is accepted.
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use cave_mesh::{AuthEngine, MeshError, MeshState};
 use jsonwebtoken::{EncodingKey, Header, encode};
 use serde_json::json;
@@ -12,7 +13,15 @@ const VARIABLE: &str = "CAVE_MESH_JWT_SECRET";
 
 fn signed_with(key: &[u8]) -> String {
     let claims = json!({ "sub": "someone", "exp": 4_102_444_800_u64 });
-    encode(&Header::default(), &claims, &EncodingKey::from_secret(key)).unwrap()
+    let Ok(signer) = EncodingKey::from_secret(key) else {
+        // The library does not sign with an empty key. Others do.
+        let part = |value: serde_json::Value| URL_SAFE_NO_PAD.encode(value.to_string());
+        let text = format!("{}.{}", part(json!(Header::default())), part(claims));
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
+        let signature = ring::hmac::sign(&key, text.as_bytes());
+        return format!("{text}.{}", URL_SAFE_NO_PAD.encode(signature));
+    };
+    encode(&Header::default(), &claims, &signer).unwrap()
 }
 
 fn refusal(engine: &AuthEngine, token: &str) -> String {

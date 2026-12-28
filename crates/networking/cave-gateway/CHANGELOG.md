@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `jsonwebtoken` 12. A header parameter that is not known is passed over,
+  whatever its type is (RFC 7515 section 4); one that was no text was a reason
+  to refuse the token before. An empty secret is no key for HMAC.
 - TLS agrees on keys with `X25519MLKEM768` if the client can. The provider of
   cryptography is the one of `cave_core::tls`.
 - `kong_http_requests_total` has its name: it was exported with `_total` twice.

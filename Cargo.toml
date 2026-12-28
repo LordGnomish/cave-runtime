@@ -44,11 +44,11 @@ toml = "1"
 deadpool-postgres = "0.15"
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-uuid-1", "with-chrono-0_4"] }
 # Auth / JWT
-# 10.x has no cryptography built in: exactly one backend feature must be on
+# Since 10 it has no cryptography built in: exactly one backend feature must be on
 # (with none it still builds, and every sign or verify call panics at run
 # time). `aws_lc_rs` succeeds the ring backend of 9.x, with the same
 # algorithms and RSA key sizes, and aws-lc-rs is already built for rustls.
-jsonwebtoken = { version = "10.4", features = ["aws_lc_rs"] }
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 # Observability
 tracing = "0.1"

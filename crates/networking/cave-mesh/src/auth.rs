@@ -57,9 +57,9 @@ impl AuthEngine {
     /// is not a key.
     pub fn new(hmac_secret: impl Into<String>) -> Self {
         let secret = hmac_secret.into();
-        let key = DecodingKey::from_secret(secret.as_bytes());
         Self {
-            hmac_key: (!secret.is_empty()).then_some(key),
+            // The library refuses the empty one.
+            hmac_key: DecodingKey::from_secret(secret.as_bytes()).ok(),
             ..Self::default()
         }
     }
