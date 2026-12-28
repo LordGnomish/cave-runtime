@@ -115,6 +115,17 @@ fn a_vote_is_written_before_it_is_given_and_there_is_one_in_a_term() {
     assert_eq!(node.persistent.voted_for, Some(3));
 }
 
+/// Whoever has a vote can win. Somebody else who stood at the same time would be in
+/// the way.
+#[test]
+fn a_node_that_gives_its_vote_waits_anew() {
+    let node = node(3, 3, &[2]);
+    let given = node.request_vote(&asks(2, 3, (1, 2)));
+    assert!(given.waits_anew && given.write.is_some());
+    let refused = node.request_vote(&asks(2, 3, (0, 0)));
+    assert!(!refused.waits_anew && refused.write.is_none());
+}
+
 #[test]
 fn a_step_that_nobody_takes_has_changed_nothing() {
     let mut node = node(3, 1, &[1]);
@@ -199,6 +210,17 @@ fn behind_the_last_term_nobody_stands_for_election() {
     assert!(step.write.is_none());
     assert!(same.take(step).is_empty());
     assert_eq!(same.role, Role::Follower);
+}
+
+/// A leader does not stand for election again.
+#[test]
+fn a_leader_goes_on_when_its_time_is_up() {
+    let mut leader = leader(3, 1, &[1]);
+    let before = format!("{leader:?}");
+    let step = leader.election_timeout();
+    assert!(step.write.is_none() && !step.waits_anew);
+    assert!(leader.take(step).is_empty());
+    assert_eq!(format!("{leader:?}"), before);
 }
 
 // ── Appends ──────────────────────────────────────────────────────────────────
@@ -461,6 +483,40 @@ fn an_answer_counts_in_the_term_that_it_is_from() {
     assert_eq!(leader.commit_index, 1);
 }
 
+/// Answers can come in another order than they were given.
+#[test]
+fn an_older_answer_takes_nothing_back() {
+    let mut leader = leader(3, 1, &[]);
+    for _ in 0..3 {
+        let step = leader.propose(b"x".to_vec()).expect("a leader takes it");
+        leader.take(step);
+    }
+    for entries in [3, 1, 0] {
+        let step = leader.append_reply(2, &has_it(2), 0, entries);
+        leader.take(step);
+        assert_eq!(leader.match_index.get(&2), Some(&3));
+        assert_eq!(leader.next_index.get(&2), Some(&4));
+        assert_eq!(leader.commit_index, 3);
+    }
+}
+
+/// Only a leader takes a change, sends something and counts who has it.
+#[test]
+fn nobody_else_does_what_a_leader_does() {
+    let mut node = node(3, 1, &[1]);
+    for role in [Role::Follower, Role::Candidate] {
+        assert_eq!(node.role, role);
+        let before = format!("{node:?}");
+        assert!(node.propose(b"x".to_vec()).is_none());
+        assert!(node.appends(usize::MAX).is_empty());
+        let step = node.append_reply(2, &has_it(node.persistent.current_term), 0, 1);
+        node.take(step);
+        assert_eq!(format!("{node:?}"), before);
+        let step = node.election_timeout();
+        node.take(step);
+    }
+}
+
 #[test]
 fn only_members_count_and_only_for_what_the_leader_has() {
     let mut leader = leader(3, 1, &[]);
@@ -483,10 +539,15 @@ fn whoever_hears_of_a_later_term_follows_in_it() {
     assert!(step.waits_anew);
     leader.take(step);
     assert_eq!((leader.role, leader.leader_id), (Role::Follower, None));
-    // A follower does nothing with an answer.
-    let step = leader.append_reply(2, &has_it(7), 0, 1);
+    // So does somebody who only wants to lead.
+    let step = leader.election_timeout();
     leader.take(step);
-    assert_eq!(leader.commit_index, 0);
+    assert_eq!(leader.role, Role::Candidate);
+    let step = leader.vote_reply(2, &vote(9, false));
+    let write = step.write.as_ref().expect("the term is written");
+    assert_eq!((write.current_term, write.voted_for), (9, None));
+    leader.take(step);
+    assert_eq!((leader.role, leader.leader_id), (Role::Follower, None));
 }
 
 // ── What a leader sends ──────────────────────────────────────────────────────
