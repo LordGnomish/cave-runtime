@@ -59,6 +59,23 @@ async fn a_change_is_seen_in_the_numbers_of_the_log() {
 }
 
 #[tokio::test]
+async fn an_object_is_seen_in_the_numbers_of_its_log() {
+    let cluster = Running::new().await;
+    let part = &cluster.runtime.numbers.part;
+    let of = |name: &str| value(&text(part), name).unwrap_or_else(|| panic!("no {name}"));
+    let syncs = "cave_apiserver_log_fsync_duration_seconds_count";
+    let before = of(syncs);
+    let object = json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "k"}});
+    let url = cluster.api("/api/v1/namespaces/default/configmaps");
+    let answer = send(&cluster.administrator(), Method::POST, &url, &object).await;
+    assert_eq!(code(answer), 201);
+    // The answer comes when it is on the disk.
+    assert!(of(syncs) > before);
+    let failures = r#"cave_store_write_failures_total{store="apiserver"}"#;
+    assert_eq!(of(failures), 0.0);
+}
+
+#[tokio::test]
 async fn the_ends_of_the_certificates_are_those_in_the_files() {
     let folder = TempDir::new().unwrap();
     new_cluster(folder.path());

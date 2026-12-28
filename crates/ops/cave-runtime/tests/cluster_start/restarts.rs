@@ -147,13 +147,11 @@ fn a_snapshot_that_cannot_be_read_ends_the_program() {
     }
 }
 
-/// What does not get to the disk is not answered as done.
-#[test]
-fn a_disk_that_is_full_is_no_success() {
-    let (home, folder) = a_cluster();
-    // No file can be larger than this many blocks; to try is an error.
+/// The program on a disk that is soon full: no file can be larger than this many
+/// blocks, and to try is an error.
+fn on_a_small_disk(home: &Path, folder: &Path) -> Command {
     let mut command = Command::new("sh");
-    let inner = on(home.path(), &folder);
+    let inner = on(home, folder);
     command
         .args(["-c", r#"trap "" XFSZ; ulimit -f 256; exec "$0" "$@""#])
         .arg(inner.get_program())
@@ -164,13 +162,24 @@ fn a_disk_that_is_full_is_no_success() {
             None => command.env_remove(name),
         };
     }
-    let etcd = Etcd::start(command, &folder);
+    command
+}
+
+fn is_refused((code, body): &(u16, String)) -> bool {
+    *code == 500 && body.contains("not on the disk")
+}
+
+/// What does not get to the disk is not answered as done.
+#[test]
+fn a_disk_that_is_full_is_no_success() {
+    let (home, folder) = a_cluster();
+    let etcd = Etcd::start(on_a_small_disk(home.path(), &folder), &folder);
     let value = "x".repeat(9_000);
     let answers: Vec<(u16, String)> = (0..60)
         .map(|n| etcd.put(&format!("key/{n:02}"), &value))
         .collect();
-    let refused = |(code, body): &&(u16, String)| *code == 500 && body.contains("not on the disk");
-    assert!(answers.iter().filter(refused).count() > 10, "{answers:?}");
+    let refused = answers.iter().filter(|answer| is_refused(answer));
+    assert!(refused.count() > 10, "{answers:?}");
     etcd.server.stop();
 
     let etcd = Etcd::start(on(home.path(), &folder), &folder);
@@ -183,5 +192,42 @@ fn a_disk_that_is_full_is_no_success() {
     for n in written {
         let there = etcd.value(&format!("key/{n:02}"));
         assert_eq!(there.as_ref(), Some(&value), "key {n}");
+    }
+}
+
+/// The same for the objects of Kubernetes that come over port 8080, as with
+/// `cavectl apply`.
+#[test]
+fn port_8080_answers_when_an_object_is_on_the_disk() {
+    let (home, folder) = a_cluster();
+    let path = "/api/v1/namespaces/default/configmaps";
+    let token = |server: &Server| fs::read_to_string(server.token_file(&folder)).unwrap();
+    let server = Server::start(on_a_small_disk(home.path(), &folder));
+    let headers = format!(
+        "Authorization: Bearer {}\r\nContent-Type: application/json\r\n",
+        token(&server).trim()
+    );
+    let answers: Vec<(u16, String)> = (0..60)
+        .map(|n| {
+            let object = json!({
+                "apiVersion": "v1", "kind": "ConfigMap",
+                "metadata": {"name": format!("of-a-test-{n:02}")},
+                "data": {"k": "x".repeat(9_000)},
+            });
+            server.ask("POST", path, &headers, &object.to_string())
+        })
+        .collect();
+    let refused = answers.iter().filter(|answer| is_refused(answer));
+    assert!(refused.count() > 10, "{answers:?}");
+    server.stop();
+
+    let server = Server::start(on(home.path(), &folder));
+    let token = token(&server);
+    let written = answers.iter().enumerate();
+    let written: Vec<_> = written.filter(|(_, (code, _))| *code == 201).collect();
+    assert!(written.len() > 3, "{answers:?}");
+    for (n, _) in written {
+        let (code, _) = server.get(&format!("{path}/of-a-test-{n:02}"), Some(token.trim()));
+        assert_eq!(code, 200, "object {n}");
     }
 }

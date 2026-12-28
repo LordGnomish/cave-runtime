@@ -31,6 +31,7 @@ use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 use tracing::info;
 
+mod apiserver_log;
 mod cluster;
 mod cluster_access;
 mod cluster_defaults;
@@ -258,6 +259,8 @@ struct Started {
 struct Local {
     /// The objects of Kubernetes, those of the cluster if there is one.
     objects: Arc<cave_apiserver::store::ResourceStore>,
+    /// What keeps them on the disk, if they are those of a cluster.
+    log: apiserver_log::Later,
     net: Arc<cave_net::dataplane::NetState>,
     kubelet: Arc<cave_kubelet::agent::KubeletState>,
     cri: Arc<cave_cri::routes::CriState>,
@@ -268,6 +271,7 @@ impl Default for Local {
     fn default() -> Self {
         Self {
             objects: cave_apiserver::new_state(),
+            log: Default::default(),
             net: cave_net::new_state(),
             kubelet: cave_kubelet::new_state(),
             cri: cave_cri::new_state(),
@@ -285,6 +289,7 @@ impl Local {
         let mut local = Self::default();
         if let Some(cluster) = cluster.filter(|_| !dev_mode) {
             local.objects = cluster.apiserver_store.clone();
+            local.log = cluster.apiserver_log.clone();
         }
         local
     }
@@ -393,6 +398,11 @@ async fn modules(
     let kubelet_state = local.kubelet.clone();
     let scheduler_state = cave_scheduler::new_state();
     let apiserver_state = local.objects.clone();
+    // As on port 6443: what changes in a cluster is on the disk before the answer.
+    let when_kept = axum::middleware::from_fn_with_state(
+        (local.objects.clone(), local.log.clone()),
+        apiserver_log::until_it_is_kept,
+    );
     let etcd_state = cave_etcd::new_state();
     let cri_state = local.cri.clone();
     let secrets_state = Arc::new(cave_secrets::SecretsState::default());
@@ -591,7 +601,7 @@ async fn modules(
         .merge(cave_net::router(net_state))
         .merge(cave_kubelet::router(kubelet_state))
         .merge(cave_scheduler::router(scheduler_state))
-        .merge(cave_apiserver::router(apiserver_state))
+        .merge(cave_apiserver::router(apiserver_state).layer(when_kept))
         .merge(cave_etcd::router(etcd_state))
         .merge(cave_cri::router(cri_state))
         .merge(cave_secrets::router(secrets_state))
