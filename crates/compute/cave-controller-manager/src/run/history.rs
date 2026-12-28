@@ -131,3 +131,99 @@ pub async fn trim(ctx: &Ctx, unused: &[Revision], keep: Option<i32>) -> Result {
 pub fn name(r: &ControllerRevision) -> &str {
     r.md().name.as_deref().unwrap_or("")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use k8s_openapi::api::apps::v1::{DaemonSet, Deployment};
+
+    /// A template with something of each kind that is often there.
+    fn template() -> PodTemplateSpec {
+        serde_json::from_value(json!({
+            "metadata": {"labels": {"app": "web"}, "annotations": {"example.com/a": "1"}},
+            "spec": {
+                "serviceAccountName": "web",
+                "terminationGracePeriodSeconds": 30,
+                "nodeSelector": {"kubernetes.io/os": "linux"},
+                "securityContext": {"runAsNonRoot": true, "fsGroup": 1000},
+                "tolerations": [{"key": "a", "operator": "Exists", "effect": "NoSchedule"}],
+                "initContainers": [{"name": "first", "image": "example.com/first:1"}],
+                "containers": [{
+                    "name": "web",
+                    "image": "example.com/web:1",
+                    "command": ["/web"],
+                    "ports": [{"containerPort": 8080, "protocol": "TCP"}],
+                    "env": [
+                        {"name": "A", "value": "1"},
+                        {"name": "B", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}}
+                    ],
+                    "resources": {"requests": {"cpu": "100m"}, "limits": {"memory": "64Mi"}},
+                    "readinessProbe": {"httpGet": {"path": "/", "port": 8080}, "periodSeconds": 5},
+                    "livenessProbe": {"grpc": {"port": 9000}},
+                    "volumeMounts": [{"name": "c", "mountPath": "/c", "readOnly": true}]
+                }],
+                "volumes": [
+                    {"name": "c", "configMap": {"name": "c", "defaultMode": 420,
+                        "items": [{"key": "k", "path": "p"}]}},
+                    {"name": "s", "secret": {"secretName": "s", "defaultMode": 420}},
+                    {"name": "e", "emptyDir": {}},
+                    {"name": "p", "projected": {"defaultMode": 420, "sources": [
+                        {"serviceAccountToken": {"path": "t", "expirationSeconds": 3607}},
+                        {"downwardAPI": {"items": [
+                            {"path": "n", "fieldRef": {"fieldPath": "metadata.name"}}
+                        ]}}
+                    ]}}
+                ]
+            }
+        }))
+        .unwrap()
+    }
+
+    /// The names of ReplicaSets and revisions that a cluster has already come
+    /// from the bytes of the template: another library has to write the same.
+    /// Recorded with k8s-openapi 0.28.
+    #[test]
+    fn a_template_has_the_hash_it_had() {
+        let t = template();
+        assert_eq!(template_hash(&t, None), "68bc9b7f9");
+        assert_eq!(template_hash(&t, Some(1)), "6d7bd87c66");
+        let set: DaemonSet = serde_json::from_value(json!({
+            "metadata": {"name": "d", "namespace": "default", "uid": "u"},
+            "spec": {"selector": {}, "template": {}}
+        }))
+        .unwrap();
+        let (revision, hash) = new(&set, &t, 3, 0, "controller-revision-hash");
+        assert_eq!(hash, "c66485598");
+        let written = serde_json::to_value(&revision).unwrap();
+        assert_eq!(written["metadata"]["name"], "d-c66485598");
+        assert_eq!(written["revision"], 3);
+        let mut kept = serde_json::to_value(&t).unwrap();
+        kept["$patch"] = json!("replace");
+        assert_eq!(written["data"], json!({"spec": {"template": kept}}));
+        assert_eq!(template_of(&revision), Some(t));
+    }
+
+    /// The bytes of a Deployment as it goes over the network.
+    #[test]
+    fn a_deployment_is_written_as_before() {
+        let text = concat!(
+            r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web"},"#,
+            r#""spec":{"replicas":2,"selector":{"matchLabels":{"app":"web"}},"#,
+            r#""template":{"metadata":{"labels":{"app":"web"}},"#,
+            r#""spec":{"containers":[{"image":"example.com/web:1","name":"web"}]}}},"#,
+            r#""status":{"conditions":[{"status":"True","type":"Available"}],"replicas":2}}"#,
+        );
+        let d: Deployment = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_string(&d).unwrap(), text);
+    }
+
+    /// A revision without `data` keeps nothing, so it is never the same.
+    #[test]
+    fn a_revision_without_data_is_no_version() {
+        let r: ControllerRevision =
+            serde_json::from_value(json!({"metadata": {"name": "a"}, "revision": 1})).unwrap();
+        assert!(!same_data(&r, &data_of(&template())));
+        assert!(!same_data(&r, &data_of(&PodTemplateSpec::default())));
+        assert_eq!(template_of(&r), None);
+    }
+}
