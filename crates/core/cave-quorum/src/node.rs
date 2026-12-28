@@ -248,7 +248,7 @@ impl Node {
             return step;
         }
         let is_asked = self.role == Role::Candidate && reply.term == self.persistent.current_term;
-        let is_new = !self.votes_received.contains(&from);
+        let is_new = self.members.contains(&from) && !self.votes_received.contains(&from);
         if is_asked && reply.vote_granted && is_new {
             step.next.votes_received.push(from);
             self.leads_with_more_than_half(&mut step.next);
@@ -257,10 +257,12 @@ impl Node {
     }
 
     /// `from` answers to an append with `entries` entries behind the one with the
-    /// index `prev`. With success `from` has the log of the leader up to there. From
-    /// here on an entry counts as kept, and all in front of it, if and only if it did
-    /// so before, or is from the current term and more than half of the members have
-    /// it (5.3, 5.4.2).
+    /// index `prev`. That counts only in the term that the answer is from, and for
+    /// the leader of it: in another one the log of `from` can have changed. With
+    /// success `from` has the log of the leader up to there. From here on an entry
+    /// counts as kept, and all in front of it, if and only if it did so before, or
+    /// is from the current term and more than half of the members have it (5.3,
+    /// 5.4.2).
     pub fn append_reply(
         &self,
         from: NodeId,
@@ -274,24 +276,25 @@ impl Node {
             step.write = self.writes(reply.term, None);
             return step;
         }
-        if self.role != Role::Leader {
+        let is_other = from != self.local_id && self.members.contains(&from);
+        if self.role != Role::Leader || reply.term < self.persistent.current_term || !is_other {
             return step;
         }
         let known = self.match_index.get(&from).copied().unwrap_or(0);
         if reply.success {
-            let has = prev + entries as LogIndex;
-            if has > known {
+            let has = prev.saturating_add(entries as LogIndex);
+            if has > known && has <= self.persistent.last_log_index() {
                 step.next.match_index.insert(from, has);
                 step.next.next_index.insert(from, has + 1);
+                step.next.commit_index = self.kept_by_more_than_half(&step.next.match_index);
             }
-            step.next.commit_index = self.kept_by_more_than_half(&step.next.match_index);
         } else {
             let before = self.next_index.get(&from).copied().unwrap_or(1);
             let mut back = before.saturating_sub(1);
             if reply.conflict_index > 0 {
                 back = back.min(reply.conflict_index);
             }
-            step.next.next_index.insert(from, back.max(1));
+            step.next.next_index.insert(from, back.max(known + 1));
         }
         step
     }

@@ -77,6 +77,14 @@ fn has_it(term: Term) -> AppendEntriesReply {
     }
 }
 
+fn tries_again_at(conflict_index: LogIndex, term: Term) -> AppendEntriesReply {
+    AppendEntriesReply {
+        term,
+        success: false,
+        conflict_index,
+    }
+}
+
 fn terms(node: &Node) -> Vec<Term> {
     node.persistent.log.iter().map(|entry| entry.term).collect()
 }
@@ -144,8 +152,13 @@ fn more_than_half_of_the_members_make_a_leader() {
         let write = step.write.as_ref().expect("the own vote is written");
         assert_eq!((write.current_term, write.voted_for), (5, Some(1)));
         assert_eq!(node.take(step).len() as u64, members - 1);
-        // These do not count: a refusal, an earlier term, itself.
-        for (from, reply) in [(2, vote(5, false)), (2, vote(4, true)), (1, vote(5, true))] {
+        // These do not count: a refusal, an earlier term, a stranger, itself.
+        for (from, reply) in [
+            (2, vote(5, false)),
+            (2, vote(4, true)),
+            (9, vote(5, true)),
+            (1, vote(5, true)),
+        ] {
             let step = node.vote_reply(from, &reply);
             node.take(step);
         }
@@ -245,6 +258,37 @@ fn an_entry_is_kept_when_more_than_half_have_it() {
             }
         }
         assert_eq!(leader.commit_index, 1, "{members}");
+    }
+}
+
+/// The log of the others can be another one by now.
+#[test]
+fn an_answer_counts_in_the_term_that_it_is_from() {
+    let mut leader = leader(3, 4, &[]);
+    let step = leader.propose(b"x".to_vec()).expect("a leader takes it");
+    leader.take(step);
+    for reply in [has_it(4), tries_again_at(1, 4), has_it(1)] {
+        let before = format!("{leader:?}");
+        let step = leader.append_reply(2, &reply, 0, 1);
+        assert!(step.write.is_none());
+        leader.take(step);
+        assert_eq!(format!("{leader:?}"), before, "{reply:?}");
+    }
+    let step = leader.append_reply(2, &has_it(5), 0, 1);
+    leader.take(step);
+    assert_eq!(leader.commit_index, 1);
+}
+
+#[test]
+fn only_members_count_and_only_for_what_the_leader_has() {
+    let mut leader = leader(3, 1, &[]);
+    let step = leader.propose(b"x".to_vec()).expect("a leader takes it");
+    leader.take(step);
+    let before = format!("{leader:?}");
+    for (from, entries) in [(9, 1), (1, 1), (2, 2), (2, usize::MAX)] {
+        let step = leader.append_reply(from, &has_it(2), LogIndex::from(entries == 2), entries);
+        leader.take(step);
+        assert_eq!(format!("{leader:?}"), before, "{from} {entries}");
     }
 }
 
