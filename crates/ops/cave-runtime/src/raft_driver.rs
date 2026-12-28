@@ -25,7 +25,7 @@ use crate::cluster_access::Peer;
 use crate::cluster_tls;
 use crate::raft_core::{
     AppendEntriesArgs, AppendEntriesReply, LogEntry, LogIndex, NodeId, OutboundCtx,
-    OutboundMessage, ProposeError, RaftCore, RequestVoteArgs, RequestVoteReply, Role, Term,
+    OutboundMessage, ProposeError, RaftCore, RequestVoteArgs, RequestVoteReply, Role, Term, form,
 };
 use crate::raft_transport::PeerRegistry;
 use anyhow::Result;
@@ -49,15 +49,15 @@ pub struct RaftHandle {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RaftRpc {
-    RequestVote(RequestVoteArgs),
-    AppendEntries(AppendEntriesArgs),
+    RequestVote(#[serde(with = "form::RequestVote")] RequestVoteArgs),
+    AppendEntries(#[serde(with = "form::AppendEntries")] AppendEntriesArgs),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RaftRpcReply {
-    RequestVote(RequestVoteReply),
-    AppendEntries(AppendEntriesReply),
+    RequestVote(#[serde(with = "form::Vote")] RequestVoteReply),
+    AppendEntries(#[serde(with = "form::Appended")] AppendEntriesReply),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
