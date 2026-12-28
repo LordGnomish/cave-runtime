@@ -38,9 +38,10 @@ What it is on 28 December 2026, read at its only commit `3237c149`:
   if they use no third-party library.
 
 And what this repository is, counted on `main` at `be098cd6`, source files below
-`src` without their tests: 115 crates with 645,907 lines. **One** of them, with
-188 lines, uses no third-party library, directly or through another crate of
-ours. `serde` is in 111 crates, `chrono` in 95, `axum` in 86, `tokio` in 72.
+`src` without their tests: 115 crates with 645,907 lines. 41,402 of these lines
+are in 173 files that no `mod` names, so nothing compiles them. **One** crate,
+with 188 lines, uses no third-party library, directly or through another crate
+of ours. `serde` is in 111 crates, `chrono` in 95, `axum` in 86, `tokio` in 72.
 
 So the program cannot go over today, and hardly one crate can go over as it is.
 What it decides can, if it is first separated from what it says and hears.
@@ -52,9 +53,9 @@ What it decides can, if it is first separated from what it says and hears.
    values. They are given the time and the facts, and give back what to do. This
    is the refactoring, and it is good for the Rust code also without a proof.
 2. **What is proved is written once.** A decision that goes over is a `.rt` file
-   in the Rust dialect with its contract. The Rust that is built for every
-   computer is made from that file by a script that leaves the contracts out,
-   and a check compares the two. No foreign call is made
+   with its contract. The Rust that is built for every computer is made from that
+   file by a script that leaves the contracts out and changes nothing else, and a
+   check compares the two. No foreign call is made
    (ADR-RUNTIME-SANDBOX-NO-FFI-001).
 3. **The proof is a check like the others,** on x86-64, with a compiler that is
    built from the sources of one commit. What the contract does not say is not
