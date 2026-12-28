@@ -15,7 +15,7 @@ repo       = "nobl9-go"
 version    = "v0.126.1"
 source_sha = "8a52f1a30a7e3c1b2d944c7b9e8f2d5a6c3b1e0f"
 name       = "Nobl9 SLO SDK (Go)"
-license    = "MIT"
+license    = "MPL-2.0"
 language   = "Go"
 url        = "https://github.com/nobl9/nobl9-go"
 

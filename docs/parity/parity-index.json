@@ -1532,7 +1532,7 @@
       "unmapped_count": 0,
       "upstream": "hashicorp/terraform",
       "upstream_language": "Go",
-      "upstream_license": "BSL-1.1",
+      "upstream_license": "BUSL-1.1",
       "upstream_name": "HashiCorp Terraform",
       "upstream_url": "https://github.com/hashicorp/terraform",
       "upstream_version": "v1.12.1"
@@ -2820,7 +2820,7 @@
       "unmapped_count": 0,
       "upstream": "nobl9/nobl9-go",
       "upstream_language": "Go",
-      "upstream_license": "MIT",
+      "upstream_license": "MPL-2.0",
       "upstream_name": "Nobl9 SLO SDK (Go)",
       "upstream_url": "https://github.com/nobl9/nobl9-go",
       "upstream_version": "v0.126.1"

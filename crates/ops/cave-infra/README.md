@@ -8,7 +8,7 @@ Tracked by `parity.manifest.toml`. Current fill ratio: **0.0000** (honest: 0.000
 
 ## Upstream
 
-- [hashicorp/terraform](https://github.com/hashicorp/terraform) — `HashiCorp Terraform` (License: BSL-1.1), tracked at version `v1.6.0`.
+- [hashicorp/terraform](https://github.com/hashicorp/terraform) — `HashiCorp Terraform` (License: BUSL-1.1), tracked at version `v1.6.0`.
 
 
 ## Public surface
