@@ -257,6 +257,43 @@ mod tests {
         (0..len as u8).map(|i| i ^ 0x55).collect()
     }
 
+    /// What these keys make of this text is what somebody else can read: the
+    /// first is the example of RFC 7518 appendix B.1, the second was computed
+    /// with OpenSSL from the same input.
+    #[test]
+    fn the_bytes_are_those_that_others_expect() {
+        let text = b"A cipher system must not be required to be secret, and it must be \
+                     able to fall into the hands of the enemy without inconvenience";
+        let aad = b"The second principle of Auguste Kerckhoffs";
+        let iv = hex::decode("1af38c2dc2b96ffdd86694092341bc04").unwrap();
+        let cbc = (
+            "c80edfa32ddf39d5ef00c0b468834279a2e46a1b8049f792f76bfe54b903a9c9a94a\
+             c9b47ad2655c5f10f9aef71427e2fc6f9b3f399a221489f16362c703233609d45ac6\
+             9864e3321cf82935ac4096c86e133314c54019e8ca7980dfa4b9cf1b384c486f3a54\
+             c51078158ee5d79de59fbd34d848b3d69550a67646344427ade54b8851ffb598f7f8\
+             0074b9473c82e2db",
+            "652c3fa36b0a7c5b3219fab3a30bc1c4",
+        );
+        let gcm = (
+            "e350fda4478983335c52877b20d06795e873a81098f41a02d6e91a3067a30e902b50\
+             168b74a6c94192b95dc5d3ee30c1e6aaa04ba81bd2d1ea5303b08760b1bfb92a354c\
+             f9d7f749c7d251cd0bee0be651873f329ddd216493a6cd469776655d4b8d89f43520\
+             d4fabeba28235c0cc8ffd2e98c56cfb8a834aa453df707baaf88",
+            "60e7c04c5860d6c41ecbec513a6c0cfc",
+        );
+        for (alg, (sealed, tag)) in [
+            (ContentEncAlg::A128CbcHs256, cbc),
+            (ContentEncAlg::A256Gcm, gcm),
+        ] {
+            let iv = &iv[..alg.iv_len()];
+            let made = encrypt(alg, &cek(32), iv, aad, text).unwrap();
+            assert_eq!(hex::encode(&made.0), sealed, "{alg:?}");
+            assert_eq!(hex::encode(&made.1), tag, "{alg:?}");
+            let read = decrypt(alg, &cek(32), iv, aad, &made.0, &made.1).unwrap();
+            assert_eq!(read, text, "{alg:?}");
+        }
+    }
+
     #[test]
     fn a256gcm_round_trip() {
         let alg = ContentEncAlg::A256Gcm;
