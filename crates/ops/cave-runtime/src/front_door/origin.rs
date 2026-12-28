@@ -12,6 +12,7 @@
 
 use super::Settings;
 use anyhow::{bail, ensure};
+use axum::Extension;
 use axum::extract::{Request, State};
 use axum::http::uri::{Authority, Uri};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -114,10 +115,12 @@ pub async fn look(State(settings): State<Arc<Settings>>, request: Request, next:
     if (!only_reads || headers.contains_key(header::UPGRADE))
         && !is_ours(settings.origins(), &host, headers)
     {
-        return refuse(
+        let refused = refuse(
             StatusCode::FORBIDDEN,
             "this is from a page of another origin; CAVE_ALLOWED_ORIGINS can name it",
         );
+        super::Line::about(&request).write(&refused);
+        return refused;
     }
     next.run(request).await
 }
@@ -141,8 +144,9 @@ fn is_ours(allowed: &Allowed, host: &Authority, headers: &HeaderMap) -> bool {
     allowed.has(&origin) || (same && is_no_name(host))
 }
 
-fn refuse(status: StatusCode, error: &str) -> Response {
-    (status, Json(json!({ "error": error }))).into_response()
+fn refuse(status: StatusCode, error: &'static str) -> Response {
+    let why = Extension(super::Why(error));
+    (status, why, Json(json!({ "error": error }))).into_response()
 }
 
 /// The pages of the portal have their scripts and styles in them.

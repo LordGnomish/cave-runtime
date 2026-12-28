@@ -59,7 +59,7 @@ version    = "v1.1.66"
 license    = "BSD-3-Clause"
 language   = "Go"
 url        = "https://github.com/miekg/dns"
-source_sha = "vendored-by-coredns-v1.14.3"
+source_sha = "10d76bc36d3ac95c7eaffd675456d52c7556ebe6"
 
 [parity]
 parity_ratio_source = "manifest"

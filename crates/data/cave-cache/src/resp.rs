@@ -3,7 +3,7 @@
 //! RESP3 protocol serializer/deserializer.
 //!
 //! Supports both RESP2 (inline/array) and RESP3 (all types).
-//! Reference: https://redis.io/docs/reference/protocol-spec/
+//! Reference: <https://redis.io/docs/reference/protocol-spec/>
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};

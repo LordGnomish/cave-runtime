@@ -463,9 +463,9 @@ pub struct ProfileConfig {
     pub database_backend: DatabaseBackend,
     /// Domain (default: caveplatform.dev)
     pub domain: String,
-    /// Platform wildcard: *.cave.<domain>
+    /// Platform wildcard: `*.cave.<domain>`
     pub platform_wildcard: String,
-    /// API wildcard: *.api.<domain>
+    /// API wildcard: `*.api.<domain>`
     pub api_wildcard: String,
 }
 
@@ -505,7 +505,7 @@ impl ProfileConfig {
             .map_err(|e| crate::CaveError::Config(format!("Failed to parse profile config: {e}")))
     }
 
-    /// Profile config file path: ~/.cave/profiles/<name>.yaml
+    /// Profile config file path: `~/.cave/profiles/<name>.yaml`
     pub fn config_path(&self) -> PathBuf {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
         PathBuf::from(home)

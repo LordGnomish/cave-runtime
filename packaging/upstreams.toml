@@ -1,0 +1,353 @@
+# The projects that the crates follow: licence and copyright, once for each.
+#
+# scripts/attribution.py takes the names and versions from the parity manifests
+# and the rest from here, and writes the lists in NOTICE and in
+# docs/upstream-attribution.md. A project that a manifest names and that is not
+# here, or a licence that the two do not agree on, ends it.
+#
+# license    the SPDX name, for the version that the manifest names. "AGPL-3.0"
+#            and the like: whether later versions are allowed was not looked up.
+# copyright  as the project writes it itself, in its files, LICENSE or NOTICE.
+#            Without one, nobody has looked it up yet.
+
+["apache/arrow-rs"]
+license = "Apache-2.0"
+
+["apache/datafusion"]
+license = "Apache-2.0"
+copyright = "Copyright 2019-2026 The Apache Software Foundation"
+
+["apache/hudi-rs"]
+license = "Apache-2.0"
+
+["apache/iceberg-rust"]
+license = "Apache-2.0"
+copyright = "Copyright 2023-2026 The Apache Software Foundation"
+
+["apache/incubator-devlake"]
+license = "Apache-2.0"
+copyright = "Copyright 2022-2026 The Apache Software Foundation"
+
+["apache/kafka"]
+license = "Apache-2.0"
+copyright = "Copyright 2026 The Apache Software Foundation"
+
+["apache/pulsar"]
+license = "Apache-2.0"
+copyright = "Copyright 2017-2024 The Apache Software Foundation"
+
+["aquasecurity/kube-bench"]
+license = "Apache-2.0"
+copyright = "Copyright 2017-2019 Aqua Security Software Ltd."
+
+["aquasecurity/trivy"]
+license = "Apache-2.0"
+copyright = "Copyright 2019-2020 Aqua Security Software Ltd."
+
+["aquasecurity/trivy-db"]
+license = "Apache-2.0"
+
+["argoproj/argo-cd"]
+license = "Apache-2.0"
+copyright = "Copyright 2017-2018 The Argo Authors"
+
+["argoproj/argo-rollouts"]
+license = "Apache-2.0"
+
+["argoproj/argo-workflows"]
+license = "Apache-2.0"
+
+["backstage/backstage"]
+license = "Apache-2.0"
+
+["BerriAI/litellm"]
+license = "MIT"
+
+["bitnami-labs/sealed-secrets"]
+license = "Apache-2.0"
+
+["casbin/casbin"]
+license = "Apache-2.0"
+copyright = "Copyright 2017 The casbin Authors"
+
+["cert-manager/cert-manager"]
+license = "Apache-2.0"
+copyright = "Copyright The cert-manager Authors"
+
+["chaos-mesh/chaos-mesh"]
+license = "Apache-2.0"
+
+["cilium/cilium"]
+license = "Apache-2.0"
+copyright = "Copyright Authors of Cilium"
+
+["cilium/tetragon"]
+license = "Apache-2.0"
+
+["clastix/kamaji"]
+license = "Apache-2.0"
+copyright = "Copyright Clastix Labs"
+
+["cloudnative-pg/cloudnative-pg"]
+license = "Apache-2.0"
+
+["containerd/containerd"]
+license = "Apache-2.0"
+copyright = "Copyright The containerd Authors"
+
+["coredns/coredns"]
+license = "Apache-2.0"
+copyright = "Copyright 2016-2020 The CoreDNS authors and contributors"
+
+["crossplane/crossplane"]
+license = "Apache-2.0"
+copyright = "Copyright 2016 The Crossplane Authors"
+
+["danny-avila/LibreChat"]
+license = "MIT"
+
+["debezium/debezium-server"]
+license = "Apache-2.0"
+
+["DefectDojo/django-DefectDojo"]
+license = "BSD-3-Clause"
+
+["delta-io/delta-rs"]
+license = "Apache-2.0"
+
+["DependencyTrack/dependency-track"]
+license = "Apache-2.0"
+
+["distribution/distribution"]
+license = "Apache-2.0"
+
+["etcd-io/etcd"]
+license = "Apache-2.0"
+copyright = "Copyright The etcd Authors"
+
+["external-secrets/external-secrets"]
+license = "Apache-2.0"
+
+["falcosecurity/falco"]
+license = "Apache-2.0"
+
+["falcosecurity/plugins"]
+license = "Apache-2.0"
+
+["FerretDB/FerretDB"]
+license = "Apache-2.0"
+
+["firecracker-microvm/firecracker"]
+license = "Apache-2.0"
+
+["frappe/erpnext"]
+license = "GPL-3.0"
+
+["gitleaks/gitleaks"]
+license = "MIT"
+copyright = "Copyright (c) 2019 Zachary Rice"
+
+["goharbor/harbor"]
+license = "Apache-2.0"
+copyright = "Copyright Project Harbor Authors"
+
+["google/gvisor"]
+license = "Apache-2.0"
+
+["grafana/grafana"]
+license = "AGPL-3.0"
+
+["grafana/loki"]
+license = "AGPL-3.0"
+
+["grafana/oncall"]
+license = "AGPL-3.0"
+
+["grafana/pyroscope"]
+license = "AGPL-3.0"
+
+["gravitational/teleport"]
+license = "AGPL-3.0"
+copyright = "Copyright Gravitational, Inc."
+
+["gravitee-io/gravitee-api-management"]
+license = "Apache-2.0"
+copyright = "Copyright © The Gravitee team"
+
+["hashicorp/terraform"]
+license = "BUSL-1.1"
+
+["istio/istio"]
+license = "Apache-2.0"
+copyright = "Copyright Istio Authors"
+
+["jaegertracing/jaeger"]
+license = "Apache-2.0"
+copyright = "Copyright 2015-2019 The Jaeger Project Authors"
+
+["kata-containers/kata-containers"]
+license = "Apache-2.0"
+
+["kedacore/keda"]
+license = "Apache-2.0"
+copyright = "Copyright 2020 The KEDA Authors"
+
+["keycloak/keycloak"]
+license = "Apache-2.0"
+copyright = "Copyright Red Hat, Inc. and/or its affiliates"
+
+["knative/serving"]
+license = "Apache-2.0"
+copyright = "Copyright The Knative Authors"
+
+["Kong/kong"]
+license = "Apache-2.0"
+
+["kubernetes-sigs/cluster-api"]
+license = "Apache-2.0"
+
+["kubernetes-sigs/karpenter"]
+license = "Apache-2.0"
+copyright = "Copyright The Kubernetes Authors"
+
+["kubernetes/kubernetes"]
+license = "Apache-2.0"
+copyright = "Copyright The Kubernetes Authors"
+
+["kubernetes-sigs/structured-merge-diff"]
+license = "Apache-2.0"
+copyright = "Copyright The Kubernetes Authors"
+
+["kubescape/kubescape"]
+license = "Apache-2.0"
+
+["kubevirt/kubevirt"]
+license = "Apache-2.0"
+
+["kyverno/kyverno"]
+license = "Apache-2.0"
+copyright = "Copyright The Kyverno Authors"
+
+["langfuse/langfuse"]
+license = "MIT"
+
+["louislam/uptime-kuma"]
+license = "MIT"
+copyright = "Copyright (c) 2021 Louis Lam"
+
+["makeplane/plane"]
+license = "AGPL-3.0"
+
+["manticoresoftware/manticoresearch"]
+license = "GPL-2.0"
+
+["microsoft/presidio"]
+license = "MIT"
+
+["miekg/dns"]
+license = "BSD-3-Clause"
+copyright = "Copyright (c) 2009, The Go Authors. Extensions copyright (c) 2011, Miek Gieben"
+
+["minio/minio"]
+license = "AGPL-3.0"
+copyright = "Copyright (c) 2015-2023 MinIO, Inc."
+
+["nobl9/nobl9-go"]
+license = "MPL-2.0"
+
+["NousResearch/hermes-agent"]
+license = "MIT"
+copyright = "Copyright (c) 2025 Nous Research"
+
+["ollama/ollama"]
+license = "MIT"
+copyright = "Copyright (c) Ollama"
+
+["open-policy-agent/gatekeeper"]
+license = "Apache-2.0"
+copyright = "Copyright 2018-2020 The Gatekeeper Authors"
+
+["open-policy-agent/opa"]
+license = "Apache-2.0"
+
+["openbao/openbao"]
+license = "MPL-2.0"
+copyright = "Copyright (c) HashiCorp, Inc.; Copyright (c) OpenBao a Series of LF Projects, LLC"
+
+["opencontainers/runc"]
+license = "Apache-2.0"
+
+["opencost/opencost"]
+license = "Apache-2.0"
+
+["pgbouncer/pgbouncer"]
+license = "ISC"
+
+["postgres/postgres"]
+license = "PostgreSQL"
+
+["prometheus/alertmanager"]
+license = "Apache-2.0"
+copyright = "Copyright 2013-2015 The Prometheus Authors"
+
+["prometheus/prometheus"]
+license = "Apache-2.0"
+copyright = "Copyright 2012-2015 The Prometheus Authors"
+
+["pulp/pulpcore"]
+license = "GPL-2.0-or-later"
+copyright = "Copyright © 2014 Pulp Project developers"
+
+["sigstore/cosign"]
+license = "Apache-2.0"
+copyright = "Copyright The Sigstore Authors"
+
+["sigstore/sigstore"]
+license = "Apache-2.0"
+
+["smallstep/certificates"]
+license = "Apache-2.0"
+copyright = "Copyright 2020 Smallstep Labs, Inc."
+
+["redis/redis"]
+license = "BSD-3-Clause"
+
+["SonarSource/sonarqube"]
+license = "LGPL-3.0"
+
+["sonatype/nexus-public"]
+license = "EPL-1.0"
+
+["spiffe/spire"]
+license = "Apache-2.0"
+copyright = "Copyright The SPIFFE Project & Scytale, Inc"
+
+["tektoncd/pipeline"]
+license = "Apache-2.0"
+copyright = "Copyright The Tekton Authors"
+
+["trufflesecurity/trufflehog"]
+license = "AGPL-3.0"
+
+["twentyhq/twenty"]
+license = "AGPL-3.0"
+
+["twisted/towncrier"]
+license = "MIT"
+copyright = "Copyright (c) 2015, Amber Brown and the towncrier contributors"
+
+["Unleash/unleash"]
+license = "Apache-2.0"
+
+["valkey-io/valkey"]
+license = "BSD-3-Clause"
+
+["vmware-tanzu/velero"]
+license = "Apache-2.0"
+copyright = "Copyright The Velero Contributors"
+
+["zaproxy/zaproxy"]
+license = "Apache-2.0"
+
+["zed-industries/zed"]
+license = "GPL-3.0"

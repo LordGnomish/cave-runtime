@@ -10,7 +10,7 @@
 org         = "zaproxy"
 repo        = "zaproxy"
 version     = "v2.14.0"
-source_sha  = "v2.14.0"
+source_sha  = "ebddb3e91eeb52017ced2b080f14e958043f91cf"
 name        = "OWASP ZAP"
 license     = "Apache-2.0"
 language    = "Java"

@@ -5,9 +5,10 @@
 //! of `js/apps/admin-ui/src/realm-settings/keys/key-providers/*` ID-token
 //! encryption section.
 
-use super::{AuthAdminError, render_admin_nav, require_platform};
+use super::{AuthAdminError, not_connected, render_admin_nav, require_platform};
 use crate::admin::permission::RequestCtx;
 use crate::admin::render::{escape, page_shell_full};
+use crate::admin::state::AdminState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JweConfig {
@@ -73,8 +74,12 @@ fn select(name: &str, options: &[&str], current: &str) -> String {
     out
 }
 
-pub fn render(ctx: &RequestCtx) -> Result<String, AuthAdminError> {
+pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, AuthAdminError> {
     require_platform(ctx)?;
+    only_in_examples!(
+        state,
+        not_connected(ctx, "/admin/auth/jwe", "How tokens are encrypted")
+    );
     let c = JweConfig::defaults();
     let body = format!(
         r#"{nav}
@@ -159,13 +164,13 @@ mod tests {
     #[test]
     fn render_blocks_tenant_admin() {
         let ctx = RequestCtx::developer_as("acme", &[], Persona::TenantAdmin);
-        assert!(render(&ctx).is_err());
+        assert!(render(&AdminState::seeded(), &ctx).is_err());
     }
 
     #[test]
     fn render_emits_six_select_fields_for_id_userinfo_requestobject() {
         let ctx = RequestCtx::developer("acme", &[]);
-        let html = render(&ctx).unwrap();
+        let html = render(&AdminState::seeded(), &ctx).unwrap();
         assert!(html.contains(r#"name="idTokenAlg""#));
         assert!(html.contains(r#"name="idTokenEnc""#));
         assert!(html.contains(r#"name="userInfoAlg""#));

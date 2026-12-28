@@ -3,7 +3,7 @@
 //! Iceberg TableMetadata — top-level table descriptor (`metadata.json`).
 //!
 //! Mirrors apache/iceberg-rust crates/iceberg/src/spec/table_metadata.rs and
-//! the spec at https://iceberg.apache.org/spec/#table-metadata.
+//! the spec at <https://iceberg.apache.org/spec/#table-metadata.>
 
 use crate::table_format::iceberg::error::{IcebergError, IcebergResult};
 use crate::table_format::iceberg::partition::PartitionSpec;

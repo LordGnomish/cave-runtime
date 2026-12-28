@@ -127,7 +127,7 @@ impl PreScoreState {
 /// Soft pod-affinity scoring plugin shaped like upstream's PreScore/Score/Normalize.
 ///
 /// Configured at registration with the scheduling pod's preferred-affinity
-/// terms; [`PreScoreState`] is computed once per cycle via [`pre_score`] and
+/// terms; [`PreScoreState`] is computed once per cycle via `pre_score` and
 /// stashed internally so the per-node Score pass is O(1) per node (vs the
 /// O(N×M) eager walk in `plugins.rs::InterPodAffinityScore`).
 pub struct InterPodAffinityScoring {

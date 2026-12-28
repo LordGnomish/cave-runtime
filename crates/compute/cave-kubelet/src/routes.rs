@@ -34,9 +34,9 @@ async fn node_status(State(s): State<Arc<KubeletState>>) -> Json<NodeStatusRepor
     Json(agent::node_status(&s))
 }
 
-/// No kubelet runs in this program yet, so it has no pods.
-async fn list_pods() -> Json<Vec<ManagedPod>> {
-    Json(vec![])
+/// The pods of the kubelet in this program, if there is one.
+async fn list_pods(State(s): State<Arc<KubeletState>>) -> Json<Vec<ManagedPod>> {
+    Json(s.pods())
 }
 
 async fn not_here() -> (StatusCode, Json<serde_json::Value>) {

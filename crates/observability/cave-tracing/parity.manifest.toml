@@ -12,6 +12,7 @@
 org     = "jaegertracing"
 repo    = "jaeger"
 version = "v2.17.0"
+source_sha = "b5be18b10053a087a9bb272a1d9a0c71bcaac2c7"
 name    = "Jaeger"
 license = "Apache-2.0"
 language= "Go"
@@ -25,4 +26,3 @@ source_root = "src"
 infra_only = true
 ratio       = 0.0        # honest: 0.0 means upstream parity NOT yet measured
 last_audit  = "2026-05-12"
-

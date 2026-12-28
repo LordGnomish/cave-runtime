@@ -29,11 +29,14 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinHandle};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// How often the sizes of volumes are looked at.
 const HOUSEKEEPING: Duration = Duration::seconds(10);
+/// So many sandboxes of a pod can wait to be given back before it gets another.
+const MOST_LEFTOVER: usize = 3;
 /// The longest pause before a sandbox or a configuration is tried again.
 const LONGEST_RETRY: i64 = 60;
 /// The most of a last word that is shown, and of a log that stands in for it.
@@ -151,7 +154,7 @@ pub struct Worker {
     set_up_pause: i64,
     ending: Option<Ending>,
     /// By when the containers have to be gone.
-    until: Option<watch::Sender<DateTime<Utc>>>,
+    until: Option<watch::Sender<Instant>>,
     /// The object of the pod is gone or marked for deletion.
     delete: bool,
     /// The object is gone.
@@ -336,9 +339,10 @@ impl Worker {
             if Some(one.id) == sandbox && one.ready {
                 self.sandbox = Some(one);
             } else if self.ending.is_none() {
+                self.end_those_in(one.id).await;
                 self.release(one.id).await;
             } else {
-                self.state.sandbox.get_or_insert(one.id);
+                self.leftover.push(one.id);
             }
         }
         if self.sandbox.is_none() && self.ending.is_none() {
@@ -374,6 +378,27 @@ impl Worker {
         for (name, id, since) in running {
             self.await_end(id);
             self.begin_probes(&name, id, since);
+        }
+    }
+
+    /// What still runs in a sandbox that is lost does not run beside what is
+    /// started in the next one.
+    async fn end_those_in(&mut self, sandbox: Uuid) {
+        let runtime = self.site.shared.parts.runtime.clone();
+        for (name, id, _) in self.running() {
+            let current = self.state.get(&name).and_then(|c| c.current());
+            if current.is_none_or(|instance| instance.sandbox != sandbox) {
+                continue;
+            }
+            if let Err(why) = runtime.stop(id, steps::LEAST_GRACE).await {
+                tracing::warn!(container = %name, "in a sandbox that is lost: {why}");
+            }
+            match runtime.state(id).await {
+                Ok(seen) if matches!(seen.phase, SeenPhase::Ended { .. }) => {
+                    self.note_end(&name, &seen);
+                }
+                _ => {}
+            }
         }
     }
 
@@ -974,11 +999,12 @@ impl Worker {
 
     // ── stopping ────────────────────────────────────────────────────────────
 
-    fn grace(&self) -> Duration {
+    fn grace(&self) -> std::time::Duration {
         let spec = self.site.pod.spec.as_ref();
         let deletion = self.site.pod.metadata.deletion_grace_period_seconds;
         let own = spec.and_then(|spec| spec.termination_grace_period_seconds);
-        Duration::seconds(deletion.or(own).unwrap_or(30).clamp(0, 1 << 31))
+        let seconds = deletion.or(own).unwrap_or(30).clamp(0, 1 << 31);
+        std::time::Duration::from_secs(seconds as u64)
     }
 
     /// Stop one container while the pod goes on.
@@ -994,8 +1020,10 @@ impl Worker {
             }
             stays
         });
-        let grace = grace.map_or(self.grace(), |grace| Duration::seconds(grace.into()));
-        let (_, until) = watch::channel(self.now() + grace);
+        let grace = grace.map_or(self.grace(), |grace| {
+            std::time::Duration::from_secs(grace.into())
+        });
+        let (_, until) = watch::channel(Instant::now() + grace);
         let (site, target) = (self.site.clone(), self.target());
         let stop = Stop {
             name: name.into(),
@@ -1040,7 +1068,7 @@ impl Worker {
     /// The pod is to go. If its end began already it may come sooner now.
     fn begin_deletion(&mut self) {
         self.state.deleted = true;
-        let wanted = self.now() + self.grace();
+        let wanted = Instant::now() + self.grace();
         if let Some(until) = &self.until {
             until.send_if_modified(|until| {
                 let sooner = wanted < *until;
@@ -1099,6 +1127,11 @@ impl Worker {
         }
         let cancel = CancellationToken::new();
         let Some(sandbox) = self.sandbox.clone() else {
+            if self.leftover.len() >= MOST_LEFTOVER {
+                // It goes on when one of them is given back.
+                self.set_up_after = None;
+                return;
+            }
             if self.set_up_after.is_none_or(|after| after <= now) {
                 self.set_up_after = None;
                 self.helpers
@@ -1157,7 +1190,7 @@ impl Worker {
             groups.push(one.map(stop).collect());
         }
         groups.retain(|group: &Vec<Stop>| !group.is_empty());
-        let (sender, until) = watch::channel(self.now() + self.grace());
+        let (sender, until) = watch::channel(Instant::now() + self.grace());
         self.until = Some(sender);
         let work = steps::stop_all(self.site.clone(), groups, until, self.target());
         self.helpers.spawn(work);

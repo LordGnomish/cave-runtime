@@ -1,13 +1,15 @@
 name: license
 
-# Cave Runtime is AGPL-3.0-or-later. This workflow gates two things on
+# Cave Runtime is AGPL-3.0-or-later. This workflow gates three things on
 # every PR and on every push to main:
 #   1. The SPDX header check (every committed .rs file starts with the
 #      AGPL SPDX line).
 #   2. cargo-deny check licenses (every transitive Rust dep is on the
 #      allow-list in deny.toml; SSPL is forbidden).
+#   3. The lists of the projects that the crates follow, in NOTICE and in
+#      docs/upstream-attribution.md, are those of the manifests.
 #
-# Failing either gate blocks merge.
+# Failing one of them blocks merge.
 
 on:
   pull_request:
@@ -28,6 +30,14 @@ jobs:
       - uses: actions/checkout@v7
       - name: SPDX header check
         run: bash scripts/check-spdx.sh
+
+  attribution:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: NOTICE and the table name the projects of the manifests
+        run: python3 scripts/attribution.py --check
 
   cargo-deny:
     runs-on: ubuntu-latest

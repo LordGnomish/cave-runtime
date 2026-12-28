@@ -3,6 +3,8 @@
 //! Who can reach the server.
 
 use crate::server::{NEEDS_A_TOKEN, Server, program, program_on};
+#[cfg(target_os = "linux")]
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -114,6 +116,36 @@ fn a_port_that_is_taken_ends_the_start() {
     let file = server.token_file(&home.path().join(".cave"));
     let token = std::fs::read_to_string(file).unwrap();
     assert_eq!(server.get(NEEDS_A_TOKEN, Some(token.trim_end())).0, 200);
+}
+
+/// In the morning, or when a proxy starts again. The system keeps those who
+/// come until the server has time for them, and what they have sent, also when
+/// that is in pieces.
+#[cfg(target_os = "linux")]
+#[test]
+fn many_who_come_at_once_wait_for_the_server() {
+    let most = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap();
+    // The system has room for so many, and for 128 when a server does not ask.
+    let many = most.trim().parse::<usize>().unwrap().min(300);
+    let home = TempDir::new().unwrap();
+    let server = Server::start(program(home.path()));
+    let come = |waiting| {
+        let client = TcpStream::connect_timeout(&server.address, Duration::from_secs(5));
+        let mut client = client.unwrap_or_else(|e| panic!("there is room for {waiting}: {e}"));
+        for piece in ["GET", " /healthz HTTP/1.1\r\n", "Host: localhost\r\n"] {
+            client.write_all(piece.as_bytes()).unwrap();
+        }
+        client
+    };
+    let clients: Vec<_> = server.pause_for(|| (0..many).map(come).collect());
+    for mut client in clients {
+        client.write_all(b"Connection: close\r\n\r\n").unwrap();
+        let time = Duration::from_secs(60);
+        client.set_read_timeout(Some(time)).unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    }
 }
 
 /// The image gives the program its settings in the `Dockerfile`: other

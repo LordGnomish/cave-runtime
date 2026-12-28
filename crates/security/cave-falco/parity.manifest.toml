@@ -7,14 +7,14 @@ org        = "falcosecurity"
 repo       = "falco"
 version    = "0.43.1"
 license    = "Apache-2.0"
-source_sha = "2c5f1ee9a4f3b5d6c7e8f9a0b1c2d3e4f5a6b7c8"
+source_sha = "ce1de5597be047f9cd48a131794ac35bdfa5f97a"
 
 [[upstreams]]
 org        = "falcosecurity"
 repo       = "plugins"
 version    = "k8saudit-0.7.0"
 license    = "Apache-2.0"
-source_sha = "9b5c1a2e7f4d6a8b3c5d9e1f2a7b4c6d8e0f1a3b"
+source_sha = "e1047e145de8d0eb225468adf7940c7acb0e882e"
 
 [parity]
 # Userspace surface ported in-crate; kernel-side (kmod / modern_bpf /

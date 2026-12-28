@@ -31,7 +31,7 @@ pub fn register(registry: &mut Registry) {
 }
 
 /// Writes one number that is read when somebody asks for it.
-fn write(
+pub(super) fn write(
     encoder: &mut DescriptorEncoder,
     name: &str,
     help: &str,

@@ -64,7 +64,7 @@ fn assertion_2_source_sha_matches_version() {
     );
     assert_eq!(
         sha.as_deref(),
-        Some(PINNED_VERSION),
+        Some("db8df23ffb0b689b116d99597316612c98d382ab"),
         "source_sha must match the pinned upstream version (got {:?})",
         sha
     );

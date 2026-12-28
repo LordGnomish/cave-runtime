@@ -91,7 +91,7 @@ pub fn build_list_url(api_version: &str, kind: &str, namespace: Option<&str>) ->
 pub struct Cluster {
     pub id: Uuid,
     pub name: String,
-    /// Kubernetes API server URL (e.g. https://kubernetes.default.svc).
+    /// Kubernetes API server URL (e.g. <https://kubernetes.default.svc>).
     pub server: String,
     /// Bearer-token / kubeconfig credential reference (keychain key — never
     /// inlined).
