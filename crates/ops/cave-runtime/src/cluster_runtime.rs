@@ -340,12 +340,7 @@ impl ClusterRuntime {
         // Single-node clusters skip the driver entirely (no peers to talk
         // to); multi-node spawns it.
         if let (Some(client), false) = (to_peers, self.manifest.peers.is_empty()) {
-            let raft_handle = self.raft.clone();
-            tokio::spawn(async move {
-                if let Err(e) = raft_driver::run_driver(raft_handle, client).await {
-                    warn!(error = %e, "raft consensus driver ended");
-                }
-            });
+            tokio::spawn(raft_driver::run_driver(self.raft.clone(), client));
         }
 
         // Last, so that the logs above hear of everything that comes in.

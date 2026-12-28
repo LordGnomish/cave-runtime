@@ -4,7 +4,10 @@
 //! at once.
 
 use super::*;
-use crate::raft_driver::{RaftRpc, RaftRpcReply};
+use crate::raft_driver::{RaftHandle, RaftRpc, RaftRpcReply, run_driver};
+use crate::raft_transport::PeerRegistry;
+use std::fs;
+use std::sync::Arc;
 use tempfile::TempDir;
 
 /// Node 1, 2 or 3 of three, in a folder of its own below `folder`.
@@ -129,8 +132,132 @@ fn messages_and_state_are_written_as_before() {
         log: vec![entry],
     };
     core.save_persistent().unwrap();
-    let written = std::fs::read_to_string(&core.state_path).unwrap();
+    let written = fs::read_to_string(&core.state_path).unwrap();
     let text = r#"{"current_term":2,"voted_for":3,"log":[{"term":2,"index":1,"command":[97]}]}"#;
     assert_eq!(written, text);
     assert_eq!(node(&folder, 1).persistent, core.persistent);
+}
+
+// ── A disk that refuses a write ──────────────────────────────────────────────
+
+/// Something is in the way of the draft, for as long as this is there.
+struct Refuses(PathBuf);
+
+impl Refuses {
+    fn of(core: &RaftCore) -> Self {
+        let draft = core.state_path.with_extension("bin.tmp");
+        fs::create_dir_all(&draft).unwrap();
+        Self(draft)
+    }
+}
+
+impl Drop for Refuses {
+    fn drop(&mut self) {
+        fs::remove_dir(&self.0).unwrap();
+    }
+}
+
+fn entries(from: LogIndex, to: LogIndex) -> Vec<LogEntry> {
+    let entry = |index| LogEntry {
+        term: 1,
+        index,
+        command: vec![index as u8],
+    };
+    (from..=to).map(entry).collect()
+}
+
+fn append(entries: Vec<LogEntry>) -> AppendEntriesArgs {
+    AppendEntriesArgs {
+        term: 1,
+        leader_id: 2,
+        prev_log_index: entries.first().map_or(0, |entry| entry.index - 1),
+        prev_log_term: u64::from(entries.first().is_some_and(|entry| entry.index > 1)),
+        entries,
+        leader_commit: 0,
+    }
+}
+
+fn asks(candidate_id: NodeId, term: Term) -> RequestVoteArgs {
+    RequestVoteArgs {
+        term,
+        candidate_id,
+        last_log_index: 9,
+        last_log_term: 1,
+    }
+}
+
+/// It is as if the message had never come: the same one is not answered as if its
+/// entries were there, however often it comes.
+#[test]
+fn what_the_disk_refuses_has_not_happened() {
+    let folder = TempDir::new().unwrap();
+    let now = Instant::now();
+    let mut core = node(&folder, 1);
+    core.handle_append_entries(append(entries(1, 2)), now)
+        .unwrap();
+    let before = core.persistent.clone();
+    {
+        let _refuses = Refuses::of(&core);
+        for _ in 0..3 {
+            let more = append(entries(3, 4));
+            assert!(core.handle_append_entries(more, now).is_err());
+            assert!(core.handle_request_vote(asks(3, 7), now).is_err());
+            assert_eq!(core.persistent, before);
+            assert_eq!(node(&folder, 1).persistent, before);
+        }
+        // What is there already needs no disk.
+        let same = append(entries(1, 2));
+        assert!(core.handle_append_entries(same, now).unwrap().success);
+    }
+    let reply = core.handle_append_entries(append(entries(3, 4)), now);
+    assert!(reply.unwrap().success);
+    assert_eq!(node(&folder, 1).persistent.log, entries(1, 4));
+    // Nobody has got the vote of the term yet.
+    let reply = core.handle_request_vote(asks(2, 7), now);
+    assert!(reply.unwrap().vote_granted);
+    assert_eq!(node(&folder, 1).persistent.voted_for, Some(2));
+}
+
+/// It asks nobody for a vote, and tries again after the usual time.
+#[test]
+fn a_node_whose_disk_refuses_its_own_vote_does_not_stand() {
+    let folder = TempDir::new().unwrap();
+    let mut core = node(&folder, 1);
+    let mut late = core.election_deadline();
+    {
+        let _refuses = Refuses::of(&core);
+        for _ in 0..3 {
+            assert!(core.tick(late).is_err());
+            assert_eq!((core.role(), core.current_term()), (Role::Follower, 0));
+            assert!(core.tick(late).unwrap().is_empty());
+            assert!(late < core.election_deadline());
+            late = core.election_deadline();
+        }
+    }
+    assert_eq!(core.tick(late).unwrap().len(), 2);
+    assert_eq!((core.role(), core.current_term()), (Role::Candidate, 1));
+}
+
+/// The node goes on when the disk takes something again.
+#[tokio::test]
+async fn the_driver_outlives_a_write_that_fails() {
+    let folder = TempDir::new().unwrap();
+    let core = node(&folder, 1);
+    let refuses = Refuses::of(&core);
+    let handle = RaftHandle {
+        core: Arc::new(tokio::sync::Mutex::new(core)),
+        registry: Arc::new(PeerRegistry::new(1, "https://127.0.0.1:1".into())),
+    };
+    let driver = tokio::spawn(run_driver(handle.clone(), reqwest::Client::new()));
+    // Longer than a node waits for a leader.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drop(refuses);
+    for _ in 0..200 {
+        assert!(!driver.is_finished(), "nobody drives the node any more");
+        if handle.core.lock().await.current_term() > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the node does not stand for election");
 }

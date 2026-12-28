@@ -28,7 +28,6 @@ use crate::raft_core::{
     OutboundMessage, ProposeError, RaftCore, RequestVoteArgs, RequestVoteReply, Role, Term, form,
 };
 use crate::raft_transport::PeerRegistry;
-use anyhow::Result;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -117,7 +116,16 @@ async fn handle_raft_rpc(
     };
     peer.speaks_for(from).map_err(IntoResponse::into_response)?;
     let failed = |what, e: anyhow::Error| {
-        (StatusCode::INTERNAL_SERVER_ERROR, format!("{what}: {e}")).into_response()
+        let error = format!("{e:#}");
+        warn!(
+            error,
+            "the {what} for another node is not on the disk, so it gets none"
+        );
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("{what}: {error}"),
+        )
+            .into_response()
     };
     let now = Instant::now();
     let mut core = handle.core.lock().await;
@@ -161,7 +169,7 @@ async fn handle_raft_rpc(
             handle.registry.note_heartbeat(args.leader_id);
             let reply = core
                 .handle_append_entries(args, now)
-                .map_err(|e| failed("append", e))?;
+                .map_err(|e| failed("answer", e))?;
             Ok(Json(RaftRpcReply::AppendEntries(reply)))
         }
     }
@@ -212,24 +220,28 @@ async fn handle_propose(
 }
 
 /// Driver task: ticks the core, fans outbound RPCs to peers, routes
-/// replies back. Runs forever (until the process exits). The host
-/// spawns one per process.
+/// replies back. Runs forever (until the process exits), also when the disk
+/// does not take something. The host spawns one per process.
 ///
 /// `client` shows the certificate of this node and checks that the other side
 /// is the host in the address of the peer (`cluster_tls::client`).
-pub async fn run_driver(handle: RaftHandle, client: reqwest::Client) -> Result<()> {
+pub async fn run_driver(handle: RaftHandle, client: reqwest::Client) {
     let mut tick = tokio::time::interval(Duration::from_millis(50));
     tick.tick().await; // skip immediate first tick
     loop {
         tick.tick().await;
         let now = Instant::now();
-        let outbounds = {
-            let mut core = handle.core.lock().await;
-            core.tick(now).map_err(|e| anyhow::anyhow!("tick: {e}"))?
+        let outbounds = match handle.core.lock().await.tick(now) {
+            Ok(outbounds) => outbounds,
+            Err(e) => {
+                let error = format!("{e:#}");
+                warn!(
+                    error,
+                    "this node does not stand for election: its vote is not on the disk"
+                );
+                continue;
+            }
         };
-        if outbounds.is_empty() {
-            continue;
-        }
         for (ob, ctx) in outbounds {
             let to = ob.to;
             let peer_url = match handle

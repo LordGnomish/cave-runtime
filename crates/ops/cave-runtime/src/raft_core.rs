@@ -177,15 +177,14 @@ impl RaftCore {
     }
 
     /// Does what a step says, and gives its answer when everything that it stands
-    /// on is on the disk.
+    /// on is on the disk. If the disk does not take it nothing has changed, and it is
+    /// as if the message had never come.
     fn take<A>(&mut self, step: Step<A>, now: Instant) -> Result<A> {
-        let saved = match &step.write {
-            Some(write) => self.save(write),
-            None => Ok(()),
-        };
+        if let Some(write) = &step.write {
+            self.save(write)?;
+        }
         let (role, waits_anew) = (self.role, step.waits_anew);
         let answer = self.node.take(step);
-        saved?;
         if waits_anew {
             self.reset_election_deadline(now);
         }
@@ -339,6 +338,8 @@ impl RaftCore {
     }
 
     fn become_candidate(&mut self, now: Instant) -> Result<Vec<(Outbound, OutboundCtx)>> {
+        // Also if the disk does not take the own vote: the next try comes later.
+        self.reset_election_deadline(now);
         let step = self.election_timeout();
         let asks = self.take(step, now)?.into_iter();
         info!(
