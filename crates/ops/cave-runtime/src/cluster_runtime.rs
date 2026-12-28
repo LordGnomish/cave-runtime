@@ -280,7 +280,8 @@ impl ClusterRuntime {
                     std::sync::Arc::new(crate::raft_apply::RaftCoreSource {
                         core: self.raft.core.clone(),
                     });
-                let (_apply_shutdown_tx, apply_shutdown_rx) = tokio::sync::watch::channel(false);
+                // Nobody ends the loop: it goes on as long as the process.
+                let (_, apply_shutdown_rx) = tokio::sync::watch::channel(false);
                 let notifier_for_loop = notifier.clone();
                 tokio::spawn(async move {
                     crate::raft_apply::run_apply_loop_with_notifier(

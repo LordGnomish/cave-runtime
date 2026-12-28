@@ -538,7 +538,8 @@ pub async fn propose_and_wait(
 
 /// Long-running apply task. Polls `source` every `interval` and
 /// applies whatever it returns. Returns when the cancellation token
-/// is fired; on Drop the spawn'd handle aborts.
+/// is fired, and never if its sender is dropped; on Drop the spawn'd
+/// handle aborts.
 ///
 /// The default cadence (50 ms) is the same the upstream etcd applier
 /// uses for committed-entry flushing under default config. Operators
@@ -581,7 +582,9 @@ pub async fn run_apply_loop_with_notifier(
                     apply_batch_notify(batch, &targets, &metrics, notifier.as_ref());
                 }
             }
-            _ = shutdown.changed() => {
+            // If the sender is gone nobody ends the loop any more, and the next
+            // turn is all there is to wait for.
+            Ok(()) = shutdown.changed() => {
                 if *shutdown.borrow() {
                     info!(
                         applied = metrics.applied_total.load(Ordering::Relaxed),
@@ -1025,6 +1028,35 @@ mod tests {
     impl CommittedEntrySource for VecSource {
         async fn drain(&self) -> Vec<LogEntry> {
             self.inner.lock().await.pop_front().unwrap_or_default()
+        }
+    }
+
+    /// Nobody can end the loop of a cluster that runs. It waits for its next turn
+    /// all the same, and takes no time of the processor until then.
+    #[tokio::test(start_paused = true)]
+    async fn a_loop_that_nobody_can_end_waits_for_its_next_turn() {
+        use std::task::{Context, Wake, Waker};
+        struct Woken(AtomicU64);
+        impl Wake for Woken {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let (t, m) = targets();
+        let source = Arc::new(VecSource {
+            inner: Default::default(),
+        });
+        let (nobody, shutdown) = tokio::sync::watch::channel(false);
+        drop(nobody);
+        let interval = Duration::from_millis(50);
+        let mut turns = std::pin::pin!(run_apply_loop(source, t, m, shutdown, interval));
+        let woken = Arc::new(Woken(AtomicU64::new(0)));
+        let waker = Waker::from(woken.clone());
+        let mut context = Context::from_waker(&waker);
+        for turn in 0..3 {
+            assert!(turns.as_mut().poll(&mut context).is_pending());
+            assert_eq!(woken.0.load(Ordering::Relaxed), turn);
+            tokio::time::advance(interval).await;
         }
     }
 
