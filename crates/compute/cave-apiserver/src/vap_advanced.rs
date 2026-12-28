@@ -310,7 +310,7 @@ pub struct CelActivation {
 /// because no in-tree policy reads them. Cave's adopters call
 /// `.allowed()` (or use the bool directly via `.check(...)`) and
 /// branch on the boolean; the richer struct would mean wider trait
-/// signatures and a non-trivial cel-interpreter `Function` regrowth.
+/// signatures and a non-trivial cel `Function` regrowth.
 #[derive(Debug, Default, Clone)]
 pub struct AuthorizerView {
     /// Caller's user name (`system:serviceaccount:tenant/sa-name` /
