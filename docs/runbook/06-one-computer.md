@@ -8,6 +8,15 @@ the pods, the services with their names, and the kubelet in one process.
 This is a first step, for a computer of your own. Read
 [what does not work yet](#what-does-not-work-yet) before you rely on it.
 
+## Who may make a pod
+
+**Whoever may make a pod can become root on this computer.** A pod can ask for a
+folder of the computer (`hostPath`), for all rights (`privileged`), or for the
+network and the processes of the computer, and nothing refuses that yet. It is so
+with every role that may make pods, or Deployments, Jobs and whatever else becomes
+pods, in any namespace. Give such a role, and the role `platform_admin` of the
+server, only to somebody who may be root here.
+
 ## What you install
 
 | What | Package on Debian and Ubuntu | For |
@@ -58,7 +67,8 @@ There the roles of the server count and not those of the cluster: a `viewer`
 reads every object but the secrets, and a `platform_admin` changes everything.
 
 Whoever has that file, or a token of a `platform_admin`, can do everything in
-the cluster, and so can become root on the computer: a pod can ask for a folder of the computer, or for all rights.
+the cluster, and so can become root on the computer, see
+[above](#who-may-make-a-pod).
 
 | Option | Variable | Without it |
 | --- | --- | --- |
@@ -78,6 +88,10 @@ Services get their addresses from `10.96.0.0/16`, which cannot be changed. The
 ranges must not be ones that the computer reaches already. The one for the pods is
 written into the object of the node at the first start, and that counts from
 then on.
+
+The name of the node has to stay. With another one the computer is another node,
+and the pods it had are ended. Say `--node-name` if the name of the computer can
+change.
 
 ## With a cluster that is there already
 

@@ -178,7 +178,7 @@ async fn an_answer_is_good_or_not() {
 async fn a_certificate_nobody_knows_is_good_enough() {
     let made = rcgen::generate_simple_self_signed(["somebody.example".into()]).unwrap();
     let key = rustls::pki_types::PrivatePkcs8KeyDer::from(made.key_pair.serialize_der());
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = cave_core::tls::provider();
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()

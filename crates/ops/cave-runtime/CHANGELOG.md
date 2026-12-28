@@ -7,18 +7,25 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The ports of a cluster, 6443 and 2379, agree on keys with X25519 and ML-KEM-768
+  together (`X25519MLKEM768`). A client that cannot gets a classical group, so
+  nothing has to be changed. The nodes talk to each other the same way. What the
+  server fetches from elsewhere, an image for instance, still goes through the
+  TLS library of the computer. Certificates are as before.
 - `--run-pods` (`CAVE_RUN_PODS`) makes the computer a node of the cluster in the
   data folder: the network of the pods, the rules for services, names, the
   kubelet, the controllers and the scheduler run in this program, each as a part
   that starts again by itself. It is off without the option. An empty data
-  folder gets a cluster first. `docs/runbook/06-one-computer.md` says what it
-  needs and how to go back. **A cluster that is there already:** what is written
+  folder gets a cluster first, and one that has joined another cluster ends the
+  start. `docs/runbook/06-one-computer.md` says what it needs, who can become root
+  by it and how to go back. **A cluster that is there already:** what is written
   in it begins to run with this option, see the runbook.
 - `--run-pods` and `CAVE_DEV_MODE` do not go together: the server ends with a
   sentence that says so. The network of the pods is the one of this program, also
   where another one has files in `/etc/cni/net.d`; the log names them.
 - Port 8080 has the objects of the cluster in the data folder. Before, it had
-  others of its own, which were gone after a restart and which no part read.
+  others of its own, which were gone after a restart and which no part read. In
+  developer mode it still has.
 - `cave-runtime node clean-up` takes away what stays when the server has ended.
 - `/health` names the parts and their states, and `/ready` is 503 until all of
   them are ready. Without `--run-pods` there are none.

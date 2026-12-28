@@ -174,8 +174,18 @@ pub async fn dispatch(cmd: ClusterCmd) -> Result<()> {
 
 /// The cluster of a computer that is to run pods and has none yet: the same as
 /// `cluster init` with nothing said. The token for other nodes is not told,
-/// because this goes to a log; it is in the folder.
+/// because this goes to a log; it is in the folder. A computer that has joined
+/// the cluster of another one does not get a second one, whose keys would take
+/// the place of those it has.
 pub fn make(data_dir: &Path) -> Result<()> {
+    let joined = data_dir.join("join.yaml");
+    if joined.exists() {
+        return Err(anyhow!(
+            "--run-pods is for a server with a cluster of its own, and this computer has joined \
+             another one, see {}: name another folder with --data-dir",
+            joined.display()
+        ));
+    }
     let address = "127.0.0.1:6443";
     create(data_dir, "cave-local", address, "single", "", 1, false)?;
     info!(data_dir = %data_dir.display(), %address, "made a cluster for this computer");

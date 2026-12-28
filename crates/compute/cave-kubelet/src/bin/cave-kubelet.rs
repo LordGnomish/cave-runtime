@@ -80,9 +80,7 @@ mod on_linux {
             .with_env_filter(filter.unwrap_or_else(|_| "info".into()))
             .with_writer(std::io::stderr)
             .init();
-        rustls::crypto::aws_lc_rs::default_provider()
-            .install_default()
-            .ok();
+        cave_core::tls::install();
         let file = Kubeconfig::read_from(&kubeconfig).map_err(|e| e.to_string())?;
         let made = Config::from_custom_kubeconfig(file, &KubeConfigOptions::default()).await;
         let mut api = made.map_err(|e| e.to_string())?;

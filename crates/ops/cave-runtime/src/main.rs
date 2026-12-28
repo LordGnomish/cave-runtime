@@ -177,6 +177,8 @@ const DEFAULT_LOG: &str = "warn,cave_runtime=info,tower_http=info";
 async fn main() -> anyhow::Result<()> {
     // First of all: this program is also the monitor of every container.
     cave_cri::monitor::run_if_requested();
+    // Before the first connection.
+    cave_core::tls::install();
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -228,11 +230,7 @@ async fn main() -> anyhow::Result<()> {
     let cluster = ClusterRuntime::load(data_folder)
         .await
         .context("the cluster does not start")?;
-    let mut local = Local::default();
-    if let Some(cluster) = &cluster {
-        // What is written on one port is there on the other.
-        local.objects = cluster.apiserver_store.clone();
-    }
+    let local = Local::of(cluster.as_ref(), dev_mode);
     let metrics = metrics::Parts::new();
     let app = modules(data_folder, files.path(), settings, &metrics, &local).await?;
     let started = Started {
@@ -270,6 +268,20 @@ impl Default for Local {
             cri: cave_cri::new_state(),
             board: Default::default(),
         }
+    }
+}
+
+impl Local {
+    /// With the objects of `cluster`: what is written on one port is there on
+    /// the other. In developer mode port 8080 has objects of its own. There
+    /// everybody who asks can write, and what a cluster has in it runs with the
+    /// next `--run-pods`.
+    fn of(cluster: Option<&ClusterRuntime>, dev_mode: bool) -> Self {
+        let mut local = Self::default();
+        if let Some(cluster) = cluster.filter(|_| !dev_mode) {
+            local.objects = cluster.apiserver_store.clone();
+        }
+        local
     }
 }
 

@@ -161,3 +161,32 @@ fn developer_mode_and_pods_do_not_go_together() {
         None
     );
 }
+
+/// What is written in that mode ends with it. In the cluster it would be there
+/// at the next start, and run.
+#[tokio::test]
+async fn what_is_written_in_developer_mode_is_not_in_the_cluster() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::cluster::make(dir.path()).unwrap();
+    let cluster = crate::ClusterRuntime::load(Some(dir.path())).await;
+    let cluster = cluster.unwrap().unwrap();
+    let is_shared = |dev_mode| {
+        let objects = Local::of(Some(&cluster), dev_mode).objects;
+        std::sync::Arc::ptr_eq(&objects, &cluster.apiserver_store)
+    };
+    assert_eq!([false, true].map(is_shared), [true, false]);
+}
+
+#[test]
+fn a_computer_that_has_joined_a_cluster_gets_no_second_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("pki/kubelet.key");
+    std::fs::create_dir(dir.path().join("pki")).unwrap();
+    std::fs::write(&key, "the one of the other cluster").unwrap();
+    std::fs::write(dir.path().join("join.yaml"), "node_name: two\n").unwrap();
+    let why = crate::cluster::make(dir.path()).unwrap_err().to_string();
+    assert!(why.contains("join.yaml"), "{why}");
+    assert!(!dir.path().join("cluster.json").exists());
+    let kept = std::fs::read_to_string(&key).unwrap();
+    assert_eq!(kept, "the one of the other cluster");
+}
