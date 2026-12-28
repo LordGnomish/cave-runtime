@@ -2199,6 +2199,7 @@ dependencies = [
  "cave-core",
  "cave-db",
  "cave-kernel",
+ "cave-portal",
  "cave-upstream",
  "cave-upstream-watchd",
  "chrono",

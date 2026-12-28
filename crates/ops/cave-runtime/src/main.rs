@@ -225,8 +225,8 @@ async fn main() -> anyhow::Result<()> {
     let settings = front_door::Settings::from_environment(signing_key.clone(), people)?;
     // Before the modules, because they need room there too.
     let files = temporary_files(&std::env::temp_dir())?;
-    let data_folder = cli.data_dir.as_deref();
-    let node = node_to_be(&cli.node, data_dir.as_deref(), dev_mode)?;
+    let data_folder = data_dir.as_deref();
+    let node = node_to_be(&cli.node, data_folder, dev_mode)?;
     let cluster = ClusterRuntime::load(data_folder)
         .await
         .context("the cluster does not start")?;
@@ -421,11 +421,10 @@ async fn modules(
     let workflows_state = Arc::new(cave_workflows::State::default());
     let scan_state = Arc::new(cave_scan::State::default());
     let portal_state = Arc::new(cave_portal::PortalState::default());
-    // AdminState backs the per-module `/admin/*` views. Probe the data
-    // dir for a kubeconfig; if found, install an `ApiserverClient` so
-    // the admin views materialise live data from the apiserver instead
-    // of seeded fixtures.
-    let admin_state = Arc::new(cave_portal::admin::state::AdminState::seeded());
+    // AdminState backs the per-module `/admin/*` views, and starts empty.
+    // Probe the data dir for a kubeconfig; if found, install an
+    // `ApiserverClient` so that the views that know it ask the apiserver.
+    let admin_state = Arc::new(cave_portal::admin::state::AdminState::empty());
     {
         use cave_portal::admin::runtime_client::{WireOutcome, probe_data_dir_for_runtime};
         let outcome = probe_data_dir_for_runtime(&admin_state, data_dir);
@@ -434,12 +433,10 @@ async fn modules(
                 info!(data_dir = ?data_dir, "portal admin → ApiserverClient (real-runtime mode)");
             }
             WireOutcome::NoDataDir => {
-                info!("portal admin → seeded fixtures (no data dir / no kubeconfig)");
+                info!("portal admin → empty (no data dir / no kubeconfig)");
             }
             WireOutcome::KubeconfigBroken => {
-                tracing::warn!(
-                    "portal admin → seeded fixtures (kubeconfig present but unparseable)"
-                );
+                tracing::warn!("portal admin → empty (kubeconfig present but unparseable)");
             }
         }
     }
