@@ -11,7 +11,7 @@ groups:
           severity: critical
         annotations:
           summary: "{{ $labels.instance }} has no leader"
-          description: "Nothing in the cluster can be changed there."
+          description: "No key of etcd can be changed there."
           runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavenoleader
       - alert: CaveNoMajority
         expr: |-
@@ -22,7 +22,7 @@ groups:
           severity: critical
         annotations:
           summary: "{{ $labels.instance }} hears less than half of the cluster"
-          description: "Nodes that are there, itself included: {{ $value }}. No change is carried out."
+          description: "Nodes that are there, itself included: {{ $value }}. No change of etcd is carried out."
           runbook_url: https://github.com/LordGnomish/cave-runtime/blob/main/docs/runbook/11-numbers-and-alerts.md#cavenomajority
       - alert: CaveLeaderChanges
         expr: |-

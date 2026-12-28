@@ -203,7 +203,7 @@ PARTS = {
                     ('etcd_server_has_leader{job="$job"}', "{{instance}}"),
                     ('etcd_server_is_leader{job="$job"}', "{{instance}} leads"),
                 ],
-                "1 is yes. Without a leader nothing can be changed.",
+                "1 is yes. Without a leader no key of etcd can be changed.",
             ),
             panel(
                 "Changes of the leader",
@@ -240,7 +240,7 @@ PARTS = {
                     ),
                     ('etcd_server_proposals_pending{job="$job"}', "{{instance}} pending"),
                 ],
-                "Every change is a proposal in a cluster of several nodes.",
+                "Every change of etcd is a proposal in a cluster of several nodes.",
             ),
             panel(
                 "Time until a proposal is applied",
@@ -336,7 +336,7 @@ PARTS = {
                 "1m",
                 "critical",
                 "{{ $labels.instance }} has no leader",
-                "Nothing in the cluster can be changed there.",
+                "No key of etcd can be changed there.",
             ),
             alert(
                 "CaveNoMajority",
@@ -345,7 +345,7 @@ PARTS = {
                 "1m",
                 "critical",
                 "{{ $labels.instance }} hears less than half of the cluster",
-                "Nodes that are there, itself included: {{ $value }}. No change is carried out.",
+                "Nodes that are there, itself included: {{ $value }}. No change of etcd is carried out.",
             ),
             alert(
                 "CaveLeaderChanges",

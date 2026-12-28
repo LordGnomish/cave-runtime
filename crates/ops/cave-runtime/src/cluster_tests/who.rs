@@ -388,13 +388,24 @@ async fn no_session_is_taken_up_again() {
     }
 }
 
+/// A client with the cryptography of this program.
 pub(super) fn tls(ca: &[u8], identity: Option<&str>) -> Arc<rustls::ClientConfig> {
+    let provider = crate::cluster_tls::provider();
+    tls_with(provider, rustls::DEFAULT_VERSIONS, ca, identity)
+}
+
+pub(super) fn tls_with(
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+    ca: &[u8],
+    identity: Option<&str>,
+) -> Arc<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     for certificate in rustls_pemfile::certs(&mut &*ca) {
         roots.add(certificate.unwrap()).unwrap();
     }
-    let config = rustls::ClientConfig::builder_with_provider(crate::cluster_tls::provider())
-        .with_safe_default_protocol_versions()
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(versions)
         .unwrap()
         .with_root_certificates(roots);
     Arc::new(match identity {
@@ -409,7 +420,7 @@ pub(super) fn tls(ca: &[u8], identity: Option<&str>) -> Arc<rustls::ClientConfig
 }
 
 /// A connection to one of the ports after its handshake.
-fn connected(
+pub(super) fn connected(
     config: &Arc<rustls::ClientConfig>,
     address: SocketAddr,
 ) -> (ClientConnection, TcpStream) {

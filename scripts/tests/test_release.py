@@ -364,8 +364,9 @@ class Workflows(unittest.TestCase):
 
     def test_every_program_with_tests_that_need_more_is_in_the_list(self):
         """Those for root, and those with the programs of Kubernetes. cave-cri is
-        run whole; the others are a list in tests.yml."""
-        listed = set(re.findall(r"--test (\w+)", (WORKFLOWS / "tests.yml").read_text()))
+        run whole; the others are a list in tests.yml, or in a trial it starts."""
+        lists = [WORKFLOWS / "tests.yml", *(REPO / "scripts" / "trial").glob("*.sh")]
+        listed = {name for path in lists for name in re.findall(r"--test (\w+)", path.read_text())}
         found = set()
         for path in REPO.glob("crates/*/*/tests/**/*.rs"):
             crate, program = path.relative_to(REPO).parts[2], path.relative_to(REPO).parts[4]

@@ -35,7 +35,7 @@ pub struct Raft {
     term: Gauge,
     entries: Gauge,
     commit_seconds: Histogram,
-    /// The one that was seen last.
+    /// The one that was there last, or 0.
     leader: Arc<AtomicU64>,
 }
 
@@ -63,7 +63,8 @@ impl Raft {
     pub fn note(&self, core: &RaftCore) {
         // The nodes are numbered from 1 on.
         let leader = core.leader().unwrap_or(0);
-        if leader != 0 && self.leader.swap(leader, Relaxed) != leader {
+        // As in etcd, it counts, too, when the same one leads again.
+        if self.leader.swap(leader, Relaxed) != leader && leader != 0 {
             self.leader_changes.inc();
         }
         self.has_leader.set((leader != 0).into());
@@ -83,6 +84,11 @@ impl Raft {
             begun,
             is_applied: false,
         }
+    }
+
+    /// This node leads and could not write down what was proposed.
+    pub fn not_written(&self) {
+        self.failed.inc();
     }
 
     /// The numbers of a node that is one of several.

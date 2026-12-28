@@ -42,7 +42,7 @@
     {
       "id": 1,
       "title": "Has a leader",
-      "description": "1 is yes. Without a leader nothing can be changed.",
+      "description": "1 is yes. Without a leader no key of etcd can be changed.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -168,7 +168,7 @@
     {
       "id": 4,
       "title": "Proposals",
-      "description": "Every change is a proposal in a cluster of several nodes.",
+      "description": "Every change of etcd is a proposal in a cluster of several nodes.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",

@@ -32,7 +32,16 @@ const FILES: [&str; 5] = [
 ];
 
 /// The certificates that `cluster init` makes, without their end.
-const CERTIFICATES: [&str; 5] = ["admin", "apiserver", "ca", "etcd", "peer"];
+const CERTIFICATES: [&str; 8] = [
+    "admin",
+    "apiserver",
+    "ca",
+    "controller-manager",
+    "etcd",
+    "kubelet",
+    "peer",
+    "scheduler",
+];
 
 /// The bounds of etcd: from 1 ms to 8 s.
 fn seconds() -> Histogram {

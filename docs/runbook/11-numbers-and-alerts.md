@@ -97,8 +97,10 @@ takes no connection and writes no file any more.
 
 ### CaveNoLeader
 
-A node of a cluster knows no leader. Changes get 503 there; what is in the
-stores can still be read.
+A node of a cluster knows no leader. Changes of etcd get 503 there; what is in
+the stores can still be read. The objects of the apiserver are each node's own
+([section 4.13](04-kubernetes-infrastructure.md)): changes of them are taken, and
+stay on that node.
 
 1. More than half of the nodes have to run and to reach each other at the port
    of the apiserver. The panel "Other nodes that are heard" shows whom each of
@@ -112,8 +114,9 @@ stores can still be read.
 ### CaveNoMajority
 
 A node hears so few of the others that they are not more than half of the
-cluster together with it. No change is carried out: it gets 504 after five seconds. If this node was the leader it goes on saying that it leads, so there
-does not have to be a [CaveNoLeader](#cavenoleader).
+cluster together with it. No change of etcd is carried out: it gets 504 after
+five seconds. If this node was the leader it goes on saying that it leads, so
+there does not have to be a [CaveNoLeader](#cavenoleader).
 
 1. Start the nodes that are gone, or mend the network between them:
    [CaveNodeGone](#cavenodegone) names them.
@@ -144,11 +147,14 @@ A node has not heard another one for five seconds or longer, for a minute.
 
 ### CaveProposalsFail
 
-Changes were proposed and not applied within five seconds.
+Changes were proposed and not applied within five seconds, or the leader could
+not write them down.
 
 1. If there is [CaveNoLeader](#cavenoleader) or [CaveNodeGone](#cavenodegone),
    begin with it.
-2. Else a node takes long to answer: see [CaveDiskSlow](#cavediskslow) on each
+2. If the log of the leader has `persistent save failed`, its disk does not take
+   `raft/state.bin`: see [CaveDiskAlmostFull](#cavediskalmostfull).
+3. Else a node takes long to answer: see [CaveDiskSlow](#cavediskslow) on each
    of them. Whoever has got a timeout does not know whether the change comes
    later, and has to read before it writes again.
 

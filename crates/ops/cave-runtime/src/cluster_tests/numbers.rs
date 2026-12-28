@@ -7,7 +7,7 @@ use crate::metrics::raft::Raft;
 use crate::metrics::tests::{text, value};
 use crate::raft_apply::{ApplyNotifier, WriteError, propose_and_wait};
 use crate::raft_command::RaftCommand;
-use crate::raft_core::RaftCore;
+use crate::raft_core::{AppendEntriesArgs, RaftCore, RequestVoteArgs};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Instant;
@@ -66,6 +66,16 @@ async fn the_ends_of_the_certificates_are_those_in_the_files() {
     let soon = time::OffsetDateTime::now_utc() + time::Duration::days(3);
     let short = authority.certificate("somebody", &[], |c| c.not_after = soon);
     fs::write(folder.path().join("pki/admin.crt"), short).unwrap();
+    // Each that is there has one.
+    let numbers = text(&load(folder.path()).await.numbers.part);
+    let files = fs::read_dir(folder.path().join("pki")).unwrap();
+    let files = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    let there: Vec<_> = files.filter(|name| name.ends_with(".crt")).collect();
+    assert!(there.len() >= 8, "{there:?}");
+    for name in &there {
+        let label = format!(r#"{{certificate="{}"}}"#, name.trim_end_matches(".crt"));
+        assert!(numbers.contains(&label), "{name}");
+    }
     fs::remove_file(folder.path().join("pki/peer.crt")).unwrap();
     let numbers = text(&load(folder.path()).await.numbers.part);
     let end = |name: &str| {
@@ -117,6 +127,38 @@ async fn who_does_not_hear_the_others_has_no_leader() {
         (Some(0.0), Some(1.0))
     );
 
+    // The same one leads twice, and was gone in between. etcd counts both.
+    let changes = "etcd_server_leader_changes_seen_total";
+    let mut core = node.raft.core.lock().await;
+    for (term, seen) in [(1, 1.0), (2, 1.0), (3, 2.0)] {
+        if term == 2 {
+            // The other one asks for votes, and nobody leads until it has them.
+            let args = RequestVoteArgs {
+                term,
+                candidate_id: 3,
+                last_log_index: 0,
+                last_log_term: 0,
+            };
+            core.handle_request_vote(args, Instant::now()).unwrap();
+            core.tick(Instant::now()).unwrap();
+        } else {
+            let args = AppendEntriesArgs {
+                term,
+                leader_id: 2,
+                prev_log_index: 0,
+                prev_log_term: 0,
+                entries: vec![],
+                leader_commit: 0,
+            };
+            core.handle_append_entries(args, Instant::now()).unwrap();
+        }
+        let numbers = text(&node.numbers.part);
+        assert_eq!(value(&numbers, changes), Some(seen), "term {term}");
+        let leads = f64::from(u8::from(term != 2));
+        assert_eq!(value(&numbers, "etcd_server_has_leader"), Some(leads));
+    }
+    drop(core);
+
     // It asks for votes, in one term after the other.
     let mut core = node.raft.core.lock().await;
     for _ in 0..3 {
@@ -124,7 +166,7 @@ async fn who_does_not_hear_the_others_has_no_leader() {
         core.tick(late).unwrap();
     }
     let numbers = text(&node.numbers.part);
-    assert_eq!(value(&numbers, "cave_raft_term"), Some(3.0));
+    assert_eq!(value(&numbers, "cave_raft_term"), Some(6.0));
     assert_eq!(value(&numbers, "etcd_server_has_leader"), Some(0.0));
 }
 
@@ -176,4 +218,11 @@ async fn a_proposal_is_pending_and_then_committed_or_failed() {
     assert_eq!(of("cave_raft_commit_duration_seconds_count"), 1.0);
     shared.lock().await.tick(Instant::now()).unwrap();
     assert_eq!(of("cave_raft_log_entries"), 2.0);
+
+    // The leader cannot write it down: something is in the way of the draft.
+    fs::create_dir(folder.path().join("raft/state.bin.tmp")).unwrap();
+    let refused = propose_and_wait(&shared, &notifier, RaftCommand::NoOp, short).await;
+    assert!(matches!(refused, Err(WriteError::NotLeader { .. })));
+    assert_eq!(of("etcd_server_proposals_failed_total"), 2.0);
+    assert_eq!(of("etcd_server_proposals_pending"), 0.0);
 }

@@ -43,7 +43,7 @@
 //!   bad entry can't stall the loop.
 
 use crate::raft_command::{RaftCommand, RaftCommandError};
-use crate::raft_core::{LogEntry, LogIndex, ProposeError};
+use crate::raft_core::{LogEntry, LogIndex, ProposeError, Role};
 use cave_apiserver::error::ApiError;
 use cave_apiserver::resources::Resource;
 use cave_apiserver::store::{ResourceStore, WatchEventType};
@@ -477,7 +477,11 @@ pub async fn propose_and_wait(
         let begun = std::time::Instant::now();
         match guard.propose(bytes) {
             Ok(idx) => (idx, guard.numbers.proposed(begun)),
-            Err(ProposeError::NotLeader(_role, _leader_id)) => {
+            Err(ProposeError::NotLeader(role, _leader_id)) => {
+                // The leader says so, too, if it cannot write its log.
+                if role == Role::Leader {
+                    guard.numbers.not_written();
+                }
                 // The bridge layer in cave-runtime resolves the leader
                 // ID to a URL (it knows the peer registry); from here
                 // we surface the raw fact.

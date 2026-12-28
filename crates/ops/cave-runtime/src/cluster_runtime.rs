@@ -505,6 +505,15 @@ pub struct Ports {
     pub etcd: SocketAddr,
 }
 
+impl Ports {
+    /// The apiserver as its certificate names it, with the port it has.
+    pub fn address(&self, manifest: &ClusterManifest) -> String {
+        let host = manifest.advertise_address.rsplit_once(':');
+        let host = host.map_or(&*manifest.advertise_address, |(host, _)| host);
+        format!("{host}:{}", self.apiserver.port())
+    }
+}
+
 fn listen(address: SocketAddr) -> Result<TcpListener> {
     TcpListener::bind(address).with_context(|| format!("cannot listen on {address}"))
 }
@@ -1089,22 +1098,20 @@ mod apiserver_persist {
         mut rx: cave_kernel::eventbus::Subscription<WatchEvent>,
         numbers: Log,
     ) -> Result<()> {
-        if let Some(parent) = wal_path.parent() {
-            tokio::fs::create_dir_all(parent).await.ok();
-        }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&wal_path)
-            .await
-            .with_context(|| format!("open apiserver WAL {}", wal_path.display()))?;
-        let log = tokio::fs::read(&wal_path).await?;
-        let whole = cluster_files::records(&log, what_is).whole as u64;
-        drop(log);
-        if let Err(e) = cluster_files::cut(&wal_path, &file, whole).await {
-            // The disk can be full. What comes behind a part can be read, too.
-            warn!(error = %format!("{e:#}"), "the log of the apiserver goes on behind a part of a record");
-        }
+        let mut file = match open_wal(&wal_path).await {
+            Ok(file) => file,
+            Err(e) => {
+                let error = format!("{e:#}");
+                warn!(error, "the log of the apiserver is not written in this run");
+                loop {
+                    match rx.recv().await {
+                        Ok(_) => _ = numbers.failures.inc(),
+                        Err(EventBusError::Lagged(n)) => _ = numbers.failures.inc_by(n),
+                        Err(_) => return Err(e),
+                    }
+                }
+            }
+        };
         loop {
             // cave_kernel::eventbus::Subscription wraps tokio broadcast.
             match rx.recv().await {
@@ -1144,6 +1151,27 @@ mod apiserver_persist {
                 }
             }
         }
+    }
+
+    /// The log at its end, behind the last whole record.
+    async fn open_wal(wal_path: &Path) -> Result<tokio::fs::File> {
+        if let Some(parent) = wal_path.parent() {
+            tokio::fs::create_dir_all(parent).await.ok();
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(wal_path)
+            .await
+            .with_context(|| format!("open apiserver WAL {}", wal_path.display()))?;
+        let log = tokio::fs::read(wal_path).await?;
+        let whole = cluster_files::records(&log, what_is).whole as u64;
+        drop(log);
+        if let Err(e) = cluster_files::cut(wal_path, &file, whole).await {
+            // The disk can be full. What comes behind a part can be read, too.
+            warn!(error = %format!("{e:#}"), "the log of the apiserver goes on behind a part of a record");
+        }
+        Ok(file)
     }
 
     /// Write `<data_dir>/apiserver/snapshot.json` atomically, and return when
@@ -1477,6 +1505,22 @@ mod apiserver_persist {
             let written = crate::cluster_files::records(&log, what_is).bodies.len() as u64;
             assert!(0 < written && written < made, "{written}");
             assert_eq!(numbers.failures.get(), made - written);
+        }
+
+        /// Nothing is written in the whole run, and that is not a zero.
+        #[tokio::test]
+        async fn with_a_log_that_does_not_open_every_change_is_counted() {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let (store, numbers) = (ResourceStore::new(), Log::default());
+            let log = tmp.path().join("apiserver/wal.log");
+            std::fs::create_dir_all(&log).unwrap();
+            let writer = run_wal_writer(log, store.subscribe(), numbers.clone());
+            for number in 0..3 {
+                store.create(ns_resource(&format!("n{number}"))).unwrap();
+            }
+            drop(store);
+            assert!(writer.await.is_err());
+            assert_eq!(numbers.failures.get(), 3);
         }
 
         /// A committed entry is a change like any other: the log has it.

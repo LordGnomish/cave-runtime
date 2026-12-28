@@ -145,3 +145,27 @@ fn the_folder_that_is_named_is_the_only_one() {
     let output = Server::start(command).stop();
     assert!(!output.contains(detected), "{output}");
 }
+
+/// Port 8080, where `cavectl` asks, has the objects of the cluster and not
+/// others of its own.
+#[test]
+fn what_is_written_on_port_8080_is_written_to_the_cluster() {
+    let home = TempDir::new().unwrap();
+    let folder = home.path().join("cluster");
+    init(home.path(), &folder, ANY);
+    // One of the namespaces that the first start puts into the cluster.
+    let path = "/api/v1/namespaces/cave-system";
+    let server = Server::start(on(home.path(), &folder));
+    let token = fs::read_to_string(server.token_file(&folder)).unwrap();
+    let (status, answer) = server.get(path, Some(token.trim()));
+    assert_eq!(status, 200, "{answer}");
+    let bearer = format!("Authorization: Bearer {}\r\n", token.trim());
+    let (status, answer) = server.ask("DELETE", path, &bearer, "");
+    assert_eq!(status, 200, "{answer}");
+    server.end_by("TERM", 15);
+    // The next server knows it from the files of the cluster.
+    let server = Server::start(on(home.path(), &folder));
+    let token = fs::read_to_string(server.token_file(&folder)).unwrap();
+    let (status, answer) = server.get(path, Some(token.trim()));
+    assert_eq!(status, 404, "{answer}");
+}

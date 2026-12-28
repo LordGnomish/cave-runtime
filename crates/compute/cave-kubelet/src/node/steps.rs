@@ -26,11 +26,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// Everybody gets this long to end, however short the grace period is.
-const LEAST_GRACE: Duration = Duration::from_secs(2);
+pub(super) const LEAST_GRACE: Duration = Duration::from_secs(2);
 /// The pauses before something is tried again that has to be given back.
 const FIRST_PAUSE: Duration = Duration::from_millis(500);
 const LONGEST_PAUSE: Duration = Duration::from_secs(30);
@@ -373,6 +374,8 @@ async fn start_steps(
     }));
     site.event("Created", &format!("Container created: {name}"));
     if cancel.is_cancelled() {
+        // It waits to be started, and nobody will.
+        parts.runtime.remove(id).await.ok();
         return None;
     }
     if let Err(why) = parts.runtime.start(id).await {
@@ -673,25 +676,25 @@ pub struct Stop {
 }
 
 /// Stop a container by `until` at the latest: its hook, its signal, and its
-/// end. `until` can come closer meanwhile.
+/// end. `until` can come closer meanwhile. It is no time of the clock, which can
+/// be set.
 pub async fn stop(
     site: &Site,
     stop: &Stop,
     why: &str,
-    mut until: watch::Receiver<DateTime<Utc>>,
+    mut until: watch::Receiver<Instant>,
     target: &Target,
 ) {
     let parts = &site.shared.parts;
-    let left = |until: &watch::Receiver<DateTime<Utc>>| {
-        let left = (*until.borrow() - parts.clock.now()).to_std();
+    let left = |until: &watch::Receiver<Instant>| {
+        let left = until.borrow().saturating_duration_since(Instant::now());
         // Whole seconds, so that nothing is lost by a moment.
-        let left = left.unwrap_or_default().as_millis().div_ceil(1000);
+        let left = left.as_millis().div_ceil(1000);
         Duration::from_secs(left as u64)
     };
     site.event("Killing", why);
     let container = find(&site.pod, &stop.name);
     let hook = container.and_then(|c| Some((c, c.lifecycle.as_ref()?.pre_stop.as_ref()?)));
-    let mut is_over = false;
     if let Some((container, hook)) = hook {
         let mut can_change = true;
         let work = run_hook(site, container, stop.id, hook, target);
@@ -700,8 +703,7 @@ pub async fn stop(
             let limit = *until.borrow_and_update();
             tokio::select! {
                 done = &mut work => break done,
-                () = parts.clock.until(Some(limit)) => {
-                    is_over = true;
+                () = tokio::time::sleep_until(limit) => {
                     break Err("the grace period is over".into());
                 }
                 changed = until.changed(), if can_change => can_change = changed.is_ok(),
@@ -715,10 +717,7 @@ pub async fn stop(
     let mut tries = 0;
     loop {
         until.borrow_and_update();
-        let grace = match is_over {
-            true => LEAST_GRACE,
-            false => left(&until).max(LEAST_GRACE),
-        };
+        let grace = left(&until).max(LEAST_GRACE);
         let done = tokio::select! {
             done = parts.runtime.stop(stop.id, grace) => done,
             Ok(()) = until.changed() => continue,
@@ -750,7 +749,7 @@ fn has_ended(seen: &super::runtime::Seen) -> bool {
 pub async fn stop_all(
     site: Site,
     groups: Vec<Vec<Stop>>,
-    until: watch::Receiver<DateTime<Utc>>,
+    until: watch::Receiver<Instant>,
     target: Target,
 ) {
     for group in groups {
