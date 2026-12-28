@@ -69,12 +69,26 @@ pub(crate) fn check_whiteout_name(name: &str) -> Result<(), Refusal> {
 }
 
 /// A directory below the layer directory, with symlinks resolved.
-pub(crate) struct ContainedDir {
-    /// The canonical path of the part of the directory that exists,
-    /// followed by the part that is missing.
-    pub(crate) path: PathBuf,
-    /// Whether all of it exists.
-    pub(crate) exists: bool,
+pub(crate) struct ContainedDir<'a> {
+    /// The canonical path of the part of the directory that exists.
+    pub(crate) existing: PathBuf,
+    /// The part below that which is missing. If nothing is, it is empty.
+    pub(crate) missing: &'a Path,
+}
+
+impl ContainedDir<'_> {
+    pub(crate) fn exists(&self) -> bool {
+        self.missing.as_os_str().is_empty()
+    }
+
+    /// The path of all of it, whether it exists or not.
+    pub(crate) fn path(self) -> PathBuf {
+        if self.exists() {
+            self.existing
+        } else {
+            self.existing.join(self.missing)
+        }
+    }
 }
 
 /// Where the directory `dir` is, or would be created: `dir` is relative to
@@ -83,70 +97,50 @@ pub(crate) struct ContainedDir {
 /// The deepest part of the directory which exists decides where the rest
 /// is, or would be created. It has to resolve to a path inside `root`,
 /// otherwise the member is refused. Nothing is created here.
-pub(crate) fn contained_dir(root: &Path, dir: &Path) -> Result<ContainedDir, Refusal> {
-    let dir = root.join(dir);
-
+pub(crate) fn contained_dir<'a>(root: &Path, dir: &'a Path) -> Result<ContainedDir<'a>, Refusal> {
     // `symlink_metadata`, so that a symlink that points nowhere counts as
     // existing: nothing may be created through it.
-    let mut existing = dir.as_path();
-    let mut missing = Vec::new();
-    while existing.symlink_metadata().is_err() {
-        match (existing.parent(), existing.file_name()) {
-            (Some(parent), Some(name)) => {
-                missing.push(name);
-                existing = parent;
+    let is_there = |path: &Path| path.symlink_metadata().is_ok();
+    let mut existing = root.join(dir);
+    let mut missing = Path::new("");
+    if !is_there(&existing) {
+        // From the top down. A name can have more parts than any path, and
+        // below the first that is missing there is none to look for.
+        existing = root.to_path_buf();
+        let mut parts = dir.components();
+        loop {
+            missing = parts.as_path();
+            match parts.next() {
+                Some(Component::Normal(part)) => existing.push(part),
+                Some(_) => continue,
+                None => break,
             }
-            _ => break,
+            if !is_there(&existing) {
+                existing.pop();
+                break;
+            }
         }
     }
 
-    let mut resolved = existing.canonicalize().map_err(|e| {
+    let existing = existing.canonicalize().map_err(|e| {
         Refusal(format!(
             "its directory cannot be resolved inside the layer directory: {e}"
         ))
     })?;
-    if !resolved.starts_with(root) {
+    if !existing.starts_with(root) {
         return Err(Refusal(format!(
             "its directory resolves to {}, outside the layer directory",
-            resolved.display()
+            existing.display()
         )));
     }
-
-    let exists = missing.is_empty();
-    resolved.extend(missing.into_iter().rev());
-    Ok(ContainedDir {
-        path: resolved,
-        exists,
-    })
+    Ok(ContainedDir { existing, missing })
 }
 
 /// [`contained_dir`] for the directory part of the member name `member`:
 /// the directory a file, link or whiteout member is, or would be, an entry
 /// of.
-pub(crate) fn member_dir(root: &Path, member: &Path) -> Result<ContainedDir, Refusal> {
+pub(crate) fn member_dir<'a>(root: &Path, member: &'a Path) -> Result<ContainedDir<'a>, Refusal> {
     contained_dir(root, member.parent().unwrap_or(Path::new("")))
-}
-
-/// The directory a whiteout member acts in, with symlinks resolved: the
-/// directory part of the member name below `root` (a canonical path).
-///
-/// The member is refused if that directory does not resolve to a path
-/// inside `root`, see [`contained_dir`]. If part of the directory is
-/// missing, it is created for `create`; without `create`, or if it cannot
-/// be created, the result is `None` and the whiteout has no effect.
-pub(crate) fn whiteout_dir(
-    root: &Path,
-    member: &Path,
-    create: bool,
-) -> Result<Option<PathBuf>, Refusal> {
-    let dir = member_dir(root, member)?;
-    if dir.exists {
-        return Ok(Some(dir.path));
-    }
-    if !create {
-        return Ok(None);
-    }
-    Ok(std::fs::create_dir_all(&dir.path).ok().map(|()| dir.path))
 }
 
 /// Remove the entry at `path`: a directory with everything in it, anything

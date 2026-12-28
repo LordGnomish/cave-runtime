@@ -67,6 +67,7 @@
 
 #![forbid(unsafe_code)]
 
+mod archive;
 pub mod auth;
 mod bundle;
 pub mod cgroup;

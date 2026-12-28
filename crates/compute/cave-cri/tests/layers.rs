@@ -601,6 +601,92 @@ fn a_folder_that_is_made_again_begins_without_marks() {
     assert_eq!(outside.look(), before);
 }
 
+/// A layer may list a folder more than once. Owner and mode are then those
+/// of the last time, and the time of change is that of the first.
+#[test]
+fn a_folder_that_is_listed_again_keeps_its_first_time() {
+    if !needs::root("a_folder_that_is_listed_again_keeps_its_first_time") {
+        return;
+    }
+    let mut scene = Scene::new();
+    let image = scene.image(vec![Layer::new()
+        .at(1_000)
+        .dir("./", 0o700)
+        .dir("a", 0o700)
+        .dir("a/b", 0o755)
+        .file("a/b/file", b"x")
+        .at(2_000)
+        .dir("a", 0o711)
+        .at(3_000)
+        .dir("a", 0o750)
+        .dir("./", 0o755)
+        // This one is there anew, and what was before does not count.
+        .at(4_000)
+        .dir("c", 0o755)
+        .file("c", b"x")
+        .at(5_000)
+        .dir("c", 0o755)]);
+
+    let rootfs = scene.mount(&image);
+
+    let look = |name: &str| {
+        let meta = std::fs::metadata(rootfs.join(name)).unwrap();
+        (meta.mtime(), meta.mode() & 0o7777)
+    };
+    assert_eq!(look("a"), (1_000, 0o750));
+    assert_eq!(look("a/b"), (1_000, 0o755));
+    assert_eq!(look("c"), (5_000, 0o755));
+    // The top folder of the mount is that of the container.
+    let top = std::fs::metadata(scene.unpacked()[0].join("fs")).unwrap();
+    assert_eq!((top.mtime(), top.mode() & 0o7777), (1_000, 0o755));
+}
+
+/// What is noted about a folder goes with it, and nothing else does. As text
+/// `a-b` and `a.d` come between `a` and `a/b`.
+#[test]
+fn only_what_is_noted_below_a_folder_goes_with_it() {
+    if !needs::root("only_what_is_noted_below_a_folder_goes_with_it") {
+        return;
+    }
+    let mut scene = Scene::new();
+    let mut base = Layer::new();
+    let mut upper = Layer::new().at(1_000);
+    for folder in ["a", "a/b", "a/c", "a-b", "a-b/c", "a.d", "a0"] {
+        base = base
+            .dir(folder, 0o755)
+            .file(&format!("{folder}/one"), b"1")
+            .file(&format!("{folder}/two"), b"2");
+        upper = upper.dir(folder, 0o755);
+    }
+    for note in [
+        "a/.wh.one",
+        "a/b/.wh.one",
+        "a/c/.wh..wh..opq",
+        "a-b/.wh.one",
+        "a-b/c/.wh..wh..opq",
+        "a.d/.wh.one",
+        ".wh.a0",
+    ] {
+        upper = upper.file(note, b"");
+    }
+    // Now all that was noted about `a` is about something else.
+    let upper = upper.file("a", b"x").at(2_000).dir("a", 0o755);
+    let image = scene.image(vec![base, upper]);
+
+    let rootfs = scene.mount(&image);
+
+    let expected = [
+        "a-b/", "a-b/c/", "a-b/two", "a.d/", "a.d/two", "a/", "a/b/", "a/b/one", "a/b/two", "a/c/",
+        "a/c/one", "a/c/two", "a/one", "a/two", "a0/",
+    ];
+    assert_eq!(tree(&rootfs), expected);
+    let time = |name: &str| std::fs::metadata(rootfs.join(name)).unwrap().mtime();
+    assert_eq!(
+        ["a", "a-b", "a-b/c", "a.d"].map(time),
+        [2_000, 1_000, 1_000, 1_000]
+    );
+}
+
 /// Some tools write names with a `/` at the start. That is the top of the
 /// root file system, as for every process in the container.
 #[test]
@@ -728,6 +814,47 @@ fn a_hard_link_is_another_name_of_the_same_entry() {
             .link_named("second", target);
         let why = scene.error(&scene.image(vec![base, upper]));
         assert!(why.contains("second"), "{target}: {why}");
+    }
+}
+
+/// An entry of a layer below has no other name if this layer deletes it, or a
+/// folder that it is in. What only has a similar name does not matter.
+#[test]
+fn a_hard_link_is_refused_for_what_its_layer_deletes() {
+    if !needs::root("a_hard_link_is_refused_for_what_its_layer_deletes") {
+        return;
+    }
+    for (deleted, is_gone) in [
+        (".wh.op", false),
+        (".wh.opt-sub", false),
+        ("opt/.wh.su", false),
+        ("opt/sub/.wh.fil", false),
+        ("opt/sub/.wh.file2", false),
+        ("opt/sub2/.wh..wh..opq", false),
+        ("opt-sub/.wh..wh..opq", false),
+        (".wh.opt", true),
+        ("opt/.wh.sub", true),
+        ("opt/sub/.wh.file", true),
+        (".wh..wh..opq", true),
+        ("opt/.wh..wh..opq", true),
+        ("opt/sub/.wh..wh..opq", true),
+    ] {
+        let mut scene = Scene::new();
+        let base = Layer::new()
+            .dir("opt", 0o755)
+            .dir("opt/sub", 0o755)
+            .file("opt/sub/file", b"x");
+        let upper = Layer::new()
+            .file(deleted, b"")
+            .link_named("second", "opt/sub/file");
+        let image = scene.image(vec![base, upper]);
+        if is_gone {
+            let why = scene.error(&image);
+            assert!(why.contains("there is no such entry"), "{deleted}: {why}");
+        } else {
+            let second = scene.mount(&image).join("second");
+            assert_eq!(std::fs::read(second).unwrap(), b"x", "{deleted}");
+        }
     }
 }
 

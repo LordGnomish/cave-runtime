@@ -57,7 +57,8 @@ an error.
   environment, user, working directory and stop signal of the image are used.
 - **The root file system**: the layers are unpacked once and shared by all
   containers of an image. What a layer deletes from the ones below is gone. What
-  a container writes is its own.
+  a container writes is its own. A layer counts when its files are on the disk,
+  so there is no half of one after a power cut.
 - **The container**: namespaces for processes, network, mounts, host name and
   IPC; the default seccomp profile and capabilities; user and groups by name or
   number, where a number is always an id; `runAsNonRoot`; a root file system that
@@ -79,6 +80,24 @@ an error.
   credentials has the registry, the scheme and the user name, and a container is
   shown with the names of its environment and without the values. Arguments of a
   command are shown as they are.
+
+### What an image may take
+
+cave-runtime unpacks the layers itself, beside everything else that it does. An
+image that asks for more than this is refused, and the error says what is too
+large.
+
+| | |
+|---|---|
+| layers of an image | 500 |
+| a layer as the registry sends it | 32 GiB |
+| a layer when it is unpacked | 64 GiB. As much again may its hard links copy from the layers below. |
+| a long name, a long link name, the PAX records of an entry, the map of a sparse file | 1 MiB each, as with containerd |
+| the window of a zstd frame | 128 MiB |
+| files | As many as the disk has inodes. When all are taken, the error says so and how many there are. |
+
+Three layers are unpacked at once, for all images together. Other images do not
+wait for a large one, and a layer that two of them need is unpacked once.
 
 ## What does not work yet
 
@@ -138,7 +157,7 @@ If something ends or stands still that should not:
 | the OCI runtime, while it creates a container | Creating fails with its error, and everything is removed. |
 | the OCI runtime, during another call | The call fails with its error. The state that is shown is asked for again every time. |
 | the monitor | The container goes on. Its state has a message that its output is not kept any more. When it ends, its state is `Stopped` without an exit code, and the message says that the end is unknown. A program that writes to an output nobody reads gets the signal `SIGPIPE`. |
-| the computer | The containers are `Stopped` after the next start. If the end was not written down before, it is unknown. |
+| the computer | The containers are `Stopped` after the next start. If the end was not written down before, it is unknown. A layer that was being unpacked is unpacked again. |
 | the disk of a log | The container goes on, and waits when the pipe for its output is full. If it ends, it is shown as `Stopped` with its exit code after five seconds, and a message says that its last output is not yet in its log. After a minute that output is given up and counted as lost. The container can be removed when the disk goes on. |
 
 ## Trying it out

@@ -43,13 +43,16 @@
 //! before, so the target of one is never used. As in the `tar` crate,
 //! a process that changes the target directory during an apply is not
 //! defended against.
+//!
+//! The headers before an entry have the limit of `crate::archive`.
 
+use crate::archive::LayerArchive;
 use crate::containment::{self, Refusal};
 use crate::diff::compression::{decompress_gzip, CompressionError};
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
-use tar::{Archive, Entry, EntryType};
+use tar::{Entry, EntryType};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApplyError {
@@ -90,13 +93,13 @@ pub fn apply_uncompressed_tar(
     let root = target_dir.canonicalize()?;
     let root = root.as_path();
     let mut stats = ApplyStats::default();
-    let mut archive = Archive::new(Cursor::new(tar_bytes));
+    let mut archive = LayerArchive::new(Cursor::new(tar_bytes));
     // Don't let tar set ownership — we're not root, and the OCI image
     // metadata bakes the intended uid/gid into the layer descriptors
     // anyway. Containerd's walking_differ behaves the same way for
     // unprivileged mode.
-    archive.set_preserve_permissions(true);
-    archive.set_preserve_mtime(true);
+    archive.tar.set_preserve_permissions(true);
+    archive.tar.set_preserve_mtime(true);
 
     for entry in archive.entries()? {
         let mut entry = entry?;
@@ -120,7 +123,7 @@ pub fn apply_uncompressed_tar(
                 // member's name is a symlink to it.
                 let dir = containment::contained_dir(root, &safe_rel)
                     .map_err(|why| refused(&path_in_tar, why))?;
-                fs::create_dir_all(&dir.path)?;
+                fs::create_dir_all(dir.path())?;
                 stats.dirs_created += 1;
             }
             EntryType::Symlink => {
@@ -163,14 +166,18 @@ fn refused(member: &Path, why: Refusal) -> ApplyError {
 /// stores a symlink as it is. It also refuses to follow a symlink out of
 /// `root`, but reports that as an I/O error like any other. The member's
 /// directory is therefore resolved here first, so that a member that would
-/// leave the target directory is reported as that.
+/// leave the target directory is reported as that. It is also created here:
+/// `tar` would look for each part of a long name, beginning with the last.
 fn unpack_member<R: Read>(
     entry: &mut Entry<'_, R>,
     root: &Path,
     rel_path: &Path,
     member: &Path,
 ) -> Result<(), ApplyError> {
-    containment::member_dir(root, rel_path).map_err(|why| refused(member, why))?;
+    let dir = containment::member_dir(root, rel_path).map_err(|why| refused(member, why))?;
+    if !dir.exists() {
+        fs::create_dir_all(dir.path())?;
+    }
     if entry.unpack_in(root)? {
         Ok(())
     } else {
@@ -213,7 +220,8 @@ fn apply_whiteout(
     if let WhiteoutKind::DeleteSibling(name) = kind {
         containment::check_whiteout_name(name)?;
     }
-    let dir = containment::whiteout_dir(root, rel_path, false)?;
+    let dir = containment::member_dir(root, rel_path)?;
+    let dir = dir.exists().then_some(dir.existing);
     match (kind, dir) {
         (WhiteoutKind::Opaque, Some(dir)) => {
             if let Ok(entries) = fs::read_dir(&dir) {
