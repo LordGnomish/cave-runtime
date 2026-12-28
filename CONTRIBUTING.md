@@ -168,8 +168,8 @@ Scopes are crate names without the `cave-` prefix (`apiserver`, `etcd`,
 TDD pairs — they make the parity gate's commit-log audit trivial:
 
 ```
-[RED]   cave-keda: port AzureServiceBus scaler upstream test
-[GREEN] cave-keda: implement AzureServiceBus scaler
+[RED]   cave-keda: port the RabbitMQ scaler upstream test
+[GREEN] cave-keda: implement the RabbitMQ scaler
 ```
 
 ## DCO sign-off

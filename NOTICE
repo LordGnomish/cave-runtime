@@ -11,10 +11,9 @@ Mission
 Cave Runtime is AGPL-3.0-or-later by deliberate choice. The intent is
 to keep the platform open and serving humanity:
 
-  * Hyperscalers (Amazon Web Services, Google Cloud, Microsoft Azure)
-    and other large SaaS vendors cannot take Cave Runtime, modify it
-    behind closed doors, and re-sell the result as a closed managed
-    service. AGPL §13 ("Remote Network Interaction") requires that
+  * Hyperscalers and other large SaaS vendors cannot take Cave Runtime,
+    modify it behind closed doors, and re-sell the result as a closed
+    managed service. AGPL §13 ("Remote Network Interaction") requires that
     anyone who runs a modified Cave Runtime as a network service make
     the corresponding source available to every user of that service.
   * Operators who self-host Cave Runtime — including commercial

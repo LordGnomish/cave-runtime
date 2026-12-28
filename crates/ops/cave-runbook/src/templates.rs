@@ -133,7 +133,7 @@ fn restart_service() -> RunbookTemplate {
                 "notify-complete",
                 "Notify completion",
                 "${SLACK_WEBHOOK_URL}",
-                r#"{"text": "✅ Service ${SERVICE_NAME} restarted successfully"}"#,
+                r#"{"text": "Service ${SERVICE_NAME} restarted successfully"}"#,
             ),
         ],
     }
@@ -187,7 +187,7 @@ fn scale_up() -> RunbookTemplate {
                 "notify-scaled",
                 "Notify scale-up",
                 "${SLACK_WEBHOOK_URL}",
-                r#"{"text": "📈 ${SERVICE_NAME} scaled to ${TARGET_REPLICAS} replicas"}"#,
+                r#"{"text": "${SERVICE_NAME} scaled to ${TARGET_REPLICAS} replicas"}"#,
             ),
         ],
     }
@@ -247,7 +247,7 @@ fn failover_db() -> RunbookTemplate {
                 "notify-failover",
                 "Notify failover complete",
                 "${SLACK_WEBHOOK_URL}",
-                r#"{"text": "🔄 DB failover complete — new primary: ${DB_REPLICA_HOST}"}"#,
+                r#"{"text": "DB failover complete — new primary: ${DB_REPLICA_HOST}"}"#,
             ),
         ],
     }
@@ -308,7 +308,7 @@ fn rollback_deploy() -> RunbookTemplate {
                 "notify-rollback",
                 "Notify rollback",
                 "${SLACK_WEBHOOK_URL}",
-                r#"{"text": "⏪ ${SERVICE_NAME} rolled back — incident closed"}"#,
+                r#"{"text": "${SERVICE_NAME} rolled back — incident closed"}"#,
             ),
         ],
     }
@@ -361,7 +361,7 @@ fn rotate_secrets() -> RunbookTemplate {
                 "notify-rotation",
                 "Notify rotation complete",
                 "${SLACK_WEBHOOK_URL}",
-                r#"{"text": "🔑 Secret ${SECRET_NAME} rotated and deployments updated"}"#,
+                r#"{"text": "Secret ${SECRET_NAME} rotated and deployments updated"}"#,
             ),
         ],
     }
@@ -426,7 +426,7 @@ fn ssl_cert_renewal() -> RunbookTemplate {
                 "notify-renewal",
                 "Notify certificate renewed",
                 "${SLACK_WEBHOOK_URL}",
-                r#"{"text": "🔒 TLS certificate for ${DOMAIN} renewed and deployed"}"#,
+                r#"{"text": "TLS certificate for ${DOMAIN} renewed and deployed"}"#,
             ),
         ],
     }
