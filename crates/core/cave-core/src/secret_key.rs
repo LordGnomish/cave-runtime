@@ -12,7 +12,7 @@
 //! [`in_file`] is also where the key of the server's own tokens comes from
 //! (`cave_auth::signing_key`).
 
-use rand::{RngCore, rngs::OsRng};
+use rand::{TryRng, rngs::SysRng};
 use std::env::VarError;
 use std::ffi::OsString;
 use std::fmt;
@@ -32,7 +32,7 @@ impl SecretKey {
     /// hexadecimal digits.
     pub fn random() -> Result<Self, SecretKeyError> {
         let mut bytes = [0; LEAST_BYTES];
-        OsRng
+        SysRng
             .try_fill_bytes(&mut bytes)
             .map_err(|e| SecretKeyError::NoRandom(e.to_string()))?;
         Ok(Self(hex::encode(bytes)))

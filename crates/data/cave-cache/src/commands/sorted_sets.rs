@@ -907,7 +907,7 @@ pub fn cmd_zrandmember(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
                         let count = (-n) as usize;
                         (0..count)
                             .flat_map(|_| {
-                                let idx = rand::random::<usize>() % all.len();
+                                let idx = rand::random_range(0..all.len());
                                 let (m, s) = all[idx];
                                 let mut v = vec![Resp::BulkString(Some(m.to_vec()))];
                                 if withscores {
@@ -919,7 +919,7 @@ pub fn cmd_zrandmember(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
                     };
                     Ok(Resp::Array(Some(members)))
                 } else {
-                    let idx = rand::random::<usize>() % all.len();
+                    let idx = rand::random_range(0..all.len());
                     Ok(Resp::BulkString(Some(all[idx].0.clone())))
                 }
             }

@@ -1400,6 +1400,5 @@ impl RaftNode {
 // ── Private helpers ───────────────────────────────────────────────────────
 
 fn randomized_timeout(min: u64, max: u64) -> u64 {
-    use rand::Rng;
-    rand::thread_rng().gen_range(min..=max)
+    rand::random_range(min..=max)
 }

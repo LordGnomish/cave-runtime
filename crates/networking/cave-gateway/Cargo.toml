@@ -32,7 +32,7 @@ uuid = { workspace = true }
 chrono = { workspace = true }
 thiserror = { workspace = true }
 regex = { workspace = true }
-base64 = "0.22"
+base64 = "0.23"
 hmac = "0.13"
 sha2 = "0.11"
 sha1 = "0.11"
@@ -44,7 +44,7 @@ rustls = { version = "0.23", default-features = false, features = ["logging", "s
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
 lru = "0.18.2"
 dashmap = "6"
-rand = "0.8"
+rand = "0.10"
 async-trait = "0.1"
 futures = "0.3"
 

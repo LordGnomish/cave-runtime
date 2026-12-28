@@ -22,7 +22,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { workspace = true }
-thiserror = "1"
+thiserror = "2"
 dashmap = "6"
 cave-kernel = { path = "../../core/cave-kernel" }
 cave-cri = { path = "../cave-cri" }

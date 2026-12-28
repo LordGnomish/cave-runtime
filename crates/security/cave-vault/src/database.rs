@@ -7,8 +7,8 @@
 //! credentials via the configured statements when a real connection is wired up.
 
 use chrono::{DateTime, Utc};
-use rand::distributions::Alphanumeric;
-use rand::Rng;
+use rand::distr::Alphanumeric;
+use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -89,7 +89,7 @@ impl DatabaseEngine {
             role_name,
             &Uuid::new_v4().to_string()[..8]
         );
-        let password: String = rand::thread_rng()
+        let password: String = rand::rng()
             .sample_iter(&Alphanumeric)
             .take(32)
             .map(char::from)

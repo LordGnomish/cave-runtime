@@ -18,7 +18,7 @@
 //!   - `Transient` — retry
 //!   - `Permanent` — fail immediately
 
-use rand::Rng;
+use rand::RngExt;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -40,7 +40,7 @@ pub enum BackoffStrategy {
 impl BackoffStrategy {
     /// Returns the delay to wait before attempt `attempt` (zero-based).
     /// `prev` is the previous delay (used by decorrelated jitter; ignored otherwise).
-    pub fn delay_for(&self, attempt: u32, prev: Duration, rng: &mut impl Rng) -> Duration {
+    pub fn delay_for(&self, attempt: u32, prev: Duration, rng: &mut impl RngExt) -> Duration {
         match *self {
             BackoffStrategy::Constant(d) => d,
             BackoffStrategy::Exponential { base, cap } => {
@@ -50,19 +50,19 @@ impl BackoffStrategy {
             BackoffStrategy::FullJitter { base, cap } => {
                 let exp = base.saturating_mul(1u32 << attempt.min(20)).min(cap);
                 let exp_ms = exp.as_millis().max(1) as u64;
-                Duration::from_millis(rng.gen_range(0..=exp_ms))
+                Duration::from_millis(rng.random_range(0..=exp_ms))
             }
             BackoffStrategy::EqualJitter { base, cap } => {
                 let exp = base.saturating_mul(1u32 << attempt.min(20)).min(cap);
                 let half = exp / 2;
                 let half_ms = half.as_millis().max(1) as u64;
-                let jit = Duration::from_millis(rng.gen_range(0..=half_ms));
+                let jit = Duration::from_millis(rng.random_range(0..=half_ms));
                 half + jit
             }
             BackoffStrategy::DecorrelatedJitter { base, cap } => {
                 let prev_ms = prev.as_millis().max(base.as_millis()) as u64;
                 let upper = (prev_ms * 3).max(base.as_millis() as u64);
-                let chosen = rng.gen_range(base.as_millis() as u64..=upper);
+                let chosen = rng.random_range(base.as_millis() as u64..=upper);
                 Duration::from_millis(chosen).min(cap)
             }
         }
@@ -93,7 +93,7 @@ impl RetryPolicy {
 
     /// Compute the schedule (sequence of delays) for `max_attempts - 1` retries.
     /// Useful for tests + scheduling preview.
-    pub fn schedule(&self, rng: &mut impl Rng) -> Vec<Duration> {
+    pub fn schedule(&self, rng: &mut impl RngExt) -> Vec<Duration> {
         let mut prev = Duration::ZERO;
         let mut out = Vec::with_capacity(self.max_attempts as usize - 1);
         for i in 0..self.max_attempts.saturating_sub(1) {
@@ -156,7 +156,7 @@ where
     Fut: std::future::Future<Output = Result<T, E>>,
 {
     let started = tokio::time::Instant::now();
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut prev_delay = Duration::ZERO;
     let mut attempt: u32 = 0;
     loop {

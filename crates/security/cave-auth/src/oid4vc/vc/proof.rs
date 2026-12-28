@@ -286,14 +286,10 @@ fn write_jcs_string(s: &str, out: &mut Vec<u8>) {
 mod tests {
     use super::super::model::{CredentialSubject, VerifiableCredential};
     use super::*;
-    use rand::RngCore;
-    use rand::rngs::OsRng;
     use serde_json::json;
 
     fn keypair() -> SigningKey {
-        let mut seed = [0u8; 32];
-        OsRng.fill_bytes(&mut seed);
-        SigningKey::from_bytes(&seed)
+        SigningKey::from_bytes(&rand::random())
     }
 
     fn sample_vc() -> VerifiableCredential {

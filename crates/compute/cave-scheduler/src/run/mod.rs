@@ -603,7 +603,7 @@ impl Scheduler {
                 .filter(|(_, s)| **s == best)
                 .map(|(n, _)| *n)
                 .collect();
-            among[rand::random::<usize>() % among.len()]
+            among[rand::random_range(0..among.len())]
         };
         let name = chosen.name().to_string();
         let plan = match chosen

@@ -14,7 +14,8 @@
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use ml_dsa::{EncodedVerifyingKey, Keypair as _, MlDsa65};
-use rand::rngs::OsRng;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use thiserror::Error;
@@ -58,8 +59,8 @@ impl fmt::Debug for HybridKeyPair {
 
 impl HybridKeyPair {
     pub fn generate(key_id: impl Into<String>) -> Self {
-        use rand::RngCore as _;
-        let mut rng = OsRng;
+        use rand::Rng as _;
+        let mut rng = UnwrapErr(SysRng);
         let mut secret = [0u8; 32];
         rng.fill_bytes(&mut secret);
         let classical = SigningKey::from_bytes(&secret);

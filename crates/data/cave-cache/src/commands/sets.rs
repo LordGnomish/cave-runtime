@@ -245,14 +245,14 @@ pub fn cmd_srandmember(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
                         let take = (-n) as usize;
                         let result: Vec<Resp> = (0..take)
                             .map(|_| {
-                                let idx = rand::random::<usize>() % members.len();
+                                let idx = rand::random_range(0..members.len());
                                 Resp::BulkString(Some(members[idx].to_vec()))
                             })
                             .collect();
                         Ok(Resp::Array(Some(result)))
                     }
                 } else {
-                    let idx = rand::random::<usize>() % members.len();
+                    let idx = rand::random_range(0..members.len());
                     Ok(Resp::BulkString(Some(members[idx].to_vec())))
                 }
             }

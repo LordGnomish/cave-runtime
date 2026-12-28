@@ -17,7 +17,7 @@ thiserror = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 dashmap = { workspace = true }
-base64 = "0.22"
+base64 = "0.23"
 
 [dev-dependencies]
 cave-core = { path = "../../core/cave-core", features = ["http-testing"] }

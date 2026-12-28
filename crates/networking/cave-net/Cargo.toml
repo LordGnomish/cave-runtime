@@ -14,7 +14,7 @@ tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
-thiserror = "1"
+thiserror = "2"
 dashmap = "6"
 ipnet = { version = "2", features = ["serde"] }
 

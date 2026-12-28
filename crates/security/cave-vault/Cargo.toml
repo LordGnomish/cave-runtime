@@ -51,9 +51,9 @@ regex = { workspace = true }
 # Additional deps (local, not in workspace)
 rcgen = { version = "0.13", features = ["pem"] }
 time = { version = "0.3", features = ["std"] }
-base64 = "0.22"
+base64 = "0.23"
 hex = "0.4"
-rand = "0.8"
+rand = "0.10"
 sha2 = "0.11"
 # Post-quantum KEM for the seal-wrap barrier (FIPS 203 ML-KEM, RustCrypto).
 # `getrandom` enables SysRng-backed keygen/encapsulation; `hazmat` exposes the
@@ -73,7 +73,7 @@ ring = { workspace = true }
 uuid = { workspace = true }
 serde = { workspace = true }
 hex = "0.4"
-base64 = "0.22"
+base64 = "0.23"
 tempfile = "3"
 # The routes, asked as a client asks them (tests/token_on_every_route.rs).
 tower = { workspace = true, features = ["util"] }

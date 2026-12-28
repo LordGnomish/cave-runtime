@@ -24,7 +24,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 # Base64 for OTLP JSON encoding (protobuf bytes → base64)
-base64 = "0.22"
+base64 = "0.23"
 
 [dev-dependencies]
 tower = { workspace = true, features = ["util"] }

@@ -4,7 +4,7 @@
 //!
 //! Uses the primitive polynomial x^8 + x^4 + x^3 + x + 1.
 
-use rand::RngCore;
+use rand::Rng;
 
 // ── GF(256) arithmetic ──────────────────────────────────────────────────────
 
@@ -54,7 +54,7 @@ pub fn split(secret: &[u8], threshold: u8, shares: u8) -> Vec<Vec<u8>> {
     assert!(shares <= 255, "maximum 255 shares");
     assert!(!secret.is_empty(), "secret must not be empty");
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     // result[i] = [x=i+1, y_0, y_1, ...]
     let mut result: Vec<Vec<u8>> = (0..shares as usize).map(|i| vec![i as u8 + 1]).collect();
 

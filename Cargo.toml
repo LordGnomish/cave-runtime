@@ -100,9 +100,9 @@ testcontainers-modules = { version = "0.11", features = ["postgres"] }
 # Markdown rendering
 pulldown-cmark = "0.13"
 # Encoding
-base64 = "0.22"
+base64 = "0.23"
 # Random number generation
-rand = { version = "0.8", features = ["std"] }
+rand = "0.10"
 # Additional deps used by platform modules
 bytes = "1"
 parking_lot = "0.13"

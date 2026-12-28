@@ -17,10 +17,10 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-thiserror = "1"
+thiserror = "2"
 dashmap = "6"
 async-trait = "0.1"
-base64 = "0.22"
+base64 = "0.23"
 tokio-stream = { version = "0.1", features = ["sync"] }
 crc32fast = "1"
 # gRPC, which etcd's clients speak: the versions that etcd-client brings.

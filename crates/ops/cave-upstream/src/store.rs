@@ -4,7 +4,7 @@
 
 use crate::models::{HealthCheck, UpstreamAlert, UpstreamService, UpstreamStats, UpstreamStatus};
 use chrono::Utc;
-use rand::Rng;
+use rand::RngExt;
 use std::collections::HashMap;
 use std::sync::RwLock;
 use uuid::Uuid;
@@ -56,10 +56,10 @@ impl UpstreamStore {
 
     /// Simulate a health check for a service and store it.
     pub fn check_health_simulated(&self, service: &UpstreamService) -> HealthCheck {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         // ~95% operational
-        let operational = rng.gen_bool(0.95);
-        let latency_ms: u64 = rng.gen_range(10..500);
+        let operational = rng.random_bool(0.95);
+        let latency_ms: u64 = rng.random_range(10..500);
 
         let status = if operational {
             if latency_ms > 400 {

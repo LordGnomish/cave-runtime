@@ -22,7 +22,7 @@ tar = "0.4"
 xattr = "1"
 zstd = "0.13"
 rustix = { version = "1", features = ["fs", "net", "process"] }
-thiserror = "1"
+thiserror = "2"
 dashmap = "6"
 async-trait = "0.1"
 # An answer that is sent while it is made (`axum::body::Body::from_stream`).

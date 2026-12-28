@@ -38,6 +38,6 @@ proptest = "1"
 # The certificates and the signing key of the server the tests start.
 rcgen = { version = "0.13", features = ["pem"] }
 tempfile = "3"
-base64 = "0.22"
+base64 = "0.23"
 # A process that has two TLS providers wants one named before its first client.
 cave-core = { path = "../../core/cave-core", features = ["tls"] }

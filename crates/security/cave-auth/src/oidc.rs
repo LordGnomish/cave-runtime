@@ -15,7 +15,7 @@
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, Validation};
-use rand::RngCore;
+use rand::Rng;
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -52,7 +52,7 @@ impl PkceVerifier {
     /// Generate a cryptographically random code verifier.
     pub fn new() -> Self {
         let mut bytes = [0u8; 64];
-        rand::thread_rng().fill_bytes(&mut bytes);
+        rand::rng().fill_bytes(&mut bytes);
         PkceVerifier(URL_SAFE_NO_PAD.encode(bytes))
     }
 

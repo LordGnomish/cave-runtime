@@ -24,7 +24,7 @@ tokio = { version = "1", features = ["full"] }
 percent-encoding = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-thiserror = "1"
+thiserror = "2"
 ring = { workspace = true }
 jsonwebtoken = { workspace = true }
 sha2 = "0.11"

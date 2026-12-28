@@ -53,7 +53,7 @@ pub fn decrypt_compact(
         _ => return Err(DecryptError::Algorithm),
     };
     let mut content_key = Zeroizing::new(vec![0u8; enc.cek_len()]);
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut content_key);
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut content_key);
     if let Some(unwrapped) = unwrapped.map(Zeroizing::new) {
         if unwrapped.len() == content_key.len() {
             content_key = unwrapped;
