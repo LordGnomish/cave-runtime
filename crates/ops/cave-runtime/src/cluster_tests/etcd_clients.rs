@@ -20,7 +20,7 @@ use tower::ServiceExt;
 use tower::util::BoxCloneSyncService;
 
 /// etcd's client speaks HTTP/2, and asks for it during the handshake.
-async fn client(cluster: &Running, identity: &str) -> Client {
+pub async fn client(cluster: &Running, identity: &str) -> Client {
     let ca = std::fs::read(cluster.folder.path().join("pki/ca.crt")).unwrap();
     let mut config = rustls::ClientConfig::clone(&tls(&ca, Some(identity)));
     config.alpn_protocols = vec![b"h2".to_vec()];

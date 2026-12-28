@@ -13,6 +13,7 @@ use crate::mvcc::{Keys, Mvcc};
 use crate::pb;
 use chrono::Utc;
 use dashmap::DashMap;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Instant;
@@ -198,8 +199,14 @@ impl Writer<'_> {
 pub struct KvStore {
     /// The keys, and what they were before.
     pub(crate) keys: RwLock<Mvcc>,
-    /// The last revision, for those who wait for the next one.
-    last_revision: watch::Sender<u64>,
+    /// The last revision that is kept: on the disk, if there is a log. Whoever
+    /// watches hears of a change then, and not before.
+    kept_revision: watch::Sender<u64>,
+    /// Somebody writes a log, and says what is kept.
+    has_log: AtomicBool,
+    /// The leases that came or went since the log has asked, and how often that
+    /// has happened.
+    lease_changes: Mutex<(BTreeSet<i64>, u64)>,
     /// Watch notification channel.
     watch_tx: broadcast::Sender<WatchEvent>,
     /// Per-watch filter configs: watch_id -> WatchConfig.
@@ -283,7 +290,9 @@ impl KvStore {
         }];
         Self {
             keys: RwLock::new(Mvcc::starting_at(1)),
-            last_revision: watch::Sender::new(1),
+            kept_revision: watch::Sender::new(1),
+            has_log: AtomicBool::new(false),
+            lease_changes: Mutex::default(),
             watch_tx,
             watch_configs: DashMap::new(),
             watch_inboxes: DashMap::new(),
@@ -335,9 +344,72 @@ impl KvStore {
         self.keys().revision
     }
 
-    /// Changes with every revision, to the last one there is.
-    pub fn revisions(&self) -> watch::Receiver<u64> {
-        self.last_revision.subscribe()
+    // ── What is kept ──────────────────────────────────────────────────────
+
+    /// From now on a change is kept when [`KvStore::is_kept_up_to`] says so. For
+    /// whoever writes a log; without one a change is kept at once.
+    pub fn has_a_log(&self) {
+        self.has_log.store(true, Ordering::SeqCst);
+    }
+
+    /// Everything up to this revision is on the disk.
+    pub fn is_kept_up_to(&self, revision: u64) {
+        self.kept_revision.send_if_modified(|kept| {
+            let is_more = revision > *kept;
+            *kept = revision.max(*kept);
+            is_more
+        });
+    }
+
+    /// The last revision that is kept, and the next ones as they are.
+    pub fn kept_revisions(&self) -> watch::Receiver<u64> {
+        self.kept_revision.subscribe()
+    }
+
+    pub fn kept_revision(&self) -> u64 {
+        *self.kept_revision.borrow()
+    }
+
+    /// Whether everything that has changed so far is kept.
+    pub fn is_kept(&self) -> bool {
+        let _nobody_else = self.writer();
+        self.kept_revision() >= self.current_revision() && self.lease_changes().0.is_empty()
+    }
+
+    fn lease_changes(&self) -> MutexGuard<'_, (BTreeSet<i64>, u64)> {
+        let changes = self.lease_changes.lock();
+        changes.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lease_has_changed(&self, id: i64) {
+        let mut changes = self.lease_changes();
+        changes.1 += 1;
+        if self.has_log.load(Ordering::SeqCst) {
+            changes.0.insert(id);
+        }
+    }
+
+    /// The revision, and a number that goes up when a lease comes or goes.
+    pub fn state(&self) -> (u64, u64) {
+        (self.current_revision(), self.lease_changes().1)
+    }
+
+    /// The leases that came or went since the last time, with the TTL of those
+    /// that there are.
+    pub fn take_lease_changes(&self) -> Vec<(i64, Option<i64>)> {
+        let changed = std::mem::take(&mut self.lease_changes().0);
+        let ttl = |id| self.leases.get(&id).map(|lease| lease.ttl);
+        changed.into_iter().map(|id| (id, ttl(id))).collect()
+    }
+
+    /// They could not be written, and are asked for again.
+    pub fn put_back_lease_changes(&self, ids: impl IntoIterator<Item = i64>) {
+        self.lease_changes().0.extend(ids);
+    }
+
+    /// The ID of every lease, and the TTL it was granted.
+    pub fn leases_and_ttls(&self) -> Vec<(i64, i64)> {
+        self.leases.iter().map(|e| (*e.key(), e.ttl)).collect()
     }
 
     /// Tells those who watch about a revision that can be read now.
@@ -345,7 +417,9 @@ impl KvStore {
         for event in events {
             self.dispatch_event(event);
         }
-        self.last_revision.send_replace(revision);
+        if !self.has_log.load(Ordering::SeqCst) {
+            self.is_kept_up_to(revision);
+        }
     }
 
     pub(crate) fn header(&self) -> ResponseHeader {
@@ -380,7 +454,9 @@ impl KvStore {
     /// [`KvStore::events_since`].
     pub fn get_historical_events(&self, config: &WatchConfig, from_rev: u64) -> Vec<WatchEvent> {
         let watched = Self::keys_of_watch(config);
-        kv::events(&self.keys(), watched, from_rev, config.prev_kv, usize::MAX).0
+        let keys = self.keys();
+        let until = keys.revision;
+        kv::events(&keys, watched, from_rev, until, config.prev_kv, usize::MAX).0
     }
 
     /// The same, and an error if some of them are not there any more
@@ -516,7 +592,7 @@ impl KvStore {
             range_end: end.map(<[u8]>::to_vec),
             // "No start_revision is now" (rpc.proto): the stream that is opened
             // later has what happens until then.
-            start_revision: req.start_revision.or(Some(self.current_revision() + 1)),
+            start_revision: req.start_revision.or(Some(self.kept_revision() + 1)),
             prev_kv: req.prev_kv,
         };
 
@@ -564,8 +640,10 @@ impl KvStore {
     /// Its time begins now, also if it was granted before a restart (`Promote`
     /// in lessor.go).
     fn add_lease(&self, lease: Lease) {
-        self.lease_clock.insert(lease.id, Instant::now());
-        self.leases.insert(lease.id, lease);
+        let id = lease.id;
+        self.lease_clock.insert(id, Instant::now());
+        self.leases.insert(id, lease);
+        self.lease_has_changed(id);
     }
 
     /// The seconds until the end of a lease.
@@ -590,11 +668,6 @@ impl KvStore {
         self.keys().keys_of_lease(lease_id).cloned().collect()
     }
 
-    /// The ID of every lease, and the TTL it was granted.
-    pub(crate) fn leases_and_ttls(&self) -> Vec<(i64, i64)> {
-        self.leases.iter().map(|e| (*e.key(), e.ttl)).collect()
-    }
-
     /// Revoke a lease and delete all associated keys (with watch events).
     pub fn lease_revoke(&self, lease_id: i64) -> EtcdResult<()> {
         self.writer().lease_revoke(lease_id)
@@ -604,6 +677,7 @@ impl KvStore {
         let lease = self.leases.remove(&lease_id);
         lease.ok_or(EtcdError::LeaseNotFound(lease_id))?;
         self.lease_clock.remove(&lease_id);
+        self.lease_has_changed(lease_id);
         let mut change = Change::begin(self);
         change.delete_keys_of_lease(lease_id);
         change.end();
@@ -1272,7 +1346,7 @@ impl KvStore {
             self.add_lease(l);
         }
         *self.members.write().unwrap() = members;
-        self.last_revision.send_replace(revision);
+        self.kept_revision.send_replace(revision);
         Ok(())
     }
 

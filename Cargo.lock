@@ -2419,6 +2419,7 @@ dependencies = [
  "cave-workflows",
  "chrono",
  "clap",
+ "crc32fast",
  "dashmap",
  "etcd-client",
  "flate2",
