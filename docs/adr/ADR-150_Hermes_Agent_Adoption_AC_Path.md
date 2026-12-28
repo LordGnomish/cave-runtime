@@ -208,7 +208,7 @@ orchestrator has shadowed the pump for ≥1 week without regression.
 
 ## References
 
-- Hermes Agent landing: <https://hermes-agent.org/>
+- Hermes Agent, its documentation: <https://hermes-agent.nousresearch.com/docs/>
 - Source: <https://github.com/NousResearch/hermes-agent>
 - Release pinned: `v2026.5.16` (Hermes Agent v0.14.0)
 - Install script SHA-256: `ade99101ec9bde981919a38b4c486123dcc341b5f33fc2e75e22e4e306835299`
